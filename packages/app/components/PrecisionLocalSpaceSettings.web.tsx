@@ -1,0 +1,197 @@
+import { useState } from "react";
+import { HardDrive, Trash2, UserPlus } from "lucide-react";
+
+import { Button, Input, NoticeBanner, SectionCard } from "@/components/odk-ui";
+
+/** A Space that is only on this computer's Hub (not linked to an Offdesk Cloud team). */
+export interface LocalSpaceInfo {
+  id: string;
+  name: string;
+}
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** Settings → Space for a Space only on this computer: rename and delete. */
+export function PrecisionLocalSpaceSettings({
+  isZh,
+  space,
+  onRename,
+  onDelete,
+}: {
+  isZh: boolean;
+  space: LocalSpaceInfo;
+  onRename: (name: string) => Promise<void>;
+  onDelete: () => Promise<void>;
+}) {
+  // Keyed by space id where it's used, so the field starts from each Space's name
+  const [name, setName] = useState(space.name);
+  const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const trimmed = name.trim();
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="precision-local-space-settings">
+      {error ? <NoticeBanner tone="danger" title={error} /> : null}
+      <SectionCard
+        title={isZh ? "名称" : "Name"}
+        icon={<HardDrive className="size-4 text-muted-foreground" />}
+        description={
+          isZh
+            ? "这个 Space 只在这台电脑上，邀请成员后会同步到 Offdesk Cloud。"
+            : "This Space is only on this computer. Inviting someone syncs it to Offdesk Cloud."
+        }
+      >
+        <form
+          className="flex flex-col gap-2 sm:flex-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (trimmed && trimmed !== space.name) void run(() => onRename(trimmed));
+          }}
+        >
+          <Input
+            value={name}
+            maxLength={64}
+            onChange={(e) => setName(e.target.value)}
+            aria-label={isZh ? "Space 名称" : "Space name"}
+            data-testid="precision-local-space-name"
+          />
+          <Button type="submit" disabled={busy || !trimmed || trimmed === space.name}>
+            {isZh ? "保存" : "Save"}
+          </Button>
+        </form>
+      </SectionCard>
+      <SectionCard
+        title={isZh ? "删除 Space" : "Delete Space"}
+        icon={<Trash2 className="size-4 text-muted-foreground" />}
+        description={
+          isZh
+            ? "对话、Bot、产出和待办不会删除，会移出这个 Space。"
+            : "Conversations, Bots, outputs and to-dos are kept and moved out of this Space."
+        }
+      >
+        {confirmingDelete ? (
+          <NoticeBanner
+            tone="danger"
+            title={isZh ? `确认删除「${space.name}」？` : `Delete ${space.name}?`}
+            actions={
+              <>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => void run(onDelete)}
+                  data-testid="precision-local-space-delete-confirm"
+                >
+                  {isZh ? "删除" : "Delete"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setConfirmingDelete(false)}
+                >
+                  {isZh ? "取消" : "Cancel"}
+                </Button>
+              </>
+            }
+          />
+        ) : (
+          <Button
+            variant="destructive-outline"
+            onClick={() => setConfirmingDelete(true)}
+            data-testid="precision-local-space-delete"
+          >
+            {isZh ? "删除 Space" : "Delete Space"}
+          </Button>
+        )}
+      </SectionCard>
+    </div>
+  );
+}
+
+/**
+ * Settings → Space 成员 for a Space only on this computer: the first invitation links it
+ * to a new Offdesk Cloud team (then its members are managed like any Cloud Space).
+ */
+export function PrecisionLocalSpaceMembers({
+  isZh,
+  space,
+  signedIn,
+  onSignIn,
+  onInvite,
+}: {
+  isZh: boolean;
+  space: LocalSpaceInfo;
+  signedIn: boolean;
+  onSignIn: () => void;
+  onInvite: (email: string, role: "member" | "admin") => Promise<void>;
+}) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="precision-local-space-members">
+      {error ? <NoticeBanner tone="danger" title={error} /> : null}
+      <SectionCard
+        title={isZh ? "邀请成员" : "Invite people"}
+        icon={<UserPlus className="size-4 text-muted-foreground" />}
+        description={
+          isZh
+            ? `「${space.name}」现在只在这台电脑上。邀请第一位成员时会在 Offdesk Cloud 建同名 Space，之后成员和权限都在这里管理。`
+            : `${space.name} is only on this computer. Inviting the first person creates it on Offdesk Cloud; manage members here afterwards.`
+        }
+      >
+        {signedIn ? (
+          <form
+            className="flex flex-col gap-2 sm:flex-row"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!valid) return;
+              setBusy(true);
+              setError(null);
+              try {
+                await onInvite(email.trim(), "member");
+                setEmail("");
+              } catch (err) {
+                setError(errorText(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Input
+              type="email"
+              value={email}
+              placeholder="name@example.com"
+              onChange={(e) => setEmail(e.target.value)}
+              aria-label={isZh ? "邮箱" : "Email"}
+              data-testid="precision-local-space-invite-email"
+            />
+            <Button type="submit" disabled={busy || !valid}>
+              {isZh ? "邀请" : "Invite"}
+            </Button>
+          </form>
+        ) : (
+          <Button variant="outline" onClick={onSignIn}>
+            {isZh ? "登录 Offdesk Cloud 后邀请" : "Sign in to Offdesk Cloud to invite"}
+          </Button>
+        )}
+      </SectionCard>
+    </div>
+  );
+}

@@ -138,7 +138,11 @@ export interface PrecisionWorkbenchProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
-  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
+  /** Rename/recolor a Hub Space. */
+  onUpdateSpace?: (spaceId: string, patch: { name?: string; color?: string | null }) => Promise<void>;
+  /** Delete a Hub Space (its conversations, Bots and outputs stay, out of the Space). */
+  onDeleteSpace?: (spaceId: string) => Promise<void>;
   cloudTeamMembers?: readonly CloudTeamMember[];
   /** Called when the user selects an AI Member in the sidebar. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
@@ -339,6 +343,8 @@ export function PrecisionWorkbench({
   onCreateSpace,
   onMoveAgentToSpace,
   onPromoteSpaceToCloud,
+  onUpdateSpace,
+  onDeleteSpace,
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
@@ -976,6 +982,29 @@ export function PrecisionWorkbench({
         cloudWorkspace={cloudWorkspace}
         activeCloudTeamId={
           unifiedSpaces.find((sp) => sp.id === activeSpaceId)?.cloudListId ?? null
+        }
+        localSpace={(() => {
+          const open = unifiedSpaces.find((sp) => sp.id === activeSpaceId);
+          return open?.localSpaceId && !open.cloudListId
+            ? { id: open.localSpaceId, name: open.name }
+            : null;
+        })()}
+        onRenameLocalSpace={
+          onUpdateSpace ? (spaceId, name) => onUpdateSpace(spaceId, { name }) : undefined
+        }
+        onDeleteLocalSpace={onDeleteSpace}
+        onLinkLocalSpace={
+          onPromoteSpaceToCloud
+            ? async (spaceId) => {
+                const space = unifiedSpaces.find((sp) => sp.localSpaceId === spaceId);
+                if (!space) throw new Error("Space not found");
+                const team = (await onPromoteSpaceToCloud(space)) as { id?: unknown } | undefined;
+                if (typeof team?.id !== "string") {
+                  throw new Error("Offdesk Cloud did not create the Space");
+                }
+                return { id: team.id };
+              }
+            : undefined
         }
         headerDetail={resolvedRelay.hubHost || resolvedRelay.machineName}
         cloudConnectPanel={<PrecisionCloudConnectPanel workspace={cloudWorkspace} />}

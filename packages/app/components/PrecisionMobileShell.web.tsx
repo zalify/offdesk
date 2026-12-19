@@ -154,7 +154,7 @@ export interface PrecisionMobileShellProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   cloudSignedIn?: boolean;
-  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
+  onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;

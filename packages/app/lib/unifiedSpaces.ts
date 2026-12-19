@@ -105,6 +105,8 @@ export function deriveUnifiedSpaces(
     const cloudLogo = isImageLogoRef(list.logo) ? list.logo!.trim() : null;
     const cloudOrgLogo = isImageLogoRef(list.org?.logo) ? list.org!.logo!.trim() : null;
     if (existing) {
+      // A linked Space is named on Cloud (renaming it there renames it everywhere)
+      if (byCloudId.get(list.id) === existing) existing.name = list.name;
       existing.kind = "cloud";
       existing.cloudListId = list.id;
       existing.cloudListKey = list.key;
