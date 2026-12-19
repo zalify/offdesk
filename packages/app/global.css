@@ -786,3 +786,12 @@
     animation: none !important;
   }
 }
+
+/* Scrollers that run under the phone's floating dock end with a spacer the
+   dock's height, so their last row scrolls clear of it (lib/useDockInset.ts). */
+[data-dock-pad]::after {
+  content: "";
+  display: block;
+  flex: none;
+  height: var(--dock-inset, 0px);
+}
