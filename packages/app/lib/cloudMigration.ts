@@ -143,6 +143,35 @@ export async function createCloudTaskRecord(
   return cloudJsonRequest<CloudTaskRecord>(ctx, "POST", "/api/tasks", payload);
 }
 
+/** The ids Cloud accepts for a new task or doc (`createTask` in offdesk-cloud). */
+const CLOUD_RECORD_ID = /^[A-Za-z0-9-]{8,64}$/;
+
+/**
+ * Creates the Cloud copy of a local doc or todo under the local row's own id, so
+ * it can only ever exist once: when two devices (the desktop and phone apps both
+ * sync) upload the same row at the same moment, Cloud lets one insert in and the
+ * other adopts that copy instead of making a second one (OFF-182).
+ */
+export async function createOrAdoptCloudRecord(
+  ctx: CloudAuthContext,
+  localId: string,
+  payload: Record<string, unknown>,
+): Promise<CloudTaskRecord> {
+  const id = CLOUD_RECORD_ID.test(localId) ? localId : null;
+  try {
+    return await createCloudTaskRecord(ctx, id ? { ...payload, id } : payload);
+  } catch (err) {
+    if (!id) throw err;
+    const existing = await cloudJsonRequest<CloudTaskRecord>(
+      ctx,
+      "GET",
+      `/api/tasks/${encodeURIComponent(id)}`,
+    ).catch(() => null);
+    if (existing?.id === id) return existing;
+    throw err;
+  }
+}
+
 export async function uploadCloudAttachment(
   ctx: CloudAuthContext,
   cloudTaskId: string,
@@ -314,7 +343,7 @@ async function runMigrateLocalDataToCloud(
         targetCloudRef = existingMatch.ref || "";
       } else {
         const payload = buildCloudDocCreatePayload(draft);
-        const created = await createCloudTaskRecord(cloud, payload);
+        const created = await createOrAdoptCloudRecord(cloud, draft.id, payload);
         targetCloudId = created.id;
         targetCloudRef = created.ref;
         if (dedupKey) {
@@ -368,7 +397,7 @@ async function runMigrateLocalDataToCloud(
           ? (draftToCloudId.get(todo.draft_id) ?? null)
           : null;
         const payload = buildCloudTaskCreatePayload(todo, { sourceDocCloudId });
-        const created = await createCloudTaskRecord(cloud, payload);
+        const created = await createOrAdoptCloudRecord(cloud, todo.id, payload);
         targetCloudId = created.id;
         targetCloudRef = created.ref;
         if (dedupKey) {

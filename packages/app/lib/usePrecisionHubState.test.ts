@@ -3,6 +3,8 @@ import {
   buildAgentSessionInitialPrompt,
   buildAgentTakeoverPrompt,
   buildLiveItemsFromSnapshot,
+  recordLastTranscriptMessageAt,
+  subscribeLastTranscriptMessageAt,
 } from "./usePrecisionHubState";
 
 describe("buildAgentSessionInitialPrompt", () => {
@@ -439,5 +441,20 @@ describe("buildLiveItemsFromSnapshot", () => {
     for (const id of ["w1", "w2", "w3", "w4"]) {
       expect(lastActivityByTerminalId.get(id)).toBe(twoDaysAgo);
     }
+  });
+});
+
+describe("recordLastTranscriptMessageAt", () => {
+  it("only moves a thread's activity forward (OFF-177)", () => {
+    const seen: number[] = [];
+    const stop = subscribeLastTranscriptMessageAt((id, at) => {
+      if (id === "off177") seen.push(at);
+    });
+    recordLastTranscriptMessageAt("off177", 2_000);
+    recordLastTranscriptMessageAt("off177", 1_000); // older: ignored
+    recordLastTranscriptMessageAt("off177", 2_000); // same: ignored
+    recordLastTranscriptMessageAt("off177", 3_000);
+    stop();
+    expect(seen).toEqual([2_000, 3_000]);
   });
 });
