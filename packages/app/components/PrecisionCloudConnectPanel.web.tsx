@@ -57,7 +57,7 @@ export type CloudStatusDotTone = "ok" | "warn" | "danger" | "neutral";
 
 /**
  * Validate and normalize Cloud connection inputs (baseUrl + API token).
- * Blank baseUrl defaults to `https://offdesk.so`.
+ * Blank baseUrl defaults to this build's Cloud (`DEFAULT_CLOUD_URL`).
  */
 export function validateCloudConnectInput(
   baseUrl: string,
@@ -178,10 +178,10 @@ interface CloudConnectCopy {
 
 const COPY: Record<Locale, CloudConnectCopy> = {
   "en-US": {
-    title: "offdesk.so Cloud",
+    title: "Offdesk Cloud",
     subtitle:
-      "Connect your offdesk.so or self-hosted workspace to sync multi-list tasks, docs, and canvases.",
-    statusConnectedDefault: "Connected to offdesk.so",
+      "Connect your Offdesk Cloud or self-hosted workspace to sync multi-list tasks, docs, and canvases.",
+    statusConnectedDefault: "Connected to Offdesk Cloud",
     statusConnectedSelfHosted: "Self-hosted · Connected",
     statusLoggedOut: "Logged out · Local ODK-* active",
     statusOffline: "Offline",
@@ -213,10 +213,10 @@ const COPY: Record<Locale, CloudConnectCopy> = {
       "Disconnecting clears Cloud credentials only; local ODK-* sessions remain intact.",
   },
   "zh-CN": {
-    title: "offdesk.so 云端连接",
+    title: "Offdesk Cloud 云端连接",
     subtitle:
-      "连接 offdesk.so 或自托管工作区，同步多列表任务与产出。",
-    statusConnectedDefault: "已连接 offdesk.so",
+      "连接 Offdesk Cloud 或自托管工作区，同步多列表任务与产出。",
+    statusConnectedDefault: "已连接 Offdesk Cloud",
     statusConnectedSelfHosted: "自托管 · 已连接",
     statusLoggedOut: "未登录 · 本地 ODK-* 正常运行",
     statusOffline: "离线",

@@ -5,6 +5,7 @@ import {
   Globe,
   Laptop,
   Lock,
+  Plug,
   SquareTerminal,
 } from "lucide-react";
 import type { AgentBrowserInfo, LocalAgentTaskRecord } from "@offdesk/shared";
@@ -40,6 +41,7 @@ import {
 import { useLiveMachineStats } from "@/lib/liveMetricsStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
+import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
 
 export interface PrecisionComputerViewProps {
   machines: readonly FilesMachineOption[];
@@ -61,6 +63,7 @@ const SECTION_META: Record<
   files: { zh: "文件", en: "Files", icon: FolderOpen },
   terminals: { zh: "终端", en: "Terminals", icon: SquareTerminal },
   browser: { zh: "浏览器", en: "Browser", icon: Globe },
+  mcp: { zh: "MCP", en: "MCP", icon: Plug },
   status: { zh: "状态", en: "Status", icon: Activity },
 };
 
@@ -199,12 +202,15 @@ export function PrecisionComputerView({
               key={id}
               data-testid={`computer-section-${id}`}
               aria-pressed={section === id}
+              aria-label={isZh ? meta.zh : meta.en}
+              title={isZh ? meta.zh : meta.en}
               onClick={() => selectSection(id)}
               className={cn("relative gap-1 px-2 sm:gap-1.5 sm:px-2.5", phone && "flex-1")}
             >
               <Icon size={12} strokeWidth={1.8} />
-              <span>{isZh ? meta.zh : meta.en}</span>
-              {count ? (
+              {/* Phone: five tabs fit only as icons, the open one with its name */}
+              {!phone || section === id ? <span>{isZh ? meta.zh : meta.en}</span> : null}
+              {count && (!phone || section === id) ? (
                 <span className="font-mono text-[11px] text-foreground-muted">{count}</span>
               ) : null}
               {id === "terminals" && groups.waiting > 0 ? (
@@ -237,6 +243,12 @@ export function PrecisionComputerView({
         isZh={isZh}
         onOpenThread={onOpenThread}
       />
+    );
+  } else if (section === "mcp") {
+    body = (
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
+        <PrecisionMcpServersView isZh={isZh} machines={machines} machineId={machine.id} />
+      </div>
     );
   } else if (section === "browser") {
     body = (

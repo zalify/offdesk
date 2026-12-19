@@ -8,7 +8,7 @@ use crate::CliError;
 pub struct ConfigFile {
     pub url: Option<String>,
     pub token: Option<String>,
-    /// Offdesk Cloud (offdesk.so): its own address and key, for `offdesk cloud`
+    /// Offdesk Cloud: its own address and key, for `offdesk cloud`
     pub cloud: Option<crate::cloud::CloudSection>,
 }
 

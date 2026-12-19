@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { cloudHostLabel } from "@/lib/cloudEndpoints";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { extractClipboardImageFiles } from "@/lib/assistantAttach";
@@ -4381,7 +4382,7 @@ export function NoHubDegradedView({
 // ── D7: LoggedOutCloudCard ────────────────────────────────────────────
 
 export interface LoggedOutCloudCardProps {
-  /** Called when the user clicks "Sign in to offdesk.so". */
+  /** Called when the user clicks "Sign in to Offdesk Cloud". */
   onSignInCloud?: () => void;
   /** Called when the user connects to a self-hosted server URL. */
   onConnectSelfHosted?: (serverUrl: string) => void;
@@ -4424,7 +4425,7 @@ export function LoggedOutCloudCard({
             {isZh ? "连接 OffDesk 云端以同步团队清单" : "Connect OffDesk Cloud for team lists"}
           </CardFrameTitle>
         </div>
-        <Badge variant="mono">offdesk.so</Badge>
+        <Badge variant="mono">{cloudHostLabel()}</Badge>
       </CardFrameHeader>
 
       <CardPanel className="flex flex-col gap-3">
@@ -4443,7 +4444,7 @@ export function LoggedOutCloudCard({
             data-testid="sign-in-offdesk-btn"
             onClick={onSignInCloud}
           >
-            {isZh ? "登录 offdesk.so" : "Sign in to offdesk.so"}
+            {isZh ? "登录 Offdesk Cloud" : "Sign in to Offdesk Cloud"}
           </Button>
 
           <Button

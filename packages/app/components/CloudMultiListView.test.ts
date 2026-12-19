@@ -227,7 +227,7 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
 
     const d7Html = wrapEn(createElement(LoggedOutCloudCard));
     expect(d7Html).toContain('data-testid="logged-out-cloud-card"');
-    expect(d7Html).toContain("Sign in to offdesk.so");
+    expect(d7Html).toContain("Sign in to Offdesk Cloud");
     expect(d7Html).toContain("Connect self-hosted server");
     expect(d7Html).toContain("Local Agents, Files, and Terminal");
   });

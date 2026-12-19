@@ -11,12 +11,13 @@ import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "./queryClient"
 import type { TerminalBot } from "./terminalBotsApi";
 
 /** Sections of the 电脑 (Computer) page; the nav id stays "files". */
-export type ComputerSection = "files" | "terminals" | "browser" | "status";
+export type ComputerSection = "files" | "terminals" | "browser" | "mcp" | "status";
 
 export const COMPUTER_SECTIONS: readonly ComputerSection[] = [
   "files",
   "terminals",
   "browser",
+  "mcp",
   "status",
 ];
 

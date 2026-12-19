@@ -1,4 +1,5 @@
 import type React from "react";
+import { DEFAULT_CLOUD_URL } from "./cloudEndpoints";
 import { matchCloudWebRoute, type CloudWebRoute } from "./cloudWebRouter";
 import { isExternalNavigableUrl, openExternalUrl } from "./openExternalUrl";
 
@@ -6,6 +7,8 @@ const DEFAULT_CLOUD_HOSTS = new Set([
   "offdesk.so",
   "www.offdesk.so",
   "app.offdesk.so",
+  // A private deployment's Cloud (VITE_OFFDESK_CLOUD_URL / __OFFDESK_RUNTIME__.cloudUrl)
+  new URL(DEFAULT_CLOUD_URL).hostname.toLowerCase(),
 ]);
 
 export type CloudDeepLinkTarget =
@@ -121,7 +124,7 @@ export function parseCloudDeepLink(
     // Only treat relative paths as Cloud links when they explicitly match a
     // Cloud page pattern (`/p/<ref>`, `/me/p/<ref>`, `/<org>/p/<ref>`) so local
     // filesystem paths like `/Users/...` are never hijacked.
-    const parsed = new URL(href, "https://app.offdesk.so");
+    const parsed = new URL(href, DEFAULT_CLOUD_URL);
     const route = matchCloudWebRoute(parsed.pathname, parsed.search);
     if (route.kind !== "doc-detail") return null;
     return {

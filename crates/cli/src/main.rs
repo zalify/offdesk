@@ -1661,7 +1661,7 @@ enum Commands {
         #[command(subcommand)]
         action: RunAction,
     },
-    /// Offdesk Cloud (offdesk.so) tasks: read and post comments, with your offdesk.so
+    /// Offdesk Cloud tasks: read and post comments, with your Offdesk Cloud
     /// API key (`offdesk cloud login`). Also installed as `odc`
     Cloud {
         #[command(subcommand)]

@@ -65,13 +65,18 @@ const EMPTY: McpServersSnapshot = { agents: [], checked: false };
 export function PrecisionMcpServersView({
   isZh,
   machines,
+  machineId: fixedMachineId,
 }: {
   isZh: boolean;
   machines: readonly FilesMachineOption[];
+  /** Embedded in the 电脑 page: that page picks the computer, so no picker here. */
+  machineId?: string;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const machine =
-    machines.find((m) => m.id === picked) ?? machines.find((m) => m.online) ?? machines[0] ?? null;
+    machines.find((m) => m.id === (fixedMachineId ?? picked)) ??
+    (fixedMachineId ? null : (machines.find((m) => m.online) ?? machines[0])) ??
+    null;
   const machineId = machine?.id ?? "";
   const queryKey = odkQueryKeys.mcpServers(machineId);
 
@@ -113,7 +118,7 @@ export function PrecisionMcpServersView({
   return (
     <div className="flex flex-col gap-4" data-testid="precision-mcp-servers">
       <div className="flex flex-wrap items-center gap-2">
-        {machines.length > 1 ? (
+        {fixedMachineId ? null : machines.length > 1 ? (
           <Select
             items={machineItems}
             value={machineId}

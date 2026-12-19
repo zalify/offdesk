@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { DEFAULT_CLOUD_URL, USES_OFFDESK_CLOUD } from './cloudEndpoints'
 import {
   isOdkRef,
   type CloudCanvasSummary,
@@ -23,7 +24,7 @@ import {
   type UnifiedTaskStatus,
 } from './cloudDataSource'
 
-export const DEFAULT_CLOUD_BASE_URL = 'https://app.offdesk.so'
+export const DEFAULT_CLOUD_BASE_URL = DEFAULT_CLOUD_URL
 export const CLOUD_CONFIG_STORAGE_KEY = 'offdesk:cloud:config'
 
 export type CloudFetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -284,8 +285,8 @@ export class CloudApiError extends Error {
 
 /**
  * Normalize a Cloud server base URL:
- * - Defaults to `https://app.offdesk.so` when omitted or blank
- * - Migrates legacy `https://offdesk.so` / `https://www.offdesk.so` to `https://app.offdesk.so`
+ * - Defaults to this build's Cloud (`DEFAULT_CLOUD_URL`) when omitted or blank
+ * - With Offdesk's own Cloud, migrates the legacy `https://offdesk.so` / `https://www.offdesk.so`
  * - Prepends `https://` when scheme is omitted
  * - Strips trailing slashes and any redundant `/api/v1` suffix
  */
@@ -301,7 +302,7 @@ export function normalizeCloudBaseUrl(baseUrl?: string | null): string {
     cleaned = cleaned.replace(/\/api\/v1$/i, '').replace(/\/+$/, '')
   }
 
-  if (/^https?:\/\/(?:www\.)?offdesk\.so$/i.test(cleaned)) {
+  if (USES_OFFDESK_CLOUD && /^https?:\/\/(?:www\.)?offdesk\.so$/i.test(cleaned)) {
     return DEFAULT_CLOUD_BASE_URL
   }
 

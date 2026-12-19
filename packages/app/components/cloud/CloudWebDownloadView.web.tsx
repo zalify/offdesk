@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { cloudHostLabel } from "@/lib/cloudEndpoints";
 import { Check, Copy, Download, ExternalLink, Smartphone } from "lucide-react";
 import type {
   CloudReleaseAsset,
@@ -368,7 +369,7 @@ export function CloudWebDownloadView({
                   <CardFrameTitle>{isZh ? "网页版 & Cloud" : "Web & Cloud"}</CardFrameTitle>
                   <Badge variant="warning" size="sm">{isZh ? "邀请制内测" : "Invite-only"}</Badge>
                 </div>
-                <CardFrameDescription>{isZh ? "浏览器直接打开 offdesk.so" : "Open offdesk.so in any browser"}</CardFrameDescription>
+                <CardFrameDescription>{isZh ? `浏览器直接打开 ${cloudHostLabel()}` : `Open ${cloudHostLabel()} in any browser`}</CardFrameDescription>
               </CardFrameHeader>
               <CardPanel className="flex flex-col justify-between gap-4 p-4">
                 <p className="m-0 text-xs leading-relaxed text-muted-foreground">
