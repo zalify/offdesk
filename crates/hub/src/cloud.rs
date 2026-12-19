@@ -13,9 +13,37 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const API: &str = "https://app.offdesk.so";
 const ORIGIN: &str = "http://127.0.0.1:4318";
-const RELAY_DOMAIN: &str = "relay.offdesk.cloud";
+
+/// Offdesk Cloud's address. `OFFDESK_CLOUD_URL` points the hub at a private deployment
+/// (the CLI's `offdesk cloud` reads the same variable).
+pub fn cloud_api() -> &'static str {
+    static API: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    API.get_or_init(|| {
+        env_or("OFFDESK_CLOUD_URL", "https://app.offdesk.so")
+            .trim_end_matches('/')
+            .to_string()
+    })
+}
+
+/// The domain the Cloud's relay hosts live under; `OFFDESK_RELAY_DOMAIN` for a private
+/// deployment.
+fn relay_domain() -> &'static str {
+    static DOMAIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DOMAIN.get_or_init(|| {
+        env_or("OFFDESK_RELAY_DOMAIN", "relay.offdesk.cloud")
+            .trim_matches('.')
+            .to_ascii_lowercase()
+    })
+}
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
 const MAX_RESPONSE: usize = 16 * 1024;
 
 #[derive(Subcommand)]
@@ -127,7 +155,7 @@ fn valid_region(code: &str) -> bool {
 /// `<slug>.relay.offdesk.cloud` → (slug, None); `<slug>.<region>.relay.offdesk.cloud` →
 /// (slug, Some(region)).
 fn relay_host(host: &str) -> Option<(&str, Option<&str>)> {
-    let rest = host.strip_suffix(RELAY_DOMAIN)?.strip_suffix('.')?;
+    let rest = host.strip_suffix(relay_domain())?.strip_suffix('.')?;
     match rest.split_once('.') {
         None => valid_slug(rest).then_some((rest, None)),
         Some((slug, region)) => (valid_slug(slug) && valid_region(region)).then_some((slug, Some(region))),
@@ -140,11 +168,11 @@ impl Relay {
             .collect();
         let route = |r: &RelayRoute, region: &str| {
             r.region == region
-                && r.hostname == format!("{}.{region}.{RELAY_DOMAIN}", self.slug)
+                && r.hostname == format!("{}.{region}.{relay}", self.slug, relay = relay_domain())
                 && r.url == format!("https://{}", r.hostname)
         };
         if !valid_slug(&self.slug)
-            || self.hostname != format!("{}.{RELAY_DOMAIN}", self.slug)
+            || self.hostname != format!("{}.{relay}", self.slug, relay = relay_domain())
             || self.url != format!("https://{}", self.hostname)
             || !regions.iter().all(|r| valid_region(r))
             || self.backup.as_deref() == Some(self.home.as_str())
@@ -173,7 +201,7 @@ impl Regions {
             || !self.regions.iter().all(|r| {
                 valid_region(&r.code)
                     && codes.insert(r.code.as_str())
-                    && r.host == format!("{}.{RELAY_DOMAIN}", r.code)
+                    && r.host == format!("{}.{relay}", r.code, relay = relay_domain())
                     && (1..=40).contains(&r.label.chars().count())
                     && !r.label.chars().any(char::is_control)
             })
@@ -287,25 +315,25 @@ impl LoginStatus {
             || !canonical_id(id)
             || !["pending", "approved", "expired"].contains(&self.state.as_str())
         {
-            return Err("offdesk.so returned an invalid sign-in response".into());
+            return Err("Offdesk Cloud returned an invalid sign-in response".into());
         }
         if let Some(url) = &self.verification_uri {
             let code = self
                 .user_code
                 .as_deref()
-                .ok_or("The offdesk.so sign-in code is missing")?;
+                .ok_or("The Offdesk Cloud sign-in code is missing")?;
             if code.len() != 12
                 || !code
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
-                || url != &format!("{API}/connect?code={code}")
+                || url != &format!("{api}/connect?code={code}", api = cloud_api())
                 || self.interval != Some(5)
                 || self.expires_at.is_none()
             {
-                return Err("offdesk.so returned an unsafe sign-in address".into());
+                return Err("Offdesk Cloud returned an unsafe sign-in address".into());
             }
         } else if self.user_code.is_some() {
-            return Err("The offdesk.so sign-in address is missing".into());
+            return Err("The Offdesk Cloud sign-in address is missing".into());
         }
         Ok(())
     }
@@ -529,7 +557,7 @@ impl Api {
         registration: Option<&Registration>,
         data: Option<serde_json::Value>,
     ) -> Result<T, String> {
-        let mut request = self.client.request(method, format!("{API}{path}"));
+        let mut request = self.client.request(method, format!("{api}{path}", api = cloud_api()));
         if let Some(registration) = registration {
             request = request.bearer_auth(&registration.control_token);
         }
@@ -537,7 +565,7 @@ impl Api {
             request = request.json(&data);
         }
         let response = request.send().await.map_err(|_| {
-            "Could not reach Offdesk (offdesk.so). Retry this operation when the network returns"
+            "Could not reach Offdesk Cloud. Retry this operation when the network returns"
         })?;
         decode_response(response).await
     }
@@ -825,7 +853,7 @@ pub async fn execute(action: &Action, database: &str) -> Result<(), String> {
             "id":registration.id,"control_token":registration.control_token,"hub_public_key":registration.public_key
         }))).await?;
         result.validate(&registration.id)?;
-        if result.state == "pending" && result.verification_uri.is_none() { return Err("The offdesk.so sign-in address is missing".into()); }
+        if result.state == "pending" && result.verification_uri.is_none() { return Err("The Offdesk Cloud sign-in address is missing".into()); }
         println!(
             "{}",
             serde_json::to_string(&result).map_err(|_| "Invalid login response")?
@@ -1137,13 +1165,13 @@ mod tests {
     fn relay(slug: &str, home: &str, backup: Option<&str>) -> Relay {
         let route = |region: &str| RelayRoute {
             region: region.into(),
-            hostname: format!("{slug}.{region}.{RELAY_DOMAIN}"),
-            url: format!("https://{slug}.{region}.{RELAY_DOMAIN}"),
+            hostname: format!("{slug}.{region}.{relay}", relay = relay_domain()),
+            url: format!("https://{slug}.{region}.{relay}", relay = relay_domain()),
         };
         Relay {
             slug: slug.into(),
-            hostname: format!("{slug}.{RELAY_DOMAIN}"),
-            url: format!("https://{slug}.{RELAY_DOMAIN}"),
+            hostname: format!("{slug}.{relay}", relay = relay_domain()),
+            url: format!("https://{slug}.{relay}", relay = relay_domain()),
             home: home.into(),
             backup: backup.map(String::from),
             connect: std::iter::once(home).chain(backup).map(route).collect(),
@@ -1176,7 +1204,7 @@ mod tests {
         assert_eq!(relay_host("a.b.c.relay.offdesk.cloud"), None);
     }
     fn regions() -> Regions {
-        let region = |code: &str, label: &str| RegionInfo { code: code.into(), label: label.into(), host: format!("{code}.{RELAY_DOMAIN}") };
+        let region = |code: &str, label: &str| RegionInfo { code: code.into(), label: label.into(), host: format!("{code}.{relay}", relay = relay_domain()) };
         Regions { regions: vec![region("hk", "Hong Kong"), region("kr", "Seoul"), region("us-west", "Oregon")], default: "hk".into() }
     }
     #[test]
@@ -1190,7 +1218,7 @@ mod tests {
         assert!(r.validate().is_err());
         let mut r = regions();
         r.regions[2].code = "hk".into();
-        r.regions[2].host = format!("hk.{RELAY_DOMAIN}");
+        r.regions[2].host = format!("hk.{relay}", relay = relay_domain());
         assert!(r.validate().is_err());
     }
     #[test]
@@ -1249,7 +1277,7 @@ mod tests {
     #[test]
     fn browser_sign_in_never_opens_a_service_supplied_foreign_url() {
         let id = uuid::Uuid::new_v4().to_string();
-        let mut status = LoginStatus { id:id.clone(), state:"pending".into(), user_code:Some("ABCDEF123456".into()), verification_uri:Some(format!("{API}/connect?code=ABCDEF123456")), expires_at:Some(1), interval:Some(5) };
+        let mut status = LoginStatus { id:id.clone(), state:"pending".into(), user_code:Some("ABCDEF123456".into()), verification_uri:Some(format!("{api}/connect?code=ABCDEF123456", api = cloud_api())), expires_at:Some(1), interval:Some(5) };
         assert!(status.validate(&id).is_ok());
         for url in ["https://evil.example", "https://cloud.offdesk.dev.evil.example/connect", "javascript:alert(1)"] {
             status.verification_uri=Some(url.into()); assert!(status.validate(&id).is_err());

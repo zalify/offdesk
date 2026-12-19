@@ -1,4 +1,4 @@
-//! `offdesk cloud …` (also `odc …`): tasks on Offdesk Cloud (offdesk.so), through its
+//! `offdesk cloud …` (also `odc …`): tasks on Offdesk Cloud, through its
 //! public API (`/api/v1`, an `odk_…` key from Settings › API keys there). This is a
 //! separate service from the hub: its own address and key, in the `[cloud]` table of
 //! config.toml or OFFDESK_CLOUD_URL / OFFDESK_CLOUD_TOKEN, never the hub's url/token.
@@ -28,13 +28,13 @@ pub struct CloudSection {
 
 #[derive(Subcommand)]
 pub enum CloudAction {
-    /// Save an Offdesk Cloud API key (make one in offdesk.so › Settings › API keys).
+    /// Save an Offdesk Cloud API key (make one in Offdesk Cloud › Settings › API keys).
     /// Without --key it asks for it, or reads it from stdin
     Login {
         /// The key, odk_… (or pipe it in, so it stays out of your shell history)
         #[arg(long)]
         key: Option<String>,
-        /// Offdesk Cloud's address, when it isn't https://offdesk.so
+        /// Offdesk Cloud's address, when it isn't https://app.offdesk.so (a private deployment)
         #[arg(long = "cloud-url")]
         cloud_url: Option<String>,
     },
@@ -73,7 +73,7 @@ pub struct CloudConfig {
     pub token: String,
 }
 
-/// Address: env > file > offdesk.so. Key: env > file, else exit 2 pointing at login.
+/// Address: env > file > app.offdesk.so. Key: env > file, else exit 2 pointing at login.
 pub fn resolve(
     env_url: Option<&str>,
     env_token: Option<&str>,
@@ -89,7 +89,7 @@ pub fn resolve(
         .or_else(|| section.and_then(|s| s.token.as_deref()))
         .ok_or_else(|| {
             CliError::Config(
-                "not signed in to Offdesk Cloud — make an API key in offdesk.so › Settings › API keys, \
+                "not signed in to Offdesk Cloud — make an API key in Offdesk Cloud › Settings › API keys, \
                  then run `offdesk cloud login` (or set OFFDESK_CLOUD_TOKEN)"
                     .to_string(),
             )
@@ -148,7 +148,7 @@ pub async fn run(action: CloudAction, file: Option<&ConfigFile>) -> Result<(), C
                 .is_some_and(|s| s.token.is_some());
             if had {
                 save(&path, None, None)?;
-                out_line("Signed out of Offdesk Cloud: the key is removed from this machine (revoke it in offdesk.so › Settings › API keys)");
+                out_line("Signed out of Offdesk Cloud: the key is removed from this machine (revoke it in Offdesk Cloud › Settings › API keys)");
             } else {
                 out_line("No Offdesk Cloud key was saved");
             }
@@ -262,7 +262,7 @@ fn read_key() -> Result<String, CliError> {
         })?;
         return Ok(key);
     }
-    eprint!("Offdesk Cloud API key (offdesk.so › Settings › API keys): ");
+    eprint!("Offdesk Cloud API key (Offdesk Cloud › Settings › API keys): ");
     let _ = std::io::stderr().flush();
     let echo_off = set_echo(false);
     let mut key = String::new();

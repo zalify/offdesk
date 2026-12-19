@@ -5,6 +5,7 @@ import {
   Globe,
   Laptop,
   Lock,
+  Plug,
   SquareTerminal,
 } from "lucide-react";
 import type { AgentBrowserInfo, LocalAgentTaskRecord } from "@offdesk/shared";
@@ -40,6 +41,7 @@ import {
 import { useLiveMachineStats } from "@/lib/liveMetricsStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
+import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
 
 export interface PrecisionComputerViewProps {
   machines: readonly FilesMachineOption[];
@@ -61,6 +63,7 @@ const SECTION_META: Record<
   files: { zh: "文件", en: "Files", icon: FolderOpen },
   terminals: { zh: "终端", en: "Terminals", icon: SquareTerminal },
   browser: { zh: "浏览器", en: "Browser", icon: Globe },
+  mcp: { zh: "MCP", en: "MCP", icon: Plug },
   status: { zh: "状态", en: "Status", icon: Activity },
 };
 
@@ -237,6 +240,12 @@ export function PrecisionComputerView({
         isZh={isZh}
         onOpenThread={onOpenThread}
       />
+    );
+  } else if (section === "mcp") {
+    body = (
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
+        <PrecisionMcpServersView isZh={isZh} machines={machines} machineId={machine.id} />
+      </div>
     );
   } else if (section === "browser") {
     body = (

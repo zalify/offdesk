@@ -165,7 +165,7 @@ export function SecurePairingPanel({
 
         {managed && baseUrl ? (
           <p className="m-0 truncate font-mono text-xs text-muted-foreground" title={baseUrl}>
-            Offdesk (offdesk.so) · {baseUrl}
+            Offdesk Cloud · {baseUrl}
           </p>
         ) : null}
 

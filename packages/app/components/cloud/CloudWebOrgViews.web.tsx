@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { cloudHostLabel } from "@/lib/cloudEndpoints";
 import { Check, Copy, Mail, Settings, Trash2, UserPlus, Users } from "lucide-react";
 import {
   CloudWebApiError,
@@ -448,7 +449,7 @@ export function CloudWebOrgSettingsView({
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-foreground">{isZh ? "专属链接路径" : "URL slug"}</label>
                   <div className="flex items-center gap-2">
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">offdesk.so/</span>
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/</span>
                     <Input
                       value={slug}
                       disabled={!canManage}
@@ -487,7 +488,7 @@ export function CloudWebOrgSettingsView({
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium text-foreground">{team.name}</div>
                       <div className="text-xs text-muted-foreground">
-                        offdesk.so/{orgSlug}/{team.handle} · {team.members} {isZh ? "位成员" : "members"}
+                        {cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle} · {team.members} {isZh ? "位成员" : "members"}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -979,7 +980,7 @@ export function CloudWebTeamSettingsView({
             {team.name} · {isZh ? "空间设置" : "Space settings"}
           </h2>
           <p className="mt-1 mb-0 text-xs text-muted-foreground">
-            offdesk.so/{orgSlug}/{team.handle ?? team.slug}
+            {cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle ?? team.slug}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => onNavigate(`/${orgSlug}/${teamHandle}/members`)}>
@@ -1022,7 +1023,7 @@ export function CloudWebTeamSettingsView({
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-foreground">{isZh ? "空间链接" : "Space URL"}</label>
               <div className="flex items-center gap-2">
-                <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">offdesk.so/{orgSlug}/</span>
+                <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/</span>
                 <Input
                   value={handle}
                   disabled={!canManage}

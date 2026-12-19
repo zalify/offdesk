@@ -6,6 +6,9 @@ export type RuntimeMode = "desktop-hub" | "mobile-hub" | "cloud-web";
 export interface OffdeskRuntimeGlobal {
   mode?: RuntimeMode;
   apiOrigin?: string;
+  /** A private deployment's Cloud and website (see cloudEndpoints.ts). */
+  cloudUrl?: string;
+  siteUrl?: string;
 }
 
 declare global {

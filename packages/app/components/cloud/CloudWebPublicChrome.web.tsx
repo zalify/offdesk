@@ -1,4 +1,5 @@
 import React, { type ReactNode } from "react";
+import { OFFDESK_SITE } from "@/lib/cloudEndpoints";
 import { useI18n } from "@/lib/i18n";
 import { Button, Logo } from "@/components/odk-ui";
 
@@ -34,7 +35,7 @@ export function CloudWebPublicChrome({
         <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
           <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
             <a
-              href={isZh ? "https://offdesk.so/zh" : "https://offdesk.so/"}
+              href={isZh ? `${OFFDESK_SITE}/zh` : `${OFFDESK_SITE}/`}
               className="inline-flex items-center gap-2.5 text-foreground no-underline"
             >
               <Logo size={26} />
@@ -76,10 +77,10 @@ export function CloudWebPublicChrome({
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-5 text-xs text-muted-foreground sm:px-6">
           <div className="flex flex-wrap items-center gap-4">
             <span>{isZh ? "Zalify 出品" : "Made by Zalify"}</span>
-            <a href="https://offdesk.so/privacy" className="text-muted-foreground no-underline hover:text-foreground">
+            <a href={`${OFFDESK_SITE}/privacy`} className="text-muted-foreground no-underline hover:text-foreground">
               {isZh ? "隐私政策" : "Privacy"}
             </a>
-            <a href="https://offdesk.so/terms" className="text-muted-foreground no-underline hover:text-foreground">
+            <a href={`${OFFDESK_SITE}/terms`} className="text-muted-foreground no-underline hover:text-foreground">
               {isZh ? "服务条款" : "Terms"}
             </a>
           </div>

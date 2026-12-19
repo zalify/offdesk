@@ -90,7 +90,7 @@ import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 
 export interface PrecisionWorkbenchProps {
-  /** Whether the user is signed in to offdesk.so (or a self-hosted server). */
+  /** Whether the user is signed in to Offdesk Cloud (or a self-hosted server). */
   cloudSignedIn?: boolean;
   /** Whether a remote or local Hub node is currently connected. */
   hubConnected?: boolean;
