@@ -29,7 +29,9 @@ const RELEASE_FEEDS: [&str; 2] = [
     "https://offdesk.dev/updates/releases.json",
     "https://api.github.com/repos/zalify/offdesk/releases?per_page=30",
 ];
-const REFRESH_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// Releases go out several times a day: a hub that waited 12 hours kept saying it was
+/// up to date for a day behind three releases. Two small GETs an hour is cheap.
+const REFRESH_EVERY: Duration = Duration::from_secs(60 * 60);
 /// After a failed lookup, try again sooner than a successful one.
 const RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 
