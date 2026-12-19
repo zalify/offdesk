@@ -1262,6 +1262,7 @@ export function PrecisionWorkbench({
           onPromoteSpaceToCloud={onPromoteSpaceToCloud}
           cloudTeamMembers={cloudTeamMembers}
           onSelectAgent={onSelectAgent}
+          onAdoptThread={onAdoptThread}
           onHandoffThread={onHandoffThread}
           onSwitchThreadRuntime={onSwitchThreadRuntime}
           onDeleteThread={onDeleteThread}

@@ -23,6 +23,7 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  UserPlus,
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -137,6 +138,7 @@ export interface PrecisionMobileShellProps {
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<void>;
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
+  onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
@@ -216,6 +218,7 @@ export function PrecisionMobileShell({
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
   onSelectAgent,
+  onAdoptThread,
   onHandoffThread,
   onSwitchThreadRuntime,
   onDeleteThread,
@@ -268,7 +271,7 @@ export function PrecisionMobileShell({
 
   const startThreadLongPress = useCallback(
     (rec: LocalAgentTaskRecord, e: React.PointerEvent) => {
-      if (!onDeleteThread && !onHandoffThread) return;
+      if (!onDeleteThread && !onHandoffThread && !onAdoptThread) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       clearLongPress();
       longPressFiredRef.current = false;
@@ -279,7 +282,7 @@ export function PrecisionMobileShell({
         setThreadActionTarget(rec);
       }, 480);
     },
-    [clearLongPress, onDeleteThread, onHandoffThread],
+    [clearLongPress, onAdoptThread, onDeleteThread, onHandoffThread],
   );
 
   const moveThreadLongPress = useCallback(
@@ -1169,7 +1172,7 @@ export function PrecisionMobileShell({
                                   onPointerUp={clearLongPress}
                                   onPointerCancel={clearLongPress}
                                   onContextMenu={(e) => {
-                                    if (!onDeleteThread && !onHandoffThread) return;
+                                    if (!onDeleteThread && !onHandoffThread && !onAdoptThread) return;
                                     e.preventDefault();
                                     clearLongPress();
                                     setThreadActionTarget(rec);
@@ -1252,7 +1255,7 @@ export function PrecisionMobileShell({
                     onPointerUp={clearLongPress}
                     onPointerCancel={clearLongPress}
                     onContextMenu={(e) => {
-                      if (!onDeleteThread && !onHandoffThread) return;
+                      if (!onDeleteThread && !onHandoffThread && !onAdoptThread) return;
                       e.preventDefault();
                       clearLongPress();
                       setThreadActionTarget(rec);
@@ -1398,6 +1401,24 @@ export function PrecisionMobileShell({
               </div>
 
               <div className="flex flex-col gap-1.5">
+                {!targetOwner && onAdoptThread ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="precision-mobile-sheet-adopt-thread-btn"
+                    className="h-10 w-full justify-start gap-2.5"
+                    onClick={() => {
+                      const target = threadActionTarget;
+                      setThreadActionTarget(null);
+                      setDrawerOpen(false);
+                      onAdoptThread(target);
+                    }}
+                  >
+                    <UserPlus size={15} strokeWidth={1.8} />
+                    <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
+                  </Button>
+                ) : null}
+
                 {!targetOwner && onHandoffThread ? (
                   <Button
                     variant="outline"
@@ -2072,7 +2093,7 @@ export function PrecisionMobileShell({
           {showingConversation &&
           activeThread &&
           (onSwitchThreadRuntime ||
-            (!activeAgent && onHandoffThread) ||
+            (!activeAgent && (onAdoptThread || onHandoffThread)) ||
             onDeleteThread) ? (
             <DropdownMenu>
               <MenuTrigger
@@ -2098,6 +2119,15 @@ export function PrecisionMobileShell({
                         {formatRuntimeDisplayName(activeThread.agentKind)}
                       </span>
                     ) : null}
+                  </MenuItem>
+                ) : null}
+                {!activeAgent && onAdoptThread ? (
+                  <MenuItem
+                    data-testid="precision-mobile-header-adopt-thread"
+                    onClick={() => onAdoptThread(activeThread)}
+                  >
+                    <UserPlus size={14} />
+                    <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
                   </MenuItem>
                 ) : null}
                 {!activeAgent && onHandoffThread ? (
