@@ -60,6 +60,7 @@ import {
 } from "@/lib/mobileFormFactor";
 import {
   formatThreadActivityAge,
+  resolveThreadAgent,
   SIDEBAR_THREAD_SORT_STORAGE_KEY,
   sortThreadsByMode,
   type SidebarThreadSortMode,
@@ -514,16 +515,11 @@ export function PrecisionMobileShell({
     return sortedThreads[0] ?? null;
   }, [activeThreadId, sortedThreads]);
 
-  const activeAgent = useMemo(() => {
-    if (activeThread) {
-      const matched = agentByTerminalId.get(activeThread.id);
-      if (matched) return matched;
-    }
-    if (selectedAgentId) {
-      return agents.find((a) => a.id === selectedAgentId) ?? null;
-    }
-    return null;
-  }, [activeThread, agentByTerminalId, agents, selectedAgentId]);
+  const activeAgent = useMemo(
+    () =>
+      resolveThreadAgent(activeThread, agentByTerminalId, agents, selectedAgentId),
+    [activeThread, agentByTerminalId, agents, selectedAgentId],
+  );
 
   const workspaceAgent = useMemo(() => {
     if (selectedAgentId) {

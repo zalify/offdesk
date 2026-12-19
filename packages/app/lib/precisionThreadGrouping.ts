@@ -190,3 +190,19 @@ export function formatThreadActivityAge(
   if (age === "now") return isZh ? "刚刚" : "now";
   return age;
 }
+
+/**
+ * The Agent a conversation belongs to. A conversation shows an Agent only when it is that
+ * Agent's own terminal or session; the last selected Agent is used only when there is no
+ * conversation at all, so a plain conversation never borrows another Agent's name.
+ */
+export function resolveThreadAgent<A extends { id: string }>(
+  activeThread: { id: string } | null,
+  agentByTerminalId: ReadonlyMap<string, A>,
+  agents: readonly A[],
+  selectedAgentId: string | null,
+): A | null {
+  if (activeThread) return agentByTerminalId.get(activeThread.id) ?? null;
+  if (selectedAgentId) return agents.find((a) => a.id === selectedAgentId) ?? null;
+  return null;
+}
