@@ -18,6 +18,7 @@ import {
   Avatar,
   AvatarFallback,
   AvatarImage,
+  ActionChip,
   Badge,
   Button,
   CardFrame,
@@ -104,7 +105,7 @@ function RoleSelector({
         }
       }}
     >
-      <SelectTrigger className="w-28 shrink-0">
+      <SelectTrigger size="sm" className="w-auto min-w-0 shrink-0">
         <SelectValue>{items[value] ?? labels[value]}</SelectValue>
       </SelectTrigger>
       <SelectPopup>
@@ -256,45 +257,36 @@ export function CloudWebOrgPeopleView({
               const isMe = member.userId === currentUserId;
               const allowRemove = isMe || (canManage && (member.role !== "owner" || myRole === "owner"));
               return (
-                <div
-                  key={member.userId}
-                  className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <Avatar className="size-9 shrink-0">
-                      {member.image && <AvatarImage src={member.image} alt={member.name} />}
-                      <AvatarFallback>{initials(member.name, member.email)}</AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">{member.name}</span>
-                        {isMe && <Badge variant="secondary" size="sm">{isZh ? "你" : "You"}</Badge>}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">{member.email}</div>
+                <div key={member.userId} className="flex items-start gap-3 px-4 py-3">
+                  <Avatar className="size-8 shrink-0">
+                    {member.image && <AvatarImage src={member.image} alt={member.name} />}
+                    <AvatarFallback>{initials(member.name, member.email)}</AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">{member.name}</span>
+                      {isMe && <Badge variant="secondary" size="sm">{isZh ? "你" : "You"}</Badge>}
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="truncate text-xs text-muted-foreground">{member.email}</div>
+                    <div className="mt-1.5 flex flex-wrap gap-1">
                       {member.teams.length === 0 ? (
                         <span className="text-xs text-muted-foreground">
                           {isZh ? "暂未加入空间" : "No spaces"}
                         </span>
                       ) : (
                         member.teams.map((t) => (
-                          <Button
+                          <ActionChip
                             key={t.id}
-                            variant="ghost"
-                            size="xs"
-                            className="h-6 px-2 text-xs"
+                            className="h-5 rounded-md px-1.5 text-[11px]"
                             onClick={() => onNavigate(`/${orgSlug}/${t.handle}/members`)}
                           >
                             {t.name}
-                          </Button>
+                          </ActionChip>
                         ))
                       )}
                     </div>
-
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
                     {canManage && !isMe ? (
                       <RoleSelector
                         value={member.role}
@@ -305,9 +297,8 @@ export function CloudWebOrgPeopleView({
                     ) : (
                       <Badge variant="outline" size="sm">{labels[member.role]}</Badge>
                     )}
-
                     {allowRemove && (
-                      <Button variant="ghost" size="xs" onClick={() => void handleRemove(member)}>
+                      <Button variant="outline" size="xs" onClick={() => void handleRemove(member)}>
                         {isMe ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove"}
                       </Button>
                     )}
@@ -828,7 +819,7 @@ export function CloudWebTeamMembersView({
                     )}
                     {isMe ? (
                       <Button
-                        variant="ghost"
+                        variant="outline"
                         size="xs"
                         onClick={async () => {
                           await client.leaveTeam(team.id);
@@ -840,7 +831,7 @@ export function CloudWebTeamMembersView({
                       </Button>
                     ) : canManage && (role !== "owner" || myRole === "owner") ? (
                       <Button
-                        variant="ghost"
+                        variant="outline"
                         size="xs"
                         onClick={() => void client.removeTeamMember(team.id, member.userId).then(load)}
                       >
@@ -1018,7 +1009,7 @@ export function CloudWebTeamSettingsView({
               <label className="text-xs font-medium text-foreground">{isZh ? "空间名称" : "Space name"}</label>
               <Input value={name} disabled={!canManage} maxLength={60} onChange={(e) => setName(e.target.value)} required />
             </div>
-            <div className="space-y-1.5">
+            <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium text-foreground">{isZh ? "任务编号前缀" : "Reference key"}</label>
               <Input
                 value={refKey}
@@ -1031,7 +1022,7 @@ export function CloudWebTeamSettingsView({
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-foreground">{isZh ? "空间链接" : "Space URL"}</label>
               <div className="flex items-center gap-2">
-                <span className="shrink-0 font-mono text-xs text-muted-foreground">offdesk.so/{orgSlug}/</span>
+                <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">offdesk.so/{orgSlug}/</span>
                 <Input
                   value={handle}
                   disabled={!canManage}
