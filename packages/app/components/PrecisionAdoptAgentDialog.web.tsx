@@ -1,5 +1,5 @@
 import React from "react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -11,18 +11,28 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
 } from "@/components/odk-ui";
+
+const DEFAULT_SPACE_SENTINEL = "__default__";
 
 export interface AdoptAgentDialogState {
   record: LocalAgentTaskRecord;
   name: string;
+  handle?: string;
   role: string;
+  spaceId?: string | null;
   saving: boolean;
   error: string | null;
 }
 
 export interface PrecisionAdoptAgentDialogProps {
   state: AdoptAgentDialogState | null;
+  spaces?: readonly SpaceInfo[];
   onChangeState: (
     updater: (prev: AdoptAgentDialogState | null) => AdoptAgentDialogState | null,
   ) => void;
@@ -31,11 +41,20 @@ export interface PrecisionAdoptAgentDialogProps {
 
 export function PrecisionAdoptAgentDialog({
   state,
+  spaces = [],
   onChangeState,
   onSubmit,
 }: PrecisionAdoptAgentDialogProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const selectedSpaceValue = state?.spaceId ?? DEFAULT_SPACE_SENTINEL;
+  const selectedSpaceLabel =
+    selectedSpaceValue === DEFAULT_SPACE_SENTINEL
+      ? isZh
+        ? "默认空间"
+        : "Default Space"
+      : (spaces.find((s) => s.id === selectedSpaceValue)?.name ??
+        (isZh ? "默认空间" : "Default Space"));
 
   return (
     <Dialog
@@ -54,8 +73,8 @@ export function PrecisionAdoptAgentDialog({
             </DialogTitle>
             <DialogDescription>
               {isZh
-                ? "给这位智能体起个名字和职责，之后会固定显示在「智能体」列表中，并拥有独立的人设、规则和长期记忆。"
-                : "Give this Agent a name and role. It will be pinned in your Agents list with its own Soul, Rules, and Memory."}
+                ? "给这位智能体起个名字和 @handle，之后会固定显示在「智能体」列表中，支持在任意对话里 @它 派活，并拥有独立的 SOUL 与长期记忆。"
+                : "Give this Agent a name and @handle. It will be pinned in your Agents list, reachable via @mention from any chat, with its own Soul and Memory."}
             </DialogDescription>
           </DialogHeader>
           <DialogBody>
@@ -67,7 +86,20 @@ export function PrecisionAdoptAgentDialog({
                   prev ? { ...prev, name: e.target.value } : null,
                 )
               }
-              placeholder={isZh ? "名字（例如：专门写合同的）" : "Name"}
+              placeholder={isZh ? "名字（例如：公众号写手）" : "Name (e.g. WeChat Writer)"}
+            />
+            <Input
+              value={state.handle ?? ""}
+              onChange={(e) =>
+                onChangeState((prev) =>
+                  prev ? { ...prev, handle: e.target.value } : null,
+                )
+              }
+              placeholder={
+                isZh
+                  ? "@handle（可选，如 wechat，留空自动生成）"
+                  : "@handle (optional, e.g. wechat)"
+              }
             />
             <Input
               value={state.role}
@@ -85,6 +117,37 @@ export function PrecisionAdoptAgentDialog({
               }}
               placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
             />
+            {spaces.length > 0 ? (
+              <Select
+                value={selectedSpaceValue}
+                onValueChange={(value) => {
+                  if (typeof value !== "string") return;
+                  onChangeState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          spaceId:
+                            value === DEFAULT_SPACE_SENTINEL ? null : value,
+                        }
+                      : null,
+                  );
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={isZh ? "所属空间" : "Space"}>
+                  <SelectValue>{selectedSpaceLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value={DEFAULT_SPACE_SENTINEL}>
+                    {isZh ? "默认空间" : "Default Space"}
+                  </SelectItem>
+                  {spaces.map((space) => (
+                    <SelectItem key={space.id} value={space.id}>
+                      {space.name}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : null}
             {state.error ? (
               <div className="text-[12.5px] text-danger">{state.error}</div>
             ) : null}

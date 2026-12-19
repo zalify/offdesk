@@ -2431,7 +2431,9 @@ export function PrecisionLiveBridge({
             : []
         }
         onSelectAgent={selectAgent}
-        onAdoptThread={openAdoptThread}
+        onAdoptThread={(record) =>
+          openAdoptThread(record, effectiveMentionSpaceId)
+        }
         onHandoffThread={setHandoffTargetThread}
         onSwitchThreadRuntime={setSwitchRuntimeThread}
         onArchiveAgent={archiveAgent}
@@ -2511,6 +2513,7 @@ export function PrecisionLiveBridge({
 
       <PrecisionAdoptAgentDialog
         state={adoptDialog}
+        spaces={hubSpaces}
         onChangeState={setAdoptDialog}
         onSubmit={submitAdoptThread}
       />

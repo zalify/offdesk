@@ -1090,22 +1090,28 @@ export function usePrecisionHubState({
     [setActiveThreadId, taskRefStore],
   );
 
-  const openAdoptThread = useCallback((record: LocalAgentTaskRecord) => {
-    setAdoptDialog({
-      record,
-      name:
-        record.title.replace(/^[^\w\u4e00-\u9fa5]+/, "").slice(0, 32) ||
-        record.ref,
-      role: "",
-      saving: false,
-      error: null,
-    });
-  }, []);
+  const openAdoptThread = useCallback(
+    (record: LocalAgentTaskRecord, defaultSpaceId?: string | null) => {
+      setAdoptDialog({
+        record,
+        name:
+          record.title.replace(/^[^\w\u4e00-\u9fa5]+/, "").slice(0, 32) ||
+          record.ref,
+        handle: "",
+        role: "",
+        spaceId: defaultSpaceId ?? null,
+        saving: false,
+        error: null,
+      });
+    },
+    [],
+  );
 
   const submitAdoptThread = useCallback(async () => {
     if (!adoptDialog || adoptDialog.saving) return;
     const trimmedName = adoptDialog.name.trim();
     if (!trimmedName) return;
+    const cleanedHandle = (adoptDialog.handle ?? "").trim().replace(/^@+/, "");
     setAdoptDialog((prev) =>
       prev ? { ...prev, saving: true, error: null } : null,
     );
@@ -1114,6 +1120,8 @@ export function usePrecisionHubState({
         terminal_id: adoptDialog.record.id,
         name: trimmedName,
         role: adoptDialog.role.trim() || undefined,
+        handle: cleanedHandle || undefined,
+        space_id: adoptDialog.spaceId ?? undefined,
       });
       setHubBots((prev) => [
         created,
