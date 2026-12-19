@@ -204,6 +204,15 @@ function findLastOffsetId(
  *   agent process), where the entire incoming batch ends strictly before the
  *   existing tail AND shares zero IDs with existing messages.
  */
+/**
+ * A prompt as the agent receives it from the Hub (`sanitize_prompt_body`): whitespace runs
+ * collapsed to one space, trimmed, at most 2000 characters. Use it to tell whether a line
+ * in the transcript is a message the app sent.
+ */
+export function typedPromptShape(text: string): string {
+  return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 2000).join("");
+}
+
 export function mergeTranscriptMessages(
   existing: TerminalTranscriptMessage[],
   incoming: TerminalTranscriptMessage[],
@@ -233,15 +242,17 @@ export function mergeTranscriptMessages(
   // incoming user message with the same text (or containing the optimistic
   // prompt when Hub appends a Bot dossier block or a prior PTY buffer was
   // prepended before Enter submitted).
+  // Compared in the shape the Hub types them: one line (newlines and tabs to spaces),
+  // at most 2000 characters. A multi-line message otherwise never matched its own line.
   const incomingUserTexts = incoming
     .filter((m) => m.role === "user")
-    .map((m) => m.text.trim())
+    .map((m) => typedPromptShape(m.text))
     .filter(Boolean);
   const prunedExisting =
     incomingUserTexts.length > 0
       ? existing.filter((m) => {
           if (!m.id.startsWith("optimistic-") || m.role !== "user") return true;
-          const optText = m.text.trim();
+          const optText = typedPromptShape(m.text);
           if (!optText) return true;
           return !incomingUserTexts.some(
             (inc) =>
