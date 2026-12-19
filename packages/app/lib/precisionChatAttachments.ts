@@ -160,3 +160,21 @@ export function remoteFileBlobUrl(file: { data_base64: string; mime: string }): 
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return URL.createObjectURL(new Blob([bytes], { type: file.mime || "application/octet-stream" }));
 }
+
+// ── Messages too long to paste into the agent ───────────────────────────────
+
+/** The Hub/Node paste limit (`MAX_PASTE_CHARS`): longer text goes as a file. */
+export const MAX_PROMPT_CHARS = 20_000;
+
+/** Counted like the Hub does (characters, not UTF-16 units), after trimming. */
+export function isTooLongForPrompt(text: string): boolean {
+  const trimmed = text.trim();
+  // Cheap check first: fewer UTF-16 units than the limit is always fine
+  return trimmed.length > MAX_PROMPT_CHARS && Array.from(trimmed).length > MAX_PROMPT_CHARS;
+}
+
+/** Long text as a Markdown file to attach instead of typing it. */
+export function longTextAsFile(text: string, now = new Date()): File {
+  const stamp = now.toISOString().slice(0, 16).replace(/[-:T]/g, "");
+  return new File([text], `pasted-text-${stamp}.md`, { type: "text/markdown" });
+}

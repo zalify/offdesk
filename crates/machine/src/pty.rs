@@ -747,7 +747,7 @@ impl PtyManager {
         }
         #[cfg(unix)]
         if use_native_pty_backend() {
-            let mut after_text = false;
+            let mut after_text = 0u64;
             for key in keys {
                 if let AgentKey::Choose(label) = key {
                     let screen = crate::pty_daemon::capture_screen(id)
@@ -760,18 +760,21 @@ impl PtyManager {
                         std::thread::sleep(std::time::Duration::from_millis(60));
                     }
                     crate::pty_daemon::write_input(id, b"\r")?;
-                    after_text = false;
+                    after_text = 0;
                     continue;
                 }
                 if let AgentKey::PauseMs(ms) = key {
                     std::thread::sleep(std::time::Duration::from_millis(u64::from(*ms)));
                     continue;
                 }
-                if after_text && matches!(key, AgentKey::Enter) {
-                    std::thread::sleep(std::time::Duration::from_millis(150));
+                if after_text > 0 && matches!(key, AgentKey::Enter) {
+                    std::thread::sleep(std::time::Duration::from_millis(after_text));
                 }
                 match key {
                     AgentKey::Text(text) => crate::pty_daemon::write_input(id, text.as_bytes())?,
+                    AgentKey::Paste(text) => {
+                        crate::pty_daemon::write_input(id, &bracketed_paste(text))?
+                    }
                     AgentKey::Digit(digit) => {
                         let s = digit.to_string();
                         crate::pty_daemon::write_input(id, s.as_bytes())?;
@@ -786,24 +789,31 @@ impl PtyManager {
                     AgentKey::Space => crate::pty_daemon::write_input(id, b" ")?,
                     AgentKey::Choose(_) | AgentKey::PauseMs(_) => unreachable!(),
                 }
-                after_text = matches!(key, AgentKey::Text(_));
+                after_text = settle_ms(key);
             }
             return Ok(());
         }
         let target = format!("{}:0.0", tmux_session_name(id));
-        let mut after_text = false;
+        let mut after_text = 0u64;
         for key in keys {
             if let AgentKey::Choose(label) = key {
                 self.choose(&target, label)?;
-                after_text = false;
+                after_text = 0;
                 continue;
             }
             if let AgentKey::PauseMs(ms) = key {
                 std::thread::sleep(std::time::Duration::from_millis(u64::from(*ms)));
                 continue;
             }
-            if after_text && matches!(key, AgentKey::Enter) {
-                std::thread::sleep(std::time::Duration::from_millis(150));
+            if after_text > 0 && matches!(key, AgentKey::Enter) {
+                std::thread::sleep(std::time::Duration::from_millis(after_text));
+            }
+            if let AgentKey::Paste(text) = key {
+                // paste-buffer -p brackets it when the agent asked for bracketed paste
+                // (Claude, Codex and agy do), -r keeps the line breaks as typed
+                tmux_paste_text(&target, text)?;
+                after_text = settle_ms(key);
+                continue;
             }
             if let AgentKey::Text(text) = key {
                 // Deliver prompt text via tmux load-buffer + paste-buffer -p so
@@ -823,7 +833,7 @@ impl PtyManager {
                         return Err(format!("tmux send-keys failed: {status}"));
                     }
                 }
-                after_text = true;
+                after_text = settle_ms(key);
                 continue;
             }
             let (literal, value) = match key {
@@ -836,7 +846,9 @@ impl PtyManager {
                 AgentKey::Left => (false, "Left".to_string()),
                 AgentKey::Right => (false, "Right".to_string()),
                 AgentKey::Space => (false, "Space".to_string()),
-                AgentKey::Text(_) | AgentKey::Choose(_) | AgentKey::PauseMs(_) => unreachable!(),
+                AgentKey::Text(_) | AgentKey::Paste(_) | AgentKey::Choose(_) | AgentKey::PauseMs(_) => {
+                    unreachable!()
+                }
             };
             let mut args = vec!["-L", tmux_socket(), "send-keys", "-t", &target];
             if literal {
@@ -847,7 +859,7 @@ impl PtyManager {
             if !status.success() {
                 return Err(format!("tmux send-keys failed: {status}"));
             }
-            after_text = false;
+            after_text = 0;
         }
         Ok(())
     }
@@ -2932,6 +2944,28 @@ fn try_sessions_on_socket(socket: &str) -> Result<Vec<String>, String> {
 /// paste mode, and writes raw bytes otherwise. Using a unique buffer name
 /// prevents races across concurrent sends and avoids polluting the user's
 /// default paste buffer stack.
+/// `text` as a bracketed paste (`ESC[200~ … ESC[201~`): the agent takes it as one paste,
+/// line breaks included, instead of typed keys where a line break would send it early.
+/// `AgentKey::Paste` has no other control characters, so it can't end the paste itself.
+fn bracketed_paste(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(text.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
+/// How long to let the agent take in what was just typed before an Enter: a long paste
+/// takes a moment to land (Claude folds it into "[Pasted text]").
+fn settle_ms(key: &offdesk_protocol::AgentKey) -> u64 {
+    use offdesk_protocol::AgentKey;
+    match key {
+        AgentKey::Text(_) => 150,
+        AgentKey::Paste(text) => (150 + text.len() as u64 / 40).min(1_500),
+        _ => 0,
+    }
+}
+
 fn tmux_paste_text(target: &str, text: &str) -> Result<(), String> {
     use std::process::Stdio;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3236,6 +3270,16 @@ pub(crate) fn resolve_cwd(cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_is_bracketed_and_a_long_one_gets_time_to_land() {
+        use offdesk_protocol::AgentKey;
+        assert_eq!(bracketed_paste("a\nb"), b"\x1b[200~a\nb\x1b[201~".to_vec());
+        assert_eq!(settle_ms(&AgentKey::Text("hi".into())), 150);
+        assert_eq!(settle_ms(&AgentKey::Paste("hi".into())), 150);
+        assert_eq!(settle_ms(&AgentKey::Paste("x".repeat(20_000))), 650);
+        assert_eq!(settle_ms(&AgentKey::Enter), 0);
+    }
 
     #[test]
     fn legacy_sessions_file_entries_deserialize_with_no_revive_fields() {

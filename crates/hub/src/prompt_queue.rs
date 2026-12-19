@@ -24,7 +24,55 @@ pub(crate) fn sanitize_prompt_body(body: &str) -> String {
     }
 }
 
+/// The keys that type `body` into an agent and send it. A node that pastes
+/// (`AGENT_PASTE_CAPABILITY`) gets a multi-line or long message as one paste, line breaks
+/// kept, up to `MAX_PASTE_CHARS`; otherwise it is typed as one line
+/// (`sanitize_prompt_body`). `None` when there is nothing to send.
+pub(crate) fn prompt_keys(body: &str, paste: bool) -> Option<Vec<AgentKey>> {
+    let key = if paste {
+        let text: String = body
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| match c {
+                '\r' => '\n',
+                '\n' | '\t' => c,
+                c if c.is_control() => ' ',
+                other => other,
+            })
+            .collect();
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        if text.contains('\n') || text.chars().count() > 2000 {
+            AgentKey::Paste(text.chars().take(offdesk_protocol::MAX_PASTE_CHARS).collect())
+        } else {
+            AgentKey::Text(text.to_string())
+        }
+    } else {
+        let line = sanitize_prompt_body(body);
+        if line.is_empty() {
+            return None;
+        }
+        AgentKey::Text(line)
+    };
+    Some(vec![key, AgentKey::Enter])
+}
+
+/// A message longer than a node can paste: refused up front rather than cut short.
+pub(crate) fn prompt_too_long(body: &str) -> bool {
+    body.trim().chars().count() > offdesk_protocol::MAX_PASTE_CHARS
+}
+
 impl MachineManager {
+    /// `prompt_keys` for a terminal on `machine_id`.
+    pub(crate) async fn prompt_keys_for(&self, machine_id: &str, body: &str) -> Option<Vec<AgentKey>> {
+        let paste = self
+            .machine_supports(machine_id, offdesk_protocol::AGENT_PASTE_CAPABILITY)
+            .await;
+        prompt_keys(body, paste)
+    }
+
     pub async fn find_user_terminal(
         &self,
         user_id: &str,
@@ -111,21 +159,20 @@ impl MachineManager {
             }
         };
 
-        let sanitized = sanitize_prompt_body(&next.body);
-        if sanitized.is_empty() {
+        let Some(keys) = self.prompt_keys_for(machine_id, &next.body).await else {
             if let Ok(conn) = self.db.get() {
                 let _ = db_queue::mark_failed(&conn, user_id, &next.id, "Prompt was empty");
             }
             self.broadcast_prompt_queue(user_id, terminal_id);
             return false;
-        }
+        };
 
         let send_res = self
             .send_to_machine(
                 machine_id,
                 HubToMachine::SendAgentKeys {
                     terminal_id: terminal_id.to_string(),
-                    keys: vec![AgentKey::Text(sanitized), AgentKey::Enter],
+                    keys,
                 },
             )
             .await;
@@ -157,14 +204,22 @@ impl MachineManager {
         body: &str,
         device_id: Option<&str>,
     ) -> Result<TerminalQueueSnapshot, AnswerError> {
-        let sanitized = sanitize_prompt_body(body);
-        if sanitized.is_empty() {
+        if body.trim().is_empty() {
             return Err(AnswerError::BadRequest("Prompt body cannot be empty"));
+        }
+        if prompt_too_long(body) {
+            return Err(AnswerError::BadRequest(
+                "The message is longer than 20,000 characters: send it as a file",
+            ));
         }
         let terminal = self
             .find_user_terminal(user_id, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
+        let keys = self
+            .prompt_keys_for(&terminal.machine_id, body)
+            .await
+            .ok_or(AnswerError::BadRequest("Prompt body cannot be empty"))?;
         let device = device_id.filter(|d| !d.is_empty());
         if !control_action_allowed(
             self.get_controller(user_id, &terminal.machine_id).as_deref(),
@@ -176,7 +231,7 @@ impl MachineManager {
             &terminal.machine_id,
             HubToMachine::SendAgentKeys {
                 terminal_id: terminal.id.clone(),
-                keys: vec![AgentKey::Text(sanitized), AgentKey::Enter],
+                keys,
             },
         )
         .await
@@ -263,10 +318,10 @@ impl MachineManager {
                 .map_err(|_| AnswerError::Internal)?
                 .ok_or(AnswerError::NotFound)?
         };
-        let sanitized = sanitize_prompt_body(&item.body);
-        if sanitized.is_empty() {
-            return Err(AnswerError::BadRequest("Prompt body cannot be empty"));
-        }
+        let keys = self
+            .prompt_keys_for(&terminal.machine_id, &item.body)
+            .await
+            .ok_or(AnswerError::BadRequest("Prompt body cannot be empty"))?;
 
         // Interrupt current turn first
         self.send_to_machine(
@@ -286,7 +341,7 @@ impl MachineManager {
                 &terminal.machine_id,
                 HubToMachine::SendAgentKeys {
                     terminal_id: terminal.id.clone(),
-                    keys: vec![AgentKey::Text(sanitized), AgentKey::Enter],
+                    keys,
                 },
             )
             .await;
@@ -347,5 +402,47 @@ impl MachineManager {
             BrowserEvent::TerminalQueueUpdated(snapshot.clone()),
         );
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prompt_keys, prompt_too_long};
+    use offdesk_protocol::{AgentKey, MAX_PASTE_CHARS};
+
+    #[test]
+    fn a_node_that_pastes_gets_multi_line_and_long_messages_as_written() {
+        assert_eq!(
+            prompt_keys("  打分\r\nq01 9\n\tq02 8  ", true),
+            Some(vec![AgentKey::Paste("打分\nq01 9\n\tq02 8".into()), AgentKey::Enter])
+        );
+        let long = "长".repeat(3000);
+        assert_eq!(prompt_keys(&long, true), Some(vec![AgentKey::Paste(long.clone()), AgentKey::Enter]));
+        // One short line is still typed
+        assert_eq!(prompt_keys("ok", true), Some(vec![AgentKey::Text("ok".into()), AgentKey::Enter]));
+        // Escape sequences can't ride along
+        assert_eq!(
+            prompt_keys("a\n\u{1b}[201~b", true),
+            Some(vec![AgentKey::Paste("a\n [201~b".into()), AgentKey::Enter])
+        );
+        assert_eq!(prompt_keys(" \n ", true), None);
+        for keys in [prompt_keys("a\nb", true), prompt_keys(&long, true)] {
+            assert!(offdesk_protocol::validate_agent_keys(&keys.unwrap()));
+        }
+    }
+
+    #[test]
+    fn an_older_node_still_gets_one_line() {
+        assert_eq!(
+            prompt_keys("打分\nq01 9", false),
+            Some(vec![AgentKey::Text("打分 q01 9".into()), AgentKey::Enter])
+        );
+        assert_eq!(prompt_keys("\n", false), None);
+    }
+
+    #[test]
+    fn a_message_a_node_cannot_paste_is_refused() {
+        assert!(!prompt_too_long(&"x".repeat(MAX_PASTE_CHARS)));
+        assert!(prompt_too_long(&"x".repeat(MAX_PASTE_CHARS + 1)));
     }
 }

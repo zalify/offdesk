@@ -95,6 +95,13 @@ async fn enqueue_prompt(
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Prompt body cannot be empty").into_response());
     }
+    if crate::prompt_queue::prompt_too_long(body) {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The message is longer than 20,000 characters: send it as a file",
+        )
+            .into_response());
+    }
     let Some(terminal) = state
         .manager
         .find_user_terminal(&auth_user.user_id, &terminal_id)
