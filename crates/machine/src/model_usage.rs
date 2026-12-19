@@ -150,7 +150,10 @@ pub fn parse_claude_config(raw: &str) -> Option<ProviderModelUsage> {
             if let Some(limits) = util.get("limits").and_then(Value::as_array) {
                 for lim in limits {
                     let kind = lim.get("kind").and_then(Value::as_str).unwrap_or("");
-                    let is_active = lim.get("is_active").and_then(Value::as_bool).unwrap_or(false);
+                    let is_active = lim
+                        .get("is_active")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     if !is_active && kind != "weekly_all" && kind != "five_hour" {
                         continue;
                     }
@@ -282,7 +285,10 @@ async fn fetch_codex_wham(
 
 pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModelUsage> {
     let root: Value = serde_json::from_str(raw).ok()?;
-    let account = root.get("email").and_then(Value::as_str).map(ToOwned::to_owned);
+    let account = root
+        .get("email")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let plan = root
         .get("plan_type")
         .and_then(Value::as_str)
@@ -292,7 +298,10 @@ pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModel
     if let Some(rl) = root.get("rate_limit") {
         if let Some(p) = rl.get("primary_window").filter(|v| v.is_object()) {
             if let Some(used) = p.get("used_percent").and_then(Value::as_f64) {
-                let win_secs = p.get("limit_window_seconds").and_then(Value::as_i64).unwrap_or(18000);
+                let win_secs = p
+                    .get("limit_window_seconds")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(18000);
                 let win = format_window_secs(win_secs);
                 buckets.push(ModelUsageBucket {
                     id: win.clone(),
@@ -300,13 +309,19 @@ pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModel
                     remaining_percent: round1(100.0 - used),
                     group: None,
                     window: Some(win),
-                    resets_at: p.get("reset_at").and_then(Value::as_i64).and_then(unix_secs_to_iso),
+                    resets_at: p
+                        .get("reset_at")
+                        .and_then(Value::as_i64)
+                        .and_then(unix_secs_to_iso),
                 });
             }
         }
         if let Some(s) = rl.get("secondary_window").filter(|v| v.is_object()) {
             if let Some(used) = s.get("used_percent").and_then(Value::as_f64) {
-                let win_secs = s.get("limit_window_seconds").and_then(Value::as_i64).unwrap_or(604800);
+                let win_secs = s
+                    .get("limit_window_seconds")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(604800);
                 let win = format_window_secs(win_secs);
                 buckets.push(ModelUsageBucket {
                     id: win.clone(),
@@ -314,7 +329,10 @@ pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModel
                     remaining_percent: round1(100.0 - used),
                     group: None,
                     window: Some(win),
-                    resets_at: s.get("reset_at").and_then(Value::as_i64).and_then(unix_secs_to_iso),
+                    resets_at: s
+                        .get("reset_at")
+                        .and_then(Value::as_i64)
+                        .and_then(unix_secs_to_iso),
                 });
             }
         }
@@ -322,7 +340,11 @@ pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModel
 
     let credits_balance = root
         .pointer("/credits/balance")
-        .and_then(|v| v.as_str().map(ToOwned::to_owned).or_else(|| v.as_f64().map(|n| format!("{n:.2}"))))
+        .and_then(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| v.as_f64().map(|n| format!("{n:.2}")))
+        })
         .map(|s| format_credits_balance(&s));
 
     Some(ProviderModelUsage {
@@ -378,7 +400,10 @@ fn read_codex_session_fallback(sessions_dir: &Path) -> Option<ProviderModelUsage
                         remaining_percent: round1(100.0 - used),
                         group: None,
                         window: Some(win),
-                        resets_at: w.get("resets_at").and_then(Value::as_i64).and_then(unix_secs_to_iso),
+                        resets_at: w
+                            .get("resets_at")
+                            .and_then(Value::as_i64)
+                            .and_then(unix_secs_to_iso),
                     });
                 }
             }
@@ -387,7 +412,10 @@ fn read_codex_session_fallback(sessions_dir: &Path) -> Option<ProviderModelUsage
             return Some(ProviderModelUsage {
                 agent: RunAgent::Codex,
                 account: None,
-                plan: rl.get("plan_type").and_then(Value::as_str).map(capitalize_first),
+                plan: rl
+                    .get("plan_type")
+                    .and_then(Value::as_str)
+                    .map(capitalize_first),
                 buckets,
                 credits_balance: None,
                 source: Some("session_log".to_string()),
@@ -471,7 +499,41 @@ async fn collect_antigravity(now_ms: i64) -> Option<ProviderModelUsage> {
         return None;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_agy_usage_json(&stdout, now_ms)
+    let mut usage = parse_agy_usage_json(&stdout, now_ms)?;
+    // `agy usage` carries no identity; `agy login --status` prints
+    // "Signed in as <email> (<method>)." The plan/tier is not exposed by any agy command.
+    usage.account = agy_signed_in_account(&bin).await;
+    Some(usage)
+}
+
+async fn agy_signed_in_account(bin: &Path) -> Option<String> {
+    let output = tokio::time::timeout(
+        CLI_TIMEOUT,
+        tokio::process::Command::new(bin)
+            .args(["login", "--status"])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_agy_login_status(&String::from_utf8_lossy(&output.stdout))
+}
+
+pub fn parse_agy_login_status(raw: &str) -> Option<String> {
+    raw.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Signed in as")?;
+        let rest = rest.trim_start_matches(':').trim();
+        let account = rest
+            .split(" (")
+            .next()
+            .unwrap_or(rest)
+            .trim()
+            .trim_end_matches('.');
+        (!account.is_empty()).then(|| account.to_string())
+    })
 }
 
 pub fn parse_agy_usage_json(raw: &str, now_ms: i64) -> Option<ProviderModelUsage> {
@@ -646,6 +708,23 @@ mod tests {
         assert_eq!(parsed.buckets[0].remaining_percent, 100.0);
         assert_eq!(parsed.buckets[1].id, "7d");
         assert_eq!(parsed.buckets[1].remaining_percent, 88.0);
+    }
+
+    #[test]
+    fn parses_agy_login_status() {
+        assert_eq!(
+            parse_agy_login_status("Signed in as someone@example.com (Google OAuth).\n").as_deref(),
+            Some("someone@example.com")
+        );
+        assert_eq!(
+            parse_agy_login_status("Signed in as someone@example.com.").as_deref(),
+            Some("someone@example.com")
+        );
+        assert_eq!(
+            parse_agy_login_status("Signed in as: someone@example.com").as_deref(),
+            Some("someone@example.com")
+        );
+        assert_eq!(parse_agy_login_status("Not signed in."), None);
     }
 
     #[test]
