@@ -109,17 +109,47 @@ async fn adopt_bot(
     Json(body): Json<AdoptBody>,
 ) -> Result<(StatusCode, Json<TerminalBotView>), ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
-    // Only the owner (UI, no terminal id) may appoint a manager; a Bot actor gets 403
-    // and any other terminal id is `not a bot terminal`.
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    if body.is_manager {
-        terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
-    }
-    // A Bot adopts only as its Space's manager (it just started a worker), into that Space.
-    let space_id = match &actor {
-        Actor::Bot(id) => terminal_bots::check_spawn_actor(&conn, &auth_user.user_id, id, body.space_id.as_deref())
+    // A plain (non-Bot) terminal may promote *itself* into a regular Agent when asked by
+    // the user (e.g. via `promote_to_agent` MCP tool or `offdesk bot adopt`), but may never
+    // appoint itself as a Space manager or adopt a different terminal.
+    let caller_terminal = header_str(&headers, TERMINAL_ID_HEADER)
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let is_self_promote = match caller_terminal {
+        Some(tid) if tid == body.terminal_id.trim() => {
+            terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, tid)
+                .map_err(db_err)?
+                .is_none()
+        }
+        _ => false,
+    };
+
+    let space_id = if is_self_promote {
+        if body.is_manager {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "a terminal cannot promote itself as a Space manager",
+            ));
+        }
+        body.space_id.clone()
+    } else {
+        // Only the user (UI, no terminal id) may appoint a manager; a Bot actor gets 403
+        // and any other terminal id is `not a bot terminal`.
+        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+        if body.is_manager {
+            terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
+        }
+        // A Bot adopts only as its Space's manager (it just started a worker), into that Space.
+        match &actor {
+            Actor::Bot(id) => terminal_bots::check_spawn_actor(
+                &conn,
+                &auth_user.user_id,
+                id,
+                body.space_id.as_deref(),
+            )
             .map_err(bot_err)?,
-        _ => body.space_id.clone(),
+            _ => body.space_id.clone(),
+        }
     };
     let bot = terminal_bots::adopt_terminal(
         &conn,
@@ -1236,13 +1266,61 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, body) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(Some("s-c"), false))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        // A terminal that isn't a Bot's is refused too
-        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t-plain"), Some(adopt(None, false))).await;
+        // A non-Bot terminal cannot adopt a different terminal
+        let (status, _) = call(&state, Method::POST, "/api/terminal-bots", Some("t-other"), Some(adopt(None, false))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         // Into its own Space (named or implied) it works
         let (status, bot) = call(&state, Method::POST, "/api/terminal-bots", Some("t1"), Some(adopt(None, false))).await;
         assert_eq!(status, StatusCode::CREATED, "{bot}");
         assert_eq!((bot["space_id"].as_str(), bot["is_manager"].as_bool()), (Some("s-a"), Some(false)));
+    }
+
+    #[tokio::test]
+    async fn a_plain_terminal_may_self_adopt_but_not_as_manager_or_another_terminal() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "s-blog", "user-a", "Blog", None, None, None, 0).unwrap();
+        }
+        // Cannot adopt a different terminal
+        let (status, _) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            Some("t-plain"),
+            Some(json!({"terminal_id": "t-other", "name": "Other"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Cannot self-adopt as Space manager
+        let (status, _) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            Some("t-plain"),
+            Some(json!({"terminal_id": "t-plain", "name": "WeChat", "is_manager": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Can self-adopt as a regular Agent into a Space
+        let (status, bot) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            Some("t-plain"),
+            Some(json!({
+                "terminal_id": "t-plain",
+                "name": "WeChat Writer",
+                "handle": "wechat",
+                "role": "Write WeChat articles",
+                "space_id": "s-blog"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{bot}");
+        assert_eq!(bot["handle"].as_str(), Some("wechat"));
+        assert_eq!(bot["space_id"].as_str(), Some("s-blog"));
+        assert_eq!(bot["is_manager"].as_bool(), Some(false));
     }
 
     /// Like `call`, but through the merged router so the message routes are reachable.

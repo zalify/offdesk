@@ -56,7 +56,12 @@ history, answer_request to answer what it waits for (an approval with \
 approve, a question with option_id or text, input with text), start_run to \
 start an agent with a first message. Approving runs a command on the user's \
 machine: only approve what the user asked you to, and say what you approved. \
-What you may do depends on the user's token.";
+Permanent Agents (Bots): list_agents lists existing named Agents and their \
+@handles; promote_to_agent turns the current conversation terminal into a \
+permanent named Agent with an @handle, role, optional Space, initial SOUL, \
+and memories so the user can @mention it from any other chat. Only call \
+promote_to_agent when the user explicitly asks to turn a conversation into a \
+permanent Agent. What you may do depends on the user's token.";
 
 // ---------------------------------------------------------------------------
 // Tool results
@@ -360,6 +365,43 @@ pub fn tool_definitions() -> Vec<Value> {
                 &["machine", "agent", "cwd"],
             ),
         ),
+        tool(
+            "list_agents",
+            "List permanent named Agents (Terminal Bots) as JSON: id, name, handle, role, space_id, state, and terminal_id. Use this to check existing @handles or see which Agents can be @mentioned.",
+            schema(
+                json!({
+                    "space": {"type": "string", "description": "Optional Space name, id, or unique prefix (or 'default' for Default Space)"},
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "promote_to_agent",
+            "Promote the current conversation terminal (or an explicit terminal_id) into a permanent named Agent with an @handle, role, optional Space, and optional initial SOUL and memories. Once promoted, the user can @handle this Agent from any other chat. Only call this when the user explicitly asks to turn a conversation into a permanent Agent.",
+            schema(
+                json!({
+                    "name": {"type": "string", "description": "Display name for the Agent (e.g. '公众号写手' or 'WeChat Writer')"},
+                    "handle": {"type": "string", "description": "Unique @handle without spaces (e.g. 'wechat'); auto-derived from name if omitted"},
+                    "role": {"type": "string", "description": "One-line summary of what this Agent is responsible for"},
+                    "space": {"type": "string", "description": "Space name, id, or unique prefix (omit or 'default' for Default Space)"},
+                    "terminal_id": {"type": "string", "description": "Terminal id or unique prefix to promote (defaults to the current conversation's $OFFDESK_TERMINAL_ID)"},
+                    "soul": {"type": "string", "description": "Optional initial SOUL markdown distilled from this conversation (applied immediately)"},
+                    "memories": {
+                        "type": "array",
+                        "description": "Optional key facts/preferences distilled from this conversation to save as long-term memories",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "topic": {"type": "string", "description": "Short topic label (e.g. 'style', 'workflow'); defaults to 'context'"},
+                                "text": {"type": "string", "description": "Concise memory statement"}
+                            },
+                            "required": ["text"]
+                        }
+                    }
+                }),
+                &["name"],
+            ),
+        ),
     ]
 }
 
@@ -526,6 +568,35 @@ struct TakeControlArgs {
 struct WaitControlArgs {
     browser_id: String,
     timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListAgentsArgs {
+    space: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MemoryInput {
+    Plain(String),
+    Structured {
+        topic: Option<String>,
+        text: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromoteToAgentArgs {
+    name: String,
+    handle: Option<String>,
+    role: Option<String>,
+    space: Option<String>,
+    terminal_id: Option<String>,
+    soul: Option<String>,
+    #[serde(default)]
+    memories: Vec<MemoryInput>,
 }
 
 /// An action's text, plus what to do about a dialog it made the page open.
@@ -1029,6 +1100,146 @@ impl Server {
                 })
                 .await
             }
+            "list_agents" => {
+                let a = args!(ListAgentsArgs);
+                self.run(None, |client, _| async move {
+                    let path = if let Some(space) = a.space.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if space.eq_ignore_ascii_case("default") {
+                            "/terminal-bots?unscoped=true".to_string()
+                        } else {
+                            let spaces = client.spaces().await?;
+                            let resolved = crate::commands::spaces::resolve_space(space, &spaces)?;
+                            format!("/terminal-bots?space_id={}", resolved.id)
+                        }
+                    } else {
+                        "/terminal-bots".to_string()
+                    };
+                    let bots: Value = client
+                        .call_bot(reqwest::Method::GET, &path, None, None)
+                        .await?;
+                    ToolResult::ok_json(&bots)
+                })
+                .await
+            }
+            "promote_to_agent" => {
+                let a = args!(PromoteToAgentArgs);
+                let trimmed_name = a.name.trim().to_string();
+                if trimmed_name.is_empty() {
+                    return ToolResult::error("promote_to_agent requires a non-empty `name`");
+                }
+                self.run(None, |client, _| async move {
+                    let env_terminal = std::env::var("OFFDESK_TERMINAL_ID")
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let target_terminal_id = match a
+                        .terminal_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(explicit) => {
+                            let terminals = client.terminals().await?;
+                            let matched = crate::resolve::resolve_prefix(
+                                explicit,
+                                &terminals,
+                                |t| t.id.as_str(),
+                            )?;
+                            matched.id.clone()
+                        }
+                        None => env_terminal.clone().ok_or_else(|| {
+                            CliError::Usage(
+                                "promote_to_agent needs `terminal_id` when OFFDESK_TERMINAL_ID is not set"
+                                    .to_string(),
+                            )
+                        })?,
+                    };
+
+                    let mut body = json!({
+                        "terminal_id": target_terminal_id,
+                        "name": trimmed_name,
+                    });
+                    if let Some(role) = a.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        body["role"] = json!(role);
+                    }
+                    if let Some(handle) = a
+                        .handle
+                        .as_deref()
+                        .map(|s| s.trim().trim_start_matches('@'))
+                        .filter(|s| !s.is_empty())
+                    {
+                        body["handle"] = json!(handle);
+                    }
+                    if let Some(space) = a.space.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !space.eq_ignore_ascii_case("default") {
+                            let spaces = client.spaces().await?;
+                            let resolved = crate::commands::spaces::resolve_space(space, &spaces)?;
+                            body["space_id"] = json!(resolved.id);
+                        }
+                    }
+
+                    let actor_terminal = env_terminal.as_deref().or(Some(target_terminal_id.as_str()));
+                    let bot: Value = client
+                        .call_bot(reqwest::Method::POST, "/terminal-bots", Some(&body), actor_terminal)
+                        .await?;
+                    let bot_id = bot["id"].as_str().unwrap_or_default().to_string();
+                    let bot_handle = bot["handle"].as_str().unwrap_or_default().to_string();
+
+                    let mut soul_saved = false;
+                    if let Some(soul) = a.soul.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if !bot_id.is_empty() {
+                            let _: Value = client
+                                .call_bot(
+                                    reqwest::Method::POST,
+                                    &format!("/terminal-bots/{bot_id}/soul/propose"),
+                                    Some(&json!({ "text": soul })),
+                                    Some(target_terminal_id.as_str()),
+                                )
+                                .await?;
+                            soul_saved = true;
+                        }
+                    }
+
+                    let mut memories_saved = 0usize;
+                    if !bot_id.is_empty() {
+                        for mem in a.memories {
+                            let (topic, text) = match mem {
+                                MemoryInput::Plain(text) => ("context".to_string(), text),
+                                MemoryInput::Structured { topic, text } => (
+                                    topic
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("context")
+                                        .to_string(),
+                                    text,
+                                ),
+                            };
+                            let text = text.trim();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            let _: Value = client
+                                .call_bot(
+                                    reqwest::Method::POST,
+                                    &format!("/terminal-bots/{bot_id}/memories"),
+                                    Some(&json!({ "topic": topic, "text": text })),
+                                    Some(target_terminal_id.as_str()),
+                                )
+                                .await?;
+                            memories_saved += 1;
+                        }
+                    }
+
+                    ToolResult::ok_json(&json!({
+                        "agent": bot,
+                        "mention": if bot_handle.is_empty() { Value::Null } else { json!(format!("@{bot_handle}")) },
+                        "soul_saved": soul_saved,
+                        "memories_saved": memories_saved,
+                    }))
+                })
+                .await
+            }
             _ => unreachable!("checked against tool_definitions"),
         }
     }
@@ -1226,6 +1437,8 @@ mod tests {
                 "get_run",
                 "answer_request",
                 "start_run",
+                "list_agents",
+                "promote_to_agent",
             ]
         );
         for tool in tools {
@@ -1286,6 +1499,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(no_name["error"]["code"], -32602);
+
+        let blank_agent = call(&s, "promote_to_agent", json!({"name": "   "})).await;
+        assert_eq!(blank_agent["result"]["isError"], true);
+        assert!(blank_agent["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("non-empty"));
     }
 
     #[tokio::test]
