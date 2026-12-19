@@ -149,7 +149,7 @@ export function PrecisionFileToolbar({
         {/* Spacious Up + Breadcrumbs */}
         <div
           data-testid="files-breadcrumbs"
-          className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto font-mono text-[12px] text-foreground-muted"
+          className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden font-mono text-[12px] text-foreground-muted"
         >
           <IconButton
             variant="ghost"

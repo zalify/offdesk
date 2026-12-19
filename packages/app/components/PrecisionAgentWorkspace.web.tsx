@@ -384,7 +384,7 @@ export function PrecisionAgentWorkspace({
             </div>
           ) : null}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-hidden">
             <Tabs
               value={activeTab}
               onValueChange={(v) => setActiveTab(v as AgentWorkspaceTab)}

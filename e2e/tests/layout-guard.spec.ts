@@ -90,6 +90,13 @@ function buildMockFixture() {
   const spaces = [
     { id: "sp-odk", name: "ODK", color: "#2563eb", created_at: nowSec - 86400 },
     { id: "sp-zalify", name: "Zalify", color: "#16a34a", created_at: nowSec - 86400 },
+    // A real org has about this many; eight rows overflowed the old 220px list by a few px.
+    ...["Mogiu", "adsbuddy", "Canvas", "Growth", "Videos", "广告运营"].map((name, i) => ({
+      id: `sp-extra-${i}`,
+      name,
+      color: "#ea580c",
+      created_at: nowSec - 86400 + i,
+    })),
   ];
 
   const bots = [
@@ -126,12 +133,32 @@ function buildMockFixture() {
     },
   ];
 
+  // Same shape as DraftInfo (packages/shared/src/contracts.ts)
   const drafts = [
+    {
+      id: "draft-canvas",
+      title: "画布线稿：设置页",
+      content: "# 画布线稿\n\n```html\n<div style=\"padding:24px;font:14px sans-serif\">Settings wireframe</div>\n```\n",
+      status: "active",
+      user_id: "u1",
+      project_group: "ODK",
+      source_terminal_id: null,
+      pinned: false,
+      archived: false,
+      tags: [],
+      created_at: nowSec - 3600,
+      updated_at: nowSec - 60,
+    },
     {
       id: "draft-1",
       title: "ODK 对比 Offdesk Cloud 功能与 UI 差距清单",
-      body: "# ODK 对比 Offdesk Cloud\n\n## 核心结论\n- 任务详情已对齐\n- 附件支持应用内预览",
+      content: "# ODK 对比 Offdesk Cloud\n\n## 核心结论\n- 任务详情已对齐\n- 附件支持应用内预览",
       status: "active",
+      user_id: "u1",
+      project_group: "ODK",
+      source_terminal_id: null,
+      pinned: false,
+      archived: false,
       tags: ["PRD"],
       created_at: nowSec - 7200,
       updated_at: nowSec - 600,
@@ -207,6 +234,8 @@ async function setupApiMocks(page: Page) {
     }
     if (
       p.includes("/comments") ||
+      p.includes("/history") ||
+      p.includes("/versions") ||
       p.includes("/channels") ||
       p.includes("/vault") ||
       p.includes("/devices") ||
@@ -227,7 +256,8 @@ interface LayoutFinding {
     | "UNINTENDED_H_SCROLLBAR"
     | "CLIPPED_CONTROL"
     | "CRUSHED_INPUT"
-    | "OVERLAPPING_CONTROLS";
+    | "OVERLAPPING_CONTROLS"
+    | "NEAR_MISS_SCROLL";
   state: string;
   detail: string;
 }
@@ -339,6 +369,34 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
       }
     }
 
+    // 4. Near-miss scroll: a box whose content is only a few px bigger than it
+    //    scrolls (and rubber-bands) under a finger, so the whole control wobbles.
+    //    Typical causes: a max-h list a row-gap too short, or overflow-x-auto on a
+    //    toolbar (which makes overflow-y auto too). Real scroll areas overflow by more.
+    const nearMissSeen = new Set<Element>();
+    for (const el of containers) {
+      if (nearMissSeen.has(el) || !isVisible(el)) continue;
+      const style = window.getComputedStyle(el);
+      for (const axis of ["x", "y"] as const) {
+        const overflow = axis === "x" ? style.overflowX : style.overflowY;
+        if (overflow !== "auto" && overflow !== "scroll") continue;
+        // A tab strip that scrolls sideways is meant to: those px reveal a clipped tab.
+        if (axis === "x" && el.querySelector("[role='tablist']")) continue;
+        const diff =
+          axis === "x" ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
+        const size = axis === "x" ? el.clientWidth : el.clientHeight;
+        if (diff >= 2 && diff <= 16 && size > 0 && size < 480) {
+          nearMissSeen.add(el);
+          findings.push({
+            type: "NEAR_MISS_SCROLL",
+            state: label,
+            detail: `${describeEl(el)} overflow${axis.toUpperCase()}=${overflow} scrolls by only ${Math.round(diff)}px (box ${Math.round(size)}px): it wobbles on touch`,
+          });
+          break;
+        }
+      }
+    }
+
     // 3. Interactive controls: clipped horizontally, crushed inputs, or visually overlapping
     const interactives = document.querySelectorAll(
       "button, a, input, select, [role='button'], [role='tab']",
@@ -444,11 +502,26 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(250);
 
+    // Space switcher inside the drawer (opened with a space selected)
+    await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
+    await page.waitForTimeout(350);
+    const drawerSwitcher = page
+      .locator('[data-testid="precision-mobile-drawer-space-switcher"] button')
+      .first();
+    await expect(drawerSwitcher).toBeVisible();
+    await drawerSwitcher.click();
+    await page.waitForTimeout(300);
+    allFindings.push(...(await auditLayout(page, "phone/space-switcher")));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(250);
+
     // Visit primary bottom tabs
     for (const [nav, labelRe] of [
       ["bots", /^(Agents|智能体)$/i],
       ["tasks", /^(Tasks|任务)$/i],
-      ["files", /^(Files|文件)$/i],
+      ["files", /^(Computer|电脑)$/i],
     ] as const) {
       const btn = page.getByRole("button", { name: labelRe }).first();
       if (await btn.isVisible().catch(() => false)) {
@@ -487,6 +560,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
     }
 
+    // Canvas view and its floating controls
+    await page.locator('[data-testid="precision-nav-docs"]').first().click();
+    await page.waitForTimeout(400);
+    await page.getByText("画布线稿：设置页").first().click();
+    await page.waitForTimeout(400);
+    await page.getByRole("button", { name: /^(画布|Canvas)$/ }).first().click();
+    await page.waitForTimeout(600);
+    await expect(page.locator('[aria-label="缩小"], [aria-label="Zoom out"]').first()).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "foldable/doc-canvas")));
+
     await context.close();
     expect(allFindings).toEqual([]);
   });
@@ -513,6 +596,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.waitForTimeout(250);
       allFindings.push(...(await auditLayout(page, "desktop/sidebar-grouped")));
     }
+
+    await page.locator('[data-testid="precision-org-space-switcher"]').first().click();
+    await page.waitForTimeout(300);
+    allFindings.push(...(await auditLayout(page, "desktop/space-switcher")));
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
 
     for (const nav of ["bots", "tasks", "files", "settings"] as const) {
       const btn = page.locator(`[data-testid="precision-nav-${nav}"]`).first();

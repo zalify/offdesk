@@ -804,7 +804,7 @@ export function PrecisionMobileShell({
                 {isZh ? "旗下空间（Spaces）" : "Spaces"}
               </div>
               {unifiedSpaces.length > 0 ? (
-                <div className="flex max-h-[220px] flex-col gap-0.5 overflow-y-auto">
+                <div className="flex flex-col gap-0.5">
                   {unifiedSpaces.map((sp) => {
                     const isSelected = activeOfficeSpaceId === sp.id;
                     return (
@@ -1801,6 +1801,7 @@ export function PrecisionMobileShell({
                   variant="ghost"
                   size="icon-lg"
                   active={current}
+                  data-testid={`precision-nav-${id}`}
                   onClick={() => handleSelectNav(id)}
                   aria-label={label}
                   title={label}
@@ -2405,6 +2406,7 @@ export function PrecisionMobileShell({
             return (
               <UnstyledAction
                 key={id}
+                data-testid={`precision-nav-${id}`}
                 onClick={() => handleSelectNav(id)}
                 className={cn(
                   "flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium",
