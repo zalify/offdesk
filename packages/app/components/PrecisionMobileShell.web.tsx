@@ -2481,7 +2481,7 @@ export function PrecisionMobileShell({
               : "pb-[max(10px,env(safe-area-inset-bottom))]",
           )}
         >
-          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
+          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-sidebar/90 px-1 py-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl">
             {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeNav === id;
               return (
@@ -2492,16 +2492,20 @@ export function PrecisionMobileShell({
                   aria-current={active ? "page" : undefined}
                   onClick={() => handleSelectNav(id)}
                   className={cn(
-                    "flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
-                    active
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
+                    "flex h-[52px] min-w-0 flex-col items-center justify-center gap-1 text-[11px] leading-none font-medium transition-colors",
+                    active ? "text-foreground" : "text-foreground-muted hover:text-foreground",
                   )}
                 >
+                  {/* Same chip as the foldable rail: only the icon is lifted. */}
                   <span
-                    className={cn("flex size-5 items-center justify-center", active && "text-primary")}
+                    className={cn(
+                      "flex h-8 w-11 items-center justify-center rounded-xl border transition-colors",
+                      active
+                        ? "border-border-outline bg-surface text-brand shadow-xs"
+                        : "border-transparent",
+                    )}
                   >
-                    <Icon size={19} strokeWidth={active ? 2 : 1.75} />
+                    <Icon size={18} strokeWidth={1.8} />
                   </span>
                   <span className="max-w-full truncate px-1">{label}</span>
                 </UnstyledAction>
