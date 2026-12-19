@@ -28,6 +28,7 @@ import {
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import type { ThreadForkMap } from "@/lib/threadForks";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
@@ -365,6 +366,8 @@ export interface PrecisionDesktopShellProps {
   agents?: readonly PrecisionAgentMember[];
   /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  /** Temporary engine-switch links (child → parent) used to nest chats. */
+  threadForks?: ThreadForkMap;
   /** Hub Spaces for isolating agents by project (e.g. ODK, Zalify). */
   spaces?: readonly SpaceInfo[];
   /** Unified local + Offdesk Cloud spaces (Org → Spaces). */
@@ -485,6 +488,7 @@ export function PrecisionDesktopShell({
   onNewAgent,
   agents = [],
   threadLiveActivityById,
+  threadForks,
   spaces = [],
   unifiedSpaces = [],
   orgName,
@@ -1034,6 +1038,7 @@ export function PrecisionDesktopShell({
         }}
         agentByTerminalId={agentByTerminalId}
         threadLiveActivityById={threadLiveActivityById}
+        threadForks={threadForks}
         activeThread={activeThread}
         regularThreads={regularThreads}
         formatThreadRef={formatThreadDisplayRef}

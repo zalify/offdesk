@@ -55,6 +55,11 @@ import {
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
+  saveThreadForkLink,
+  stripRuntimeSuffix,
+  useThreadForkLinks,
+} from "@/lib/threadForks";
+import {
   buildMentionDispatchPrompt,
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
@@ -512,6 +517,7 @@ export function PrecisionLiveBridge({
   );
 
   const hubConnected = relayStatus.mode !== "offline";
+  const threadForks = useThreadForkLinks(hubConnected);
 
   // Sync Offdesk Cloud credentials across all devices paired to the same Hub
   // via Hub per-user settings (`cloud.config`). Signing in on Mac/Desktop
@@ -1878,7 +1884,8 @@ export function PrecisionLiveBridge({
         isZh,
       });
 
-      const baseTitle = (thread.title || "").trim() || targetLabel;
+      let forkChildId: string | null = null;
+      const baseTitle = stripRuntimeSuffix(thread.title || "") || targetLabel;
       const nextTitle = baseTitle.includes(targetLabel)
         ? baseTitle
         : `${baseTitle} (${targetLabel})`;
@@ -1898,6 +1905,7 @@ export function PrecisionLiveBridge({
           engineOverride: options.agent,
         });
         seedOptimisticTurn(created.id, handoff.prompt);
+        forkChildId = created.id;
       } else {
         const deviceId = getDeviceId();
         try {
@@ -1943,6 +1951,17 @@ export function PrecisionLiveBridge({
         );
         seedOptimisticTurn(term.id, handoff.prompt);
         setActiveThreadId(term.id);
+        forkChildId = term.id;
+      }
+
+      // Nest the continuation under the conversation it came from (Hub settings,
+      // shared by every device paired to this Hub).
+      if (forkChildId && forkChildId !== thread.id) {
+        void saveThreadForkLink(forkChildId, {
+          parentId: thread.id,
+          agent: options.agent,
+          at: Date.now(),
+        }).catch(() => {});
       }
 
       showNotice(
@@ -2411,6 +2430,7 @@ export function PrecisionLiveBridge({
         }}
         agents={agentMembers}
         threadLiveActivityById={threadLiveActivityById}
+        threadForks={threadForks}
         spaces={hubSpaces}
         unifiedSpaces={unifiedSpaces}
         orgName={activeOrgName}

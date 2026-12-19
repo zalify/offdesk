@@ -18,6 +18,7 @@ import {
 import { CloudMigrationBanner } from "./CloudMigrationBanner.web";
 import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import type { ThreadForkMap } from "@/lib/threadForks";
 import { useTheme } from "@/lib/theme";
 import {
   PrecisionDesktopShell,
@@ -115,6 +116,8 @@ export interface PrecisionWorkbenchProps {
   agents?: readonly PrecisionAgentMember[];
   /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  /** Temporary engine-switch links (child → parent) used to nest chats. */
+  threadForks?: ThreadForkMap;
   /** Hub Spaces for isolating agents by project. */
   spaces?: readonly SpaceInfo[];
   /** Unified local + Offdesk Cloud spaces (Org → Spaces). */
@@ -315,6 +318,7 @@ export function PrecisionWorkbench({
   onNewAgent,
   agents,
   threadLiveActivityById,
+  threadForks,
   spaces,
   unifiedSpaces = [],
   orgName,
@@ -1245,6 +1249,7 @@ export function PrecisionWorkbench({
           onNewAgent={onNewAgent}
           agents={agents}
           threadLiveActivityById={threadLiveActivityById}
+          threadForks={threadForks}
           spaces={spaces}
           unifiedSpaces={unifiedSpaces}
           orgName={orgName}
@@ -1295,6 +1300,7 @@ export function PrecisionWorkbench({
         onNewAgent={onNewAgent}
         agents={agents}
         threadLiveActivityById={threadLiveActivityById}
+        threadForks={threadForks}
         spaces={spaces}
         unifiedSpaces={unifiedSpaces}
         orgName={orgName}

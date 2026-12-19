@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import {
+  forkChildRowClass,
+  formatForkRowLabel,
+  nestForkedThreads,
+  parseThreadForkSettings,
+  resolveThreadParents,
+  stripRuntimeSuffix,
+} from "./threadForks";
+
+function rec(
+  id: string,
+  title: string,
+  createdAt: number,
+  updatedAt = createdAt,
+  agentKind = "claude",
+): LocalAgentTaskRecord {
+  return {
+    id,
+    ref: `ODK-${createdAt}`,
+    title,
+    cwd: "/work/repo",
+    machineId: "m1",
+    agentKind,
+    status: "in-progress",
+    createdAt,
+    updatedAt,
+  };
+}
+
+describe("parseThreadForkSettings", () => {
+  it("reads thread.fork.* keys and skips malformed or self links", () => {
+    const map = parseThreadForkSettings({
+      "thread.fork.c1": JSON.stringify({ parentId: "p1", agent: "claude", at: 5 }),
+      "thread.fork.c2": "not json",
+      "thread.fork.c3": JSON.stringify({ parentId: "c3" }),
+      "cloud.config": "{}",
+    });
+    expect([...map.keys()]).toEqual(["c1"]);
+    expect(map.get("c1")).toEqual({ parentId: "p1", agent: "claude", at: 5 });
+  });
+});
+
+describe("resolveThreadParents", () => {
+  it("uses explicit Hub links and collapses chains to the root", () => {
+    const threads = [rec("p", "OFF-179 设计", 1), rec("a", "x", 2), rec("b", "y", 3)];
+    const forks = new Map([
+      ["a", { parentId: "p" }],
+      ["b", { parentId: "a" }],
+    ]);
+    const parents = resolveThreadParents(threads, forks);
+    expect(parents.get("a")).toBe("p");
+    expect(parents.get("b")).toBe("p");
+    expect(parents.has("p")).toBe(false);
+  });
+
+  it("falls back to the ` (Engine)` title suffix for forks saved before links", () => {
+    const threads = [
+      rec("orig", "✦ OFF-179 设计 Bot", 1, 1, "antigravity"),
+      rec("fork1", "OFF-179 设计 Bot (Claude Code)", 2),
+      rec("other", "Unrelated (Codex)", 3, 3, "codex"),
+    ];
+    const parents = resolveThreadParents(threads, new Map());
+    expect(parents.get("fork1")).toBe("orig");
+    expect(parents.has("other")).toBe(false);
+  });
+
+  it("ignores links whose parent is gone", () => {
+    const threads = [rec("a", "x", 2)];
+    const parents = resolveThreadParents(threads, new Map([["a", { parentId: "gone" }]]));
+    expect(parents.size).toBe(0);
+  });
+});
+
+describe("nestForkedThreads", () => {
+  it("puts forks under their parent at the family's highest position", () => {
+    const ordered = [
+      rec("fork", "t (Claude Code)", 3),
+      rec("x", "x", 2),
+      rec("p", "t", 1),
+    ];
+    const rows = nestForkedThreads(ordered, new Map([["fork", "p"]]));
+    expect(rows.map((r) => [r.record.id, r.depth, r.isLastChild])).toEqual([
+      ["p", 0, false],
+      ["fork", 1, true],
+      ["x", 0, false],
+    ]);
+  });
+
+  it("keeps a fork top-level when its parent is not in the list", () => {
+    const rows = nestForkedThreads([rec("fork", "t", 1)], new Map([["fork", "p"]]));
+    expect(rows).toEqual([{ record: expect.objectContaining({ id: "fork" }), depth: 0, isLastChild: false }]);
+  });
+});
+
+describe("labels and classes", () => {
+  it("labels forks by engine and strips the suffix", () => {
+    expect(stripRuntimeSuffix("✳ OFF-1 Fix (Codex)")).toBe("OFF-1 Fix");
+    expect(formatForkRowLabel({ title: "a (Codex)", agentKind: "claude" }, true)).toBe(
+      "Codex · 临时切换",
+    );
+    expect(formatForkRowLabel({ title: "a", agentKind: "claude" }, false)).toBe(
+      "Claude Code · temporary switch",
+    );
+  });
+
+  it("stops the guide line midway on the last child", () => {
+    expect(forkChildRowClass(true)).toContain("before:h-[calc(50%+3px)]");
+    expect(forkChildRowClass(false)).toContain("before:bottom-[-3px]");
+  });
+});
