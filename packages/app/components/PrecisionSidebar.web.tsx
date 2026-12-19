@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
+import { useCloudInvitations } from "@/lib/cloudInvitations";
 import {
   CheckSquare,
   ChevronDown,
@@ -276,6 +277,8 @@ export function PrecisionSidebar({
 }: PrecisionSidebarProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
+  // Space invitations waiting: a dot on Settings
+  const settingsAttention = useCloudInvitations().length > 0;
 
   const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -1709,6 +1712,13 @@ export function PrecisionSidebar({
             }}
           >
             <Settings size={14} strokeWidth={1.8} />
+            {settingsAttention ? (
+              <span
+                aria-hidden="true"
+                data-testid="precision-nav-settings-dot"
+                className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-brand"
+              />
+            ) : null}
           </IconButton>
         </div>
       </aside>

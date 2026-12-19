@@ -109,6 +109,7 @@ import {
   type CloudTeamMember,
 } from "@/lib/cloudClient";
 import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
+import { clearCloudInvitations, useCloudInvitationsSync } from "@/lib/cloudInvitations";
 import { migrateLocalDataToCloud } from "@/lib/cloudMigration";
 import { cn } from "@/lib/cn";
 import {
@@ -544,6 +545,12 @@ export function PrecisionLiveBridge({
     () => mergeSideChats(threadForkLinks, hubSnapshot?.side_chats),
     [threadForkLinks, hubSnapshot?.side_chats],
   );
+
+  // Space invitations waiting for this person (Settings → Space 邀请, and a dot on Settings)
+  useCloudInvitationsSync(cloudWorkspace.status === "connected");
+  useEffect(() => {
+    if (cloudWorkspace.status === "logged-out") clearCloudInvitations();
+  }, [cloudWorkspace.status]);
 
   // The Cloud sign-in lives in the Hub (per-user setting `cloud.config`), never in this
   // browser's storage: signing in on one device signs in every device paired to the Hub.

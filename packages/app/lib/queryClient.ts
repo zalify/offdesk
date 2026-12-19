@@ -28,6 +28,7 @@ export const odkQueryKeys = {
   hubBots: () => ["odk", "hub", "bots"] as const,
   hubSpaces: () => ["odk", "hub", "spaces"] as const,
   hubBotAsks: () => ["odk", "hub", "bot-asks"] as const,
+  cloudInvitations: () => ["odk", "cloud", "my-invitations"] as const,
   taskAiSettings: () => ["odk", "hub", "task-ai-settings"] as const,
   workspaceLogos: () => ["odk", "hub", "workspace-logos"] as const,
   threadForks: () => ["odk", "hub", "thread-forks"] as const,

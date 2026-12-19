@@ -37,4 +37,12 @@ describe("settings sections", () => {
     expect(settingsSectionForCloudPath("/")).toBeNull();
     expect(settingsSectionForCloudPath("/zalify/odk")).toBeNull();
   });
+  it("puts waiting Space invitations first", () => {
+    expect(visibleSettingsGroups({ signedIn: true, hasOrg: false, hasTeam: false, invitations: 2 })[0]?.sections[0]).toBe(
+      "space-invites",
+    );
+    expect(visibleSettingsGroups({ signedIn: true, hasOrg: false, hasTeam: false, invitations: 0 })[0]?.sections).not.toContain(
+      "space-invites",
+    );
+  });
 });

@@ -40,6 +40,7 @@ import {
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import { useCloudInvitations } from "@/lib/cloudInvitations";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   EMPTY_THREAD_FORKS,
@@ -271,6 +272,8 @@ export function PrecisionMobileShell({
 
   // Unified navigation, stage, and selected-agent state in Zustand (`useOdkUiStore`)
   const activeNav = useOdkUiStore((s) => s.activeNav);
+  // Space invitations waiting: a dot on Settings
+  const settingsAttention = useCloudInvitations().length > 0;
   const setActiveNav = useOdkUiStore((s) => s.setActiveNav);
   const activeStageTab = useOdkUiStore((s) => s.activeStageTab);
   const setActiveStageTab = useOdkUiStore((s) => s.setActiveStageTab);
@@ -694,6 +697,13 @@ export function PrecisionMobileShell({
               aria-label={isZh ? "设置" : "Settings"}
             >
               <Settings size={16} strokeWidth={1.8} />
+            {settingsAttention ? (
+              <span
+                aria-hidden="true"
+                data-testid="precision-nav-settings-dot"
+                className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-brand"
+              />
+            ) : null}
             </IconButton>
             <IconButton
               variant="ghost"
@@ -1850,6 +1860,12 @@ export function PrecisionMobileShell({
             )}
           >
             <Settings size={17} strokeWidth={1.8} />
+            {settingsAttention ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand"
+              />
+            ) : null}
           </IconButton>
         </aside>
 
