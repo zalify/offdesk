@@ -751,6 +751,7 @@ fn install_skill_in_home(home: &Path, version: &str, force: bool) -> Result<Vec<
 
     std::fs::create_dir_all(&canonical_dir)
         .map_err(|e| CliError::Config(format!("failed to create {}: {e}", canonical_dir.display())))?;
+    let _ = std::fs::remove_file(skill_opt_out_marker(home));
     let content = render_skill(version);
     std::fs::write(&canonical_file, &content)
         .map_err(|e| CliError::Config(format!("failed to write {}: {e}", canonical_file.display())))?;
@@ -765,6 +766,34 @@ fn install_skill_in_home(home: &Path, version: &str, force: bool) -> Result<Vec<
         }
     }
     Ok(installed)
+}
+
+/// Left by `skill uninstall` so the Node stops putting the skill back; `skill install` clears it.
+fn skill_opt_out_marker(home: &Path) -> PathBuf {
+    home.join(".agents").join("skills").join(".offdesk-skill-uninstalled")
+}
+
+/// The Node's quiet install (`skill install --auto`), on every machine Offdesk runs on: puts
+/// the managed skill in place when it is missing or older than this CLI, or when an agent's
+/// skills folder lacks its link. Leaves a person's own SKILL.md alone, and does nothing after
+/// they uninstalled it. Returns whether it wrote anything.
+fn auto_install_skill_in_home(home: &Path, version: &str) -> Result<bool, CliError> {
+    if skill_opt_out_marker(home).exists() {
+        return Ok(false);
+    }
+    let canonical = home.join(".agents").join("skills").join("offdesk").join("SKILL.md");
+    let needed = match inspect_skill_file(&canonical, version)? {
+        SkillInstallState::CustomUnmanaged => return Ok(false),
+        SkillInstallState::NotInstalled | SkillInstallState::Outdated { .. } => true,
+        SkillInstallState::UpToDate(_) => [".claude", ".codex"].iter().any(|root| {
+            home.join(root).is_dir()
+                && std::fs::symlink_metadata(home.join(root).join("skills").join("offdesk")).is_err()
+        }),
+    };
+    if needed {
+        install_skill_in_home(home, version, false)?;
+    }
+    Ok(needed)
 }
 
 fn uninstall_skill_in_home(home: &Path, force: bool) -> Result<Vec<PathBuf>, CliError> {
@@ -812,13 +841,25 @@ fn uninstall_skill_in_home(home: &Path, force: bool) -> Result<Vec<PathBuf>, Cli
         })?;
         removed.push(canonical_dir);
     }
+    let marker = skill_opt_out_marker(home);
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&marker, "Removed with `offdesk agents skill uninstall`; `offdesk agents skill install` puts it back.\n");
     Ok(removed)
 }
 
-pub fn skill_install(print: bool, force: bool) -> Result<(), CliError> {
+pub fn skill_install(print: bool, force: bool, auto: bool) -> Result<(), CliError> {
     let version = env!("CARGO_PKG_VERSION");
     if print {
         print!("{}", render_skill(version));
+        return Ok(());
+    }
+    if auto {
+        // Quiet and never fails: the Node runs this each time it looks for agents
+        if let Some(home) = dirs::home_dir() {
+            let _ = auto_install_skill_in_home(&home, version);
+        }
         return Ok(());
     }
     let home = dirs::home_dir()
@@ -1257,5 +1298,51 @@ mod tests {
         assert!(std::fs::symlink_metadata(dir.join(".codex/skills/offdesk")).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_nodes_auto_install_keeps_the_skill_current_but_respects_people() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-skill-auto-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+        let canonical = dir.join(".agents/skills/offdesk/SKILL.md");
+
+        // Missing: installed and linked; then nothing to do
+        assert!(auto_install_skill_in_home(&dir, "0.52.0").unwrap());
+        assert!(std::fs::read_to_string(&canonical).unwrap().contains("## Operating rules"));
+        assert!(std::fs::symlink_metadata(dir.join(".claude/skills/offdesk")).is_ok());
+        assert!(!auto_install_skill_in_home(&dir, "0.52.0").unwrap());
+        // An agent installed later gets its link
+        std::fs::create_dir_all(dir.join(".codex")).unwrap();
+        assert!(auto_install_skill_in_home(&dir, "0.52.0").unwrap());
+        assert!(std::fs::symlink_metadata(dir.join(".codex/skills/offdesk")).is_ok());
+        // A newer CLI updates it
+        assert!(auto_install_skill_in_home(&dir, "0.53.0").unwrap());
+        assert_eq!(inspect_skill_file(&canonical, "0.53.0").unwrap(), SkillInstallState::UpToDate("0.53.0".into()));
+        // After an uninstall it stays away until installed by hand
+        uninstall_skill_in_home(&dir, false).unwrap();
+        assert!(!auto_install_skill_in_home(&dir, "0.53.0").unwrap());
+        assert!(!canonical.exists());
+        install_skill_in_home(&dir, "0.53.0", false).unwrap();
+        std::fs::remove_dir_all(dir.join(".agents/skills/offdesk")).unwrap();
+        assert!(auto_install_skill_in_home(&dir, "0.53.0").unwrap());
+        // A person's own SKILL.md is left alone
+        std::fs::write(&canonical, "# mine\n").unwrap();
+        assert!(!auto_install_skill_in_home(&dir, "0.54.0").unwrap());
+        assert_eq!(std::fs::read_to_string(&canonical).unwrap(), "# mine\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_skill_keeps_deliverables_out_of_folders_macos_guards() {
+        let skill = render_skill("1.0.0");
+        for folder in ["~/Documents", "~/Desktop", "~/Downloads", "iCloud Drive", "~/Offdesk/outputs/"] {
+            assert!(skill.contains(folder), "{folder}");
+        }
+        assert!(!skill.to_lowercase().contains("owner"), "the person is the user, never the owner");
     }
 }

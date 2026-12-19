@@ -33,8 +33,12 @@ pub struct Tools {
 static TOOLS: Mutex<Option<Tools>> = Mutex::new(None);
 
 /// Looks for the CLI and agents (blocking: it runs the login shell) and remembers them.
+/// Also keeps the CLI's `offdesk` skill (its operating rules for agents) installed and current.
 pub fn probe() -> Vec<InstalledAgent> {
     let tools = find_tools();
+    if let Some(cli) = &tools.cli {
+        ensure_skill(cli);
+    }
     let installed = tools
         .agents
         .iter()
@@ -46,6 +50,18 @@ pub fn probe() -> Vec<InstalledAgent> {
         .collect();
     *TOOLS.lock().unwrap() = Some(tools);
     installed
+}
+
+/// Every machine with Offdesk has the `offdesk` skill: the CLI installs or updates it when
+/// needed, leaving a person's own SKILL.md alone and staying away after an uninstall. An older
+/// CLI without `--auto` refuses the flag, which is fine.
+fn ensure_skill(cli: &Path) {
+    let _ = std::process::Command::new(cli)
+        .args(["agents", "skill", "install", "--auto"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Discovers real selectable models and supported reasoning effort levels directly
