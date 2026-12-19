@@ -224,3 +224,80 @@ export const UnstyledAction = React.forwardRef<
   />
 ));
 UnstyledAction.displayName = "OdkUnstyledAction";
+
+export type NoticeBannerTone = "brand" | "neutral" | "success" | "danger";
+
+export interface NoticeBannerProps
+  extends Omit<React.HTMLAttributes<HTMLDivElement>, "title"> {
+  /** 15px icon shown before the title. */
+  icon?: React.ReactNode;
+  tone?: NoticeBannerTone;
+  /** One short sentence: the state, with numbers. */
+  title: React.ReactNode;
+  /** Optional second line (errors, details). */
+  description?: React.ReactNode;
+  /** Buttons / selects. On narrow containers they wrap to their own row. */
+  actions?: React.ReactNode;
+}
+
+const NOTICE_TONE: Record<NoticeBannerTone, string> = {
+  brand: "border-brand/25 bg-brand/6",
+  neutral: "border-border-outline bg-background-secondary/60",
+  success: "border-success/25 bg-success/6",
+  danger: "border-danger/30 bg-danger/6",
+};
+
+/**
+ * Inline notice banner (migration prompts, sync state, warnings).
+ *
+ * Phone rule: the text always gets the full width. It is a container query, not
+ * a viewport one, so the banner also stacks inside a narrow desktop pane:
+ * - under 32rem: icon + text on the first row, actions on a second row aligned
+ *   with the text (never squeezing the text into a narrow column);
+ * - from 32rem: one row, actions on the right.
+ */
+export const NoticeBanner = React.forwardRef<HTMLDivElement, NoticeBannerProps>(
+  (
+    { icon, tone = "brand", title, description, actions, className, ...props },
+    ref,
+  ) => (
+    <div ref={ref} className={cn("@container", className)} {...props}>
+      <div
+        data-slot="odk-notice-banner"
+        className={cn(
+          "flex flex-col gap-2.5 rounded-xl border px-3.5 py-3 text-xs @lg:flex-row @lg:items-center @lg:py-2.5",
+          NOTICE_TONE[tone],
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-2 @lg:items-center">
+          {icon ? (
+            <span className="mt-px flex size-[15px] shrink-0 items-center justify-center @lg:mt-0">
+              {icon}
+            </span>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] leading-snug font-medium text-foreground @lg:text-xs">
+              {title}
+            </div>
+            {description ? (
+              <div className="mt-0.5 text-[11.5px] leading-snug text-foreground-muted">
+                {description}
+              </div>
+            ) : null}
+          </div>
+        </div>
+        {actions ? (
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-2 @lg:shrink-0 @lg:flex-nowrap",
+              icon ? "pl-[23px] @lg:pl-0" : undefined,
+            )}
+          >
+            {actions}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  ),
+);
+NoticeBanner.displayName = "OdkNoticeBanner";

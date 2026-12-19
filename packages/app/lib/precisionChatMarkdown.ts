@@ -40,7 +40,13 @@ export function isCompactionSummaryMessage(rawText: string): boolean {
 export function parseFileHrefPath(href: string): string | null {
   const trimmed = href.trim();
   if (!trimmed.toLowerCase().startsWith("file://")) return null;
-  const withoutScheme = trimmed.slice("file://".length);
+  let withoutScheme = trimmed.slice("file://".length);
+  // `file://<host>/abs/path` (what `offdesk fetch` prints): drop the host part.
+  if (!withoutScheme.startsWith("/")) {
+    const slash = withoutScheme.indexOf("/");
+    if (slash < 0) return null;
+    withoutScheme = withoutScheme.slice(slash);
+  }
   const hashIdx = withoutScheme.indexOf("#");
   const rawPath = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
   let decoded: string;
@@ -51,6 +57,20 @@ export function parseFileHrefPath(href: string): string | null {
   }
   const clean = decoded.replace(/:\d+(?::\d+)?$/, "").trim();
   return clean || null;
+}
+
+const MACHINE_ID_HOST_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The machine id a `file://<machine-id>/path` href names (`offdesk fetch` links),
+ * or null for hostless / `localhost` / non-id hosts.
+ */
+export function parseFileHrefMachineId(href: string): string | null {
+  const m = /^file:\/\/([^/?#]+)\//i.exec(href.trim());
+  if (!m) return null;
+  const host = decodeURIComponent(m[1]);
+  return MACHINE_ID_HOST_RE.test(host) ? host.toLowerCase() : null;
 }
 
 const KNOWN_ABSOLUTE_ROOT_PREFIXES = new Set([
