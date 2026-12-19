@@ -58,6 +58,7 @@ import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
+import { useDockInset } from "@/lib/useDockInset";
 import { isTauriMobile } from "@/lib/platform";
 import { useTheme } from "@/lib/theme";
 import { ACCENT_DEFINITIONS } from "@/lib/themes";
@@ -552,6 +553,17 @@ export function PrecisionMobileShell({
     }
     return activeAgent ?? agents[0] ?? null;
   }, [activeAgent, agents, selectedAgentId]);
+
+  // Phone lists scroll under the floating dock; a conversation or a Bot's
+  // workspace keeps its composer above it, so the dock stays in the flow there.
+  const phoneMainRef = useRef<HTMLElement | null>(null);
+  const dockRef = useRef<HTMLElement | null>(null);
+  const phoneShowsComposer =
+    activeNav === "chat" ||
+    (activeNav === "bots" &&
+      (botChatOpen || (agentWorkspaceOpen && Boolean(workspaceAgent && renderAgentWorkspace))));
+  const dockFloats = !isFoldable && !iosTabBar.nativeActive && !phoneShowsComposer;
+  useDockInset(phoneMainRef, dockRef, dockFloats);
 
   useEffect(() => {
     if (!selectedAgentId) return;
@@ -2116,7 +2128,7 @@ export function PrecisionMobileShell({
     <div
       data-testid="precision-mobile-phone"
       style={phoneViewportStyle}
-      className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
+      className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
       {/* Safe-area top bar (hidden on Tasks where CloudMultiListView owns the top chrome) */}
       {!hidePhoneTopBar ? (
@@ -2356,6 +2368,7 @@ export function PrecisionMobileShell({
 
       {/* Main view */}
       <main
+        ref={phoneMainRef}
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-hidden",
           hidePhoneTopBar && "bg-background-secondary",
@@ -2456,16 +2469,19 @@ export function PrecisionMobileShell({
       {/* Floating 5-tab dock (hidden on iOS only when an old native UITabBar is active) */}
       {!iosTabBar.nativeActive ? (
         <nav
+          ref={dockRef}
           aria-label="Mobile navigation"
           data-testid="precision-mobile-dock"
+          data-floating={dockFloats ? "" : undefined}
           className={cn(
             "shrink-0 px-3 pt-1.5",
+            dockFloats && "pointer-events-none absolute inset-x-0 bottom-0 z-20",
             nativeSafeAreaHandled
               ? "pb-2.5"
               : "pb-[max(10px,env(safe-area-inset-bottom))]",
           )}
         >
-          <div className="mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover p-1 not-dark:bg-clip-padding shadow-lg/5 dark:bg-input/32">
+          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
             {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeNav === id;
               return (
