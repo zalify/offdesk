@@ -245,6 +245,38 @@ export function switchBotRuntime(
   );
 }
 
+export interface SwitchTerminalRuntimeInput {
+  agent: BotRuntimeAgent;
+  carry_context?: boolean;
+  force?: boolean;
+}
+
+export interface SwitchTerminalRuntimeResult {
+  terminal_id: string;
+  agent: string;
+  carried_messages: number;
+  in_place: boolean;
+}
+
+/**
+ * Temporarily switch a single conversation (`terminal_id`) between `claude`, `codex`, and
+ * `antigravity` in place WITHOUT modifying any owning Bot's default engine preference.
+ */
+export function switchTerminalRuntime(
+  machineId: string,
+  terminalId: string,
+  input: SwitchTerminalRuntimeInput,
+): Promise<SwitchTerminalRuntimeResult> {
+  const body: SwitchTerminalRuntimeInput = { agent: input.agent };
+  if (input.carry_context !== undefined) body.carry_context = input.carry_context;
+  if (input.force !== undefined) body.force = input.force;
+  return orchRequest<SwitchTerminalRuntimeResult>(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/terminals/${encodeURIComponent(terminalId)}/switch-runtime`,
+    body,
+  );
+}
+
 /** Gracefully hibernate and immediately wake an adopted Bot to attach Offdesk hooks under the same terminal_id. */
 export async function upgradeBotHooks(id: string): Promise<TerminalBot> {
   const res = await orchRequest<{ bot: TerminalBot }>(

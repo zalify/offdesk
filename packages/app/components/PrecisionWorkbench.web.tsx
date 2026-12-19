@@ -140,6 +140,8 @@ export interface PrecisionWorkbenchProps {
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
+  /** Opens the temporary conversation-scoped runtime switcher. */
+  onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
   /** Called when an AI Member's name/role/keepAwake is updated. */
@@ -331,6 +333,7 @@ export function PrecisionWorkbench({
   onSelectAgent,
   onAdoptThread,
   onHandoffThread,
+  onSwitchThreadRuntime,
   onArchiveAgent,
   onAgentUpdated,
   onSwitchAgentRuntime,
@@ -1260,6 +1263,7 @@ export function PrecisionWorkbench({
           cloudTeamMembers={cloudTeamMembers}
           onSelectAgent={onSelectAgent}
           onHandoffThread={onHandoffThread}
+          onSwitchThreadRuntime={onSwitchThreadRuntime}
           onDeleteThread={onDeleteThread}
           relay={resolvedRelay}
           onRelayClick={onRelayClick}

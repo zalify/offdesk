@@ -1292,6 +1292,8 @@ export function usePrecisionHubState({
         initialPrompt?: string;
         fallbackMachineId?: string;
         fallbackCwd?: string;
+        engineOverride?: "claude" | "codex" | "antigravity";
+        cwdOverride?: string;
       },
     ): Promise<LocalAgentTaskRecord> => {
       const targetMachineId = agent.machineId || options?.fallbackMachineId;
@@ -1306,12 +1308,14 @@ export function usePrecisionHubState({
       }
       const rawEngine = (agent.engine ?? "").toLowerCase();
       const engine: "claude" | "codex" | "antigravity" =
-        rawEngine.includes("codex")
+        options?.engineOverride ??
+        (rawEngine.includes("codex")
           ? "codex"
           : rawEngine.includes("antigravity") || rawEngine === "agy"
             ? "antigravity"
-            : "claude";
-      const cwd = agent.cwd || options?.fallbackCwd || "~";
+            : "claude");
+      const cwd =
+        options?.cwdOverride || agent.cwd || options?.fallbackCwd || "~";
       const rawLabel =
         options?.title?.trim() ||
         (options?.taskRef

@@ -1740,6 +1740,82 @@ async fn get_machine_stats(
     }
 }
 
+#[derive(Deserialize)]
+struct SwitchTerminalRuntimeBody {
+    agent: offdesk_protocol::RunAgent,
+    #[serde(default = "default_true")]
+    carry_context: bool,
+    #[serde(default)]
+    force: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize)]
+struct SwitchTerminalRuntimeResponse {
+    terminal_id: String,
+    agent: String,
+    carried_messages: usize,
+    in_place: bool,
+}
+
+async fn switch_terminal_runtime(
+    Path((machine_id, terminal_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<SwitchTerminalRuntimeBody>,
+) -> impl IntoResponse {
+    if let Err((status, msg)) = super::dispatcher::require_owner(
+        &state,
+        &auth_user,
+        &headers,
+        "仅限用户本人切换对话引擎",
+    ) {
+        return (status, msg).into_response();
+    }
+    match state
+        .manager
+        .switch_terminal_runtime(
+            &auth_user.user_id,
+            &machine_id,
+            &terminal_id,
+            crate::machine_manager::SwitchTerminalRuntimeRequest {
+                agent: body.agent,
+                carry_context: body.carry_context,
+                force: body.force,
+            },
+        )
+        .await
+    {
+        Ok(outcome) => Json(SwitchTerminalRuntimeResponse {
+            terminal_id: outcome.terminal_id,
+            agent: outcome.agent.as_str().to_string(),
+            carried_messages: outcome.carried_messages,
+            in_place: outcome.in_place,
+        })
+        .into_response(),
+        Err(crate::machine_manager::SwitchRuntimeError::NotFound(m)) => {
+            (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": m }))).into_response()
+        }
+        Err(crate::machine_manager::SwitchRuntimeError::BadRequest(m)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": m })),
+        )
+            .into_response(),
+        Err(crate::machine_manager::SwitchRuntimeError::Conflict(m)) => {
+            (StatusCode::CONFLICT, Json(serde_json::json!({ "error": m }))).into_response()
+        }
+        Err(crate::machine_manager::SwitchRuntimeError::Internal(m)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": m })),
+        )
+            .into_response(),
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/machines", get(list_machines))
@@ -1779,6 +1855,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/machines/{machine_id}/terminals/{terminal_id}/foreground-process",
             get(check_foreground_process),
+        )
+        .route(
+            "/api/machines/{machine_id}/terminals/{terminal_id}/switch-runtime",
+            post(switch_terminal_runtime),
         )
         .route("/api/machines/{machine_id}/fs/list", get(list_directory))
         .route("/api/machines/{machine_id}/fs/read", get(read_file))
