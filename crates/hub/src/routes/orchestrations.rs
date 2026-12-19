@@ -946,6 +946,7 @@ async fn spawn_child_run(
         manager: false,
         model: None,
         effort: None,
+        sandbox: None,
     };
 
     let mut started = crate::routes::agent_runs::start_as(&state, &auth_user, start)

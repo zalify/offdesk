@@ -267,6 +267,7 @@ impl HubConnection {
                 offdesk_protocol::AGENT_TRANSCRIPT_CAPABILITY.to_string(),
                 offdesk_protocol::LOCAL_SESSIONS_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_FORK_CAPABILITY.to_string(),
+                offdesk_protocol::AGENT_SANDBOX_CAPABILITY.to_string(),
                 offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
                 offdesk_protocol::ROUTINE_RUN_CAPABILITY.to_string(),
                 offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.to_string(),

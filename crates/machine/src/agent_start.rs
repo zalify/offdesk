@@ -574,7 +574,12 @@ fn startup_command_in(
             words.push(quote(arg)?);
         }
     }
-    if start.agent == RunAgent::Claude && (bypass || hooks.cli.is_some()) {
+    if let Some(sandbox) = &start.sandbox {
+        // A shared Bot (validate: Claude, never bypass): locked down, see `shared_claude_args`
+        for word in shared_claude_args(dir, terminal_id, sandbox, hooks)? {
+            words.push(word);
+        }
+    } else if start.agent == RunAgent::Claude && (bypass || hooks.cli.is_some()) {
         let cli = hooks.cli.map(|cli| cli.to_string_lossy().into_owned());
         let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
         if bypass || !has_state_hooks || start.bot {
@@ -632,6 +637,95 @@ fn startup_command_in(
         words.push(file_word(format!("{terminal_id}.prompt"), prompt)?);
     }
     Ok(words.join(" "))
+}
+
+/// The file tools a shared Bot always has, confined to its folder by `--restricted`;
+/// ToolSearch so it can find the MCP servers' tools.
+const SHARED_BASE_TOOLS: [&str; 6] = ["Read", "Edit", "Write", "Glob", "Grep", "ToolSearch"];
+
+/// What the person's files a shared Bot's commands must never read, besides everything
+/// outside its folder: Offdesk's own key and the agents' logins.
+fn shared_deny_reads(home: Option<&Path>) -> Vec<String> {
+    let mut paths = vec![offdesk_protocol::config_dir().to_string_lossy().into_owned()];
+    if let Some(home) = home {
+        for rel in [".claude", ".claude.json", ".codex", ".ssh", ".aws", ".config"] {
+            paths.push(home.join(rel).to_string_lossy().into_owned());
+        }
+    }
+    paths
+}
+
+/// The `--settings` JSON of a shared Bot's Claude: Offdesk's state hooks (the person's
+/// own settings aren't read under `--restricted`, so theirs never apply), Bash only in
+/// Claude's sandbox and never outside it, no reads outside the working folder, and the
+/// network limited to the hosts the share names.
+fn shared_claude_settings(
+    cli: Option<&str>,
+    sandbox: &offdesk_protocol::AgentSandbox,
+    home: Option<&Path>,
+) -> serde_json::Value {
+    let mut settings = claude_settings(cli, false, false, false, None);
+    let map = settings.as_object_mut().expect("settings are an object");
+    map.insert(
+        "permissions".into(),
+        serde_json::json!({ "blockReadsOutsideWorkingDirectories": true }),
+    );
+    map.insert(
+        "sandbox".into(),
+        serde_json::json!({
+            "enabled": true,
+            "failIfUnavailable": true,
+            "autoAllowBashIfSandboxed": true,
+            "allowUnsandboxedCommands": false,
+            "filesystem": { "denyRead": shared_deny_reads(home) },
+            "network": { "allowedDomains": sandbox.network_domains },
+        }),
+    );
+    settings
+}
+
+/// The words after `claude` for a shared Bot's session: `--restricted` (file tools in the
+/// working folder only; none of the person's settings, hooks, plugins, MCP servers or
+/// CLAUDE.md), exactly the tools the share grants, only its MCP servers (their file is
+/// private: it may carry the secrets the hub filled in), the Bot's brief, and the settings.
+fn shared_claude_args(
+    dir: &Path,
+    terminal_id: &str,
+    sandbox: &offdesk_protocol::AgentSandbox,
+    hooks: &Hooks,
+) -> Result<Vec<String>, String> {
+    let quote = |token: &str| {
+        shell_quote_token(token)
+            .ok_or_else(|| "The Offdesk config path can't be quoted for the shell".to_string())
+    };
+    let save = |name: String, text: &str| -> Result<PathBuf, String> {
+        let path = dir.join(name);
+        write_private_file(&path, text.as_bytes())
+            .map_err(|e| format!("Could not save the agent's files: {e}"))?;
+        Ok(path)
+    };
+    let mut words = vec!["--restricted".to_string(), "--strict-mcp-config".to_string()];
+    let mut tools: Vec<&str> = SHARED_BASE_TOOLS.to_vec();
+    tools.extend(sandbox.tools.iter().map(String::as_str));
+    words.push("--tools".into());
+    words.push(tools.join(","));
+    if !sandbox.mcp_servers.is_empty() {
+        let config = serde_json::json!({ "mcpServers": sandbox.mcp_servers });
+        let path = save(format!("{terminal_id}.mcp.json"), &config.to_string())?;
+        words.push("--mcp-config".into());
+        words.push(quote(&path.to_string_lossy())?);
+    }
+    if let Some(brief) = sandbox.instructions.as_deref().filter(|b| !b.trim().is_empty()) {
+        let path = save(format!("{terminal_id}.brief"), brief)?;
+        words.push("--append-system-prompt".into());
+        words.push(format!("\"$(cat {})\"", quote(&path.to_string_lossy())?));
+    }
+    let cli = hooks.cli.map(|cli| cli.to_string_lossy().into_owned());
+    let settings = shared_claude_settings(cli.as_deref(), sandbox, hooks.home.as_deref());
+    let path = save(format!("{terminal_id}.settings.json"), &settings.to_string())?;
+    words.push("--settings".into());
+    words.push(quote(&path.to_string_lossy())?);
+    Ok(words)
 }
 
 /// Ensure `<agent-start>/<terminal_id>.settings.json` exists on disk before
@@ -1133,7 +1227,12 @@ fn remove_old_files_preserving(
             continue;
         }
         if let Some(name) = entry.file_name().to_str() {
-            if let Some(tid) = name.strip_suffix(".settings.json") {
+            // A shared Bot's MCP servers and brief are read again when it's revived
+            let kept = name
+                .strip_suffix(".settings.json")
+                .or_else(|| name.strip_suffix(".mcp.json"))
+                .or_else(|| name.strip_suffix(".brief"));
+            if let Some(tid) = kept {
                 match keep_settings {
                     None => continue,
                     Some(known) if known.contains(tid) => continue,
@@ -1175,6 +1274,7 @@ mod tests {
             label: None,
             model: None,
             effort: None,
+            sandbox: None,
         }
     }
 
@@ -1222,6 +1322,53 @@ mod tests {
         assert_eq!(codex[0].id, "gpt-6.3-astra");
         assert_eq!(codex[0].efforts, vec!["low", "high"]);
         assert_eq!(codex[0].default_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn a_shared_bot_starts_locked_down() {
+        let dir = temp_dir("shared-bot");
+        let mut s = start(RunAgent::Claude, Some("Cut the clip"));
+        s.permission_mode = Some(AgentPermissionMode::AcceptEdits);
+        let mut mcp = serde_json::Map::new();
+        mcp.insert("shopify".into(), serde_json::json!({ "type": "http", "url": "https://x.test/mcp", "headers": { "Authorization": "Bearer secret" } }));
+        s.sandbox = Some(offdesk_protocol::AgentSandbox {
+            tools: vec!["Bash".into()],
+            mcp_servers: mcp,
+            network_domains: vec!["cdn.shopify.com".into()],
+            instructions: Some("You edit Lin's store theme.".into()),
+        });
+        let hooks = Hooks { cli: Some(Path::new("/bin/offdesk")), claude_settings: None, codex_config: None, home: Some(PathBuf::from("/Users/a")) };
+        let cmd = startup_command_in(&dir, TERMINAL, &s, &hooks).unwrap();
+        assert!(cmd.contains(" claude --permission-mode acceptEdits --restricted --strict-mcp-config --tools Read,Edit,Write,Glob,Grep,ToolSearch,Bash --mcp-config "), "{cmd}");
+        assert!(cmd.contains("--permission-mode acceptEdits"), "{cmd}");
+        assert!(!cmd.contains("bypassPermissions") && !cmd.contains("secret"), "{cmd}");
+        assert!(cmd.contains("--append-system-prompt"), "{cmd}");
+
+        let mcp_file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{TERMINAL}.mcp.json"))).unwrap()).unwrap();
+        assert_eq!(mcp_file["mcpServers"]["shopify"]["url"], "https://x.test/mcp");
+        let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{TERMINAL}.settings.json"))).unwrap()).unwrap();
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+        assert_eq!(settings["permissions"]["blockReadsOutsideWorkingDirectories"], true);
+        assert_eq!(settings["sandbox"]["network"]["allowedDomains"], serde_json::json!(["cdn.shopify.com"]));
+        let denied = settings["sandbox"]["filesystem"]["denyRead"].to_string();
+        assert!(denied.contains("/Users/a/.ssh") && denied.contains("/Users/a/.claude"), "{denied}");
+        // Offdesk's state hooks still report the session, though the person's settings aren't read
+        assert!(settings["hooks"]["Stop"].is_array(), "{settings}");
+
+        // Never a mode that skips asking, never anything but Claude, never a Bot
+        let mut auto = s.clone();
+        auto.permission_mode = Some(AgentPermissionMode::Auto);
+        assert!(startup_command_in(&dir, TERMINAL, &auto, &hooks).is_err());
+        let mut codex = s.clone();
+        codex.agent = RunAgent::Codex;
+        assert!(startup_command_in(&dir, TERMINAL, &codex, &hooks).is_err());
+        let mut bot = s.clone();
+        bot.bot = true;
+        assert!(startup_command_in(&dir, TERMINAL, &bot, &hooks).is_err());
+        let mut tool = s;
+        tool.sandbox.as_mut().unwrap().tools = vec!["Agent".into()];
+        assert!(startup_command_in(&dir, TERMINAL, &tool, &hooks).is_err());
     }
 
     #[test]

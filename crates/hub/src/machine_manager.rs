@@ -6362,6 +6362,7 @@ mod tests {
             manager: false,
             model: None,
             effort: None,
+            sandbox: None,
         };
         let status = |id: &str| crate::db::agent_runs::find(&pool.get().unwrap(), id).unwrap().unwrap().status;
 

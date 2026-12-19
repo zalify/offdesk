@@ -18,6 +18,7 @@ mod bridge;
 mod first_run;
 mod healthz;
 mod setup_check;
+mod shared_bots;
 mod shutdown;
 pub mod db;
 mod machine_manager;

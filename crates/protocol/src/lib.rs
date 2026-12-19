@@ -960,6 +960,10 @@ pub struct StartAgentRun {
     /// Optional reasoning effort level (e.g. `low`, `medium`, `high`, `xhigh`, `max`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A shared Bot's session (`AgentStart::sandbox`): only the hub sets it, from a
+    /// share; never read from a request.
+    #[serde(skip)]
+    pub sandbox: Option<AgentSandbox>,
 }
 
 /// A started run and the terminal it runs in (`POST /api/agent-runs`).
@@ -1014,7 +1018,74 @@ pub struct AgentStart {
     /// Optional reasoning effort level passed to the agent CLI on startup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// A shared Bot's session (共享 Bot): the agent runs locked down to what the share
+    /// grants. Set by the hub from the share, never taken from a caller. Needs
+    /// `AGENT_SANDBOX_CAPABILITY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<AgentSandbox>,
 }
+
+/// What a shared Bot's session may use. The node starts Claude with `--restricted`
+/// (file tools only, inside the working folder; none of the person's own settings,
+/// hooks, MCP servers or CLAUDE.md), only these MCP servers, and Bash only when named,
+/// inside Claude's sandbox, which can't read outside the working folder. Anything else
+/// is asked of the member in the conversation. Claude only: Codex's sandbox reads the
+/// whole disk.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct AgentSandbox {
+    /// Built-in tools besides the file tools, e.g. `Bash` (sandboxed) or `WebFetch`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// MCP servers the session may use (`{name: config}`, as in `.mcp.json`), with any
+    /// secrets already filled in by the hub.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub mcp_servers: serde_json::Map<String, serde_json::Value>,
+    /// Hosts sandboxed commands may reach; empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_domains: Vec<String>,
+    /// The Bot's brief for this session, added to the system prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+}
+
+impl AgentSandbox {
+    /// Built-in tools a share may grant beyond the file tools.
+    pub const GRANTABLE_TOOLS: &'static [&'static str] = &["Bash", "WebFetch", "WebSearch"];
+
+    /// The tools, MCP server names and hosts are plain words; anything else is refused
+    /// so nothing reaches a command line unchecked.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        for tool in &self.tools {
+            if !Self::GRANTABLE_TOOLS.contains(&tool.as_str()) {
+                return Err("A shared Bot can only be given Bash, WebFetch and WebSearch");
+            }
+        }
+        for name in self.mcp_servers.keys() {
+            if name.is_empty()
+                || name.len() > 64
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err("An MCP server's name is letters, digits, - and _");
+            }
+        }
+        for host in &self.network_domains {
+            let bare = host.strip_prefix("*.").unwrap_or(host);
+            if bare.is_empty()
+                || host.len() > 253
+                || !bare.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            {
+                return Err("A network host isn't a host name");
+            }
+        }
+        if self.instructions.as_deref().is_some_and(|i| i.chars().count() > 8000) {
+            return Err("The Bot's brief is longer than 8000 characters");
+        }
+        Ok(())
+    }
+}
+
+/// A node that starts a shared Bot's session locked down (`AgentStart::sandbox`).
+pub const AGENT_SANDBOX_CAPABILITY: &str = "agent-sandbox-v1";
 
 /// A node that checks `AgentStart::allowed_dirs` against real paths.
 pub const AGENT_START_DIRS_CAPABILITY: &str = "agent-start-dirs-v1";
@@ -1483,6 +1554,24 @@ impl AgentStart {
         if let Some(reference) = &self.external_ref {
             if Self::normalize_label(reference)?.as_deref() != Some(reference.as_str()) {
                 return Err("The reference isn't normalized");
+            }
+        }
+        if let Some(sandbox) = &self.sandbox {
+            sandbox.validate()?;
+            // Only Claude can be kept out of the rest of the disk (`--restricted` and its
+            // sandbox's reads); Codex's sandbox still reads everywhere, the hub's key too
+            if self.agent != RunAgent::Claude {
+                return Err("A shared Bot runs Claude");
+            }
+            if self.bot || self.manager || self.worktree || self.fork_of.is_some() {
+                return Err("A shared Bot's session is a plain conversation");
+            }
+            // Locked down means the agent asks: never a mode that skips that
+            if !matches!(
+                self.permission_mode,
+                None | Some(AgentPermissionMode::Ask | AgentPermissionMode::AcceptEdits)
+            ) {
+                return Err("A shared Bot's session asks before acting");
             }
         }
         Ok(())
@@ -5071,6 +5160,7 @@ mod tests {
             label: None,
             model: None,
             effort: None,
+            sandbox: None,
         };
         assert_eq!(start.validate(), Ok(()));
         start.prompt = Some(" Fix it".into());
@@ -5447,6 +5537,7 @@ mod login_command_tests {
             label: None,
             model: None,
             effort: None,
+            sandbox: None,
         };
         assert!(start.validate().is_ok());
         start.fork_of = Some("-x; rm".into());

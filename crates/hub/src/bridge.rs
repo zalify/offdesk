@@ -47,6 +47,21 @@ pub fn wake() {
     WAKE.notify_waiters();
 }
 
+/// Bumped when the person shares a Bot, changes a share or stops one: each connection
+/// sends Cloud the shares again (`shares`), so a member gains or loses a Bot at once.
+static SHARES_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn shares_changed() {
+    SHARES_VERSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    wake();
+}
+
+/// The person's shared Bots, all of them, for Cloud to know who may use which: they're
+/// commands Cloud passes on for a member, not this bridge's own access.
+fn shares_message(state: &AppState, bridge: &Integration) -> Value {
+    json!({ "type": "shares", "shares": crate::shared_bots::shares_for_bridge(state, &bridge.user_id) })
+}
+
 /// How a bridge's connection is doing, for its listing.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Status {
@@ -261,11 +276,23 @@ async fn connect_and_serve(
         .await
         .map_err(|_| "the connection dropped".to_string())?;
 
+    let mut shares_sent = SHARES_VERSION.load(std::sync::atomic::Ordering::SeqCst);
+    ws.send(send(shares_message(state, bridge)))
+        .await
+        .map_err(|_| "the connection dropped".to_string())?;
+
     let mut last_sent = 0i64;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut poll = tokio::time::interval(POLL_EVERY);
     loop {
+        let shares_now = SHARES_VERSION.load(std::sync::atomic::Ordering::SeqCst);
+        if shares_now != shares_sent {
+            shares_sent = shares_now;
+            ws.send(send(shares_message(state, bridge)))
+                .await
+                .map_err(|_| "the connection dropped".to_string())?;
+        }
         // What's queued and not sent on this connection yet
         loop {
             let db = state.db.clone();
@@ -463,6 +490,69 @@ enum ServerMessage {
         data: String,
     },
     UploadEnd { command_id: String, upload_id: String },
+    /// A member of the Space talking to a Bot shared with them (shared_bots.rs): Cloud
+    /// says who they are; the share decides what they may do, not this bridge's access.
+    MemberStart {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    MemberMessage {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        run_id: String,
+        #[serde(default)]
+        text: String,
+    },
+    /// A read: its result isn't kept for repeats.
+    MemberMessages {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        run_id: String,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    MemberAnswer {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        run_id: String,
+        request_id: String,
+        #[serde(default)]
+        approve: Option<bool>,
+        #[serde(default)]
+        option_id: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    MemberUploadBegin {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        run_id: String,
+        name: String,
+        size: u64,
+    },
+    MemberUploadChunk {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        upload_id: String,
+        index: u32,
+        data: String,
+    },
+    MemberUploadEnd {
+        command_id: String,
+        share_id: String,
+        member_id: String,
+        upload_id: String,
+    },
     Pong,
     #[serde(other)]
     Other,
@@ -508,6 +598,16 @@ async fn handle(state: &AppState, bridge: &Integration, text: &str) -> Option<Va
             result["command_id"] = command_id.clone().into();
             return Some(result);
         }
+        ServerMessage::MemberMessages { command_id, share_id, member_id, run_id, after, limit } => {
+            let query = crate::routes::agent_runs::ConversationQuery { after: after.clone(), limit: *limit };
+            let mut result = match crate::shared_bots::conversation(state, &bridge.user_id, share_id, member_id, run_id, query).await {
+                Ok(conversation) => json!({ "ok": true, "messages": conversation.messages, "found": conversation.found }),
+                Err(refused) => refusal(refused),
+            };
+            result["type"] = "result".into();
+            result["command_id"] = command_id.clone().into();
+            return Some(result);
+        }
         ServerMessage::Sessions { command_id, days, limit } => {
             let mut result = sessions(state, bridge, *days, *limit).await;
             result["type"] = "result".into();
@@ -534,7 +634,13 @@ async fn handle(state: &AppState, bridge: &Integration, text: &str) -> Option<Va
         | ServerMessage::Cancel { command_id, .. }
         | ServerMessage::UploadBegin { command_id, .. }
         | ServerMessage::UploadChunk { command_id, .. }
-        | ServerMessage::UploadEnd { command_id, .. } => command_id.clone(),
+        | ServerMessage::UploadEnd { command_id, .. }
+        | ServerMessage::MemberStart { command_id, .. }
+        | ServerMessage::MemberMessage { command_id, .. }
+        | ServerMessage::MemberAnswer { command_id, .. }
+        | ServerMessage::MemberUploadBegin { command_id, .. }
+        | ServerMessage::MemberUploadChunk { command_id, .. }
+        | ServerMessage::MemberUploadEnd { command_id, .. } => command_id.clone(),
     };
     // A command seen before gets the same result, not a second go
     if let Some(previous) = state
@@ -648,6 +754,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 manager: false,
                 model: None,
                 effort: None,
+                sandbox: None,
             };
             match crate::routes::agent_runs::start_as(state, &caller, start).await {
                 Ok(started) => json!({ "ok": true, "run": started.run, "terminal_id": started.terminal.id }),
@@ -695,6 +802,43 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 Err(refused) => refusal(refused),
             }
         }
+        ServerMessage::MemberStart { share_id, member_id, prompt, .. } => {
+            match crate::shared_bots::start(state, &bridge.user_id, &share_id, &member_id, prompt, device).await {
+                Ok(started) => json!({ "ok": true, "run": started.run, "terminal_id": started.terminal.id }),
+                Err(refused) => refusal(refused),
+            }
+        }
+        ServerMessage::MemberMessage { share_id, member_id, run_id, text, .. } => {
+            match crate::shared_bots::message(state, &bridge.user_id, &share_id, &member_id, &run_id, text, device).await {
+                Ok(run) => json!({ "ok": true, "run": run }),
+                Err(refused) => refusal(refused),
+            }
+        }
+        ServerMessage::MemberAnswer { share_id, member_id, run_id, request_id, approve, option_id, text, .. } => {
+            let answer = AgentAnswer { request_id, approve, option_id, text, device_id: Some(device) };
+            match crate::shared_bots::answer(state, &bridge.user_id, &share_id, &member_id, &run_id, answer).await {
+                Ok(run) => json!({ "ok": true, "run": run }),
+                Err(refused) => refusal(refused),
+            }
+        }
+        ServerMessage::MemberUploadBegin { share_id, member_id, run_id, name, size, .. } => {
+            match crate::shared_bots::upload_begin(state, &bridge.user_id, &share_id, &member_id, &run_id, &name, size).await {
+                Ok(begun) => json!({ "ok": true, "upload_id": begun.upload_id, "chunk_bytes": begun.chunk_bytes }),
+                Err(refused) => refusal(refused),
+            }
+        }
+        ServerMessage::MemberUploadChunk { share_id, member_id, upload_id, index, data, .. } => {
+            match crate::shared_bots::upload_chunk(state, &bridge.user_id, &share_id, &member_id, &upload_id, index, data).await {
+                Ok(received) => json!({ "ok": true, "received": received }),
+                Err(refused) => refusal(refused),
+            }
+        }
+        ServerMessage::MemberUploadEnd { share_id, member_id, upload_id, .. } => {
+            match crate::shared_bots::upload_end(state, &bridge.user_id, &share_id, &member_id, &upload_id).await {
+                Ok((path, size)) => json!({ "ok": true, "path": path, "size": size }),
+                Err(refused) => refusal(refused),
+            }
+        }
         ServerMessage::Cancel { run_id, .. } => {
             let reason = "This hub can't do that yet";
             caller.audit(&state.db, "denied", &run_id, reason);
@@ -704,6 +848,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
         | ServerMessage::Pong
         | ServerMessage::Other
         | ServerMessage::Messages { .. }
+        | ServerMessage::MemberMessages { .. }
         | ServerMessage::Sessions { .. }
         | ServerMessage::SessionMessages { .. } => Value::Null,
     }

@@ -10,7 +10,7 @@ use offdesk_protocol::{
     AgentAnswer, AgentKey, AgentReportKind, AgentRequestKind, AgentRunInfo, AgentRunRequest,
     AgentRunStatus, AgentSignal, AgentStart, BrowserEvent, HubToMachine, InstalledAgent, RunAgent,
     StartAgentRun, TerminalAttention, TerminalInfo, TerminalOpener, AGENT_CHOOSE_CAPABILITY,
-    AGENT_FORK_CAPABILITY, AGENT_KEYS_CAPABILITY, AGENT_START_CAPABILITY, AGENT_START_DIRS_CAPABILITY, AGENT_TRANSCRIPT_CAPABILITY, FOLDER_TRUST_PROMPT, LOCAL_SESSIONS_CAPABILITY,
+    AGENT_FORK_CAPABILITY, AGENT_KEYS_CAPABILITY, AGENT_SANDBOX_CAPABILITY, AGENT_START_CAPABILITY, AGENT_START_DIRS_CAPABILITY, AGENT_TRANSCRIPT_CAPABILITY, FOLDER_TRUST_PROMPT, LOCAL_SESSIONS_CAPABILITY,
     FOLDER_TRUST_SOURCE, FOLDER_TRUST_YES,
 };
 
@@ -925,6 +925,7 @@ impl MachineManager {
                 .map_err(bad)?,
             effort: AgentStart::normalize_cli_token(start.effort.as_deref().unwrap_or(""))
                 .map_err(bad)?,
+            sandbox: start.sandbox.clone(),
         };
         agent_start.validate().map_err(bad)?;
         if start.manager && !start.bot {
@@ -965,6 +966,16 @@ impl MachineManager {
         {
             return Err(StartError::Unavailable(
                 "Update Offdesk on that machine to continue its sessions from here".to_string(),
+            ));
+        }
+        // Only a node that locks a shared Bot down may start one
+        if agent_start.sandbox.is_some()
+            && !self
+                .machine_supports(&start.machine_id, AGENT_SANDBOX_CAPABILITY)
+                .await
+        {
+            return Err(StartError::Unavailable(
+                "Update Offdesk on that machine to share its Bots".to_string(),
             ));
         }
         // Only a node that checks real paths can keep a token inside its folders

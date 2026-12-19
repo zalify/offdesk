@@ -165,6 +165,27 @@ pub(crate) async fn upload_begin_as(
     name: &str,
     size: u64,
 ) -> Result<Begun, Refusal> {
+    let target = Target { dirs: attachments_dirs(run_id).to_vec(), max_bytes: MAX_FILE_BYTES };
+    upload_begin_into(state, auth_user, run_id, name, size, target).await
+}
+
+/// Where an upload goes: folders made in order (the last one gets the file), and the
+/// largest file it takes.
+pub(crate) struct Target {
+    pub dirs: Vec<String>,
+    pub max_bytes: u64,
+}
+
+/// `upload_begin_as`, into `target`: a shared Bot's member uploads into their own
+/// folder, where the locked-down agent can read it, and may send far larger files.
+pub(crate) async fn upload_begin_into(
+    state: &AppState,
+    auth_user: &AuthUser,
+    run_id: &str,
+    name: &str,
+    size: u64,
+    target: Target,
+) -> Result<Begun, Refusal> {
     if !auth_user.allows(TokenScope::RunsMessage) {
         return Err(refuse(
             auth_user,
@@ -183,10 +204,10 @@ pub(crate) async fn upload_begin_as(
     if run.ended_at.is_some() {
         return Err(refused(StatusCode::CONFLICT, "This agent run has ended"));
     }
-    if size > MAX_FILE_BYTES {
+    if size > target.max_bytes {
         return Err(refused(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "A file can be at most 100 MB",
+            format!("A file can be at most {} MB", target.max_bytes / (1024 * 1024)),
         ));
     }
     let limit = auth_user
@@ -205,7 +226,7 @@ pub(crate) async fn upload_begin_as(
             "This token reached its hourly limit of answers",
         ));
     }
-    let result = begin_on_machine(state, auth_user, &run.machine_id, run_id, name, size).await;
+    let result = begin_on_machine(state, auth_user, &run.machine_id, run_id, name, size, &target.dirs).await;
     auth_user.audit(
         &state.db,
         "upload",
@@ -225,6 +246,7 @@ async fn begin_on_machine(
     run_id: &str,
     name: &str,
     size: u64,
+    dirs: &[String],
 ) -> Result<Begun, Refusal> {
     if !state
         .manager
@@ -241,8 +263,10 @@ async fn begin_on_machine(
         return Err(refused(StatusCode::SERVICE_UNAVAILABLE, OUTDATED));
     }
     // The node only uploads into a folder that's there
-    let dirs = attachments_dirs(run_id);
-    for dir in &dirs {
+    let Some(dest_dir) = dirs.last().cloned() else {
+        return Err(unexpected());
+    };
+    for dir in dirs {
         match state
             .manager
             .fs_op(machine_id, FsOp::Mkdir { path: dir.clone() })
@@ -257,7 +281,7 @@ async fn begin_on_machine(
         }
     }
     let upload_id = uuid::Uuid::new_v4().to_string();
-    let (id, dest_dir, filename) = (upload_id.clone(), dirs[2].clone(), safe_name(name));
+    let (id, filename) = (upload_id.clone(), safe_name(name));
     let reply = transfer(state, machine_id, move |request_id| {
         HubToMachine::FsUploadBegin {
             request_id,

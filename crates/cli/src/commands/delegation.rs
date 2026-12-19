@@ -287,6 +287,7 @@ pub fn spawn_request(
         manager: args.manager,
         model: None,
         effort: None,
+        sandbox: None,
     }
 }
 

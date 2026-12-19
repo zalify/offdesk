@@ -17,6 +17,7 @@ pub mod bot_text;
 pub mod bot_messages;
 pub mod bot_previews;
 pub mod bot_routines;
+pub mod bot_shares;
 pub mod bot_tidy;
 pub mod bot_work_items;
 pub mod draft_databases;
@@ -375,6 +376,12 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     // Agent runs started for a Bot's terminal (dossier hooks injected by the node)
     if !column_exists(conn, "agent_runs", "bot")? {
         conn.execute("ALTER TABLE agent_runs ADD COLUMN bot INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    // ... and for a member of the Space, through a shared Bot (db/bot_shares.rs)
+    for column in ["share_id", "member_id"] {
+        if !column_exists(conn, "agent_runs", column)? {
+            conn.execute(&format!("ALTER TABLE agent_runs ADD COLUMN {column} TEXT"), [])?;
+        }
     }
     // ... and as a manager: the node held it back from editing and running commands
     if !column_exists(conn, "agent_runs", "manager")? {
@@ -830,6 +837,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_previews::init_schema(conn)?;
     bot_routines::init_schema(conn)?;
     side_chats::init_schema(conn)?;
+    bot_shares::init_schema(conn)?;
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
     local_task_refs::init_schema(conn)?;
