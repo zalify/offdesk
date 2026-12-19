@@ -229,6 +229,10 @@ pub struct NewAsk<'a> {
     pub allow_free_text: bool,
     /// Ledger item number or id; must be this Bot's.
     pub item: Option<&'a str>,
+    /// The conversation the Bot asks from (its `X-Offdesk-Terminal-Id`): the card shows
+    /// there and the answer is typed there. One of the Bot's own conversations; otherwise,
+    /// or when absent, the Bot's first terminal.
+    pub terminal: Option<&'a str>,
 }
 
 /// Validate and clean the question and options. Returns `(question, options, recommended id)`.
@@ -271,7 +275,8 @@ pub fn validate_ask(
 }
 
 /// A Bot asks the owner. Only a Bot may (the owner has the UI). With an item, that item
-/// becomes `needs_you` (event `asked`) and earlier open asks for it are superseded.
+/// becomes `needs_you` (event `asked`); an open ask with the same question for it is
+/// superseded (asked again), while different questions about one item all stay open.
 pub fn create_ask(
     conn: &Connection,
     user_id: &str,
@@ -300,12 +305,33 @@ pub fn create_ask(
             Some(item)
         }
     };
+    // The conversation it asks from, when that is one of the Bot's own
+    let terminal = new
+        .terminal
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .filter(|t| {
+            *t == bot.terminal_id
+                || conn
+                    .query_row(
+                        "SELECT 1 FROM terminal_bot_sessions WHERE bot_id = ?1 AND terminal_id = ?2",
+                        params![bot.id, t],
+                        |_| Ok(()),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .is_some()
+        })
+        .unwrap_or(bot.terminal_id.as_str())
+        .to_string();
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
     if let Some(item) = &item {
         tx.execute(
-            "UPDATE bot_asks SET status = 'superseded' WHERE item_id = ?1 AND status = 'open'",
-            params![item.id],
+            "UPDATE bot_asks SET status = 'superseded'
+             WHERE item_id = ?1 AND status = 'open' AND question = ?2",
+            params![item.id, question],
         )?;
     }
     let open: i64 = tx.query_row(
@@ -329,7 +355,7 @@ pub fn create_ask(
             user_id,
             bot.space_id,
             bot.id,
-            bot.terminal_id,
+            terminal,
             item.as_ref().map(|i| i.id.as_str()),
             question,
             serde_json::to_string(&options).unwrap_or_else(|_| "[]".into()),
@@ -446,7 +472,13 @@ fn close_ask(
             } else {
                 payload["note"] = json!("owner skipped");
             }
-            if status == "needs_you" {
+            // Back to work once nothing else about it waits for the user
+            let still_asking: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bot_asks WHERE item_id = ?1 AND status = 'open')",
+                params![item_id],
+                |r| r.get(0),
+            )?;
+            if status == "needs_you" && !still_asking {
                 tx.execute(
                     "UPDATE bot_work_items SET status = 'working', waiting_on = '', updated_at = ?1 WHERE id = ?2",
                     params![now, item_id],
@@ -632,7 +664,7 @@ mod tests {
             conn,
             "u1",
             &Actor::Bot(bot_id.into()),
-            &NewAsk { question: "Ship it?", options: &opts(&["Yes", "No"]), recommended: Some("Yes"), allow_free_text: true, item },
+            &NewAsk { question: "Ship it?", options: &opts(&["Yes", "No"]), recommended: Some("Yes"), allow_free_text: true, item, terminal: None },
         )
     }
 
@@ -668,7 +700,7 @@ mod tests {
         let b = bot(&conn, "t2", "B");
         let it = item(&conn, &a, "mine");
         let xs = opts(&["x"]);
-        let new = |item: Option<&'static str>| NewAsk { question: "q", options: &xs, recommended: None, allow_free_text: true, item };
+        let new = |item: Option<&'static str>| NewAsk { question: "q", options: &xs, recommended: None, allow_free_text: true, item, terminal: None };
         assert!(matches!(create_ask(&conn, "u1", &Actor::Owner, &new(None)), Err(BotError::Forbidden(_))));
         assert!(matches!(create_ask(&conn, "u1", &Actor::System, &new(None)), Err(BotError::Forbidden(_))));
         // B cannot ask about A's item.
@@ -688,6 +720,49 @@ mod tests {
         .unwrap();
         assert!(matches!(ask(&conn, &a, Some("1")), Err(BotError::Invalid(_))));
         let _ = it;
+    }
+
+    #[test]
+    fn questions_show_in_the_conversation_they_were_asked_from_and_all_stay_open() {
+        let conn = test_conn();
+        let a = bot(&conn, "home", "A");
+        let other = bot(&conn, "t-other", "B");
+        add_terminal(&conn, "chat-2", "m1");
+        crate::db::terminal_bots::attach_session(&conn, "u1", &a, "chat-2", Some("OFF-179")).unwrap();
+        let it = item(&conn, &a, "Shared bots");
+        let ask_from = |question: &str, terminal: Option<&str>| {
+            create_ask(
+                &conn,
+                "u1",
+                &Actor::Bot(a.clone()),
+                &NewAsk { question, options: &opts(&["x", "y"]), recommended: None, allow_free_text: true, item: Some("1"), terminal },
+            )
+            .unwrap()
+        };
+        // Four different questions from its second conversation: all open, all there
+        let asks: Vec<_> = ["Who sees chats?", "Cap unit?", "Whose plan?", "Who approves?"]
+            .iter()
+            .map(|q| ask_from(q, Some("chat-2")))
+            .collect();
+        for q in &asks {
+            let q = find_ask(&conn, "u1", &q.id).unwrap().unwrap();
+            assert_eq!((q.status.as_str(), q.terminal_id.as_str()), ("open", "chat-2"));
+        }
+        // Asking the same thing again replaces it
+        let again = ask_from("Cap unit?", Some("chat-2"));
+        assert_eq!(find_ask(&conn, "u1", &asks[1].id).unwrap().unwrap().status, "superseded");
+        // Someone else's conversation, or none: its first terminal
+        assert_eq!(ask_from("Elsewhere?", Some("t-other")).terminal_id, "home");
+        assert_eq!(ask_from("Nowhere?", None).terminal_id, "home");
+        let _ = other;
+        // The item waits for the user until the last of them is answered
+        let open: Vec<String> = list_asks(&conn, "u1", SpaceScope::All, Some("open"), 50).unwrap().into_iter().map(|q| q.id).collect();
+        for (n, id) in open.iter().enumerate() {
+            answer_ask(&conn, "u1", &Actor::Owner, id, &AnswerInput { option_id: Some("1"), text: None }, None).unwrap();
+            let status = find_item(&conn, "u1", "1").unwrap().unwrap().status;
+            assert_eq!(status, if n + 1 == open.len() { "working" } else { "needs_you" });
+        }
+        let _ = (it, again);
     }
 
     #[test]
@@ -768,7 +843,7 @@ mod tests {
         let a = bot(&conn, "t1", "A");
         let closed = create_ask(
             &conn, "u1", &Actor::Bot(a.clone()),
-            &NewAsk { question: "q", options: &opts(&["x"]), recommended: None, allow_free_text: false, item: None },
+            &NewAsk { question: "q", options: &opts(&["x"]), recommended: None, allow_free_text: false, item: None, terminal: None },
         )
         .unwrap();
         let text = AnswerInput { option_id: None, text: Some("something else") };

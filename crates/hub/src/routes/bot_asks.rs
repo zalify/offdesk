@@ -24,7 +24,7 @@ use serde::Deserialize;
 use super::terminal_bots::{actor_from_headers, bot_err, db_err, err_resp, ApiErr};
 use crate::auth::AuthUser;
 use crate::db::bot_asks::{self, AnswerInput, BotAskRow, NewAsk};
-use crate::db::terminal_bots::{Actor, SpaceScope};
+use crate::db::terminal_bots::{Actor, SpaceScope, TERMINAL_ID_HEADER};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -81,6 +81,7 @@ async fn create_ask(
             recommended: body.recommended.as_deref(),
             allow_free_text: body.allow_free_text,
             item: body.item.as_deref(),
+            terminal: headers.get(TERMINAL_ID_HEADER).and_then(|v| v.to_str().ok()),
         },
     )
     .map_err(bot_err)?;

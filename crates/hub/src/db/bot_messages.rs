@@ -837,7 +837,7 @@ mod tests {
             &conn,
             "u1",
             &b(&w),
-            &crate::db::bot_asks::NewAsk { question: "ok?", options: &["Yes".to_string()], recommended: None, allow_free_text: true, item: Some(&asked.number.to_string()) },
+            &crate::db::bot_asks::NewAsk { question: "ok?", options: &["Yes".to_string()], recommended: None, allow_free_text: true, item: Some(&asked.number.to_string()), terminal: None },
         )
         .unwrap();
         let e = send_message(&conn, "u1", &b(&w), &SendInput { item: Some(&asked.number.to_string()), ..handoff("@manager", "x") });

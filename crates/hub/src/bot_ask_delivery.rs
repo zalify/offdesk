@@ -523,7 +523,7 @@ mod tests {
             .unwrap();
             let ask = create_ask(
                 &conn, "u1", &Actor::Bot(bot.id),
-                &NewAsk { question: "Ship it?", options: &["Yes".to_string(), "No".to_string()], recommended: None, allow_free_text: true, item: None },
+                &NewAsk { question: "Ship it?", options: &["Yes".to_string(), "No".to_string()], recommended: None, allow_free_text: true, item: None, terminal: None },
             )
             .unwrap();
             if skip {
@@ -636,7 +636,7 @@ mod tests {
         let bot = adopt_terminal(&conn, "u1", &AdoptRequest { terminal_id: "t1", name: "A", role: None, handle: None, space_id: None, is_manager: false }).unwrap();
         let q = create_ask(
             &conn, "u1", &Actor::Bot(bot.id),
-            &NewAsk { question: "which?", options: &["a".to_string()], recommended: None, allow_free_text: true, item: None },
+            &NewAsk { question: "which?", options: &["a".to_string()], recommended: None, allow_free_text: true, item: None, terminal: None },
         )
         .unwrap();
         let done = answer_ask(&conn, "u1", &Actor::Owner, &q.id, &AnswerInput { option_id: None, text: Some("line one\nline two\t\u{1b}[31mred") }, None).unwrap();
@@ -1119,6 +1119,7 @@ mod tests {
                     recommended: None,
                     allow_free_text: true,
                     item: None,
+                    terminal: None,
                 },
             )
             .unwrap();

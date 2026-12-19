@@ -2928,6 +2928,7 @@ mod tests {
                     recommended: None,
                     allow_free_text: true,
                     item: None,
+                    terminal: None,
                 },
             )
             .unwrap();
