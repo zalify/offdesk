@@ -13,9 +13,12 @@ import {
   clearCloudConfig,
   createCloudClient,
   createCloudWorkspaceController,
+  hydrateCloudConfig,
   loadCloudConfig,
   normalizeCloudBaseUrl,
   saveCloudConfig,
+  setCloudConfigPersistence,
+  takeLegacyCloudConfig,
   type CloudFetch,
 } from './cloudClient'
 import { createMemoryStorage } from './localTaskRefs'
@@ -45,6 +48,51 @@ describe('normalizeCloudBaseUrl', () => {
       'https://cloud.acme.internal',
     )
     expect(normalizeCloudBaseUrl('http://localhost:8787/')).toBe('http://localhost:8787')
+  })
+})
+
+describe('Cloud sign-in kept in the Hub, not the browser', () => {
+  it('reads what the Hub hydrated and writes changes back to the Hub only', () => {
+    const written: Array<string | null> = []
+    setCloudConfigPersistence((raw) => written.push(raw))
+    try {
+      hydrateCloudConfig(JSON.stringify({ baseUrl: 'https://app.offdesk.so', token: 'hub-tok' }))
+      expect(loadCloudConfig()?.token).toBe('hub-tok')
+      expect(written).toEqual([])
+
+      saveCloudConfig({ baseUrl: 'https://app.offdesk.so', token: 'hub-tok' })
+      expect(written).toEqual([]) // unchanged: nothing to write
+      saveCloudConfig({ baseUrl: 'https://app.offdesk.so', token: 'new-tok' })
+      expect(JSON.parse(written[0] ?? '{}').token).toBe('new-tok')
+
+      clearCloudConfig()
+      expect(written[1]).toBeNull()
+      expect(loadCloudConfig()).toBeNull()
+      expect(globalThis.localStorage?.getItem?.(CLOUD_CONFIG_STORAGE_KEY) ?? null).toBeNull()
+    } finally {
+      setCloudConfigPersistence(null)
+      hydrateCloudConfig(null)
+    }
+  })
+
+  it('hands over a sign-in an older version left in the browser, once', () => {
+    const store = new Map<string, string>()
+    const fake = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    }
+    const g = globalThis as { window?: unknown }
+    const had = g.window
+    g.window = { localStorage: fake }
+    try {
+      store.set(CLOUD_CONFIG_STORAGE_KEY, '{"token":"old"}')
+      expect(takeLegacyCloudConfig()).toBe('{"token":"old"}')
+      expect(store.has(CLOUD_CONFIG_STORAGE_KEY)).toBe(false)
+      expect(takeLegacyCloudConfig()).toBeNull()
+    } finally {
+      g.window = had
+    }
   })
 })
 

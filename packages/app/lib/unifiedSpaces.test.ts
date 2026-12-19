@@ -74,11 +74,18 @@ describe("deriveUnifiedSpaces & deriveActiveOrgName", () => {
     });
   });
 
-  it("derives Org name from custom override, then Cloud Org, then localized default", () => {
+  it("derives Org name from the Cloud Org, then the Hub's name, then localized default", () => {
     expect(
       deriveActiveOrgName({
         customOrgName: "我的工作室",
         cloudLists: CLOUD_LISTS,
+        isZh: true,
+      }),
+    ).toBe("Zalify");
+    expect(
+      deriveActiveOrgName({
+        customOrgName: "我的工作室",
+        cloudLists: [],
         isZh: true,
       }),
     ).toBe("我的工作室");
