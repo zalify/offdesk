@@ -26,6 +26,7 @@ use crate::auth::AuthUser;
 use crate::db::bot_asks::{self, AnswerInput, BotAskRow, NewAsk};
 use crate::db::terminal_bots::{Actor, SpaceScope, TERMINAL_ID_HEADER};
 use crate::AppState;
+use offdesk_protocol::BrowserEvent;
 
 #[derive(Deserialize)]
 struct CreateAskBody {
@@ -85,7 +86,21 @@ async fn create_ask(
         },
     )
     .map_err(bot_err)?;
+    announce(&state, &auth_user.user_id, &ask);
     Ok((StatusCode::CREATED, Json(ask)))
+}
+
+/// Tells the user's apps the open question cards changed, so a card shows (or goes)
+/// without waiting for the app to refocus.
+fn announce(state: &AppState, user_id: &str, ask: &BotAskRow) {
+    state.manager.send_event(
+        Some(user_id.to_string()),
+        BrowserEvent::BotAskUpdated {
+            ask_id: ask.id.clone(),
+            terminal_id: ask.terminal_id.clone(),
+            status: ask.status.clone(),
+        },
+    );
 }
 
 async fn list_asks(
@@ -140,6 +155,7 @@ pub(crate) async fn close_as_owner(
         }
         .map_err(bot_err)?
     };
+    announce(state, user_id, &ask);
     let manager = state.manager.clone();
     let bot_id = ask.bot_id.clone();
     let terminal_id = ask.terminal_id.clone();
@@ -194,6 +210,8 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    use offdesk_protocol::BrowserEvent;
 
     use axum::{
         body::{to_bytes, Body},
@@ -282,6 +300,26 @@ mod tests {
 
     fn ask_body() -> Value {
         json!({"question": "Ship it?", "options": ["Yes", "No"], "recommended": "Yes"})
+    }
+
+    #[tokio::test]
+    async fn asking_and_answering_tell_the_apps() {
+        let state = test_state();
+        adopt(&state, "t1", "A", None).await;
+        let mut events = state.manager.subscribe_events();
+        let (status, ask) = call(&state, Method::POST, "/api/bot-asks", Some("t1"), Some(ask_body())).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = ask["id"].as_str().unwrap().to_string();
+        let mut seen = Vec::new();
+        let (status, _) = call(&state, Method::POST, &format!("/api/bot-asks/{id}/skip"), None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        while let Ok(envelope) = events.try_recv() {
+            if let BrowserEvent::BotAskUpdated { ask_id, terminal_id, status } = envelope.event {
+                assert_eq!((ask_id.as_str(), terminal_id.as_str()), (id.as_str(), "t1"));
+                seen.push(status);
+            }
+        }
+        assert_eq!(seen, ["open", "skipped"]);
     }
 
     #[tokio::test]
