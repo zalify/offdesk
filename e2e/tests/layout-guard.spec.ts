@@ -63,6 +63,8 @@ function buildMockFixture() {
     { id: "term-7", machine_id: "m1", title: "ZAL-365 排查 flow 编辑器 show panel 异常", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 10_800_000, created_at: nowSec - 13000 },
     { id: "term-8", machine_id: "m1", title: "MOG-42 重新设计 onboarding 引导流程与埋点", cwd: "/Users/dev/workspaces/Mogiu", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 14_400_000, created_at: nowSec - 14000 },
     { id: "term-9", machine_id: "m1", title: "请检查 MCP 工具的连接状态并修复认证超时", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 18_000_000, created_at: nowSec - 15000 },
+    // Nested under term-2 through the thread.fork.* settings below.
+    { id: "term-10", machine_id: "m1", title: "ODK重构 (Codex)", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 60_000, created_at: nowSec - 600 },
   ];
 
   const localTaskRefs = terminals.map((t, i) => ({
@@ -219,7 +221,14 @@ async function setupApiMocks(page: Page) {
     if (p === "/api/draft-databases") return json([]);
     if (p === "/api/local-task-refs") return json(f.localTaskRefs);
     if (p === "/api/bot-asks" || p === "/api/asks") return json([]);
-    if (p === "/api/settings") return json({ settings: { locale: "zh" } });
+    if (p === "/api/settings") {
+      return json({
+        settings: {
+          locale: "zh",
+          "thread.fork.term-10": JSON.stringify({ parentId: "term-2", agent: "codex" }),
+        },
+      });
+    }
     if (p === "/api/version") return json({ version: "0.50.4", commit: "layout-guard" });
     if (p === "/api/machines/versions") return json([]);
     if (p.includes("/usage") || p.includes("/models") || p.includes("/agents")) return json([]);
@@ -490,6 +499,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
     await page.waitForTimeout(350);
     allFindings.push(...(await auditLayout(page, "phone/drawer-flat")));
+    if (process.env.LAYOUT_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-drawer.png") });
+    }
 
     const groupBtn = page
       .locator('[aria-label*="分组"], [aria-label*="Group by project"]')

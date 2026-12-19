@@ -186,6 +186,11 @@ export interface NestedThreadEntry {
   depth: 0 | 1;
   /** For depth 1: whether this is the last child under its parent. */
   isLastChild: boolean;
+  /**
+   * For depth 0: a parent with nested rows, or the row right after a group.
+   * Gets extra space above so the group reads as one block.
+   */
+  gapBefore?: boolean;
 }
 
 /**
@@ -225,8 +230,14 @@ export function nestForkedThreads(
     emitted.add(rootId);
     const root = byId.get(rootId);
     if (!root) continue;
-    out.push({ record: root, depth: 0, isLastChild: false });
     const kids = childrenOf.get(rootId) ?? [];
+    const prev = out[out.length - 1];
+    out.push({
+      record: root,
+      depth: 0,
+      isLastChild: false,
+      gapBefore: !!prev && (kids.length > 0 || prev.depth === 1),
+    });
     kids.forEach((kid, i) => {
       out.push({ record: kid, depth: 1, isLastChild: i === kids.length - 1 });
     });
@@ -250,14 +261,19 @@ export function formatForkRowLabel(
 }
 
 /**
- * Indent a forked row under its parent and draw a tree guide (vertical line,
- * plus an elbow into the row). The last child's line stops at its middle.
+ * A nested row hugs its parent: indented so the guide line drops from the
+ * parent's engine icon, shorter and muted, and pulled up against the parent.
+ * Put it last in `cn(...)` so it wins over the row's own height and padding.
  */
-export function forkChildRowClass(isLastChild: boolean): string {
+export function forkChildRowClass(isLastChild: boolean, active = false): string {
   return [
-    "ml-4 w-[calc(100%-1rem)]",
-    "before:pointer-events-none before:absolute before:-left-2 before:top-[-3px] before:w-px before:bg-border-outline before:content-['']",
-    isLastChild ? "before:h-[calc(50%+3px)]" : "before:bottom-[-3px]",
-    "after:pointer-events-none after:absolute after:-left-2 after:top-1/2 after:h-px after:w-1.5 after:bg-border-outline after:content-['']",
+    "-mt-1 ml-[26px] w-[calc(100%-26px)] h-auto min-h-8 py-1 text-[12.5px]",
+    active ? "" : "text-foreground-muted",
+    "before:pointer-events-none before:absolute before:-left-2 before:top-[-8px] before:w-px before:bg-border before:content-['']",
+    isLastChild ? "before:h-[calc(50%+8px)]" : "before:bottom-0",
+    "after:pointer-events-none after:absolute after:-left-2 after:top-1/2 after:h-px after:w-2 after:bg-border after:content-['']",
   ].join(" ");
 }
+
+/** Space above a parent with nested rows and above the row after a group. */
+export const FORK_GROUP_GAP_CLASS = "mt-2";
