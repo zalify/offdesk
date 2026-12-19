@@ -190,6 +190,8 @@ function cloudCanvasToArtboards(canvas: CloudFullCanvas): CanvasArtboard[] {
         dimensions: `${width}×${height}`,
         viewport: width <= 500 ? "mobile" : "desktop",
         srcDoc: b.html?.trim() || undefined,
+        // Boards pushed as files (offdesk artifact push) come as a URL, not inline HTML.
+        src: b.html?.trim() ? undefined : b.url?.trim() || undefined,
       };
     });
 }
@@ -1197,6 +1199,44 @@ export function PrecisionDocsCanvasWorkspace({
   const isMobileNavReader =
     compact && surface === "nav" && workspaceMode === "docs" && mobileDocOpen;
 
+  // Shared by the preview pane and the fullscreen dialog, so both show the
+  // same artifacts and Cloud canvas embeds.
+  const previewBody = (
+    <>
+      {selectedLocalDraft ? (
+        <DraftArtifactPreview
+          content={cleanedPreviewMarkdown}
+          projectGroup={selectedLocalDraft.project_group}
+          sourceMachineId={selectedLocalDraft.source_machine_id}
+          activeMachineId={activeMachineId}
+          compact={compact}
+          onOpenDatabase={openDatabaseById}
+          onOpenStage={() => setViewMode("canvas")}
+          onSelectTag={(clickedTag) => {
+            setNotesSmartView("all");
+            setNotesTag(clickedTag);
+            handleSelectWorkspaceMode("notes");
+          }}
+        />
+      ) : (
+        <div
+          className="coss-chat-prose"
+          dangerouslySetInnerHTML={{ __html: previewHtml }}
+        />
+      )}
+      {cloudCanvasRefs.map((ref) => (
+        <CloudCanvasEmbedCard
+          key={ref.id}
+          embedRef={ref}
+          canvas={cloudCanvasById.get(ref.id)}
+          loading={cloudCanvasesQuery.isLoading}
+          isZh={isZh}
+          onOpenCanvas={() => setViewMode("canvas")}
+        />
+      ))}
+    </>
+  );
+
   // ── Editor + Preview + Canvas pane (shared by both `nav` and `stage`) ────
   const showCanvasTab = surface === "nav" || canvasArtboards.length > 0;
   const editorPane = (
@@ -1423,7 +1463,6 @@ export function PrecisionDocsCanvasWorkspace({
               size="icon-xs"
               data-testid="docs-workspace-fullscreen-btn"
               onClick={() => setFullscreen((prev) => !prev)}
-              className="hidden xl:inline-flex"
               aria-label={
                 fullscreen
                   ? isZh
@@ -1700,37 +1739,7 @@ export function PrecisionDocsCanvasWorkspace({
                 />
               </div>
             ) : null}
-            {selectedLocalDraft ? (
-              <DraftArtifactPreview
-                content={cleanedPreviewMarkdown}
-                projectGroup={selectedLocalDraft.project_group}
-                sourceMachineId={selectedLocalDraft.source_machine_id}
-                activeMachineId={activeMachineId}
-                compact={compact}
-                onOpenDatabase={openDatabaseById}
-                onOpenStage={() => setViewMode("canvas")}
-                onSelectTag={(clickedTag) => {
-                  setNotesSmartView("all");
-                  setNotesTag(clickedTag);
-                  handleSelectWorkspaceMode("notes");
-                }}
-              />
-            ) : (
-              <div
-                className="coss-chat-prose"
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
-              />
-            )}
-            {cloudCanvasRefs.map((ref) => (
-              <CloudCanvasEmbedCard
-                key={ref.id}
-                embedRef={ref}
-                canvas={cloudCanvasById.get(ref.id)}
-                loading={cloudCanvasesQuery.isLoading}
-                isZh={isZh}
-                onOpenCanvas={() => setViewMode("canvas")}
-              />
-            ))}
+            {previewBody}
           </div>
         </div>
       ) : (
@@ -1793,10 +1802,7 @@ export function PrecisionDocsCanvasWorkspace({
             />
           ) : (
             <div className="h-full overflow-y-auto px-5 py-5 sm:px-8 sm:py-6">
-              <div
-                className="coss-chat-prose mx-auto max-w-[780px]"
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
-              />
+              <div className="mx-auto max-w-[780px]">{previewBody}</div>
             </div>
           )}
         </DialogBody>

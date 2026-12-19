@@ -38,6 +38,8 @@ export interface CanvasArtboard {
   height?: number;
   viewport?: "desktop" | "mobile";
   srcDoc?: string;
+  /** Served HTML page, used when the board has no inline `srcDoc` (Cloud boards pushed as files). */
+  src?: string;
 }
 
 export interface LiveCanvasStageProps {
@@ -362,7 +364,7 @@ function InfiniteCanvasViewport({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className="relative min-h-0 flex-1 overflow-hidden bg-background-secondary touch-none select-none cursor-grab active:cursor-grabbing"
+      className="@container relative min-h-0 flex-1 overflow-hidden bg-background-secondary touch-none select-none cursor-grab active:cursor-grabbing"
       style={{
         backgroundImage:
           "radial-gradient(circle, color-mix(in srgb, var(--color-foreground-muted) 22%, transparent) 1px, transparent 1px)",
@@ -451,11 +453,16 @@ function InfiniteCanvasViewport({
                     : "0 0 0 1px rgba(17,17,17,0.1), 0 4px 18px rgba(0,0,0,0.08)",
                 }}
               >
-                {placed.board.srcDoc ? (
+                {placed.board.srcDoc || placed.board.src ? (
                   <iframe
                     title={placed.board.label}
-                    sandbox="allow-scripts"
-                    srcDoc={placed.board.srcDoc}
+                    {...(placed.board.srcDoc
+                      ? { srcDoc: placed.board.srcDoc, sandbox: "allow-scripts" }
+                      : {
+                          src: placed.board.src,
+                          // Same as the doc's inline canvas preview, so served boards load their own assets.
+                          sandbox: "allow-scripts allow-same-origin",
+                        })}
                     width={placed.w}
                     height={placed.h}
                     tabIndex={interactiveMode ? 0 : -1}
@@ -486,7 +493,7 @@ function InfiniteCanvasViewport({
           data-canvas-ui="true"
           className="pointer-events-auto absolute right-3 bottom-3 left-3 flex items-center justify-center"
         >
-          <div className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-surface/95 px-2 py-1 shadow-md backdrop-blur-md">
+          <div className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-border bg-surface/95 px-2 py-1 shadow-md backdrop-blur-md [scrollbar-width:none] [&>*]:shrink-0">
             {placedBoards.length > 1 ? (
               <>
                 <IconButton
@@ -537,7 +544,7 @@ function InfiniteCanvasViewport({
             </IconButton>
 
             {zoomPresets ? (
-              <div className="hidden items-center gap-0.5 sm:inline-flex">
+              <div className="hidden items-center gap-0.5 @2xl:inline-flex">
                 <span className="mx-0.5 h-3.5 w-px bg-border" />
                 {ZOOM_LEVELS.map((level) => (
                   <ActionChip
