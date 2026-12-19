@@ -36,6 +36,8 @@ export function buildConversationHandoffPrompt(opts: {
   messages: readonly HandoffTranscriptTurn[];
   carryContext: boolean;
   isZh: boolean;
+  /** `branch`: seeds a side chat (支线对话) instead of continuing the conversation. */
+  purpose?: "switch" | "branch";
 }): { prompt: string; carriedMessages: number } {
   const toLabel = formatRuntimeDisplayName(opts.toAgent);
   const fromLabel = opts.fromAgent
@@ -64,7 +66,12 @@ export function buildConversationHandoffPrompt(opts: {
   }
 
   const recent = cleanedTurns.slice(-MAX_TURNS);
-  const header = opts.isZh
+  const branch = opts.purpose === "branch";
+  const header = branch
+    ? opts.isZh
+      ? "[支线对话] 这是从主对话分出来的支线，用来顺手处理别的事。主对话还在继续，这里的工作不会影响它。"
+      : "[Side chat] This is a side chat branched off the main conversation to handle something else. The main conversation goes on; nothing here changes it."
+    : opts.isZh
     ? fromLabel && fromLabel !== toLabel
       ? `[临时切换引擎] 本对话已从 ${fromLabel} 临时切换至 ${toLabel} 继续处理（原智能体默认引擎未修改）。`
       : `[临时切换引擎] 本对话已临时切换至 ${toLabel} 继续处理（原智能体默认引擎未修改）。`
@@ -73,13 +80,21 @@ export function buildConversationHandoffPrompt(opts: {
       : `[Temporary Runtime Switch] This conversation temporarily switched to ${toLabel} (the agent's default runtime is unchanged).`;
 
   if (recent.length === 0) {
-    const tail = opts.isZh
+    const tail = branch
+      ? opts.isZh
+        ? "请简短确认，然后等待我的问题。"
+        : "Briefly confirm, then wait for my question."
+      : opts.isZh
       ? "请简短确认已接管当前对话并等待我的下一步指令。"
       : "Please briefly confirm you are ready to continue this conversation and await my next instruction.";
     return { prompt: `${header}\n${tail}`, carriedMessages: 0 };
   }
 
-  const footer = opts.isZh
+  const footer = branch
+    ? opts.isZh
+      ? "以上是主对话的最近摘录。请简短确认已了解上下文，然后等待我的问题；不要接着做主对话里的事。"
+      : "Above are the latest turns of the main conversation. Briefly confirm you have the context, then wait for my question; don't carry on the main conversation's work."
+    : opts.isZh
     ? "以上是刚才的最近对话摘录。请简短确认已了解当前上下文，然后等待我的下一步指令（不要重复执行已完成的步骤）。"
     : "Above are the recent turns from this conversation. Briefly confirm you have the context and await my next instruction without redoing completed work.";
 

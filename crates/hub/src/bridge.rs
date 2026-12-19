@@ -632,6 +632,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
                 return json!({ "ok": false, "status": 403, "error": reason });
             }
             let start = StartAgentRun {
+                fork_of: None,
                 machine_id,
                 agent,
                 cwd,

@@ -16,7 +16,15 @@ export interface ThreadForkLink {
   parentId: string;
   agent?: string;
   at?: number;
+  /**
+   * `switch` (default): a temporary engine switch continued here.
+   * `branch`: a side chat (支线对话) branched off the parent to handle something
+   * else without touching it.
+   */
+  kind?: ThreadForkKind;
 }
+
+export type ThreadForkKind = "switch" | "branch";
 
 export type ThreadForkMap = ReadonlyMap<string, ThreadForkLink>;
 
@@ -39,6 +47,7 @@ export function parseThreadForkSettings(
         parentId: parsed.parentId,
         agent: typeof parsed.agent === "string" ? parsed.agent : undefined,
         at: typeof parsed.at === "number" ? parsed.at : undefined,
+        kind: parsed.kind === "branch" ? "branch" : undefined,
       });
     } catch {
       // ignore malformed entries
@@ -77,6 +86,30 @@ export async function saveThreadForkLink(
   await updateSettings({
     [`${THREAD_FORK_SETTING_PREFIX}${childId}`]: JSON.stringify(link),
   });
+}
+
+/** A side chat needs an agent to branch: Claude Code, Codex or Antigravity. */
+export function canBranch(record: Pick<LocalAgentTaskRecord, "agentKind">): boolean {
+  const kind = (record.agentKind ?? "").toLowerCase();
+  return kind === "claude" || kind === "codex" || kind === "antigravity";
+}
+
+/**
+ * Move a nested conversation back to the top level (转为主对话): the link is
+ * cleared in Hub settings, so every device un-nests it.
+ */
+export async function removeThreadForkLink(childId: string): Promise<void> {
+  setSharedQueryData<ThreadForkMap>(
+    odkQueryKeys.threadForks(),
+    (prev) => {
+      if (!prev.has(childId)) return prev;
+      const next = new Map(prev);
+      next.delete(childId);
+      return next;
+    },
+    EMPTY_THREAD_FORKS,
+  );
+  await updateSettings({ [`${THREAD_FORK_SETTING_PREFIX}${childId}`]: "" });
 }
 
 const RUNTIME_SUFFIX_RE = /\s*\((Claude Code|Codex|Antigravity)\)\s*$/;
@@ -201,11 +234,16 @@ export function nestForkedThreads(
   return out;
 }
 
-/** Row label for a forked conversation: the engine it continued on. */
+/**
+ * Row label for a nested conversation: 支线对话 for a side chat, otherwise the
+ * engine a temporary switch continued on.
+ */
 export function formatForkRowLabel(
   record: Pick<LocalAgentTaskRecord, "agentKind" | "title">,
   isZh: boolean,
+  link?: ThreadForkLink | null,
 ): string {
+  if (link?.kind === "branch") return isZh ? "支线对话" : "Side chat";
   const suffix = RUNTIME_SUFFIX_RE.exec(normalizeTitle(record.title))?.[1];
   const engine = suffix ?? formatRuntimeDisplayName(record.agentKind);
   return isZh ? `${engine} · 临时切换` : `${engine} · temporary switch`;

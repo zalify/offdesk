@@ -6340,6 +6340,7 @@ mod tests {
             .register_machine_with_capabilities(machine("machine-a"), Some("user-a".into()), vec![AGENT_START_CAPABILITY.into()])
             .await;
         let start = |prompt: &str| StartAgentRun {
+            fork_of: None,
             machine_id: "machine-a".into(),
             agent: RunAgent::Claude,
             cwd: "/tmp/shop".into(),
@@ -6418,6 +6419,26 @@ mod tests {
         let lost = started.unwrap().0;
         manager.expire_start("user-a", &lost.id);
         assert_eq!(status(&lost.id), AgentRunStatus::Error);
+
+        // A branch: only off a conversation on that machine, never with resume, and only
+        // on a node that can fork
+        let branch = |parent: &str| {
+            let mut b = start("Side question");
+            b.fork_of = Some(parent.into());
+            b
+        };
+        assert!(matches!(
+            manager.start_agent_run("user-a", branch("term-elsewhere"), None, None).await,
+            Err(StartError::BadRequest(_))
+        ));
+        let mut both = branch("term-s");
+        both.resume = Some("3f2c1a9e-1b2c-4d5e-8f90-123456789abc".into());
+        assert!(matches!(manager.start_agent_run("user-a", both, None, None).await, Err(StartError::BadRequest(_))));
+        assert!(matches!(
+            manager.start_agent_run("user-a", branch("term-s"), None, None).await,
+            Err(StartError::Unavailable(_))
+        ));
+        assert!(commands.try_recv().is_err());
 
         // A node that can't start agents yet
         manager.register_machine(machine("machine-old"), Some("user-a".into())).await;

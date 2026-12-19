@@ -389,6 +389,11 @@ export interface StartAgentRun {
   permission_mode?: AgentPermissionMode
   /** Must hold the machine's control lease. */
   device_id?: string
+  /**
+   * Branch off the conversation in this terminal (same machine): Claude Code and Codex
+   * start as a copy of its session and the original goes on untouched. Hub 0.54+.
+   */
+  fork_of?: string
   /** Put the new terminal's tab in this Space (must be yours). Omitted: the Default Space. */
   space_id?: string
   /** The terminal is adopted as a Bot right after: Claude gets its dossier through hooks. */

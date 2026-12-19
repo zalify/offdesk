@@ -109,4 +109,25 @@ describe("labels and classes", () => {
     expect(forkChildRowClass(true)).toContain("before:h-[calc(50%+3px)]");
     expect(forkChildRowClass(false)).toContain("before:bottom-[-3px]");
   });
+  it("side chats keep their kind and are labelled 支线对话", () => {
+    const links = parseThreadForkSettings({
+      "thread.fork.side": JSON.stringify({ parentId: "main", agent: "claude", kind: "branch" }),
+      "thread.fork.sw": JSON.stringify({ parentId: "main", agent: "codex" }),
+      "thread.fork.gone": "",
+    });
+    expect(links.get("side")?.kind).toBe("branch");
+    expect(links.get("sw")?.kind).toBeUndefined();
+    expect(links.has("gone")).toBe(false);
+    expect(formatForkRowLabel(rec("side", "主对话 · 支线", 2), true, links.get("side"))).toBe("支线对话");
+    expect(formatForkRowLabel(rec("side", "x", 2), false, links.get("side"))).toBe("Side chat");
+    expect(formatForkRowLabel(rec("sw", "主对话", 2, 2, "codex"), true, links.get("sw"))).toBe("Codex · 临时切换");
+    // Nests under its parent like a switch does
+    const threads = [rec("main", "主对话", 1), rec("side", "主对话 · 支线", 2)];
+    const parents = resolveThreadParents(threads, links);
+    expect(parents.get("side")).toBe("main");
+    expect(nestForkedThreads(threads, parents).map((e) => [e.record.id, e.depth])).toEqual([
+      ["main", 0],
+      ["side", 1],
+    ]);
+  });
 });

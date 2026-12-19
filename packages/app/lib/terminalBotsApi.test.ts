@@ -14,6 +14,7 @@ import {
   sendToBot,
   patchTerminalBot,
   startAgentRun,
+  startSideChat,
   switchBotRuntime,
   upgradeBotHooks,
   wakeBot,
@@ -100,6 +101,26 @@ describe("switchBotRuntime / upgradeBotHooks", () => {
     request.mockResolvedValueOnce({ bot: { id: "b/1", sleep_state: "waking" } });
     await expect(upgradeBotHooks("b/1")).resolves.toEqual({ id: "b/1", sleep_state: "waking" });
     expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/b%2F1/upgrade-hooks");
+  });
+});
+
+describe("startSideChat", () => {
+  it("posts the conversation to branch from to /api/side-chats", async () => {
+    await startSideChat({
+      machine_id: "m1",
+      agent: "codex",
+      cwd: "/work",
+      label: " ",
+      device_id: "dev",
+      fork_of: "t-main",
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/side-chats", {
+      machine_id: "m1",
+      agent: "codex",
+      cwd: "/work",
+      device_id: "dev",
+      fork_of: "t-main",
+    });
   });
 });
 

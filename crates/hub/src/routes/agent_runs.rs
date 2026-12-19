@@ -670,6 +670,26 @@ pub(crate) async fn start_as(
 /// hub builds the command from the fields; there's no way to pass a command line, nor
 /// to skip the agent's permission prompts. 201: the run is Starting until the agent
 /// shows up in the terminal, and an Error if it hasn't within a minute.
+/// 支线对话 (`POST /api/side-chats`): starts an agent as a branch of the conversation in
+/// `fork_of`. Its own route so an app talking to an older hub, which would quietly drop
+/// `fork_of` and start without the context, gets a 404 and seeds one instead.
+async fn start_side_chat(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(start): Json<StartAgentRun>,
+) -> Result<(StatusCode, Json<StartedAgentRun>), Response> {
+    if start.fork_of.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return Err(refused(StatusCode::BAD_REQUEST, "Name the conversation to branch from").into_response());
+    }
+    if start.bot || start.manager || start.worktree {
+        return Err(refused(StatusCode::BAD_REQUEST, "A side chat is a plain conversation").into_response());
+    }
+    start_as(&state, &auth_user, start)
+        .await
+        .map(|started| (StatusCode::CREATED, Json(started)))
+        .map_err(IntoResponse::into_response)
+}
+
 async fn start_run(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -871,6 +891,7 @@ fn internal(error: impl std::fmt::Display) -> Response {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/agent-runs", get(list_runs).post(start_run))
+        .route("/api/side-chats", post(start_side_chat))
         .route("/api/machines/{machine_id}/agents", get(machine_agents))
         .route("/api/machines/{machine_id}/agents/refresh", post(refresh_machine_agents))
         .route(
@@ -1019,6 +1040,22 @@ mod tests {
         sneaky["permission_mode"] = "bypass_permissions".into();
         let (status, _) = post_json(&state, "user-a", "/api/agent-runs", sneaky).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // A side chat names the conversation it branches from, which runs on that machine,
+        // and the machine has to be able to fork
+        let (status, _) = post_json(&state, "user-a", "/api/side-chats", body("phone", "Hi")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let mut side = body("phone", "Hi");
+        side["fork_of"] = "term-nowhere".into();
+        let (status, reason) = post_json(&state, "user-a", "/api/side-chats", side.clone()).await;
+        assert_eq!((status, reason.as_str()), (StatusCode::BAD_REQUEST, "That conversation isn't running on this machine"));
+        side["bot"] = true.into();
+        let (status, _) = post_json(&state, "user-a", "/api/side-chats", side).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let mut side = body("phone", "Hi");
+        side["fork_of"] = "term-x".into();
+        let (status, _) = post_json(&state, "user-b", "/api/side-chats", side).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         let (status, agents) = get_json(&state, "user-a", "/api/machines/machine-a/agents").await;
         assert_eq!((status, agents), (StatusCode::OK, serde_json::json!([])));

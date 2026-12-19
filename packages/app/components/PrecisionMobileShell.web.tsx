@@ -27,6 +27,7 @@ import {
   UserCheck,
   UserPlus,
   X,
+  CornerLeftUp,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { CloudTeamMember } from "@/lib/cloudClient";
@@ -42,6 +43,7 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   EMPTY_THREAD_FORKS,
+  canBranch,
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
@@ -153,6 +155,10 @@ export interface PrecisionMobileShellProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** 支线对话: branch a conversation into a side chat nested under it. */
+  onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** 转为主对话: move a nested conversation back to the top level. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
@@ -236,6 +242,8 @@ export function PrecisionMobileShell({
   cloudTeamMembers = [],
   onSelectAgent,
   onAdoptThread,
+  onBranchThread,
+  onUnnestThread,
   onHandoffThread,
   onSwitchThreadRuntime,
   onDeleteThread,
@@ -289,7 +297,7 @@ export function PrecisionMobileShell({
 
   const startThreadLongPress = useCallback(
     (rec: LocalAgentTaskRecord, e: React.PointerEvent) => {
-      if (!onDeleteThread && !onHandoffThread && !onAdoptThread) return;
+      if (!onDeleteThread && !onHandoffThread && !onAdoptThread && !onBranchThread) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       clearLongPress();
       longPressFiredRef.current = false;
@@ -300,7 +308,7 @@ export function PrecisionMobileShell({
         setThreadActionTarget(rec);
       }, 480);
     },
-    [clearLongPress, onAdoptThread, onDeleteThread, onHandoffThread],
+    [clearLongPress, onAdoptThread, onBranchThread, onDeleteThread, onHandoffThread],
   );
 
   const moveThreadLongPress = useCallback(
@@ -1199,7 +1207,7 @@ export function PrecisionMobileShell({
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
                               const isFork = depth === 1;
-                              const forkLabel = isFork ? formatForkRowLabel(rec, isZh) : null;
+                              const forkLabel = isFork ? formatForkRowLabel(rec, isZh, threadForks?.get(rec.id)) : null;
                               const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                               const liveActivity =
                                 threadLiveActivityById?.get(rec.id) ?? null;
@@ -1230,7 +1238,7 @@ export function PrecisionMobileShell({
                                   onPointerUp={clearLongPress}
                                   onPointerCancel={clearLongPress}
                                   onContextMenu={(e) => {
-                                    if (!onDeleteThread && !onHandoffThread && !onAdoptThread) return;
+                                    if (!onDeleteThread && !onHandoffThread && !onAdoptThread && !onBranchThread) return;
                                     e.preventDefault();
                                     clearLongPress();
                                     setThreadActionTarget(rec);
@@ -1289,7 +1297,7 @@ export function PrecisionMobileShell({
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
                 const isFork = depth === 1;
-                const forkLabel = isFork ? formatForkRowLabel(rec, isZh) : null;
+                const forkLabel = isFork ? formatForkRowLabel(rec, isZh, threadForks?.get(rec.id)) : null;
                 const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                 const liveActivity =
                   threadLiveActivityById?.get(rec.id) ?? null;
@@ -1317,7 +1325,7 @@ export function PrecisionMobileShell({
                     onPointerUp={clearLongPress}
                     onPointerCancel={clearLongPress}
                     onContextMenu={(e) => {
-                      if (!onDeleteThread && !onHandoffThread && !onAdoptThread) return;
+                      if (!onDeleteThread && !onHandoffThread && !onAdoptThread && !onBranchThread) return;
                       e.preventDefault();
                       clearLongPress();
                       setThreadActionTarget(rec);
@@ -1465,6 +1473,41 @@ export function PrecisionMobileShell({
               </div>
 
               <div className="flex flex-col gap-1.5">
+                {onBranchThread && canBranch(threadActionTarget) ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="precision-mobile-sheet-branch-thread-btn"
+                    className="h-10 w-full justify-start gap-2.5"
+                    onClick={() => {
+                      const target = threadActionTarget;
+                      setThreadActionTarget(null);
+                      setDrawerOpen(false);
+                      onBranchThread(target);
+                    }}
+                  >
+                    <GitBranch size={15} strokeWidth={1.8} />
+                    <span>{isZh ? "开支线对话" : "Open side chat"}</span>
+                  </Button>
+                ) : null}
+
+                {onUnnestThread && threadForks?.has(threadActionTarget.id) ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    data-testid="precision-mobile-sheet-unnest-thread-btn"
+                    className="h-10 w-full justify-start gap-2.5"
+                    onClick={() => {
+                      const target = threadActionTarget;
+                      setThreadActionTarget(null);
+                      onUnnestThread(target);
+                    }}
+                  >
+                    <CornerLeftUp size={15} strokeWidth={1.8} />
+                    <span>{isZh ? "转为主对话" : "Move to main list"}</span>
+                  </Button>
+                ) : null}
+
                 {!targetOwner && onAdoptThread ? (
                   <Button
                     variant="outline"
@@ -2161,6 +2204,7 @@ export function PrecisionMobileShell({
           {showingConversation &&
           activeThread &&
           (onSwitchThreadRuntime ||
+            onBranchThread ||
             (!activeAgent && (onAdoptThread || onHandoffThread)) ||
             onDeleteThread) ? (
             <DropdownMenu>
@@ -2187,6 +2231,24 @@ export function PrecisionMobileShell({
                         {formatRuntimeDisplayName(activeThread.agentKind)}
                       </span>
                     ) : null}
+                  </MenuItem>
+                ) : null}
+                {onBranchThread && canBranch(activeThread) ? (
+                  <MenuItem
+                    data-testid="precision-mobile-header-branch-thread"
+                    onClick={() => onBranchThread(activeThread)}
+                  >
+                    <GitBranch size={14} />
+                    <span>{isZh ? "开支线对话" : "Open side chat"}</span>
+                  </MenuItem>
+                ) : null}
+                {onUnnestThread && threadForks?.has(activeThread.id) ? (
+                  <MenuItem
+                    data-testid="precision-mobile-header-unnest-thread"
+                    onClick={() => onUnnestThread(activeThread)}
+                  >
+                    <CornerLeftUp size={14} />
+                    <span>{isZh ? "转为主对话" : "Move to main list"}</span>
                   </MenuItem>
                 ) : null}
                 {!activeAgent && onAdoptThread ? (

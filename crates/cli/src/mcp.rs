@@ -1079,6 +1079,7 @@ impl Server {
                 let a = args!(StartRunArgs);
                 self.run(None, |client, _| async move {
                     let start = offdesk_protocol::StartAgentRun {
+                        fork_of: None,
                         machine_id: String::new(),
                         agent: a.agent,
                         cwd: a.cwd,
