@@ -82,6 +82,20 @@ pub enum RuleAction {
         #[arg(long)]
         json: bool,
     },
+    /// Rewrite one of your rules (takes effect immediately)
+    Edit {
+        /// Rule id (a unique prefix is enough; `offdesk rule ls` shows them)
+        id: String,
+        /// The new text
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
+    /// Remove one of your rules (takes effect immediately; the user still sees it as removed)
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// Rule id (a unique prefix is enough)
+        id: String,
+    },
 }
 
 /// `offdesk soul ...`: who you are.
@@ -472,6 +486,23 @@ pub async fn run_memory(client: &HubClient, action: MemoryAction) -> Result<(), 
     Ok(())
 }
 
+/// The rule an `edit`/`remove` key means: an exact id or a unique id prefix.
+fn resolve_rule<'a>(key: &str, rules: &'a [Rule]) -> Result<&'a Rule, CliError> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(CliError::Usage("give a rule id (`offdesk rule ls` shows them)".into()));
+    }
+    if let Some(rule) = rules.iter().find(|r| r.id == key) {
+        return Ok(rule);
+    }
+    let matches: Vec<&Rule> = rules.iter().filter(|r| r.id.starts_with(key)).collect();
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => Err(CliError::Usage(format!("no rule matching '{key}' (`offdesk rule ls` shows them)"))),
+        many => Err(CliError::Usage(format!("'{key}' matches {} rules: use a longer id", many.len()))),
+    }
+}
+
 pub async fn run_rule(client: &HubClient, action: RuleAction) -> Result<(), CliError> {
     let terminal = need_bot_terminal("`offdesk rule`")?;
     let terminal = Some(terminal.as_str());
@@ -504,6 +535,24 @@ pub async fn run_rule(client: &HubClient, action: RuleAction) -> Result<(), CliE
                     super::out_line(&format!("{}  [{}] {}", short_id(&rule.id), rule.status, one_line(&rule.text, 120)));
                 }
             }
+        }
+        RuleAction::Edit { id, text } => {
+            let text = joined_text(text)?;
+            let raw: Value = client.call_bot(Method::GET, "/terminal-bots/me/rules", None, terminal).await?;
+            let rules: Vec<Rule> = from_value(raw)?;
+            let target = resolve_rule(&id, &rules)?.id.clone();
+            let raw: Value = client
+                .call_bot(Method::PATCH, &format!("/terminal-bots/me/rules/{target}"), Some(&json!({ "text": text })), terminal)
+                .await?;
+            let rule: Rule = from_value(raw)?;
+            super::out_line(&format!("edited rule {} (active immediately): {}", short_id(&rule.id), one_line(&rule.text, 120)));
+        }
+        RuleAction::Remove { id } => {
+            let raw: Value = client.call_bot(Method::GET, "/terminal-bots/me/rules", None, terminal).await?;
+            let rules: Vec<Rule> = from_value(raw)?;
+            let target = resolve_rule(&id, &rules)?.id.clone();
+            let _: Value = client.call_bot(Method::DELETE, &format!("/terminal-bots/me/rules/{target}"), None, terminal).await?;
+            super::out_line(&format!("removed rule {}", short_id(&target)));
         }
     }
     Ok(())
@@ -700,6 +749,17 @@ mod tests {
         assert_eq!(ids(resolve_memories("DEPLOY", &notes, true).unwrap()), ["aaaa1111", "aaaa2222"]);
         assert!(resolve_memories("deploy", &notes, false).is_err(), "forget never goes by topic");
         assert!(resolve_memories(" ", &notes, true).is_err());
+    }
+
+    #[test]
+    fn a_rule_key_means_an_id_or_a_unique_prefix() {
+        let rule = |id: &str| Rule { id: id.into(), text: "x".into(), status: "active".into() };
+        let rules = vec![rule("ab12-1"), rule("ab34-2"), rule("cd56-3")];
+        assert_eq!(resolve_rule("cd", &rules).unwrap().id, "cd56-3");
+        assert_eq!(resolve_rule("ab34-2", &rules).unwrap().id, "ab34-2");
+        assert!(resolve_rule("ab", &rules).is_err(), "ambiguous prefix");
+        assert!(resolve_rule("zz", &rules).is_err());
+        assert!(resolve_rule("  ", &rules).is_err());
     }
 
     #[test]

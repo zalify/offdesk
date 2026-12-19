@@ -282,6 +282,17 @@ fn the_bot(conn: &Connection, user_id: &str, bot_id: &str) -> Result<TerminalBot
         .ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 
+/// The owner, or the Bot itself, may change the Bot's rules. Returns whether the Bot did it
+/// (then only the version is bumped, with no typed notice echoing back into its own terminal).
+fn rule_editor(actor: &Actor, bot_id: &str, what: &str) -> Result<bool, BotError> {
+    match actor {
+        Actor::Owner => Ok(false),
+        Actor::Bot(id) if id == bot_id => Ok(true),
+        Actor::Bot(_) => Err(BotError::Forbidden(format!("a bot can only {what} for itself"))),
+        _ => Err(BotError::Forbidden("not allowed".into())),
+    }
+}
+
 /// A Bot may only touch itself; the owner may touch any of their Bots.
 fn self_or_owner(actor: &Actor, bot_id: &str) -> Result<(), BotError> {
     match actor {
@@ -538,7 +549,7 @@ pub fn propose_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &st
     find_rule(conn, bot_id, &id)
 }
 
-/// Owner edits the text of an active or proposed rule.
+/// The owner or the Bot itself edits the text of an active or proposed rule.
 pub fn update_rule(
     conn: &Connection,
     user_id: &str,
@@ -548,7 +559,7 @@ pub fn update_rule(
     text: &str,
 ) -> Result<RuleRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
-    owner_only(actor, "edit a rule")?;
+    let by_bot = rule_editor(actor, bot_id, "edit rules")?;
     let rule = find_rule(conn, bot_id, rule_id)?;
     if !matches!(rule.status.as_str(), "active" | "proposed") {
         return Err(BotError::Conflict(format!("a {} rule cannot be edited", rule.status)));
@@ -563,23 +574,31 @@ pub fn update_rule(
     let tx = conn.unchecked_transaction()?;
     tx.execute("UPDATE bot_rules SET text = ?1 WHERE id = ?2", params![text, rule_id])?;
     if rule.status == "active" {
-        bump_bot(&tx, bot_id)?;
+        if by_bot {
+            bump_bot_version_only(&tx, bot_id)?;
+        } else {
+            bump_bot(&tx, bot_id)?;
+        }
     }
     tx.commit()?;
     find_rule(conn, bot_id, rule_id)
 }
 
-/// Owner removes an active rule (status `removed`).
+/// The owner or the Bot itself removes an active rule (status `removed`).
 pub fn remove_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str, rule_id: &str) -> Result<RuleRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
-    owner_only(actor, "remove a rule")?;
+    let by_bot = rule_editor(actor, bot_id, "remove rules")?;
     let rule = find_rule(conn, bot_id, rule_id)?;
     if rule.status != "active" {
         return Err(BotError::Conflict(format!("a {} rule cannot be removed", rule.status)));
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute("UPDATE bot_rules SET status = 'removed', decided_at = ?1 WHERE id = ?2", params![now_ms(), rule_id])?;
-    bump_bot(&tx, bot_id)?;
+    if by_bot {
+        bump_bot_version_only(&tx, bot_id)?;
+    } else {
+        bump_bot(&tx, bot_id)?;
+    }
     tx.commit()?;
     find_rule(conn, bot_id, rule_id)
 }
@@ -1112,7 +1131,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk item` 管理手上的事：开始就建，状态变了就更新，收尾要写说明\n\
          - `offdesk ask` 需要用户拍板时提问，给出选项和你的推荐\n\
          - `offdesk memory add <主题> \"<内容>\"` 记下以后用得上的事；`offdesk memory show <主题>` 查看\n\
-         - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，立即生效\n\
+         - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk journal` 查看已完成事项的日志\n\
          - `offdesk dossier` 重新读取这份档案\n",
@@ -1477,6 +1496,30 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_edits_and_removes_its_own_rules() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let owner_rule = create_rule(&conn, "u1", &Actor::Owner, &a, "only touch account 111").unwrap();
+        let bot_rule = propose_rule(&conn, "u1", &b(&a), &a, "ask before raising budgets").unwrap();
+        let before = version(&conn, &a);
+        let edited = update_rule(&conn, "u1", &b(&a), &a, &owner_rule.id, "only touch the task's account").unwrap();
+        assert_eq!((edited.text.as_str(), edited.status.as_str()), ("only touch the task's account", "active"));
+        assert_eq!(version(&conn, &a), before + 1);
+        assert_eq!(remove_rule(&conn, "u1", &b(&a), &a, &bot_rule.id).unwrap().status, "removed");
+        assert_eq!(version(&conn, &a), before + 2);
+        let text = build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap().text;
+        assert!(text.contains("1. only touch the task's account"), "{text}");
+        assert!(!text.contains("ask before raising budgets"), "{text}");
+        // Removed rules stay removed; duplicates are still refused.
+        assert!(matches!(remove_rule(&conn, "u1", &b(&a), &a, &bot_rule.id), Err(BotError::Conflict(_))));
+        propose_rule(&conn, "u1", &b(&a), &a, "run tests first").unwrap();
+        assert!(matches!(
+            update_rule(&conn, "u1", &b(&a), &a, &owner_rule.id, "run tests first"),
+            Err(BotError::Conflict(_))
+        ));
+    }
+
+    #[test]
     fn rules_bot_propose_applies_immediately_and_owner_retains_edit_remove() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
@@ -1494,11 +1537,11 @@ mod tests {
         // The rule is in the rendered dossier immediately without owner confirmation.
         let text = build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap().text;
         assert!(text.contains("1. no force push\n2. run tests first"), "{text}");
-        // Bot still cannot edit, remove, confirm, reject; nor add rules for another Bot.
+        // A Bot cannot confirm or reject, nor touch another Bot's rules.
         assert!(matches!(confirm_rule(&conn, "u1", &b(&a), &a, &bot_rule.id), Err(BotError::Forbidden(_))));
         assert!(matches!(reject_rule(&conn, "u1", &b(&a), &a, &bot_rule.id), Err(BotError::Forbidden(_))));
-        assert!(matches!(update_rule(&conn, "u1", &b(&a), &a, &owner_rule.id, "x"), Err(BotError::Forbidden(_))));
-        assert!(matches!(remove_rule(&conn, "u1", &b(&a), &a, &owner_rule.id), Err(BotError::Forbidden(_))));
+        assert!(matches!(update_rule(&conn, "u1", &b(&other), &a, &owner_rule.id, "x"), Err(BotError::Forbidden(_))));
+        assert!(matches!(remove_rule(&conn, "u1", &b(&other), &a, &owner_rule.id), Err(BotError::Forbidden(_))));
         assert!(matches!(propose_rule(&conn, "u1", &b(&other), &a, "y"), Err(BotError::Forbidden(_))));
         assert!(matches!(propose_rule(&conn, "u1", &Actor::Owner, &a, "y"), Err(BotError::Forbidden(_))));
         // Backwards compatibility: legacy proposed rows can still be confirmed or rejected by owner.
