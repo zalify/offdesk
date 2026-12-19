@@ -17,6 +17,7 @@ import {
   PanelRight,
   Pencil,
   Plus,
+  RefreshCw,
   Settings,
   Shapes,
   SlidersHorizontal,
@@ -49,6 +50,7 @@ import {
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
+import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
 import { isTauriMobile } from "@/lib/platform";
 import { useTheme } from "@/lib/theme";
@@ -249,6 +251,7 @@ export function PrecisionMobileShell({
 }: PrecisionMobileShellProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const uiUpdate = useUiUpdateAction(isZh);
   const { resolvedTheme, accent } = useTheme();
   const formFactor = resolveMobileFormFactor(viewportWidth, viewportHeight);
   const isFoldable = formFactor === "foldable";
@@ -627,6 +630,35 @@ export function PrecisionMobileShell({
             <span className="text-[15px] font-semibold tracking-[-0.015em]">Offdesk</span>
           </span>
           <div className="flex items-center gap-1">
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              data-testid="precision-mobile-drawer-ota"
+              disabled={uiUpdate.inProgress}
+              onClick={uiUpdate.trigger}
+              aria-label={uiUpdate.title}
+              title={uiUpdate.title}
+              className={cn(
+                "relative",
+                uiUpdate.readyToApply
+                  ? "text-brand"
+                  : uiUpdate.hasError
+                    ? "text-danger"
+                    : undefined,
+              )}
+            >
+              <RefreshCw
+                size={16}
+                strokeWidth={1.8}
+                className={uiUpdate.inProgress ? "animate-spin" : undefined}
+              />
+              {uiUpdate.readyToApply ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 top-1 size-1.5 rounded-full bg-brand"
+                />
+              ) : null}
+            </IconButton>
             <IconButton
               variant="ghost"
               size="icon-sm"

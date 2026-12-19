@@ -3,18 +3,10 @@ import React, {
   useEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import {
-  applyUiUpdate,
-  canAutoApplyUiUpdate,
-  checkUiUpdate,
-  formatUiProgress,
-  getUiUpdateState,
-  subscribeUiUpdates,
-} from "@/lib/uiUpdates";
+import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import {
   CheckSquare,
   ChevronDown,
@@ -348,65 +340,13 @@ export function PrecisionSidebar({
     useState<LocalAgentTaskRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
-  const uiUpdateState = useSyncExternalStore(
-    subscribeUiUpdates,
-    getUiUpdateState,
-    getUiUpdateState,
-  );
-  const otaStatus = uiUpdateState.status;
-  const otaPhase = otaStatus?.phase;
-  const otaInProgress = Boolean(
-    uiUpdateState.busy ||
-      uiUpdateState.applying ||
-      otaStatus?.checking ||
-      otaPhase === "checking" ||
-      otaPhase === "downloading" ||
-      otaPhase === "verifying" ||
-      otaPhase === "applying",
-  );
-  const otaReadyToApply = Boolean(
-    otaStatus?.enabled &&
-      otaStatus.pendingVersion &&
-      canAutoApplyUiUpdate(otaStatus),
-  );
-  const otaTitle = otaInProgress
-    ? otaStatus && otaPhase === "downloading"
-      ? formatUiProgress(otaStatus, isZh)
-      : isZh
-        ? "正在检查/更新界面…"
-        : "Checking for UI update…"
-    : otaReadyToApply && otaStatus?.pendingVersion
-      ? isZh
-        ? `发现新界面版本 ${otaStatus.pendingVersion}，点击立即更新`
-        : `UI update ${otaStatus.pendingVersion} ready — click to reload`
-      : otaStatus?.error
-        ? isZh
-          ? `更新检查失败：${otaStatus.error}（点击重试）`
-          : `Update failed: ${otaStatus.error} (click to retry)`
-        : uiUpdateState.message
-          ? uiUpdateState.message
-          : otaStatus?.enabled
-            ? isZh
-              ? `检查界面更新（当前 ${otaStatus.currentVersion}）`
-              : `Check for UI update (${otaStatus.currentVersion})`
-            : isZh
-              ? "检查界面更新 / 刷新"
-              : "Check for UI update / Reload";
-
-  const handleSidebarOtaClick = useCallback(() => {
-    if (otaInProgress) return;
-    if (otaReadyToApply) {
-      void applyUiUpdate();
-      return;
-    }
-    if (otaStatus?.enabled) {
-      void checkUiUpdate();
-      return;
-    }
-    if (typeof window !== "undefined") {
-      window.location.reload();
-    }
-  }, [otaInProgress, otaReadyToApply, otaStatus?.enabled]);
+  const {
+    inProgress: otaInProgress,
+    readyToApply: otaReadyToApply,
+    hasError: otaHasError,
+    title: otaTitle,
+    trigger: handleSidebarOtaClick,
+  } = useUiUpdateAction(isZh);
 
   const handleChangeThreadViewMode = useCallback(
     (mode: SidebarThreadViewMode) => {
@@ -1591,7 +1531,7 @@ export function PrecisionSidebar({
               "relative h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent",
               otaReadyToApply
                 ? "text-brand hover:bg-surface-hover/60"
-                : otaStatus?.error
+                : otaHasError
                   ? "text-danger hover:bg-surface-hover/60"
                   : "text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground",
             )}
