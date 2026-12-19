@@ -83,8 +83,10 @@ import {
   runBackgroundTaskAiEnrich,
 } from "@/lib/taskAiEnrich";
 import {
+  ORG_NAME_SETTING,
   ORG_OVERVIEW_SCOPE_ID,
   deriveActiveOrgMeta,
+  takeLegacyCustomOrgName,
   deriveUnifiedSpaces,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
@@ -97,8 +99,12 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
+  CloudApiError,
   CloudClient,
+  hydrateCloudConfig,
   loadCloudConfig,
+  setCloudConfigPersistence,
+  takeLegacyCloudConfig,
   useCloudWorkspace,
   type CloudTeamMember,
 } from "@/lib/cloudClient";
@@ -539,78 +545,43 @@ export function PrecisionLiveBridge({
     [threadForkLinks, hubSnapshot?.side_chats],
   );
 
-  // Sync Offdesk Cloud credentials across all devices paired to the same Hub
-  // via Hub per-user settings (`cloud.config`). Signing in on Mac/Desktop
-  // automatically authenticates paired iOS/Android devices without re-login.
-  const cloudHubSyncedRef = useRef<string | null>(null);
+  // The Cloud sign-in lives in the Hub (per-user setting `cloud.config`), never in this
+  // browser's storage: signing in on one device signs in every device paired to the Hub.
   useEffect(() => {
     if (!hubConnected) return;
+    setCloudConfigPersistence((raw) => {
+      void updateSettings({ "cloud.config": raw ?? "" }).catch(() => {});
+    });
     let cancelled = false;
     void getSettings()
       .then((res) => {
         if (cancelled) return;
-        const raw = res?.settings?.["cloud.config"];
-        let hubCfg: {
-          baseUrl?: string;
-          token?: string;
-          refreshToken?: string;
-          expiresAt?: number;
-        } | null = null;
-        if (raw && raw.trim().startsWith("{")) {
-          try {
-            const parsed = JSON.parse(raw) as Record<string, unknown>;
-            if (typeof parsed.token === "string" && parsed.token.trim()) {
-              hubCfg = {
-                baseUrl:
-                  typeof parsed.baseUrl === "string"
-                    ? parsed.baseUrl
-                    : undefined,
-                token: parsed.token.trim(),
-                refreshToken:
-                  typeof parsed.refreshToken === "string"
-                    ? parsed.refreshToken.trim()
-                    : undefined,
-                expiresAt:
-                  typeof parsed.expiresAt === "number"
-                    ? parsed.expiresAt
-                    : undefined,
-              };
-            }
-          } catch {
-            // ignore malformed hub setting
-          }
+        // Signed in here while the Hub was away, or by an older version in this
+        // browser's storage (moved to the Hub once)
+        const here = loadCloudConfig();
+        const legacyRaw = takeLegacyCloudConfig();
+        hydrateCloudConfig(res?.settings?.["cloud.config"] ?? null);
+        const hubCfg = loadCloudConfig();
+        if (hubCfg?.token) {
+          if (cloudWorkspace.status !== "connected") void cloudWorkspace.connect(hubCfg);
+          return;
         }
-        const localCfg = loadCloudConfig();
-        if (!localCfg?.token && hubCfg?.token) {
-          cloudHubSyncedRef.current = hubCfg.token;
-          void cloudWorkspace.connect(hubCfg);
-        } else if (
-          localCfg?.token &&
-          hubCfg?.token !== localCfg.token &&
-          cloudWorkspace.status === "connected"
-        ) {
-          cloudHubSyncedRef.current = localCfg.token;
-          void updateSettings({
-            "cloud.config": JSON.stringify(localCfg),
-          }).catch(() => {});
+        hydrateCloudConfig(legacyRaw);
+        const carried = here?.token ? here : loadCloudConfig();
+        if (!carried?.token) {
+          hydrateCloudConfig(null);
+          return;
         }
+        hydrateCloudConfig(JSON.stringify(carried));
+        void updateSettings({ "cloud.config": JSON.stringify(carried) }).catch(() => {});
+        if (cloudWorkspace.status !== "connected") void cloudWorkspace.connect(carried);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [cloudWorkspace, hubConnected]);
-
-  useEffect(() => {
-    if (!hubConnected || cloudWorkspace.status !== "connected") return;
-    const localCfg = loadCloudConfig();
-    if (!localCfg?.token) return;
-    if (cloudHubSyncedRef.current === localCfg.token) return;
-    cloudHubSyncedRef.current = localCfg.token;
-    void updateSettings({
-      "cloud.config": JSON.stringify(localCfg),
-    }).catch(() => {});
-  }, [cloudWorkspace.status, hubConnected]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hubConnected]);
 
   const { mergedLists, mergedTasks } = useMemo(
     () =>
@@ -674,11 +645,55 @@ export function PrecisionLiveBridge({
     () => workspaceLogos.enrichSpacesWithLogos(rawUnifiedSpaces),
     [rawUnifiedSpaces, workspaceLogos],
   );
+  // The org's name: on Cloud when the org is a Cloud org, otherwise in the Hub
+  useEffect(() => {
+    if (!hubConnected) return;
+    let cancelled = false;
+    void getSettings()
+      .then((res) => {
+        if (cancelled) return;
+        const saved = res?.settings?.[ORG_NAME_SETTING]?.trim() || null;
+        const legacy = takeLegacyCustomOrgName();
+        if (!saved && legacy) {
+          void updateSettings({ [ORG_NAME_SETTING]: legacy }).catch(() => {});
+        }
+        setCustomOrgName(saved ?? legacy);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hubConnected, setCustomOrgName]);
+
   const handleRenameOrg = useCallback(
-    (nextName: string) => {
-      setCustomOrgName(nextName.trim() || null);
+    async (nextName: string) => {
+      const name = nextName.trim();
+      const cfg = loadCloudConfig();
+      if (activeOrgMeta.id && cfg?.token && cloudWorkspace.status === "connected") {
+        if (!name) return;
+        try {
+          await new CloudClient({ baseUrl: cfg.baseUrl, token: cfg.token }).updateOrg(
+            activeOrgMeta.id,
+            { name },
+          );
+          await cloudWorkspace.refresh({ silent: true });
+        } catch (err) {
+          showNotice(
+            err instanceof CloudApiError && (err.status === 403 || err.status === 401)
+              ? isZh
+                ? "只有组织的所有者或管理员能改名"
+                : "Only the org's owners and admins can rename it"
+              : err instanceof Error
+                ? err.message
+                : String(err),
+          );
+        }
+        return;
+      }
+      setCustomOrgName(name || null);
+      void updateSettings({ [ORG_NAME_SETTING]: name }).catch(() => {});
     },
-    [setCustomOrgName],
+    [activeOrgMeta.id, cloudWorkspace, isZh, setCustomOrgName],
   );
 
   const [cloudTeamMembersBySpace, setCloudTeamMembersBySpace] = useState<

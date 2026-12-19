@@ -150,12 +150,14 @@ export function deriveActiveOrgName(params: {
   cloudLists?: readonly CloudTaskList[];
   isZh: boolean;
 }): string {
-  const custom = params.customOrgName?.trim();
-  if (custom) return custom;
+  // A Cloud org's name is the Cloud's (renaming it renames it there); the name saved in
+  // the Hub is for an org that isn't on Cloud
   for (const list of params.cloudLists ?? []) {
     const name = list.org?.name?.trim();
     if (name) return name;
   }
+  const custom = params.customOrgName?.trim();
+  if (custom) return custom;
   return params.isZh ? "我的总部" : "My HQ";
 }
 
@@ -185,27 +187,21 @@ export function deriveActiveOrgMeta(params: {
   return { id: null, name, slug: null, cloudLogo: null };
 }
 
-export function readCustomOrgName(): string | null {
+/** Hub setting with the org's name when it isn't on Cloud. */
+export const ORG_NAME_SETTING = "org.name";
+
+/**
+ * The org name older versions kept in this browser's storage: returned once and
+ * removed, so the app can hand it to the Hub.
+ */
+export function takeLegacyCustomOrgName(): string | null {
   if (typeof window === "undefined" || !window.localStorage) return null;
   try {
     const val = window.localStorage.getItem(CUSTOM_ORG_NAME_KEY)?.trim();
+    window.localStorage.removeItem(CUSTOM_ORG_NAME_KEY);
     return val || null;
   } catch {
     return null;
-  }
-}
-
-export function writeCustomOrgName(name: string | null): void {
-  if (typeof window === "undefined" || !window.localStorage) return;
-  try {
-    const trimmed = name?.trim() ?? "";
-    if (trimmed) {
-      window.localStorage.setItem(CUSTOM_ORG_NAME_KEY, trimmed);
-    } else {
-      window.localStorage.removeItem(CUSTOM_ORG_NAME_KEY);
-    }
-  } catch {
-    // Ignore storage errors
   }
 }
 

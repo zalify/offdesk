@@ -1,3 +1,4 @@
+import { DEFAULT_CLOUD_BASE_URL } from "./cloudClient";
 import {
   getTodoAttachment,
   patchTodo,
@@ -12,7 +13,8 @@ import {
   type CloudTaskRecord,
 } from "./cloudDataSource";
 
-export const DEFAULT_OFFDESK_CLOUD_ORIGIN = "https://cloud.offdesk.dev";
+/** The same Cloud the app signs in to by default. */
+export const DEFAULT_OFFDESK_CLOUD_ORIGIN = DEFAULT_CLOUD_BASE_URL;
 
 export interface CloudTeamSummary {
   id: string;

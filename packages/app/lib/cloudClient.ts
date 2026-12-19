@@ -297,27 +297,57 @@ export function normalizeCloudBaseUrl(baseUrl?: string | null): string {
   return cleaned || DEFAULT_CLOUD_BASE_URL
 }
 
-function getBrowserLocalStorage(): StorageAdapter | null {
+/**
+ * The Cloud sign-in lives in the Hub (per-user setting `cloud.config`), so every device
+ * paired to it shares one sign-in and nothing is kept in the browser's storage. This
+ * process holds the current copy: the Hub hydrates it, and changes are written back
+ * through the persistence the app wires up (`setCloudConfigPersistence`).
+ */
+const hubCloudConfig: { raw: string | null } = { raw: null }
+let persistCloudConfig: ((raw: string | null) => void) | null = null
+
+/** Where changes to the sign-in go (the Hub's `cloud.config`); `null` to stop. */
+export function setCloudConfigPersistence(fn: ((raw: string | null) => void) | null): void {
+  persistCloudConfig = fn
+}
+
+/** Take the Hub's copy of the sign-in (`cloud.config`), without writing it back. */
+export function hydrateCloudConfig(raw: string | null | undefined): void {
+  hubCloudConfig.raw = raw && raw.trim() ? raw : null
+}
+
+const hubBackedStorage: StorageAdapter = {
+  getItem: () => hubCloudConfig.raw,
+  setItem: (_key, value) => {
+    const next = value && value.trim() ? value : null
+    if (next === hubCloudConfig.raw) return
+    hubCloudConfig.raw = next
+    persistCloudConfig?.(next)
+  },
+  removeItem: () => {
+    hubCloudConfig.raw = null
+    persistCloudConfig?.(null)
+  },
+}
+
+/**
+ * A sign-in older versions kept in the browser's storage: returned once and removed, so
+ * the app can hand it to the Hub.
+ */
+export function takeLegacyCloudConfig(): string | null {
   try {
-    if (typeof window === 'undefined') {
-      return null
-    }
-    const candidate = (window as unknown as { localStorage?: StorageAdapter }).localStorage
-    if (
-      candidate &&
-      typeof candidate.getItem === 'function' &&
-      typeof candidate.setItem === 'function'
-    ) {
-      return candidate
-    }
+    if (typeof window === 'undefined') return null
+    const store = window.localStorage
+    const raw = store?.getItem(CLOUD_CONFIG_STORAGE_KEY) ?? null
+    store?.removeItem(CLOUD_CONFIG_STORAGE_KEY)
+    return raw && raw.trim() ? raw : null
   } catch {
-    // Restricted storage environment or SSR
+    return null
   }
-  return null
 }
 
 export function loadCloudConfig(storage?: StorageAdapter): PersistedCloudConfig | null {
-  const store = storage ?? getBrowserLocalStorage()
+  const store = storage ?? hubBackedStorage
   if (!store) return null
 
   try {
@@ -368,7 +398,7 @@ export function saveCloudConfig(
       : {}),
   }
 
-  const store = storage ?? getBrowserLocalStorage()
+  const store = storage ?? hubBackedStorage
   if (store) {
     try {
       store.setItem(CLOUD_CONFIG_STORAGE_KEY, JSON.stringify(normalized))
@@ -381,7 +411,7 @@ export function saveCloudConfig(
 }
 
 export function clearCloudConfig(storage?: StorageAdapter): void {
-  const store = storage ?? getBrowserLocalStorage()
+  const store = storage ?? hubBackedStorage
   if (!store) return
 
   try {
@@ -662,6 +692,13 @@ export class CloudClient {
       role: m.role ?? null,
       image: m.image ?? null,
     }))
+  }
+
+  /** Rename an org (`:org` is its id or slug); owners and admins only. */
+  async updateOrg(orgIdOrSlug: string, patch: { name?: string; slug?: string }): Promise<void> {
+    await this.requestDirectJson<unknown>('PATCH', `/orgs/${encodeURIComponent(orgIdOrSlug)}`, {
+      body: patch,
+    })
   }
 
   async createTeam(

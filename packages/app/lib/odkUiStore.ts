@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
-import { ORG_OVERVIEW_SCOPE_ID, readCustomOrgName, writeCustomOrgName } from "@/lib/unifiedSpaces";
+import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
 
@@ -134,7 +134,8 @@ function createInitialDataState() {
     selectedAgentId: null as string | null,
     activeThreadId: readInitialActiveThreadId(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
-    customOrgName: readCustomOrgName(),
+    // The Hub's `org.name`, loaded once it is connected
+    customOrgName: null,
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
@@ -207,7 +208,6 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
     ),
 
   setCustomOrgName: (name) => {
-    writeCustomOrgName(name);
     set({ customOrgName: name?.trim() ? name.trim() : null });
   },
 
