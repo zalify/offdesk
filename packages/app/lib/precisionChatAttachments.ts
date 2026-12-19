@@ -1,4 +1,5 @@
 import { splitAttachMessage } from "@/lib/assistantAttach";
+import type { CloudAttachmentItem } from "@/lib/cloudClient";
 
 export interface StagedChatAttachment {
   id: string;
@@ -116,4 +117,46 @@ export function updatePersistedAttachmentsForThread(
   for (const listener of persistedAttachmentListeners) {
     listener();
   }
+}
+
+// ── Sent attachments: what a chip in the conversation shows and opens ───────
+
+const SENT_PREFIX_RE = /^odk-[0-9a-z]{5,12}-/;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|svg|avif)$/i;
+
+/** The name the person picked: the file's name without the `odk-<time>-` upload prefix. */
+export function sentAttachmentName(path: string): string {
+  const base = path.split(/[\\/]/).pop() || path;
+  return base.replace(SENT_PREFIX_RE, "") || base;
+}
+
+export function isImageAttachmentPath(path: string): boolean {
+  return IMAGE_EXT_RE.test(path);
+}
+
+/**
+ * Items for the attachment preview dialog: files on the machine, keyed by path (`id` and
+ * `url`); their bytes come from the Hub when one is opened. The type comes from the name.
+ */
+export function sentAttachmentPreviewItems(paths: readonly string[]): CloudAttachmentItem[] {
+  return paths.map((path) => ({
+    id: path,
+    url: path,
+    thumbUrl: null,
+    contentType: "",
+    name: sentAttachmentName(path),
+    size: 0,
+    width: 0,
+    height: 0,
+    duration: null,
+    createdAt: "",
+  }));
+}
+
+/** A file read from the machine (`fs/read`) as a blob: URL for the preview. */
+export function remoteFileBlobUrl(file: { data_base64: string; mime: string }): string {
+  const bin = atob(file.data_base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: file.mime || "application/octet-stream" }));
 }
