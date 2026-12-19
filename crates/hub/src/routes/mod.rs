@@ -15,6 +15,7 @@ mod drafts;
 mod focus;
 mod integrations;
 mod local_task_refs;
+mod mcp_servers;
 mod messages;
 mod mode;
 pub(crate) mod onboarding;
@@ -51,6 +52,7 @@ pub fn router() -> Router<AppState> {
         .merge(agent_runs::router())
         .merge(integrations::router())
         .merge(local_task_refs::router())
+        .merge(mcp_servers::router())
         .merge(bootstrap::router())
         .merge(bots::router())
         .merge(terminal_bots::router())

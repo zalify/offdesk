@@ -271,6 +271,7 @@ impl HubConnection {
                 offdesk_protocol::LIVE_TERMINAL_SIZES_CAPABILITY.to_string(),
                 offdesk_protocol::ROUTINE_RUN_CAPABILITY.to_string(),
                 offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.to_string(),
+                offdesk_protocol::MCP_SERVERS_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -953,6 +954,19 @@ async fn handle_hub_message(
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
         HubToMachine::ProbeAgents => report_installed_agents(send_tx.clone()),
         HubToMachine::ProbeModelUsage => report_model_usage(send_tx.clone()),
+        HubToMachine::McpServers { request_id, op } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let reply = match crate::mcp_servers::run(op).await {
+                    Ok(snapshot) => MachineToHub::McpServersResult {
+                        request_id,
+                        snapshot,
+                    },
+                    Err(error) => MachineToHub::McpServersError { request_id, error },
+                };
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
+        }
         HubToMachine::UpgradeNode {
             request_id,
             target_version,

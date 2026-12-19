@@ -1007,6 +1007,7 @@ export function PrecisionWorkbench({
             : undefined
         }
         headerDetail={resolvedRelay.hubHost || resolvedRelay.machineName}
+        machines={filesMachines}
         cloudConnectPanel={<PrecisionCloudConnectPanel workspace={cloudWorkspace} />}
         deviceContent={
           <>

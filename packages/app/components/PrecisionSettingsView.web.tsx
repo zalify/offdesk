@@ -8,6 +8,7 @@ import {
   Laptop,
   MailOpen,
   Plug,
+  Server,
   Settings2,
   UserPlus,
   UserRound,
@@ -57,6 +58,8 @@ import {
   type LocalSpaceInfo,
 } from "@/components/PrecisionLocalSpaceSettings.web";
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
+import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
+import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
 import {
   settingsSectionForCloudPath,
   visibleSettingsGroups,
@@ -79,6 +82,8 @@ export interface PrecisionSettingsViewProps {
   onLinkLocalSpace?: (spaceId: string) => Promise<{ id: string }>;
   /** Right of the title (the Hub's host). */
   headerDetail?: ReactNode;
+  /** The Hub's computers, for MCP 服务. */
+  machines?: readonly FilesMachineOption[];
 }
 
 const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
@@ -93,6 +98,7 @@ const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
   space: <Settings2 className="size-4" />,
   "space-members": <Users className="size-4" />,
   device: <Laptop className="size-4" />,
+  "mcp-servers": <Server className="size-4" />,
 };
 
 /**
@@ -112,6 +118,7 @@ export function PrecisionSettingsView({
   onDeleteLocalSpace,
   onLinkLocalSpace,
   headerDetail,
+  machines,
 }: PrecisionSettingsViewProps) {
   const section = useOdkUiStore((s) => s.settingsSection);
   const setSection = useOdkUiStore((s) => s.setSettingsSection);
@@ -225,6 +232,9 @@ export function PrecisionSettingsView({
 
   const renderPage = (key: SettingsSection): ReactNode => {
     if (key === "device") return deviceContent;
+    if (key === "mcp-servers") {
+      return <PrecisionMcpServersView isZh={isZh} machines={machines ?? []} />;
+    }
     if (key === "account" && !signedIn) return cloudConnectPanel;
     if (key === "space-invites") {
       return (
@@ -548,4 +558,5 @@ const SECTION_LABELS: Record<SettingsSection, [string, string]> = {
   space: ["Space 设置", "Space settings"],
   "space-members": ["Space 成员", "Members"],
   device: ["Hub 与设备", "Hub & device"],
+  "mcp-servers": ["MCP 服务", "MCP servers"],
 };

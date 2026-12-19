@@ -35,6 +35,7 @@ export const odkQueryKeys = {
   computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
   botShares: (botId: string) => ["odk", "hub", "bot-shares", botId] as const,
+  mcpServers: (machineId: string) => ["odk", "hub", "mcp-servers", machineId] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,
   cloudListTasks: (baseUrl: string, listKey: string) =>
