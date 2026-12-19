@@ -11,6 +11,7 @@ import {
   extractLatestPlanSteps,
   formatAttachmentSize,
   groupTranscriptBlocks,
+  hasOpenTranscriptQuestion,
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
   parseFileHrefPath,
@@ -223,5 +224,44 @@ describe("PrecisionChatPane helpers", () => {
     expect(linkifyFilePathsInHtml('<a href="file:///tmp/a.txt">/tmp/a.txt</a>')).toBe(
       '<a href="file:///tmp/a.txt">/tmp/a.txt</a>',
     );
+  });
+
+  it("knows when the transcript already shows an open question (OFF-181)", () => {
+    const ask: TerminalTranscriptMessage = {
+      id: "q1",
+      role: "tool",
+      tool_name: "AskUserQuestion",
+      text: "AskUserQuestion",
+      questions: [
+        {
+          question: "Which login?",
+          options: [{ label: "OTP", description: "Email code" }],
+        },
+      ],
+    };
+    const base: TerminalTranscriptMessage[] = [
+      { id: "u1", role: "user", text: "Fix login" },
+      ask,
+    ];
+    expect(hasOpenTranscriptQuestion(groupTranscriptBlocks(base))).toBe(true);
+    // The user's own optimistic reply doesn't settle it yet.
+    expect(
+      hasOpenTranscriptQuestion(
+        groupTranscriptBlocks([
+          ...base,
+          { id: "optimistic-send-1", role: "user", text: "OTP" },
+        ]),
+      ),
+    ).toBe(true);
+    // The agent moving on does.
+    expect(
+      hasOpenTranscriptQuestion(
+        groupTranscriptBlocks([...base, { id: "a1", role: "agent", text: "OK" }]),
+      ),
+    ).toBe(false);
+    // No card in the transcript: the hub's bottom card stays as the fallback.
+    expect(
+      hasOpenTranscriptQuestion(groupTranscriptBlocks(base.slice(0, 1))),
+    ).toBe(false);
   });
 });

@@ -198,4 +198,44 @@ describe("migrateLocalDataToCloud", () => {
       { id: "d-brand-new", cloud_id: "cloud-new-1" },
     ]);
   });
+
+  it("creates the Cloud copy under the local id and adopts it when another device got there first (OFF-182)", async () => {
+    const draftId = "9b971ad8-9391-463f-9a5e-a81aee1f2c80";
+    const calls: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      calls.push({ method, url, body });
+      if (method === "POST") {
+        // The phone already made it: the id is taken.
+        return new Response("duplicate key", { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({ id: draftId, ref: "RYA-342", kind: "doc", name: "Plan" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const stamped: Array<{ id: string; cloud_id: string; cloud_ref: string }> = [];
+
+    const res = await migrateLocalDataToCloud({
+      cloud: { baseUrl: "https://cloud.test", token: "tok", fetchImpl },
+      drafts: [makeDraft({ id: draftId, title: "Plan" })],
+      todos: [],
+      hubAdapters: {
+        stampDraft: async (id, anchor) => {
+          stamped.push({ id, cloud_id: anchor.cloud_id, cloud_ref: anchor.cloud_ref });
+        },
+        stampTodo: async () => undefined,
+      },
+    });
+
+    expect(calls[0]).toMatchObject({ method: "POST", body: { id: draftId, kind: "doc" } });
+    expect(calls[1]).toMatchObject({ method: "GET" });
+    expect(calls[1].url).toContain(`/api/tasks/${draftId}`);
+    expect(res.migratedDrafts).toBe(1);
+    expect(res.errors).toEqual([]);
+    expect(stamped).toEqual([{ id: draftId, cloud_id: draftId, cloud_ref: "RYA-342" }]);
+  });
 });
+

@@ -234,6 +234,10 @@ export function usePrecisionTranscripts({
     (terminalId: string, incoming: TerminalTranscriptMessage[]) => {
       if (!terminalId) return;
       if (incoming.length === 0) return;
+      // Messages streamed after the history was loaded are new; anything before
+      // that is the history catching up, which mustn't move the thread in the
+      // list (OFF-177).
+      const historyLoaded = fullHistoryFetchedRef.current.has(terminalId);
       wsLiveThreadsRef.current.add(terminalId);
       transcriptLoadedRef.current.add(terminalId);
       let latestIncomingAtMs = 0;
@@ -250,7 +254,7 @@ export function usePrecisionTranscripts({
           latestIncomingAtMs = m.at_ms;
         }
       }
-      if (hasRealMessage) {
+      if (hasRealMessage && historyLoaded) {
         recordLastTranscriptMessageAt(
           terminalId,
           latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
@@ -353,7 +357,9 @@ export function usePrecisionTranscripts({
             }),
           }));
         }
-        if (res.messages.length > 0) {
+        // Only messages after the loaded tail are new. Opening a conversation
+        // loads its history, and that alone mustn't move it in the list (OFF-177).
+        if (res.messages.length > 0 && !needsFullHistory) {
           let latestIncomingAtMs = 0;
           for (const m of res.messages) {
             if (
@@ -364,11 +370,12 @@ export function usePrecisionTranscripts({
               latestIncomingAtMs = m.at_ms;
             }
           }
-          if (latestIncomingAtMs > 0) {
-            recordLastTranscriptMessageAt(thread.id, latestIncomingAtMs);
-          } else if (!needsFullHistory) {
-            recordLastTranscriptMessageAt(thread.id, Date.now());
-          }
+          recordLastTranscriptMessageAt(
+            thread.id,
+            latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
+          );
+        }
+        if (res.messages.length > 0) {
           setTranscriptsByThread((prev) => {
             const merged = mergeTranscriptMessages(
               prev[thread.id] ?? [],

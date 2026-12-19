@@ -81,6 +81,7 @@ import { PrecisionChatStepsPanel } from "./PrecisionChatStepsPanel.web";
 import { AiWaveLoader } from "./PrecisionThreadActivity.web";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
+import { chatBubbleFullTime, chatBubbleTimeLabel } from "@/lib/chatTimeLabel";
 import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
@@ -193,6 +194,42 @@ export function groupTranscriptBlocks(
   }
   flushTools();
   return blocks;
+}
+
+/**
+ * A transcript question card is settled once anything but the user's own
+ * optimistic reply follows it: the agent moved on.
+ */
+export function isQuestionBlockResolved(
+  blocks: readonly ChatStreamBlock[],
+  index: number,
+): boolean {
+  return blocks.slice(index + 1).some((later) => {
+    if (later.kind === "tool-group") return true;
+    if (later.message.role !== "user") return true;
+    return !later.message.id.startsWith("optimistic-send-");
+  });
+}
+
+/**
+ * Whether the transcript already shows an unsettled `AskUserQuestion` card.
+ * The hub detects the same prompt on the terminal; its bottom card is then a
+ * duplicate, kept only as a fallback when the transcript has no card (OFF-181).
+ */
+export function hasOpenTranscriptQuestion(
+  blocks: readonly ChatStreamBlock[],
+): boolean {
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i];
+    if (
+      block.kind === "message" &&
+      block.message.role === "tool" &&
+      (block.message.questions?.length ?? 0) > 0
+    ) {
+      return !isQuestionBlockResolved(blocks, i);
+    }
+  }
+  return false;
 }
 
 function formatClock(ms?: number): string {
@@ -663,7 +700,8 @@ export function PrecisionChatPane({
               }
 
               const msg = block.message;
-              const timeStr = formatClock(msg.at_ms);
+              const timeStr = chatBubbleTimeLabel(msg.at_ms, isZh);
+              const timeTitle = chatBubbleFullTime(msg.at_ms, isZh);
 
               if (msg.role === "user") {
                 if (isCompactionSummaryMessage(msg.text)) {
@@ -693,7 +731,10 @@ export function PrecisionChatPane({
                               : "Context compacted · continued from earlier session"}
                           </span>
                           {timeStr ? (
-                            <span className="font-mono text-[11px] text-foreground-muted">
+                            <span
+                              className="font-mono text-[11px] text-foreground-muted"
+                              title={timeTitle}
+                            >
                               {timeStr}
                             </span>
                           ) : null}
@@ -753,7 +794,10 @@ export function PrecisionChatPane({
                       </div>
                     ) : null}
                     {timeStr ? (
-                      <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+                      <span
+                        className="px-0.5 font-mono text-[11px] text-foreground-muted"
+                        title={timeTitle}
+                      >
                         {timeStr}
                       </span>
                     ) : null}
@@ -789,11 +833,7 @@ export function PrecisionChatPane({
                         answeredQuestions={answeredQuestions}
                         answeredAt={answeredQuestionAt?.[msg.id]}
                         deliveryError={questionErrorByMsgId?.[msg.id] ?? null}
-                        resolved={blocks.slice(blockIdx + 1).some((later) => {
-                          if (later.kind === "tool-group") return true;
-                          if (later.message.role !== "user") return true;
-                          return !later.message.id.startsWith("optimistic-send-");
-                        })}
+                        resolved={isQuestionBlockResolved(blocks, blockIdx)}
                         onSubmitQuestions={handleSubmitQuestionsStable}
                         onNudgeConfirm={
                           onNudgeQuestionConfirm
@@ -814,7 +854,10 @@ export function PrecisionChatPane({
                 >
                   <MarkdownBubble text={msg.text} onClick={handleProseClick} />
                   {timeStr ? (
-                    <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+                    <span
+                      className="px-0.5 font-mono text-[11px] text-foreground-muted"
+                      title={timeTitle}
+                    >
                       {timeStr}
                     </span>
                   ) : null}
@@ -947,8 +990,16 @@ export function PrecisionChatPane({
     ],
   );
 
+  const transcriptAsksQuestion = useMemo(
+    () => hasOpenTranscriptQuestion(blocks),
+    [blocks],
+  );
   const activeWaitingRequest =
-    waitingRun?.request && !waitingRun.request.answer_sent_at_ms
+    waitingRun?.request &&
+    !waitingRun.request.answer_sent_at_ms &&
+    // The transcript's own card already shows this question, with the option
+    // descriptions and multi-question support: don't show it twice.
+    !(waitingRun.request.kind === "question" && transcriptAsksQuestion)
       ? waitingRun.request
       : null;
 

@@ -108,36 +108,20 @@ export function parseCloudTaskRefBinding(
  * list of threads. Both sources are preserved and deduplicated by id so legacy
  * or disconnected `agent_sessions` never hide active PTY terminals.
  */
-const LAST_TRANSCRIPT_MSG_AT_STORAGE_KEY = "odk:thread-last-msg-at:v1";
-let lastTranscriptMsgAtCache: Map<string, number> | null = null;
+/**
+ * When each thread last got a new message seen live in this app (streamed or
+ * sent from here), kept in memory only. It only ever moves forward, and loading
+ * a conversation's history never writes it, so opening a conversation doesn't
+ * move it in the list (OFF-177). After a reload the list goes by the Hub's own
+ * times, the same on every device.
+ */
+const lastTranscriptMsgAtCache = new Map<string, number>();
 const lastTranscriptMsgAtListeners = new Set<
   (threadId: string, atMs: number) => void
 >();
 
 function loadLastTranscriptMsgAtCache(): Map<string, number> {
-  if (lastTranscriptMsgAtCache) return lastTranscriptMsgAtCache;
-  const map = new Map<string, number>();
-  if (typeof window !== "undefined") {
-    try {
-      const raw = window.localStorage.getItem(LAST_TRANSCRIPT_MSG_AT_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "number" && Number.isFinite(v) && v > 0) {
-            map.set(k, v);
-          }
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }
-  lastTranscriptMsgAtCache = map;
-  return map;
-}
-
-export function readLastTranscriptMessageAt(threadId: string): number {
-  return loadLastTranscriptMsgAtCache().get(threadId) ?? 0;
+  return lastTranscriptMsgAtCache;
 }
 
 export function recordLastTranscriptMessageAt(
@@ -145,25 +129,9 @@ export function recordLastTranscriptMessageAt(
   atMs: number,
 ): void {
   if (!threadId || !Number.isFinite(atMs) || atMs <= 0) return;
-  const cache = loadLastTranscriptMsgAtCache();
-  const prev = cache.get(threadId) ?? 0;
-  if (prev === atMs) return;
-  cache.set(threadId, atMs);
-  if (typeof window !== "undefined") {
-    try {
-      const entries = Array.from(cache.entries());
-      const trimmed =
-        entries.length > 300
-          ? entries.sort((a, b) => b[1] - a[1]).slice(0, 300)
-          : entries;
-      window.localStorage.setItem(
-        LAST_TRANSCRIPT_MSG_AT_STORAGE_KEY,
-        JSON.stringify(Object.fromEntries(trimmed)),
-      );
-    } catch {
-      // Ignore storage errors
-    }
-  }
+  const prev = lastTranscriptMsgAtCache.get(threadId) ?? 0;
+  if (atMs <= prev) return;
+  lastTranscriptMsgAtCache.set(threadId, atMs);
   for (const listener of lastTranscriptMsgAtListeners) {
     listener(threadId, atMs);
   }
@@ -976,7 +944,8 @@ export function usePrecisionHubState({
     return subscribeLastTranscriptMessageAt((threadId, atMs) => {
       const current = taskRefStore.getSnapshot();
       const existing = current.find((r) => r.id === threadId);
-      if (!existing || existing.updatedAt === atMs) return;
+      // Only ever forward: a new message moves a thread up, never down.
+      if (!existing || existing.updatedAt >= atMs) return;
       taskRefStore.reconcile(
         current.map((r) => (r.id === threadId ? { ...r, updatedAt: atMs } : r)),
       );
