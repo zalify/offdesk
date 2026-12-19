@@ -325,6 +325,22 @@ export interface BrowserStateSnapshot {
   agent_browsers?: AgentBrowserInfo[]
   /** Agent runs: open ones and those ended in the last day; absent from older Hubs. */
   agent_runs?: AgentRunInfo[]
+  /** Side chats (支线对话) with their state; absent from older Hubs. */
+  side_chats?: SideChatInfo[]
+}
+
+/** `active` → `review` (the agent says it's done) → `done` (the user confirmed). */
+export type SideChatState = 'active' | 'review' | 'done'
+
+/** A conversation branched off another one (`POST /api/side-chats`). */
+export interface SideChatInfo {
+  terminal_id: string
+  parent_terminal_id: string
+  state: SideChatState
+  /** What the agent says it delivered, once it handed the side chat back. */
+  summary?: string
+  created_at_ms: number
+  updated_at_ms: number
 }
 
 // ── Agent runs — mirrors crates/protocol/src/lib.rs (docs/plans/2026-10-14-agent-runs.md) ──

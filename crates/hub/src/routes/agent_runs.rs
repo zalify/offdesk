@@ -684,10 +684,15 @@ async fn start_side_chat(
     if start.bot || start.manager || start.worktree {
         return Err(refused(StatusCode::BAD_REQUEST, "A side chat is a plain conversation").into_response());
     }
-    start_as(&state, &auth_user, start)
+    let parent = start.fork_of.as_deref().unwrap_or_default().trim().to_string();
+    super::side_chats::check_room(&state, &auth_user.user_id, &parent).map_err(IntoResponse::into_response)?;
+    let started = start_as(&state, &auth_user, start)
         .await
-        .map(|started| (StatusCode::CREATED, Json(started)))
-        .map_err(IntoResponse::into_response)
+        .map_err(IntoResponse::into_response)?;
+    // Recorded under its conversation, so every device nests it and tracks its state
+    super::side_chats::record(&state, &auth_user.user_id, &started.terminal.id, &parent)
+        .map_err(IntoResponse::into_response)?;
+    Ok((StatusCode::CREATED, Json(started)))
 }
 
 async fn start_run(

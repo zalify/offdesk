@@ -165,7 +165,13 @@ If `offdesk bot whoami` says you are a Bot (exit 1 = you are not; skip this sect
   - **经理只派活**: if your dossier says you are the Space's manager (the dispatcher), you only split work, hand it off (`offdesk handoff`, `offdesk bot spawn --name <n> --role "<r>" [--worktree] [--engine claude|codex]` to start a worker), review (`item accept`/`reject`) and report to the user (`offdesk ask`). Don't edit files or run other commands yourself; an Offdesk-started manager can't.
 - **Routines (定时任务)**: the user schedules work for a Bot; you only read yours with `offdesk routine list`. A `remind` routine arrives as a line starting `[Offdesk] 定时提醒「<name>」：` — it is the user's own reminder, so act on it. The user manages them with `offdesk routine add --bot @h --name <n> --kind remind --daily 09:00 [--weekdays mon-fri] --prompt "<text>"` (or `--every-hours N`), `routine rm|run|runs <id>`. Times use the user's UTC offset at creation (no daylight-saving changes); a run missed by more than its grace window is skipped, never replayed. `patrol` and `tidy` kinds are not active yet.
 
-### 11. Clickable ODK deep links in chat replies
+### 11. Side chats (支线对话) → `offdesk chat`
+If your first message starts with `[支线对话]`, you are in a side chat: a branch of another conversation, opened to handle one thing without touching the main one.
+- Name it first, by what it's for, short enough for a phone's list row (12 Chinese characters or 24 letters, no quotes or emoji): `offdesk chat title 查 OTA 失败原因`.
+- When the thing is done, hand it back with the result in one line: `offdesk chat done "Token 过期，已换新；PR #1130"`. The user confirms (it folds away) or sends it back; if they send it back, or you handed it back too early, `offdesk chat reopen`.
+- Never close or delete the conversation yourself, and don't carry on the main conversation's work here.
+
+### 12. Clickable ODK deep links in chat replies
 When referencing an Offdesk Hub work item in chat so the user can open its detail panel in ODK with one click, always use the explicit `odk://` protocol (bare `#10` is treated as plain text so `[Image #10]` or `PR #412` never misfires):
 - Work item link: `[#<n> <title>](odk://item/<n>)` or bare `odk://item/<n>` (e.g. `[#9 Lisen 站外引流方案](odk://item/9)`)
 - Remote file link: `[filename](file:///absolute/path/to/file)` (opens the file preview/download drawer in ODK)

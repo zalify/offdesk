@@ -4687,6 +4687,12 @@ impl MachineManager {
             agent_session_seen,
             agent_browsers,
             agent_runs: self.runs_for_snapshot(user_id),
+            side_chats: self
+                .db
+                .get()
+                .ok()
+                .and_then(|conn| crate::db::side_chats::list_for_user(&conn, user_id).ok())
+                .unwrap_or_default(),
         }
     }
 

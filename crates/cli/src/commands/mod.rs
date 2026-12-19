@@ -22,6 +22,7 @@ pub mod read_all;
 pub mod routine;
 pub mod runs;
 pub mod send;
+pub mod side_chat;
 pub mod share;
 pub mod spaces;
 pub mod terminal_bots;

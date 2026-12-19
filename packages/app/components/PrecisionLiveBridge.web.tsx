@@ -42,6 +42,9 @@ import {
   adoptTerminalBot,
   patchTerminalBot,
   sendToBot,
+  registerSideChat,
+  removeSideChat,
+  setSideChatState,
   startAgentRun,
   startSideChat,
   switchBotRuntime,
@@ -53,9 +56,12 @@ import {
 } from "./PrecisionAgentDialogs.web";
 import {
   buildConversationHandoffPrompt,
+  buildSideChatIntro,
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
+  mergeSideChats,
+  openSideChatCount,
   removeThreadForkLink,
   saveThreadForkLink,
   stripRuntimeSuffix,
@@ -66,7 +72,10 @@ import {
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
+import { CheckCircle2 } from "lucide-react";
+import { Button, NoticeBanner } from "@/components/odk-ui";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
+
 import { putSoul } from "@/lib/botDossierApi";
 import {
   getCachedTaskAiSettings,
@@ -168,6 +177,9 @@ import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
 import { PrecisionNewTaskDialog } from "./PrecisionNewTaskDialog.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
+
+/** Mirrors the Hub's limit of side chats per conversation that aren't done. */
+const MAX_OPEN_SIDE_CHATS = 5;
 
 export {
   seedDefaultLocalSessions,
@@ -520,7 +532,12 @@ export function PrecisionLiveBridge({
   );
 
   const hubConnected = relayStatus.mode !== "offline";
-  const threadForks = useThreadForkLinks(hubConnected);
+  const threadForkLinks = useThreadForkLinks(hubConnected);
+  // Side chats the Hub tracks (with their state) on top of the links saved in settings
+  const threadForks = useMemo(
+    () => mergeSideChats(threadForkLinks, hubSnapshot?.side_chats),
+    [threadForkLinks, hubSnapshot?.side_chats],
+  );
 
   // Sync Offdesk Cloud credentials across all devices paired to the same Hub
   // via Hub per-user settings (`cloud.config`). Signing in on Mac/Desktop
@@ -2015,6 +2032,14 @@ export function PrecisionLiveBridge({
         );
         return;
       }
+      if (openSideChatCount(threadForks, thread.id) >= MAX_OPEN_SIDE_CHATS) {
+        showNotice(
+          isZh
+            ? `这个对话已有 ${MAX_OPEN_SIDE_CHATS} 条支线没收尾，先确认或关掉一条再开`
+            : `This chat already has ${MAX_OPEN_SIDE_CHATS} side chats that aren't done: confirm or close one first`,
+        );
+        return;
+      }
       const machineId =
         thread.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
       if (!machineId) {
@@ -2043,10 +2068,14 @@ export function PrecisionLiveBridge({
             agent,
             cwd,
             label,
+            // Only a Hub that keeps side chats (it sends `side_chats`) has `offdesk chat`
+            prompt: hubSnapshot?.side_chats ? buildSideChatIntro(isZh) : undefined,
             device_id: deviceId,
             fork_of: thread.id,
           });
-        } catch {
+        } catch (err) {
+          // Too many open side chats: say so rather than start one anyway
+          if (err instanceof ApiError && err.status === 409) throw err;
           // An older Hub (404) or node (503), or no session found there yet: seed a
           // fresh one below
         }
@@ -2115,6 +2144,8 @@ export function PrecisionLiveBridge({
         at: Date.now(),
         kind: "branch",
       }).catch(() => {});
+      // A seeded side chat: the Hub records it too (an older Hub has no such route)
+      if (seed) void registerSideChat(term.id, thread.id).catch(() => {});
       if (seed) seedOptimisticTurn(term.id, seed);
       setActiveThreadId(term.id);
       showNotice(
@@ -2129,6 +2160,7 @@ export function PrecisionLiveBridge({
     },
     [
       hubChat.hubStatus.machineId,
+      hubSnapshot?.side_chats,
       isZh,
       messagesByThread,
       primaryMachine?.id,
@@ -2137,6 +2169,7 @@ export function PrecisionLiveBridge({
       setActiveThreadId,
       setHubSnapshot,
       taskRefStore,
+      threadForks,
       transcriptsByThread,
     ],
   );
@@ -2144,7 +2177,14 @@ export function PrecisionLiveBridge({
   /** 转为主对话: a side chat (or switch) moves back to the top of the list. */
   const handleUnnestThread = useCallback(
     (thread: LocalAgentTaskRecord) => {
-      void removeThreadForkLink(thread.id)
+      void Promise.all([
+        removeSideChat(thread.id).catch((err) => {
+          // An older Hub, or not a Hub side chat: only the settings link
+          if (!(err instanceof ApiError && err.status === 404)) throw err;
+        }),
+        removeThreadForkLink(thread.id),
+      ])
+        .then(() => void syncFromRealHub())
         .then(() =>
           showNotice(isZh ? "已转为主对话" : "Moved to the main list"),
         )
@@ -2152,7 +2192,24 @@ export function PrecisionLiveBridge({
           showNotice(isZh ? "没能转为主对话，请稍后再试" : "Couldn't move it, try again"),
         );
     },
-    [isZh],
+    [isZh, syncFromRealHub],
+  );
+
+  /** The user confirms a side chat the agent handed back (it folds away), or sends it back. */
+  const handleResolveSideChat = useCallback(
+    (thread: LocalAgentTaskRecord, accept: boolean) => {
+      void setSideChatState(thread.id, accept ? "done" : "active")
+        .then(() => syncFromRealHub())
+        .then(() =>
+          showNotice(
+            accept
+              ? isZh ? "支线已完成，已收起" : "Side chat done and folded away"
+              : isZh ? "已打回，支线继续" : "Sent back to the side chat",
+          ),
+        )
+        .catch((err) => showNotice(err instanceof Error ? err.message : String(err)));
+    },
+    [isZh, syncFromRealHub],
   );
 
   const renderChat = useCallback(
@@ -2192,6 +2249,11 @@ export function PrecisionLiveBridge({
       const activeWaitingRun = activeThread
         ? (waitingRunsMap.get(activeThread.id) ?? null)
         : null;
+      const activeSideChat = activeThread ? (threadForks.get(activeThread.id) ?? null) : null;
+      const sideChatInReview =
+        activeThread && activeSideChat?.kind === "branch" && activeSideChat.state === "review"
+          ? activeSideChat
+          : null;
 
       return (
         <div
@@ -2211,12 +2273,11 @@ export function PrecisionLiveBridge({
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
-        onBranchThread={(record) => {
-          void handleBranchThread(record).catch((err) =>
-            showNotice(err instanceof Error ? err.message : String(err)),
-          );
-        }}
-        
+            onBranchThread={(record) => {
+              void handleBranchThread(record).catch((err) =>
+                showNotice(err instanceof Error ? err.message : String(err)),
+              );
+            }}
           />
 
           <div
@@ -2226,6 +2287,36 @@ export function PrecisionLiveBridge({
                 "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
             )}
           >
+            {activeThread && sideChatInReview ? (
+              <div className="shrink-0 px-3 pt-3">
+                <NoticeBanner
+                  data-testid="precision-side-chat-review-banner"
+                  tone="success"
+                  icon={<CheckCircle2 size={15} className="text-success" />}
+                  title={isZh ? "支线说做完了，等你确认" : "The side chat says it's done"}
+                  description={sideChatInReview.summary || undefined}
+                  actions={
+                    <>
+                      <Button
+                        size="sm"
+                        data-testid="precision-side-chat-accept"
+                        onClick={() => handleResolveSideChat(activeThread, true)}
+                      >
+                        {isZh ? "确认完成" : "Confirm"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid="precision-side-chat-reject"
+                        onClick={() => handleResolveSideChat(activeThread, false)}
+                      >
+                        {isZh ? "还没好" : "Not yet"}
+                      </Button>
+                    </>
+                  }
+                />
+              </div>
+            ) : null}
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
                 activeThread={activeThread}
@@ -2393,7 +2484,9 @@ export function PrecisionLiveBridge({
       handleAnswerBotAsk,
       handleAnswerRunRequest,
       handleDispatchMentionToAgent,
+      handleBranchThread,
       handleRenameThread,
+      handleResolveSideChat,
       handleRunControlCommand,
       handleSendMessage,
       handleSkipBotAsk,
@@ -2408,6 +2501,7 @@ export function PrecisionLiveBridge({
       setComposerValueForThread,
       steerQueuedItem,
       transcriptLoadingId,
+      threadForks,
       transcriptsByThread,
       usageByThread,
       waitingRunsMap,

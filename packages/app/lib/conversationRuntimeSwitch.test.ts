@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   buildConversationHandoffPrompt,
+  buildSideChatIntro,
   formatRuntimeDisplayName,
 } from "./conversationRuntimeSwitch";
 
@@ -58,5 +59,13 @@ describe("conversationRuntimeSwitch", () => {
     expect(res.prompt).toContain("OFF-172");
     expect(res.prompt).not.toContain("临时切换");
     expect(res.prompt).toContain("不要接着做主对话里的事");
+  });
+  test("a forked side chat is told to name itself and hand back, never to close", () => {
+    const zh = buildSideChatIntro(true);
+    expect(zh).toContain("[支线对话]");
+    expect(zh).toContain("offdesk chat title");
+    expect(zh).toContain("offdesk chat done");
+    expect(zh).toContain("不要自己关闭");
+    expect(buildSideChatIntro(false)).toContain("never close");
   });
 });

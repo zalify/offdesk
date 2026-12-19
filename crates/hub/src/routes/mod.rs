@@ -3,6 +3,7 @@ pub(crate) mod agent_runs;
 mod agent_sessions;
 mod api_tokens;
 mod auth;
+mod side_chats;
 mod bookmarks;
 mod bootstrap;
 mod bots;
@@ -54,6 +55,7 @@ pub fn router() -> Router<AppState> {
         .merge(terminal_bots::router())
         .merge(dispatcher::router())
         .merge(bot_asks::router())
+        .merge(side_chats::router())
         .merge(bot_dossier::router())
         .merge(bot_messages::router())
         .merge(bot_routines::router())

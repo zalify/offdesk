@@ -31,6 +31,7 @@ pub mod onboarding;
 pub mod orchestrations;
 pub mod prompt_queue;
 pub mod settings;
+pub mod side_chats;
 pub mod space_coordinator;
 pub mod spaces;
 pub mod terminal_bots;
@@ -828,6 +829,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_messages::init_schema(conn)?;
     bot_previews::init_schema(conn)?;
     bot_routines::init_schema(conn)?;
+    side_chats::init_schema(conn)?;
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
     local_task_refs::init_schema(conn)?;

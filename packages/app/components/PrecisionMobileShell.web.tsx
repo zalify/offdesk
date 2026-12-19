@@ -45,6 +45,7 @@ import {
   EMPTY_THREAD_FORKS,
   canBranch,
   FORK_GROUP_GAP_CLASS,
+  foldedSideChats,
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
@@ -514,9 +515,14 @@ export function PrecisionMobileShell({
     () => resolveThreadParents(regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
     [regularThreads, threadForks],
   );
+  // Done side chats fold away unless their conversation is the one open
+  const foldedThreadIds = useMemo(
+    () => foldedSideChats(threadForks ?? EMPTY_THREAD_FORKS, threadParentById, activeThreadId),
+    [threadForks, threadParentById, activeThreadId],
+  );
   const flatThreadEntries = useMemo(
-    () => nestForkedThreads(orderedFlatThreads, threadParentById),
-    [orderedFlatThreads, threadParentById],
+    () => nestForkedThreads(orderedFlatThreads, threadParentById, foldedThreadIds),
+    [orderedFlatThreads, threadParentById, foldedThreadIds],
   );
 
   const activeThread = useMemo(() => {
@@ -1202,13 +1208,16 @@ export function PrecisionMobileShell({
                               </div>
                             ) : null}
 
-                            {nestForkedThreads(wt.threads, threadParentById).map(({ record: rec, depth, isLastChild, gapBefore }) => {
+                            {nestForkedThreads(wt.threads, threadParentById, foldedThreadIds).map(({ record: rec, depth, isLastChild, gapBefore }) => {
                               const active = activeThread?.id === rec.id;
                               const linkedRef = rec.cloudBinding?.cloudRef ?? null;
                               const agentBrand = resolveConversationAgent(rec);
                               const cleanTitle = cleanConversationTitle(rec.title);
                               const isFork = depth === 1;
-                              const forkLabel = isFork ? formatForkRowLabel(rec, isZh, threadForks?.get(rec.id)) : null;
+                              const forkLink = isFork ? threadForks?.get(rec.id) : undefined;
+                              // A side chat shows its own short title; its type is the icon
+                              const sideChat = forkLink?.kind === "branch" ? forkLink : null;
+                              const forkLabel = isFork && !sideChat ? formatForkRowLabel(rec, isZh, forkLink) : null;
                               const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                               const liveActivity =
                                 threadLiveActivityById?.get(rec.id) ?? null;
@@ -1222,13 +1231,15 @@ export function PrecisionMobileShell({
                                   key={rec.id}
                                   active={active}
                                   leading={
-                                    <ConversationAgentLogo
+                                    sideChat ? (<GitBranch size={14} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />) : (<ConversationAgentLogo
                                       agent={agentBrand}
                                       size={14}
-                                    />
+                                    />)
                                   }
                                   trailing={
-                                    ageLabel ? (
+                                    sideChat?.state === "review" ? (
+<Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">{isZh ? "等你" : "You"}</Badge>
+) : ageLabel ? (
                                       <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
                                         {ageLabel}
                                       </span>
@@ -1298,7 +1309,10 @@ export function PrecisionMobileShell({
                 const agentBrand = resolveConversationAgent(rec);
                 const cleanTitle = cleanConversationTitle(rec.title);
                 const isFork = depth === 1;
-                const forkLabel = isFork ? formatForkRowLabel(rec, isZh, threadForks?.get(rec.id)) : null;
+                const forkLink = isFork ? threadForks?.get(rec.id) : undefined;
+                // A side chat shows its own short title; its type is the icon
+                const sideChat = forkLink?.kind === "branch" ? forkLink : null;
+                const forkLabel = isFork && !sideChat ? formatForkRowLabel(rec, isZh, forkLink) : null;
                 const ownerAgent = agentByTerminalId.get(rec.id) ?? null;
                 const liveActivity =
                   threadLiveActivityById?.get(rec.id) ?? null;
@@ -1312,10 +1326,12 @@ export function PrecisionMobileShell({
                     key={rec.id}
                     active={active}
                     leading={
-                      <ConversationAgentLogo agent={agentBrand} size={14} />
+                      sideChat ? (<GitBranch size={14} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />) : (<ConversationAgentLogo agent={agentBrand} size={14} />)
                     }
                     trailing={
-                      ageLabel ? (
+                      sideChat?.state === "review" ? (
+<Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">{isZh ? "等你" : "You"}</Badge>
+) : ageLabel ? (
                         <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
                           {ageLabel}
                         </span>
@@ -2152,6 +2168,34 @@ export function PrecisionMobileShell({
                   mobileThreadTitle.trim().toLowerCase() !==
                     activeAgent.name.trim().toLowerCase(),
               );
+              // A side chat: its short title, and where it came from underneath
+              const sideChatLink =
+                showingConversation && activeThread
+                  ? threadForks?.get(activeThread.id)
+                  : undefined;
+              if (sideChatLink?.kind === "branch") {
+                const parent = sortedThreads.find((r) => r.id === sideChatLink.parentId);
+                const parentTitle = parent
+                  ? cleanConversationTitle(parent.title, formatThreadDisplayRef(parent))
+                  : "";
+                return (
+                  <div className="flex min-w-0 flex-col justify-center">
+                    <span
+                      data-testid="precision-mobile-header-thread-title"
+                      className="truncate text-[13.5px] font-semibold leading-tight text-foreground"
+                    >
+                      {mobileThreadTitle}
+                    </span>
+                    <span
+                      data-testid="precision-mobile-header-side-chat-origin"
+                      className="truncate text-[11px] leading-tight text-foreground-muted"
+                    >
+                      {isZh ? "支线" : "Side chat"}
+                      {parentTitle ? ` · ${isZh ? "来自" : "from"} ${parentTitle}` : ""}
+                    </span>
+                  </div>
+                );
+              }
               if (showingConversation && activeAgent && mobileHasDistinctTitle) {
                 return (
                   <div className="flex min-w-0 flex-col justify-center">

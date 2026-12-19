@@ -67,6 +67,7 @@ import {
   EMPTY_THREAD_FORKS,
   canBranch,
   FORK_GROUP_GAP_CLASS,
+  foldedSideChats,
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
@@ -398,9 +399,14 @@ export function PrecisionSidebar({
     () => resolveThreadParents(regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
     [regularThreads, threadForks],
   );
+  // Done side chats fold away unless their conversation is the one open
+  const foldedThreadIds = useMemo(
+    () => foldedSideChats(threadForks ?? EMPTY_THREAD_FORKS, threadParentById, activeThread?.id),
+    [threadForks, threadParentById, activeThread?.id],
+  );
   const flatThreadEntries = useMemo(
-    () => nestForkedThreads(orderedFlatThreads, threadParentById),
-    [orderedFlatThreads, threadParentById],
+    () => nestForkedThreads(orderedFlatThreads, threadParentById, foldedThreadIds),
+    [orderedFlatThreads, threadParentById, foldedThreadIds],
   );
 
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
@@ -1331,14 +1337,17 @@ export function PrecisionSidebar({
                                 </div>
                               ) : null}
 
-                              {nestForkedThreads(wt.threads, threadParentById).map(({ record: record, depth, isLastChild, gapBefore }) => {
+                              {nestForkedThreads(wt.threads, threadParentById, foldedThreadIds).map(({ record: record, depth, isLastChild, gapBefore }) => {
                                 const isActive = activeThread?.id === record.id;
                                 const linkedRef =
                                   record.cloudBinding?.cloudRef ?? null;
                                 const agentBrand = resolveConversationAgent(record);
                                 const cleanTitle = cleanConversationTitle(record.title);
                                 const isFork = depth === 1;
-                                const forkLabel = isFork ? formatForkRowLabel(record, isZh, threadForks?.get(record.id)) : null;
+                                const forkLink = isFork ? threadForks?.get(record.id) : undefined;
+                                // A side chat shows its own short title; its type is the icon
+                                const sideChat = forkLink?.kind === "branch" ? forkLink : null;
+                                const forkLabel = isFork && !sideChat ? formatForkRowLabel(record, isZh, forkLink) : null;
                                 const ownerAgent =
                                   agentByTerminalId?.get(record.id) ?? null;
                                 const liveActivity =
@@ -1379,13 +1388,15 @@ export function PrecisionSidebar({
                                           : cleanTitle
                                     }
                                     leading={
-                                      <ConversationAgentLogo
+                                      sideChat ? (<GitBranch size={14} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />) : (<ConversationAgentLogo
                                         agent={agentBrand}
                                         size={14}
-                                      />
+                                      />)
                                     }
                                     trailing={
-                                      ageLabel ? (
+                                      sideChat?.state === "review" ? (
+<Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">{isZh ? "等你" : "You"}</Badge>
+) : ageLabel ? (
                                         <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
                                           {ageLabel}
                                         </span>
@@ -1436,7 +1447,10 @@ export function PrecisionSidebar({
                   const agentBrand = resolveConversationAgent(record);
                   const cleanTitle = cleanConversationTitle(record.title);
                   const isFork = depth === 1;
-                  const forkLabel = isFork ? formatForkRowLabel(record, isZh, threadForks?.get(record.id)) : null;
+                  const forkLink = isFork ? threadForks?.get(record.id) : undefined;
+                  // A side chat shows its own short title; its type is the icon
+                  const sideChat = forkLink?.kind === "branch" ? forkLink : null;
+                  const forkLabel = isFork && !sideChat ? formatForkRowLabel(record, isZh, forkLink) : null;
                   const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
                   const liveActivity =
                     threadLiveActivityById?.get(record.id) ?? null;
@@ -1476,10 +1490,12 @@ export function PrecisionSidebar({
                             : cleanTitle
                       }
                       leading={
-                        <ConversationAgentLogo agent={agentBrand} size={14} />
+                        sideChat ? (<GitBranch size={14} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />) : (<ConversationAgentLogo agent={agentBrand} size={14} />)
                       }
                       trailing={
-                        ageLabel ? (
+                        sideChat?.state === "review" ? (
+<Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">{isZh ? "等你" : "You"}</Badge>
+) : ageLabel ? (
                           <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
                             {ageLabel}
                           </span>
