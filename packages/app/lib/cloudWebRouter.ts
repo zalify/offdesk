@@ -29,6 +29,7 @@ export type CloudWebRoute =
   | { kind: "design-systems"; org: string; team: string }
   | { kind: "design-system-detail"; org: string; team: string; id: string }
   | { kind: "agent-detail"; key: string }
+  | { kind: "shared-bot"; id: string }
   | { kind: "workspace"; pathname: string };
 
 const RESERVED_TOP_SEGMENTS = new Set([
@@ -54,6 +55,7 @@ const RESERVED_TOP_SEGMENTS = new Set([
   "tasks",
   "docs",
   "agents",
+  "bots",
   "connect",
   "activity-log",
   "whats-new",
@@ -263,6 +265,11 @@ export function matchCloudWebRoute(pathname: string, search = ""): CloudWebRoute
     if (!RESERVED_TOP_SEGMENTS.has(org)) {
       return { kind: "design-system-detail", org, team, id: decodeURIComponent(dsDetailMatch[3]) };
     }
+  }
+
+  const sharedBotMatch = /^\/bots\/([^/]+)$/.exec(cleanPath);
+  if (sharedBotMatch?.[1]) {
+    return { kind: "shared-bot", id: decodeURIComponent(sharedBotMatch[1]) };
   }
 
   const agentMatch = /^\/agents\/(.+)$/.exec(cleanPath);

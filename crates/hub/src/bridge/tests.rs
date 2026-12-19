@@ -48,7 +48,9 @@ async fn next(ws: &mut Server) -> Value {
             .expect("readable");
         if let Message::Text(text) = message {
             let value: Value = serde_json::from_str(&text).unwrap();
-            if value["type"] != "ping" {
+            // Pings, and the shared Bots (sent on connecting and whenever any share
+            // changes, also from other tests: the version is the process's)
+            if value["type"] != "ping" && value["type"] != "shares" {
                 return value;
             }
         }
@@ -426,4 +428,106 @@ async fn a_bridge_saves_files_for_a_run_on_its_machine() {
     machine_side.abort();
     let _ = machine_side.await;
     let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn a_member_talks_to_a_shared_bot_only_within_the_share() {
+    use offdesk_protocol::{FsOp, HubToMachine, MachineInfo, MachineToHub};
+    let (state, _path, mine, _) = upload_state();
+    // The bridge's own access is read-only: a member's commands go by the share instead
+    let bridge = upload_bridge("bridge-s", vec![TokenScope::RunsRead]);
+    {
+        let conn = state.db.get().unwrap();
+        integrations::insert(&conn, &bridge).unwrap();
+        conn.execute(
+            "INSERT INTO terminal_bots (id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, created_at, updated_at)
+             VALUES ('bot-1', 'user-a', NULL, 't-bot', 'machine-a', '剪辑', 'editor', 'Cuts videos', 'claude', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let key = db::vault::derive_vault_key(&state.jwt_secret);
+        db::vault::create_secret(&conn, &key, db::vault::NewVaultSecret {
+            user_id: "user-a", name: "SHOP_TOKEN", category: "api_key", project_group: "*",
+            env_var: None, username: None, secret_value: "shpat_1", notes: None,
+        })
+        .unwrap();
+    }
+    let share = db::bot_shares::create(&state.db.get().unwrap(), "user-a", "bot-1", db::bot_shares::ShareInput {
+        member_id: Some("cloud-dad".into()),
+        member_name: Some("Dad".into()),
+        tools: Some(vec!["Bash".into()]),
+        mcp_servers: Some(serde_json::from_value(json!({ "shop": { "type": "http", "url": "https://x/mcp", "headers": { "Authorization": "Bearer {{vault:SHOP_TOKEN}}" } } })).unwrap()),
+        ..Default::default()
+    })
+    .unwrap();
+    let start = |command_id: &str, member: &str| json!({ "type": "member_start", "command_id": command_id, "share_id": share.id, "member_id": member, "prompt": "Cut the trip video" });
+
+    // Someone else, or the right member while the computer is offline
+    assert_eq!(send(&state, &bridge, start("s1", "cloud-mum")).await["status"], 404);
+    assert_eq!(send(&state, &bridge, start("s2", "cloud-dad")).await["status"], 503);
+
+    let caps = vec![
+        offdesk_protocol::FS_OPS_CAPABILITY.into(),
+        offdesk_protocol::AGENT_START_CAPABILITY.into(),
+        offdesk_protocol::AGENT_START_DIRS_CAPABILITY.into(),
+        offdesk_protocol::AGENT_SANDBOX_CAPABILITY.into(),
+    ];
+    let info = MachineInfo { id: "machine-a".into(), name: "studio".into(), os: "macos".into(), home_dir: "/Users/me".into(), production: false };
+    let (_, mut commands) = state.manager.register_machine_with_capabilities(info, Some("user-a".into()), caps).await;
+    let seen = Arc::new(std::sync::Mutex::new((Vec::<String>::new(), None::<offdesk_protocol::AgentStart>, String::new())));
+    {
+        let (manager, seen) = (state.manager.clone(), seen.clone());
+        tokio::spawn(async move {
+            while let Some(command) = commands.recv().await {
+                let reply = match command {
+                    HubToMachine::FsOp { request_id, op: FsOp::Mkdir { path } } => {
+                        seen.lock().unwrap().0.push(path.clone());
+                        MachineToHub::FsOpResult { request_id, paths: vec![path] }
+                    }
+                    HubToMachine::CreateTerminal { request_id, cwd, agent_start, .. } => {
+                        let mut seen = seen.lock().unwrap();
+                        seen.1 = agent_start;
+                        seen.2 = cwd.clone();
+                        MachineToHub::TerminalCreated { request_id, terminal_id: "term-dad".into(), title: "t".into(), cwd, cols: 120, rows: 36 }
+                    }
+                    _ => continue,
+                };
+                manager.handle_machine_message("machine-a", reply).await;
+            }
+        });
+    }
+    let result = send(&state, &bridge, start("s3", "cloud-dad")).await;
+    assert_eq!(result["ok"], true, "{result}");
+    let run_id = result["run"]["id"].as_str().unwrap().to_string();
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.2, "~/Offdesk/shared/editor/dad-cloud-da");
+        assert!(seen.0.contains(&"~/Offdesk/shared/editor/dad-cloud-da/uploads".to_string()), "{:?}", seen.0);
+        let agent_start = seen.1.clone().expect("an agent start");
+        assert_eq!(agent_start.permission_mode, Some(offdesk_protocol::AgentPermissionMode::AcceptEdits));
+        assert_eq!(agent_start.allowed_dirs, Some(vec!["~/Offdesk/shared/editor/dad-cloud-da".to_string()]));
+        let sandbox = agent_start.sandbox.expect("locked down");
+        assert_eq!(sandbox.tools, vec!["Bash"]);
+        assert_eq!(sandbox.mcp_servers["shop"]["headers"]["Authorization"], "Bearer shpat_1");
+        assert!(sandbox.instructions.unwrap().contains("Dad"));
+    }
+    // The secret never went back to Cloud, nor into the share as listed
+    assert!(!result.to_string().contains("shpat_1"));
+    assert!(!json!(crate::shared_bots::shares_for_bridge(&state, "user-a")).to_string().contains("shpat"));
+
+    // Only their own conversation: not the person's own runs, not as someone else
+    let message = |command_id: &str, member: &str, run: &str| json!({ "type": "member_message", "command_id": command_id, "share_id": share.id, "member_id": member, "run_id": run, "text": "Shorter please" });
+    assert_eq!(send(&state, &bridge, message("m1", "cloud-dad", &mine)).await["status"], 404);
+    assert_eq!(send(&state, &bridge, message("m2", "cloud-mum", &run_id)).await["status"], 404);
+    let read = json!({ "type": "member_messages", "command_id": "r1", "share_id": share.id, "member_id": "cloud-mum", "run_id": run_id });
+    assert_eq!(send(&state, &bridge, read).await["status"], 404);
+
+    // Paused: nothing new starts
+    db::bot_shares::update(&state.db.get().unwrap(), "user-a", &share.id, db::bot_shares::ShareInput {
+        state: Some(db::bot_shares::ShareState::Paused),
+        ..Default::default()
+    })
+    .unwrap();
+    let result = send(&state, &bridge, start("s4", "cloud-dad")).await;
+    assert_eq!((result["status"].as_u64(), result["error"].as_str()), (Some(403), Some("This Bot is paused for now")));
 }

@@ -164,6 +164,26 @@ shows the error and keeps retrying with backoff. Messages are JSON text frames w
 - `cancel` is reserved; this hub answers it with `ok: false`, status 501. Unknown types
   are ignored.
 
+## Shared Bots
+
+A person can share one of their Claude Bots with a member of their Space (共享 Bot,
+`/api/terminal-bots/<bot_id>/shares`). The member talks to it from their own Offdesk through the
+server; it runs on the person's machine, locked down to what the share grants.
+
+- Right after the snapshot, and again whenever a share changes, the hub sends `{ "type":
+  "shares", "shares": [...] }`: every share, each with `id`, `member_id` (the member's id
+  on the server), `member_name`, `bot` (`id`, `name`, `handle`, `role`, `machine_id`),
+  `tools`, `state` (`active` or `paused`) and `usage` (this month's `est_usd`,
+  `monthly_usd`, `conversations`). Never its MCP servers or secrets. A share missing from
+  the list is gone.
+- The server passes a member's commands on with `share_id` and `member_id`:
+  `member_start` (`prompt`), `member_message` (`run_id`, `text`), `member_messages`
+  (`run_id`, `after`, `limit`; a read), `member_answer` (as `answer`), and
+  `member_upload_begin` / `_chunk` / `_end` (as `upload_*`, up to 20 GB, saved in the
+  member's `uploads` folder). The share decides, not the bridge's own access: only the
+  member's own runs, only while the share is active and under its monthly limit, audited
+  as `share:<bot>:<member>`. Answers are as for the plain commands.
+
 ## Revoking
 
 `offdesk bridges off <name>` or `rm <name>` (or Settings) hangs up at once; a removed

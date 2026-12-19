@@ -124,6 +124,8 @@ import {
   Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
+import { createSharedBotsApi } from "@/lib/sharedBotsCloudApi";
+import { CloudWebSharedBotView, CloudWebSharedBotsSection } from "./CloudWebSharedBotViews.web";
 
 type CloudNavView = "needs-you" | "tasks" | "docs" | "computers";
 
@@ -137,6 +139,7 @@ export function CloudWebShell() {
   const isZh = locale === "zh-CN";
 
   const client = useMemo(() => createCloudWebClient(), []);
+  const sharedBotsApi = useMemo(() => createSharedBotsApi(client.apiOrigin), [client]);
 
   const [loc, setLoc] = useState(() => ({
     pathname: typeof window !== "undefined" ? window.location.pathname : "/",
@@ -524,6 +527,8 @@ export function CloudWebShell() {
         return isZh ? "设计系统" : "Design systems";
       case "agent-detail":
         return isZh ? "AI 队友" : "AI teammate";
+      case "shared-bot":
+        return isZh ? "共享 Bot" : "Shared Bot";
       case "activity-log":
         return isZh ? "动态日志" : "Activity log";
       case "doc-detail":
@@ -817,7 +822,7 @@ export function CloudWebShell() {
             {isZh ? "文档与画布" : "Docs"}
           </NavRow>
           <NavRow
-            active={(isWorkspaceRoute && activeNav === "computers") || route.kind === "agent-detail"}
+            active={(isWorkspaceRoute && activeNav === "computers") || route.kind === "agent-detail" || route.kind === "shared-bot"}
             leading={<Laptop className="size-4" />}
             trailing={bridges.filter((b) => b.online).length > 0 ? <StatusDot tone="ok" size="xs" /> : undefined}
             onClick={() => openWorkspaceNav("computers")}
@@ -1049,6 +1054,13 @@ export function CloudWebShell() {
               systemId={route.id}
               teams={teams}
               onNavigate={navigate}
+            />
+          )}
+          {route.kind === "shared-bot" && (
+            <CloudWebSharedBotView
+              api={sharedBotsApi}
+              shareId={route.id}
+              onNavigate={(path) => (path === "/computers" ? openWorkspaceNav("computers") : navigate(path))}
             />
           )}
           {route.kind === "agent-detail" && (
@@ -1494,6 +1506,7 @@ export function CloudWebShell() {
 
           {isWorkspaceRoute && activeNav === "computers" && (
             <div className="mx-auto max-w-3xl space-y-4">
+              <CloudWebSharedBotsSection api={sharedBotsApi} onNavigate={navigate} />
               {bridges.length === 0 ? (
                 <EmptyState>
                   <EmptyHeader>
@@ -1568,7 +1581,7 @@ export function CloudWebShell() {
               id: "computers",
               label: isZh ? "电脑" : "Hubs",
               icon: Laptop,
-              active: isWorkspaceRoute && activeNav === "computers",
+              active: (isWorkspaceRoute && activeNav === "computers") || route.kind === "shared-bot",
               badge: null,
               onClick: () => openWorkspaceNav("computers"),
             },

@@ -41,6 +41,7 @@ import {
   SegmentedControlItem,
 } from "@/components/odk-ui";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import { PrecisionBotSharesSection } from "./PrecisionBotShareDialog.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAgentDossierPanelProps {
@@ -224,6 +225,9 @@ export function PrecisionAgentDossierPanel({
                 : "No role summary yet — refine it through chat."}
           </p>
         </div>
+
+        {/* Members of the Space this Bot is shared with (共享 Bot) */}
+        <PrecisionBotSharesSection agent={agent} />
 
         {/* Sub-tab switcher: Soul / Rules / Memory */}
         <SegmentedControl size="sm" className="self-start">
