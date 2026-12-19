@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildTerminalTranscriptPath,
   mergeTranscriptMessages,
+  typedPromptShape,
   type TerminalTranscriptMessage,
 } from "./terminalTranscriptApi";
 
@@ -58,6 +59,33 @@ describe("terminalTranscriptApi", () => {
     ];
     const merged = mergeTranscriptMessages(existing, incoming);
     expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+  });
+
+  it("retires a multi-line message once its one-line typed copy arrives", () => {
+    const sent = "弹窗设计打分第二轮（28/28）\nq01 9 有logo\nq02 8\n\tq03 9";
+    const existing: TerminalTranscriptMessage[] = [
+      { id: "100:0", role: "agent", text: "打分页做好了" },
+      { id: "optimistic-send-1700000000000", role: "user", text: sent },
+    ];
+    const incoming: TerminalTranscriptMessage[] = [
+      { id: "200:0", role: "user", text: "弹窗设计打分第二轮（28/28） q01 9 有logo q02 8 q03 9" },
+    ];
+    expect(mergeTranscriptMessages(existing, incoming).map((m) => m.id)).toEqual([
+      "100:0",
+      "200:0",
+    ]);
+  });
+
+  it("retires a long message the Hub cut at 2000 characters", () => {
+    const sent = "长".repeat(1500) + "\n" + "文".repeat(1500);
+    const existing: TerminalTranscriptMessage[] = [
+      { id: "optimistic-send-1700000000000", role: "user", text: sent },
+    ];
+    const incoming: TerminalTranscriptMessage[] = [
+      { id: "200:0", role: "user", text: typedPromptShape(sent) },
+    ];
+    expect(typedPromptShape(sent)).toHaveLength(2000);
+    expect(mergeTranscriptMessages(existing, incoming).map((m) => m.id)).toEqual(["200:0"]);
   });
 
   it("preserves accumulated earlier history when an overlapping tail window arrives on chat switch", () => {

@@ -25,6 +25,7 @@ import {
   getTerminalSessionView,
   getTerminalTranscript,
   mergeTranscriptMessages,
+  typedPromptShape,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
@@ -1007,7 +1008,7 @@ export function usePrecisionTranscripts({
           setTranscriptsByThread((prev) => {
             const existing = prev[targetThread.id] ?? [];
             const tail = existing[existing.length - 1];
-            if (tail?.role === "user" && tail.text.trim() === trimmedSent) {
+            if (tail?.role === "user" && typedPromptShape(tail.text) === typedPromptShape(trimmedSent)) {
               return prev;
             }
             return {
@@ -1544,7 +1545,11 @@ export function usePrecisionTranscripts({
         const existing = prev[thread.id];
         if (!existing) return prev;
         const filtered = existing.filter(
-          (m) => !(m.id.startsWith("optimistic-send-") && m.text.trim() === trimmed),
+          (m) =>
+            !(
+              m.id.startsWith("optimistic-send-") &&
+              typedPromptShape(m.text) === typedPromptShape(trimmed)
+            ),
         );
         return filtered.length === existing.length
           ? prev
