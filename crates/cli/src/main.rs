@@ -1950,6 +1950,10 @@ enum SkillAction {
         /// Overwrite an existing unmanaged SKILL.md
         #[arg(long)]
         force: bool,
+        /// Quietly install or update only when needed, never over a custom SKILL.md or after
+        /// an uninstall (the Node runs this when it looks for agents)
+        #[arg(long, hide = true, conflicts_with_all = ["print", "force"])]
+        auto: bool,
     },
     /// Show whether the installed skill matches this offdesk CLI version
     Status,
@@ -2520,7 +2524,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         }
         Commands::Agents { action: AgentsAction::Skill { action } } => {
             return match action {
-                SkillAction::Install { print, force } => agents::skill_install(*print, *force),
+                SkillAction::Install { print, force, auto } => agents::skill_install(*print, *force, *auto),
                 SkillAction::Status => agents::skill_status(),
                 SkillAction::Uninstall { force } => agents::skill_uninstall(*force),
             };
