@@ -8,7 +8,8 @@ mod agent_runs;
 mod bot_hibernation;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 pub use bot_hibernation::{
-    HibernateError, SwitchRuntimeError, SwitchRuntimeRequest, WakeError,
+    HibernateError, SwitchRuntimeError, SwitchRuntimeRequest,
+    SwitchTerminalRuntimeRequest, WakeError,
 };
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
@@ -460,6 +461,9 @@ pub struct MachineManager {
     /// Pending manual `POST /hibernate` waiters keyed by `request_id`: `(machine_id, tx)`.
     hibernate_waiters:
         Arc<std::sync::Mutex<HashMap<String, (String, oneshot::Sender<Result<(), String>>)>>>,
+    /// Pending temporary per-terminal runtime switches keyed by `terminal_id`, flushed on `TerminalPromptReady`.
+    pending_terminal_switches:
+        Arc<std::sync::Mutex<HashMap<String, bot_hibernation::PendingTerminalSwitch>>>,
     /// Timeout waiting for `TerminalPromptReady` after sending `WakeTerminal`.
     wake_timeout: Duration,
     /// Timeout waiting for `TerminalHibernated` / `TerminalHibernateRejected` on manual hibernate.
@@ -555,6 +559,7 @@ impl MachineManager {
             bot_hibernate_watchdogs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             bot_last_freed_bytes: Arc::new(std::sync::Mutex::new(HashMap::new())),
             hibernate_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_terminal_switches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
             hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
         }

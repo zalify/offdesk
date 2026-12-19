@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { PanelRight, Pencil, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { ArrowLeftRight, PanelRight, Pencil, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import type {
@@ -34,6 +35,8 @@ export interface PrecisionLiveChatHeaderProps {
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Opens the "Hand off to Agent" picker for the active conversation. */
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
+  /** Opens the temporary conversation-scoped runtime switcher (without changing Agent default). */
+  onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
 }
 
 const DOT_TONE: Record<string, StatusDotTone> = {
@@ -58,6 +61,7 @@ export function PrecisionLiveChatHeader({
   onToggleStage,
   onRenameThread,
   onHandoffThread,
+  onSwitchThreadRuntime,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -115,6 +119,30 @@ export function PrecisionLiveChatHeader({
           }
         >
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            {activeThread && onSwitchThreadRuntime ? (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="precision-header-switch-runtime-btn"
+                onClick={() => onSwitchThreadRuntime(activeThread)}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                title={
+                  isZh
+                    ? "临时切换当前对话引擎（不修改智能体默认引擎）"
+                    : "Temporarily switch runtime for this chat"
+                }
+              >
+                <ArrowLeftRight size={13} strokeWidth={1.8} />
+                <span>
+                  {activeThread.agentKind && activeThread.agentKind !== "terminal"
+                    ? formatRuntimeDisplayName(activeThread.agentKind)
+                    : isZh
+                      ? "切引擎"
+                      : "Switch"}
+                </span>
+              </Button>
+            ) : null}
+
             {activeAgent ? (
               <>
                 <AgentAvatarBadge agent={activeAgent} size="sm" />
@@ -293,6 +321,30 @@ export function PrecisionLiveChatHeader({
             className="inline-flex shrink-0 items-center gap-1.5"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
+            {activeThread && onSwitchThreadRuntime ? (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="precision-header-switch-runtime-btn"
+                onClick={() => onSwitchThreadRuntime(activeThread)}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                title={
+                  isZh
+                    ? "临时切换当前对话引擎（不修改智能体默认引擎）"
+                    : "Temporarily switch runtime for this chat"
+                }
+              >
+                <ArrowLeftRight size={13} strokeWidth={1.8} />
+                <span>
+                  {activeThread.agentKind && activeThread.agentKind !== "terminal"
+                    ? formatRuntimeDisplayName(activeThread.agentKind)
+                    : isZh
+                      ? "切引擎"
+                      : "Switch"}
+                </span>
+              </Button>
+            ) : null}
+
             {activeAgent ? (
               <Button
                 variant="outline"

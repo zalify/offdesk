@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowLeftRight,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
@@ -32,6 +33,7 @@ import {
   filterThreadsByUnifiedScope,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
@@ -136,6 +138,7 @@ export interface PrecisionMobileShellProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
+  onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -214,6 +217,7 @@ export function PrecisionMobileShell({
   cloudTeamMembers = [],
   onSelectAgent,
   onHandoffThread,
+  onSwitchThreadRuntime,
   onDeleteThread,
   relay,
   onRelayClick,
@@ -2067,7 +2071,9 @@ export function PrecisionMobileShell({
           ) : null}
           {showingConversation &&
           activeThread &&
-          ((!activeAgent && onHandoffThread) || onDeleteThread) ? (
+          (onSwitchThreadRuntime ||
+            (!activeAgent && onHandoffThread) ||
+            onDeleteThread) ? (
             <DropdownMenu>
               <MenuTrigger
                 aria-label={isZh ? "更多对话操作" : "More chat actions"}
@@ -2077,6 +2083,23 @@ export function PrecisionMobileShell({
                 <MoreHorizontal size={16} strokeWidth={1.85} />
               </MenuTrigger>
               <MenuPopup align="end">
+                {onSwitchThreadRuntime ? (
+                  <MenuItem
+                    data-testid="precision-mobile-switch-runtime-item"
+                    onClick={() => onSwitchThreadRuntime(activeThread)}
+                  >
+                    <ArrowLeftRight size={14} />
+                    <span className="flex-1">
+                      {isZh ? "切换当前对话引擎" : "Switch chat runtime"}
+                    </span>
+                    {activeThread.agentKind &&
+                    activeThread.agentKind !== "terminal" ? (
+                      <span className="text-[11px] text-foreground-muted">
+                        {formatRuntimeDisplayName(activeThread.agentKind)}
+                      </span>
+                    ) : null}
+                  </MenuItem>
+                ) : null}
                 {!activeAgent && onHandoffThread ? (
                   <MenuItem onClick={() => onHandoffThread(activeThread)}>
                     <UserCheck size={14} />

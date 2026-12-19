@@ -1,0 +1,101 @@
+import type { BotRuntimeAgent } from "./terminalBotsApi";
+
+export interface HandoffTranscriptTurn {
+  role: "user" | "agent" | "assistant" | string;
+  text: string;
+}
+
+const MAX_TURNS = 16;
+const MAX_SNIPPET_CHARS = 240;
+const MAX_PROMPT_CHARS = 4200;
+
+export function formatRuntimeDisplayName(agent?: string | null): string {
+  const lower = (agent ?? "").trim().toLowerCase();
+  if (lower.includes("claude")) return "Claude Code";
+  if (lower.includes("codex")) return "Codex";
+  if (lower.includes("antigravity") || lower === "agy" || lower.includes("gemini")) {
+    return "Antigravity";
+  }
+  return agent?.trim() || "Agent";
+}
+
+function clipText(raw: string, maxChars: number): string {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, maxChars).trimEnd()}…`;
+}
+
+/**
+ * Build a compact context-handoff prompt when switching a conversation's runtime
+ * (used by the older-Hub fallback path that spawns a continuation session on the
+ * target engine while keeping the Agent's default engine unchanged).
+ */
+export function buildConversationHandoffPrompt(opts: {
+  fromAgent?: string | null;
+  toAgent: BotRuntimeAgent;
+  messages: readonly HandoffTranscriptTurn[];
+  carryContext: boolean;
+  isZh: boolean;
+}): { prompt: string; carriedMessages: number } {
+  const toLabel = formatRuntimeDisplayName(opts.toAgent);
+  const fromLabel = opts.fromAgent
+    ? formatRuntimeDisplayName(opts.fromAgent)
+    : null;
+
+  const cleanedTurns: Array<{ speaker: string; text: string }> = [];
+  if (opts.carryContext) {
+    for (const msg of opts.messages) {
+      const role = msg.role.toLowerCase();
+      if (role !== "user" && role !== "agent" && role !== "assistant") continue;
+      const snippet = clipText(msg.text, MAX_SNIPPET_CHARS);
+      if (!snippet) continue;
+      cleanedTurns.push({
+        speaker:
+          role === "user"
+            ? opts.isZh
+              ? "用户"
+              : "User"
+            : opts.isZh
+              ? "助手"
+              : "Assistant",
+        text: snippet,
+      });
+    }
+  }
+
+  const recent = cleanedTurns.slice(-MAX_TURNS);
+  const header = opts.isZh
+    ? fromLabel && fromLabel !== toLabel
+      ? `[临时切换引擎] 本对话已从 ${fromLabel} 临时切换至 ${toLabel} 继续处理（原智能体默认引擎未修改）。`
+      : `[临时切换引擎] 本对话已临时切换至 ${toLabel} 继续处理（原智能体默认引擎未修改）。`
+    : fromLabel && fromLabel !== toLabel
+      ? `[Temporary Runtime Switch] This conversation temporarily switched from ${fromLabel} to ${toLabel} (the agent's default runtime is unchanged).`
+      : `[Temporary Runtime Switch] This conversation temporarily switched to ${toLabel} (the agent's default runtime is unchanged).`;
+
+  if (recent.length === 0) {
+    const tail = opts.isZh
+      ? "请简短确认已接管当前对话并等待我的下一步指令。"
+      : "Please briefly confirm you are ready to continue this conversation and await my next instruction.";
+    return { prompt: `${header}\n${tail}`, carriedMessages: 0 };
+  }
+
+  const footer = opts.isZh
+    ? "以上是刚才的最近对话摘录。请简短确认已了解当前上下文，然后等待我的下一步指令（不要重复执行已完成的步骤）。"
+    : "Above are the recent turns from this conversation. Briefly confirm you have the context and await my next instruction without redoing completed work.";
+
+  const lines: string[] = [];
+  let budget = MAX_PROMPT_CHARS - header.length - footer.length - 64;
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const turn = recent[i];
+    const line = `- ${turn.speaker}: ${turn.text}`;
+    if (lines.length > 0 && line.length + 1 > budget) break;
+    lines.unshift(line);
+    budget -= line.length + 1;
+  }
+
+  const intro = opts.isZh ? "最近对话上下文：" : "Recent conversation context:";
+  return {
+    prompt: `${header}\n\n${intro}\n${lines.join("\n")}\n\n${footer}`,
+    carriedMessages: lines.length,
+  };
+}

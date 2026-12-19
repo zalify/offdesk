@@ -16,6 +16,7 @@ import type {
 } from "@offdesk/shared";
 import { BootScreen } from "@/components/BootScreen.web";
 import {
+  ApiError,
   answerAgentRun,
   createSpace,
   createTodo,
@@ -43,8 +44,16 @@ import {
   sendToBot,
   startAgentRun,
   switchBotRuntime,
+  switchTerminalRuntime,
 } from "@/lib/terminalBotsApi";
-import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
+import {
+  PrecisionThreadRuntimeSwitchDialog,
+  type BotRuntimeEngine,
+} from "./PrecisionAgentDialogs.web";
+import {
+  buildConversationHandoffPrompt,
+  formatRuntimeDisplayName,
+} from "@/lib/conversationRuntimeSwitch";
 import {
   buildMentionDispatchPrompt,
   resolveAgentHandle,
@@ -84,7 +93,10 @@ import {
   deriveThreadTitleFromText,
   isGenericThreadTitle,
 } from "@/lib/threadTitleAndRecap";
-import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
+import {
+  getTerminalTranscript,
+  type TerminalTranscriptMessage,
+} from "@/lib/terminalTranscriptApi";
 import { useI18n } from "@/lib/i18n";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
@@ -1766,6 +1778,200 @@ export function PrecisionLiveBridge({
     [isZh, syncFromRealHub],
   );
 
+  const [switchRuntimeThread, setSwitchRuntimeThread] =
+    useState<LocalAgentTaskRecord | null>(null);
+
+  const handleSwitchThreadRuntime = useCallback(
+    async (
+      thread: LocalAgentTaskRecord,
+      options: {
+        agent: BotRuntimeEngine;
+        carryContext: boolean;
+        force?: boolean;
+      },
+    ) => {
+      const ownerAgent =
+        agentMembers.find(
+          (a) =>
+            a.terminalId === thread.id ||
+            Boolean(a.sessionIds?.includes(thread.id)),
+        ) ?? null;
+      const targetMachineId =
+        thread.machineId ||
+        ownerAgent?.machineId ||
+        primaryMachine?.id ||
+        hubChat.hubStatus.machineId;
+      if (!targetMachineId) {
+        throw new Error(isZh ? "未找到可用机器" : "No available machine");
+      }
+
+      const targetLabel = formatRuntimeDisplayName(options.agent);
+
+      // 1. Primary path (Hub v0.52.0+): true in-place temporary switch keeping the exact
+      //    same terminal_id and leaving any owning Agent's default engine untouched.
+      try {
+        const res = await switchTerminalRuntime(targetMachineId, thread.id, {
+          agent: options.agent,
+          carry_context: options.carryContext,
+          ...(options.force ? { force: true } : {}),
+        });
+        await syncFromRealHub();
+        showNotice(
+          isZh
+            ? res.carried_messages > 0
+              ? `已临时切换当前对话为 ${targetLabel}（延续 ${res.carried_messages} 条上下文，默认引擎未改）`
+              : `已临时切换当前对话为 ${targetLabel}（默认引擎未改）`
+            : res.carried_messages > 0
+              ? `Switched this chat to ${targetLabel} (${res.carried_messages} context turns carried; default engine unchanged)`
+              : `Switched this chat to ${targetLabel} (default engine unchanged)`,
+        );
+        return;
+      } catch (err) {
+        // Older Hub (e.g. v0.51.0) without `/terminals/{id}/switch-runtime` returns 404:
+        // fall through seamlessly to a context-carrying continuation session.
+        if (!(err instanceof ApiError && err.status === 404)) {
+          throw err;
+        }
+      }
+
+      // 2. Fallback path (older Hub): fetch recent turns and launch a continuation session
+      //    on the target engine in the same cwd & Agent group, without changing Agent default.
+      let sourceMessages: Array<{ role: string; text: string }> = [];
+      if (options.carryContext) {
+        try {
+          const fetched = await getTerminalTranscript(
+            targetMachineId,
+            thread.id,
+            { limit: 40 },
+          );
+          if (fetched.found && fetched.messages.length > 0) {
+            sourceMessages = fetched.messages.map((m) => ({
+              role: m.role,
+              text: m.text,
+            }));
+          }
+        } catch {
+          // Best-effort: fall back to already-loaded transcript/messages in memory
+        }
+        if (sourceMessages.length === 0) {
+          const loaded = transcriptsByThread[thread.id] ?? [];
+          if (loaded.length > 0) {
+            sourceMessages = loaded.map((m) => ({
+              role: m.role,
+              text: m.text,
+            }));
+          } else {
+            const fallback = messagesByThread[thread.id] ?? [];
+            sourceMessages = fallback.map((m) => ({
+              role: m.role,
+              text: m.text,
+            }));
+          }
+        }
+      }
+
+      const handoff = buildConversationHandoffPrompt({
+        fromAgent: thread.agentKind,
+        toAgent: options.agent,
+        messages: sourceMessages,
+        carryContext: options.carryContext,
+        isZh,
+      });
+
+      const baseTitle = (thread.title || "").trim() || targetLabel;
+      const nextTitle = baseTitle.includes(targetLabel)
+        ? baseTitle
+        : `${baseTitle} (${targetLabel})`;
+
+      if (ownerAgent) {
+        const taskRef =
+          ownerAgent.sessionTaskRefs?.[thread.id] ??
+          thread.cloudBinding?.cloudRef ??
+          undefined;
+        const created = await startAgentSession(ownerAgent, {
+          title: nextTitle,
+          taskRef,
+          initialPrompt: handoff.prompt,
+          fallbackMachineId: targetMachineId,
+          fallbackCwd: thread.cwd || recentCwds[0] || "~",
+          cwdOverride: thread.cwd || undefined,
+          engineOverride: options.agent,
+        });
+        seedOptimisticTurn(created.id, handoff.prompt);
+      } else {
+        const deviceId = getDeviceId();
+        try {
+          await requestControl(targetMachineId, deviceId);
+        } catch {
+          // Best-effort control lease
+        }
+        const cwd = thread.cwd || recentCwds[0] || "~";
+        const started = await startAgentRun({
+          machine_id: targetMachineId,
+          agent: options.agent,
+          cwd,
+          label: nextTitle,
+          prompt: handoff.prompt,
+          device_id: deviceId,
+        });
+        const term = started.terminal;
+        const run = started.run;
+        if (!taskRefStore.getBySessionId(term.id)) {
+          taskRefStore.allocate({
+            sessionId: term.id,
+            title: nextTitle,
+            cwd: term.cwd || cwd,
+            machineId: term.machine_id || targetMachineId,
+            agentKind: options.agent,
+            status: "in-progress",
+          });
+        }
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                terminals: [
+                  term,
+                  ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
+                ],
+                agent_runs: [
+                  run,
+                  ...(prev.agent_runs ?? []).filter((r) => r.id !== run.id),
+                ],
+              }
+            : prev,
+        );
+        seedOptimisticTurn(term.id, handoff.prompt);
+        setActiveThreadId(term.id);
+      }
+
+      showNotice(
+        isZh
+          ? handoff.carriedMessages > 0
+            ? `已用 ${targetLabel} 续接对话（带入 ${handoff.carriedMessages} 条上下文，默认引擎未改）`
+            : `已用 ${targetLabel} 续接对话（默认引擎未改）`
+          : handoff.carriedMessages > 0
+            ? `Continued on ${targetLabel} (${handoff.carriedMessages} context turns carried; default engine unchanged)`
+            : `Continued on ${targetLabel} (default engine unchanged)`,
+      );
+    },
+    [
+      agentMembers,
+      hubChat.hubStatus.machineId,
+      isZh,
+      messagesByThread,
+      primaryMachine?.id,
+      recentCwds,
+      seedOptimisticTurn,
+      setActiveThreadId,
+      setHubSnapshot,
+      startAgentSession,
+      syncFromRealHub,
+      taskRefStore,
+      transcriptsByThread,
+    ],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -1821,6 +2027,7 @@ export function PrecisionLiveBridge({
             onToggleStage={onToggleStage}
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
+            onSwitchThreadRuntime={setSwitchRuntimeThread}
           />
 
           <div
@@ -2226,6 +2433,7 @@ export function PrecisionLiveBridge({
         onSelectAgent={selectAgent}
         onAdoptThread={openAdoptThread}
         onHandoffThread={setHandoffTargetThread}
+        onSwitchThreadRuntime={setSwitchRuntimeThread}
         onArchiveAgent={archiveAgent}
         onAgentUpdated={updateAgent}
         onSwitchAgentRuntime={handleSwitchAgentRuntime}
@@ -2327,6 +2535,36 @@ export function PrecisionLiveBridge({
           });
         }}
         onPromoteNewAgent={openAdoptThread}
+      />
+
+      <PrecisionThreadRuntimeSwitchDialog
+        open={Boolean(switchRuntimeThread)}
+        onOpenChange={(open) => {
+          if (!open) setSwitchRuntimeThread(null);
+        }}
+        threadId={switchRuntimeThread?.id ?? null}
+        threadTitle={switchRuntimeThread?.title ?? ""}
+        currentEngine={switchRuntimeThread?.agentKind ?? null}
+        isBusy={Boolean(
+          switchRuntimeThread &&
+            (threadLiveActivityById.get(switchRuntimeThread.id)?.state ===
+              "working" ||
+              threadLiveActivityById.get(switchRuntimeThread.id)?.state ===
+                "waiting"),
+        )}
+        agentName={
+          switchRuntimeThread
+            ? (agentMembers.find(
+                (a) =>
+                  a.terminalId === switchRuntimeThread.id ||
+                  Boolean(a.sessionIds?.includes(switchRuntimeThread.id)),
+              )?.name ?? null)
+            : null
+        }
+        onConfirmSwitch={async (options) => {
+          if (!switchRuntimeThread) return;
+          await handleSwitchThreadRuntime(switchRuntimeThread, options);
+        }}
       />
     </>
   );

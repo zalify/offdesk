@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertTriangle, Check, Loader2, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, Check, Loader2, ShieldAlert } from "lucide-react";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import {
   AGENT_AVATAR_COLOR_PRESETS,
@@ -761,6 +761,251 @@ export function PrecisionAgentArchiveDialog({
         >
           {archiving ? <Loader2 size={13} className="animate-spin" /> : null}
           <span>{isZh ? "确认移除" : "Archive agent"}</span>
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
+export interface PrecisionThreadRuntimeSwitchDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  threadId: string | null;
+  threadTitle: string;
+  currentEngine?: string | null;
+  isBusy?: boolean;
+  agentName?: string | null;
+  onConfirmSwitch: (options: {
+    agent: BotRuntimeEngine;
+    carryContext: boolean;
+    force?: boolean;
+  }) => Promise<void> | void;
+}
+
+function defaultAlternateRuntime(current: BotRuntimeEngine): BotRuntimeEngine {
+  if (current === "antigravity") return "claude";
+  if (current === "claude") return "codex";
+  return "claude";
+}
+
+/**
+ * Conversation-scoped temporary runtime switch dialog.
+ * Switches only the active conversation (e.g. when a provider's quota runs low)
+ * without modifying any owning Agent's default engine configuration.
+ */
+export function PrecisionThreadRuntimeSwitchDialog({
+  open,
+  onOpenChange,
+  threadId,
+  threadTitle,
+  currentEngine,
+  isBusy = false,
+  agentName,
+  onConfirmSwitch,
+}: PrecisionThreadRuntimeSwitchDialogProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+
+  const hasKnownCurrent = Boolean(
+    currentEngine &&
+      currentEngine !== "terminal" &&
+      /claude|codex|antigravity|agy|gemini/i.test(currentEngine),
+  );
+  const currentRuntime: BotRuntimeEngine | null = hasKnownCurrent
+    ? normalizeBotRuntimeEngine(currentEngine)
+    : null;
+
+  const [target, setTarget] = useState<BotRuntimeEngine>("claude");
+  const [carryContext, setCarryContext] = useState(true);
+  const [forceSwitch, setForceSwitch] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [canForceRetry, setCanForceRetry] = useState(false);
+
+  useDialogOpenInit(open, threadId, () => {
+    setTarget(
+      currentRuntime ? defaultAlternateRuntime(currentRuntime) : "claude",
+    );
+    setCarryContext(true);
+    setForceSwitch(false);
+    setSwitching(false);
+    setError(null);
+    setCanForceRetry(false);
+  });
+
+  if (!threadId) return null;
+
+  const isSameEngine = currentRuntime !== null && target === currentRuntime;
+  const targetLabel =
+    RUNTIME_ENGINE_OPTIONS.find((o) => o.id === target)?.label ?? target;
+
+  const handleConfirm = async (overrideForce?: boolean) => {
+    if (switching || isSameEngine) return;
+    setSwitching(true);
+    setError(null);
+    setCanForceRetry(false);
+    const shouldForce = Boolean(overrideForce || !isBusy || forceSwitch);
+    try {
+      await onConfirmSwitch({
+        agent: target,
+        carryContext,
+        ...(shouldForce ? { force: true } : {}),
+      });
+      onOpenChange(false);
+    } catch (err) {
+      if (isZh) {
+        setError(describeBotError(err, "切换对话引擎失败").message);
+      } else {
+        setError(extractBotErrorDetail(err) || "Failed to switch chat runtime");
+      }
+      if (!shouldForce && isRuntimeSwitchForceableError(err)) {
+        setCanForceRetry(true);
+      }
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      data-testid="precision-thread-runtime-switch-dialog"
+      maxWidth="sm"
+    >
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2">
+          <ArrowLeftRight size={15} className="text-brand" />
+          <span>{isZh ? "临时切换当前对话引擎" : "Switch Chat Runtime"}</span>
+        </DialogTitle>
+        <DialogDescription>
+          {isZh
+            ? agentName
+              ? `仅对「${threadTitle}」生效，不会修改 ${agentName} 的默认引擎配置。`
+              : `仅对「${threadTitle}」临时切换引擎，适合额度不足时补救。`
+            : agentName
+              ? `Applies only to "${threadTitle}" and leaves ${agentName}'s default runtime unchanged.`
+              : `Temporarily switch "${threadTitle}" to another runtime (e.g. when quota is low).`}
+        </DialogDescription>
+      </DialogHeader>
+
+      <DialogBody className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-medium text-foreground-secondary">
+            {isZh ? "选择目标引擎" : "Target runtime"}
+          </span>
+          <SegmentedControl size="sm" className="w-full">
+            {RUNTIME_ENGINE_OPTIONS.map((opt) => {
+              const isCurrent = currentRuntime === opt.id;
+              return (
+                <SegmentedControlItem
+                  key={opt.id}
+                  aria-pressed={target === opt.id}
+                  onClick={() => {
+                    setTarget(opt.id);
+                    setError(null);
+                    setCanForceRetry(false);
+                  }}
+                  className="flex-1 justify-center gap-1"
+                  data-testid={`thread-runtime-option-${opt.id}`}
+                >
+                  <span>{opt.label}</span>
+                  {isCurrent ? (
+                    <span className="text-[10px] opacity-65">
+                      {isZh ? "当前" : "Now"}
+                    </span>
+                  ) : null}
+                </SegmentedControlItem>
+              );
+            })}
+          </SegmentedControl>
+        </div>
+
+        <div className="flex flex-col gap-2.5 rounded-lg border border-border-outline bg-background-secondary/50 px-3 py-2.5 text-xs">
+          <p className="text-[11.5px] leading-relaxed text-foreground-secondary">
+            {isZh
+              ? "将使用新引擎继续当前对话，并自动保留工作目录与智能体归属。"
+              : "Continues this conversation on the new runtime while keeping the working directory and agent association."}
+          </p>
+          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-foreground">
+            <Checkbox
+              checked={carryContext}
+              onCheckedChange={(checked) => setCarryContext(checked === true)}
+            />
+            <span>
+              {isZh ? "延续最近对话上下文" : "Carry recent conversation context"}
+            </span>
+          </label>
+          {isBusy ? (
+            <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-amber-700 dark:text-amber-300">
+              <Checkbox
+                checked={forceSwitch}
+                onCheckedChange={(checked) => setForceSwitch(checked === true)}
+              />
+              <span>
+                {isZh
+                  ? "当前对话正在运行/等待中，强制立即切换"
+                  : "Conversation is busy — force switch now"}
+              </span>
+            </label>
+          ) : null}
+        </div>
+      </DialogBody>
+
+      {error ? (
+        <div
+          role="alert"
+          data-testid="thread-runtime-switch-error"
+          className="mx-6 mb-2 flex items-start justify-between gap-2.5 rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-xs text-danger max-sm:mx-4"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            <span className="break-words leading-relaxed">{error}</span>
+          </div>
+          {canForceRetry && !switching ? (
+            <Button
+              variant="outline"
+              size="xs"
+              className="shrink-0"
+              onClick={() => void handleConfirm(true)}
+              data-testid="thread-runtime-force-switch-btn"
+            >
+              {isZh ? "强制立即切换" : "Force switch"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <DialogFooter>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onOpenChange(false)}
+          disabled={switching}
+        >
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={switching || isSameEngine}
+          onClick={() => void handleConfirm()}
+          data-testid="thread-runtime-switch-confirm-btn"
+        >
+          {switching ? <Loader2 size={13} className="animate-spin" /> : null}
+          <span>
+            {switching
+              ? isZh
+                ? "正在切换引擎…"
+                : "Switching runtime…"
+              : isSameEngine
+                ? isZh
+                  ? "已是当前引擎"
+                  : "Already active"
+                : isZh
+                  ? `切换至 ${targetLabel}`
+                  : `Switch to ${targetLabel}`}
+          </span>
         </Button>
       </DialogFooter>
     </Dialog>
