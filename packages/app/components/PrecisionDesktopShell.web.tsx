@@ -305,6 +305,7 @@ export function formatRelayStatusLabel(
 import {
   groupThreadsByProject,
   resolveActiveThread,
+  resolveThreadAgent,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
   sortActiveThreads,
   type SidebarThreadViewMode,
@@ -732,16 +733,11 @@ export function PrecisionDesktopShell({
     [sortedThreads, activeThreadId],
   );
 
-  const activeAgent = useMemo(() => {
-    if (activeThread) {
-      const matched = agentByTerminalId.get(activeThread.id);
-      if (matched) return matched;
-    }
-    if (selectedAgentId) {
-      return agents.find((a) => a.id === selectedAgentId) ?? null;
-    }
-    return null;
-  }, [activeThread, agentByTerminalId, agents, selectedAgentId]);
+  const activeAgent = useMemo(
+    () =>
+      resolveThreadAgent(activeThread, agentByTerminalId, agents, selectedAgentId),
+    [activeThread, agentByTerminalId, agents, selectedAgentId],
+  );
 
   const workspaceAgent = useMemo(() => {
     if (selectedAgentId) {

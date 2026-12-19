@@ -11,6 +11,7 @@ import {
   formatThreadActivityAge,
   parseRefSequence,
   sortThreadsByMode,
+  resolveThreadAgent,
 } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
@@ -727,5 +728,26 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     );
     expect(spaceHtml).toContain('data-testid="workspace-square-logo-space"');
     expect(spaceHtml).toContain(spaceUrl);
+  });
+});
+
+describe("resolveThreadAgent", () => {
+  const writer = { id: "bot-writer", name: "新媒体写手" };
+  const coder = { id: "bot-coder", name: "ODK开发" };
+  const byTerminal = new Map([["t-writer", writer]]);
+  const agents = [writer, coder];
+
+  it("labels a conversation only with the Agent that owns it", () => {
+    expect(resolveThreadAgent({ id: "t-writer" }, byTerminal, agents, null)).toBe(writer);
+  });
+
+  it("never borrows the last selected Agent for a plain conversation", () => {
+    // After promoting t-writer, the new Agent stays selected; other conversations stay unowned.
+    expect(resolveThreadAgent({ id: "t-plain" }, byTerminal, agents, "bot-writer")).toBeNull();
+  });
+
+  it("falls back to the selected Agent only when there is no conversation", () => {
+    expect(resolveThreadAgent(null, byTerminal, agents, "bot-coder")).toBe(coder);
+    expect(resolveThreadAgent(null, byTerminal, agents, null)).toBeNull();
   });
 });
