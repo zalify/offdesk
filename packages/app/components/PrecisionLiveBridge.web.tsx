@@ -2068,7 +2068,8 @@ export function PrecisionLiveBridge({
             agent,
             cwd,
             label,
-            prompt: buildSideChatIntro(isZh),
+            // Only a Hub that keeps side chats (it sends `side_chats`) has `offdesk chat`
+            prompt: hubSnapshot?.side_chats ? buildSideChatIntro(isZh) : undefined,
             device_id: deviceId,
             fork_of: thread.id,
           });
