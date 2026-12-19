@@ -406,6 +406,12 @@ export class CloudWebApiError extends Error {
 export interface CloudWebClientOptions {
   apiOrigin?: string;
   fetchImpl?: typeof fetch;
+  /**
+   * The app's Cloud token (OAuth access token or `odk_…` key). With it, requests carry
+   * `Authorization: Bearer` instead of the website's cookie session, so the native app
+   * can show the same account, org and member pages.
+   */
+  getToken?: () => string | null | undefined;
 }
 
 function normalizeTask(raw: Record<string, unknown>): CloudWebTask {
@@ -545,11 +551,13 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
 
   async function request<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
     const hasBody = body !== undefined;
+    const token = options.getToken?.()?.trim();
     const res = await fetcher(buildUrl(path), {
       method,
-      credentials: "include",
+      credentials: token ? "omit" : "include",
       headers: {
         Accept: "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(hasBody ? { "Content-Type": "application/json" } : {}),
       },
       ...(hasBody ? { body: JSON.stringify(body) } : {}),

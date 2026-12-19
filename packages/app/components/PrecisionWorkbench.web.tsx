@@ -63,6 +63,7 @@ import {
 import { PrecisionComputerView } from "./PrecisionComputerView.web";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
+import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
 import { ArrowUpCircle, Plus, RefreshCw, Sparkles } from "lucide-react";
@@ -970,17 +971,16 @@ export function PrecisionWorkbench({
       </div>
     ),
     renderSettings: () => (
-      <div className="flex h-full min-h-0 w-full flex-col bg-background-secondary">
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-border-outline bg-background-secondary px-5">
-          <h1 className="m-0 font-sans text-sm font-semibold text-foreground">
-            {isZh ? "设置" : "Settings"}
-          </h1>
-          <span className="truncate font-mono text-xs text-foreground-muted">
-            {resolvedRelay.hubHost || resolvedRelay.machineName}
-          </span>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 p-4 sm:gap-6 sm:p-6">
+      <PrecisionSettingsView
+        isZh={isZh}
+        cloudWorkspace={cloudWorkspace}
+        activeCloudTeamId={
+          unifiedSpaces.find((sp) => sp.id === activeSpaceId)?.cloudListId ?? null
+        }
+        headerDetail={resolvedRelay.hubHost || resolvedRelay.machineName}
+        cloudConnectPanel={<PrecisionCloudConnectPanel workspace={cloudWorkspace} />}
+        deviceContent={
+          <>
             {onRelayClick ? (
               <CardFrame>
                 <CardPanel className="flex flex-col gap-3 py-4">
@@ -1247,12 +1247,11 @@ export function PrecisionWorkbench({
               terminalDark={terminalDark}
               onTerminalDarkChange={handleTerminalDarkChange}
             />
-            <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
             <PrecisionDesktopUpdateCard />
             <PrecisionUiUpdateCard />
-          </div>
-        </div>
-      </div>
+          </>
+        }
+      />
     ),
   };
 

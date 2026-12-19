@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+
+import { settingsSectionForCloudPath, visibleSettingsGroups } from "./settingsSections";
+
+describe("settings sections", () => {
+  it("shows only the sign-in and this device while signed out of Cloud", () => {
+    expect(visibleSettingsGroups({ signedIn: false, hasOrg: true, hasTeam: true })).toEqual([
+      { key: "account", sections: ["account"] },
+      { key: "device", sections: ["device"] },
+    ]);
+  });
+
+  it("adds the org and the Space once there is one", () => {
+    const keys = (s: { signedIn: boolean; hasOrg: boolean; hasTeam: boolean }) =>
+      visibleSettingsGroups(s).map((g) => g.key);
+    expect(keys({ signedIn: true, hasOrg: false, hasTeam: false })).toEqual(["account", "device"]);
+    expect(keys({ signedIn: true, hasOrg: true, hasTeam: true })).toEqual([
+      "account",
+      "org",
+      "space",
+      "device",
+    ]);
+    // Members first: it's what people come for
+    expect(visibleSettingsGroups({ signedIn: true, hasOrg: true, hasTeam: true })[2]?.sections).toEqual([
+      "space-members",
+      "space",
+    ]);
+  });
+
+  it("maps the website's links to pages in Settings", () => {
+    expect(settingsSectionForCloudPath("/settings/api-keys")).toBe("api-keys");
+    expect(settingsSectionForCloudPath("/invites")).toBe("invites");
+    expect(settingsSectionForCloudPath("/zalify/people")).toBe("org-people");
+    expect(settingsSectionForCloudPath("/zalify/settings")).toBe("org");
+    expect(settingsSectionForCloudPath("/zalify/odk/members?x=1")).toBe("space-members");
+    expect(settingsSectionForCloudPath("/zalify/odk/settings")).toBe("space");
+    expect(settingsSectionForCloudPath("/")).toBeNull();
+    expect(settingsSectionForCloudPath("/zalify/odk")).toBeNull();
+  });
+});
