@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractClickableFilePath,
   linkifyFilePathsInHtml,
+  parseFileHrefMachineId,
 } from "@/lib/precisionChatMarkdown";
 import {
   cleanToolDisplayText,
@@ -103,6 +104,18 @@ describe("PrecisionChatPane helpers", () => {
       parseFileHrefPath("file:///Users/test/Offdesk%20Dev.app#L10-L20"),
     ).toBe("/Users/test/Offdesk Dev.app");
     expect(parseFileHrefPath("https://coss.com/ui")).toBeNull();
+  });
+
+  it("parses `offdesk fetch` links that name the machine as the file:// host", () => {
+    const href =
+      "file://f64fdd3d-5a11-4f04-82c7-8e8f7bc91212/Users/me/Downloads/mock.png";
+    expect(parseFileHrefPath(href)).toBe("/Users/me/Downloads/mock.png");
+    expect(parseFileHrefMachineId(href)).toBe(
+      "f64fdd3d-5a11-4f04-82c7-8e8f7bc91212",
+    );
+    expect(parseFileHrefPath("file://localhost/tmp/a.txt")).toBe("/tmp/a.txt");
+    expect(parseFileHrefMachineId("file://localhost/tmp/a.txt")).toBeNull();
+    expect(parseFileHrefMachineId("file:///tmp/a.txt")).toBeNull();
   });
 
   it("detects compacted context continuation summaries for collapsed rendering", () => {

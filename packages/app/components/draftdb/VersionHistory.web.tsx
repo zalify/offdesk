@@ -8,7 +8,7 @@ import { getDraftVersion, listDraftVersions, restoreDraftVersion } from "@/lib/a
 import type { DraftInfo, DraftVersion, DraftVersionInfo } from "@/lib/api";
 import { hubErrorMessage } from "@/lib/draftDatabases";
 import { formatBytes, relativeAgo } from "@/lib/draftShares";
-import { Button, IconButton, NavRow } from "@/components/odk-ui";
+import { Button, IconButton, NavRow, NoticeBanner } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { MONO, Popover, Sheet } from "./ui.web";
@@ -195,40 +195,48 @@ export function VersionBanner({
   };
 
   return (
-    <div
+    <NoticeBanner
       data-testid="draft-history-banner"
-      style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 6, border: `1px solid ${colorAlpha.accentLine}`, background: colorAlpha.accentSoft, fontFamily: MONO, fontSize: rem(12), color: colors.fg0, flexShrink: 0 }}
-    >
-      <div>
-        viewing version from {relativeAgo(version.created_at)}
-        {version.title !== currentTitle && <span style={{ color: colors.fg2 }}> · titled “{version.title || "(untitled)"}”</span>}
-      </div>
-      {error && (
-        <div role="alert" style={{ color: colors.err }}>
-          {error}
-        </div>
-      )}
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <Button
-          type="button"
-          size={compact ? "sm" : "xs"}
-          variant="primary"
-          data-testid="draft-history-restore"
-          disabled={busy}
-          onClick={() => void restore()}
-        >
-          {busy ? "restoring…" : "restore this version"}
-        </Button>
-        <Button
-          type="button"
-          size={compact ? "sm" : "xs"}
-          variant="outline"
-          data-testid="draft-history-back"
-          onClick={onBack}
-        >
-          back to current
-        </Button>
-      </div>
-    </div>
+      tone={error ? "danger" : "brand"}
+      icon={<History size={14} className={error ? "text-danger" : "text-brand"} />}
+      title={
+        <>
+          viewing version from {relativeAgo(version.created_at)}
+          {version.title !== currentTitle && (
+            <span className="text-foreground-muted"> · titled “{version.title || "(untitled)"}”</span>
+          )}
+        </>
+      }
+      description={
+        error ? (
+          <span role="alert" className="text-danger">
+            {error}
+          </span>
+        ) : undefined
+      }
+      actions={
+        <>
+          <Button
+            type="button"
+            size={compact ? "sm" : "xs"}
+            variant="primary"
+            data-testid="draft-history-restore"
+            disabled={busy}
+            onClick={() => void restore()}
+          >
+            {busy ? "restoring…" : "restore this version"}
+          </Button>
+          <Button
+            type="button"
+            size={compact ? "sm" : "xs"}
+            variant="outline"
+            data-testid="draft-history-back"
+            onClick={onBack}
+          >
+            back to current
+          </Button>
+        </>
+      }
+    />
   );
 }

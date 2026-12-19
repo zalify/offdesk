@@ -167,4 +167,17 @@ describe("cloudDataSource", () => {
     expect(res.drafts.map((d) => d.id)).toEqual(["d1"]);
     expect(res.total).toBe(2);
   });
+
+  it("keeps docs over Cloud's body limit out of the migration count", () => {
+    const res = listUnmigratedLocalItems(
+      [],
+      [
+        sampleDraft({ id: "small", cloud_id: null }),
+        sampleDraft({ id: "huge", cloud_id: null, content: "x".repeat(200_001) }),
+      ],
+    );
+    expect(res.drafts.map((d) => d.id)).toEqual(["small"]);
+    expect(res.tooLarge.map((d) => d.id)).toEqual(["huge"]);
+    expect(res.total).toBe(1);
+  });
 });

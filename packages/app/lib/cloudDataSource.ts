@@ -334,18 +334,35 @@ export function buildCloudDocCreatePayload(draft: DraftInfo): {
   };
 }
 
+/** Offdesk Cloud rejects a task/doc body longer than this (`MAX_BODY` in offdesk-cloud). */
+export const CLOUD_DOC_MAX_CHARS = 200_000;
+
+/** A local doc whose body Cloud would refuse (usually inline base64 screenshots). */
+export function isDraftTooLargeForCloud(draft: Pick<DraftInfo, "content">): boolean {
+  return (draft.content ?? "").length > CLOUD_DOC_MAX_CHARS;
+}
+
 /**
  * Returns local todos and drafts that have not yet been migrated to Offdesk Cloud.
+ * Drafts Cloud would refuse as too large are listed apart in `tooLarge` and not
+ * counted in `total`, so prompts and auto-sync don't retry them forever.
  */
 export function listUnmigratedLocalItems(
   todos: readonly TodoInfo[],
   drafts: readonly DraftInfo[],
-): { todos: TodoInfo[]; drafts: DraftInfo[]; total: number } {
+): { todos: TodoInfo[]; drafts: DraftInfo[]; tooLarge: DraftInfo[]; total: number } {
   const pendingTodos = todos.filter((t) => !t.cloud_id);
-  const pendingDrafts = drafts.filter((d) => !d.cloud_id);
+  const pendingDrafts: DraftInfo[] = [];
+  const tooLarge: DraftInfo[] = [];
+  for (const d of drafts) {
+    if (d.cloud_id) continue;
+    if (isDraftTooLargeForCloud(d)) tooLarge.push(d);
+    else pendingDrafts.push(d);
+  }
   return {
     todos: pendingTodos,
     drafts: pendingDrafts,
+    tooLarge,
     total: pendingTodos.length + pendingDrafts.length,
   };
 }

@@ -10,9 +10,9 @@ import {
   type CloudTeamSummary,
 } from "@/lib/cloudMigration";
 import { useI18n } from "@/lib/i18n";
-import { cn } from "@/lib/cn";
 import {
   Button,
+  NoticeBanner,
   Select,
   SelectItem,
   SelectPopup,
@@ -120,59 +120,62 @@ export function CloudMigrationBanner({
   if (!cloudToken) return null;
   if (unmigrated.total === 0 && !result) return null;
 
-  return (
-    <div
-      data-testid="cloud-migration-banner"
-      className={cn(
-        "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-brand/25 bg-brand/6 px-3.5 py-2.5 text-xs",
-        className,
-      )}
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        {result && unmigrated.total === 0 ? (
-          <CheckCircle2 size={15} className="shrink-0 text-success" />
-        ) : (
-          <Cloud size={15} className="shrink-0 text-brand" />
-        )}
-        <div className="min-w-0 flex-1">
-          {result && unmigrated.total === 0 ? (
-            <span className="font-medium text-foreground">
-              {isZh
-                ? `已迁移 ${result.migratedTodos} 条任务、${result.migratedDrafts} 篇产出到 Offdesk Cloud`
-                : `Migrated ${result.migratedTodos} task(s) and ${result.migratedDrafts} doc(s) to Offdesk Cloud`}
-            </span>
-          ) : migrating && progress ? (
-            <span className="font-medium text-foreground">
-              {isZh
-                ? `正在迁移 (${progress.completed}/${progress.total})：${progress.currentTitle ?? ""}`
-                : `Migrating (${progress.completed}/${progress.total}): ${progress.currentTitle ?? ""}`}
-            </span>
-          ) : (
-            <span className="font-medium text-foreground">
-              {isZh
-                ? `本地还有 ${unmigrated.todos.length} 条任务、${unmigrated.drafts.length} 篇产出未迁移到 Cloud`
-                : `${unmigrated.todos.length} local task(s) and ${unmigrated.drafts.length} doc(s) ready to migrate to Cloud`}
-            </span>
-          )}
-          {error ? (
-            <p className="mt-0.5 text-[11px] text-danger">{error}</p>
-          ) : null}
-        </div>
-      </div>
+  const done = Boolean(result) && unmigrated.total === 0;
+  const countLabel = describeCounts(
+    unmigrated.todos.length,
+    unmigrated.drafts.length,
+    isZh,
+  );
+  const title = done
+    ? isZh
+      ? `已迁移到 Offdesk Cloud：${describeCounts(result!.migratedTodos, result!.migratedDrafts, true) || "0 项"}`
+      : `Migrated to Offdesk Cloud: ${describeCounts(result!.migratedTodos, result!.migratedDrafts, false) || "nothing"}`
+    : migrating && progress
+      ? isZh
+        ? `正在迁移 ${progress.completed}/${progress.total}：${progress.currentTitle ?? ""}`
+        : `Migrating ${progress.completed}/${progress.total}: ${progress.currentTitle ?? ""}`
+      : isZh
+        ? `本地还有 ${countLabel}未迁移到 Cloud`
+        : `${countLabel} still local, not in Cloud yet`;
+  const tooLargeNote =
+    unmigrated.tooLarge.length > 0
+      ? isZh
+        ? `另有 ${unmigrated.tooLarge.length} 篇产出超过 Cloud 单篇 20 万字上限（多为内嵌截图），先留在本地`
+        : `${unmigrated.tooLarge.length} more doc(s) exceed Cloud's 200,000-character limit (usually inline screenshots) and stay local`
+      : null;
 
-      {unmigrated.total > 0 ? (
-        <div className="flex shrink-0 items-center gap-2">
-          {teams.length > 0 ? (() => {
-            const personalLabel = isZh ? "个人清单" : "Personal";
-            const teamSelectItems: Record<string, string> = {
-              [PERSONAL_TEAM_VALUE]: personalLabel,
-            };
-            for (const team of teams) {
-              teamSelectItems[team.id] = `${team.name} (${team.key})`;
-            }
-            const selectedTeamLabel =
-              teamSelectItems[targetTeam] ?? personalLabel;
-            return (
+  const personalLabel = isZh ? "个人清单" : "Personal";
+  const teamSelectItems: Record<string, string> = {
+    [PERSONAL_TEAM_VALUE]: personalLabel,
+  };
+  for (const team of teams) {
+    teamSelectItems[team.id] = `${team.name} (${team.key})`;
+  }
+
+  return (
+    <NoticeBanner
+      data-testid="cloud-migration-banner"
+      className={className}
+      tone={error ? "danger" : done ? "success" : "brand"}
+      icon={
+        done ? (
+          <CheckCircle2 size={15} className="text-success" />
+        ) : (
+          <Cloud size={15} className={error ? "text-danger" : "text-brand"} />
+        )
+      }
+      title={title}
+      description={
+        error ? (
+          <span className="text-danger">{error}</span>
+        ) : (
+          tooLargeNote
+        )
+      }
+      actions={
+        unmigrated.total > 0 ? (
+          <>
+            {teams.length > 0 ? (
               <Select
                 items={teamSelectItems}
                 value={targetTeam}
@@ -181,13 +184,13 @@ export function CloudMigrationBanner({
                 }}
                 disabled={migrating}
               >
-                <SelectTrigger size="sm" className="h-7 min-w-[120px] text-xs">
-                  <SelectValue>{selectedTeamLabel}</SelectValue>
+                <SelectTrigger size="sm" className="min-w-[120px]">
+                  <SelectValue>
+                    {teamSelectItems[targetTeam] ?? personalLabel}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value={PERSONAL_TEAM_VALUE}>
-                    {personalLabel}
-                  </SelectItem>
+                  <SelectItem value={PERSONAL_TEAM_VALUE}>{personalLabel}</SelectItem>
                   {teams.map((team) => (
                     <SelectItem key={team.id} value={team.id}>
                       {teamSelectItems[team.id]}
@@ -195,24 +198,44 @@ export function CloudMigrationBanner({
                   ))}
                 </SelectPopup>
               </Select>
-            );
-          })() : null}
-          <Button
-            size="sm"
-            variant="default"
-            disabled={migrating}
-            onClick={() => void handleMigrate()}
-            data-testid="cloud-migrate-now-btn"
-          >
-            {migrating ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : (
-              <UploadCloud size={13} />
-            )}
-            <span>{isZh ? "一键迁移到 Cloud" : "Migrate to Cloud"}</span>
-          </Button>
-        </div>
-      ) : null}
-    </div>
+            ) : null}
+            <Button
+              size="sm"
+              variant="default"
+              disabled={migrating}
+              onClick={() => void handleMigrate()}
+              data-testid="cloud-migrate-now-btn"
+            >
+              {migrating ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <UploadCloud size={13} />
+              )}
+              <span>
+                {migrating
+                  ? isZh
+                    ? "迁移中…"
+                    : "Migrating…"
+                  : error
+                    ? isZh
+                      ? "重试"
+                      : "Retry"
+                    : isZh
+                      ? "迁移到 Cloud"
+                      : "Migrate to Cloud"}
+              </span>
+            </Button>
+          </>
+        ) : null
+      }
+    />
   );
+}
+
+/** "3 条任务、2 篇产出" without zero parts. */
+function describeCounts(todos: number, drafts: number, isZh: boolean): string {
+  const parts: string[] = [];
+  if (todos > 0) parts.push(isZh ? `${todos} 条任务` : `${todos} task(s)`);
+  if (drafts > 0) parts.push(isZh ? `${drafts} 篇产出` : `${drafts} doc(s)`);
+  return parts.join(isZh ? "、" : " and ");
 }

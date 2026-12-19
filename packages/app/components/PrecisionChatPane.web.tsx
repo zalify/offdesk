@@ -20,6 +20,7 @@ import { useI18n } from "@/lib/i18n";
 import {
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
+  parseFileHrefMachineId,
   parseFileHrefPath,
   parseWorkItemHref,
   renderSafeMarkdownHtml,
@@ -507,8 +508,9 @@ export function PrecisionChatPane({
         anchor.getAttribute("data-file-path")?.trim() ||
         parseFileHrefPath(href);
       if (filePath) {
+        const linkMachineId = parseFileHrefMachineId(href);
         if (onOpenFileLinkRef.current) {
-          onOpenFileLinkRef.current(filePath, machineId ?? "");
+          onOpenFileLinkRef.current(filePath, linkMachineId ?? machineId ?? "");
           return;
         }
         if (machineId) {

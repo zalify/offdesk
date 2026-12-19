@@ -160,6 +160,19 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("renders every inline banner through odk-ui NoticeBanner (text never squeezed on phones)", () => {
+    const violations: string[] = [];
+    // A banner is anything tagged data-testid="…banner"; the tag must sit on <NoticeBanner>.
+    const bannerTestId = /<(\w+)\b[^>]*?data-testid=\{?["'`][^"'`]*banner["'`]/gs;
+    for (const file of ALL_GUARDED_FILES) {
+      const src: string = fs.readFileSync(file.fullPath, "utf8");
+      for (const m of src.matchAll(bannerTestId)) {
+        if (m[1] !== "NoticeBanner") violations.push(`${file.label}: <${m[1]}>`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("forbids legacy Primitives imports across all web components and routes", () => {
     const violations: string[] = [];
     const legacyPrimitivesImport = /Primitives\.(web|css)/;
