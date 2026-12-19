@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { isTauriIos } from "./iosTabBar";
+import { isTauriIos, NATIVE_IOS_CHROME } from "./iosTabBar";
 
 export interface NativeComposerImage {
   name: string;
@@ -55,7 +55,7 @@ let probePromise: Promise<boolean> | null = null;
 
 async function probeNativeIosComposer(): Promise<boolean> {
   if (cachedComposerSupported !== null) return cachedComposerSupported;
-  if (!isTauriIos()) {
+  if (!NATIVE_IOS_CHROME || !isTauriIos()) {
     cachedComposerSupported = false;
     return false;
   }
@@ -86,7 +86,7 @@ export function useNativeIosComposerSupported(): boolean {
   );
 
   useEffect(() => {
-    if (!isTauriIos()) return;
+    if (!NATIVE_IOS_CHROME || !isTauriIos()) return;
     let active = true;
     void probeNativeIosComposer().then((ok) => {
       if (active) setSupported(ok);
