@@ -108,6 +108,7 @@ export function CloudWebAccountView({
   onNavigate,
   onRefreshMe,
   onSignOut,
+  embedded = false,
 }: {
   client: CloudWebClient;
   me: CloudWebMe;
@@ -115,6 +116,11 @@ export function CloudWebAccountView({
   onNavigate: (path: string) => void;
   onRefreshMe: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  /**
+   * Inside the app's Settings: the app has its own appearance and navigation, and
+   * linking a sign-in method needs the website's session, so those parts are left out.
+   */
+  embedded?: boolean;
 }) {
   const { locale, setLocalePreference } = useI18n();
   const { resolvedTheme, setTheme } = useTheme();
@@ -241,7 +247,7 @@ export function CloudWebAccountView({
                       <Check className="size-3" />
                       {isZh ? "已启用" : "Connected"}
                     </Badge>
-                  ) : (
+                  ) : embedded ? null : (
                     <Button
                       variant="outline"
                       size="xs"
@@ -297,65 +303,69 @@ export function CloudWebAccountView({
         </CardFrame>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "界面偏好" : "Appearance & language"}</CardFrameTitle>
-        </CardFrameHeader>
-        <CardPanel className="divide-y divide-border p-1">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div>
-              <div className="text-sm font-medium text-foreground">{isZh ? "语言" : "Language"}</div>
-              <div className="text-xs text-muted-foreground">
-                {isZh ? "切换界面显示语言" : "Choose your interface language"}
+      {embedded ? null : (
+        <>
+          <CardFrame>
+            <CardFrameHeader>
+              <CardFrameTitle>{isZh ? "界面偏好" : "Appearance & language"}</CardFrameTitle>
+            </CardFrameHeader>
+            <CardPanel className="divide-y divide-border p-1">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-foreground">{isZh ? "语言" : "Language"}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {isZh ? "切换界面显示语言" : "Choose your interface language"}
+                  </div>
+                </div>
+                <SegmentedControl>
+                  <SegmentedControlItem aria-pressed={isZh} onClick={() => setLocalePreference("zh-CN")}>
+                    简体中文
+                  </SegmentedControlItem>
+                  <SegmentedControlItem aria-pressed={!isZh} onClick={() => setLocalePreference("en-US")}>
+                    English
+                  </SegmentedControlItem>
+                </SegmentedControl>
               </div>
-            </div>
-            <SegmentedControl>
-              <SegmentedControlItem aria-pressed={isZh} onClick={() => setLocalePreference("zh-CN")}>
-                简体中文
-              </SegmentedControlItem>
-              <SegmentedControlItem aria-pressed={!isZh} onClick={() => setLocalePreference("en-US")}>
-                English
-              </SegmentedControlItem>
-            </SegmentedControl>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div>
-              <div className="text-sm font-medium text-foreground">{isZh ? "主题风格" : "Theme"}</div>
-              <div className="text-xs text-muted-foreground">
-                {isZh ? "浅色纸白或深色石墨" : "Light Paper or Dark Graphite"}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-foreground">{isZh ? "主题风格" : "Theme"}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {isZh ? "浅色纸白或深色石墨" : "Light Paper or Dark Graphite"}
+                  </div>
+                </div>
+                <SegmentedControl>
+                  <SegmentedControlItem aria-pressed={resolvedTheme !== "dark"} onClick={() => setTheme("paper")}>
+                    {isZh ? "浅色" : "Light"}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem aria-pressed={resolvedTheme === "dark"} onClick={() => setTheme("graphite")}>
+                    {isZh ? "深色" : "Dark"}
+                  </SegmentedControlItem>
+                </SegmentedControl>
               </div>
-            </div>
-            <SegmentedControl>
-              <SegmentedControlItem aria-pressed={resolvedTheme !== "dark"} onClick={() => setTheme("paper")}>
-                {isZh ? "浅色" : "Light"}
-              </SegmentedControlItem>
-              <SegmentedControlItem aria-pressed={resolvedTheme === "dark"} onClick={() => setTheme("graphite")}>
-                {isZh ? "深色" : "Dark"}
-              </SegmentedControlItem>
-            </SegmentedControl>
-          </div>
-        </CardPanel>
-      </CardFrame>
+            </CardPanel>
+          </CardFrame>
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "快捷入口" : "Shortcuts"}</CardFrameTitle>
-        </CardFrameHeader>
-        <CardPanel className="space-y-1 p-2">
-          <NavRow leading={<UserPlus className="size-4" />} onClick={() => onNavigate("/invites")}>
-            {isZh ? "邀请好友加入内测" : "Invite friends"}
-          </NavRow>
-          <NavRow leading={<Bell className="size-4" />} onClick={() => onNavigate("/settings/notifications")}>
-            {isZh ? "邮件通知与时区设置" : "Email notifications & timezone"}
-          </NavRow>
-          <NavRow leading={<Plug className="size-4" />} onClick={() => onNavigate("/settings/agents")}>
-            {isZh ? "连接 AI 代理（MCP）" : "Connect AI agents (MCP)"}
-          </NavRow>
-          <NavRow leading={<KeyRound className="size-4" />} onClick={() => onNavigate("/settings/api-keys")}>
-            {isZh ? "管理 API 密钥" : "API keys"}
-          </NavRow>
-        </CardPanel>
-      </CardFrame>
+          <CardFrame>
+            <CardFrameHeader>
+              <CardFrameTitle>{isZh ? "快捷入口" : "Shortcuts"}</CardFrameTitle>
+            </CardFrameHeader>
+            <CardPanel className="space-y-1 p-2">
+              <NavRow leading={<UserPlus className="size-4" />} onClick={() => onNavigate("/invites")}>
+                {isZh ? "邀请好友加入内测" : "Invite friends"}
+              </NavRow>
+              <NavRow leading={<Bell className="size-4" />} onClick={() => onNavigate("/settings/notifications")}>
+                {isZh ? "邮件通知与时区设置" : "Email notifications & timezone"}
+              </NavRow>
+              <NavRow leading={<Plug className="size-4" />} onClick={() => onNavigate("/settings/agents")}>
+                {isZh ? "连接 AI 代理（MCP）" : "Connect AI agents (MCP)"}
+              </NavRow>
+              <NavRow leading={<KeyRound className="size-4" />} onClick={() => onNavigate("/settings/api-keys")}>
+                {isZh ? "管理 API 密钥" : "API keys"}
+              </NavRow>
+            </CardPanel>
+          </CardFrame>
+        </>
+      )}
     </div>
   );
 }

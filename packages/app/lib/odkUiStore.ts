@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
+import type { SettingsSection } from "@/lib/settingsSections";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
+
+export type { SettingsSection };
 
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
 
@@ -71,6 +74,9 @@ export interface OdkUiState {
   activeThreadId: string | null;
   activeSpaceId: string;
   customOrgName: string | null;
+  /** The page open in Settings; `null` is the list (phone) or 这台设备 (wide). */
+  settingsSection: SettingsSection | null;
+  setSettingsSection: (section: SettingsSection | null) => void;
   focusedFileTarget: FocusedFileTarget | null;
   focusedTaskTarget: FocusedTaskTarget | null;
   focusedDocTarget: FocusedDocTarget | null;
@@ -136,6 +142,7 @@ function createInitialDataState() {
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
+    settingsSection: null,
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
@@ -206,6 +213,8 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
     set((state) =>
       state.activeSpaceId === spaceId ? state : { activeSpaceId: spaceId },
     ),
+
+  setSettingsSection: (section) => set({ settingsSection: section }),
 
   setCustomOrgName: (name) => {
     set({ customOrgName: name?.trim() ? name.trim() : null });

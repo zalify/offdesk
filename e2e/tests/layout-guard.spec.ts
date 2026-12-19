@@ -588,6 +588,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         allFindings.push(...(await auditLayout(page, `foldable/nav-${nav}`)));
       }
     }
+    // A page inside Settings (the list → page step on narrow screens)
+    const settingsDevice = page.locator('[data-testid="precision-settings-nav-device"]').first();
+    if (await settingsDevice.isVisible().catch(() => false)) {
+      await settingsDevice.click();
+      await page.waitForTimeout(400);
+      allFindings.push(...(await auditLayout(page, "foldable/settings-device")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings.png") });
+      }
+    }
 
     // Canvas view and its floating controls
     await page.locator('[data-testid="precision-nav-docs"]').first().click();

@@ -1,0 +1,63 @@
+/** A page in Settings (see PrecisionSettingsView). */
+export type SettingsSection =
+  | "account"
+  | "notifications"
+  | "agents"
+  | "api-keys"
+  | "invites"
+  | "org"
+  | "org-people"
+  | "space"
+  | "space-members"
+  | "device";
+
+export interface SettingsGroup {
+  key: "account" | "org" | "space" | "device";
+  sections: SettingsSection[];
+}
+
+/**
+ * The groups Settings shows. Signed out of Cloud: 账户 is only the sign-in, and there is
+ * no 组织 or Space. 组织 needs an org, Space a Cloud team (a Space only on this computer
+ * has no members to manage yet).
+ */
+export function visibleSettingsGroups(state: {
+  signedIn: boolean;
+  hasOrg: boolean;
+  hasTeam: boolean;
+}): SettingsGroup[] {
+  const groups: SettingsGroup[] = [
+    {
+      key: "account",
+      sections: state.signedIn
+        ? ["account", "notifications", "agents", "api-keys", "invites"]
+        : ["account"],
+    },
+  ];
+  if (state.signedIn && state.hasOrg) groups.push({ key: "org", sections: ["org", "org-people"] });
+  if (state.signedIn && state.hasTeam) {
+    groups.push({ key: "space", sections: ["space-members", "space"] });
+  }
+  groups.push({ key: "device", sections: ["device"] });
+  return groups;
+}
+
+/**
+ * Where a Cloud page's link goes in the app's Settings (the website's views navigate by
+ * path). `null` is the Settings list: "/" after leaving or deleting a Space, and any page
+ * the app doesn't have.
+ */
+export function settingsSectionForCloudPath(path: string): SettingsSection | null {
+  const clean = path.split(/[?#]/)[0]?.replace(/\/+$/, "") ?? "";
+  if (clean === "/account") return "account";
+  if (clean === "/invites") return "invites";
+  if (clean === "/settings/notifications") return "notifications";
+  if (clean === "/settings/agents") return "agents";
+  if (clean === "/settings/api-keys") return "api-keys";
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length === 2 && parts[1] === "settings") return "org";
+  if (parts.length === 2 && parts[1] === "people") return "org-people";
+  if (parts.length === 3 && parts[2] === "settings") return "space";
+  if (parts.length === 3 && parts[2] === "members") return "space-members";
+  return null;
+}
