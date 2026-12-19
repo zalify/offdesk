@@ -10,12 +10,16 @@ import {
   ArrowDown,
   ChevronDown,
   ChevronRight,
+  Image as ImageIcon,
   Paperclip,
   Send,
 } from "lucide-react";
 import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
+import { readFile, RemoteFileError } from "@/lib/api";
+import type { CloudAttachmentItem } from "@/lib/cloudClient";
+import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { useI18n } from "@/lib/i18n";
 import {
   isCompactionSummaryMessage,
@@ -85,7 +89,11 @@ import {
   composeMessageWithAttachments,
   extractAllAttachments,
   formatAttachmentSize,
+  isImageAttachmentPath,
+  remoteFileBlobUrl,
   sanitizeAttachFilename,
+  sentAttachmentName,
+  sentAttachmentPreviewItems,
   type StagedChatAttachment,
 } from "@/lib/precisionChatAttachments";
 
@@ -461,6 +469,43 @@ export function PrecisionChatPane({
   const onNudgeQuestionConfirmRef = useRef(onNudgeQuestionConfirm);
   onNudgeQuestionConfirmRef.current = onNudgeQuestionConfirm;
   const activeThreadCwdRef = useRef(activeThread?.cwd);
+  // A sent attachment opened from its chip: the message's files, read from the machine
+  const [sentPreview, setSentPreview] = useState<{ paths: string[]; index: number } | null>(
+    null,
+  );
+  const sentPreviewUrls = useRef(new Map<string, string>());
+  useEffect(() => {
+    const urls = sentPreviewUrls.current;
+    return () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
+  const resolveSentAttachment = useCallback(
+    async (att: CloudAttachmentItem) => {
+      const cached = sentPreviewUrls.current.get(att.url);
+      if (cached) return cached;
+      if (!machineId) {
+        throw new Error(isZh ? "电脑没有连接" : "The computer isn't connected");
+      }
+      try {
+        const file = await readFile(machineId, att.url, activeThreadCwdRef.current);
+        const url = remoteFileBlobUrl(file);
+        sentPreviewUrls.current.set(att.url, url);
+        return url;
+      } catch (err) {
+        if (err instanceof RemoteFileError && err.code === "not_found") {
+          throw new Error(
+            isZh
+              ? "这个附件已经不在电脑上了（临时文件可能被清理）"
+              : "This attachment is no longer on the computer",
+          );
+        }
+        throw err;
+      }
+    },
+    [isZh, machineId],
+  );
   activeThreadCwdRef.current = activeThread?.cwd;
 
   const handleSubmitQuestionsStable = useCallback(
@@ -675,15 +720,26 @@ export function PrecisionChatPane({
                   <div key={msg.id} className="flex flex-col items-end gap-1">
                     {paths.length > 0 ? (
                       <div className="mb-1 flex flex-wrap justify-end gap-1.5">
-                        {paths.map((p) => (
-                          <span
+                        {paths.map((p, index) => (
+                          <UnstyledAction
                             key={p}
-                            className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary"
+                            className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary hover:bg-surface-hover hover:text-foreground"
                             title={p}
+                            aria-label={
+                              isZh
+                                ? `查看附件 ${sentAttachmentName(p)}`
+                                : `View attachment ${sentAttachmentName(p)}`
+                            }
+                            data-testid="precision-sent-attachment"
+                            onClick={() => setSentPreview({ paths, index })}
                           >
-                            <Paperclip size={12} strokeWidth={1.8} />
-                            <span className="truncate">{pathBasename(p)}</span>
-                          </span>
+                            {isImageAttachmentPath(p) ? (
+                              <ImageIcon size={12} strokeWidth={1.8} />
+                            ) : (
+                              <Paperclip size={12} strokeWidth={1.8} />
+                            )}
+                            <span className="truncate">{sentAttachmentName(p)}</span>
+                          </UnstyledAction>
                         ))}
                       </div>
                     ) : null}
@@ -1477,6 +1533,19 @@ export function PrecisionChatPane({
           recap={threadRecap}
           isZh={isZh}
           variant="rail"
+        />
+      ) : null}
+      {sentPreview ? (
+        <TaskAttachmentPreviewDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setSentPreview(null);
+          }}
+          attachments={sentAttachmentPreviewItems(sentPreview.paths)}
+          activeIndex={sentPreview.index}
+          onSelectIndex={(index) => setSentPreview((prev) => (prev ? { ...prev, index } : prev))}
+          resolveBlobUrl={resolveSentAttachment}
+          isZh={isZh}
         />
       ) : null}
     </div>
