@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   AtSign,
@@ -33,7 +33,16 @@ import {
   fetchPrecisionRemotePreview,
   type RemoteFilePreview,
 } from "@/lib/usePrecisionRemoteFiles";
-import { Button, CodeEditorTextarea } from "@/components/odk-ui";
+import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
+import {
+  Button,
+  CodeEditorTextarea,
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/odk-ui";
+import "./PrecisionChatPane.css";
+
+const MARKDOWN_FILE_RE = /\.(md|markdown|mdx)$/i;
 
 export interface PrecisionRemoteFilePreviewProps {
   machineId: string;
@@ -460,6 +469,19 @@ export function PrecisionRemoteFilePreview({
       ? preview.content.split("\n")
       : null;
 
+  // Markdown opens rendered; 源码 shows the numbered source.
+  const isMarkdown = MARKDOWN_FILE_RE.test(path);
+  const [markdownView, setMarkdownView] = useState<"preview" | "source">("preview");
+  const markdownContent =
+    isMarkdown && preview && !preview.isBinary && typeof preview.content === "string"
+      ? preview.content
+      : null;
+  const markdownHtml = useMemo(
+    () => (markdownContent ? renderSafeMarkdownHtml(markdownContent, { simplifyLinks: true }) : ""),
+    [markdownContent],
+  );
+  const showMarkdownPreview = markdownView === "preview" && markdownHtml !== "";
+
   return (
     <div
       data-testid="precision-remote-file-preview"
@@ -586,6 +608,20 @@ export function PrecisionRemoteFilePreview({
         title={path}
       >
         <span className="min-w-0 truncate">{path}</span>
+        {markdownContent !== null && !isEditing ? (
+          <SegmentedControl size="sm" className="shrink-0 font-sans">
+            {(["preview", "source"] as const).map((view) => (
+              <SegmentedControlItem
+                key={view}
+                aria-pressed={markdownView === view}
+                onClick={() => setMarkdownView(view)}
+                data-testid={`precision-file-md-${view}`}
+              >
+                {view === "preview" ? (isZh ? "预览" : "Preview") : isZh ? "源码" : "Source"}
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        ) : null}
         {isDirty ? (
           <span className="shrink-0 font-sans text-[11px] font-medium text-amber-600 dark:text-amber-400">
             {isZh
@@ -862,6 +898,12 @@ export function PrecisionRemoteFilePreview({
               data-testid="precision-file-editor-textarea"
             />
           </div>
+        ) : showMarkdownPreview ? (
+          <div
+            className="coss-chat-prose px-4 py-3"
+            data-testid="precision-file-md-rendered"
+            dangerouslySetInnerHTML={{ __html: markdownHtml }}
+          />
         ) : lines ? (
           <pre className="m-0 py-3 font-mono text-xs leading-[19px] text-foreground [tab-size:2]">
             {lines.map((line: string, i: number) => (

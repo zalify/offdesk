@@ -223,14 +223,23 @@ async function setupApiMocks(page: Page) {
     if (p === "/api/version") return json({ version: "0.50.4", commit: "layout-guard" });
     if (p === "/api/machines/versions") return json([]);
     if (p.includes("/usage") || p.includes("/models") || p.includes("/agents")) return json([]);
-    if (p.includes("/fs/list")) {
+    if (p.includes("/fs/read")) {
+      const md =
+        "# 定时智能体 v2：职能 Bot\n\n根据你的两点意见调整：\n\n1. 生视频、发帖是某个 Bot 的**职能**\n2. 支线要能**管住**\n\n| Bot | 职能 | 能用的工具 |\n| --- | --- | --- |\n| @gtm 策划 | 看项目更新、出发帖计划 | 读 Cloud |\n| @visual 视觉 | 生图、生视频、剪辑 | Zalify Canvas |\n\n```bash\noffdesk item review 12\n```\n";
       return json({
-        path: "/Users/dev/workspaces/ODK",
-        entries: [
-          { name: "packages", is_dir: true, size: 0 },
-          { name: "README.md", is_dir: false, size: 2048 },
-        ],
+        name: "README.md",
+        path: "/Users/dev/workspaces/ODK/README.md",
+        mime: "text/markdown",
+        size: md.length,
+        data_base64: Buffer.from(md, "utf8").toString("base64"),
       });
+    }
+    if (p.includes("/fs/list")) {
+      // DirEntry[] (packages/shared/src/contracts.ts)
+      return json([
+        { name: "packages", path: "/Users/dev/workspaces/ODK/packages", is_dir: true },
+        { name: "README.md", path: "/Users/dev/workspaces/ODK/README.md", is_dir: false, size: 2048 },
+      ]);
     }
     if (
       p.includes("/comments") ||
@@ -529,6 +538,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.waitForTimeout(400);
         allFindings.push(...(await auditLayout(page, `phone/nav-${nav}`)));
       }
+    }
+
+    // Markdown files open rendered, with a 源码 toggle
+    await page.getByText("README.md", { exact: true }).first().click();
+    await expect(page.locator('[data-testid="precision-file-md-rendered"] h1')).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "phone/file-markdown")));
+    if (process.env.LAYOUT_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-markdown.png") });
     }
 
     await context.close();
