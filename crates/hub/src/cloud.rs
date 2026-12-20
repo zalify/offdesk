@@ -1070,6 +1070,21 @@ pub async fn execute(action: &Action, database: &str) -> Result<(), String> {
                 return Err("Install the managed connector before checking it".into());
             }
             let status = api.status(&registration, "", Method::GET).await?;
+            // Take Cloud's current relay addresses first: a Hub that moved to the relay before
+            // Cloud returned path routes (`base_url`) has none saved, so they would never be
+            // checked or advertised. Same regions (idempotent); a failure keeps the saved ones.
+            if let Some(saved) = registration.relay.clone() {
+                match api.relay(&registration, &saved.home, saved.backup.as_deref()).await {
+                    Ok((_, fresh)) if fresh.url == saved.url => {
+                        registration.relay = Some(fresh);
+                        store.save(&registration)?;
+                    }
+                    Ok(_) => eprintln!(
+                        "The relay address changed; run offdesk-hub cloud install to move to it"
+                    ),
+                    Err(error) => eprintln!("{error}; checking the saved relay addresses"),
+                }
+            }
             let relay = registration.relay.as_ref();
             if status.state != "active" {
                 print_status(&status, relay, true, false);

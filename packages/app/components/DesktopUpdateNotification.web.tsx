@@ -12,7 +12,8 @@ import { useI18n } from "@/lib/i18n";
 import { AppUpdateCard } from "./AppUpdateCard.web";
 
 const LAUNCH_CHECK_DELAY_MS = 4_000;
-const PERIODIC_CHECK_MS = 4 * 60 * 60 * 1000;
+// Releases go out several times a day: look every hour, like the Hub does
+const PERIODIC_CHECK_MS = 60 * 60 * 1000;
 const FOREGROUND_THROTTLE_MS = 10 * 60 * 1000;
 
 /**

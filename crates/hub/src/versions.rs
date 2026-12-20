@@ -4,7 +4,7 @@
 //! The newest release is the highest published `v*` tag among the repo's
 //! recent GitHub releases (the hub, node and CLI share those tags). The
 //! "Latest" marker isn't trusted: publishing a desktop draft by hand ticks it
-//! by default. It is fetched at most every 12 hours, in the background: a request never
+//! by default. It is fetched every hour, in the background: a request never
 //! waits on GitHub, it gets the last answer (or none yet). Set
 //! `OFFDESK_NO_UPDATE_CHECK` to turn the lookup off.
 //!
