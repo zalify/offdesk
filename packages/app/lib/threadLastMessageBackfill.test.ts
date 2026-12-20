@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { backfillTargets, latestMessageAt } from "./threadLastMessageBackfill";
+import {
+  backfillTargets,
+  latestMessageAt,
+  transcriptActivityAt,
+} from "./threadLastMessageBackfill";
 
 describe("latestMessageAt", () => {
   it("takes the latest real message time and ignores messages without one", () => {
@@ -21,5 +25,32 @@ describe("backfillTargets", () => {
     );
     expect(targets.map((t) => t.id)).toEqual(["new", "old"]);
     expect(backfillTargets([rec("a", 1), rec("b", 2), rec("c", 3)], () => undefined, new Set(), 2).map((t) => t.id)).toEqual(["c", "b"]);
+  });
+});
+
+describe("transcriptActivityAt", () => {
+  const NOW = 1_000_000;
+  it("moves a conversation to its last real message, history or not", () => {
+    const msgs = [{ id: "a", at_ms: 10 }, { id: "b", at_ms: 30 }, { id: "c" }];
+    expect(transcriptActivityAt(msgs, false, NOW)).toBe(30);
+    expect(transcriptActivityAt(msgs, true, NOW)).toBe(30);
+  });
+
+  it("never stamps a conversation as just active for opening it", () => {
+    // Loading the history: messages without a time leave the list alone
+    expect(transcriptActivityAt([{ id: "a" }, { id: "b" }], false, NOW)).toBe(0);
+    expect(transcriptActivityAt([], false, NOW)).toBe(0);
+    expect(transcriptActivityAt([], true, NOW)).toBe(0);
+  });
+
+  it("counts a new message without a time as now", () => {
+    expect(transcriptActivityAt([{ id: "a" }], true, NOW)).toBe(NOW);
+  });
+
+  it("leaves our own unconfirmed messages out (counted when sent)", () => {
+    expect(transcriptActivityAt([{ id: "optimistic-send-1", at_ms: 50 }], true, NOW)).toBe(0);
+    expect(
+      transcriptActivityAt([{ id: "optimistic-send-1", at_ms: 50 }, { id: "r", at_ms: 20 }], true, NOW),
+    ).toBe(20);
   });
 });

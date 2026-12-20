@@ -41,6 +41,7 @@ import {
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
 import { recordLastTranscriptMessageAt } from "@/lib/usePrecisionHubState";
+import { transcriptActivityAt } from "@/lib/threadLastMessageBackfill";
 import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
@@ -240,28 +241,10 @@ export function usePrecisionTranscripts({
       const historyLoaded = fullHistoryFetchedRef.current.has(terminalId);
       wsLiveThreadsRef.current.add(terminalId);
       transcriptLoadedRef.current.add(terminalId);
-      let latestIncomingAtMs = 0;
-      let hasRealMessage = false;
-      for (const m of incoming) {
-        if (!m.id.startsWith("optimistic-")) {
-          hasRealMessage = true;
-        }
-        if (
-          typeof m.at_ms === "number" &&
-          Number.isFinite(m.at_ms) &&
-          m.at_ms > latestIncomingAtMs
-        ) {
-          latestIncomingAtMs = m.at_ms;
-        }
-      }
-      // A message's own time is always safe to record (it only moves the thread
-      // forward). "Now" stands in for a missing time only once the history is loaded.
-      if (hasRealMessage && (historyLoaded || latestIncomingAtMs > 0)) {
-        recordLastTranscriptMessageAt(
-          terminalId,
-          latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
-        );
-      }
+      recordLastTranscriptMessageAt(
+        terminalId,
+        transcriptActivityAt(incoming, historyLoaded),
+      );
       setTranscriptLoadedByThread((prev) =>
         prev[terminalId] ? prev : { ...prev, [terminalId]: true },
       );
@@ -361,26 +344,10 @@ export function usePrecisionTranscripts({
         }
         // Only messages after the loaded tail are new. Opening a conversation
         // loads its history, and that alone mustn't move it in the list (OFF-177).
-        // Real message times are recorded either way (forward only); "now" stands in
-        // for a missing time only for messages after the loaded history.
-        if (res.messages.length > 0) {
-          let latestIncomingAtMs = 0;
-          for (const m of res.messages) {
-            if (
-              typeof m.at_ms === "number" &&
-              Number.isFinite(m.at_ms) &&
-              m.at_ms > latestIncomingAtMs
-            ) {
-              latestIncomingAtMs = m.at_ms;
-            }
-          }
-          if (latestIncomingAtMs > 0 || !needsFullHistory) {
-            recordLastTranscriptMessageAt(
-              thread.id,
-              latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
-            );
-          }
-        }
+        recordLastTranscriptMessageAt(
+          thread.id,
+          transcriptActivityAt(res.messages, !needsFullHistory),
+        );
         if (res.messages.length > 0) {
           setTranscriptsByThread((prev) => {
             const merged = mergeTranscriptMessages(
