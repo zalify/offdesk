@@ -346,6 +346,14 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
     async (machineId?: string) => {
       if (refreshing) return;
       setRefreshing(true);
+      // Look for a new release now too, instead of the Hub's hourly check
+      const versionNow = queryClient
+        .fetchQuery({
+          queryKey: HUB_VERSION_QUERY_KEY,
+          queryFn: ({ signal }) => getHubVersion(signal, true),
+          staleTime: 0,
+        })
+        .catch(() => undefined);
       try {
         if (machineId) {
           fetchedMachinesRef.current.delete(machineId);
@@ -357,7 +365,7 @@ export function useMachineModelUsage(enabled = true): UseMachineModelUsageResult
         await new Promise((resolve) => setTimeout(resolve, 2200));
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: MACHINES_USAGE_QUERY_KEY }),
-          queryClient.invalidateQueries({ queryKey: HUB_VERSION_QUERY_KEY }),
+          versionNow,
         ]);
       } catch {
         await queryClient.invalidateQueries({ queryKey: MACHINES_USAGE_QUERY_KEY });

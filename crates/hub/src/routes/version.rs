@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::{
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::StatusCode,
     response::{IntoResponse, Json, Response},
     routing::{get, post},
@@ -167,8 +167,22 @@ pub fn build_legacy_upgrade_command(version: &str, os: &str) -> String {
 
 /// No sign-in needed: a phone checks the hub's version before it pairs, to
 /// warn when the hub would show an older interface than the app.
-async fn get_version() -> Json<HubVersion> {
-    Json(hub_version(latest_release()))
+///
+/// `?refresh=1` (the app's refresh button) looks for a new release first instead of
+/// answering from the hourly check.
+async fn get_version(Query(query): Query<VersionQuery>) -> Json<HubVersion> {
+    let latest = if query.refresh.as_deref().is_some_and(|v| v == "1" || v == "true") {
+        crate::versions::check_latest_release_now().await
+    } else {
+        latest_release()
+    };
+    Json(hub_version(latest))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct VersionQuery {
+    #[serde(default)]
+    refresh: Option<String>,
 }
 
 async fn get_machine_versions(

@@ -74,6 +74,41 @@ pub fn latest_release() -> Option<String> {
     latest
 }
 
+/// A refresh press: look for a release now instead of waiting for the hourly check,
+/// and answer with what was found. At most one lookup per `PRESSED_GAP`, so pressing
+/// (or anyone calling the open `/api/version?refresh=1`) can't hammer the feeds.
+pub async fn check_latest_release_now() -> Option<String> {
+    if std::env::var_os("OFFDESK_NO_UPDATE_CHECK").is_some() {
+        return None;
+    }
+    {
+        let cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.checked.is_some_and(|at| at.elapsed() < PRESSED_GAP) {
+            return cache.latest.clone();
+        }
+    }
+    if REFRESHING.swap(true, Ordering::SeqCst) {
+        // A lookup is already under way: its answer lands in the cache shortly.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        return CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).latest.clone();
+    }
+    let fetched = fetch_latest().await;
+    if let Err(error) = &fetched {
+        tracing::debug!("release check failed: {error}");
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.checked = Some(Instant::now());
+    cache.ok = fetched.is_ok();
+    if let Ok(version) = fetched {
+        cache.latest = Some(version);
+    }
+    REFRESHING.store(false, Ordering::SeqCst);
+    cache.latest.clone()
+}
+
+/// The shortest time between two pressed lookups.
+const PRESSED_GAP: Duration = Duration::from_secs(30);
+
 async fn fetch_latest() -> Result<String, String> {
     let client = CLIENT
         .get_or_init(|| {
