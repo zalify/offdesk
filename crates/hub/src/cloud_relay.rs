@@ -4,10 +4,13 @@
 //! (127.0.0.1:4318, `/ws/secure`), as cloudflared did. Both pass Noise records they can't read:
 //! the phone and the Hub encrypt end to end, and the pairing pins the Hub's key.
 //!
-//! The relay's side, on a Hub's hostname (`<slug>.<region>.relay.offdesk.cloud`):
-//!   /.offdesk/relay            control connection, `Authorization: Bearer <control token>`;
-//!                              the relay sends `{"type":"open","stream":"<32 hex>"}` per phone
-//!   /.offdesk/relay/<stream>   the Hub's socket for that phone, same token, within 10 s
+//! The relay's side, under the region's fixed host and this Hub's path prefix
+//! (`<region>.relay.offdesk.cloud/h/<hub id>`), or with an older Cloud on the Hub's own
+//! hostname (`<slug>.<region>.relay.offdesk.cloud`, no prefix):
+//!   <prefix>/.offdesk/relay            control connection, `Authorization: Bearer <control
+//!                                      token>`; the relay sends
+//!                                      `{"type":"open","stream":"<32 hex>"}` per phone
+//!   <prefix>/.offdesk/relay/<stream>   the Hub's socket for that phone, same token, within 10 s
 //! Close codes from the relay: 4000 replaced by a newer connection, 4003 no longer allowed
 //! (disabled or moved off the relay), 1012 the relay restarting.
 #[path = "relay_qos.rs"]
@@ -42,6 +45,8 @@ const MAX_RECORD: usize = 65_535;
 pub struct Region {
     pub code: String,
     pub hostname: String,
+    /// `/h/<hub id>` on a region's fixed host, empty on the Hub's own hostname
+    pub path: String,
 }
 
 /// Combined snapshot of route health, QoS queue metrics, and replay journal state.
@@ -246,7 +251,8 @@ async fn control(region: &Region, token: &str, origin: &str) -> Ended {
 
 /// `scheme` is `wss` but in tests (a fake relay without TLS)
 async fn control_with(region: &Region, token: &str, origin: &str, scheme: &'static str) -> Ended {
-    let url = format!("{scheme}://{}/.offdesk/relay", region.hostname);
+    let base = format!("{scheme}://{}{}", region.hostname, region.path);
+    let url = format!("{base}/.offdesk/relay");
     let request = match request(&url, token) {
         Ok(request) => request,
         Err(ended) => return ended,
@@ -315,7 +321,7 @@ async fn control_with(region: &Region, token: &str, origin: &str, scheme: &'stat
                 let Ok(permit) = streams.clone().try_acquire_owned() else {
                     continue;
                 };
-                let url = format!("{scheme}://{}/.offdesk/relay/{stream}", region.hostname);
+                let url = format!("{base}/.offdesk/relay/{stream}");
                 let (token, origin) = (Zeroizing::new(token.to_string()), origin.to_string());
                 tokio::spawn(async move {
                     join(&url, &token, &origin).await;
@@ -453,6 +459,16 @@ mod tests {
     /// token on both sockets, and stops on 4003.
     #[tokio::test]
     async fn dials_streams_and_joins_them_to_the_local_listener() {
+        dials_streams_under("").await;
+    }
+
+    /// The same under a region's fixed host: both paths carry the Hub's prefix.
+    #[tokio::test]
+    async fn dials_streams_under_the_hub_path_prefix() {
+        dials_streams_under("/h/0b6f3c2e-8d4a-4f1e-9c7b-2a5d6e8f0a1b").await;
+    }
+
+    async fn dials_streams_under(prefix: &str) {
         use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
         let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay_addr = relay.local_addr().unwrap();
@@ -494,6 +510,7 @@ mod tests {
         let region = Region {
             code: "hk".into(),
             hostname: relay_addr.to_string(),
+            path: prefix.to_string(),
         };
         let token = "a".repeat(64);
         let origin = format!("http://{local_addr}");
@@ -505,7 +522,10 @@ mod tests {
         let mut control_ws = accept(tcp).await;
         assert_eq!(
             paths.recv().await.unwrap(),
-            ("/.offdesk/relay".into(), format!("Bearer {token}"))
+            (
+                format!("{prefix}/.offdesk/relay"),
+                format!("Bearer {token}")
+            )
         );
         let stream = "0123456789abcdef0123456789abcdef";
         control_ws
@@ -519,7 +539,7 @@ mod tests {
         assert_eq!(
             paths.recv().await.unwrap(),
             (
-                format!("/.offdesk/relay/{stream}"),
+                format!("{prefix}/.offdesk/relay/{stream}"),
                 format!("Bearer {token}")
             )
         );

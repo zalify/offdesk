@@ -111,6 +111,22 @@ struct RelayRoute {
     region: String,
     hostname: String,
     url: String,
+    /// The region's fixed host plus this Hub's path prefix,
+    /// `https://<region>.relay.offdesk.cloud/h/<hub id>`; older Clouds leave it out
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+}
+impl RelayRoute {
+    /// `base_url` if it is exactly this region's relay host and this Hub's prefix, else None:
+    /// the control token is sent there.
+    fn base(&self, hub_id: &str) -> Option<&str> {
+        let base = self.base_url.as_deref()?;
+        let prefix = format!("/h/{hub_id}");
+        (valid_region(&self.region)
+            && offdesk_secure::pairing::valid_path_prefix(&prefix)
+            && base == format!("https://{}.{}{prefix}", self.region, relay_domain()))
+        .then_some(base)
+    }
 }
 #[derive(Deserialize)]
 struct RelayStatus {
@@ -152,6 +168,14 @@ fn valid_region(code: &str) -> bool {
             (1..=16).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_lowercase())
         })
 }
+/// `https://<region>.relay.offdesk.cloud/h/<hub id>` → (region, hub id)
+fn relay_base(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let region = host.strip_suffix(relay_domain())?.strip_suffix('.')?;
+    (valid_region(region) && offdesk_secure::pairing::valid_path_prefix(path))
+        .then(|| (region, &path["/h/".len()..]))
+}
 /// `<slug>.relay.offdesk.cloud` → (slug, None); `<slug>.<region>.relay.offdesk.cloud` →
 /// (slug, Some(region)).
 fn relay_host(host: &str) -> Option<(&str, Option<&str>)> {
@@ -183,12 +207,36 @@ impl Relay {
         }
         Ok(())
     }
-    fn regions(&self) -> Vec<crate::cloud_relay::Region> {
+    /// Forgets a `base_url` that isn't this region's relay host with this Hub's prefix: the
+    /// Hub then keeps to the regional hostname, as with an older Cloud.
+    fn drop_unsafe_base_urls(&mut self, hub_id: &str) {
+        for route in &mut self.connect {
+            if route.base_url.is_some() && route.base(hub_id).is_none() {
+                // Never the address itself: say which region and that it was skipped
+                eprintln!(
+                    "relay {}: ignoring an unexpected relay base address; using the regional hostname",
+                    route.region
+                );
+                route.base_url = None;
+            }
+        }
+    }
+    /// Where the control connections go: the region's fixed host under this Hub's prefix when
+    /// Cloud gave one, else the Hub's regional hostname.
+    fn regions(&self, hub_id: &str) -> Vec<crate::cloud_relay::Region> {
         self.connect
             .iter()
-            .map(|r| crate::cloud_relay::Region {
-                code: r.region.clone(),
-                hostname: r.hostname.clone(),
+            .map(|r| match r.base(hub_id) {
+                Some(_) => crate::cloud_relay::Region {
+                    code: r.region.clone(),
+                    hostname: format!("{}.{}", r.region, relay_domain()),
+                    path: format!("/h/{hub_id}"),
+                },
+                None => crate::cloud_relay::Region {
+                    code: r.region.clone(),
+                    hostname: r.hostname.clone(),
+                    path: String::new(),
+                },
             })
             .collect()
     }
@@ -600,7 +648,7 @@ impl Api {
         home: &str,
         backup: Option<&str>,
     ) -> Result<(Status, Relay), String> {
-        let answer: RelayStatus = self
+        let mut answer: RelayStatus = self
             .request(
                 Method::POST,
                 &format!("/v1/hubs/{}/relay", registration.id),
@@ -610,6 +658,7 @@ impl Api {
             .await?;
         validate_status(&answer.status, &registration.id)?;
         answer.relay.validate()?;
+        answer.relay.drop_unsafe_base_urls(&registration.id);
         if answer.transport != "relay"
             || answer.relay.home != home
             || answer.relay.backup.as_deref() != backup
@@ -770,7 +819,9 @@ pub fn advertised_url(database: &str) -> Option<String> {
     (tunnel || relay).then_some(value)
 }
 /// The advertised address, then the relay's regional routes for the same slug that passed
-/// the check (home, backup), for the app to try when the first stalls.
+/// the check (home, backup), then the regions' path routes (`<region host>/h/<hub id>`) that
+/// passed it, for the app to try when the first stalls. Apps that don't know path routes skip
+/// them.
 pub fn advertised_routes(database: &str) -> Vec<String> {
     let Some(primary) = advertised_url(database) else {
         return vec![];
@@ -788,6 +839,15 @@ pub fn advertised_routes(database: &str) -> Vec<String> {
                     .and_then(relay_host)
                     .is_some_and(|(s, region)| s == slug && region.is_some())
             })
+            .take(2)
+            .map(String::from),
+    );
+    // One Hub's path routes only: the first one names it
+    let mut hub = None;
+    routes.extend(
+        extra
+            .lines()
+            .filter(|url| relay_base(url).is_some_and(|(_, id)| *hub.get_or_insert(id) == id))
             .take(2)
             .map(String::from),
     );
@@ -1022,12 +1082,18 @@ pub async fn execute(action: &Action, database: &str) -> Result<(), String> {
                 crate::tunnel_check::print_report(&report, true);
                 return Err("Remote access through Offdesk is currently unavailable or could not be verified. Keep this Mac online while the connector retries, then check again".into());
             }
-            // The relay's regional routes are advertised too, those that pass the same check
+            // The relay's regional routes are advertised too, those that pass the same check:
+            // the regional hostnames, then the regions' path routes
+            let connect = relay.map(|r| r.connect.as_slice()).unwrap_or_default();
+            let candidates = connect
+                .iter()
+                .map(|r| r.url.as_str())
+                .chain(connect.iter().filter_map(|r| r.base(&registration.id)));
             let mut routes = Vec::new();
-            for route in relay.map(|r| r.connect.as_slice()).unwrap_or_default() {
-                let endpoint = crate::tunnel_check::local_endpoint(database, &route.url)?;
+            for url in candidates.collect::<Vec<_>>() {
+                let endpoint = crate::tunnel_check::local_endpoint(database, url)?;
                 if crate::tunnel_check::check(&endpoint).await.passed(true) {
-                    routes.push(route.url.as_str());
+                    routes.push(url);
                 }
             }
             store.write("verified-routes", routes.join("\n").as_bytes())?;
@@ -1130,7 +1196,7 @@ async fn run_relay(api: &Api, registration: &Registration, saved: Relay) -> Resu
         tokio::select! { _ = terminate.recv() => {}, _ = interrupt.recv() => {} }
     };
     crate::cloud_relay::run(
-        relay.regions(),
+        relay.regions(&registration.id),
         Zeroizing::new(registration.control_token.clone()),
         ORIGIN.into(),
         shutdown,
@@ -1167,6 +1233,7 @@ mod tests {
             region: region.into(),
             hostname: format!("{slug}.{region}.{relay}", relay = relay_domain()),
             url: format!("https://{slug}.{region}.{relay}", relay = relay_domain()),
+            base_url: None,
         };
         Relay {
             slug: slug.into(),
@@ -1202,6 +1269,57 @@ mod tests {
         assert_eq!(relay_host("relay.offdesk.cloud"), None);
         assert_eq!(relay_host("xrelay.offdesk.cloud"), None);
         assert_eq!(relay_host("a.b.c.relay.offdesk.cloud"), None);
+    }
+    const HUB: &str = "0b6f3c2e-8d4a-4f1e-9c7b-2a5d6e8f0a1b";
+    #[test]
+    fn a_base_url_is_used_only_on_its_regions_host_under_this_hubs_prefix() {
+        let mut r = relay("ryanz", "hk", Some("kr"));
+        // An older Cloud: the regional hostnames, no prefix
+        let regions = r.regions(HUB);
+        assert_eq!(regions[0].hostname, "ryanz.hk.relay.offdesk.cloud");
+        assert_eq!(regions[0].path, "");
+        r.connect[0].base_url = Some(format!("https://hk.relay.offdesk.cloud/h/{HUB}"));
+        r.connect[1].base_url = Some(format!("https://kr.relay.offdesk.cloud/h/{HUB}"));
+        assert!(r.validate().is_ok());
+        let regions = r.regions(HUB);
+        assert_eq!(
+            (regions[0].hostname.as_str(), regions[0].path.as_str()),
+            ("hk.relay.offdesk.cloud", &*format!("/h/{HUB}"))
+        );
+        assert_eq!(
+            (regions[1].hostname.as_str(), regions[1].path.as_str()),
+            ("kr.relay.offdesk.cloud", &*format!("/h/{HUB}"))
+        );
+        for bad in [
+            format!("https://kr.relay.offdesk.cloud/h/{HUB}"), // another region's host
+            "https://hk.relay.offdesk.cloud/h/11111111-2222-3333-4444-555555555555".to_string(), // another Hub
+            format!("https://hk.relay.offdesk.cloud.evil.example/h/{HUB}"),
+            format!("http://hk.relay.offdesk.cloud/h/{HUB}"),
+            format!("https://hk.relay.offdesk.cloud/h/{HUB}/"),
+            format!("https://hk.relay.offdesk.cloud/h/{HUB}?x=1"),
+            format!("https://user@hk.relay.offdesk.cloud/h/{HUB}"),
+            format!("https://hk.relay.offdesk.cloud:8443/h/{HUB}"),
+            format!("https://hk.relay.offdesk.cloud/x/{HUB}"),
+        ] {
+            let mut r = r.clone();
+            r.connect[0].base_url = Some(bad.clone());
+            assert_eq!(r.connect[0].base(HUB), None, "{bad}");
+            // Falls back to the regional hostname; the other region keeps its path route
+            let regions = r.regions(HUB);
+            assert_eq!(
+                (regions[0].hostname.as_str(), regions[0].path.as_str()),
+                ("ryanz.hk.relay.offdesk.cloud", "")
+            );
+            assert_eq!(regions[1].path, format!("/h/{HUB}"));
+            r.drop_unsafe_base_urls(HUB);
+            assert_eq!(r.connect[0].base_url, None);
+            assert!(r.connect[1].base_url.is_some());
+        }
+        // Saved registrations round-trip it, and older ones (none) still load
+        let saved: Relay = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(saved, r);
+        let old = relay("ryanz", "hk", None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("base_url"));
     }
     fn regions() -> Regions {
         let region = |code: &str, label: &str| RegionInfo { code: code.into(), label: label.into(), host: format!("{code}.{relay}", relay = relay_domain()) };
@@ -1255,6 +1373,26 @@ mod tests {
         store.write("verified-url", b"https://ryanz.relay.offdesk.cloud").unwrap();
         store.write("verified-routes", b"https://ryanz.hk.relay.offdesk.cloud\nhttps://other.kr.relay.offdesk.cloud\nhttps://evil.example\nhttps://ryanz.kr.relay.offdesk.cloud").unwrap();
         assert_eq!(advertised_routes(db), ["https://ryanz.relay.offdesk.cloud", "https://ryanz.hk.relay.offdesk.cloud", "https://ryanz.kr.relay.offdesk.cloud"]);
+        // Path routes come after the regional hostnames, one Hub's and well-formed only
+        let routes = format!(
+            "https://ryanz.hk.relay.offdesk.cloud\nhttps://hk.relay.offdesk.cloud/h/{HUB}\nhttps://kr.relay.offdesk.cloud/h/11111111-2222-3333-4444-555555555555\nhttps://hk.relay.offdesk.cloud.evil.example/h/{HUB}\nhttps://hk.relay.offdesk.cloud/h/{HUB}/ws/secure\nhttp://kr.relay.offdesk.cloud/h/{HUB}\nhttps://kr.relay.offdesk.cloud/h/{HUB}\nhttps://ryanz.kr.relay.offdesk.cloud"
+        );
+        store.write("verified-routes", routes.as_bytes()).unwrap();
+        assert_eq!(
+            advertised_routes(db),
+            [
+                "https://ryanz.relay.offdesk.cloud".to_string(),
+                "https://ryanz.hk.relay.offdesk.cloud".into(),
+                "https://ryanz.kr.relay.offdesk.cloud".into(),
+                format!("https://hk.relay.offdesk.cloud/h/{HUB}"),
+                format!("https://kr.relay.offdesk.cloud/h/{HUB}")
+            ]
+        );
+        // The pairing address stays the global one
+        assert_eq!(
+            advertised_url(db).as_deref(),
+            Some("https://ryanz.relay.offdesk.cloud")
+        );
         // A regional route is never the advertised (pairing) address
         store.write("verified-url", b"https://ryanz.hk.relay.offdesk.cloud").unwrap();
         assert!(advertised_url(db).is_none());
