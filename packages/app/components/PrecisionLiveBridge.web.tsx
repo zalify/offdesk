@@ -8,6 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
   AgentRunInfo,
   CloudTaskItem,
@@ -545,6 +546,8 @@ export function PrecisionLiveBridge({
   );
 
   const hubConnected = relayStatus.mode !== "offline";
+  // Sort by each conversation's real last message, not the Hub's older stamps
+  useThreadLastMessageBackfill(records, hubConnected);
   const threadForkLinks = useThreadForkLinks(hubConnected);
   // Side chats the Hub tracks (with their state) on top of the links saved in settings
   // and, under them, agents another agent started (orchestration workers)
