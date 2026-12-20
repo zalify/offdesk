@@ -672,6 +672,12 @@ impl MachineManager {
         true
     }
 
+    /// Test helper: forget the last delivery into a terminal, as if its gap had passed.
+    #[cfg(test)]
+    pub(crate) fn clear_delivery_slot(&self, terminal_id: &str) {
+        self.terminal_delivered_at.lock().unwrap().remove(terminal_id);
+    }
+
     pub fn human_typing_recently(&self, terminal_id: &str) -> bool {
         self.human_input_within(terminal_id, HUMAN_TYPING_GUARD)
     }

@@ -334,6 +334,21 @@ impl MachineManager {
                 None if after_handover(&db, latest.as_ref(), &signal)? => {
                     return Ok(Vec::new())
                 }
+                // Its machine (or the Hub) went away mid-run and the same agent is still
+                // talking from the terminal: its hooks often beat the agent poll after a
+                // reconnect, so carry the Gone run on here too rather than open a stray
+                // run that would leave the Gone one (and its orchestration) behind.
+                None if latest.as_ref().is_some_and(|run| {
+                    run.status == AgentRunStatus::Gone
+                        && agent.map_or(true, |agent| agent == run.agent)
+                }) =>
+                {
+                    let gone = latest.clone().expect("checked above");
+                    match resume_from_gone(&db, &gone.id, None)? {
+                        Some(run) => (run, true),
+                        None => return Ok(Vec::new()),
+                    }
+                }
                 None => {
                     let run = agent_runs::insert(
                         &db,
@@ -434,6 +449,7 @@ impl MachineManager {
                 self.deliver_bot_asks_for_terminal(terminal_id).await;
                 self.deliver_dossier_notices_for_terminal(terminal_id).await;
                 self.deliver_bot_messages_for_terminal(terminal_id).await;
+                self.deliver_orchestration_mail_for_terminal(terminal_id).await;
             } else if queue_pause {
                 self.pause_prompt_queue_if_non_empty(uid, terminal_id, "Agent reported blocked");
             }
@@ -1220,6 +1236,45 @@ impl MachineManager {
             }
         })();
         self.announce_runs(user_id, &db, result, terminal_id);
+    }
+
+    /// A run's own agent spoke up through the API (`OFFDESK_RUN_ID`, e.g. it posted
+    /// orchestration mail): if the run went Gone over a reconnect while its agent kept
+    /// running, carry it on. Only while it's still the latest run in a terminal the hub
+    /// can reach now. Returns whether it was revived.
+    pub async fn revive_reporting_run(&self, user_id: &str, run_id: &str) -> bool {
+        let (terminal_id, run) = {
+            let Ok(db) = self.db.get() else { return false };
+            let Ok(Some(run)) = agent_runs::find_for_user(&db, run_id, user_id) else {
+                return false;
+            };
+            if run.status != AgentRunStatus::Gone {
+                return false;
+            }
+            let Some(terminal_id) = run.terminal_id.clone() else { return false };
+            (terminal_id, run)
+        };
+        let Some(terminal) = self.find_user_terminal(user_id, &terminal_id).await else {
+            return false;
+        };
+        if !terminal.reachable {
+            return false;
+        }
+        let Ok(db) = self.db.get() else { return false };
+        let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
+            match agent_runs::latest_for_terminal(&db, &terminal_id)? {
+                Some(latest) if latest.id == run.id && latest.status == AgentRunStatus::Gone => {
+                    Ok(resume_from_gone(&db, &run.id, terminal.attention)?.into_iter().collect())
+                }
+                _ => Ok(Vec::new()),
+            }
+        })();
+        let revived = matches!(&result, Ok(rows) if !rows.is_empty());
+        if revived {
+            tracing::info!(run_id = %run.id, terminal_id, "carried a Gone run on: its agent reported in");
+        }
+        self.announce_runs(Some(user_id.to_string()), &db, result, &terminal_id);
+        revived
     }
 
     /// A terminal closed (or its machine says it no longer exists): its open run is Gone.

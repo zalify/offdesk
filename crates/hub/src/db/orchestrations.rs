@@ -96,6 +96,42 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
 
+    // Waking a mail's recipient is a delivery the hub keeps until it lands (see
+    // `orchestration_mail_delivery`): NULL for mail that wakes no one.
+    for (col, ddl) in [
+        (
+            "delivery_status",
+            "ALTER TABLE orchestration_mail ADD COLUMN delivery_status TEXT",
+        ),
+        (
+            "delivery_attempts",
+            "ALTER TABLE orchestration_mail ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "delivery_terminal_id",
+            "ALTER TABLE orchestration_mail ADD COLUMN delivery_terminal_id TEXT",
+        ),
+        (
+            "delivery_updated_at",
+            "ALTER TABLE orchestration_mail ADD COLUMN delivery_updated_at INTEGER",
+        ),
+        (
+            "delivered_at",
+            "ALTER TABLE orchestration_mail ADD COLUMN delivered_at INTEGER",
+        ),
+    ] {
+        if !column_exists(conn, "orchestration_mail", col)? {
+            conn.execute(ddl, [])?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_orchestration_mail_delivery
+             ON orchestration_mail(delivery_status, created_at)
+             WHERE delivery_status IN ('pending', 'held_busy', 'held_waiting', 'held_typing',
+                                       'held_no_agent', 'held_confirmation', 'held_waking',
+                                       'sending', 'sent');",
+    )?;
+
     Ok(())
 }
 
@@ -398,11 +434,15 @@ pub fn post_mail(
     } else {
         mail.from_label.trim()
     };
+    // Mail that wakes a run is delivered until it lands, across Hub restarts
+    let delivery_status =
+        (mail.kind.should_wake() && mail.to_run_id.is_some()).then_some("pending");
     conn.execute(
         "INSERT INTO orchestration_mail (
             id, user_id, orchestration_id, thread_id, kind,
-            from_run_id, from_label, to_run_id, to_label, body, resolved_at, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+            from_run_id, from_label, to_run_id, to_label, body, resolved_at, created_at,
+            delivery_status, delivery_updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12, ?11)",
         params![
             id,
             mail.user_id,
@@ -414,7 +454,8 @@ pub fn post_mail(
             mail.to_run_id,
             mail.to_label,
             mail.body,
-            now
+            now,
+            delivery_status
         ],
     )?;
     let _ = conn.execute(
@@ -498,6 +539,234 @@ pub fn resolve_mail(conn: &Connection, user_id: &str, mail_id: &str) -> rusqlite
     Ok(changed > 0)
 }
 
+/// A full run id from what a sender wrote: the id itself, or the short prefix that
+/// `offdesk orchestrate tree` prints (unique among the orchestration's runs).
+pub fn resolve_run_ref(
+    conn: &Connection,
+    user_id: &str,
+    orchestration_id: &str,
+    run_ref: &str,
+) -> rusqlite::Result<Option<String>> {
+    let run_ref = run_ref.trim();
+    if run_ref.is_empty() {
+        return Ok(None);
+    }
+    if let Some(run) = agent_runs::find_for_user(conn, run_ref, user_id)? {
+        return Ok(Some(run.id));
+    }
+    if run_ref.len() < 4 || !run_ref.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT r.id FROM agent_runs r JOIN machines m ON m.id = r.machine_id
+         WHERE m.user_id = ?1 AND r.orchestration_id = ?2 AND substr(r.id, 1, length(?3)) = ?3
+         LIMIT 2",
+    )?;
+    let ids: Vec<String> = stmt
+        .query_map(
+            params![user_id, orchestration_id, run_ref.to_ascii_lowercase()],
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(match ids.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    })
+}
+
+/// Who a `worker_done` without a recipient is for: the run that spawned the sender, or
+/// else the orchestration's root run (never the sender itself).
+pub fn default_worker_done_recipient(
+    conn: &Connection,
+    user_id: &str,
+    orchestration: &OrchestrationInfo,
+    from_run_id: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    let from = match from_run_id {
+        Some(id) => agent_runs::find_for_user(conn, id, user_id)?,
+        None => None,
+    };
+    let parent = from.as_ref().and_then(|run| run.parent_run_id.clone());
+    let candidate = parent.or_else(|| orchestration.root_run_id.clone());
+    Ok(candidate.filter(|id| Some(id.as_str()) != from.as_ref().map(|r| r.id.as_str())))
+}
+
+// --- waking the recipient -------------------------------------------------------------------
+
+/// Delivery states a pass still works on.
+pub const RETRYABLE_DELIVERY: &[&str] = &[
+    "pending",
+    "held_busy",
+    "held_waiting",
+    "held_typing",
+    "held_no_agent",
+    "held_confirmation",
+    "held_waking",
+];
+/// Mail still not woken a day later is given up on.
+pub const DELIVERY_GIVE_UP_MS: i64 = 24 * 3600 * 1000;
+/// A claim that never finished (the hub stopped mid-send) is tried again after this.
+pub const SENDING_STALE_MS: i64 = 30 * 1000;
+/// How long a typed line has to show up as a new turn before it is typed again.
+pub const CONFIRM_MS: i64 = 90 * 1000;
+/// How many times one mail is typed before the hub stops trying.
+pub const MAX_DELIVERY_ATTEMPTS: i64 = 3;
+
+fn retryable_list() -> String {
+    RETRYABLE_DELIVERY
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One mail whose recipient is still to be woken.
+#[derive(Debug, Clone)]
+pub struct MailDelivery {
+    pub mail: OrchestrationMailInfo,
+    pub user_id: String,
+    pub to_run_id: String,
+    pub status: String,
+    pub attempts: i64,
+}
+
+/// Mail whose recipient is still to be woken (oldest first), after housekeeping: a typed
+/// line that started a turn in its terminal is delivered, one that didn't is typed again
+/// (up to `MAX_DELIVERY_ATTEMPTS`), a claim the hub never finished (it stopped mid-send)
+/// is retried, and mail a day old is given up on. Everything is in the database, so a
+/// Hub restart picks up where it left off.
+pub fn due_mail_deliveries(conn: &Connection, now: i64) -> rusqlite::Result<Vec<MailDelivery>> {
+    let retryable = retryable_list();
+    confirm_sent_mail(conn, now)?;
+    conn.execute(
+        "UPDATE orchestration_mail
+         SET delivery_status = CASE WHEN delivery_attempts >= ?2 THEN 'unconfirmed' ELSE 'pending' END,
+             delivery_updated_at = ?1
+         WHERE delivery_status = 'sent' AND delivery_updated_at < ?1 - ?3",
+        params![now, MAX_DELIVERY_ATTEMPTS, CONFIRM_MS],
+    )?;
+    conn.execute(
+        "UPDATE orchestration_mail SET delivery_status = 'pending', delivery_updated_at = ?1
+         WHERE delivery_status = 'sending' AND delivery_updated_at < ?1 - ?2",
+        params![now, SENDING_STALE_MS],
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE orchestration_mail SET delivery_status = 'failed', delivery_updated_at = ?1
+             WHERE delivery_status IN ({retryable}) AND created_at < ?1 - ?2"
+        ),
+        params![now, DELIVERY_GIVE_UP_MS],
+    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, orchestration_id, thread_id, kind,
+                from_run_id, from_label, to_run_id, to_label, body, resolved_at, created_at,
+                user_id, delivery_status, delivery_attempts
+         FROM orchestration_mail
+         WHERE delivery_status IN ({retryable}) AND to_run_id IS NOT NULL
+         ORDER BY created_at ASC, rowid ASC"
+    ))?;
+    let rows = stmt.query_map([], |row| {
+        let mail = map_mail(row)?;
+        Ok(MailDelivery {
+            to_run_id: mail.to_run_id.clone().unwrap_or_default(),
+            mail,
+            user_id: row.get(11)?,
+            status: row.get(12)?,
+            attempts: row.get(13)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// A typed line landed when its terminal started a turn after it: a run there went
+/// working, or a new run opened.
+fn confirm_sent_mail(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE orchestration_mail
+         SET delivery_status = 'delivered', delivered_at = ?1, delivery_updated_at = ?1
+         WHERE delivery_status = 'sent' AND (
+            EXISTS (
+                SELECT 1 FROM agent_runs r JOIN agent_run_events e ON e.run_id = r.id
+                WHERE r.terminal_id = orchestration_mail.delivery_terminal_id
+                  AND e.created_at >= orchestration_mail.delivery_updated_at
+                  AND e.kind = 'status'
+                  AND json_extract(e.event_json, '$.status') = 'working')
+            OR EXISTS (
+                SELECT 1 FROM agent_runs r
+                WHERE r.terminal_id = orchestration_mail.delivery_terminal_id
+                  AND r.started_at >= orchestration_mail.delivery_updated_at))",
+        params![now],
+    )
+}
+
+/// Record why a mail is waiting. Only touches one that is still retryable.
+pub fn set_mail_delivery_status(conn: &Connection, id: &str, status: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE orchestration_mail SET delivery_status = ?1, delivery_updated_at = ?2
+             WHERE id = ?3 AND delivery_status IN ({}) AND delivery_status != ?1",
+            retryable_list()
+        ),
+        params![status, now_ms(), id],
+    )?;
+    Ok(())
+}
+
+/// Claim a mail for typing into `terminal_id`: false if another attempt has it.
+pub fn claim_mail_delivery(
+    conn: &Connection,
+    id: &str,
+    terminal_id: &str,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        &format!(
+            "UPDATE orchestration_mail
+             SET delivery_status = 'sending', delivery_attempts = delivery_attempts + 1,
+                 delivery_terminal_id = ?1, delivery_updated_at = ?2
+             WHERE id = ?3 AND delivery_status IN ({})",
+            retryable_list()
+        ),
+        params![terminal_id, now_ms(), id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// The end of one attempt: typed and waiting for its turn to show (`confirm`), typed and
+/// taken as delivered (an agent without hooks can't confirm), or not typed after all.
+pub fn finish_mail_delivery(
+    conn: &Connection,
+    id: &str,
+    sent: bool,
+    confirm: bool,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
+    let (status, delivered_at) = match (sent, confirm) {
+        (true, true) => ("sent", None),
+        (true, false) => ("delivered", Some(now)),
+        (false, _) => ("pending", None),
+    };
+    conn.execute(
+        "UPDATE orchestration_mail
+         SET delivery_status = ?1, delivered_at = COALESCE(?2, delivered_at), delivery_updated_at = ?3
+         WHERE id = ?4 AND delivery_status = 'sending'",
+        params![status, delivered_at, now, id],
+    )?;
+    Ok(())
+}
+
+/// A mail's delivery state: (status, attempts).
+pub fn mail_delivery_status(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<(Option<String>, i64)>> {
+    conn.query_row(
+        "SELECT delivery_status, delivery_attempts FROM orchestration_mail WHERE id = ?1",
+        params![id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
 /// Unresolved human-targeted questions/escalations for `GET /api/needs-you`, oldest first.
 pub fn list_unresolved_human_mail(
     conn: &Connection,
@@ -538,14 +807,26 @@ mod tests {
         let conn = test_db();
         init_schema(&conn).unwrap();
 
-        let root =
-            agent_runs::insert(&conn, "m1", "t-root", RunAgent::Claude, "/repo", AgentRunStatus::Working)
-                .unwrap();
+        let root = agent_runs::insert(
+            &conn,
+            "m1",
+            "t-root",
+            RunAgent::Claude,
+            "/repo",
+            AgentRunStatus::Working,
+        )
+        .unwrap();
         let orch = create_orchestration(&conn, "u1", "Ship Track 2", Some(&root.id), None).unwrap();
 
-        let child =
-            agent_runs::insert(&conn, "m1", "t-child", RunAgent::Codex, "/repo/wt", AgentRunStatus::Working)
-                .unwrap();
+        let child = agent_runs::insert(
+            &conn,
+            "m1",
+            "t-child",
+            RunAgent::Codex,
+            "/repo/wt",
+            AgentRunStatus::Working,
+        )
+        .unwrap();
         assert!(link_run_to_orchestration(
             &conn,
             "u1",
@@ -558,15 +839,10 @@ mod tests {
 
         // Cross-user link must be rejected
         users::create_user(&conn, "u2", "test", "u2", "Other", None, "user").unwrap();
-        assert!(!link_run_to_orchestration(
-            &conn,
-            "u2",
-            &child.id,
-            &orch.id,
-            None,
-            Some("hijack"),
-        )
-        .unwrap());
+        assert!(
+            !link_run_to_orchestration(&conn, "u2", &child.id, &orch.id, None, Some("hijack"),)
+                .unwrap()
+        );
 
         let runs = list_runs_for_orchestration(&conn, "u1", &orch.id).unwrap();
         assert_eq!(runs.len(), 2);
@@ -581,7 +857,10 @@ mod tests {
         let by_prefix = get_orchestration(&conn, "u1", &orch.id[..8]).unwrap();
         assert_eq!(by_prefix.map(|o| o.id), Some(orch.id.clone()));
 
-        assert!(update_orchestration_status(&conn, "u1", &orch.id, OrchestrationStatus::Cancelled).unwrap());
+        assert!(
+            update_orchestration_status(&conn, "u1", &orch.id, OrchestrationStatus::Cancelled)
+                .unwrap()
+        );
         let updated = get_orchestration(&conn, "u1", &orch.id).unwrap().unwrap();
         assert_eq!(updated.status, OrchestrationStatus::Cancelled);
     }
