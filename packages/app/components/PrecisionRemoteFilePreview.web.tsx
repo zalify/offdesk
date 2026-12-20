@@ -40,6 +40,7 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/odk-ui";
+import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
 import "./PrecisionChatPane.css";
 
 const MARKDOWN_FILE_RE = /\.(md|markdown|mdx)$/i;
@@ -482,6 +483,13 @@ export function PrecisionRemoteFilePreview({
   );
   const showMarkdownPreview = markdownView === "preview" && markdownHtml !== "";
 
+  const pdfBlobUrl =
+    (inlineMedia?.mime === "application/pdf" ? inlineMedia.blobUrl : null) ||
+    (preview?.isBinary && downloadResult?.saved?.mime === "application/pdf"
+      ? downloadResult.saved.blobUrl
+      : null) ||
+    null;
+
   return (
     <div
       data-testid="precision-remote-file-preview"
@@ -790,14 +798,14 @@ export function PrecisionRemoteFilePreview({
               <span>{isZh ? "下载到本地" : "Download file"}</span>
             </Button>
           </div>
-        ) : (inlineMedia?.mime === "application/pdf" && inlineMedia.blobUrl) ||
-          (preview?.isBinary &&
-            downloadResult?.saved?.blobUrl &&
-            downloadResult.saved.mime === "application/pdf") ? (
-          <iframe
-            title={fileName}
-            src={inlineMedia?.blobUrl ?? downloadResult?.saved?.blobUrl}
-            className="h-full min-h-[70vh] w-full border-0 bg-white"
+        ) : pdfBlobUrl ? (
+          // pdf.js canvas pages, not an iframe on the blob: Android WebView has
+          // no built-in PDF viewer and shows an iframe'd PDF as a blank pane.
+          <PdfCanvasViewer
+            blobUrl={pdfBlobUrl}
+            zoom={1}
+            isZh={isZh}
+            className="flex min-h-full w-full flex-col gap-3 bg-surface-muted/40 p-3"
           />
         ) : (inlineMedia?.mime.startsWith("image/") && inlineMedia.blobUrl) ||
           (preview?.isBinary &&
