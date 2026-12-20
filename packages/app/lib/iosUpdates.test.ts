@@ -33,6 +33,16 @@ describe("iOS update source", () => {
     // v0.22.0 above is a Hub-only release: no .ipa, so not an iOS build.
     expect(newestIosVersion([{ ...unified, assets: [{ name: "offdesk-hub-linux-x64" }] }], NOW)).toBeNull();
   });
+  it("reads the apps' shell-v releases, and a Hub-only v release never counts", () => {
+    const shell = { tag_name: "shell-v0.57.0", draft: false, prerelease: false, published_at: old,
+      assets: [{ name: "offdesk-0.57.0-universal.apk" }, { name: "offdesk-0.57.0.ipa" }] };
+    const hub = { tag_name: "v0.60.0", draft: false, prerelease: false, published_at: old,
+      assets: [{ name: "offdesk-hub-linux-x64" }] };
+    const copy = { tag_name: "app-v0.58.0", draft: false, prerelease: false, published_at: old,
+      assets: [{ name: "offdesk-0.58.0-universal.apk" }] };
+    expect(newestIosVersion([...releases, shell, hub, copy], NOW)).toBe("0.57.0");
+    expect(newestIosVersion([{ ...shell, assets: [] }, hub], NOW)).toBeNull();
+  });
   it("waits a day after a release, for TestFlight review to catch up", () => {
     const fresh = { tag_name: "ios-v0.9.1", draft: false, prerelease: false, published_at: new Date(NOW - 60_000).toISOString() };
     expect(newestIosVersion([...releases, fresh], NOW)).toBe("0.9.0");

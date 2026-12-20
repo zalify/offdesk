@@ -1,15 +1,15 @@
 name: Build Android APK (Tauri)
 
-# release.yml calls this for every vX.Y.Z release: arm64 and x86_64 APKs plus a
-# universal one, signed with the release key, started on an emulator, then
-# uploaded into the release's draft. Dispatched by hand it builds an arm64 APK
+# release-shell.yml calls this for every shell-vX.Y.Z release: arm64 and
+# x86_64 APKs plus a universal one, signed with the release key, started on an
+# emulator, then uploaded into the release's draft. Dispatched by hand it builds an arm64 APK
 # on the rc Web UI channel as a run artifact only.
 
 on:
   workflow_call:
     inputs:
       tag:
-        description: "The vX.Y.Z release tag to build and upload into (its draft release must exist)"
+        description: "The shell-vX.Y.Z release tag to build and upload into (its draft release must exist)"
         required: true
         type: string
   workflow_dispatch:
@@ -50,7 +50,7 @@ jobs:
         run: |
           tag="${RELEASE_TAG:-}"
           if [ -n "$tag" ]; then
-            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag" >&2; exit 1; }
+            [[ "$tag" =~ ^shell-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag (apps are released as shell-vX.Y.Z)" >&2; exit 1; }
             [ -z "$PRESET_HUB" ] || { echo "Public releases cannot preset a Hub" >&2; exit 1; }
             [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true ] || { echo "Release builds upload into an unpublished draft release" >&2; exit 1; }
             git fetch origin "refs/tags/$tag:refs/tags/$tag"
@@ -148,12 +148,14 @@ jobs:
           pnpm --filter @offdesk/app build
           node scripts/stamp-build.mjs packages/app/dist "${{ steps.source.outputs.tag || github.ref_name }}"
 
+      # shell-v0.57.0 builds 0.57.0, the version in tauri.conf.json that
+      # release-shell.yml checked the tag against.
       - name: Set release version from tag
         id: version
         run: |
           tag="${{ steps.source.outputs.tag }}"
           if [ -n "$tag" ]; then
-            version="${tag#v}"
+            version="${tag#shell-v}"
           else
             version="0.1.0"
           fi

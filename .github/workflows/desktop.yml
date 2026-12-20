@@ -1,7 +1,7 @@
 name: Desktop Build
 
-# The desktop app for macOS (universal), Windows and Linux. release.yml calls
-# this for every vX.Y.Z release, and tauri-action uploads the installers, the
+# The desktop app for macOS (universal), Windows and Linux. release-shell.yml
+# calls this for every shell-vX.Y.Z release, and tauri-action uploads the installers, the
 # updater bundles with their .sig files and latest.json into that release's
 # draft. Dispatched by hand it builds on the rc Web UI channel and keeps the
 # installers as run artifacts only.
@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: "The vX.Y.Z release tag to build and upload into"
+        description: "The shell-vX.Y.Z release tag to build and upload into"
         required: true
         type: string
       release_id:
@@ -28,7 +28,9 @@ jobs:
       fail-fast: false
       matrix:
         # macOS and Linux ship offdesk-hub and offdesk-node inside the app
-        # (macOS tmux too), so the app can make its machine the hub. The
+        # (macOS tmux too), so the app can make its machine the hub. They are
+        # built from this same commit, whatever the Hub line is at: a seed
+        # the app then updates from the Hub's vX.Y.Z releases. The
         # sidecar list lives in a config the release build merges in, so a
         # plain `tauri dev` needs none of them. Windows is a client only.
         include:
@@ -148,7 +150,7 @@ jobs:
             echo "APPLE_API_KEY_PATH=$key"
           } >> "$GITHUB_ENV"
 
-      # With releaseId, tauri-action uploads into release.yml's draft instead
+      # With releaseId, tauri-action uploads into release-shell.yml's draft instead
       # of creating a release; tagName is still passed (literally — no
       # __VERSION__ template applies with releaseId) because latest.json
       # rewrites the draft's untagged-… download links to /download/<tag>/.
@@ -171,6 +173,29 @@ jobs:
           # The notes in latest.json.
           releaseBody: "See the assets to download the desktop app for your platform."
           args: ${{ matrix.args }}
+
+      # Tauri signs the sidecars without naming an identifier; they take it
+      # from their embedded Info.plist (crates/*/build.rs). It must be the
+      # one the Hub release binaries are signed with, so the copy this app
+      # seeds and the one the Hub later downloads are the same program to
+      # macOS's privacy settings (docs/releasing.md, "Signing and
+      # notarization").
+      - name: Check the sidecars' signing identity
+        if: matrix.platform == 'macos-latest' && env.APPLE_SIGNING_IDENTITY != ''
+        run: |
+          app=$(find packages/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name "*.app" | head -1)
+          for pair in offdesk-hub=dev.offdesk.hub offdesk-node=dev.offdesk.node; do
+            bin="$app/Contents/MacOS/${pair%%=*}"
+            id="${pair#*=}"
+            codesign --verify --strict "$bin"
+            requirement=$(codesign -d -r - "$bin" 2>&1)
+            if ! grep -Fq "identifier \"$id\"" <<<"$requirement" \
+              || ! grep -Eq "certificate leaf\[subject\.OU\] = \"?$APPLE_TEAM_ID\"?" <<<"$requirement"; then
+              echo "::error::${pair%%=*} in the app is not signed as $id of the team: $requirement"
+              exit 1
+            fi
+            echo "${pair%%=*}: $id"
+          done
 
       - name: Verify macOS drag-to-install layout
         if: matrix.platform == 'macos-latest'

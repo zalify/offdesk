@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { shellHint } from '../release-line.mjs';
 
 // What the Android check (APK build for both ABIs, native updater tests, real
 // APK startup on an emulator) depends on: the native app and the crates it
@@ -62,4 +63,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const scope = paths === null ? { site: true, runtime: true, android: true } : scopeFor(paths, process.env.GITHUB_EVENT_NAME);
   for (const [key, value] of Object.entries(scope)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
   console.log(`Changed paths: ${paths?.length ?? 'unknown'}; site=${scope.site}; runtime=${scope.runtime}; android=${scope.android}`);
+  // Only a note: changes to the app shell reach people through a
+  // shell-vX.Y.Z release, not over the air or with the Hub (docs/releasing.md).
+  const hint = paths && shellHint(paths);
+  if (hint) {
+    console.log('::notice title=Needs a shell release::This change touches the app shell; after merging, release a shell-vX.Y.Z version (see the job summary).');
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, hint);
+  }
 }

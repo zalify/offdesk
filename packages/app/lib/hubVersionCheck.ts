@@ -9,7 +9,8 @@ import { compareMinor } from "./versions";
 /** What native `probe_hub_version` reports. `hub` is null for a hub from
  * before 0.23, which has no /api/version; `latest` is the newest hub release
  * as that hub knows it; `expected` is the hub version this app was built
- * with (the repo's Cargo version, not the app's). */
+ * with (the repo's Cargo version at the shell release's commit, not the
+ * app's own version: the two are released and numbered separately). */
 export interface HubProbe {
   hub: string | null;
   latest?: string | null;

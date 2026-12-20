@@ -20,9 +20,11 @@ internal val RELEASE_FEEDS =
     )
 
 /**
- * Releases are `vX.Y.Z` (every component, from 0.23.0) or, before that and as a
- * transitional copy, `app-vX.Y.Z`. The feed also holds older desktop-v/ios-v
- * releases and Web UI channels. Never use /latest.
+ * The apps are released as `shell-vX.Y.Z`, each with a copy of its APKs as
+ * `app-vX.Y.Z` for apps that read only `v`/`app-v`; from 0.23.0 to 0.56.1 one
+ * `vX.Y.Z` held every component, and `vX.Y.Z` is now the Hub alone (no APKs,
+ * so never picked). The feed also holds older desktop-v/ios-v releases and
+ * Web UI channels. Never use /latest: that is the Hub's.
  */
 internal object ReleasePolicy {
     private fun parts(version: String): List<Int>? {
@@ -45,6 +47,7 @@ internal object ReleasePolicy {
             val tag = release.optString("tag_name")
             val version =
                 when {
+                    tag.startsWith("shell-v") -> tag.removePrefix("shell-v")
                     tag.startsWith("app-v") -> tag.removePrefix("app-v")
                     tag.startsWith("v") -> tag.removePrefix("v")
                     else -> continue

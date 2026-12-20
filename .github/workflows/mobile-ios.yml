@@ -1,6 +1,6 @@
 name: Mobile (iOS)
-# Builds the iOS app and hands it to TestFlight. release.yml calls this for
-# every vX.Y.Z release and the .ipa also goes into that release's draft;
+# Builds the iOS app and hands it to TestFlight. release-shell.yml calls this
+# for every shell-vX.Y.Z release and the .ipa also goes into that release's draft;
 # dispatched by hand it builds on the rc Web UI channel, or signs and
 # distributes an internal RC (the prebuilt_release / existing_build inputs).
 #
@@ -17,12 +17,12 @@ name: Mobile (iOS)
 #
 # The Tauri CLI reads the first four itself and signs the archive with them;
 # the upload is xcrun altool with the API key. The tag decides the version:
-# v0.23.0 builds 0.23.0.
+# shell-v0.57.0 builds 0.57.0.
 on:
   workflow_call:
     inputs:
       tag:
-        description: "The vX.Y.Z release tag to build and upload into (its draft release must exist)"
+        description: "The shell-vX.Y.Z release tag to build and upload into (its draft release must exist)"
         required: true
         type: string
   workflow_dispatch:
@@ -113,14 +113,14 @@ jobs:
         id: version
         run: |
           if [ -n "$RELEASE_TAG" ]; then
-            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag" >&2; exit 1; }
-            version="${RELEASE_TAG#v}"
+            [[ "$RELEASE_TAG" =~ ^shell-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release tag (apps are released as shell-vX.Y.Z)" >&2; exit 1; }
+            version="${RELEASE_TAG#shell-v}"
           else
             version=$(node -p "require('./packages/desktop/src-tauri/tauri.conf.json').version")
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid tauri.conf.json version: $version" >&2; exit 1; }
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # Give every CI upload (both release.yml and manual mobile-ios.yml runs)
+          # Give every CI upload (both release-shell.yml and manual mobile-ios.yml runs)
           # a strictly monotonic CFBundleVersion higher than prior builds in the
           # same marketing version train so TestFlight always surfaces it on top.
           if (( GITHUB_RUN_NUMBER < 1 || GITHUB_RUN_NUMBER > 9999 || GITHUB_RUN_ATTEMPT < 1 || GITHUB_RUN_ATTEMPT > 99 )); then

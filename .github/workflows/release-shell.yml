@@ -1,0 +1,279 @@
+name: Release apps
+
+# The shell line. Pushing a shell-vX.Y.Z tag builds the apps from that
+# commit — the desktop app (with a Hub, node and tmux from the same commit
+# inside, as a seed that then updates from the Hub line), the Android APKs
+# and the iOS app, which also goes to TestFlight — into one draft release.
+# Once all of them are there it publishes it (never as Latest: that is the
+# Hub line's), points desktop-latest at it, copies the APKs to app-vX.Y.Z for
+# Android apps that only read vX.Y.Z and app-vX.Y.Z releases, and copies it
+# all to offdesk.dev. The version is "version" in
+# packages/desktop/src-tauri/tauri.conf.json; docs/releasing.md is the
+# process around it.
+#
+# Dispatch it with an existing shell-vX.Y.Z tag to rebuild that tag's draft:
+# everything, or one component whose build failed (the others keep the
+# assets already on the draft). A tag whose release is already published is
+# refused.
+
+on:
+  push:
+    tags:
+      - "shell-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing shell-vX.Y.Z tag whose draft release to build"
+        required: true
+        type: string
+      components:
+        description: "What to build; the rest keep the assets already on the draft"
+        type: choice
+        options: [all, desktop, android, ios]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare the draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - name: Read the tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^shell-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$tag' is not a shell-vX.Y.Z app release tag (the Hub is released with vX.Y.Z by release.yml)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # The workflow's own commit for the script, the tag's beside it for the
+      # version files and release notes. Fails when the tag does not exist.
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: tagged
+
+      # Only tauri.conf.json: the Cargo version is the Hub line's. The
+      # desktop updater and the Android updater compare this version with
+      # the installed app's, so it only ever goes up.
+      - name: Check the tag matches tauri.conf.json
+        id: check
+        working-directory: tagged
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          out=$(node ../scripts/release-line.mjs prepare "$TAG")
+          echo "$out"
+          echo "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Create the draft release if missing
+        id: release
+        working-directory: tagged
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          NAME: ${{ steps.check.outputs.name }}
+        run: |
+          # The listing includes drafts, which /releases/tags/<tag> does not.
+          releases="$RUNNER_TEMP/releases.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases"
+          found=$(jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag) | {id, draft}]' "$releases")
+          case "$(jq length <<<"$found")" in
+            0)
+              # Updaters only ever move up: refuse a version at or below one
+              # this line already published.
+              node ../scripts/release-line.mjs check-order "$TAG" "$releases"
+              notes="$RUNNER_TEMP/notes.md"
+              node ../scripts/release-line.mjs notes "$TAG" > "$notes"
+              id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+                -f tag_name="$TAG" \
+                -f name="$NAME" \
+                -F body=@"$notes" \
+                -F draft=true \
+                -f make_latest=false \
+                --jq .id)
+              echo "Created the draft release $TAG ($id)."
+              ;;
+            1)
+              if [ "$(jq -r '.[0].draft' <<<"$found")" != true ]; then
+                echo "::error::$TAG is already published. Release a new version instead of rebuilding a published one."
+                exit 1
+              fi
+              id=$(jq -r '.[0].id' <<<"$found")
+              echo "Building into the existing draft release $TAG ($id)."
+              ;;
+            *)
+              echo "::error::More than one release is tagged $TAG; delete the extra drafts first."
+              exit 1
+              ;;
+          esac
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  # The three builds run in parallel, each uploading its assets into the draft.
+  desktop:
+    name: Desktop
+    needs: prepare
+    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'desktop' }}
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      release_id: ${{ needs.prepare.outputs.release_id }}
+    permissions:
+      contents: write
+    secrets: inherit
+
+  android:
+    name: Android
+    needs: prepare
+    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'android' }}
+    uses: ./.github/workflows/mobile-android.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    permissions:
+      contents: write
+    secrets: inherit
+
+  ios:
+    name: iOS
+    needs: prepare
+    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'ios' }}
+    uses: ./.github/workflows/mobile-ios.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    permissions:
+      contents: write
+    secrets: inherit
+
+  publish:
+    name: Publish the release
+    needs: [prepare, desktop, android, ios]
+    # Builds left out of a dispatch are skipped; any that failed or were
+    # cancelled leave the release a draft.
+    if: >-
+      ${{ !cancelled()
+      && needs.prepare.result == 'success'
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # The draft must hold every app before anyone can download it: a
+      # dispatch that rebuilt one component relies on the rest being there,
+      # and the desktop matrix jobs each rewrite latest.json, which installed
+      # desktop apps update from.
+      - name: Check every app is on the draft
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+          asset_id=$(jq -r '.[] | select(.name == "latest.json") | .id' "$RUNNER_TEMP/assets.json")
+          if [ -n "$asset_id" ]; then
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$RUNNER_TEMP/latest.json"
+          fi
+          node scripts/release-line.mjs check-assets "$TAG" "$RUNNER_TEMP/assets.json" "$RUNNER_TEMP/latest.json"
+
+      # Never Latest: that marker is the Hub line's, which the installer and
+      # GitHub's /releases/latest follow. The apps find this release by its
+      # tag (desktop-latest, app-vX.Y.Z, offdesk.dev's /mac, /apk, …).
+      - name: Publish
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+  # The steps after publishing say when they run: by default a job is skipped when
+  # any job before it was, as the other components are when one is rebuilt.
+  updater-channel:
+    name: Point desktop-latest at this release
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    uses: ./.github/workflows/desktop-updater-channel.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    # The Cloudflare token, for the copy on offdesk.dev.
+    secrets: inherit
+    permissions:
+      contents: write
+
+  # Android apps released before the shell line (up to 0.56.x) read only
+  # vX.Y.Z and app-vX.Y.Z releases, and vX.Y.Z is the Hub alone now. So each
+  # shell release gets a copy of its APKs as app-vX.Y.Z, the shell version:
+  # published, never Latest. Delete this job once Android installs are on an
+  # app that reads shell-vX.Y.Z (docs/releasing.md says when).
+  android-compat-release:
+    name: Copy the APKs to app-vX.Y.Z for older Android apps
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - name: Publish app-v${{ needs.prepare.outputs.version }} with the same APKs
+        run: |
+          compat="app-v$VERSION"
+          dir="$RUNNER_TEMP/apks"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "offdesk-$VERSION-*.apk" --dir "$dir"
+          ls -l "$dir"
+          if gh release view "$compat" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$compat" "$dir"/*.apk --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$compat" "$dir"/*.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$(git rev-parse HEAD)" \
+              --latest=false \
+              --title "Offdesk Android $VERSION (for Android apps up to 0.56)" \
+              --notes "This release exists only so Android apps released before the app and Hub releases split (up to 0.56.x), whose updater looks for vX.Y.Z and app-vX.Y.Z releases, can find this update. The full app release is [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)."
+          fi
+
+  # updater-channel mirrored shell-vX.Y.Z already; the app-vX.Y.Z copy comes
+  # here, then the listing the Android updater, the iPhone notice, the Hub
+  # and the installer read first (updates/releases.json) is written again
+  # with both. Without the CLOUDFLARE_API_TOKEN secret this warns and skips.
+  mirror:
+    name: Mirror the release to offdesk.dev
+    needs: [prepare, updater-channel, android-compat-release]
+    if: ${{ !cancelled() && needs.updater-channel.result == 'success' && needs.android-compat-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Copy the files and write the release listing
+        run: node scripts/mirror-release.mjs "app-v$VERSION" --updates

@@ -18,9 +18,11 @@ and prereleases, and prefers the phone's supported ARM64/x86_64 asset, falling
 back to the universal APK. GitHub's SHA-256 asset digest is required. The APK
 link must be that release's own file on GitHub or on
 `https://offdesk.dev/download/`; an offdesk.dev download that fails is tried
-again from GitHub. From 0.23.0 it reads `vMAJOR.MINOR.PATCH` releases, which
-carry every component, as well as the older `app-vMAJOR.MINOR.PATCH` ones;
-apps up to 0.9.x read only `app-v*`. Other tags are ignored.
+again from GitHub. Apps after 0.56.x read `shell-vMAJOR.MINOR.PATCH`
+releases (the apps' own release line), `vMAJOR.MINOR.PATCH` and
+`app-vMAJOR.MINOR.PATCH`; apps from 0.23.0 to 0.56.x read only the last two,
+and apps up to 0.9.x only `app-v*`. A `vX.Y.Z` release is the Hub alone now and
+holds no APK, so it is never offered. Other tags are ignored.
 
 Tapping Install update opens a native confirmation. On Android 8 and later,
 first allow Offdesk under “Install unknown apps”, return to Offdesk and tap
@@ -40,11 +42,13 @@ their Hub.
 
 ## Release requirements
 
-The APKs ship in every `vX.Y.Z` release ([Releasing](releasing.md)) under the
-existing official filename convention (`offdesk-VERSION-arm64-v8a.apk`,
-`-x86_64.apk`, `-universal.apk`). Until Android installs are on 0.23.0 or
-later, the Release workflow also publishes an `app-vX.Y.Z` release with copies
-of the same APKs, so apps up to 0.9.x find the update; it is never Latest.
+The APKs ship in every `shell-vX.Y.Z` release ([Releasing](releasing.md)) under
+the existing official filename convention (`offdesk-VERSION-arm64-v8a.apk`,
+`-x86_64.apk`, `-universal.apk`), where VERSION is the app's own version
+(`tauri.conf.json`), which the Android version code is derived from. Until
+Android installs are on an app that reads `shell-v*` releases, the `Release
+apps` workflow also publishes an `app-vX.Y.Z` release with copies of the same
+APKs, so apps up to 0.56.x find the update; it is never Latest.
 Keep the Android application ID and release signing key unchanged. The updater
 intentionally rejects a different signer, including an unplanned signing-key
 rotation. A debug-signed APK cannot update to an official release-signed APK.

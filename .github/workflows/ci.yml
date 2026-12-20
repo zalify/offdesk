@@ -27,8 +27,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Test CI routing
-        run: node --test scripts/ci/changed-scope.test.mjs
+      - name: Test CI routing, the release lines and the binaries manifest
+        run: node --test scripts/ci/changed-scope.test.mjs scripts/release-line.test.mjs scripts/release-binaries/manifest.test.mjs
       - name: Classify changed paths
         id: scope
         run: node scripts/ci/changed-scope.mjs

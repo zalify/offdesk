@@ -43,7 +43,9 @@ const FALLBACK_RELEASE: CloudUnifiedAppRelease = {
   version: null,
   tag: null,
   releasedAt: null,
-  releaseUrl: "https://github.com/zalify/Offdesk/releases/latest",
+  // GitHub's "Latest" is the Hub-only release; offdesk.dev/desktop is the
+  // newest release that has the apps.
+  releaseUrl: "https://offdesk.dev/desktop",
   iosTestFlightUrl: "https://testflight.apple.com/join/rV4ktaGv",
   fallback: true,
   files: {

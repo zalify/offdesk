@@ -1,13 +1,19 @@
 name: Release
 
-# One release per version. Pushing a vX.Y.Z tag builds every component from
-# that commit — the Hub, node and CLI, the desktop app, the Android APKs and
-# the iOS app — into one draft release, and publishes it as Latest once all
-# of them are there. docs/releasing.md is the process around it.
+# The Hub line. Pushing a vX.Y.Z tag builds the Hub, node and CLI from that
+# commit (build.yml: four platforms, the Hub with the web UI built in, the
+# macOS binaries Developer ID signed and notarized) into a draft release,
+# signs the manifest of their hashes (offdesk-binaries.json), publishes it
+# as Latest once every file is there and checks out, and copies it to
+# offdesk.dev. The version is Cargo.toml's [workspace.package] version.
 #
-# Dispatch it with an existing tag to rebuild that tag's draft: everything,
-# or one component whose build failed (the others keep the assets already
-# on the draft). A tag whose release is already published is refused.
+# The apps (desktop, Android, iOS) are the shell line: shell-vX.Y.Z tags,
+# release-shell.yml. This workflow never builds them and never touches
+# desktop-latest or the app-vX.Y.Z copies. docs/releasing.md is the process
+# around both.
+#
+# Dispatch it with an existing vX.Y.Z tag to rebuild that tag's draft (after a
+# failed build). A tag whose release is already published is refused.
 
 on:
   push:
@@ -16,14 +22,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing vX.Y.Z tag whose draft release to build"
+        description: "Existing vX.Y.Z tag whose draft Hub release to build"
         required: true
         type: string
-      components:
-        description: "What to build; the rest keep the assets already on the draft"
-        type: choice
-        options: [all, hub, desktop, android, ios]
-        default: all
 
 permissions:
   contents: read
@@ -40,7 +41,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      version: ${{ steps.tag.outputs.version }}
+      version: ${{ steps.check.outputs.version }}
       release_id: ${{ steps.release.outputs.id }}
     steps:
       - name: Read the tag
@@ -50,85 +51,55 @@ jobs:
         run: |
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'$tag' is not a vX.Y.Z release tag"
+            echo "::error::'$tag' is not a vX.Y.Z Hub release tag (the apps are released with shell-vX.Y.Z by release-shell.yml)"
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
-      # The tag's own commit, also on a dispatch from a branch. Fails here
+      # The workflow's own commit, for scripts/release-line.mjs (a tag from
+      # before the lines split has none), then the tag's commit beside it,
+      # whose version files and release notes count. That checkout fails
       # when the tag does not exist.
+      - uses: actions/checkout@v6
       - uses: actions/checkout@v6
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: tagged
 
-      - name: Check the tag matches the app and the Cargo workspace
+      # Only the Cargo workspace version: tauri.conf.json is the shell
+      # line's and moves on its own.
+      - name: Check the tag matches the Cargo workspace version
+        id: check
+        working-directory: tagged
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-          VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          app=$(jq -r .version packages/desktop/src-tauri/tauri.conf.json)
-          workspace=$(awk '
-            /^\[workspace\.package\]/ { inside = 1; next }
-            /^\[/ { inside = 0 }
-            inside && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }
-          ' Cargo.toml)
-          echo "tag $TAG, tauri.conf.json $app, Cargo workspace $workspace"
-          ok=1
-          if [ "$app" != "$VERSION" ]; then
-            echo "::error file=packages/desktop/src-tauri/tauri.conf.json::version is $app; the tag $TAG needs $VERSION"
-            ok=0
-          fi
-          if [ "$workspace" != "$VERSION" ]; then
-            echo "::error file=Cargo.toml::[workspace.package] version is $workspace; the tag $TAG needs $VERSION"
-            ok=0
-          fi
-          [ "$ok" = 1 ]
+          out=$(node ../scripts/release-line.mjs prepare "$TAG")
+          echo "$out"
+          echo "$out" >> "$GITHUB_OUTPUT"
 
       - name: Create the draft release if missing
         id: release
+        working-directory: tagged
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.tag.outputs.tag }}
-          VERSION: ${{ steps.tag.outputs.version }}
+          NAME: ${{ steps.check.outputs.name }}
         run: |
           # The listing includes drafts, which /releases/tags/<tag> does not.
-          found=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$TAG\") | {id, draft}]")
+          releases="$RUNNER_TEMP/releases.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases"
+          found=$(jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag) | {id, draft}]' "$releases")
           case "$(jq length <<<"$found")" in
             0)
-              notes_doc=""
-              for doc in docs/releases/*-"$VERSION".md; do
-                if [ -e "$doc" ]; then notes_doc="$doc"; break; fi
-              done
+              # Updaters only ever move up: refuse a version at or below one
+              # this line already published.
+              node ../scripts/release-line.mjs check-order "$TAG" "$releases"
               notes="$RUNNER_TEMP/notes.md"
-              cat > "$notes" <<'EOF'
-          Offdesk __TAG__: every component at __VERSION__, built from the same commit.
-
-          | Component | Assets |
-          |---|---|
-          | Hub, node and CLI — Linux and macOS, x64 and arm64 | `offdesk-<os>-<arch>`, `offdesk-node-<os>-<arch>`, `offdesk-hub-<os>-<arch>` (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`) |
-          | Desktop app — macOS (universal) | `Offdesk___VERSION___universal.dmg`; updater: `Offdesk_universal.app.tar.gz` |
-          | Desktop app — Windows | `Offdesk.Dev___VERSION___x64_en-US.msi`, `Offdesk.Dev___VERSION___x64-setup.exe` |
-          | Desktop app — Linux | `Offdesk.Dev___VERSION___amd64.AppImage`, `Offdesk.Dev___VERSION___amd64.deb`, `Offdesk.Dev-__VERSION__-1.x86_64.rpm` |
-          | Desktop updater | `latest.json` and the `.sig` beside each updater bundle |
-          | Android | `offdesk-__VERSION__-arm64-v8a.apk` (modern phones), `offdesk-__VERSION__-x86_64.apk`, `offdesk-__VERSION__-universal.apk` (any phone, larger) |
-          | iOS | `offdesk-__VERSION__.ipa` — install from TestFlight; the .ipa is the same build, for the record |
-
-          Install the Hub, node and CLI:
-
-          ```sh
-          curl -fsSL https://offdesk.dev/install | sh
-          ```
-          EOF
-              sed -i "s/__TAG__/$TAG/g; s/__VERSION__/$VERSION/g" "$notes"
-              if [ -n "$notes_doc" ]; then
-                printf '\nWhat changed: [%s](https://github.com/%s/blob/%s/%s)\n' \
-                  "$notes_doc" "$GITHUB_REPOSITORY" "$TAG" "$notes_doc" >> "$notes"
-              fi
+              node ../scripts/release-line.mjs notes "$TAG" > "$notes"
               id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
                 -f tag_name="$TAG" \
-                -f name="Offdesk $TAG" \
+                -f name="$NAME" \
                 -F body=@"$notes" \
                 -F draft=true \
                 --jq .id)
@@ -149,11 +120,9 @@ jobs:
           esac
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
-  # The four builds run in parallel, each uploading its assets into the draft.
   hub:
     name: Hub, node and CLI
     needs: prepare
-    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'hub' }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
@@ -161,50 +130,14 @@ jobs:
       contents: write
     secrets: inherit
 
-  desktop:
-    name: Desktop
-    needs: prepare
-    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'desktop' }}
-    uses: ./.github/workflows/desktop.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-      release_id: ${{ needs.prepare.outputs.release_id }}
-    permissions:
-      contents: write
-    secrets: inherit
-
-  android:
-    name: Android
-    needs: prepare
-    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'android' }}
-    uses: ./.github/workflows/mobile-android.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-    permissions:
-      contents: write
-    secrets: inherit
-
-  ios:
-    name: iOS
-    needs: prepare
-    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'ios' }}
-    uses: ./.github/workflows/mobile-ios.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-    permissions:
-      contents: write
-    secrets: inherit
-
-  publish:
-    name: Publish the release
-    needs: [prepare, hub, desktop, android, ios]
-    # Builds left out of a dispatch are skipped; any that failed or were
-    # cancelled leave the release a draft.
-    if: >-
-      ${{ !cancelled()
-      && needs.prepare.result == 'success'
-      && !contains(needs.*.result, 'failure')
-      && !contains(needs.*.result, 'cancelled') }}
+  # offdesk-binaries.json: the SHA-256 and size of every binary as it is on
+  # the draft (after signing and notarization: those change the bytes),
+  # signed with the Web UI release key. A Hub updating itself checks what it
+  # downloads against it, from offdesk.dev or GitHub alike
+  # (crates/hub/src/managed_update.rs). The key never leaves the one step.
+  manifest:
+    name: Sign the binaries' manifest
+    needs: [prepare, hub]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -214,146 +147,97 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
-      # The draft must hold every component before anyone can download it:
-      # a dispatch that rebuilt one component relies on the rest being
-      # there, and the desktop matrix jobs each rewrite latest.json.
-      - name: Check every component is on the draft
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # By asset id: a draft has no /releases/download/<tag>/ links yet.
+      - name: Download the binaries from the draft
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
-          mapfile -t assets < <(jq -r '.[].name' "$RUNNER_TEMP/assets.json")
-          printf '%s\n' "${assets[@]}"
-          missing=0
-          has() {
-            for asset in "${assets[@]}"; do [ "$asset" = "$1" ] && return 0; done
-            echo "::error::$TAG has no $1"
-            missing=1
-          }
-          has_suffix() {
-            for asset in "${assets[@]}"; do [[ "$asset" == *"$1" ]] && return 0; done
-            echo "::error::$TAG has no asset ending in $1"
-            missing=1
-          }
-          for binary in offdesk offdesk-node offdesk-hub; do
-            for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
-              has "$binary-$platform"
-            done
-          done
-          for suffix in _universal.dmg _universal.app.tar.gz _universal.app.tar.gz.sig \
-            _x64_en-US.msi _x64_en-US.msi.sig _x64-setup.exe _x64-setup.exe.sig \
-            _amd64.AppImage _amd64.AppImage.sig _amd64.deb _amd64.deb.sig \
-            .x86_64.rpm .x86_64.rpm.sig; do
-            has_suffix "$suffix"
-          done
-          has latest.json
-          for abi in arm64-v8a x86_64 universal; do
-            has "offdesk-$VERSION-$abi.apk"
-          done
-          has "offdesk-$VERSION.ipa"
+          mkdir -p "$RUNNER_TEMP/bin"
+          jq -r '.[] | select(.name | test("^offdesk(-hub|-node)?-(darwin|linux)-(arm64|x64)$")) | "\(.id) \(.name)"' "$RUNNER_TEMP/assets.json" \
+            | while read -r id name; do
+                gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/bin/$name"
+              done
+          ls -l "$RUNNER_TEMP/bin"
 
-          # latest.json is what installed desktop apps update from: this
-          # version, every desktop platform, and links into this release
-          # by its tag (a draft's own links say untagged-… and die when it
-          # is published).
-          asset_id=$(jq -r '.[] | select(.name == "latest.json") | .id' "$RUNNER_TEMP/assets.json")
-          if [ -n "$asset_id" ]; then
-            gh api -H "Accept: application/octet-stream" \
-              "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$RUNNER_TEMP/latest.json"
-            prefix="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/"
-            if ! jq -e --arg version "$VERSION" --arg prefix "$prefix" '
-              .version == $version
-              and ((["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"] - (.platforms | keys)) | length == 0)
-              and ([.platforms[].url | startswith($prefix)] | all)
-            ' "$RUNNER_TEMP/latest.json" > /dev/null; then
-              echo "::error::latest.json does not name $VERSION, every desktop platform and links under $prefix"
-              jq '{version, platforms: (.platforms | map_values(.url))}' "$RUNNER_TEMP/latest.json"
-              missing=1
-            fi
-            while read -r url; do
-              has "${url##*/}"
-            done < <(jq -r '.platforms[].url' "$RUNNER_TEMP/latest.json" | sort -u)
+      - name: Sign offdesk-binaries.json
+        env:
+          OFFDESK_UI_SIGNING_KEY: ${{ secrets.OFFDESK_UI_SIGNING_KEY }}
+        run: |
+          if [ -z "$OFFDESK_UI_SIGNING_KEY" ]; then
+            echo "::error::The OFFDESK_UI_SIGNING_KEY secret is required to sign the binaries' manifest."
+            exit 1
           fi
-          [ "$missing" = 0 ]
+          node scripts/release-binaries/manifest.mjs "$VERSION" "$RUNNER_TEMP/bin" > offdesk-binaries.json
 
-      - name: Publish as Latest
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      # Against the public key the apps and the Hub are built with, and the
+      # listing the binaries were downloaded from.
+      - name: Check the manifest
+        env:
+          OFFDESK_RELEASE_PUBLIC_KEY: ${{ vars.OFFDESK_UI_PUBLIC_KEY }}
+        run: node scripts/release-line.mjs check-manifest "$TAG" "$RUNNER_TEMP/assets.json" offdesk-binaries.json
 
-  # The steps after publishing say when they run: by default a job is skipped when
-  # any job before it was, as the other components are when one is rebuilt.
-  updater-channel:
-    name: Point desktop-latest at this release
-    needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    uses: ./.github/workflows/desktop-updater-channel.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
-    # The Cloudflare token, for the copy on offdesk.dev.
-    secrets: inherit
-    permissions:
-      contents: write
+      - name: Upload it to the draft
+        run: gh release upload "$TAG" offdesk-binaries.json --repo "$GITHUB_REPOSITORY" --clobber
 
-  # TRANSITIONAL — delete this job once Android installs are on an app whose
-  # updater reads vX.Y.Z releases (docs/releasing.md says when). Android apps
-  # up to 0.9.x only look for app-vX.Y.Z releases, so they get a copy of this
-  # release's APKs under that tag: published, never Latest.
-  android-legacy-release:
-    name: Copy the APKs to app-vX.Y.Z for Android apps up to 0.9.x
-    needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+  publish:
+    name: Publish the release
+    needs: [prepare, hub, manifest]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.prepare.outputs.tag }}
-      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ needs.prepare.outputs.tag }}
 
-      - name: Publish app-v${{ needs.prepare.outputs.version }} with the same APKs
+      # The installer takes the CLI, node and hub from one release: all
+      # twelve binaries must be there before anyone can download it, with
+      # the signed manifest that still matches every one of them.
+      - name: Check every binary and the manifest on the draft
+        env:
+          OFFDESK_RELEASE_PUBLIC_KEY: ${{ vars.OFFDESK_UI_PUBLIC_KEY }}
         run: |
-          legacy="app-v$VERSION"
-          dir="$RUNNER_TEMP/apks"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "offdesk-$VERSION-*.apk" --dir "$dir"
-          ls -l "$dir"
-          if gh release view "$legacy" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$legacy" "$dir"/*.apk --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$legacy" "$dir"/*.apk \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$(git rev-parse HEAD)" \
-              --latest=false \
-              --title "Offdesk Android $VERSION (for Android apps up to 0.9.x)" \
-              --notes "This release exists only so Android apps up to 0.9.x, whose updater looks for app-v* releases, can find this update. The full release, with every platform, is [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)."
+          assets="$RUNNER_TEMP/assets.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$assets"
+          manifest="$RUNNER_TEMP/offdesk-binaries.json"
+          id=$(jq -r '.[] | select(.name == "offdesk-binaries.json") | .id' "$assets")
+          if [ -n "$id" ]; then
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$manifest"
           fi
+          node scripts/release-line.mjs check-assets "$TAG" "$assets" "$manifest"
+
+      # Latest is what the installer, the Hub's "newer release" check and
+      # GitHub's /releases/latest follow; shell releases never take it.
+      - name: Publish as Latest
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   # offdesk.dev mirrors the releases for places where github.com is
-  # unreliable (mainland China). updater-channel copied vX.Y.Z already; the
-  # transitional app-vX.Y.Z copy comes here, then the listing the Android
-  # updater, the iPhone notice, the Hub and the installer read first
-  # (updates/releases.json) is written again with both. Without the
+  # unreliable (mainland China): the binaries, then the listing the Hub and
+  # the installer read first (updates/releases.json). Without the
   # CLOUDFLARE_API_TOKEN secret this warns and skips.
   mirror:
     name: Mirror the release to offdesk.dev
-    needs: [prepare, updater-channel, android-legacy-release]
-    if: ${{ !cancelled() && needs.updater-channel.result == 'success' && needs.android-legacy-release.result == 'success' }}
+    needs: [prepare, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.prepare.outputs.tag }}
-      VERSION: ${{ needs.prepare.outputs.version }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
+      # The script from the commit that runs this workflow, as
+      # desktop-updater-channel.yml does: a tag older than the mirror has none.
       - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ needs.prepare.outputs.tag }}
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Copy the files and write the release listing
-        run: node scripts/mirror-release.mjs "$TAG" "app-v$VERSION" --updates
+        run: node scripts/mirror-release.mjs "$TAG" --updates
