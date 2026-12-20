@@ -14,7 +14,11 @@ import {
   Paperclip,
   Send,
 } from "lucide-react";
-import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
+import type {
+  AgentRunInfo,
+  AgentRunRequest,
+  LocalAgentTaskRecord,
+} from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import { readFile, RemoteFileError } from "@/lib/api";
@@ -230,6 +234,23 @@ export function hasOpenTranscriptQuestion(
     }
   }
   return false;
+}
+
+/**
+ * The hub's request to show in the bottom card: one that is still open and
+ * that the transcript isn't already showing. A question the transcript has a
+ * card for is left to that card, which carries the option descriptions and
+ * multi-question asks (OFF-181); approvals and other requests always show.
+ */
+export function bottomWaitingRequest(
+  request: AgentRunRequest | null | undefined,
+  blocks: readonly ChatStreamBlock[],
+): AgentRunRequest | null {
+  if (!request || request.answer_sent_at_ms) return null;
+  if (request.kind === "question" && hasOpenTranscriptQuestion(blocks)) {
+    return null;
+  }
+  return request;
 }
 
 function formatClock(ms?: number): string {
@@ -990,18 +1011,10 @@ export function PrecisionChatPane({
     ],
   );
 
-  const transcriptAsksQuestion = useMemo(
-    () => hasOpenTranscriptQuestion(blocks),
-    [blocks],
+  const activeWaitingRequest = useMemo(
+    () => bottomWaitingRequest(waitingRun?.request, blocks),
+    [blocks, waitingRun?.request],
   );
-  const activeWaitingRequest =
-    waitingRun?.request &&
-    !waitingRun.request.answer_sent_at_ms &&
-    // The transcript's own card already shows this question, with the option
-    // descriptions and multi-question support: don't show it twice.
-    !(waitingRun.request.kind === "question" && transcriptAsksQuestion)
-      ? waitingRun.request
-      : null;
 
   const approvalPreview = useMemo(
     () =>
