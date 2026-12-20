@@ -32,6 +32,26 @@ export function latestMessageAt(
   return latest;
 }
 
+/**
+ * The time a batch of transcript messages moves its conversation to in the list, or
+ * 0 to leave it where it is. A real message's own time always counts (the list only
+ * moves forward, so the history of a conversation read before never moves it).
+ * "Now" stands in for a missing time only for messages that came after the history
+ * was loaded: opening a conversation never stamps it as just active. Messages of our
+ * own not yet confirmed by the agent were already counted when sent (OFF-177).
+ */
+export function transcriptActivityAt(
+  messages: readonly Pick<TerminalTranscriptMessage, "id" | "at_ms">[],
+  newSinceHistory: boolean,
+  now = Date.now(),
+): number {
+  const real = messages.filter((m) => !m.id.startsWith("optimistic-"));
+  if (real.length === 0) return 0;
+  const latest = latestMessageAt(real);
+  if (latest > 0) return latest;
+  return newSinceHistory ? now : 0;
+}
+
 /** Conversations still to read: on a machine, not read before, not tried this session. */
 export function backfillTargets(
   records: readonly Pick<LocalAgentTaskRecord, "id" | "machineId" | "updatedAt">[],
