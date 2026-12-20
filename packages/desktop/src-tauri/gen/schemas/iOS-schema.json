@@ -3675,58 +3675,22 @@
           "markdownDescription": "Denies the show command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the native iOS UITabBar plugin\n#### This default permission set includes:\n\n- `allow-set-state`\n- `allow-get-metrics`\n- `allow-get-capabilities`\n- `allow-open-composer`",
+          "description": "Default permissions for the Offdesk iOS shell plugin (MCP sign-in sheet)\n#### This default permission set includes:\n\n- `allow-open-auth-session`",
           "type": "string",
           "const": "offdesk-ios-tabbar:default",
-          "markdownDescription": "Default permissions for the native iOS UITabBar plugin\n#### This default permission set includes:\n\n- `allow-set-state`\n- `allow-get-metrics`\n- `allow-get-capabilities`\n- `allow-open-composer`"
+          "markdownDescription": "Default permissions for the Offdesk iOS shell plugin (MCP sign-in sheet)\n#### This default permission set includes:\n\n- `allow-open-auth-session`"
         },
         {
-          "description": "Enables the get_capabilities command without any pre-configured scope.",
+          "description": "Enables the open_auth_session command without any pre-configured scope.",
           "type": "string",
-          "const": "offdesk-ios-tabbar:allow-get-capabilities",
-          "markdownDescription": "Enables the get_capabilities command without any pre-configured scope."
+          "const": "offdesk-ios-tabbar:allow-open-auth-session",
+          "markdownDescription": "Enables the open_auth_session command without any pre-configured scope."
         },
         {
-          "description": "Enables the get_metrics command without any pre-configured scope.",
+          "description": "Denies the open_auth_session command without any pre-configured scope.",
           "type": "string",
-          "const": "offdesk-ios-tabbar:allow-get-metrics",
-          "markdownDescription": "Enables the get_metrics command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the open_composer command without any pre-configured scope.",
-          "type": "string",
-          "const": "offdesk-ios-tabbar:allow-open-composer",
-          "markdownDescription": "Enables the open_composer command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the set_state command without any pre-configured scope.",
-          "type": "string",
-          "const": "offdesk-ios-tabbar:allow-set-state",
-          "markdownDescription": "Enables the set_state command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the get_capabilities command without any pre-configured scope.",
-          "type": "string",
-          "const": "offdesk-ios-tabbar:deny-get-capabilities",
-          "markdownDescription": "Denies the get_capabilities command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the get_metrics command without any pre-configured scope.",
-          "type": "string",
-          "const": "offdesk-ios-tabbar:deny-get-metrics",
-          "markdownDescription": "Denies the get_metrics command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the open_composer command without any pre-configured scope.",
-          "type": "string",
-          "const": "offdesk-ios-tabbar:deny-open-composer",
-          "markdownDescription": "Denies the open_composer command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the set_state command without any pre-configured scope.",
-          "type": "string",
-          "const": "offdesk-ios-tabbar:deny-set-state",
-          "markdownDescription": "Denies the set_state command without any pre-configured scope."
+          "const": "offdesk-ios-tabbar:deny-open-auth-session",
+          "markdownDescription": "Denies the open_auth_session command without any pre-configured scope."
         },
         {
           "description": "This permission set allows opening `mailto:`, `tel:`, `https://` and `http://` urls using their default application\nas well as reveal file in directories using default file explorer\n#### This default permission set includes:\n\n- `allow-open-url`\n- `allow-reveal-item-in-dir`\n- `allow-default-urls`",

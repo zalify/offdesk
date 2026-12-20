@@ -110,7 +110,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { useSuppressNativeIosTabBar } from "@/lib/iosTabBar";
 
 export interface DialogProps {
   open: boolean;
@@ -144,8 +143,6 @@ export function Dialog({
   "aria-label": ariaLabel,
   "data-testid": dataTestId,
 }: DialogProps): React.ReactElement {
-  useSuppressNativeIosTabBar(open);
-
   return (
     <CossDialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
@@ -163,14 +160,12 @@ export function Dialog({
 export function Sheet(
   props: React.ComponentProps<typeof CossSheet>,
 ): React.ReactElement {
-  useSuppressNativeIosTabBar(Boolean(props.open));
   return <CossSheet {...props} />;
 }
 
 export function CommandDialog(
   props: React.ComponentProps<typeof CossCommandDialog>,
 ): React.ReactElement {
-  useSuppressNativeIosTabBar(Boolean(props.open));
   return <CossCommandDialog {...props} />;
 }
 
