@@ -127,6 +127,8 @@ export interface PrecisionWorkbenchProps {
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
   orgName?: string;
+  /** Show the org layer (组织): only in two or more Cloud orgs (see orgLayer.ts). */
+  orgLayer?: boolean;
   orgLogo?: string | null;
   onRenameOrg?: (nextName: string) => void;
   onUploadOrgLogo?: (file: File) => Promise<void>;
@@ -338,6 +340,7 @@ export function PrecisionWorkbench({
   spaces,
   unifiedSpaces = [],
   orgName,
+  orgLayer = false,
   orgLogo,
   onRenameOrg,
   onUploadOrgLogo,
@@ -888,7 +891,7 @@ export function PrecisionWorkbench({
             }
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
-              {orgLogo ? (
+              {orgLayer && orgLogo ? (
                 <WorkspaceSquareLogo
                   kind="org"
                   name={orgName || t("tasks.all")}
@@ -897,7 +900,7 @@ export function PrecisionWorkbench({
                   className="size-4 rounded-[4px]"
                 />
               ) : null}
-              <span className="truncate">{orgName || t("tasks.all")}</span>
+              <span className="truncate">{(orgLayer && orgName) || t("tasks.all")}</span>
             </span>
           </NavRow>
           <NavRow
@@ -1352,6 +1355,7 @@ export function PrecisionWorkbench({
           spaces={spaces}
           unifiedSpaces={unifiedSpaces}
           orgName={orgName}
+          orgLayer={orgLayer}
           orgLogo={orgLogo}
           onRenameOrg={onRenameOrg}
           onUploadOrgLogo={onUploadOrgLogo}
@@ -1405,6 +1409,7 @@ export function PrecisionWorkbench({
         spaces={spaces}
         unifiedSpaces={unifiedSpaces}
         orgName={orgName}
+        orgLayer={orgLayer}
         orgLogo={orgLogo}
         onRenameOrg={onRenameOrg}
         onUploadOrgLogo={onUploadOrgLogo}

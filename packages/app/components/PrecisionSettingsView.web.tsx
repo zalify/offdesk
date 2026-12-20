@@ -60,6 +60,7 @@ import {
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
+import { distinctOrgs, showsOrgLayer } from "@/lib/orgLayer";
 import {
   settingsSectionForCloudPath,
   visibleSettingsGroups,
@@ -102,7 +103,7 @@ const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
 };
 
 /**
- * Settings in four groups: 账户 and 组织 and Space come from Offdesk Cloud (the same
+ * Settings in four groups: 账户 and 组织 (only in two or more orgs) and Space come from Offdesk Cloud (the same
  * pages as the website, signed in with the app's token); 这台设备 is the Hub and this
  * device. Wide: the groups on the left, the page on the right. Narrow (phone): the
  * list, and a page with a back button.
@@ -169,6 +170,9 @@ export function PrecisionSettingsView({
     teams[0] ??
     null;
   const org = team?.org ?? teams.find((t) => t.org)?.org ?? null;
+  // 组织 shows only for someone in two or more orgs: with one, Spaces sit under the account
+  const orgs = useMemo(() => distinctOrgs(teams), [teams]);
+  const orgLayer = showsOrgLayer(orgs.length);
   const orgTeams = useMemo(
     () => (org ? teams.filter((t) => t.org?.id === org.id) : teams),
     [org, teams],
@@ -209,7 +213,7 @@ export function PrecisionSettingsView({
 
   const groups = visibleSettingsGroups({
     signedIn,
-    hasOrg: Boolean(org),
+    orgCount: orgs.length,
     hasTeam: Boolean(team),
     invitations: invitations.length,
     localSpace: Boolean(localSpace),
@@ -429,6 +433,34 @@ export function PrecisionSettingsView({
       </Select>
     ) : null;
 
+  const orgPicker =
+    orgLayer && org ? (
+      <Select
+        value={org.id}
+        items={Object.fromEntries(orgs.map((o) => [o.id, o.name]))}
+        onValueChange={(id) => {
+          if (typeof id !== "string") return;
+          const first = teams.find((t) => t.org?.id === id);
+          if (first) setPickedTeamId(first.id);
+        }}
+      >
+        <SelectTrigger
+          size="sm"
+          className="h-7 w-full min-w-0"
+          data-testid="precision-settings-org-picker"
+        >
+          <SelectValue>{org.name}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          {orgs.map((o) => (
+            <SelectItem key={o.id} value={o.id}>
+              {o.name}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    ) : null;
+
   const nav = (
     <nav
       className="flex flex-col gap-4"
@@ -439,7 +471,7 @@ export function PrecisionSettingsView({
         <div key={group.key} className="flex flex-col gap-0.5">
           <div className="flex items-center gap-2 px-2.5 pb-1">
             <span className="text-[11.5px] font-medium text-foreground-muted">
-              {group.key === "org" && org
+              {group.key === "org" && org && !orgPicker
                 ? org.name
                 : group.key === "space" && localSpace
                   ? localSpace.name
@@ -456,6 +488,8 @@ export function PrecisionSettingsView({
             </div>
           ) : group.key === "space" && teamPicker ? (
             <div className="px-1.5 pb-1">{teamPicker}</div>
+          ) : group.key === "org" && orgPicker ? (
+            <div className="px-1.5 pb-1">{orgPicker}</div>
           ) : null}
           {group.sections.map((key) => (
             <NavRow

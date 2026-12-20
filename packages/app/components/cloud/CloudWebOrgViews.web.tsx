@@ -669,7 +669,7 @@ export function CloudWebTeamMembersView({
           <CardFrameHeader>
             <CardFrameTitle>{isZh ? "邀请或添加成员" : "Invite or add people"}</CardFrameTitle>
             <CardFrameDescription>
-              {isZh ? "输入邮箱发送邀请链接，或输入组织内用户名直接加入。" : "Enter an email to send an invite, or an org username to add immediately."}
+              {isZh ? "输入邮箱发送邀请链接，或输入用户名直接加入。" : "Enter an email to send an invite, or a username to add them right away."}
             </CardFrameDescription>
           </CardFrameHeader>
           <CardPanel className="p-4">

@@ -125,6 +125,7 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { createSharedBotsApi } from "@/lib/sharedBotsCloudApi";
+import { showsOrgLayer } from "@/lib/orgLayer";
 import { CloudWebSharedBotView, CloudWebSharedBotsSection } from "./CloudWebSharedBotViews.web";
 
 type CloudNavView = "needs-you" | "tasks" | "docs" | "computers";
@@ -207,6 +208,8 @@ export function CloudWebShell() {
     }
     return Array.from(seen.values());
   }, [teams]);
+  // 组织 only for someone in two or more orgs: with one, nothing names the org
+  const orgLayer = showsOrgLayer(uniqueOrgs.length);
 
   const loadWorkspaceData = useCallback(
     async (teamId: string | null) => {
@@ -571,7 +574,7 @@ export function CloudWebShell() {
             {activeTeamName}
           </div>
           <div className="truncate text-[11px] leading-tight text-muted-foreground">
-            {activeTeam?.org?.name ?? "Offdesk Cloud"}
+            {(orgLayer && activeTeam?.org?.name) || "Offdesk Cloud"}
           </div>
         </div>
         <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -595,7 +598,7 @@ export function CloudWebShell() {
           >
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium">{team.name}</div>
-              {team.org?.name && (
+              {orgLayer && team.org?.name && (
                 <div className="truncate text-[11px] text-muted-foreground">{team.org.name}</div>
               )}
             </div>
@@ -605,7 +608,7 @@ export function CloudWebShell() {
             </div>
           </UnstyledAction>
         ))}
-        {uniqueOrgs.length > 0 && (
+        {orgLayer && (
           <>
             <Separator className="my-1.5" />
             <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
@@ -673,7 +676,7 @@ export function CloudWebShell() {
           </NavRow>
         </div>
 
-        {uniqueOrgs.length > 0 && (
+        {orgLayer && (
           <div className="space-y-0.5">
             <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
               {isZh ? "组织管理" : "Organization"}
@@ -963,8 +966,8 @@ export function CloudWebShell() {
               { path: "/settings/notifications", label: isZh ? "通知" : "Alerts", active: route.kind === "notifications" },
               { path: "/settings/agents", label: "MCP", active: route.kind === "mcp" },
               { path: "/settings/api-keys", label: "API", active: route.kind === "api-keys" },
-              ...(uniqueOrgs[0]
-                ? [{ path: `/${uniqueOrgs[0].slug}/people`, label: isZh ? "组织" : "Org", active: route.kind === "org-people" || route.kind === "org-settings" }]
+              ...(orgLayer && uniqueOrgs[0]
+                ? [{ path: `/${activeOrgSlug ?? uniqueOrgs[0].slug}/people`, label: isZh ? "组织" : "Org", active: route.kind === "org-people" || route.kind === "org-settings" }]
                 : []),
             ].map((tab) => (
               <Button
