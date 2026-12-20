@@ -254,7 +254,9 @@ export function usePrecisionTranscripts({
           latestIncomingAtMs = m.at_ms;
         }
       }
-      if (hasRealMessage && historyLoaded) {
+      // A message's own time is always safe to record (it only moves the thread
+      // forward). "Now" stands in for a missing time only once the history is loaded.
+      if (hasRealMessage && (historyLoaded || latestIncomingAtMs > 0)) {
         recordLastTranscriptMessageAt(
           terminalId,
           latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
@@ -359,7 +361,9 @@ export function usePrecisionTranscripts({
         }
         // Only messages after the loaded tail are new. Opening a conversation
         // loads its history, and that alone mustn't move it in the list (OFF-177).
-        if (res.messages.length > 0 && !needsFullHistory) {
+        // Real message times are recorded either way (forward only); "now" stands in
+        // for a missing time only for messages after the loaded history.
+        if (res.messages.length > 0) {
           let latestIncomingAtMs = 0;
           for (const m of res.messages) {
             if (
@@ -370,10 +374,12 @@ export function usePrecisionTranscripts({
               latestIncomingAtMs = m.at_ms;
             }
           }
-          recordLastTranscriptMessageAt(
-            thread.id,
-            latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
-          );
+          if (latestIncomingAtMs > 0 || !needsFullHistory) {
+            recordLastTranscriptMessageAt(
+              thread.id,
+              latestIncomingAtMs > 0 ? latestIncomingAtMs : Date.now(),
+            );
+          }
         }
         if (res.messages.length > 0) {
           setTranscriptsByThread((prev) => {

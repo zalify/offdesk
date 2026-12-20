@@ -137,6 +137,11 @@ export function recordLastTranscriptMessageAt(
   }
 }
 
+/** The last real message time this app has seen for a thread, if any. */
+export function lastTranscriptMessageAt(threadId: string): number | undefined {
+  return lastTranscriptMsgAtCache.get(threadId);
+}
+
 export function subscribeLastTranscriptMessageAt(
   listener: (threadId: string, atMs: number) => void,
 ): () => void {
