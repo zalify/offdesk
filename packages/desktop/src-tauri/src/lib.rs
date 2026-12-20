@@ -68,7 +68,8 @@ pub fn run() {
         .plugin(tauri_plugin_offdesk_keystore::init())
         .plugin(tauri_plugin_offdesk_android_updater::init())
         .plugin(tauri_plugin_offdesk_android_downloads::init())
-        .plugin(tauri_plugin_offdesk_android_file_preview::init());
+        .plugin(tauri_plugin_offdesk_android_file_preview::init())
+        .plugin(tauri_plugin_offdesk_android_keepalive::init());
 
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(tauri_plugin_offdesk_ios_tabbar::init());
@@ -134,7 +135,10 @@ pub fn run() {
                     for url in event.urls() {
                         let raw = url.as_str();
                         if raw.starts_with("dev.offdesk.odk:") {
-                            let _ = handle.emit("cloud-oauth-callback", raw.to_string());
+                            // The MCP sign-in page's way back only brings the app forward
+                            if !mcp_relay::is_return_link(raw) {
+                                let _ = handle.emit("cloud-oauth-callback", raw.to_string());
+                            }
                             #[cfg(desktop)]
                             if let Some(win) = handle.get_webview_window("main") {
                                 let _ = win.show();

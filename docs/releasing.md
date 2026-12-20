@@ -36,7 +36,7 @@ link, and the interface as browsers see it from a Hub (built into
   Windows bundling), its native iOS and Android projects (`src-tauri/gen/apple`,
   `src-tauri/gen/android`, `Info.ios.plist`), and the shell's own Tauri plugins
   (`android-updater`, `android-downloads`, `android-file-preview`,
-  `ios-tabbar`, `keystore`);
+  `android-keepalive`, `ios-tabbar`, `keystore`);
 - the workspace crates the shell compiles in, the path dependencies of
   `packages/desktop/src-tauri/Cargo.toml`: `crates/secure` and
   `crates/ui-updates` (the Hub links `crates/secure` too, so a change there
