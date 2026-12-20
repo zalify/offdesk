@@ -118,7 +118,7 @@ export function PrecisionLiveChatHeader({
       {!hideHeader ? (
         <div
           data-tauri-drag-region={tauriDesktop ? true : undefined}
-          className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-4"
+          className="@container/chathead flex h-12 shrink-0 select-none items-center justify-between gap-2 px-4"
           style={
             tauriDesktop
               ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
@@ -311,6 +311,7 @@ export function PrecisionLiveChatHeader({
                 variant="outline"
                 size="sm"
                 data-testid="precision-header-branch-btn"
+                aria-label={isZh ? "支线" : "Side chat"}
                 onClick={() => onBranchThread(activeThread)}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 title={
@@ -320,7 +321,7 @@ export function PrecisionLiveChatHeader({
                 }
               >
                 <GitBranch size={13} strokeWidth={1.8} />
-                <span>{isZh ? "支线" : "Side chat"}</span>
+                <span className="hidden @4xl/chathead:inline">{isZh ? "支线" : "Side chat"}</span>
               </Button>
             ) : null}
 
@@ -329,6 +330,7 @@ export function PrecisionLiveChatHeader({
                 variant="outline"
                 size="sm"
                 data-testid="precision-header-switch-runtime-btn"
+                aria-label={isZh ? "临时切换引擎" : "Switch engine"}
                 onClick={() => onSwitchThreadRuntime(activeThread)}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 title={
@@ -338,7 +340,7 @@ export function PrecisionLiveChatHeader({
                 }
               >
                 <ArrowLeftRight size={13} strokeWidth={1.8} />
-                <span>
+                <span className="hidden @4xl/chathead:inline">
                   {activeThread.agentKind && activeThread.agentKind !== "terminal"
                     ? formatRuntimeDisplayName(activeThread.agentKind)
                     : isZh
@@ -353,6 +355,7 @@ export function PrecisionLiveChatHeader({
                 variant="outline"
                 size="sm"
                 data-testid="precision-agent-dossier-btn"
+                aria-label={isZh ? "档案与记忆" : "Profile"}
                 onClick={() => onSelectStageTab("agent")}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 title={
@@ -360,13 +363,14 @@ export function PrecisionLiveChatHeader({
                 }
               >
                 <SlidersHorizontal size={13} strokeWidth={1.8} />
-                <span>{isZh ? "档案与记忆" : "Profile"}</span>
+                <span className="hidden @4xl/chathead:inline">{isZh ? "档案与记忆" : "Profile"}</span>
               </Button>
             ) : activeThread && onHandoffThread ? (
               <Button
                 variant="outline"
                 size="sm"
                 data-testid="precision-header-handoff-btn"
+                aria-label={isZh ? "交给 Agent" : "Hand off"}
                 onClick={() => onHandoffThread(activeThread)}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 title={
@@ -376,7 +380,7 @@ export function PrecisionLiveChatHeader({
                 }
               >
                 <UserCheck size={13} strokeWidth={1.8} />
-                <span>{isZh ? "交给 Agent" : "Hand off"}</span>
+                <span className="hidden @4xl/chathead:inline">{isZh ? "交给 Agent" : "Hand off"}</span>
               </Button>
             ) : null}
 

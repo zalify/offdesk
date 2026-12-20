@@ -645,6 +645,24 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const allFindings: LayoutFinding[] = [];
     allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
 
+    // A parent with derived conversations and an agent: the header buttons go icon-only so
+    // the title keeps its room (派生 N, 支线, engine, profile, terminal, panel)
+    const openParent = page.locator('[data-testid="precision-thread-origin-open-parent"]').first();
+    if (await openParent.isVisible().catch(() => false)) {
+      await openParent.click();
+      await page.waitForTimeout(300);
+      await expect(page.locator('[data-testid="precision-derived-threads-chip"]').first()).toBeVisible();
+      const titleCut = await page
+        .locator('[data-testid="precision-header-thread-title"]')
+        .first()
+        .evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(titleCut).toBe(false);
+      allFindings.push(...(await auditLayout(page, "foldable/derived-parent-header")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-derived-parent-header.png") });
+      }
+    }
+
     for (const nav of ["bots", "tasks", "files", "settings"] as const) {
       const btn = page.locator(`[data-testid="precision-nav-${nav}"]`).first();
       if (await btn.isVisible().catch(() => false)) {
