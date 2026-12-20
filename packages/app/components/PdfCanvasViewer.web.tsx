@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Loader2 } from "lucide-react";
 import {
   canvasOutputScale,
   isPasswordError,
   layoutPage,
+  pagesToRender,
   pdfAssetUrls,
   pixelRatio,
 } from "@/lib/pdfPreview";
@@ -41,16 +42,37 @@ interface PdfDocumentHandle {
   destroy?: () => Promise<void>;
 }
 
+/** Pages within this much of the visible area (one screen above and below) get a canvas. */
+const NEAR_VIEWPORT_MARGIN = "100% 0px";
+
+interface PageSize {
+  width: number;
+  height: number;
+}
+
+/** The nearest scrolling ancestor: the viewer itself, or the pane it sits in. */
+function findScrollRoot(el: HTMLElement): HTMLElement | null {
+  let node: HTMLElement | null = el;
+  while (node) {
+    const { overflowY } = window.getComputedStyle(node);
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
 function PdfPageCanvas({
   doc,
   pageNumber,
   containerWidth,
   zoom,
+  onBaseSize,
 }: {
   doc: PdfDocumentHandle;
   pageNumber: number;
   containerWidth: number;
   zoom: number;
+  onBaseSize: (pageNumber: number, size: PageSize) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -63,6 +85,10 @@ function PdfPageCanvas({
       const canvas = canvasRef.current;
       if (!canvas) return;
       const baseViewport = page.getViewport({ scale: 1 });
+      onBaseSize(pageNumber, {
+        width: baseViewport.width,
+        height: baseViewport.height,
+      });
       const layout = layoutPage(
         baseViewport.width,
         baseViewport.height,
@@ -99,7 +125,18 @@ function PdfPageCanvas({
         // Ignore cancel errors.
       }
     };
-  }, [doc, pageNumber, containerWidth, zoom]);
+  }, [doc, pageNumber, containerWidth, zoom, onBaseSize]);
+
+  // Zero the backing store when the page scrolls away: WebKit keeps a
+  // detached canvas's memory until GC, and that counts toward its cap.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    return () => {
+      if (!canvas) return;
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+  }, []);
 
   return (
     <canvas
@@ -117,10 +154,17 @@ export function PdfCanvasViewer({
   className,
 }: PdfCanvasViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const pageRefs = useRef(new Map<number, HTMLDivElement>());
   const [containerWidth, setContainerWidth] = useState(560);
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentHandle | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  // Page sizes in PDF units: page 1's stands in for pages not drawn yet.
+  const [firstPageSize, setFirstPageSize] = useState<PageSize | null>(null);
+  const [pageSizes, setPageSizes] = useState<Record<number, PageSize>>({});
+  const [nearViewport, setNearViewport] = useState<ReadonlySet<number>>(
+    () => new Set<number>(),
+  );
 
   useEffect(() => {
     const el = containerRef.current;
@@ -142,6 +186,9 @@ export function PdfCanvasViewer({
     setLoading(true);
     setError(null);
     setPdfDoc(null);
+    setFirstPageSize(null);
+    setPageSizes({});
+    setNearViewport(new Set<number>());
 
     void (async () => {
       try {
@@ -169,6 +216,9 @@ export function PdfCanvasViewer({
           void loadingTask.destroy().catch(() => {});
           return;
         }
+        const first = (await loaded.getPage(1)).getViewport({ scale: 1 });
+        if (cancelled) return;
+        setFirstPageSize({ width: first.width, height: first.height });
         setPdfDoc(loaded);
         onPageCount?.(loaded.numPages);
       } catch (err) {
@@ -195,12 +245,56 @@ export function PdfCanvasViewer({
     };
   }, [blobUrl, isZh, onPageCount]);
 
+  // Track which page slots are within a screen of the visible area. The
+  // root is whichever element scrolls (the viewer, or the pane around it),
+  // so the margin applies to that scroller and not the window.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!pdfDoc || !container || typeof IntersectionObserver === "undefined") {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setNearViewport((prev) => {
+          const next = new Set(prev);
+          for (const entry of entries) {
+            const page = Number((entry.target as HTMLElement).dataset.page);
+            if (entry.isIntersecting) next.add(page);
+            else next.delete(page);
+          }
+          return next;
+        });
+      },
+      { root: findScrollRoot(container), rootMargin: NEAR_VIEWPORT_MARGIN },
+    );
+    for (const el of pageRefs.current.values()) observer.observe(el);
+    return () => observer.disconnect();
+  }, [pdfDoc]);
+
+  const handleBaseSize = useCallback((pageNumber: number, size: PageSize) => {
+    setPageSizes((prev) => {
+      const old = prev[pageNumber];
+      if (old && old.width === size.width && old.height === size.height) return prev;
+      return { ...prev, [pageNumber]: size };
+    });
+  }, []);
+
+  const setPageRef = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
+    if (el) pageRefs.current.set(pageNumber, el);
+    else pageRefs.current.delete(pageNumber);
+  }, []);
+
   const pageNumbers = useMemo(() => {
     if (!pdfDoc) return [];
-    // Cap rendered pages to keep mobile memory bounded while still covering typical docs
-    const count = Math.min(pdfDoc.numPages, 50);
-    return Array.from({ length: count }, (_, idx) => idx + 1);
+    return Array.from({ length: pdfDoc.numPages }, (_, idx) => idx + 1);
   }, [pdfDoc]);
+
+  const rendered = useMemo(
+    () => new Set(pdfDoc ? pagesToRender(nearViewport, pdfDoc.numPages) : []),
+    [nearViewport, pdfDoc],
+  );
+
+  const fitWidth = Math.max(240, containerWidth - 24);
 
   return (
     <div
@@ -219,30 +313,46 @@ export function PdfCanvasViewer({
           <span>{error}</span>
         </div>
       ) : pdfDoc ? (
-        <>
-          {pageNumbers.map((n) => (
+        pageNumbers.map((n) => {
+          const size = pageSizes[n] ?? firstPageSize;
+          const slot = size
+            ? layoutPage(size.width, size.height, fitWidth, zoom)
+            : null;
+          return (
             <div key={n} className="flex flex-col items-center gap-1">
-              <PdfPageCanvas
-                doc={pdfDoc}
-                pageNumber={n}
-                containerWidth={containerWidth}
-                zoom={zoom}
-              />
+              <div
+                ref={(el) => setPageRef(n, el)}
+                data-page={n}
+                className="mx-auto"
+                style={
+                  slot
+                    ? {
+                        width: `${Math.floor(slot.cssWidth)}px`,
+                        height: `${Math.floor(slot.cssHeight)}px`,
+                      }
+                    : undefined
+                }
+              >
+                {rendered.has(n) ? (
+                  <PdfPageCanvas
+                    doc={pdfDoc}
+                    pageNumber={n}
+                    containerWidth={containerWidth}
+                    zoom={zoom}
+                    onBaseSize={handleBaseSize}
+                  />
+                ) : (
+                  <div className="h-full w-full rounded-md bg-white/60 shadow-sm" />
+                )}
+              </div>
               {pdfDoc.numPages > 1 ? (
                 <span className="font-mono text-[10px] text-foreground-muted">
                   {n} / {pdfDoc.numPages}
                 </span>
               ) : null}
             </div>
-          ))}
-          {pdfDoc.numPages > pageNumbers.length ? (
-            <div className="py-2 text-center text-xs text-foreground-muted">
-              {isZh
-                ? `仅预览前 ${pageNumbers.length} 页（共 ${pdfDoc.numPages} 页），完整内容请下载查看`
-                : `Showing first ${pageNumbers.length} of ${pdfDoc.numPages} pages. Download for full file.`}
-            </div>
-          ) : null}
-        </>
+          );
+        })
       ) : null}
     </div>
   );

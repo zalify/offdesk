@@ -40,6 +40,26 @@ describe("PdfCanvasViewer", () => {
   });
 });
 
+describe("PdfCanvasViewer draws only the pages near the viewport", () => {
+  const src = read("PdfCanvasViewer.web.tsx");
+
+  it("observes page slots against the scrolling ancestor", () => {
+    expect(src).toContain("new IntersectionObserver(");
+    expect(src).toContain("root: findScrollRoot(container)");
+    expect(src).toContain("pagesToRender(nearViewport, pdfDoc.numPages)");
+  });
+
+  it("mounts a canvas only for rendered pages and frees it on unmount", () => {
+    expect(src).toMatch(/rendered\.has\(n\) \? \(\s*<PdfPageCanvas/);
+    expect(src).toContain("canvas.width = 0;");
+  });
+
+  it("no longer caps the preview at the first 50 pages", () => {
+    expect(src).not.toContain("Math.min(pdfDoc.numPages, 50)");
+    expect(src).not.toContain("仅预览前");
+  });
+});
+
 describe("PDF previews render with pdf.js, never an iframe", () => {
   // Android WebView has no built-in PDF viewer: <iframe src={pdfBlob}> is a
   // blank pane there. Every PDF preview must go through PdfCanvasViewer.

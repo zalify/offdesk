@@ -73,3 +73,25 @@ export function isPasswordError(err: unknown): boolean {
     (err as { name?: string }).name === "PasswordException"
   );
 }
+
+/** Pages drawn before the IntersectionObserver reports (or where it's missing). */
+export const INITIAL_RENDERED_PAGES = 2;
+
+/**
+ * Which pages get a canvas: the ones near the viewport. Every other page is
+ * an empty placeholder of the same size, so a long PDF keeps only a few
+ * canvases in memory (iOS caps the total canvas memory of a page).
+ */
+export function pagesToRender(
+  nearViewport: ReadonlySet<number>,
+  numPages: number,
+): number[] {
+  const pages = [...nearViewport]
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= numPages)
+    .sort((a, b) => a - b);
+  if (pages.length > 0) return pages;
+  return Array.from(
+    { length: Math.min(numPages, INITIAL_RENDERED_PAGES) },
+    (_, i) => i + 1,
+  );
+}
