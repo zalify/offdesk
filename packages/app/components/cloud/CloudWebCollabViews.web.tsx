@@ -724,7 +724,7 @@ export function CloudWebTopicsView({
                   </Badge>
                 </div>
                 <CardFrameDescription>
-                  {topic.progress.docs} {isZh ? "篇文档" : "docs"} · {topic.visibility === "org" ? (isZh ? "全组织可见" : "Org-wide") : isZh ? "指定成员可见" : "Selected"}
+                  {topic.progress.docs} {isZh ? "篇文档" : "docs"} · {topic.visibility === "org" ? (isZh ? "所有成员可见" : "Everyone") : isZh ? "指定成员可见" : "Selected"}
                 </CardFrameDescription>
               </CardFrameHeader>
               <CardPanel className="flex flex-col justify-between gap-3 p-4">

@@ -4,27 +4,35 @@ import { settingsSectionForCloudPath, visibleSettingsGroups } from "./settingsSe
 
 describe("settings sections", () => {
   it("shows only the sign-in and this device while signed out of Cloud", () => {
-    expect(visibleSettingsGroups({ signedIn: false, hasOrg: true, hasTeam: true })).toEqual([
+    expect(visibleSettingsGroups({ signedIn: false, orgCount: 2, hasTeam: true })).toEqual([
       { key: "account", sections: ["account"] },
       { key: "device", sections: ["device", "mcp-servers"] },
     ]);
   });
 
   it("adds the org and the Space once there is one", () => {
-    const keys = (s: { signedIn: boolean; hasOrg: boolean; hasTeam: boolean }) =>
+    const keys = (s: { signedIn: boolean; orgCount: number; hasTeam: boolean }) =>
       visibleSettingsGroups(s).map((g) => g.key);
-    expect(keys({ signedIn: true, hasOrg: false, hasTeam: false })).toEqual(["account", "device"]);
-    expect(keys({ signedIn: true, hasOrg: true, hasTeam: true })).toEqual([
+    expect(keys({ signedIn: true, orgCount: 0, hasTeam: false })).toEqual(["account", "device"]);
+    expect(keys({ signedIn: true, orgCount: 2, hasTeam: true })).toEqual([
       "account",
       "org",
       "space",
       "device",
     ]);
     // Members first: it's what people come for
-    expect(visibleSettingsGroups({ signedIn: true, hasOrg: true, hasTeam: true })[2]?.sections).toEqual([
+    expect(visibleSettingsGroups({ signedIn: true, orgCount: 2, hasTeam: true })[2]?.sections).toEqual([
       "space-members",
       "space",
     ]);
+  });
+
+  it("shows 组织 only for someone in two or more orgs", () => {
+    const keys = (orgCount: number) =>
+      visibleSettingsGroups({ signedIn: true, orgCount, hasTeam: true }).map((g) => g.key);
+    expect(keys(0)).toEqual(["account", "space", "device"]);
+    expect(keys(1)).toEqual(["account", "space", "device"]);
+    expect(keys(2)).toEqual(["account", "org", "space", "device"]);
   });
 
   it("maps the website's links to pages in Settings", () => {
@@ -38,16 +46,16 @@ describe("settings sections", () => {
     expect(settingsSectionForCloudPath("/zalify/odk")).toBeNull();
   });
   it("puts waiting Space invitations first", () => {
-    expect(visibleSettingsGroups({ signedIn: true, hasOrg: false, hasTeam: false, invitations: 2 })[0]?.sections[0]).toBe(
+    expect(visibleSettingsGroups({ signedIn: true, orgCount: 0, hasTeam: false, invitations: 2 })[0]?.sections[0]).toBe(
       "space-invites",
     );
-    expect(visibleSettingsGroups({ signedIn: true, hasOrg: false, hasTeam: false, invitations: 0 })[0]?.sections).not.toContain(
+    expect(visibleSettingsGroups({ signedIn: true, orgCount: 0, hasTeam: false, invitations: 0 })[0]?.sections).not.toContain(
       "space-invites",
     );
   });
   it("shows a Space only on this computer without Cloud", () => {
     expect(
-      visibleSettingsGroups({ signedIn: false, hasOrg: false, hasTeam: false, localSpace: true }).map((g) => g.key),
+      visibleSettingsGroups({ signedIn: false, orgCount: 0, hasTeam: false, localSpace: true }).map((g) => g.key),
     ).toEqual(["account", "space", "device"]);
   });
 });

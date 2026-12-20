@@ -97,6 +97,7 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { useWorkspaceLogos } from "@/lib/workspaceLogos";
+import { countCloudOrgs, showsOrgLayer, topLevelName } from "@/lib/orgLayer";
 import {
   registerInAppCloudLinkDispatcher,
   type CloudDeepLinkTarget,
@@ -655,7 +656,15 @@ export function PrecisionLiveBridge({
       }),
     [cloudLists, customOrgName, isZh],
   );
-  const activeOrgName = activeOrgMeta.name;
+  // 组织 only for someone in two or more Cloud orgs: otherwise Spaces sit under the
+  // person's own name and nothing names an org (no renaming it, no org logo)
+  const orgLayer = showsOrgLayer(countCloudOrgs(cloudLists));
+  const activeOrgName = topLevelName({
+    orgLayer,
+    orgName: activeOrgMeta.name,
+    userName: cloudWorkspace.me?.name,
+    isZh,
+  });
   const workspaceLogos = useWorkspaceLogos({
     hubConnected: effectiveHubConnected,
     cloudWorkspace,
@@ -2786,10 +2795,11 @@ export function PrecisionLiveBridge({
         spaces={hubSpaces}
         unifiedSpaces={unifiedSpaces}
         orgName={activeOrgName}
-        orgLogo={workspaceLogos.orgLogo}
-        onRenameOrg={handleRenameOrg}
-        onUploadOrgLogo={workspaceLogos.uploadOrgLogo}
-        onRemoveOrgLogo={workspaceLogos.removeOrgLogo}
+        orgLayer={orgLayer}
+        orgLogo={orgLayer ? workspaceLogos.orgLogo : null}
+        onRenameOrg={orgLayer ? handleRenameOrg : undefined}
+        onUploadOrgLogo={orgLayer ? workspaceLogos.uploadOrgLogo : undefined}
+        onRemoveOrgLogo={orgLayer ? workspaceLogos.removeOrgLogo : undefined}
         onUploadSpaceLogo={workspaceLogos.uploadSpaceLogo}
         onRemoveSpaceLogo={workspaceLogos.removeSpaceLogo}
         activeSpaceId={activeSpaceId}

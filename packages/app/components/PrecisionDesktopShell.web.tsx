@@ -375,6 +375,8 @@ export interface PrecisionDesktopShellProps {
   unifiedSpaces?: readonly UnifiedSpace[];
   /** Top-level Org display name (e.g. "Zalify" from Better Auth Org or custom HQ name). */
   orgName?: string;
+  /** Show the org layer (组织): only in two or more Cloud orgs (see orgLayer.ts). */
+  orgLayer?: boolean;
   orgLogo?: string | null;
   onRenameOrg?: (nextName: string) => void;
   onUploadOrgLogo?: (file: File) => Promise<void>;
@@ -499,6 +501,7 @@ export function PrecisionDesktopShell({
   spaces = [],
   unifiedSpaces = [],
   orgName,
+  orgLayer = false,
   orgLogo,
   onRenameOrg,
   onUploadOrgLogo,
@@ -1019,6 +1022,7 @@ export function PrecisionDesktopShell({
         activeNav={activeNav}
         onSelectNav={handleSelectNav}
         orgName={orgName}
+        orgLayer={orgLayer}
         orgLogo={orgLogo}
         cloudSignedIn={cloudSignedIn}
         onRenameOrg={onRenameOrg}

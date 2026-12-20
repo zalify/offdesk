@@ -1,3 +1,5 @@
+import { showsOrgLayer } from "./orgLayer";
+
 /** A page in Settings (see PrecisionSettingsView). */
 export type SettingsSection =
   | "account"
@@ -20,12 +22,13 @@ export interface SettingsGroup {
 
 /**
  * The groups Settings shows. Signed out of Cloud: 账户 is only the sign-in, and there is
- * no 组织 or Space. 组织 needs an org, Space a Cloud team (a Space only on this computer
- * has no members to manage yet).
+ * no 组织 or Space. 组织 shows only for someone in two or more orgs (see orgLayer.ts),
+ * Space needs a Cloud team (a Space only on this computer has no members to manage yet).
  */
 export function visibleSettingsGroups(state: {
   signedIn: boolean;
-  hasOrg: boolean;
+  /** How many Cloud orgs this person is in. */
+  orgCount: number;
   hasTeam: boolean;
   /** Space invitations waiting for this person: their page leads the account group. */
   invitations?: number;
@@ -47,7 +50,7 @@ export function visibleSettingsGroups(state: {
         : ["account"],
     },
   ];
-  if (state.signedIn && state.hasOrg) groups.push({ key: "org", sections: ["org", "org-people"] });
+  if (state.signedIn && showsOrgLayer(state.orgCount)) groups.push({ key: "org", sections: ["org", "org-people"] });
   if (state.localSpace || (state.signedIn && state.hasTeam)) {
     groups.push({ key: "space", sections: ["space-members", "space"] });
   }

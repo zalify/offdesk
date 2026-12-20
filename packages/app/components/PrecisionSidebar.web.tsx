@@ -127,6 +127,7 @@ import {
   ORG_OVERVIEW_SCOPE_ID,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
 import type {
   PrecisionAgentMember,
   PrecisionDotVariant,
@@ -172,6 +173,11 @@ export interface PrecisionSidebarProps {
 
   /** Top-level Org display name (e.g. "Zalify" or custom HQ name) + Unified Spaces. */
   orgName?: string;
+  /**
+   * Show the org layer (组织 heading, editing the org). Only for someone in two or more
+   * Cloud orgs (see orgLayer.ts); otherwise `orgName` is the person's own name.
+   */
+  orgLayer?: boolean;
   orgLogo?: string | null;
   cloudSignedIn?: boolean;
   onRenameOrg?: (name: string) => void;
@@ -242,6 +248,7 @@ export function PrecisionSidebar({
   activeNav,
   onSelectNav,
   orgName,
+  orgLayer = false,
   orgLogo,
   cloudSignedIn = false,
   onRenameOrg,
@@ -688,19 +695,15 @@ export function PrecisionSidebar({
               ? null
               : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null);
           const isOrgOverview = !activeSpace;
+          const copy = spaceSwitcherCopy(orgLayer, isZh);
           const triggerCaption = isOrgOverview
-            ? isZh
-              ? "Org · 总览"
-              : "Org · Overview"
-            : `${resolvedOrgName} · ${
-                activeSpace.kind === "local"
-                  ? isZh
-                    ? "本地空间"
-                    : "Local Space"
-                  : isZh
-                    ? "云端空间"
-                    : "Cloud Space"
-              }`;
+            ? copy.overviewCaption
+            : spaceTriggerCaption({
+                orgLayer,
+                topName: resolvedOrgName,
+                kind: activeSpace.kind,
+                isZh,
+              });
           const triggerTitle = isOrgOverview
             ? resolvedOrgName
             : activeSpace.name;
@@ -745,27 +748,29 @@ export function PrecisionSidebar({
                   className="w-[212px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
                   data-testid="precision-org-space-popover"
                 >
-                  {/* Section 1: Organization (Org) */}
-                  <div className="flex items-center justify-between px-2 py-1">
-                    <span className="text-[11px] font-medium text-foreground-muted">
-                      {isZh ? "组织（Org）" : "Organization (Org)"}
-                    </span>
-                    {onRenameOrg || onUploadOrgLogo ? (
-                      <Button
-                        variant="link"
-                        size="xs"
-                        className="h-auto p-0 text-[11px] font-medium text-brand"
-                        data-testid="precision-org-edit-btn"
-                        onClick={() => {
-                          setSwitcherOpen(false);
-                          setOrgNameDraft(resolvedOrgName);
-                          setRenameOrgOpen(true);
-                        }}
-                      >
-                        {isZh ? "编辑" : "Edit"}
-                      </Button>
-                    ) : null}
-                  </div>
+                  {/* Section 1: Organization (Org), only in two or more orgs */}
+                  {copy.orgHeading ? (
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="text-[11px] font-medium text-foreground-muted">
+                        {copy.orgHeading}
+                      </span>
+                      {onRenameOrg || onUploadOrgLogo ? (
+                        <Button
+                          variant="link"
+                          size="xs"
+                          className="h-auto p-0 text-[11px] font-medium text-brand"
+                          data-testid="precision-org-edit-btn"
+                          onClick={() => {
+                            setSwitcherOpen(false);
+                            setOrgNameDraft(resolvedOrgName);
+                            setRenameOrgOpen(true);
+                          }}
+                        >
+                          {isZh ? "编辑" : "Edit"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <UnstyledAction
                     onClick={() => {
                       onSelectSpace(ORG_OVERVIEW_SCOPE_ID);
@@ -791,7 +796,7 @@ export function PrecisionSidebar({
                       </span>
                     </span>
                     <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
-                      {isZh ? "Org 总览" : "Overview"}
+                      {copy.overviewBadge}
                     </span>
                   </UnstyledAction>
 
@@ -799,7 +804,7 @@ export function PrecisionSidebar({
 
                   {/* Section 2: Spaces */}
                   <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
-                    {isZh ? "旗下空间（Spaces）" : "Spaces"}
+                    {copy.spacesHeading}
                   </div>
                   {unifiedSpaces.length > 0 ? (
                     <div className="flex flex-col gap-0.5">

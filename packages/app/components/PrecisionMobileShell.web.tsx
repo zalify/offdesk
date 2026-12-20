@@ -37,6 +37,7 @@ import {
   filterThreadsByUnifiedScope,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
@@ -145,6 +146,8 @@ export interface PrecisionMobileShellProps {
   spaces?: readonly SpaceInfo[];
   unifiedSpaces?: readonly UnifiedSpace[];
   orgName?: string;
+  /** Show the org layer (组织): only in two or more Cloud orgs (see orgLayer.ts). */
+  orgLayer?: boolean;
   orgLogo?: string | null;
   onRenameOrg?: (nextName: string) => void;
   onUploadOrgLogo?: (file: File) => Promise<void>;
@@ -232,6 +235,7 @@ export function PrecisionMobileShell({
   spaces = [],
   unifiedSpaces = [],
   orgName,
+  orgLayer = false,
   orgLogo,
   onRenameOrg,
   onUploadOrgLogo,
@@ -365,6 +369,7 @@ export function PrecisionMobileShell({
   );
   const resolvedOrgName = orgName?.trim() || (isZh ? "我的总部" : "My HQ");
   const orgInitial = Array.from(resolvedOrgName)[0]?.toUpperCase() || "O";
+  const switcherCopy = spaceSwitcherCopy(orgLayer, isZh);
   const activeSpaceObj = useMemo(
     () =>
       activeOfficeSpaceId === ORG_OVERVIEW_SCOPE_ID
@@ -850,18 +855,13 @@ export function PrecisionMobileShell({
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-[10.5px] leading-tight text-foreground-muted">
                   {!activeSpaceObj
-                    ? isZh
-                      ? "Org · 总览"
-                      : "Org · Overview"
-                    : `${resolvedOrgName} · ${
-                        activeSpaceObj.kind === "local"
-                          ? isZh
-                            ? "本地空间"
-                            : "Local Space"
-                          : isZh
-                            ? "云端空间"
-                            : "Cloud Space"
-                      }`}
+                    ? switcherCopy.overviewCaption
+                    : spaceTriggerCaption({
+                        orgLayer,
+                        topName: resolvedOrgName,
+                        kind: activeSpaceObj.kind,
+                        isZh,
+                      })}
                 </span>
                 <span className="truncate text-[13px] font-semibold leading-tight text-foreground">
                   {activeSpaceObj ? activeSpaceObj.name : resolvedOrgName}
@@ -882,25 +882,27 @@ export function PrecisionMobileShell({
               sideOffset={4}
               className="w-[248px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
             >
-              <div className="flex items-center justify-between px-2 py-1">
-                <span className="text-[11px] font-medium text-foreground-muted">
-                  {isZh ? "组织（Org）" : "Organization (Org)"}
-                </span>
-                {onRenameOrg || onUploadOrgLogo ? (
-                  <Button
-                    variant="link"
-                    size="xs"
-                    className="h-auto p-0 text-[11px] font-medium text-brand"
-                    onClick={() => {
-                      setDrawerSpaceSwitcherOpen(false);
-                      setOrgNameDraft(resolvedOrgName);
-                      setEditOrgOpen(true);
-                    }}
-                  >
-                    {isZh ? "编辑" : "Edit"}
-                  </Button>
-                ) : null}
-              </div>
+              {switcherCopy.orgHeading ? (
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="text-[11px] font-medium text-foreground-muted">
+                    {switcherCopy.orgHeading}
+                  </span>
+                  {onRenameOrg || onUploadOrgLogo ? (
+                    <Button
+                      variant="link"
+                      size="xs"
+                      className="h-auto p-0 text-[11px] font-medium text-brand"
+                      onClick={() => {
+                        setDrawerSpaceSwitcherOpen(false);
+                        setOrgNameDraft(resolvedOrgName);
+                        setEditOrgOpen(true);
+                      }}
+                    >
+                      {isZh ? "编辑" : "Edit"}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <UnstyledAction
                 onClick={() => {
                   handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
@@ -925,14 +927,14 @@ export function PrecisionMobileShell({
                   </span>
                 </span>
                 <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
-                  {isZh ? "Org 总览" : "Overview"}
+                  {switcherCopy.overviewBadge}
                 </span>
               </UnstyledAction>
 
               <Separator className="my-1" />
 
               <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
-                {isZh ? "旗下空间（Spaces）" : "Spaces"}
+                {switcherCopy.spacesHeading}
               </div>
               {unifiedSpaces.length > 0 ? (
                 <div className="flex flex-col gap-0.5">
