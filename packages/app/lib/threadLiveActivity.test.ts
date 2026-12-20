@@ -232,7 +232,7 @@ describe("buildThreadLiveActivityMap", () => {
           id: "r-title",
           machine_id: "mac-1",
           terminal_id: "t-title",
-          agent: "claude",
+          agent: "codex",
           cwd: "/srv/app",
           status: "working",
           started_at_ms: now - 25_000,
@@ -299,6 +299,50 @@ describe("buildThreadLiveActivityMap", () => {
       state: "working",
       summary: "Checking Shopify metafield cache",
     });
+  });
+
+  it("never shows Claude Code's session topic as what it is doing now", () => {
+    const snapshot: BrowserStateSnapshot = {
+      snapshot_seq: 4,
+      machines: [],
+      terminals: [
+        {
+          id: "t-fork",
+          machine_id: "mac-1",
+          title: "✳ Offdesk 升格为智能体",
+          cwd: "/srv/app",
+          cols: 120,
+          rows: 30,
+          reachable: true,
+          last_activity_ms: now - 2_000,
+        },
+      ],
+      machine_stats: [],
+      control_leases: [],
+      agent_runs: [
+        {
+          id: "r-fork",
+          machine_id: "mac-1",
+          terminal_id: "t-fork",
+          agent: "claude",
+          cwd: "/srv/app",
+          status: "working",
+          title: "✳ Offdesk 升格为智能体",
+          started_at_ms: now - 60_000,
+          updated_at_ms: now - 2_000,
+        },
+      ],
+    };
+    const map = buildThreadLiveActivityMap({
+      threads: [makeThread("t-fork", "连接路由、列表与发版拆线", now - 2_000)],
+      hubSnapshot: snapshot,
+      transcriptsByThread: {},
+      isZh: true,
+      nowMs: now,
+    });
+    const activity = map.get("t-fork");
+    expect(activity?.state).toBe("working");
+    expect(activity?.summary).not.toContain("升格为智能体");
   });
 
   it("filters out raw env OFFDESK_RUN_ID / CLI launch titles and humanizes JSON tool args", () => {

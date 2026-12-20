@@ -227,6 +227,10 @@ function extractDynamicRunTitle(
   term: TerminalInfo | undefined,
   thread: LocalAgentTaskRecord,
 ): string {
+  // Claude Code titles its terminal with a topic for the whole session, not what it is
+  // doing now, and a session split off another keeps that one's topic: a reply to
+  // "rename this conversation" showed "Offdesk 升格为智能体" from its parent.
+  if (run?.agent === "claude") return "";
   const candidates = [run?.title, term?.title];
   const threadTitleNorm = stripLeadingSpinnerGlyphs(
     cleanSingleLine(thread.title),
