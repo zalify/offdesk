@@ -37,6 +37,7 @@ fn main() {
         "secure_routes",
         "secure_switch_route",
         "secure_auto_route",
+        "secure_background",
         "secure_pair",
         "secure_forget",
         "secure_request",

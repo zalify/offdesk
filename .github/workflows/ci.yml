@@ -93,6 +93,7 @@ jobs:
       - run: cargo check --manifest-path packages/desktop/src-tauri/Cargo.toml
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml --lib mobile_shell
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml --lib secure::route_tests
+      - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml --lib route_router
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml --lib bundle_name
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml --lib hub_version
       - run: cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml --lib workspace_version

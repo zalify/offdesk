@@ -26,6 +26,7 @@ mod mobile_shell;
 mod oauth;
 #[cfg(desktop)]
 mod role;
+mod route_router;
 mod secure;
 #[cfg(desktop)]
 mod tray;
@@ -100,6 +101,7 @@ pub fn run() {
             secure::secure_routes,
             secure::secure_switch_route,
             secure::secure_auto_route,
+            secure::secure_background,
             secure::secure_pair,
             secure::secure_forget,
             secure::secure_request,
@@ -192,6 +194,7 @@ fn configure_desktop<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
             secure::secure_routes,
             secure::secure_switch_route,
             secure::secure_auto_route,
+            secure::secure_background,
             secure::secure_pair,
             secure::secure_forget,
             secure::secure_request,

@@ -633,6 +633,12 @@
           "markdownDescription": "Enables the hub_uninstall command without any pre-configured scope."
         },
         {
+          "description": "Enables the mcp_login_relay command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-mcp-login-relay",
+          "markdownDescription": "Enables the mcp_login_relay command without any pre-configured scope."
+        },
+        {
           "description": "Enables the mobile_hub_url command without any pre-configured scope.",
           "type": "string",
           "const": "allow-mobile-hub-url",
@@ -703,6 +709,12 @@
           "type": "string",
           "const": "allow-secure-auto-route",
           "markdownDescription": "Enables the secure_auto_route command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the secure_background command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-secure-background",
+          "markdownDescription": "Enables the secure_background command without any pre-configured scope."
         },
         {
           "description": "Enables the secure_forget command without any pre-configured scope.",
@@ -915,6 +927,12 @@
           "markdownDescription": "Denies the hub_uninstall command without any pre-configured scope."
         },
         {
+          "description": "Denies the mcp_login_relay command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-mcp-login-relay",
+          "markdownDescription": "Denies the mcp_login_relay command without any pre-configured scope."
+        },
+        {
           "description": "Denies the mobile_hub_url command without any pre-configured scope.",
           "type": "string",
           "const": "deny-mobile-hub-url",
@@ -985,6 +1003,12 @@
           "type": "string",
           "const": "deny-secure-auto-route",
           "markdownDescription": "Denies the secure_auto_route command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the secure_background command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-secure-background",
+          "markdownDescription": "Denies the secure_background command without any pre-configured scope."
         },
         {
           "description": "Denies the secure_forget command without any pre-configured scope.",

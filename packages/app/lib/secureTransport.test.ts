@@ -1,11 +1,12 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-const mock = vi.hoisted(() => ({ invoke: vi.fn(), channels: [] as { onmessage: (message: unknown) => void }[], tauri: true, mobile: false }));
+const mock = vi.hoisted(() => ({ invoke: vi.fn(), channels: [] as { onmessage: (message: unknown) => void }[], tauri: true, mobile: false, events: new Map<string, (event: { payload: unknown }) => void>() }));
 vi.mock("./platform", () => ({ isTauri: () => mock.tauri, isBundledOrigin: () => true, isTauriMobile: () => mock.mobile }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => { mock.events.set(name, handler); return () => {}; } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke, Channel: class { onmessage = (_message: unknown) => {}; constructor() { mock.channels.push(this); } } }));
 const paired = { endpoint: { hub_url: "https://paired.example", public_key: "pinned" }, device_id: "phone" };
 const tick = () => new Promise(resolve => setTimeout(resolve,0));
 beforeEach(() => {
-  vi.resetModules(); mock.invoke.mockReset(); mock.channels.length = 0; mock.tauri = true; mock.mobile = false;
+  vi.resetModules(); mock.invoke.mockReset(); mock.channels.length = 0; mock.events.clear(); mock.tauri = true; mock.mobile = false;
   vi.stubGlobal("navigator", { userAgent: "iPhone" });
   vi.stubGlobal("localStorage", { removeItem: vi.fn() });
   vi.stubGlobal("CloseEvent", class extends Event { code: number; constructor(type: string, init: { code: number }) { super(type); this.code = init.code; } });
@@ -14,7 +15,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("encrypted native transport", () => {
-  it("a phone asks native to choose the address at start and on coming to the front, and shows where it landed", async () => {
+  it("a phone tells native when it comes to the front or goes to the background, and shows where it landed", async () => {
     mock.mobile = true;
     const lan = { ...paired, endpoint: { ...paired.endpoint, hub_url: "http://192.168.1.2:4317" } };
     const page = { visibilityState: "hidden", shown: () => {}, addEventListener: (_type: string, listener: () => void) => { page.shown = listener; } };
@@ -26,24 +27,53 @@ describe("encrypted native transport", () => {
     transport.subscribeConnectionRoutes(() => { notified++; });
     await transport.restoreSecureConnection();
     await tick();
-    const asked = () => mock.invoke.mock.calls.filter(([command]) => command === "secure_auto_route").length;
-    expect(asked()).toBe(1);
+    const told = () => mock.invoke.mock.calls.map(([command]) => command).filter(command => command === "secure_auto_route" || command === "secure_background");
+    expect(told()).toEqual(["secure_auto_route"]);
     expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("https://paired.example");
     expect(notified).toBe(0);
-    // Going to the background asks nothing; coming back finds the hub's Wi-Fi.
+    // Going to the background only says so; coming back finds the hub's Wi-Fi.
     page.shown();
     await tick();
-    expect(asked()).toBe(1);
+    expect(told()).toEqual(["secure_auto_route", "secure_background"]);
     landed = lan; page.visibilityState = "visible"; page.shown();
     await tick();
-    expect(asked()).toBe(2);
+    expect(told()).toEqual(["secure_auto_route", "secure_background", "secure_auto_route"]);
     expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("http://192.168.1.2:4317");
     expect(notified).toBe(1);
-    // A failed attempt changes nothing and is not an error to show.
+    // A failed call changes nothing and is not an error to show.
     mock.invoke.mockImplementation(command => command === "secure_auto_route" ? Promise.reject(new Error("busy")) : Promise.resolve());
     page.shown();
     await tick();
     expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("http://192.168.1.2:4317");
+    expect(transport.secureConnectionError()).toBeNull();
+  });
+  it("shows a move native made on its own, for this Hub only", async () => {
+    mock.mobile = true;
+    vi.stubGlobal("document", { visibilityState: "visible", addEventListener: () => {} });
+    mock.invoke.mockImplementation(command => Promise.resolve(command === "secure_status" || command === "secure_auto_route" ? paired : undefined));
+    const transport = await import("./secureTransport");
+    await transport.restoreSecureConnection();
+    await tick(); await tick();
+    const moved = mock.events.get("secure-route")!;
+    const relay = { ...paired, endpoint: { ...paired.endpoint, hub_url: "https://ryanz.hk.relay.offdesk.cloud" } };
+    moved({ payload: relay });
+    expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("https://ryanz.hk.relay.offdesk.cloud");
+    moved({ payload: { ...relay, endpoint: { public_key: "another-hub", hub_url: "http://10.0.0.9:4317" } } });
+    expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("https://ryanz.hk.relay.offdesk.cloud");
+  });
+  it("an older shell without the native router does nothing else and shows no error", async () => {
+    mock.mobile = true;
+    const page = { visibilityState: "visible", shown: () => {}, addEventListener: (_type: string, listener: () => void) => { page.shown = listener; } };
+    vi.stubGlobal("document", page);
+    mock.invoke.mockImplementation(command => command === "secure_status" ? Promise.resolve(paired) : Promise.reject(new Error(`command ${command} not found`)));
+    const transport = await import("./secureTransport");
+    await transport.restoreSecureConnection();
+    page.visibilityState = "hidden"; page.shown();
+    page.visibilityState = "visible"; page.shown();
+    await tick(); await tick();
+    const commands = mock.invoke.mock.calls.map(([command]) => command);
+    expect(commands).toEqual(["secure_status", "secure_auto_route", "secure_background", "secure_auto_route"]);
+    expect(transport.secureConnectionStatus()).toEqual(paired);
     expect(transport.secureConnectionError()).toBeNull();
   });
   it("a desktop keeps the address it was given", async () => {

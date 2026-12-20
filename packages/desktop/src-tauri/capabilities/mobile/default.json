@@ -29,6 +29,7 @@
     "allow-secure-routes",
     "allow-secure-switch-route",
     "allow-secure-auto-route",
+    "allow-secure-background",
     "allow-secure-pair",
     "allow-secure-forget",
     "allow-secure-request",
