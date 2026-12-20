@@ -80,6 +80,7 @@ import {
   forkChildRowClass,
   formatForkRowLabel,
   nestForkedThreads,
+  nestedOriginIds,
   resolveThreadParents,
   type ThreadForkMap,
 } from "@/lib/threadForks";
@@ -410,6 +411,18 @@ export function PrecisionSidebar({
     () => resolveThreadParents(regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
     [regularThreads, threadForks],
   );
+  // A side chat opened from another nested conversation says which one ("来自 …")
+  const threadOriginTitleById = useMemo(() => {
+    const origins = nestedOriginIds(threadForks ?? EMPTY_THREAD_FORKS, threadParentById);
+    const out = new Map<string, string>();
+    if (origins.size === 0) return out;
+    const byId = new Map(regularThreads.map((t) => [t.id, t] as const));
+    for (const [childId, parentId] of origins) {
+      const parent = byId.get(parentId);
+      if (parent) out.set(childId, cleanConversationTitle(parent.title));
+    }
+    return out;
+  }, [threadForks, threadParentById, regularThreads]);
   // Done side chats fold away unless their conversation is the one open
   const foldedThreadIds = useMemo(
     () => foldedSideChats(threadForks ?? EMPTY_THREAD_FORKS, threadParentById, activeThread?.id),
@@ -1516,6 +1529,12 @@ export function PrecisionSidebar({
                                           {forkLabel ?? cleanTitle}
                                         </span>
                                       </span>
+                                      {isFork && threadOriginTitleById.has(record.id) ? (
+                                        <span className="truncate text-[11px] text-foreground-muted" data-testid="precision-thread-origin">
+                                          {isZh ? "来自 " : "From "}
+                                          {threadOriginTitleById.get(record.id)}
+                                        </span>
+                                      ) : null}
                                       <SidebarThreadMetaRow
                                         ownerAgent={isFork ? null : ownerAgent}
                                         liveActivity={liveActivity}
@@ -1622,6 +1641,12 @@ export function PrecisionSidebar({
                             {forkLabel ?? cleanTitle}
                           </span>
                         </span>
+                        {isFork && threadOriginTitleById.has(record.id) ? (
+                          <span className="truncate text-[11px] text-foreground-muted" data-testid="precision-thread-origin">
+                            {isZh ? "来自 " : "From "}
+                            {threadOriginTitleById.get(record.id)}
+                          </span>
+                        ) : null}
                         <SidebarThreadMetaRow
                           ownerAgent={isFork ? null : ownerAgent}
                           liveActivity={liveActivity}
@@ -1933,7 +1958,7 @@ export function PrecisionSidebar({
                 </FloatingMenuItem>
               ) : null}
 
-              {onUnnestThread && threadForks?.has(contextMenu.record.id) ? (
+              {onUnnestThread && threadForks?.has(contextMenu.record.id) && !threadForks.get(contextMenu.record.id)?.fromRun ? (
                 <FloatingMenuItem
                   data-testid="precision-context-unnest-thread"
                   onClick={() => {

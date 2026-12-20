@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { LocalAgentTaskRecord, SideChatInfo, SideChatState } from "@offdesk/shared";
+import type { AgentRunInfo, LocalAgentTaskRecord, SideChatInfo, SideChatState } from "@offdesk/shared";
 import { getSettings, updateSettings } from "./api";
 import { odkQueryKeys, setSharedQueryData } from "./queryClient";
 import { formatRuntimeDisplayName } from "./conversationRuntimeSwitch";
@@ -26,6 +26,8 @@ export interface ThreadForkLink {
   state?: SideChatState;
   /** What the agent says it delivered, when it handed the side chat back. */
   summary?: string;
+  /** Nested because another agent started it (orchestration worker), not a saved link. */
+  fromRun?: true;
 }
 
 export type ThreadForkKind = "switch" | "branch";
@@ -116,6 +118,37 @@ export function mergeSideChats(
     });
   }
   return next;
+}
+
+/**
+ * Agents another agent started (orchestration workers, `offdesk orchestrate spawn`) nest
+ * under the conversation that started them, as side chats: done once the run ends. A link
+ * saved in settings or a side chat the Hub tracks wins. Derived from the runs each time, so
+ * there is nothing to unnest or confirm.
+ */
+export function mergeRunChildren(
+  links: ThreadForkMap,
+  runs: readonly AgentRunInfo[] | null | undefined,
+): ThreadForkMap {
+  if (!runs || runs.length === 0) return links;
+  const terminalOf = new Map<string, string>();
+  for (const run of runs) if (run.terminal_id) terminalOf.set(run.id, run.terminal_id);
+  let next: Map<string, ThreadForkLink> | null = null;
+  for (const run of runs) {
+    const child = run.terminal_id;
+    const parent = run.parent_run_id ? terminalOf.get(run.parent_run_id) : undefined;
+    if (!child || !parent || child === parent || links.has(child)) continue;
+    const ended = run.ended_at_ms != null || run.status === "gone";
+    next ??= new Map(links);
+    next.set(child, {
+      parentId: parent,
+      at: run.started_at_ms,
+      kind: "branch",
+      state: ended ? "done" : "active",
+      fromRun: true,
+    });
+  }
+  return next ?? links;
 }
 
 /**
@@ -238,6 +271,22 @@ export function resolveThreadParents(
     if (cur !== childId && !direct.has(cur)) roots.set(childId, cur);
   }
   return roots;
+}
+
+/**
+ * For a nested row whose own parent isn't the root it sits under (a side chat opened from
+ * another nested conversation): that parent's id, so the row can say where it came from.
+ */
+export function nestedOriginIds(
+  forks: ThreadForkMap,
+  roots: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [childId, root] of roots) {
+    const direct = forks.get(childId)?.parentId;
+    if (direct && direct !== root && direct !== childId) out.set(childId, direct);
+  }
+  return out;
 }
 
 export interface NestedThreadEntry {

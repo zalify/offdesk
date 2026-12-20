@@ -384,6 +384,10 @@ export interface AgentRunInfo {
   external_ref?: string
   /** What the agent calls its session while it runs: its terminal's title as the agent set it. */
   title?: string
+  /** The run that started this one (an orchestration worker's parent). */
+  parent_run_id?: string
+  /** The multi-agent orchestration this run belongs to. */
+  orchestration_id?: string
   started_at_ms: number
   updated_at_ms: number
   ended_at_ms?: number

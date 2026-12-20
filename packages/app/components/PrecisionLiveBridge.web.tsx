@@ -61,6 +61,7 @@ import {
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
+  mergeRunChildren,
   mergeSideChats,
   openSideChatCount,
   removeThreadForkLink,
@@ -542,9 +543,10 @@ export function PrecisionLiveBridge({
   const hubConnected = relayStatus.mode !== "offline";
   const threadForkLinks = useThreadForkLinks(hubConnected);
   // Side chats the Hub tracks (with their state) on top of the links saved in settings
+  // and, under them, agents another agent started (orchestration workers)
   const threadForks = useMemo(
-    () => mergeSideChats(threadForkLinks, hubSnapshot?.side_chats),
-    [threadForkLinks, hubSnapshot?.side_chats],
+    () => mergeRunChildren(mergeSideChats(threadForkLinks, hubSnapshot?.side_chats), hubSnapshot?.agent_runs),
+    [threadForkLinks, hubSnapshot?.side_chats, hubSnapshot?.agent_runs],
   );
 
   // Space invitations waiting for this person (Settings → Space 邀请, and a dot on Settings)
