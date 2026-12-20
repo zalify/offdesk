@@ -14,8 +14,8 @@ import {
   type ThreadOrigin,
 } from "@/lib/threadForks";
 import {
-  ActionChip,
   Badge,
+  Button,
   NavRow,
   Popover,
   PopoverPopup,
@@ -265,7 +265,10 @@ export function DerivedThreadsChip({
   nodes,
   isZh,
   onOpenThread,
+  labelClassName,
 }: {
+  /** Hides the 派生 word where the header is narrow; the count stays. */
+  labelClassName?: string;
   count: number;
   nodes: readonly DerivedThreadNode[];
   isZh: boolean;
@@ -277,17 +280,20 @@ export function DerivedThreadsChip({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
-          <ActionChip
+          <Button
+            variant="outline"
+            size="sm"
             data-testid="precision-derived-threads-chip"
-            className="h-7 shrink-0 px-2.5"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-            title={isZh ? "从这个对话派生的对话" : "Conversations started from this one"}
+            title={isZh ? `从这个对话派生的对话（${count}）` : `Conversations started from this one (${count})`}
+            aria-label={isZh ? `派生 ${count}` : `${count} derived`}
           />
         }
       >
-        <GitBranch size={12} strokeWidth={1.8} />
-        <span>{isZh ? `派生 ${count}` : `${count} derived`}</span>
-        <ChevronDown size={12} strokeWidth={2} />
+        <GitBranch size={13} strokeWidth={1.8} />
+        {/* A narrow header keeps the count only, like its neighbours keep their icons */}
+        <span className={labelClassName}>{isZh ? "派生" : "Derived"}</span>
+        <span className="tabular-nums">{count}</span>
       </PopoverTrigger>
       <PopoverPopup
         side="bottom"
