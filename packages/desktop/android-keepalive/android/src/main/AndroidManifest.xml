@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- While the app waits for an MCP sign-in to come back to localhost, a foreground
+         service keeps Android from freezing it in the background (the browser's
+         connection would hang until it timed out). dataSync rather than shortService:
+         a shortService ends after ~3 minutes, and the wait is up to 5.5. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <application>
+        <service
+            android:name="dev.offdesk.keepalive.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
+</manifest>

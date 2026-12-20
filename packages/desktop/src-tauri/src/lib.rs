@@ -68,7 +68,8 @@ pub fn run() {
         .plugin(tauri_plugin_offdesk_keystore::init())
         .plugin(tauri_plugin_offdesk_android_updater::init())
         .plugin(tauri_plugin_offdesk_android_downloads::init())
-        .plugin(tauri_plugin_offdesk_android_file_preview::init());
+        .plugin(tauri_plugin_offdesk_android_file_preview::init())
+        .plugin(tauri_plugin_offdesk_android_keepalive::init());
 
     #[cfg(target_os = "ios")]
     let builder = builder.plugin(tauri_plugin_offdesk_ios_tabbar::init());

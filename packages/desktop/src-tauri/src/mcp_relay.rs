@@ -10,6 +10,11 @@
 //! The browser is left on a page that says how it went and has a button back to the
 //! app ([`RETURN_URL`], which the app answers by just coming to the front).
 //!
+//! On Android the app is in the background while the browser is in front, and Android
+//! freezes background apps: the connection is accepted but never answered, and the
+//! browser times out. A short foreground service keeps it running while it listens
+//! (`stay_awake`).
+//!
 //! Plain tokio: the only request is one GET line, and mobile builds don't carry axum.
 
 use std::time::Duration;
@@ -52,6 +57,7 @@ pub async fn mcp_login_relay<R: Runtime>(
     // Browsers try ::1 for localhost too; not every device has it
     let v6 = TcpListener::bind(("::1", port)).await.ok();
     let shell = Shell::current(&app.config().identifier);
+    stay_awake(&app).await;
     tauri::async_runtime::spawn(async move {
         let deadline = tokio::time::sleep(LISTEN_FOR);
         tokio::pin!(deadline);
@@ -72,8 +78,54 @@ pub async fn mcp_login_relay<R: Runtime>(
                 break;
             }
         }
+        may_sleep(&app).await;
     });
     Ok(())
+}
+
+/// Relays listening now; the foreground service runs while any is.
+#[cfg(target_os = "android")]
+static LISTENING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Keeps Android from freezing the app while a relay listens. Called while the app is
+/// still on screen (before the browser opens), as Android requires. Best effort: a
+/// failure leaves the relay working as long as the app isn't frozen.
+async fn stay_awake<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::Ordering;
+        use tauri::Manager;
+        use tauri_plugin_offdesk_android_keepalive::KeepAlive;
+        if LISTENING.fetch_add(1, Ordering::SeqCst) == 0 {
+            let app = app.clone();
+            let started =
+                tauri::async_runtime::spawn_blocking(move || app.state::<KeepAlive<R>>().start())
+                    .await;
+            if let Ok(Err(e)) = started {
+                eprintln!("[mcp-relay] could not keep the app awake: {e}");
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+}
+
+/// Lets the foreground service go once the last relay stops listening.
+async fn may_sleep<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::Ordering;
+        use tauri::Manager;
+        use tauri_plugin_offdesk_android_keepalive::KeepAlive;
+        if LISTENING.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let app = app.clone();
+            let _ =
+                tauri::async_runtime::spawn_blocking(move || app.state::<KeepAlive<R>>().stop())
+                    .await;
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
 }
 
 /// Answers one request; returns the callback address if it was one.
