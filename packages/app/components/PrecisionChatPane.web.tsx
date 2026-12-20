@@ -70,6 +70,7 @@ import {
   ConversationAgentLogo,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
+import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
 import {
   PrecisionChatComposer,
   type ChatAgentActivity,
@@ -1488,50 +1489,15 @@ export function PrecisionChatPane({
             ) : null}
 
             {mcpDiagnostic ? (
-              <div
-                className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5"
-                role="alert"
-                data-testid="chat-mcp-disconnect-card"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
-                    <span
-                      className="inline-block h-2 w-2 shrink-0 rounded-full bg-danger"
-                      aria-hidden="true"
-                    />
-                    {isZh ? "MCP 服务连不上或需要授权" : "An MCP server failed or needs sign-in"}
-                  </span>
-                  {mcpDiagnostic.serverName ? (
-                    <Badge variant="outline" size="sm" className="font-mono">
-                      {mcpDiagnostic.serverName}
-                    </Badge>
-                  ) : null}
-                </div>
-                <pre className="m-0 overflow-x-auto rounded-lg border border-border-outline bg-surface px-2.5 py-2 font-mono text-[11.5px] leading-[1.45] whitespace-pre-wrap break-words text-foreground-secondary">
-                  <code>{mcpDiagnostic.errorSummary}</code>
-                </pre>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  {onOpenTerminal ? (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={onOpenTerminal}
-                    >
-                      {isZh ? "打开终端排查" : "Open terminal"}
-                    </Button>
-                  ) : null}
-                  {onManageMcp ? (
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      onClick={() => onManageMcp(mcpDiagnostic.serverName)}
-                      data-testid="chat-manage-mcp-btn"
-                    >
-                      {isZh ? "去 MCP 服务修复" : "Fix in MCP servers"}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
+              <PrecisionMcpErrorCard
+                diagnostic={mcpDiagnostic}
+                threadId={activeThread?.id ?? null}
+                machineId={activeThread?.machineId || null}
+                agentKind={activeThread?.agentKind ?? null}
+                isZh={isZh}
+                onManageMcp={onManageMcp}
+                onOpenTerminal={onOpenTerminal}
+              />
             ) : null}
 
             <div ref={endRef} />

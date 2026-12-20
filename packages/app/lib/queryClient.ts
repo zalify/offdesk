@@ -36,6 +36,9 @@ export const odkQueryKeys = {
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
   botShares: (botId: string) => ["odk", "hub", "bot-shares", botId] as const,
   mcpServers: (machineId: string) => ["odk", "hub", "mcp-servers", machineId] as const,
+  /** A checked snapshot (`?check=1`): each server's health, for a chat's MCP error card. */
+  mcpServersHealth: (machineId: string) => ["odk", "hub", "mcp-health", machineId] as const,
+  mcpCardDismissals: () => ["odk", "hub", "mcp-card-dismissals"] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,
   cloudListTasks: (baseUrl: string, listKey: string) =>
