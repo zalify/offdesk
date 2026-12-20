@@ -9,7 +9,7 @@ resolver = "2"
 # packages/desktop/src-tauri/tauri.conf.json, tagged shell-vX.Y.Z); see
 # docs/releasing.md.
 [workspace.package]
-version = "0.56.2"
+version = "0.56.3"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
