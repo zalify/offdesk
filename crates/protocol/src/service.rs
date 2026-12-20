@@ -6,7 +6,7 @@
 //! it is through a [`ServiceSpec`] and gets the same four verbs.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What a binary needs to say about itself to be run as a service.
@@ -37,18 +37,15 @@ pub struct ServiceSpec {
 
 // ── Shared helpers ─────────────────────────────────────────────────
 
-#[cfg(any(target_os = "macos", test))]
 fn xml_text(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn unit_value(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")
         .replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t"))
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn unit_argument(value: &str) -> String {
     unit_value(value).replace('$', "$$")
 }
@@ -83,6 +80,130 @@ fn not_installed(spec: &ServiceSpec) -> String {
         spec.name
     )
 }
+
+// ── Which program a service runs ──────────────────────────────────
+
+/// A launchd plist's ProgramArguments.0, as `render_plist` writes it.
+pub fn plist_program(plist: &str) -> Option<PathBuf> {
+    let (start, end) = plist_program_span(plist)?;
+    let text = &plist[start..end];
+    Some(PathBuf::from(
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    ))
+}
+
+fn plist_program_span(plist: &str) -> Option<(usize, usize)> {
+    let key = plist.find("<key>ProgramArguments</key>")?;
+    let start = key + plist[key..].find("<string>")? + "<string>".len();
+    let end = start + plist[start..].find("</string>")?;
+    Some((start, end))
+}
+
+/// A systemd unit's ExecStart program, quoted as `render_unit` writes it.
+pub fn unit_program(unit: &str) -> Option<PathBuf> {
+    let (_, _, program) = unit_program_span(unit)?;
+    Some(PathBuf::from(program))
+}
+
+/// Where the ExecStart program is in `unit` (byte range) and what it says.
+fn unit_program_span(unit: &str) -> Option<(usize, usize, String)> {
+    let mut offset = 0;
+    for line in unit.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if let Some(exec) = trimmed.strip_prefix("ExecStart=") {
+            let start = offset + (line.len() - trimmed.len()) + "ExecStart=".len();
+            return match exec.strip_prefix('"') {
+                Some(quoted) => {
+                    let mut out = String::new();
+                    let mut chars = quoted.char_indices();
+                    while let Some((i, c)) = chars.next() {
+                        match c {
+                            '"' => return Some((start, start + 1 + i + 1, out)),
+                            '\\' => out.extend(chars.next().map(|(_, c)| c)),
+                            '$' if quoted[i + 1..].starts_with('$') => {
+                                chars.next();
+                                out.push('$');
+                            }
+                            '%' if quoted[i + 1..].starts_with('%') => {
+                                chars.next();
+                                out.push('%');
+                            }
+                            c => out.push(c),
+                        }
+                    }
+                    None
+                }
+                None => {
+                    let program = exec.split_whitespace().next()?;
+                    let lead = exec.len() - exec.trim_start().len();
+                    Some((
+                        start + lead,
+                        start + lead + program.len(),
+                        program.to_string(),
+                    ))
+                }
+            };
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// The service file with its program changed from `from` to `to`, the rest
+/// (arguments, environment, logs) as it was. None when it doesn't run `from`.
+pub fn replace_program(text: &str, from: &Path, to: &Path, macos: bool) -> Option<String> {
+    let to = to.to_string_lossy();
+    if macos {
+        if plist_program(text)? != from {
+            return None;
+        }
+        let (start, end) = plist_program_span(text)?;
+        Some(format!(
+            "{}{}{}",
+            &text[..start],
+            xml_text(&to),
+            &text[end..]
+        ))
+    } else {
+        let (start, end, program) = unit_program_span(text)?;
+        if Path::new(&program) != from {
+            return None;
+        }
+        Some(format!(
+            "{}{}{}",
+            &text[..start],
+            unit_argument(&to),
+            &text[end..]
+        ))
+    }
+}
+
+/// The program an installed service runs, read from its service file.
+pub fn installed_program(spec: &ServiceSpec, home_dir: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(service_file_path(spec, &home_dir.to_string_lossy())).ok()?;
+    if cfg!(target_os = "macos") {
+        plist_program(&text)
+    } else {
+        unit_program(&text)
+    }
+}
+
+/// Just enough of a spec to name an installed service: restart it, read its
+/// file, check it runs.
+pub fn named(name: &'static str, label: &'static str) -> ServiceSpec {
+    ServiceSpec {
+        name,
+        label,
+        description: String::new(),
+        args: Vec::new(),
+    }
+}
+
+pub const HUB: (&str, &str) = ("offdesk-hub", "dev.offdesk.hub");
+pub const NODE: (&str, &str) = ("offdesk-node", "dev.offdesk.node");
+pub const CLOUD: (&str, &str) = ("offdesk-cloud", "dev.offdesk.cloud");
 
 // ── Linux (systemd) ───────────────────────────────────────────────
 
@@ -202,6 +323,17 @@ WantedBy=default.target
         let _ = Command::new("systemctl")
             .args(["--user", "status", spec.name])
             .status();
+    }
+
+    /// Rewrites the unit and has systemd run what it now says.
+    pub fn reload(spec: &ServiceSpec, file: &Path, _old: &str, new: &str) -> Result<(), String> {
+        super::write_atomically(file, new)?;
+        systemctl(&["--user", "daemon-reload"])?;
+        systemctl(&["--user", "restart", spec.name])
+    }
+
+    pub fn running(spec: &ServiceSpec) -> Option<bool> {
+        is_active(spec).map(|state| state == "active")
     }
 
     pub fn is_active(spec: &ServiceSpec) -> Option<String> {
@@ -342,6 +474,76 @@ mod platform {
         Ok(())
     }
 
+    /// Rewrites the plist and has launchd load what it now says. launchd
+    /// keeps a loaded job's definition in memory — `kickstart -k` would
+    /// restart the old program — so this is a bootout and a bootstrap. The
+    /// plist is checked before anything is unloaded, and a bootstrap that
+    /// fails puts the old plist back and loads that, so the service is never
+    /// left unloaded for a bad file.
+    pub fn reload(spec: &ServiceSpec, file: &Path, old: &str, new: &str) -> Result<(), String> {
+        super::write_atomically(file, new)?;
+        let file_arg = file.to_string_lossy().to_string();
+        if let Err(error) = run_command("/usr/bin/plutil", &["-lint", "-s", &file_arg]) {
+            let _ = super::write_atomically(file, old);
+            return Err(format!(
+                "the rewritten {} did not check out: {error}",
+                spec.label
+            ));
+        }
+        let domain = format!("gui/{}", current_uid()?);
+        let target = format!("{domain}/{}", spec.label);
+        let _ = Command::new("launchctl")
+            .args(["bootout", &target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if bootstrap(&domain, &file_arg).is_ok() {
+            return Ok(());
+        }
+        let _ = super::write_atomically(file, old);
+        let restored = bootstrap(&domain, &file_arg);
+        Err(match restored {
+            Ok(()) => format!(
+                "launchd would not load {} from its new place; it runs from where it was",
+                spec.label
+            ),
+            Err(error) => format!("launchd would not load {} again: {error}", spec.label),
+        })
+    }
+
+    /// A bootout returns before the job is gone; bootstrapping it again
+    /// right away can fail with "Input/output error" for a moment.
+    fn bootstrap(domain: &str, file: &str) -> Result<(), String> {
+        let mut last = String::new();
+        for attempt in 0..6 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(500 * attempt));
+            }
+            match run_command("launchctl", &["bootstrap", domain, file]) {
+                Ok(()) => return Ok(()),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+
+    /// Whether launchd has the job running; None when it isn't loaded.
+    pub fn running(spec: &ServiceSpec) -> Option<bool> {
+        let target = format!("gui/{}/{}", current_uid().ok()?, spec.label);
+        let output = Command::new("launchctl")
+            .args(["print", &target])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.trim() == "state = running"),
+        )
+    }
+
     pub fn status(spec: &ServiceSpec) {
         let _ = Command::new("launchctl").args(["list", spec.label]).status();
     }
@@ -380,6 +582,12 @@ mod platform {
     pub fn status(_spec: &ServiceSpec) {
         eprintln!("{}", unsupported());
     }
+    pub fn reload(_spec: &ServiceSpec, _file: &Path, _old: &str, _new: &str) -> Result<(), String> {
+        Err(unsupported())
+    }
+    pub fn running(_spec: &ServiceSpec) -> Option<bool> {
+        None
+    }
     pub fn is_active(_spec: &ServiceSpec) -> Option<String> {
         None
     }
@@ -402,6 +610,114 @@ pub fn is_active(spec: &ServiceSpec) -> Option<String> {
 }
 pub fn service_file_path(spec: &ServiceSpec, home_dir: &str) -> String {
     platform::service_file_path(spec, home_dir)
+}
+/// Whether the service manager has the service running; None when it can't
+/// say (not installed, not loaded, no service manager).
+pub fn running(spec: &ServiceSpec) -> Option<bool> {
+    platform::running(spec)
+}
+
+/// Points an installed service at `to` when it runs `from`, and has the
+/// service manager run it from there now. Ok(false): it doesn't run `from`.
+pub fn repoint(
+    spec: &ServiceSpec,
+    home_dir: &Path,
+    from: &Path,
+    to: &Path,
+) -> Result<bool, String> {
+    let file = PathBuf::from(service_file_path(spec, &home_dir.to_string_lossy()));
+    let Ok(old) = fs::read_to_string(&file) else {
+        return Ok(false);
+    };
+    let Some(new) = replace_program(&old, from, to, cfg!(target_os = "macos")) else {
+        return Ok(false);
+    };
+    platform::reload(spec, &file, &old, &new).map(|()| true)
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn write_atomically(file: &Path, text: &str) -> Result<(), String> {
+    let tmp = file.with_extension("offdesk-tmp");
+    fs::write(&tmp, text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+    fs::rename(&tmp, file).map_err(|e| format!("could not write {}: {e}", file.display()))
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+
+    const PLIST: &str = "<key>Label</key>\n<string>dev.offdesk.hub</string>\n<key>ProgramArguments</key>\n<array>\n        <string>/Applications/A&amp;B.app/Contents/MacOS/offdesk-hub</string>\n        <string>--listen</string>\n        <string>0.0.0.0:4317</string>\n</array>\n<key>EnvironmentVariables</key>\n<dict>\n        <key>PATH</key>\n        <string>/Applications/A&amp;B.app/Contents/MacOS:/usr/bin</string>\n</dict>";
+
+    #[test]
+    fn reads_the_program_of_either_kind_of_service_file() {
+        assert_eq!(
+            plist_program(PLIST),
+            Some(PathBuf::from(
+                "/Applications/A&B.app/Contents/MacOS/offdesk-hub"
+            ))
+        );
+        let unit = "[Service]\nType=simple\nExecStart=\"/opt/Offdesk Dev/offdesk-hub\" \"--listen\" \"0.0.0.0:4317\"\nRestart=always";
+        assert_eq!(
+            unit_program(unit),
+            Some(PathBuf::from("/opt/Offdesk Dev/offdesk-hub"))
+        );
+        assert_eq!(
+            unit_program("ExecStart=/usr/bin/offdesk-node start"),
+            Some(PathBuf::from("/usr/bin/offdesk-node"))
+        );
+        assert_eq!(
+            unit_program("ExecStart=\"/a/$$b%%c\\\"d\" x"),
+            Some(PathBuf::from("/a/$b%c\"d"))
+        );
+        assert_eq!(unit_program("[Service]\nRestart=always"), None);
+    }
+
+    #[test]
+    fn a_plist_is_repointed_and_nothing_else_changes() {
+        let from = Path::new("/Applications/A&B.app/Contents/MacOS/offdesk-hub");
+        let to = Path::new("/Users/me/Library/Application Support/offdesk/bin/offdesk-hub");
+        let new = replace_program(PLIST, from, to, true).unwrap();
+        assert_eq!(plist_program(&new).as_deref(), Some(to));
+        // Arguments and the PATH (tmux comes from the bundle) stay.
+        assert!(new.contains("<string>--listen</string>"));
+        assert!(new.contains("<string>/Applications/A&amp;B.app/Contents/MacOS:/usr/bin</string>"));
+        assert_eq!(
+            new.len(),
+            PLIST.len() - from.to_string_lossy().len() - 4 + to.to_string_lossy().len()
+        );
+        // Not running `from`: left alone.
+        assert_eq!(
+            replace_program(
+                PLIST,
+                Path::new("/Users/me/.local/bin/offdesk-hub"),
+                to,
+                true
+            ),
+            None
+        );
+        assert_eq!(replace_program(&new, from, to, true), None);
+    }
+
+    #[test]
+    fn a_unit_is_repointed_quoted_or_not() {
+        let from = Path::new("/tmp/.mount_Off/usr/bin/offdesk-hub");
+        let to = Path::new("/home/me/.local/share/offdesk/bin/offdesk-hub");
+        let unit = format!("[Service]\nExecStart={} \"--listen\" \"0.0.0.0:4317\"\nEnvironment=\"PATH=/usr/bin\"\n", unit_argument(&from.to_string_lossy()));
+        let new = replace_program(&unit, from, to, false).unwrap();
+        assert_eq!(new, "[Service]\nExecStart=\"/home/me/.local/share/offdesk/bin/offdesk-hub\" \"--listen\" \"0.0.0.0:4317\"\nEnvironment=\"PATH=/usr/bin\"\n");
+        let bare = "ExecStart=/usr/bin/offdesk-node start\n";
+        assert_eq!(
+            replace_program(
+                bare,
+                Path::new("/usr/bin/offdesk-node"),
+                Path::new("/x y/offdesk-node"),
+                false
+            )
+            .unwrap(),
+            "ExecStart=\"/x y/offdesk-node\" start\n"
+        );
+        assert_eq!(replace_program(bare, Path::new("/other"), to, false), None);
+    }
 }
 
 #[cfg(test)]

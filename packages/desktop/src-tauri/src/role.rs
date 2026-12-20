@@ -10,6 +10,10 @@
 //! What the app adds is the PATH. The services inherit the environment of
 //! whatever ran `service install`, so leading it with the directory the
 //! sidecars live in is what lets a Mac with no Homebrew find tmux.
+//!
+//! The binaries the services run are not the ones inside the app, though:
+//! `service install` runs from the managed copy (bundled_services.rs), so the
+//! services point there and the hub can update them without an app update.
 
 use std::fs;
 use std::collections::HashMap;
@@ -66,9 +70,11 @@ pub fn set_desktop_role<R: Runtime>(app: AppHandle<R>, role: String) -> Result<(
 
 /// The hub binary, and the directory to lead PATH with when it came from
 /// beside this app. Sidecars sit next to the executable (Contents/MacOS in
-/// the bundle, target/debug under `tauri dev`); a machine set up by the
-/// install script has them on PATH or in ~/.local/bin, which is enough for
-/// development without sidecars.
+/// the bundle, target/debug under `tauri dev`); with them, the managed copy
+/// of the hub is used when there is one — it is what the services run, and
+/// may be newer than the app — and PATH still leads with the sidecars, for
+/// tmux. A machine set up by the install script has them on PATH or in
+/// ~/.local/bin, which is enough for development without sidecars.
 fn hub_binary() -> Result<(PathBuf, Option<PathBuf>), String> {
     if let Some(dir) = std::env::current_exe()
         .ok()
@@ -76,7 +82,12 @@ fn hub_binary() -> Result<(PathBuf, Option<PathBuf>), String> {
     {
         let beside = dir.join("offdesk-hub");
         if beside.is_file() {
-            return Ok((beside, Some(dir)));
+            let copy = std::env::var_os("HOME")
+                .map(|home| {
+                    offdesk_protocol::managed::bin_dir(Path::new(&home)).join("offdesk-hub")
+                })
+                .filter(|copy| copy.is_file());
+            return Ok((copy.unwrap_or(beside), Some(dir)));
         }
     }
     // `tauri dev` has no sidecars. The crates built in this checkout are the
@@ -512,6 +523,17 @@ pub async fn hub_install(base_url: Option<String>, port: Option<u16>) -> Result<
         return Err("the hub runs on macOS and Linux; on Windows this app is a client".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        // Installed from the managed copy, so the services run it and the hub
+        // can keep it current. Without one, from the app as before.
+        if let (Some(bundle), Some(home)) = (
+            crate::bundled_services::bundle_dir(),
+            std::env::var_os("HOME"),
+        ) {
+            let copy = offdesk_protocol::managed::bin_dir(Path::new(&home));
+            if let Err(error) = crate::bundled_services::seed_copy(&bundle, &copy) {
+                eprintln!("[offdesk] {error}; installing from the app");
+            }
+        }
         run(
             hub_command_on(&["service", "install"], base_url.as_deref(), port.unwrap_or_else(hub_port))?,
             "offdesk-hub service install",

@@ -156,21 +156,24 @@ export function hostOf(address: string): string {
   }
 }
 
-/** How a row reads for a part this app bundles (the hub and node on the hub
- *  machine). Red only when the running part isn't the bundled version — a
- *  restart that hasn't happened. A newer release that no app ships yet is
- *  news, not a fault: the latest column shows it in the accent and the part
- *  comes with the next app update. */
+/** How a row reads for a part the app manages (the hub and node on the hub
+ *  machine). Red only when the running part isn't the managed copy's
+ *  version — a restart that hasn't happened. A newer release is news, not a
+ *  fault: the latest column shows it in the accent, and a hub that follows
+ *  releases (`autoFollow`) installs it on its own within the hour; before
+ *  that, the part came with the next app update. */
 export function bundledPart(
   running: string | null,
   bundled: string | null,
   updateAvailable: boolean,
   appUpdate: boolean,
-): { red: boolean; newer: boolean; action: "with the app" | "restarts at next launch" | "comes with the next app update" | "current" } {
+  autoFollow = false,
+): { red: boolean; newer: boolean; action: "with the app" | "restarts at next launch" | "comes with the next app update" | "updates on its own" | "current" } {
   const red = bundled ? running !== bundled : updateAvailable;
   const newer = !red && updateAvailable;
+  if (autoFollow && newer) return { red, newer, action: "updates on its own" };
   if (appUpdate) return { red, newer, action: "with the app" };
-  // The app restarts its services onto the bundled binaries at launch.
+  // The app restarts its services onto the managed copy at launch.
   if (red) return { red, newer, action: "restarts at next launch" };
   return { red, newer, action: newer ? "comes with the next app update" : "current" };
 }

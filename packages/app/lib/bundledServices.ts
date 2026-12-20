@@ -1,21 +1,33 @@
 // The hub machine's services as the desktop shell found them at launch
-// (src-tauri/src/bundled_services.rs): whether they run from this app, the
-// versions it ships, which it restarted onto them, and what went wrong.
+// (src-tauri/src/bundled_services.rs): whether they run the copy the app
+// manages (which follows Hub releases on its own), the app's own version and
+// the copy's, what it seeded, moved and restarted, and what went wrong.
 // The check runs in the background after launch, so this asks until it has
 // finished.
 
 import { useEffect, useSyncExternalStore } from "react";
 
+import type { ManagedUpdateOutcome } from "./api";
 import { isDesktopShell } from "./desktopHub";
 
 export interface BundledServices {
   done: boolean;
-  /** The hub service runs the hub inside this app, so it updates with it. */
+  /** The hub service runs the managed copy, so it follows Hub releases. */
   bundled: boolean;
+  /** The app (native shell) itself; absent from shells before 0.57. */
+  app_version?: string | null;
+  /** The managed copy's versions: what the services run. */
   hub_version: string | null;
   node_version: string | null;
+  /** What this app ships, which seeds the copy. */
+  bundled_hub_version?: string | null;
+  bundled_node_version?: string | null;
+  auto_follow?: boolean;
+  last_update?: ManagedUpdateOutcome | null;
   /** This machine's node id, to find its row among the hub's machines. */
   machine_id: string | null;
+  seeded?: string[];
+  moved?: string[];
   restarted: string[];
   /** "couldn't restart the hub: …" */
   error: string | null;

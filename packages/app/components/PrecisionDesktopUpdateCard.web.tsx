@@ -1,5 +1,7 @@
 import React, { useEffect } from "react";
 import { Download, RefreshCw, RotateCw } from "lucide-react";
+import type { ManagedHubInfo } from "@/lib/api";
+import { useBundledServices } from "@/lib/bundledServices";
 import { isDesktopShell } from "@/lib/desktopHub";
 import {
   checkDesktopUpdate,
@@ -8,6 +10,7 @@ import {
   useDesktopUpdate,
 } from "@/lib/desktopUpdate";
 import { useI18n } from "@/lib/i18n";
+import { managedUpdateLine } from "@/lib/managedUpdate";
 import {
   Badge,
   Button,
@@ -20,16 +23,24 @@ import {
  * Settings card for the native Tauri Desktop App updater (macOS / Windows / Linux).
  * Displays the installed shell version, checks `latest.json` on demand, shows
  * download progress, and triggers in-place install + relaunch.
+ *
+ * On the hub machine it also shows the Hub and Node this app manages: they
+ * run a copy outside the app that follows Hub releases on its own, so their
+ * versions are not the app's. `hubManaged` is the hub's live account of its
+ * last update (GET /api/version); without it, what the app found at launch.
  */
 export function PrecisionDesktopUpdateCard({
   className,
+  hubManaged,
 }: {
   className?: string;
+  hubManaged?: ManagedHubInfo | null;
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const desktop = isDesktopShell();
   const state = useDesktopUpdate();
+  const services = useBundledServices();
 
   useEffect(() => {
     if (!desktop) return;
@@ -87,6 +98,13 @@ export function PrecisionDesktopUpdateCard({
       : "Check for signed native desktop app releases.";
   }
 
+  const managedHere = Boolean(services?.done && services.bundled && services.hub_version);
+  const autoFollow = hubManaged?.auto_follow ?? services?.auto_follow ?? false;
+  const lastUpdate = managedUpdateLine(hubManaged?.last ?? services?.last_update ?? null, {
+    zh: isZh,
+    updating: hubManaged?.updating ?? false,
+  });
+
   const dotTone: StatusDotTone = state.error
     ? "err"
     : inProgress
@@ -121,10 +139,53 @@ export function PrecisionDesktopUpdateCard({
         </div>
         {state.current ? (
           <Badge variant="secondary" size="sm" className="shrink-0 font-mono">
-            v{state.current}
+            App v{state.current}
           </Badge>
         ) : null}
       </div>
+
+      {managedHere && services ? (
+        <div className="flex flex-col gap-1" data-testid="desktop-update-managed-services">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 break-words text-xs text-foreground-secondary">
+              {autoFollow
+                ? isZh
+                  ? "本机 Hub / Node：自动跟随 Hub 发版，不等 App 更新。"
+                  : "Hub and Node on this machine follow Hub releases on their own, without an app update."
+                : isZh
+                  ? "本机 Hub / Node：自动更新已关闭（OFFDESK_NO_AUTO_UPDATE）。"
+                  : "Hub and Node on this machine: automatic updates are off (OFFDESK_NO_AUTO_UPDATE)."}
+            </span>
+            <span className="inline-flex shrink-0 flex-wrap gap-1">
+              <Badge variant="secondary" size="sm" className="font-mono">
+                Hub v{services.hub_version}
+              </Badge>
+              {services.node_version ? (
+                <Badge variant="secondary" size="sm" className="font-mono">
+                  Node v{services.node_version}
+                </Badge>
+              ) : null}
+            </span>
+          </div>
+          {lastUpdate ? (
+            <p
+              className={
+                lastUpdate.tone === "danger"
+                  ? "m-0 text-xs text-danger"
+                  : "m-0 text-xs text-foreground-secondary"
+              }
+              role={lastUpdate.tone === "danger" ? "alert" : undefined}
+            >
+              {lastUpdate.text}
+            </p>
+          ) : null}
+          {services.error ? (
+            <p className="m-0 text-xs text-danger" role="alert">
+              {services.error}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {state.phase === "downloading" && percent !== null ? (
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">

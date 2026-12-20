@@ -8,9 +8,11 @@ pub mod compression;
 pub mod domain;
 pub mod keep_awake;
 pub mod local_host;
+pub mod managed;
 pub mod orchestration;
 pub mod preview;
 pub mod prompt_queue;
+pub mod semver;
 pub mod service;
 pub mod task_ref;
 pub use orchestration::{
