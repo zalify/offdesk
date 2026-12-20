@@ -23,6 +23,7 @@ mod shutdown;
 pub mod db;
 mod machine_manager;
 mod managed_update;
+mod orchestration_mail_delivery;
 mod prompt_queue;
 mod routes;
 mod versions;

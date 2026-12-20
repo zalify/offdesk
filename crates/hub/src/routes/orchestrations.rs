@@ -659,7 +659,7 @@ async fn reply_needs_you(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text is required"))?;
 
-            let (orig, reply_row, wake_target) = {
+            let reply_row = {
                 let conn = state.db.get().map_err(db_err)?;
                 let orig = db::orchestrations::get_mail(&conn, &auth_user.user_id, mail_id)
                     .map_err(db_err)?
@@ -681,37 +681,12 @@ async fn reply_needs_you(
                     },
                 )
                 .map_err(db_err)?;
-                let wake_target = orig
-                    .from_run_id
-                    .as_deref()
-                    .and_then(|rid| {
-                        db::agent_runs::find_for_user(&conn, rid, &auth_user.user_id)
-                            .ok()
-                            .flatten()
-                    })
-                    .and_then(|r| r.terminal_id.map(|tid| (r.machine_id, tid)));
-                (orig, reply_row, wake_target)
-            };
-
-            let wake_suppressed_reason = if let Some((machine_id, terminal_id)) = wake_target {
-                maybe_wake_terminal(
-                    &state,
-                    &machine_id,
-                    &terminal_id,
-                    &reply_row,
-                    Some(&orig.thread_id),
-                )
-                .await
-            } else {
-                None
+                reply_row
             };
 
             Ok(Json(serde_json::json!({
                 "ok": true,
-                "reply": OrchestrationMailInfo {
-                    wake_suppressed_reason,
-                    ..reply_row
-                }
+                "reply": wake_recipient(&state, reply_row).await
             })))
         }
         NeedsYouKind::BotQuestion => {
@@ -813,7 +788,7 @@ async fn confirm_orchestration(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<OrchestrationInfo>, ApiErr> {
-    let (confirmed, mail_row, wake_target) = {
+    let (confirmed, mail_row) = {
         let conn = state.db.get().map_err(db_err)?;
         let confirmed =
             db::orchestrations::confirm_orchestration(&conn, &auth_user.user_id, &id).map_err(
@@ -846,29 +821,10 @@ async fn confirm_orchestration(
         )
         .map_err(db_err)?;
 
-        let wake_target = confirmed
-            .root_run_id
-            .as_deref()
-            .and_then(|rid| {
-                db::agent_runs::find_for_user(&conn, rid, &auth_user.user_id)
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|r| r.terminal_id.map(|tid| (r.machine_id, tid)));
-
-        (confirmed, mail_row, wake_target)
+        (confirmed, mail_row)
     };
 
-    if let Some((machine_id, terminal_id)) = wake_target {
-        let _ = maybe_wake_terminal(
-            &state,
-            &machine_id,
-            &terminal_id,
-            &mail_row,
-            Some(&mail_row.thread_id),
-        )
-        .await;
-    }
+    wake_recipient(&state, mail_row).await;
 
     Ok(Json(confirmed))
 }
@@ -1042,54 +998,71 @@ async fn list_mail(
     Ok(Json(rows))
 }
 
-/// Wake an idle recipient terminal unless `mail.kind` is `Status` or wake is suppressed
-/// (e.g. a human is actively typing or the recipient is polling `wait`).
-async fn maybe_wake_terminal(
+/// Wake the recipient of `mail`: its delivery is queued in the database
+/// (`orchestration_mail_delivery`), tried now, and retried until it lands. The returned
+/// mail says why it wasn't typed yet (`wake_suppressed_reason`), if it wasn't.
+async fn wake_recipient(
     state: &AppState,
-    machine_id: &str,
-    terminal_id: &str,
-    mail: &OrchestrationMailInfo,
-    thread_id: Option<&str>,
-) -> Option<String> {
+    mut mail: OrchestrationMailInfo,
+) -> OrchestrationMailInfo {
     if !mail.kind.should_wake() {
-        return Some("status_never_wakes".to_string());
+        mail.wake_suppressed_reason = Some("status_never_wakes".to_string());
+        return mail;
     }
-    if let Some(reason) = state
-        .manager
-        .msg_wake_suppression_reason(terminal_id, thread_id)
-    {
-        return Some(reason.to_string());
-    }
-    let short_orch = &mail.orchestration_id[..mail.orchestration_id.len().min(8)];
-    let short_thread = &mail.thread_id[..mail.thread_id.len().min(8)];
-    let nudge = format!(
-        "# [offdesk orch {} {} from {} | thread {}] {}",
-        short_orch,
-        mail.kind.as_str(),
-        mail.from_label,
-        short_thread,
-        mail.body
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(180)
-            .collect::<String>()
-    );
-    let key = AgentKey::Text(nudge);
-    if key.is_allowed() {
-        let _ = state
+    let Some(to_run_id) = mail.to_run_id.clone() else {
+        return mail;
+    };
+    let terminal_id = state.db.get().ok().and_then(|conn| {
+        db::agent_runs::find(&conn, &to_run_id)
+            .ok()
+            .flatten()
+            .and_then(|run| run.terminal_id)
+    });
+    if let Some(terminal_id) = terminal_id {
+        state
             .manager
-            .send_to_machine(
-                machine_id,
-                HubToMachine::SendAgentKeys {
-                    terminal_id: terminal_id.to_string(),
-                    keys: vec![key, AgentKey::Enter],
-                },
-            )
+            .deliver_orchestration_mail_for_terminal(&terminal_id)
             .await;
     }
-    None
+    let status = state.db.get().ok().and_then(|conn| {
+        db::orchestrations::mail_delivery_status(&conn, &mail.id)
+            .ok()
+            .flatten()
+            .and_then(|(status, _)| status)
+    });
+    mail.wake_suppressed_reason = match status.as_deref() {
+        None | Some("sent" | "delivered" | "sending") => None,
+        // Not typed yet: queued, and typed once it's safe
+        Some(held) => Some(format!("queued:{held}")),
+    };
+    mail
+}
+
+/// The run a mail is addressed to: a run id, the short id `orchestrate tree` prints,
+/// `root`, or `parent` (the sender's). Mail to a run that can't be found is refused rather
+/// than kept for no one.
+fn resolve_recipient(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    orch: &OrchestrationInfo,
+    from_run_id: Option<&str>,
+    to: &str,
+) -> Result<String, ApiErr> {
+    let resolved = match to.trim() {
+        "root" => orch.root_run_id.clone(),
+        "parent" => db::orchestrations::default_worker_done_recipient(conn, user_id, orch, from_run_id)
+            .map_err(db_err)?,
+        other => db::orchestrations::resolve_run_ref(conn, user_id, &orch.id, other).map_err(db_err)?,
+    };
+    resolved.ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "No run '{}' in this orchestration: use a run id from `offdesk orchestrate tree`, root, parent or human",
+                to.trim()
+            ),
+        )
+    })
 }
 
 async fn post_mail(
@@ -1101,11 +1074,42 @@ async fn post_mail(
     if req.body.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "body must not be empty"));
     }
-    let (mut mail, wake_target) = {
+    // The sender's own agent is talking: if its run went Gone over a reconnect, it's back
+    if let Some(from) = req.from_run_id.as_deref() {
+        state
+            .manager
+            .revive_reporting_run(&auth_user.user_id, from)
+            .await;
+    }
+    let mail = {
         let conn = state.db.get().map_err(db_err)?;
         let orch = db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &id)
             .map_err(db_err)?
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
+        let from_run_id = req.from_run_id.as_deref();
+        let to_run_id = match req.to_run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(to) => Some(resolve_recipient(&conn, &auth_user.user_id, &orch, from_run_id, to)?),
+            // A worker's report goes to whoever spawned it, so it wakes them
+            None if req.kind == OrchestrationMailKind::WorkerDone => {
+                db::orchestrations::default_worker_done_recipient(
+                    &conn,
+                    &auth_user.user_id,
+                    &orch,
+                    from_run_id,
+                )
+                .map_err(db_err)?
+            }
+            None => None,
+        };
+        let short_to = to_run_id.as_deref().map(|id| id.chars().take(8).collect::<String>());
+        let to_label = match (&req.to_label, &short_to) {
+            // The CLI labels mail with what it was given; the short id reads the same
+            (Some(label), Some(short)) if label.trim() == req.to_run_id.as_deref().unwrap_or("").trim() => {
+                Some(short.clone())
+            }
+            (Some(label), _) => Some(label.clone()),
+            (None, short) => short.clone(),
+        };
         let mail = db::orchestrations::post_mail(
             &conn,
             NewOrchestrationMail {
@@ -1113,10 +1117,10 @@ async fn post_mail(
                 orchestration_id: &orch.id,
                 thread_id: req.thread_id.as_deref(),
                 kind: req.kind,
-                from_run_id: req.from_run_id.as_deref(),
+                from_run_id,
                 from_label: req.from_label.as_deref().unwrap_or("agent"),
-                to_run_id: req.to_run_id.as_deref(),
-                to_label: req.to_label.as_deref(),
+                to_run_id: to_run_id.as_deref(),
+                to_label: to_label.as_deref(),
                 body: &req.body,
             },
         )
@@ -1146,33 +1150,10 @@ async fn post_mail(
                 }
             }
         }
-
-        let wake_target = req
-            .to_run_id
-            .as_deref()
-            .and_then(|rid| {
-                db::agent_runs::find_for_user(&conn, rid, &auth_user.user_id)
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|r| r.terminal_id.map(|tid| (r.machine_id, tid)));
-        (mail, wake_target)
+        mail
     };
 
-    if !mail.kind.should_wake() {
-        mail.wake_suppressed_reason = Some("status_never_wakes".to_string());
-    } else if let Some((machine_id, terminal_id)) = wake_target {
-        mail.wake_suppressed_reason = maybe_wake_terminal(
-            &state,
-            &machine_id,
-            &terminal_id,
-            &mail,
-            Some(&mail.thread_id),
-        )
-        .await;
-    }
-
-    Ok(Json(mail))
+    Ok(Json(wake_recipient(&state, mail).await))
 }
 
 pub fn router() -> Router<AppState> {
@@ -1301,7 +1282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn status_mail_never_wakes_and_human_typing_suppresses_question_wake() {
+    async fn status_mail_never_wakes_and_other_mail_waits_until_it_can_be_typed() {
         let state = test_state();
         let (orch_id, target_run_id) = {
             let conn = state.db.get().unwrap();
@@ -1349,8 +1330,8 @@ mod tests {
             Some("status_never_wakes")
         );
 
-        // 2. Question mail while human is typing -> suppressed as human_typing
-        state.manager.record_human_input("t-target");
+        // 2. Question mail its recipient can't be typed into yet (its machine isn't
+        //    connected) -> queued, delivered later rather than dropped
         let Json(question_mail) = post_mail(
             State(state.clone()),
             auth,
@@ -1369,8 +1350,79 @@ mod tests {
         .unwrap();
         assert_eq!(
             question_mail.wake_suppressed_reason.as_deref(),
-            Some("human_typing")
+            Some("queued:pending")
         );
+    }
+
+    #[tokio::test]
+    async fn mail_finds_its_recipient_by_short_id_root_parent_or_the_worker_done_default() {
+        let state = test_state();
+        let (orch_id, root, worker) = {
+            let conn = state.db.get().unwrap();
+            let root = db::agent_runs::insert(&conn, "m1", "t-root", RunAgent::Claude, "/repo", AgentRunStatus::Idle)
+                .unwrap()
+                .id;
+            let worker = db::agent_runs::insert(&conn, "m1", "t-worker", RunAgent::Claude, "/repo", AgentRunStatus::Idle)
+                .unwrap()
+                .id;
+            let orch = db::orchestrations::create_orchestration(&conn, "u1", "Mail test", Some(&root), None).unwrap();
+            db::orchestrations::link_run_to_orchestration(&conn, "u1", &root, &orch.id, None, Some("root")).unwrap();
+            db::orchestrations::link_run_to_orchestration(&conn, "u1", &worker, &orch.id, Some(&root), Some("worker"))
+                .unwrap();
+            (orch.id, root, worker)
+        };
+        let auth = AuthUser {
+            user_id: "u1".to_string(),
+            api_token_id: None,
+            api_token_name: None,
+            access: None,
+        };
+        let send = |kind, from: Option<&str>, to: Option<&str>| {
+            post_mail(
+                State(state.clone()),
+                auth.clone(),
+                Path(orch_id.clone()),
+                Json(PostMailRequest {
+                    kind,
+                    body: "hello".into(),
+                    thread_id: None,
+                    from_run_id: from.map(str::to_string),
+                    from_label: Some("x".into()),
+                    to_run_id: to.map(str::to_string),
+                    to_label: to.map(str::to_string),
+                }),
+            )
+        };
+        let short = |id: &str| id[..8].to_string();
+
+        // The short id `orchestrate tree` prints reaches the full run, and is queued to wake it
+        let Json(handoff) = send(OrchestrationMailKind::Handoff, Some(&root), Some(&short(&worker))).await.unwrap();
+        assert_eq!(handoff.to_run_id.as_deref(), Some(worker.as_str()));
+        assert_eq!(handoff.to_label.as_deref(), Some(short(&worker).as_str()));
+        assert_eq!(handoff.wake_suppressed_reason.as_deref(), Some("queued:pending"));
+
+        // A worker's report with no recipient goes to the run that spawned it
+        let Json(done) = send(OrchestrationMailKind::WorkerDone, Some(&worker), None).await.unwrap();
+        assert_eq!(done.to_run_id.as_deref(), Some(root.as_str()));
+        {
+            let conn = state.db.get().unwrap();
+            let (status, _) = db::orchestrations::mail_delivery_status(&conn, &done.id).unwrap().unwrap();
+            assert_eq!(status.as_deref(), Some("pending"), "kept until the root can be woken");
+        }
+
+        // `root` and `parent` name runs too
+        let Json(to_root) = send(OrchestrationMailKind::Question, Some(&worker), Some("root")).await.unwrap();
+        assert_eq!(to_root.to_run_id.as_deref(), Some(root.as_str()));
+        let Json(to_parent) = send(OrchestrationMailKind::Escalation, Some(&worker), Some("parent")).await.unwrap();
+        assert_eq!(to_parent.to_run_id.as_deref(), Some(root.as_str()));
+
+        // A question with no recipient is for the human: nobody is woken
+        let Json(human) = send(OrchestrationMailKind::Question, Some(&worker), None).await.unwrap();
+        assert_eq!(human.to_run_id, None);
+
+        // Mail for a run that isn't there is refused, not silently kept for no one
+        let refused = send(OrchestrationMailKind::Handoff, Some(&root), Some("deadbeef")).await;
+        assert_eq!(refused.unwrap_err().0, StatusCode::BAD_REQUEST);
     }
 
     async fn send_json(

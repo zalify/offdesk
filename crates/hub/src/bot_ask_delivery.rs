@@ -129,7 +129,7 @@ impl MachineManager {
 
     /// What the hub knows about a terminal right now: the machine to type to (if it can)
     /// and the checks `decide_delivery` needs.
-    async fn delivery_context(&self, user_id: &str, terminal_id: &str) -> (DeliveryContext, Option<String>) {
+    pub(crate) async fn delivery_context(&self, user_id: &str, terminal_id: &str) -> (DeliveryContext, Option<String>) {
         let terminal = self.find_user_terminal(user_id, terminal_id).await;
         let machine_id = terminal.as_ref().map(|t| t.machine_id.clone());
         let can_type = match &machine_id {
@@ -160,7 +160,7 @@ impl MachineManager {
         (ctx, machine_id)
     }
 
-    async fn type_line(&self, machine_id: &str, terminal_id: &str, line: String) -> bool {
+    pub(crate) async fn type_line(&self, machine_id: &str, terminal_id: &str, line: String) -> bool {
         !line.is_empty()
             && self
                 .send_to_machine(
@@ -416,6 +416,7 @@ impl MachineManager {
                 manager.deliver_due_bot_asks().await;
                 manager.deliver_due_dossier_notices().await;
                 manager.deliver_due_bot_messages().await;
+                manager.deliver_due_orchestration_mail().await;
             }
         });
     }

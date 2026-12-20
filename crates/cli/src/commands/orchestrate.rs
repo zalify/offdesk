@@ -109,9 +109,7 @@ pub async fn list(
     limit: usize,
     json: bool,
 ) -> Result<(), CliError> {
-    let rows = client
-        .list_orchestrations(status.as_deref(), limit)
-        .await?;
+    let rows = client.list_orchestrations(status.as_deref(), limit).await?;
     if json {
         out_line(&json_pretty(&rows)?);
         return Ok(());
@@ -146,10 +144,7 @@ pub fn render_tree(detail: &OrchestrationDetail) -> Vec<String> {
         let mut children: HashMap<Option<&str>, Vec<&AgentRunInfo>> = HashMap::new();
         let ids: HashSet<&str> = detail.runs.iter().map(|r| r.id.as_str()).collect();
         for run in &detail.runs {
-            let parent = run
-                .parent_run_id
-                .as_deref()
-                .filter(|pid| ids.contains(pid));
+            let parent = run.parent_run_id.as_deref().filter(|pid| ids.contains(pid));
             children.entry(parent).or_default().push(run);
         }
         fn walk<'a>(
@@ -258,7 +253,9 @@ fn try_create_local_child_worktree(cwd: &str, slug: &str) -> Option<String> {
     );
     let wt_str = wt_path.to_str()?.to_string();
     let status = std::process::Command::new("git")
-        .args(["-C", &top, "worktree", "add", &wt_str, "-b", &branch, "HEAD"])
+        .args([
+            "-C", &top, "worktree", "add", &wt_str, "-b", &branch, "HEAD",
+        ])
         .status()
         .ok()?;
     if status.success() {
@@ -320,10 +317,7 @@ pub async fn spawn(
     });
 
     if worktree_mode == WorktreeMode::NewChild {
-        let slug = role
-            .as_deref()
-            .or(label.as_deref())
-            .unwrap_or("worker");
+        let slug = role.as_deref().or(label.as_deref()).unwrap_or("worker");
         let unique = format!("{slug}-{}", &uuid::Uuid::new_v4().to_string()[..6]);
         if let Some(created_wt) = try_create_local_child_worktree(&target_cwd, &unique) {
             target_cwd = created_wt;
@@ -425,11 +419,15 @@ pub async fn send_mail(
     if json {
         out_line(&json_pretty(&mail)?);
     } else {
-        let suppressed = mail
-            .wake_suppressed_reason
-            .as_deref()
-            .map(|r| format!(" [wake suppressed: {r}]"))
-            .unwrap_or_default();
+        let suppressed = match mail.wake_suppressed_reason.as_deref() {
+            // The Hub keeps it and wakes the recipient once it's safe to type
+            Some(reason) if reason.starts_with("queued:") => format!(
+                " [wake queued until the recipient can take it: {}]",
+                &reason["queued:".len()..]
+            ),
+            Some(reason) => format!(" [wake suppressed: {reason}]"),
+            None => String::new(),
+        };
         out_line(&format!(
             "sent {} mail {} (thread {}){}",
             mail.kind.as_str(),

@@ -227,7 +227,7 @@ enum OrchestrateAction {
     WorkerDone {
         /// Orchestration id or prefix
         orchestration: String,
-        /// Optional recipient run id
+        /// Recipient run (default: the run that spawned you, which is woken)
         #[arg(long)]
         to: Option<String>,
         /// Sender label override
