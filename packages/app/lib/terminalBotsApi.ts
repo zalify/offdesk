@@ -445,11 +445,21 @@ export async function refreshAllMachinesUsage(): Promise<void> {
   await orchRequest<unknown>("POST", "/api/machines/usage/refresh");
 }
 
-/** Hub's own version and the latest published release. */
+/**
+ * Hub's own version and the latest published release. `checkNow` (a refresh press)
+ * makes the Hub look for a new release first instead of answering from its hourly
+ * check; older Hubs ignore it.
+ */
 export async function getHubVersion(
   signal?: AbortSignal,
+  checkNow = false,
 ): Promise<HubVersionInfo> {
-  return orchRequest<HubVersionInfo>("GET", "/api/version", undefined, signal);
+  return orchRequest<HubVersionInfo>(
+    "GET",
+    checkNow ? "/api/version?refresh=1" : "/api/version",
+    undefined,
+    signal,
+  );
 }
 
 /** Remotely upgrade an online machine's `offdesk-node` (or `ODK.app`). */
