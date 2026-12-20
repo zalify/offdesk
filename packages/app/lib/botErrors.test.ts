@@ -58,6 +58,15 @@ describe("describeBotError", () => {
         "切换引擎失败",
       ).message,
     ).toContain("未安装");
+    expect(
+      describeBotError(
+        new ApiError(
+          409,
+          '{"error":"that Space already has a manager; make this Bot a regular Bot or change the manager first"}',
+        ),
+        "保存失败",
+      ).message,
+    ).toContain("目标空间已有 Manager");
   });
 
   test("extractBotErrorDetail and isRuntimeSwitchForceableError", () => {

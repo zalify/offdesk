@@ -3,6 +3,7 @@ import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowUpRight,
   CheckSquare,
+  Crown,
   FileText,
   Folder,
   MessageSquare,
@@ -47,6 +48,8 @@ export type AgentWorkspaceTab = "sessions" | "tasks" | "dossier" | "artifacts";
 
 export interface PrecisionAgentWorkspaceProps {
   agent: PrecisionAgentMember;
+  /** Optional full agents list (used to show existing Space Manager when toggling Manager). */
+  agents?: readonly PrecisionAgentMember[];
   /** All threads in the workspace (filtered internally to this Agent's 1:N sessions). */
   threads: readonly LocalAgentTaskRecord[];
   /** Optional tasks list so users can dispatch a task directly into a new Agent session. */
@@ -66,10 +69,15 @@ export interface PrecisionAgentWorkspaceProps {
   ) => Promise<void> | void;
   /** Dispatch a task to this Agent (spawns a dedicated task session). */
   onAssignTask?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
-  /** Called when the Agent's name/role/keepAwake is edited. */
+  /** Called when the Agent's name/role/keepAwake/isManager is edited. */
   onAgentUpdated?: (
     agentId: string,
-    patch: { name: string; role: string; keepAwake?: boolean },
+    patch: {
+      name: string;
+      role: string;
+      keepAwake?: boolean;
+      isManager?: boolean;
+    },
   ) => Promise<void> | void;
   /** Called when the Agent is moved to another Space from the Edit dialog. */
   onMoveAgentToSpace?: (
@@ -125,6 +133,7 @@ function shortenCwd(cwd?: string | null): string {
 
 export function PrecisionAgentWorkspace({
   agent,
+  agents = [],
   threads,
   tasks = [],
   drafts = [],
@@ -258,6 +267,23 @@ export function PrecisionAgentWorkspace({
           <h1 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
             {agent.name}
           </h1>
+          {agent.isManager ? (
+            <UnstyledAction
+              onClick={() => setEditOpen(true)}
+              title={
+                isZh
+                  ? "空间管理者（点击编辑）"
+                  : "Space Manager (click to edit)"
+              }
+              className="shrink-0 rounded-full transition-opacity hover:opacity-80"
+              data-testid="agent-workspace-manager-badge"
+            >
+              <Badge variant="warning" size="sm">
+                <Crown size={10} className="mr-0.5" />
+                Manager
+              </Badge>
+            </UnstyledAction>
+          ) : null}
           {agent.handle ? (
             <span className="hidden truncate font-mono text-[11.5px] text-foreground-muted @[500px]:inline">
               @{agent.handle}
@@ -787,11 +813,12 @@ export function PrecisionAgentWorkspace({
         </div>
       </div>
 
-      {/* Edit Agent Profile (Name, Avatar Emoji/Color, Role, Space, Keep-Awake) */}
+      {/* Edit Agent Profile (Name, Avatar Emoji/Color, Role, Space, Manager, Keep-Awake) */}
       <PrecisionAgentEditDialog
         open={editOpen}
         onOpenChange={setEditOpen}
         agent={agent}
+        agents={agents}
         spaces={spaces}
         onSaveProfile={onAgentUpdated}
         onMoveAgentToSpace={onMoveAgentToSpace}

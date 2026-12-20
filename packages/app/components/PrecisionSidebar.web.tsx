@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Crown,
   FileText,
   Folder,
   Monitor,
@@ -1170,8 +1171,17 @@ export function PrecisionSidebar({
                     }
                   >
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-[13px] font-medium text-foreground">
-                        {agent.name}
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="truncate text-[13px] font-medium text-foreground">
+                          {agent.name}
+                        </span>
+                        {agent.isManager ? (
+                          <Crown
+                            size={11}
+                            className="shrink-0 text-amber-500"
+                            aria-label="Manager"
+                          />
+                        ) : null}
                       </span>
                       {agent.role ? (
                         <span className="truncate text-[11px] text-foreground-muted">

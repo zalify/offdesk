@@ -4,6 +4,7 @@ import {
   Building2,
   ChevronRight,
   Cloud,
+  Crown,
   Loader2,
   MessageSquare,
   Pencil,
@@ -1025,6 +1026,16 @@ export function PrecisionPixelOffice({
                           <span className="truncate text-[13.5px] font-semibold text-foreground">
                             {agent.name}
                           </span>
+                          {agent.isManager ? (
+                            <Badge
+                              variant="warning"
+                              size="sm"
+                              data-testid={`pixel-office-manager-badge-${agent.id}`}
+                            >
+                              <Crown size={9.5} className="mr-0.5" />
+                              Manager
+                            </Badge>
+                          ) : null}
                           <ConversationAgentLogo
                             agent={agentBrand}
                             size={11}

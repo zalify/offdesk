@@ -86,7 +86,7 @@ pub enum BotAction {
         /// Bot @handle or id
         bot: Option<String>,
     },
-    /// Rename a Terminal Bot or change its role or Space; default: this terminal's Bot
+    /// Rename a Terminal Bot or change its role, Space or manager status; default: this terminal's Bot
     Set {
         /// Bot @handle or id
         bot: Option<String>,
@@ -99,6 +99,12 @@ pub enum BotAction {
         /// Space name, id or prefix (`default` = the Default Space)
         #[arg(long)]
         space: Option<String>,
+        /// Make this Bot its Space's manager (owner only; replaces any current manager in that Space)
+        #[arg(long, conflicts_with = "no_manager")]
+        manager: bool,
+        /// Remove manager status from this Bot (owner only)
+        #[arg(long, conflicts_with = "manager")]
+        no_manager: bool,
     },
     /// Read or update a Bot's SOUL.md
     Soul {
@@ -380,8 +386,15 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         }
         BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
         BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,
-        BotAction::Set { bot, name, role, space } => {
-            super::terminal_bots::set(client, bot, name, role, space).await
+        BotAction::Set { bot, name, role, space, manager, no_manager } => {
+            let is_manager = if manager {
+                Some(true)
+            } else if no_manager {
+                Some(false)
+            } else {
+                None
+            };
+            super::terminal_bots::set(client, bot, name, role, space, is_manager).await
         }
         BotAction::Ls { space, terminal: true, json } => {
             let bots = super::terminal_bots::list_bots_raw(client, space.as_deref()).await?;

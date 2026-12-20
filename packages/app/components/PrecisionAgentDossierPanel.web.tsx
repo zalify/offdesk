@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Brain,
   Check,
+  Crown,
   Loader2,
   MessageSquare,
   Pencil,
@@ -199,6 +200,16 @@ export function PrecisionAgentDossierPanel({
               <span className="truncate text-[13.5px] font-semibold text-foreground">
                 {agent.name}
               </span>
+              {agent.isManager ? (
+                <Badge
+                  variant="warning"
+                  size="sm"
+                  data-testid="dossier-manager-badge"
+                >
+                  <Crown size={10} className="mr-0.5" />
+                  Manager
+                </Badge>
+              ) : null}
             </div>
             {onEditProfile ? (
               <Button

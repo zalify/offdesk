@@ -1,9 +1,11 @@
 import React from "react";
+import { Crown } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { useI18n } from "@/lib/i18n";
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogBody,
   DialogDescription,
@@ -26,6 +28,7 @@ export interface AdoptAgentDialogState {
   handle?: string;
   role: string;
   spaceId?: string | null;
+  isManager?: boolean;
   saving: boolean;
   error: string | null;
 }
@@ -148,6 +151,31 @@ export function PrecisionAdoptAgentDialog({
                 </SelectPopup>
               </Select>
             ) : null}
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs">
+              <Checkbox
+                checked={Boolean(state.isManager)}
+                onCheckedChange={(checked) =>
+                  onChangeState((prev) =>
+                    prev ? { ...prev, isManager: checked === true } : null,
+                  )
+                }
+                className="mt-0.5"
+                data-testid="adopt-agent-manager-checkbox"
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                  <Crown size={12} className="text-amber-500" />
+                  <span>
+                    {isZh ? "设为空间管理者（Manager）" : "Set as Space Manager"}
+                  </span>
+                </span>
+                <span className="text-[11px] text-foreground-muted">
+                  {isZh
+                    ? "每个空间最多一位 Manager（将替换原有 Manager），可创建并调度同空间下属智能体。"
+                    : "One Manager per Space (replaces any existing Manager). Can spawn and coordinate worker Bots."}
+                </span>
+              </span>
+            </label>
             {state.error ? (
               <div className="text-[12.5px] text-danger">{state.error}</div>
             ) : null}

@@ -116,6 +116,13 @@ const KNOWN_MESSAGES: Array<{ match: RegExp; info: BotErrorInfo }> = [
     info: { message: "找不到这个 Space，它可能已被删除。", retryable: false },
   },
   {
+    match: /already has a manager/i,
+    info: {
+      message: "目标空间已有 Manager，请先取消当前智能体的 Manager 身份后再移动空间。",
+      retryable: false,
+    },
+  },
+  {
     match: /bot session not found|session not found/i,
     info: { message: "这个 Bot 已不存在，请刷新后重新选择。", retryable: false },
   },

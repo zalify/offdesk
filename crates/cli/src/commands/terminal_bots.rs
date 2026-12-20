@@ -623,17 +623,12 @@ pub async fn archive(client: &HubClient, bot: Option<String>) -> Result<(), CliE
     Ok(())
 }
 
-pub async fn set(
-    client: &HubClient,
-    bot: Option<String>,
+fn build_set_patch_body(
     name: Option<String>,
     role: Option<String>,
-    space: Option<String>,
-) -> Result<(), CliError> {
-    if name.is_none() && role.is_none() && space.is_none() {
-        return Err(CliError::Usage("nothing to change — pass --name, --role or --space".into()));
-    }
-    let target = target_bot(client, bot.as_deref()).await?;
+    space_id: Option<Option<String>>,
+    is_manager: Option<bool>,
+) -> serde_json::Map<String, Value> {
     let mut body = serde_json::Map::new();
     if let Some(name) = name {
         body.insert("name".into(), json!(name));
@@ -641,17 +636,43 @@ pub async fn set(
     if let Some(role) = role {
         body.insert("role".into(), json!(role));
     }
-    if let Some(space) = space {
+    if let Some(space_id) = space_id {
         // `default` sends an explicit null (move to the Default Space)
-        body.insert("space_id".into(), json!(resolve_space_arg(client, &space).await?));
+        body.insert("space_id".into(), json!(space_id));
     }
+    if let Some(is_manager) = is_manager {
+        body.insert("is_manager".into(), json!(is_manager));
+    }
+    body
+}
+
+pub async fn set(
+    client: &HubClient,
+    bot: Option<String>,
+    name: Option<String>,
+    role: Option<String>,
+    space: Option<String>,
+    is_manager: Option<bool>,
+) -> Result<(), CliError> {
+    if name.is_none() && role.is_none() && space.is_none() && is_manager.is_none() {
+        return Err(CliError::Usage(
+            "nothing to change — pass --name, --role, --space, --manager or --no-manager".into(),
+        ));
+    }
+    let target = target_bot(client, bot.as_deref()).await?;
+    let space_id = match space {
+        Some(ref s) => Some(resolve_space_arg(client, s).await?),
+        None => None,
+    };
+    let body = build_set_patch_body(name, role, space_id, is_manager);
     let path = format!("/terminal-bots/{}", target.id);
     let updated: TerminalBot = client
         .call_bot(Method::PATCH, &path, Some(&Value::Object(body)), terminal_id_from_env().as_deref())
         .await?;
     let spaces = client.spaces().await.unwrap_or_default();
     super::out_line(&format!(
-        "Updated Bot {} (@{}) in {}.",
+        "Updated {} {} (@{}) in {}.",
+        if updated.is_manager { "manager Bot" } else { "Bot" },
         updated.name,
         updated.handle,
         space_label(&updated.space_id, &spaces)
@@ -950,6 +971,19 @@ mod tests {
             role: String::new(),
             is_manager: false,
         }
+    }
+
+    #[test]
+    fn set_patch_body_includes_is_manager_when_requested() {
+        let promote = build_set_patch_body(None, None, None, Some(true));
+        assert_eq!(Value::Object(promote), json!({ "is_manager": true }));
+
+        let demote = build_set_patch_body(None, None, Some(None), Some(false));
+        assert_eq!(Value::Object(demote), json!({ "space_id": null, "is_manager": false }));
+
+        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None);
+        assert!(!rename_only.contains_key("is_manager"));
+        assert_eq!(Value::Object(rename_only), json!({ "name": "Atlas" }));
     }
 
     #[test]
