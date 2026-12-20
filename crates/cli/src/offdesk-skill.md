@@ -38,6 +38,7 @@ offdesk artifact share <id>            # create a live public /s/... link (only 
 ```
 - **Interactive feedback bridge**: Inside HTML artifacts, call `window.offdesk.sendPrompt("Use layout B with sticky header")` on buttons/choices so user clicks send structured feedback straight back into this terminal! (Also supports `window.offdesk.notify("Saved")`; runtime JS errors automatically surface a "Send Error to Terminal" button.)
 - Supports `.html`/`.htm`, `.svg`, and `.mmd`/`.mermaid` (auto-detected or via `--type html|svg|mermaid`); automatically tagged `#artifact`.
+- **One deliverable = one doc.** Every doc is also uploaded to the user's Offdesk docs list, and a push or write under a *new* title makes a *new* doc there. To rename, extend, or turn a note you already wrote into an artifact (e.g. a plan that now gets a wireframe), update the same id: `offdesk artifact push ./plan.html --id <id> --title "Plan & wireframe"` or `offdesk note edit <id> --title "…"`. Never re-create it under a changed title.
 
 ### 2. Actionable tasks & follow-ups → `offdesk todo`
 Use `offdesk todo` for personal tasks, reminders, and follow-up action items discovered during work (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, and `!1` high / `!2` med / `!3` low):

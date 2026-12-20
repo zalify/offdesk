@@ -9,6 +9,7 @@ import {
 import {
   buildCloudDocCreatePayload,
   buildCloudTaskCreatePayload,
+  isDraftTooLargeForCloud,
   listUnmigratedLocalItems,
   type CloudTaskRecord,
 } from "./cloudDataSource";
@@ -100,12 +101,23 @@ async function cloudJsonRequest<T>(
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(
+    throw new CloudRequestError(
       `Cloud ${method} ${path} failed (${res.status}): ${errText || res.statusText}`,
+      res.status,
     );
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+export class CloudRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "CloudRequestError";
+  }
 }
 
 export async function fetchCloudMe(ctx: CloudAuthContext): Promise<CloudMeResponse> {
@@ -337,6 +349,7 @@ async function runMigrateLocalDataToCloud(
       const existingMatch = dedupKey ? existingDocByTitle.get(dedupKey) : undefined;
       let targetCloudId: string;
       let targetCloudRef: string;
+      let cloudUpdatedAt = 0;
       if (existingMatch) {
         // Already exists in Cloud (e.g. uploaded by another device) — link instead of duplicating
         targetCloudId = existingMatch.id;
@@ -346,6 +359,7 @@ async function runMigrateLocalDataToCloud(
         const created = await createOrAdoptCloudRecord(cloud, draft.id, payload);
         targetCloudId = created.id;
         targetCloudRef = created.ref;
+        cloudUpdatedAt = isoToMs(created.updatedAt);
         if (dedupKey) {
           existingDocByTitle.set(dedupKey, {
             id: targetCloudId,
@@ -354,7 +368,8 @@ async function runMigrateLocalDataToCloud(
           });
         }
       }
-      const syncedAt = Date.now();
+      // Not before the Cloud copy's own time, so it never looks edited in Cloud since
+      const syncedAt = Math.max(Date.now(), cloudUpdatedAt);
       await stampDraft(draft.id, {
         cloud_id: targetCloudId,
         cloud_ref: targetCloudRef,
@@ -473,4 +488,129 @@ async function runMigrateLocalDataToCloud(
     skippedTodos: todos.length - unmigrated.todos.length,
     errors,
   };
+}
+
+/**
+ * Local drafts already in Cloud that were edited (renamed, rewritten, appended to)
+ * after their last upload: the Hub keeps `updated_at` when only the Cloud anchor is
+ * written, so `updated_at > cloud_synced_at` means a real edit (OFF-182).
+ */
+export function listDraftsWithUnsyncedEdits(drafts: readonly DraftInfo[]): DraftInfo[] {
+  return drafts.filter(
+    (d) =>
+      Boolean(d.cloud_id) &&
+      typeof d.cloud_synced_at === "number" &&
+      (d.updated_at ?? 0) > d.cloud_synced_at &&
+      !isDraftTooLargeForCloud(d),
+  );
+}
+
+/** A cheap fingerprint of what a draft's Cloud copy shows (title and text). */
+export function draftEditFingerprint(draft: Pick<DraftInfo, "title" | "content">): string {
+  const text = `${draft.title}\u0000${draft.content}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`;
+}
+
+export interface PushDraftEditsResult {
+  pushed: number;
+  unchanged: number;
+  skipped: Array<{
+    id: string;
+    title: string;
+    /** missing: gone from Cloud (trashed); cloud-edited / conflict: changed in Cloud since, left alone */
+    reason: "missing" | "cloud-edited" | "conflict";
+  }>;
+  errors: Array<{ id: string; title: string; message: string }>;
+}
+
+function isoToMs(iso: string | null | undefined): number {
+  const ms = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Brings each already-uploaded local draft's Cloud copy up to date with its local
+ * title and text, so renaming a doc or adding to it updates the one Cloud doc instead
+ * of leaving a stale copy next to the newer local one (OFF-182). Never creates a doc,
+ * and never overwrites a Cloud copy someone changed after the last upload: that one is
+ * skipped (`cloud-edited`), and a change racing this one is refused by `baseVersion`.
+ */
+export async function pushLocalDraftEditsToCloud(options: {
+  cloud: CloudAuthContext;
+  drafts: readonly DraftInfo[];
+  hubAdapters?: Pick<NonNullable<MigrateLocalDataOptions["hubAdapters"]>, "stampDraft">;
+}): Promise<PushDraftEditsResult> {
+  const { cloud } = options;
+  const stampDraft =
+    options.hubAdapters?.stampDraft ?? ((draftId, anchor) => updateDraft(draftId, anchor));
+  const result: PushDraftEditsResult = { pushed: 0, unchanged: 0, skipped: [], errors: [] };
+
+  for (const draft of listDraftsWithUnsyncedEdits(options.drafts)) {
+    const cloudId = draft.cloud_id as string;
+    const syncedAt = draft.cloud_synced_at as number;
+    const title = draft.title || "Untitled doc";
+    try {
+      let current: CloudTaskRecord;
+      try {
+        current = await cloudJsonRequest<CloudTaskRecord>(
+          cloud,
+          "GET",
+          `/api/tasks/${encodeURIComponent(cloudId)}`,
+        );
+      } catch (err) {
+        if (err instanceof CloudRequestError && err.status === 404) {
+          result.skipped.push({ id: draft.id, title, reason: "missing" });
+          continue;
+        }
+        throw err;
+      }
+
+      const { name, description } = buildCloudDocCreatePayload(draft);
+      let cloudUpdatedAt = isoToMs(current.updatedAt);
+      if (current.name === name && (current.description ?? null) === description) {
+        result.unchanged += 1;
+      } else {
+        if (cloudUpdatedAt > syncedAt) {
+          result.skipped.push({ id: draft.id, title, reason: "cloud-edited" });
+          continue;
+        }
+        try {
+          const updated = await cloudJsonRequest<CloudTaskRecord>(cloud, "PUT", "/api/tasks", {
+            id: cloudId,
+            name,
+            description,
+            baseVersion: current.version,
+          });
+          cloudUpdatedAt = Math.max(cloudUpdatedAt, isoToMs(updated?.updatedAt));
+        } catch (err) {
+          if (err instanceof CloudRequestError && err.status === 409) {
+            result.skipped.push({ id: draft.id, title, reason: "conflict" });
+            continue;
+          }
+          throw err;
+        }
+        result.pushed += 1;
+      }
+
+      // Synced as of the text read above: an edit made while this ran is newer and
+      // stays pending for the next pass.
+      await stampDraft(draft.id, {
+        cloud_id: cloudId,
+        cloud_ref: current.ref || draft.cloud_ref || "",
+        cloud_synced_at: Math.max(draft.updated_at ?? 0, cloudUpdatedAt),
+      });
+    } catch (err) {
+      result.errors.push({
+        id: draft.id,
+        title,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return result;
 }

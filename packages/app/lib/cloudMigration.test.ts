@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DraftInfo, TodoInfo } from "./api";
-import { migrateLocalDataToCloud } from "./cloudMigration";
+import {
+  listDraftsWithUnsyncedEdits,
+  migrateLocalDataToCloud,
+  pushLocalDraftEditsToCloud,
+} from "./cloudMigration";
 
 function makeDraft(overrides: Partial<DraftInfo> = {}): DraftInfo {
   return {
@@ -239,3 +243,154 @@ describe("migrateLocalDataToCloud", () => {
   });
 });
 
+/** A tiny stand-in for Offdesk Cloud's /api/tasks (create, read, update with baseVersion). */
+function fakeCloud() {
+  const docs = new Map<string, { id: string; ref: string; name: string; description: string | null; version: number; updatedAt: string }>();
+  const calls: Array<{ method: string; path: string }> = [];
+  // Cloud's clock runs a few seconds ahead of the app's
+  let tick = 5000;
+  let clock = Date.now() + tick;
+  let refSeq = 342;
+  const reply = (status: number, body?: unknown) =>
+    new Response(body === undefined ? "" : JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    calls.push({ method, path: url.pathname });
+    clock = Date.now() + (tick += 1000);
+    if (method === "POST" && url.pathname === "/api/tasks") {
+      const id = String(body.id);
+      if (docs.has(id)) return reply(500, { error: "duplicate key" });
+      const doc = { id, ref: `RYA-${refSeq++}`, name: String(body.name), description: (body.description as string) ?? null, version: 0, updatedAt: new Date(clock).toISOString() };
+      docs.set(id, doc);
+      return reply(200, { ...doc, kind: "doc" });
+    }
+    if (method === "GET" && url.pathname.startsWith("/api/tasks/")) {
+      const doc = docs.get(decodeURIComponent(url.pathname.slice("/api/tasks/".length)));
+      return doc ? reply(200, { ...doc, kind: "doc" }) : reply(404, { error: "Task not found" });
+    }
+    if (method === "PUT" && url.pathname === "/api/tasks") {
+      const doc = docs.get(String(body.id));
+      if (!doc) return reply(404, { error: "Task not found" });
+      if (body.description !== undefined && body.description !== doc.description) {
+        if (body.baseVersion !== undefined && body.baseVersion !== doc.version) return reply(409, { error: "conflict" });
+        doc.description = (body.description as string) ?? null;
+        doc.version += 1;
+      }
+      if (typeof body.name === "string") doc.name = body.name;
+      doc.updatedAt = new Date(clock).toISOString();
+      return reply(200, { ...doc, kind: "doc" });
+    }
+    return reply(404);
+  });
+  return { docs, calls, fetchImpl, edit: (id: string, description: string) => {
+    const doc = docs.get(id)!;
+    clock = Date.now() + (tick += 1000);
+    doc.description = description;
+    doc.version += 1;
+    doc.updatedAt = new Date(clock).toISOString();
+  } };
+}
+
+/** A stand-in for the Hub's drafts: edits bump updated_at, the Cloud anchor alone does not. */
+function fakeHub(draft: DraftInfo) {
+  let row = { ...draft };
+  let clock = Date.now();
+  return {
+    get: () => row,
+    edit: (patch: Partial<Pick<DraftInfo, "title" | "content">>) => {
+      clock = Math.max(clock + 60_000, (row.cloud_synced_at ?? 0) + 1);
+      row = { ...row, ...patch, updated_at: clock };
+    },
+    stampDraft: async (id: string, anchor: { cloud_id: string; cloud_ref: string; cloud_synced_at: number }) => {
+      expect(id).toBe(row.id);
+      row = { ...row, ...anchor };
+    },
+  };
+}
+
+describe("pushLocalDraftEditsToCloud (OFF-182)", () => {
+  it("generate → rename → add content leaves exactly one Cloud doc, holding the latest title and text", async () => {
+    const cloud = fakeCloud();
+    const ctx = { baseUrl: "https://cloud.test", token: "tok", fetchImpl: cloud.fetchImpl };
+    const hub = fakeHub(
+      makeDraft({
+        id: "9b971ad8-9391-463f-9a5e-a81aee1f2c80",
+        title: "「文件」改名「电脑」：方案",
+        content: "# 方案\n\n结论",
+        updated_at: Date.now(),
+      }),
+    );
+    const hubAdapters = { stampDraft: hub.stampDraft, stampTodo: async () => undefined };
+
+    // 1. Generate: the new local draft is uploaded once
+    await migrateLocalDataToCloud({ cloud: ctx, drafts: [hub.get()], todos: [], hubAdapters });
+    expect(cloud.docs.size).toBe(1);
+    expect(listDraftsWithUnsyncedEdits([hub.get()])).toEqual([]);
+
+    // 2. Rename it locally: same draft, so the same Cloud doc is renamed
+    hub.edit({ title: "「文件」改名「电脑」· 方案与 wireframe" });
+    expect(listDraftsWithUnsyncedEdits([hub.get()])).toHaveLength(1);
+    // A pass of the migration finds nothing new to create
+    const again = await migrateLocalDataToCloud({ cloud: ctx, drafts: [hub.get()], todos: [], hubAdapters });
+    expect(again.migratedDrafts).toBe(0);
+    let res = await pushLocalDraftEditsToCloud({ cloud: ctx, drafts: [hub.get()], hubAdapters });
+    expect(res).toMatchObject({ pushed: 1, skipped: [], errors: [] });
+
+    // 3. Add the wireframe: the same Cloud doc gets the new text
+    hub.edit({ content: "# 方案\n\n结论\n\n## Wireframe\n<svg/>" });
+    res = await pushLocalDraftEditsToCloud({ cloud: ctx, drafts: [hub.get()], hubAdapters });
+    expect(res).toMatchObject({ pushed: 1, skipped: [], errors: [] });
+
+    expect(cloud.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    expect([...cloud.docs.values()]).toEqual([
+      expect.objectContaining({
+        id: "9b971ad8-9391-463f-9a5e-a81aee1f2c80",
+        name: "「文件」改名「电脑」· 方案与 wireframe",
+        description: "# 方案\n\n结论\n\n## Wireframe\n<svg/>",
+        version: 1,
+      }),
+    ]);
+    // Nothing left to push: a further pass makes no requests
+    expect(listDraftsWithUnsyncedEdits([hub.get()])).toEqual([]);
+    const before = cloud.calls.length;
+    await pushLocalDraftEditsToCloud({ cloud: ctx, drafts: [hub.get()], hubAdapters });
+    expect(cloud.calls.length).toBe(before);
+  });
+
+  it("leaves a Cloud copy alone when it was changed in Cloud after the last upload", async () => {
+    const cloud = fakeCloud();
+    const ctx = { baseUrl: "https://cloud.test", token: "tok", fetchImpl: cloud.fetchImpl };
+    const hub = fakeHub(makeDraft({ id: "draft-0001", title: "Plan", content: "v1" }));
+    const hubAdapters = { stampDraft: hub.stampDraft, stampTodo: async () => undefined };
+    await migrateLocalDataToCloud({ cloud: ctx, drafts: [hub.get()], todos: [], hubAdapters });
+
+    cloud.edit("draft-0001", "edited on the web");
+    hub.edit({ content: "v2 from the agent" });
+    const res = await pushLocalDraftEditsToCloud({ cloud: ctx, drafts: [hub.get()], hubAdapters });
+
+    expect(res.pushed).toBe(0);
+    expect(res.skipped).toEqual([{ id: "draft-0001", title: "Plan", reason: "cloud-edited" }]);
+    expect(cloud.docs.get("draft-0001")?.description).toBe("edited on the web");
+    expect(cloud.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+  });
+
+  it("does not recreate a Cloud doc that was deleted", async () => {
+    const cloud = fakeCloud();
+    const ctx = { baseUrl: "https://cloud.test", token: "tok", fetchImpl: cloud.fetchImpl };
+    const draft = makeDraft({ id: "draft-0002", cloud_id: "gone-1", cloud_ref: "RYA-1", cloud_synced_at: 1000, updated_at: 5000 });
+    const stamped: string[] = [];
+    const res = await pushLocalDraftEditsToCloud({
+      cloud: ctx,
+      drafts: [draft],
+      hubAdapters: { stampDraft: async (id) => void stamped.push(id) },
+    });
+    expect(res.skipped).toEqual([{ id: "draft-0002", title: "Design Doc", reason: "missing" }]);
+    expect(cloud.calls.map((c) => c.method)).toEqual(["GET"]);
+    expect(stamped).toEqual([]);
+  });
+});
