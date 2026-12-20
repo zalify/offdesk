@@ -795,3 +795,9 @@
   flex: none;
   height: var(--dock-inset, 0px);
 }
+
+/* A view with a bar pinned to its bottom (not inside a scroller) keeps the
+   dock's height free instead, so the dock never covers its controls. */
+[data-dock-reserve] {
+  padding-bottom: var(--dock-inset, 0px);
+}
