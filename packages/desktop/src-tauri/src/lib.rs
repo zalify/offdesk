@@ -134,7 +134,10 @@ pub fn run() {
                     for url in event.urls() {
                         let raw = url.as_str();
                         if raw.starts_with("dev.offdesk.odk:") {
-                            let _ = handle.emit("cloud-oauth-callback", raw.to_string());
+                            // The MCP sign-in page's way back only brings the app forward
+                            if !mcp_relay::is_return_link(raw) {
+                                let _ = handle.emit("cloud-oauth-callback", raw.to_string());
+                            }
                             #[cfg(desktop)]
                             if let Some(win) = handle.get_webview_window("main") {
                                 let _ = win.show();
