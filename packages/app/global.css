@@ -801,3 +801,79 @@
 [data-dock-reserve] {
   padding-bottom: var(--dock-inset, 0px);
 }
+
+/*
+ * Markdown tables (chat bubbles, doc / file previews, notes). Renderers wrap each
+ * <table> in `.odk-md-table > .odk-md-table-scroll` (lib/markdownTables.ts), so a
+ * wide table scrolls sideways in its own box and never widens the page.
+ * On phones (< 640px) cells keep a minimum width and stop breaking inside words
+ * and inline code, the first column stays pinned while scrolling, and the right
+ * edge fades out while there is more table to the right. Desktop is unchanged.
+ */
+.odk-md-table {
+  max-width: 100%;
+}
+
+.odk-md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+@property --odk-md-table-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes odk-md-table-fade {
+  0%,
+  94% {
+    --odk-md-table-fade: 36px;
+  }
+  100% {
+    --odk-md-table-fade: 0px;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .odk-md-table th,
+  .odk-md-table td {
+    min-width: 7.5em;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+
+  .odk-md-table code {
+    white-space: nowrap;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+
+  .odk-md-table th:first-child,
+  .odk-md-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    /* Divider between the pinned column and the columns scrolling under it. */
+    box-shadow: inset -1px 0 0 rgb(var(--color-line-soft));
+  }
+
+  .odk-md-table td:first-child,
+  /* Zero specificity: a renderer's own header background wins when it has one. */
+  :where(.odk-md-table th:first-child) {
+    background: var(--odk-md-table-sticky-bg, var(--background));
+  }
+
+  /* The fade only runs while the table can scroll further right (scroll-driven
+     animations: iOS Safari 26+, Chrome 115+); elsewhere the table simply scrolls. */
+  @supports (animation-timeline: scroll()) {
+    .odk-md-table-scroll {
+      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--odk-md-table-fade)), transparent);
+      mask-image: linear-gradient(to right, #000 calc(100% - var(--odk-md-table-fade)), transparent);
+      animation: odk-md-table-fade linear both;
+      animation-timeline: scroll(self inline);
+    }
+  }
+}

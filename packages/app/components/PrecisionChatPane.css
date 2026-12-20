@@ -115,13 +115,12 @@
   margin: 14px 0;
 }
 
-.coss-chat-prose table {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
+.coss-chat-prose .odk-md-table {
   margin: 10px 0;
+}
+
+.coss-chat-prose table {
+  border-collapse: collapse;
   font-size: 0.8125rem;
 }
 
@@ -137,6 +136,29 @@
   background: rgb(var(--color-bg-0));
   font-weight: 600;
   color: rgb(var(--color-fg-0));
+}
+
+/* Phones: the first column sticks while the table scrolls sideways (global.css,
+   `.odk-md-table`). Collapsed borders leave a gap beside a sticky cell in WebKit,
+   so draw the same single-pixel grid with separated borders instead. */
+@media (max-width: 639.98px) {
+  .coss-chat-prose .odk-md-table table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  .coss-chat-prose .odk-md-table th,
+  .coss-chat-prose .odk-md-table td {
+    border-width: 0 1px 1px 0;
+  }
+
+  .coss-chat-prose .odk-md-table tr > :first-child {
+    border-left-width: 1px;
+  }
+
+  .coss-chat-prose .odk-md-table thead th {
+    border-top-width: 1px;
+  }
 }
 
 .coss-chat-prose input[type="checkbox"] {

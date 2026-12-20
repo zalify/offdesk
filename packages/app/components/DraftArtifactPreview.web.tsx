@@ -14,6 +14,7 @@ import {
   preprocessMarkdownMediaUrls,
 } from "@/lib/artifactSegments";
 import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
+import { wrapMarkdownTables } from "@/lib/markdownTables";
 import { isExternalNavigableUrl, openExternalUrl } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { useOpenDirectory } from "./OpenDirectoryContext";
@@ -173,7 +174,7 @@ const MARKDOWN_CSS = `
   padding: 0; background: transparent; font-size: 12.5px; line-height: 1.5;
   word-break: normal; overflow-wrap: normal;
 }
-.odk-md .odk-table-wrap { overflow-x: auto; margin: 0.75em 0; border-radius: 8px; border: 1px solid var(--odk-line); }
+.odk-md .odk-md-table { overflow: hidden; margin: 0.75em 0; border-radius: 8px; border: 1px solid var(--odk-line); }
 .odk-md table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .odk-md th, .odk-md td {
   padding: 7px 10px; text-align: left;
@@ -183,6 +184,12 @@ const MARKDOWN_CSS = `
 .odk-md tr:last-child td { border-bottom: none; }
 .odk-md th { background: var(--odk-bg2); font-weight: 600; color: var(--odk-fg0); white-space: nowrap; }
 .odk-md tr:nth-child(even) td { background: rgba(128, 128, 128, 0.04); }
+@media (max-width: 639.98px) {
+  .odk-md .odk-md-table { --odk-md-table-sticky-bg: var(--odk-bg0); }
+  .odk-md tr:nth-child(even) td:first-child {
+    background: linear-gradient(rgba(128, 128, 128, 0.04), rgba(128, 128, 128, 0.04)), var(--odk-bg0);
+  }
+}
 .odk-md a { color: var(--odk-accent); text-decoration: underline; cursor: pointer; }
 .odk-md img {
   display: block; max-width: 100%; max-height: 420px; width: auto; height: auto;
@@ -260,9 +267,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       const { marked } = await import("marked");
       const prepared = preprocessMarkdownMediaUrls(text);
       const raw = marked.parse(prepared, { async: false, gfm: true, breaks: true }) as string;
-      const wrapped = raw
-        .replace(/<table/g, '<div class="odk-table-wrap"><table')
-        .replace(/<\/table>/g, "</table></div>");
+      const wrapped = wrapMarkdownTables(raw);
       const tagged = noTags ? wrapped : linkifyInlineTagsInHtml(wrapped);
       if (!cancelled) setHtml(tagged);
     })();

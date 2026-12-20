@@ -1,4 +1,5 @@
 import { marked } from "marked";
+import { wrapMarkdownTables } from "./markdownTables";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -532,7 +533,7 @@ export function renderSafeMarkdownHtml(
     renderer,
   });
   if (typeof rendered !== "string") return escapeHtml(markdown);
-  const fixed = fixCjkEmphasisInHtml(rendered);
+  const fixed = wrapMarkdownTables(fixCjkEmphasisInHtml(rendered));
   const withFiles = opts?.linkifyFilePaths ? linkifyFilePathsInHtml(fixed) : fixed;
   return opts?.simplifyLinks ? simplifyLinksInHtml(withFiles) : withFiles;
 }
