@@ -32,6 +32,11 @@ pub struct Tools {
 
 static TOOLS: Mutex<Option<Tools>> = Mutex::new(None);
 
+/// Where the last probe found the `offdesk` CLI.
+pub fn cli_path() -> Option<PathBuf> {
+    TOOLS.lock().unwrap().as_ref().and_then(|tools| tools.cli.clone())
+}
+
 /// Looks for the CLI and agents (blocking: it runs the login shell) and remembers them.
 /// Also keeps the CLI's `offdesk` skill (its operating rules for agents) installed and current.
 pub fn probe() -> Vec<InstalledAgent> {
@@ -55,7 +60,7 @@ pub fn probe() -> Vec<InstalledAgent> {
 /// Every machine with Offdesk has the `offdesk` skill: the CLI installs or updates it when
 /// needed, leaving a person's own SKILL.md alone and staying away after an uninstall. An older
 /// CLI without `--auto` refuses the flag, which is fine.
-fn ensure_skill(cli: &Path) {
+pub(crate) fn ensure_skill(cli: &Path) {
     let _ = std::process::Command::new(cli)
         .args(["agents", "skill", "install", "--auto"])
         .stdin(std::process::Stdio::null())

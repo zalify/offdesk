@@ -927,6 +927,10 @@ fn report_installed_agents(send_tx: mpsc::Sender<OutboundHubMessage>) {
                 }))
                 .await;
         }
+        // Agents and their hooks run the `offdesk` CLI: bring it up to this node's version
+        if let Some(cli) = crate::agent_start::cli_path() {
+            crate::cli_sync::spawn(cli);
+        }
     });
 }
 

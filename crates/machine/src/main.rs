@@ -7,6 +7,7 @@ mod agent_transcript;
 mod agent_browser;
 mod agy_status;
 mod attach;
+mod cli_sync;
 mod config;
 mod fs_ops;
 mod fs_transfer;
