@@ -266,9 +266,12 @@ export function DerivedThreadsChip({
   isZh,
   onOpenThread,
   labelClassName,
+  inBar,
 }: {
   /** Hides the 派生 word where the header is narrow; the count stays. */
   labelClassName?: string;
+  /** In the 32px source bar on phones: as small as the bar's own text. */
+  inBar?: boolean;
   count: number;
   nodes: readonly DerivedThreadNode[];
   isZh: boolean;
@@ -282,7 +285,8 @@ export function DerivedThreadsChip({
         render={
           <Button
             variant="outline"
-            size="sm"
+            size={inBar ? "xs" : "sm"}
+            className={inBar ? "h-6 gap-1 rounded-md px-1.5 text-[11.5px] font-normal text-foreground-secondary" : undefined}
             data-testid="precision-derived-threads-chip"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
             title={isZh ? `从这个对话派生的对话（${count}）` : `Conversations started from this one (${count})`}
@@ -290,7 +294,7 @@ export function DerivedThreadsChip({
           />
         }
       >
-        <GitBranch size={13} strokeWidth={1.8} />
+        <GitBranch size={inBar ? 12 : 13} strokeWidth={1.8} />
         {/* A narrow header keeps the count only, like its neighbours keep their icons */}
         <span className={labelClassName}>{isZh ? "派生" : "Derived"}</span>
         <span className="tabular-nums">{count}</span>
