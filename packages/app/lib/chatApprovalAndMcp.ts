@@ -166,20 +166,29 @@ export function detectMcpDisconnectError(
     }
   }
 
-  // Only inspect messages from the latest turn (after the most recent user message)
+  // Only the latest turn (after the most recent user message). Tool messages are the
+  // calls the agent made (their arguments), never results: an error there is text the
+  // agent wrote (a commit message, a comment), so only its replies count. The turn's
+  // `mcp__<server>__…` calls still say which server it was using.
+  let turnServer: string | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg || msg.role === "user") break;
+    if (msg.role === "tool" && msg.tool_name && !turnServer) {
+      turnServer = msg.tool_name.match(/^mcp__([a-z0-9_-]+)__/i)?.[1] ?? null;
+    }
+  }
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (!msg) continue;
     if (msg.role === "user") break;
+    if (msg.role === "tool") continue;
     const text = msg.text?.trim();
     if (!text) continue;
     const matched = findMatchingMcpErrorLine(text, msg.role === "agent");
     if (matched) {
       return {
-        serverName:
-          extractMcpServerName(matched) ??
-          extractMcpServerName(text) ??
-          (msg.tool_name ? extractMcpServerName(msg.tool_name) : null),
+        serverName: extractMcpServerName(matched) ?? extractMcpServerName(text) ?? turnServer,
         errorSummary: matched,
         sourceMessageId: msg.id,
       };
