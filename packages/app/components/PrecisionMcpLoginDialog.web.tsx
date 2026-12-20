@@ -38,6 +38,7 @@ export function PrecisionMcpLoginDialog({
   open,
   machineId,
   name,
+  fresh = false,
   onClose,
   onSignedIn,
 }: {
@@ -45,6 +46,8 @@ export function PrecisionMcpLoginDialog({
   open: boolean;
   machineId: string;
   name: string;
+  /** Forget the stored sign-in first (an expired token, a changed address). */
+  fresh?: boolean;
   onClose: () => void;
   onSignedIn: (snapshot: McpServersSnapshot) => void;
 }) {
@@ -79,7 +82,7 @@ export function PrecisionMcpLoginDialog({
   const finishRef = useRef(finish);
   finishRef.current = finish;
 
-  useDialogOpenInit(open, `${machineId}/${name}/${attempt}`, () => {
+  useDialogOpenInit(open, `${machineId}/${name}/${fresh ? "fresh" : "keep"}/${attempt}`, () => {
     let cancelled = false;
     let relay: McpLoginRelay | null = null;
     setPhase("starting");
@@ -90,7 +93,7 @@ export function PrecisionMcpLoginDialog({
     setError(null);
     void (async () => {
       try {
-        const started = (await startMcpLogin(machineId, "claude", name)).login;
+        const started = (await startMcpLogin(machineId, "claude", name, fresh)).login;
         if (!started) throw new Error(isZh ? "电脑没有返回授权页" : "The computer gave no authorization page");
         if (cancelled) return;
         loginRef.current = started;

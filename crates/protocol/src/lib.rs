@@ -1855,6 +1855,10 @@ pub const MCP_SERVERS_CAPABILITY: &str = "mcp-servers-v1";
 /// The node can sign Claude Code in to an MCP server for an app on another device
 /// (`McpServersOp::LoginStart` / `LoginFinish`).
 pub const MCP_LOGIN_CAPABILITY: &str = "mcp-login-v1";
+/// The node can change a server's address or command, turn it off and on
+/// (`McpServersOp::Edit` / `SetEnabled`), sign in again from scratch
+/// (`LoginStart::fresh`), and reports a server that moved (`McpServerEntry::moved_to`).
+pub const MCP_EDIT_CAPABILITY: &str = "mcp-edit-v1";
 
 /// How an MCP server is reached.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1949,10 +1953,35 @@ pub enum McpServersOp {
         server: McpServerSpec,
     },
     Remove { agent: RunAgent, name: String },
+    /// Change where a server is: its address (http, sse) or its command line (stdio).
+    /// Its keys (environment, headers) are kept.
+    Edit {
+        agent: RunAgent,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<Vec<String>>,
+    },
+    /// Turn a server off (new sessions don't load it) or back on, keeping its config.
+    SetEnabled {
+        agent: RunAgent,
+        name: String,
+        enabled: bool,
+    },
     /// Start signing the agent in to an OAuth server (`claude mcp login --no-browser`):
     /// answered with `McpServersSnapshot::login`. The agent then waits, a few minutes,
     /// for the browser to come back to `http://localhost:<port>/callback`.
-    LoginStart { agent: RunAgent, name: String },
+    LoginStart {
+        agent: RunAgent,
+        name: String,
+        /// Forget the stored sign-in first (`claude mcp logout`): an expired or
+        /// refused token, or a server whose address changed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+    },
     /// The address the browser came back to, wherever it was opened (a phone, another
     /// computer): the node hands it to the waiting agent on this machine.
     LoginFinish { login_id: String, callback_url: String },
@@ -1997,7 +2026,8 @@ pub struct McpServerEntry {
     pub env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub header_keys: Vec<String>,
-    /// Codex can turn a server off in its config; Claude's are always on.
+    /// Off: new sessions don't load it. Codex keeps `enabled = false` in its config;
+    /// a Claude Code server that is off is kept aside by the node until turned on.
     pub enabled: bool,
     /// Set by `Check` (Claude Code only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2005,6 +2035,10 @@ pub struct McpServerEntry {
     /// Why it failed, as the agent put it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Set by `Check` for a remote server whose own metadata (RFC 9728 protected
+    /// resource, or a permanent redirect) names another address: where it lives now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 /// One agent's servers on the machine.

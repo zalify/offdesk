@@ -265,7 +265,7 @@ async function setupApiMocks(page: Page) {
             installed: true,
             servers: [
               { name: "pencil", transport: "stdio", command: "/Users/dev/.pencil/mcp/out/mcp-server-darwin-arm64", args: ["--app", "visual_studio_code"], env_keys: ["PENCIL_TOKEN"], enabled: true, health: "connected" },
-              { name: "offdesk", transport: "http", url: "https://offdesk.so/api/mcp", enabled: true, health: "failed", detail: "Protected resource https://app.offdesk.so/api/mcp does not match expected https://offdesk.so (or origin)" },
+              { name: "offdesk", transport: "http", url: "https://offdesk.so/api/mcp", enabled: true, health: "failed", detail: "Protected resource https://app.offdesk.so/api/mcp does not match expected https://offdesk.so (or origin)", moved_to: "https://app.offdesk.so/api/mcp" },
               { name: "mogiu-staff", transport: "http", url: "https://api.mogiu.com/api/v1/backoffice/mcp", header_keys: ["Authorization"], enabled: true, health: "needs_auth" },
             ],
           },
@@ -610,6 +610,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       allFindings.push(...(await auditLayout(page, "phone/computer-mcp-login")));
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-login.png") });
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      // Editing a server's address
+      await page.locator('[data-testid="precision-mcp-edit-offdesk"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-edit-value"]')).toBeVisible();
+      await page.waitForTimeout(300);
+      allFindings.push(...(await auditLayout(page, "phone/computer-mcp-edit")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-edit.png") });
       }
       await page.keyboard.press("Escape");
       await page.waitForTimeout(300);

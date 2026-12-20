@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { AgentRunRequest } from "@offdesk/shared";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 import {
-  buildMcpConnectPrompt,
   detectMcpDisconnectError,
   resolveApprovalPromptPreview,
 } from "./chatApprovalAndMcp";
@@ -89,9 +88,8 @@ describe("detectMcpDisconnectError", () => {
     const messages: TerminalTranscriptMessage[] = [
       makeMsg({ id: "u1", role: "user", text: "check tasks" }),
       makeMsg({
-        id: "t1",
-        role: "tool",
-        tool_name: "mcp__offdesk__list_tasks",
+        id: "a1",
+        role: "agent",
         text: "Error: MCP server 'offdesk' is not connected (transport closed)",
       }),
     ];
@@ -128,6 +126,42 @@ describe("detectMcpDisconnectError", () => {
     expect(detectMcpDisconnectError(messages)).toBeNull();
   });
 
+  it("detects sign-in failures, a moved server and being told to type /mcp", () => {
+    const turn = (text: string) => [
+      makeMsg({ id: "u1", role: "user", text: "把方案存到 Offdesk" }),
+      makeMsg({ id: "t1", role: "tool", tool_name: "mcp__offdesk__create_doc", text: "create_doc: 方案" }),
+      makeMsg({ id: "a1", role: "agent", text }),
+    ];
+    const moved = detectMcpDisconnectError(
+      turn(
+        "Error: Protected resource https://app.offdesk.so/api/mcp does not match expected https://offdesk.so/api/mcp (or origin)",
+      ),
+    );
+    expect(moved?.serverName).toBe("offdesk");
+    expect(
+      detectMcpDisconnectError(turn("MCP server 'offdesk' needs authentication")),
+    ).not.toBeNull();
+    expect(
+      detectMcpDisconnectError(turn("Offdesk MCP 写入失败：授权地址对不上，需要重新授权。")),
+    ).not.toBeNull();
+    expect(
+      detectMcpDisconnectError(turn("请在终端里输入 /mcp 重新登录 offdesk。")),
+    ).not.toBeNull();
+  });
+
+  it("ignores the agent's own tool calls that mention MCP errors", () => {
+    const messages: TerminalTranscriptMessage[] = [
+      makeMsg({ id: "u1", role: "user", text: "继续" }),
+      makeMsg({
+        id: "t1",
+        role: "tool",
+        tool_name: "Bash",
+        text: 'Bash: offdesk cloud comment OFF-183 "PR 已开：对话里 MCP 授权失败的卡片按钮改为跳转 MCP 服务页"',
+      }),
+    ];
+    expect(detectMcpDisconnectError(messages)).toBeNull();
+  });
+
   it("does not false-positive on hypothetical or explanatory agent prose about MCP", () => {
     const messages: TerminalTranscriptMessage[] = [
       makeMsg({ id: "u1", role: "user", text: "为什么卡住了？" }),
@@ -138,17 +172,5 @@ describe("detectMcpDisconnectError", () => {
       }),
     ];
     expect(detectMcpDisconnectError(messages)).toBeNull();
-  });
-});
-
-describe("buildMcpConnectPrompt", () => {
-  it("returns /mcp for Claude sessions", () => {
-    expect(buildMcpConnectPrompt("claude", "offdesk", true)).toBe("/mcp");
-  });
-
-  it("returns codex mcp check prompt for Codex sessions", () => {
-    const prompt = buildMcpConnectPrompt("codex", "offdesk", true);
-    expect(prompt).toContain("codex mcp list");
-    expect(prompt).toContain("offdesk");
   });
 });

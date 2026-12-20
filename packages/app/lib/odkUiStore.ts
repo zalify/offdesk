@@ -42,6 +42,18 @@ export interface FocusedTaskTarget {
   seq: number;
 }
 
+/** Settings › MCP 服务 opened from elsewhere (a conversation whose MCP server failed). */
+export interface McpServersFocus {
+  /** The computer whose servers to show. */
+  machineId: string | null;
+  /** The server to point at. */
+  serverName: string | null;
+  seq: number;
+}
+
+/** `McpServersFocus.seq`: never repeats, even after the focus is cleared. */
+let mcpServersFocusSeq = 0;
+
 export interface FocusedDocTarget {
   docId: string;
   listKey?: string;
@@ -79,6 +91,11 @@ export interface OdkUiState {
   /** The page open in Settings; `null` is the list (phone) or 这台设备 (wide). */
   settingsSection: SettingsSection | null;
   setSettingsSection: (section: SettingsSection | null) => void;
+  mcpServersFocus: McpServersFocus | null;
+  /** Opens Settings › MCP 服务 on that computer, checking its servers. */
+  openMcpServers: (target: { machineId?: string | null; serverName?: string | null }) => void;
+  /** The MCP 服务 page has shown it. */
+  clearMcpServersFocus: () => void;
   focusedFileTarget: FocusedFileTarget | null;
   focusedTaskTarget: FocusedTaskTarget | null;
   focusedDocTarget: FocusedDocTarget | null;
@@ -155,6 +172,7 @@ function createInitialDataState() {
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
     settingsSection: null,
+    mcpServersFocus: null as McpServersFocus | null,
     focusedFileTarget: null as FocusedFileTarget | null,
     focusedTaskTarget: null as FocusedTaskTarget | null,
     focusedDocTarget: null as FocusedDocTarget | null,
@@ -238,6 +256,20 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
     ),
 
   setSettingsSection: (section) => set({ settingsSection: section }),
+
+  openMcpServers: ({ machineId, serverName }) => {
+    mcpServersFocusSeq += 1;
+    set({
+      settingsSection: "mcp-servers",
+      mcpServersFocus: {
+        machineId: machineId ?? null,
+        serverName: serverName ?? null,
+        seq: mcpServersFocusSeq,
+      },
+    });
+  },
+
+  clearMcpServersFocus: () => set({ mcpServersFocus: null }),
 
   setCustomOrgName: (name) => {
     set({ customOrgName: name?.trim() ? name.trim() : null });

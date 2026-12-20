@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  describeMcpFailure,
   findMcpCallback,
+  mcpCanSignInAgain,
+  mcpServerFix,
+  mcpUrlHost,
+  type McpServerEntry,
   importMcpJson,
   joinCommandLine,
   mcpErrorText,
@@ -100,3 +105,60 @@ describe("findMcpCallback", () => {
   });
 });
 
+
+describe("MCP server repair", () => {
+  const remote = (over: Partial<McpServerEntry> = {}): McpServerEntry => ({
+    name: "offdesk",
+    transport: "http",
+    url: "https://offdesk.so/api/mcp",
+    enabled: true,
+    ...over,
+  });
+
+  it("explains why a server failed in plain words", () => {
+    expect(
+      describeMcpFailure(remote({ moved_to: "https://app.offdesk.so/api/mcp" }), true),
+    ).toContain("app.offdesk.so");
+    expect(
+      describeMcpFailure(remote({ health: "failed", detail: "Protected resource does not match" }), true),
+    ).toContain("授权地址不匹配");
+    expect(
+      describeMcpFailure(remote({ health: "failed", detail: "HTTP 401: invalid_token" }), false),
+    ).toContain("expired");
+    expect(
+      describeMcpFailure(remote({ health: "failed", detail: "getaddrinfo ENOTFOUND x.test" }), true),
+    ).toContain("连不上");
+    expect(describeMcpFailure(remote({ health: "failed", detail: "something odd" }), true)).toBeNull();
+    expect(describeMcpFailure(remote(), true)).toBeNull();
+  });
+
+  it("offers one fix per server", () => {
+    expect(mcpServerFix("claude", remote({ moved_to: "https://app.offdesk.so/api/mcp" }), false)).toBe(
+      "move",
+    );
+    expect(mcpServerFix("codex", remote({ moved_to: "https://app.offdesk.so/api/mcp" }), false)).toBe(
+      "move",
+    );
+    expect(mcpServerFix("claude", remote({ health: "needs_auth" }), true)).toBe("sign_in");
+    expect(mcpServerFix("claude", remote({ health: "failed" }), true)).toBe("sign_in_again");
+    expect(mcpServerFix("claude", remote({ health: "connected" }), true)).toBeNull();
+    expect(mcpServerFix("claude", remote({ health: "needs_auth" }), false)).toBeNull();
+    expect(mcpServerFix("codex", remote({ health: "needs_auth" }), true)).toBeNull();
+    expect(mcpServerFix("claude", remote({ health: "failed", enabled: false }), true)).toBeNull();
+    expect(
+      mcpServerFix("claude", { name: "x", transport: "stdio", command: "x", enabled: true, health: "failed" }, true),
+    ).toBeNull();
+  });
+
+  it("signs in again only to OAuth servers of Claude Code", () => {
+    expect(mcpCanSignInAgain("claude", remote())).toBe(true);
+    expect(mcpCanSignInAgain("claude", remote({ header_keys: ["Authorization"] }))).toBe(false);
+    expect(mcpCanSignInAgain("claude", remote({ enabled: false }))).toBe(false);
+    expect(mcpCanSignInAgain("codex", remote())).toBe(false);
+  });
+
+  it("shortens an address to its host", () => {
+    expect(mcpUrlHost("https://app.offdesk.so/api/mcp")).toBe("app.offdesk.so");
+    expect(mcpUrlHost("not a url")).toBe("not a url");
+  });
+});

@@ -103,7 +103,6 @@ import {
   type CloudDeepLinkTarget,
 } from "@/lib/cloudDeepLinks";
 import { useOdkUiStore } from "@/lib/odkUiStore";
-import { buildMcpConnectPrompt } from "@/lib/chatApprovalAndMcp";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
   CloudApiError,
@@ -2556,17 +2555,11 @@ export function PrecisionLiveBridge({
                 onSkipBotAsk={(ask) => {
                   void handleSkipBotAsk(ask);
                 }}
-                onConnectMcp={(serverName) => {
-                  if (!activeThread) return;
-                  const prompt = buildMcpConnectPrompt(
-                    activeThread.agentKind,
+                onManageMcp={(serverName) => {
+                  useOdkUiStore.getState().openMcpServers({
+                    machineId: activeThread?.machineId ?? null,
                     serverName,
-                    isZh,
-                  );
-                  handleSendMessage(activeThread, prompt);
-                  if (prompt === "/mcp") {
-                    onSelectStageTab("terminal");
-                  }
+                  });
                 }}
                 onOpenTerminal={() => {
                   onSelectStageTab("terminal");

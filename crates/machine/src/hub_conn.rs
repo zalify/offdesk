@@ -274,6 +274,7 @@ impl HubConnection {
                 offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.to_string(),
                 offdesk_protocol::MCP_SERVERS_CAPABILITY.to_string(),
                 offdesk_protocol::MCP_LOGIN_CAPABILITY.to_string(),
+                offdesk_protocol::MCP_EDIT_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
