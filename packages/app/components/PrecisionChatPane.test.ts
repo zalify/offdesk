@@ -5,6 +5,7 @@ import {
   parseFileHrefMachineId,
 } from "@/lib/precisionChatMarkdown";
 import {
+  bottomWaitingRequest,
   cleanToolDisplayText,
   composeMessageWithAttachments,
   extractAllAttachments,
@@ -18,7 +19,11 @@ import {
   parseWorkItemHref,
   renderSafeMarkdownHtml,
 } from "./PrecisionChatPane.web";
-import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
+import type { AgentRunRequest } from "@offdesk/shared";
+import {
+  mergeTranscriptMessages,
+  type TerminalTranscriptMessage,
+} from "@/lib/terminalTranscriptApi";
 
 describe("PrecisionChatPane helpers", () => {
   it("groups consecutive plain tool calls, omits plan-only updates from stream, and extracts latest steps", () => {
@@ -263,5 +268,96 @@ describe("PrecisionChatPane helpers", () => {
     expect(
       hasOpenTranscriptQuestion(groupTranscriptBlocks(base.slice(0, 1))),
     ).toBe(false);
+  });
+  describe("one card per AskUserQuestion (OFF-181)", () => {
+    const ask: TerminalTranscriptMessage = {
+      id: "100:0",
+      role: "tool",
+      tool_name: "AskUserQuestion",
+      text: "AskUserQuestion",
+      questions: [
+        {
+          question: "Which login fix?",
+          options: [
+            { label: "OTP", description: "Email a one-time code" },
+            { label: "Reset", description: "Force a password reset" },
+          ],
+        },
+      ],
+    };
+    const hubQuestion: AgentRunRequest = {
+      id: "req-1",
+      kind: "question",
+      prompt: "Which login fix?",
+      options: [
+        { id: "1", label: "OTP" },
+        { id: "2", label: "Reset" },
+      ],
+      source: "screen",
+      created_at_ms: 1,
+    };
+    const history: TerminalTranscriptMessage[] = [
+      { id: "10:0", role: "user", text: "Fix login" },
+      { id: "50:0", role: "agent", text: "Let me ask first." },
+    ];
+
+    it("hides the hub's bottom card while the transcript shows the question", () => {
+      const blocks = groupTranscriptBlocks([...history, ask]);
+      const cards = blocks.filter(
+        (b) => b.kind === "message" && (b.message.questions?.length ?? 0) > 0,
+      );
+      expect(cards).toHaveLength(1);
+      expect(bottomWaitingRequest(hubQuestion, blocks)).toBeNull();
+    });
+
+    it("keeps the bottom card as the fallback when the transcript has no card", () => {
+      expect(
+        bottomWaitingRequest(hubQuestion, groupTranscriptBlocks(history)),
+      ).toBe(hubQuestion);
+      expect(bottomWaitingRequest(hubQuestion, [])).toBe(hubQuestion);
+      // Once the agent moved past the transcript card, a new hub question shows.
+      expect(
+        bottomWaitingRequest(
+          hubQuestion,
+          groupTranscriptBlocks([
+            ...history,
+            ask,
+            { id: "200:0", role: "agent", text: "Going with OTP." },
+          ]),
+        ),
+      ).toBe(hubQuestion);
+    });
+
+    it("still shows approvals, and nothing once the answer is sent", () => {
+      const blocks = groupTranscriptBlocks([...history, ask]);
+      const approval: AgentRunRequest = { ...hubQuestion, kind: "approval" };
+      expect(bottomWaitingRequest(approval, blocks)).toBe(approval);
+      expect(
+        bottomWaitingRequest(
+          { ...hubQuestion, answer_sent_at_ms: 2 },
+          groupTranscriptBlocks(history),
+        ),
+      ).toBeNull();
+      expect(bottomWaitingRequest(null, blocks)).toBeNull();
+    });
+
+    it("renders one card whether the question came from the history or the live stream", () => {
+      // History replay already carries the question; the live poll then
+      // re-delivers it (overlapping cursor) along with nothing new.
+      const replayed = mergeTranscriptMessages([], [...history, ask]);
+      const afterLive = mergeTranscriptMessages(replayed, [ask]);
+      // Live-only: history first, then the question arrives on the stream.
+      const liveOnly = mergeTranscriptMessages(history, [ask]);
+      for (const messages of [replayed, afterLive, liveOnly]) {
+        const blocks = groupTranscriptBlocks(messages);
+        expect(
+          blocks.filter(
+            (b) =>
+              b.kind === "message" && (b.message.questions?.length ?? 0) > 0,
+          ),
+        ).toHaveLength(1);
+        expect(bottomWaitingRequest(hubQuestion, blocks)).toBeNull();
+      }
+    });
   });
 });
