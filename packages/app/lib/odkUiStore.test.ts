@@ -25,6 +25,18 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
     useOdkUiStore.getState().resetUiStore();
   });
 
+  it("hides the phone dock while any view asks, and releases each ask once", () => {
+    const store = useOdkUiStore.getState();
+    const releaseA = store.hidePhoneDock();
+    const releaseB = store.hidePhoneDock();
+    expect(useOdkUiStore.getState().phoneDockHiders).toBe(2);
+    releaseA();
+    releaseA();
+    expect(useOdkUiStore.getState().phoneDockHiders).toBe(1);
+    releaseB();
+    expect(useOdkUiStore.getState().phoneDockHiders).toBe(0);
+  });
+
   it("dispatches navigation, space scope, and dialog actions cleanly", () => {
     const store = useOdkUiStore.getState();
     expect(store.activeSpaceId).toBe(ORG_OVERVIEW_SCOPE_ID);

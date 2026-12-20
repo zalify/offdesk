@@ -69,6 +69,7 @@ import {
 } from "@/lib/draftTags";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
+import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { DatabasesPane } from "./draftdb/DatabasesPane.web";
 import { LazyShareButton } from "./draftdb/ShareControl.web";
@@ -1198,6 +1199,8 @@ export function PrecisionDocsCanvasWorkspace({
 
   const isMobileNavReader =
     compact && surface === "nav" && workspaceMode === "docs" && mobileDocOpen;
+  // A doc's canvas on a phone gets the whole screen: the bottom dock steps aside
+  useHidePhoneDock(isMobileNavReader && viewMode === "canvas");
 
   // Shared by the preview pane and the fullscreen dialog, so both show the
   // same artifacts and Cloud canvas embeds.

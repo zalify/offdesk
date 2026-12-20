@@ -73,6 +73,8 @@ export interface OdkUiState {
   selectedAgentId: string | null;
   activeThreadId: string | null;
   activeSpaceId: string;
+  /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
+  phoneDockHiders: number;
   customOrgName: string | null;
   /** The page open in Settings; `null` is the list (phone) or 这台设备 (wide). */
   settingsSection: SettingsSection | null;
@@ -102,6 +104,8 @@ export interface OdkUiState {
     next: string | null | ((prev: string | null) => string | null),
   ) => void;
   setActiveSpaceId: (spaceId: string) => void;
+  /** Hides the phone dock until the returned release is called. */
+  hidePhoneDock: () => () => void;
   setCustomOrgName: (name: string | null) => void;
   setFocusedFileTarget: (target: FocusedFileTarget | null) => void;
   focusTask: (taskId: string, listKey?: string) => void;
@@ -140,6 +144,7 @@ function createInitialDataState() {
     selectedAgentId: null as string | null,
     activeThreadId: readInitialActiveThreadId(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
+    phoneDockHiders: 0,
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
     settingsSection: null,
@@ -208,6 +213,16 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
       persistActiveThreadId(resolved);
       return { activeThreadId: resolved };
     }),
+
+  hidePhoneDock: () => {
+    set((state) => ({ phoneDockHiders: state.phoneDockHiders + 1 }));
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      set((state) => ({ phoneDockHiders: Math.max(0, state.phoneDockHiders - 1) }));
+    };
+  },
 
   setActiveSpaceId: (spaceId) =>
     set((state) =>
@@ -317,6 +332,7 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
       selectedAgentId: null,
       activeThreadId: null,
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
+      phoneDockHiders: 0,
       customOrgName: null,
       focusedFileTarget: null,
       focusedTaskTarget: null,
