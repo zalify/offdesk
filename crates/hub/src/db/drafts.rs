@@ -727,7 +727,20 @@ pub fn update_draft_checked(
         Some(v) => v,
         None => existing.cloud_synced_at,
     };
-    let now = now_ms();
+    // Recording where the Cloud copy is (`cloud_*` only) is bookkeeping, not an
+    // edit: it keeps `updated_at`, so the app can tell local edits made after the
+    // last upload (`updated_at > cloud_synced_at`) from the upload itself (OFF-182).
+    let only_cloud_anchor = patch.title.is_none()
+        && patch.content.is_none()
+        && patch.project_group.is_none()
+        && patch.archived.is_none()
+        && patch.tags.is_none()
+        && patch.space_id.is_none();
+    let now = if only_cloud_anchor {
+        existing.updated_at
+    } else {
+        now_ms()
+    };
     // Tags are not part of versions: a tag-only change records none (below).
     let is_db_row: bool = conn.query_row(
         "SELECT database_id IS NOT NULL FROM drafts WHERE id = ?1 AND user_id = ?2",
@@ -890,6 +903,48 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn cloud_anchor_patch_keeps_updated_at_but_edits_bump_it() {
+        let conn = test_conn();
+        let d = upsert_draft(&conn, "u1", "Plan", "v1", "p", None, false, false).unwrap();
+        conn.execute(
+            "UPDATE drafts SET updated_at = 1000 WHERE id = ?1",
+            params![d.id],
+        )
+        .unwrap();
+
+        let stamped = update_draft(
+            &conn,
+            "u1",
+            &d.id,
+            DraftPatch {
+                cloud_id: Some(Some("c1")),
+                cloud_ref: Some(Some("RYA-1")),
+                cloud_synced_at: Some(Some(1000)),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stamped.updated_at, 1000);
+        assert_eq!(stamped.cloud_id.as_deref(), Some("c1"));
+        assert_eq!(stamped.cloud_synced_at, Some(1000));
+
+        let renamed = update_draft(
+            &conn,
+            "u1",
+            &d.id,
+            DraftPatch {
+                title: Some("Plan and wireframe"),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(renamed.updated_at > 1000);
+        assert_eq!(renamed.cloud_id.as_deref(), Some("c1"));
     }
 
     #[test]

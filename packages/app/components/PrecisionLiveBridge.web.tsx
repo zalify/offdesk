@@ -117,7 +117,12 @@ import {
 } from "@/lib/cloudClient";
 import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
 import { clearCloudInvitations, useCloudInvitationsSync } from "@/lib/cloudInvitations";
-import { migrateLocalDataToCloud } from "@/lib/cloudMigration";
+import {
+  draftEditFingerprint,
+  listDraftsWithUnsyncedEdits,
+  migrateLocalDataToCloud,
+  pushLocalDraftEditsToCloud,
+} from "@/lib/cloudMigration";
 import { cn } from "@/lib/cn";
 import {
   deriveThreadTitleFromMessages,
@@ -327,9 +332,13 @@ export function PrecisionLiveBridge({
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const autoSyncInFlightRef = useRef(false);
   const autoSyncedIdsRef = useRef<Set<string>>(new Set());
+  // Draft id -> the title and text last pushed to its Cloud copy this session, so an
+  // edit is sent once even if the Hub still bumps `updated_at` on the anchor write.
+  const pushedEditsRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     if (cloudWorkspace.status !== "connected") {
       autoSyncedIdsRef.current.clear();
+      pushedEditsRef.current.clear();
       return;
     }
     if (autoSyncInFlightRef.current) return;
@@ -340,32 +349,48 @@ export function PrecisionLiveBridge({
     const freshTodos = pending.todos.filter(
       (t) => !autoSyncedIdsRef.current.has(`todo:${t.id}`),
     );
-    if (freshDrafts.length === 0 && freshTodos.length === 0) return;
+    // Renamed or rewritten after upload: update the same Cloud doc (OFF-182)
+    const editedDrafts = listDraftsWithUnsyncedEdits(hubDrafts).filter(
+      (d) => pushedEditsRef.current.get(d.id) !== draftEditFingerprint(d),
+    );
+    if (freshDrafts.length === 0 && freshTodos.length === 0 && editedDrafts.length === 0) {
+      return;
+    }
     const cfg = loadCloudConfig();
     if (!cfg?.token) return;
     for (const d of freshDrafts) autoSyncedIdsRef.current.add(`draft:${d.id}`);
     for (const t of freshTodos) autoSyncedIdsRef.current.add(`todo:${t.id}`);
+    for (const d of editedDrafts) pushedEditsRef.current.set(d.id, draftEditFingerprint(d));
     autoSyncInFlightRef.current = true;
-    void migrateLocalDataToCloud({
-      cloud: { baseUrl: cfg.baseUrl, token: cfg.token },
-      todos: freshTodos,
-      drafts: freshDrafts,
-      existingCloudDocs: cloudWorkspace.docs.map((doc) => ({
-        id: doc.id,
-        title: doc.title,
-        ref: doc.listKey,
-      })),
-      existingCloudTasks: cloudWorkspace.tasks.map((task) => ({
-        id: task.id,
-        title: task.title,
-        ref: task.ref,
-      })),
-    })
-      .then((res) => {
-        if (res.migratedTodos > 0 || res.migratedDrafts > 0) {
-          void Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
-        }
-      })
+    const cloud = { baseUrl: cfg.baseUrl, token: cfg.token };
+    void (async () => {
+      let changed = false;
+      if (freshDrafts.length > 0 || freshTodos.length > 0) {
+        const res = await migrateLocalDataToCloud({
+          cloud,
+          todos: freshTodos,
+          drafts: freshDrafts,
+          existingCloudDocs: cloudWorkspace.docs.map((doc) => ({
+            id: doc.id,
+            title: doc.title,
+            ref: doc.listKey,
+          })),
+          existingCloudTasks: cloudWorkspace.tasks.map((task) => ({
+            id: task.id,
+            title: task.title,
+            ref: task.ref,
+          })),
+        });
+        changed ||= res.migratedTodos > 0 || res.migratedDrafts > 0;
+      }
+      if (editedDrafts.length > 0) {
+        const res = await pushLocalDraftEditsToCloud({ cloud, drafts: editedDrafts });
+        changed ||= res.pushed > 0 || res.unchanged > 0;
+      }
+      if (changed) {
+        void Promise.all([syncFromRealHub(), cloudWorkspace.refresh()]);
+      }
+    })()
       .catch(() => {})
       .finally(() => {
         autoSyncInFlightRef.current = false;
