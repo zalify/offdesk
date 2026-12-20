@@ -426,7 +426,7 @@ impl HubConnection {
             let mut interval = tokio::time::interval(crate::model_usage::MODEL_USAGE_POLL_INTERVAL);
             loop {
                 interval.tick().await;
-                let usage = crate::model_usage::collect_all().await;
+                let usage = crate::model_usage::collect_all(false).await;
                 if send_tx_usage
                     .send(OutboundHubMessage::Json(MachineToHub::ModelUsage { usage }))
                     .await
@@ -936,7 +936,7 @@ fn report_installed_agents(send_tx: mpsc::Sender<OutboundHubMessage>) {
 
 fn report_model_usage(send_tx: mpsc::Sender<OutboundHubMessage>) {
     tokio::spawn(async move {
-        let usage = crate::model_usage::collect_all().await;
+        let usage = crate::model_usage::collect_all(true).await;
         let _ = send_tx
             .send(OutboundHubMessage::Json(MachineToHub::ModelUsage { usage }))
             .await;
