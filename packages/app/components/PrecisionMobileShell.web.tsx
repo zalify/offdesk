@@ -57,11 +57,8 @@ import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
-import { useNativeIosTabBar, type NativeIosTabItem } from "@/lib/iosTabBar";
 import { useDockInset } from "@/lib/useDockInset";
 import { isTauriMobile } from "@/lib/platform";
-import { useTheme } from "@/lib/theme";
-import { ACCENT_DEFINITIONS } from "@/lib/themes";
 import {
   calculateHingeSafeSplit,
   FOLDABLE_RAIL_WIDTH,
@@ -267,7 +264,6 @@ export function PrecisionMobileShell({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const uiUpdate = useUiUpdateAction(isZh);
-  const { resolvedTheme, accent } = useTheme();
   const formFactor = resolveMobileFormFactor(viewportWidth, viewportHeight);
   const isFoldable = formFactor === "foldable";
 
@@ -374,26 +370,6 @@ export function PrecisionMobileShell({
   );
   const visualViewport = useVisualViewport();
 
-  const iosTabItems = useMemo<NativeIosTabItem[]>(
-    () => [
-      { id: "chat", title: isZh ? "对话" : "Chat", icon: "chat" },
-      { id: "bots", title: isZh ? "智能体" : "Agents", icon: "bots" },
-      { id: "tasks", title: isZh ? "任务" : "Tasks", icon: "tasks" },
-      { id: "docs", title: isZh ? "产出" : "Artifacts", icon: "shapes" },
-      { id: "files", title: isZh ? "电脑" : "Computer", icon: "files" },
-    ],
-    [isZh],
-  );
-  const iosThemeMode = resolvedTheme === "light" ? "light" : "dark";
-  const iosTintHex = ACCENT_DEFINITIONS[accent]?.[iosThemeMode];
-  const iosTabBar = useNativeIosTabBar({
-    visible: !isFoldable && !drawerOpen && !stageSheetOpen,
-    activeId: activeNav,
-    items: iosTabItems,
-    theme: iosThemeMode,
-    tintHex: iosTintHex,
-    onSelect: (id) => handleSelectNav(id),
-  });
   const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
     () => {
       if (typeof window === "undefined") return "recent";
@@ -562,7 +538,7 @@ export function PrecisionMobileShell({
     activeNav === "chat" ||
     (activeNav === "bots" &&
       (botChatOpen || (agentWorkspaceOpen && Boolean(workspaceAgent && renderAgentWorkspace))));
-  const dockFloats = !isFoldable && !iosTabBar.nativeActive && !phoneShowsComposer;
+  const dockFloats = !isFoldable && !phoneShowsComposer;
   useDockInset(phoneMainRef, dockRef, dockFloats);
 
   useEffect(() => {
@@ -2376,11 +2352,6 @@ export function PrecisionMobileShell({
             !nativeSafeAreaHandled &&
             "pt-[max(8px,env(safe-area-inset-top))]",
         )}
-        style={
-          iosTabBar.nativeActive && iosTabBar.tabBarHeight > 0
-            ? { paddingBottom: iosTabBar.tabBarHeight }
-            : undefined
-        }
       >
         {showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
           renderAgentWorkspace({
@@ -2466,50 +2437,48 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* Floating 5-tab dock (hidden on iOS only when an old native UITabBar is active) */}
-      {!iosTabBar.nativeActive ? (
-        <nav
-          ref={dockRef}
-          aria-label="Mobile navigation"
-          data-testid="precision-mobile-dock"
-          data-floating={dockFloats ? "" : undefined}
-          className={cn(
-            "shrink-0 px-3 pt-1.5",
-            dockFloats && "pointer-events-none absolute inset-x-0 bottom-0 z-20",
-            nativeSafeAreaHandled
-              ? "pb-2.5"
-              : "pb-[max(10px,env(safe-area-inset-bottom))]",
-          )}
-        >
-          <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
-            {navItems.map(({ id, label, icon: Icon }) => {
-              const active = activeNav === id;
-              return (
-                <UnstyledAction
-                  key={id}
-                  data-testid={`precision-nav-${id}`}
-                  data-active={active ? "" : undefined}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => handleSelectNav(id)}
-                  className={cn(
-                    "flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
-                    active
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+      {/* Floating 5-tab dock */}
+      <nav
+        ref={dockRef}
+        aria-label="Mobile navigation"
+        data-testid="precision-mobile-dock"
+        data-floating={dockFloats ? "" : undefined}
+        className={cn(
+          "shrink-0 px-3 pt-1.5",
+          dockFloats && "pointer-events-none absolute inset-x-0 bottom-0 z-20",
+          nativeSafeAreaHandled
+            ? "pb-2.5"
+            : "pb-[max(10px,env(safe-area-inset-bottom))]",
+        )}
+      >
+        <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
+          {navItems.map(({ id, label, icon: Icon }) => {
+            const active = activeNav === id;
+            return (
+              <UnstyledAction
+                key={id}
+                data-testid={`precision-nav-${id}`}
+                data-active={active ? "" : undefined}
+                aria-current={active ? "page" : undefined}
+                onClick={() => handleSelectNav(id)}
+                className={cn(
+                  "flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-full text-[11px] leading-none font-medium transition-colors",
+                  active
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span
+                  className={cn("flex size-5 items-center justify-center", active && "text-primary")}
                 >
-                  <span
-                    className={cn("flex size-5 items-center justify-center", active && "text-primary")}
-                  >
-                    <Icon size={19} strokeWidth={active ? 2 : 1.75} />
-                  </span>
-                  <span className="max-w-full truncate px-1">{label}</span>
-                </UnstyledAction>
-              );
-            })}
-          </div>
-        </nav>
-      ) : null}
+                  <Icon size={19} strokeWidth={active ? 2 : 1.75} />
+                </span>
+                <span className="max-w-full truncate px-1">{label}</span>
+              </UnstyledAction>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* Phone Stage Bottom Sheet backed by official Coss UI Sheet */}
       <Sheet open={stageSheetOpen} onOpenChange={setStageSheetOpen}>

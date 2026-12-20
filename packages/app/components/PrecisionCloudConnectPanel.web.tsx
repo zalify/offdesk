@@ -28,7 +28,7 @@ import {
   savePendingPkce,
 } from "@/lib/cloudOAuth";
 import { updateSettings } from "@/lib/api";
-import { isTauriIos } from "@/lib/iosTabBar";
+import { isTauriIos } from "@/lib/platform";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { isTauri } from "@/lib/platform";
 import { cn } from "@/lib/cn";

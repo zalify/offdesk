@@ -2,6 +2,14 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/** The iOS app (Tauri on iPhone/iPad, including iPadOS reporting as a Mac). */
+export function isTauriIos(): boolean {
+  if (!isTauri() || typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  return navigator.platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1;
+}
+
 // Detect whether the Tauri WebView is running on a mobile OS so we can
 // take the same auth path the plain mobile-web flow uses, instead of the
 // desktop loopback-OAuth path that needs `start_oauth_listener`.

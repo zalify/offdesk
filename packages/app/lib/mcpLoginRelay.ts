@@ -11,7 +11,7 @@
 
 import { openExternalUrl } from "./openExternalUrl";
 import { isTauri } from "./platform";
-import { isTauriIos } from "./iosTabBar";
+import { isTauriIos } from "./platform";
 
 /** Where the iOS sheet goes when done: the scheme its session waits for. */
 const MCP_LOGIN_SCHEME = "offdesk-mcp-login";

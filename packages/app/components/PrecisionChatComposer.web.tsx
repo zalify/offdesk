@@ -41,7 +41,6 @@ import {
   getComposerEngineSpec,
   isDestructiveSlashCommand,
   readThreadComposerPrefs,
-  resolveEffectiveModelAndEffort,
   writeThreadComposerPrefs,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
@@ -62,11 +61,6 @@ import {
   PrecisionComposerControls,
   PrecisionComposerUsageTrigger,
 } from "./PrecisionComposerControls.web";
-import {
-  nativeComposerImageToFile,
-  openNativeIosComposer,
-  useNativeIosComposerSupported,
-} from "@/lib/iosComposer";
 import {
   composeMessageWithAttachments,
   isTooLongForPrompt,
@@ -261,12 +255,10 @@ export function PrecisionChatComposer({
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(
     null,
   );
-  const [nativeSending, setNativeSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [enginePrefs, setEnginePrefs] = useState(() =>
     readThreadComposerPrefs(threadKey),
   );
-  const nativeComposerSupported = useNativeIosComposerSupported();
   const { data: machineAgents } = useQuery({
     queryKey: ["offdesk", "machine-agents", machineId],
     queryFn: ({ signal }) => listMachineAgents(machineId, signal),
@@ -1018,171 +1010,6 @@ export function PrecisionChatComposer({
         ? "输入消息…"
         : "Type a message…";
 
-  const handleOpenNativeComposer = useCallback(async () => {
-    if (nativeSending) return;
-    const theme: "light" | "dark" =
-      typeof document !== "undefined" &&
-      document.documentElement.classList.contains("dark")
-        ? "dark"
-        : "light";
-    const tintHex =
-      typeof document !== "undefined"
-        ? getComputedStyle(document.documentElement)
-            .getPropertyValue("--accent-primary")
-            .trim() || undefined
-        : undefined;
-    try {
-      const usagePercent =
-        typeof sessionUsage?.contextPercent === "number" &&
-        Number.isFinite(sessionUsage.contextPercent)
-          ? Math.max(0, Math.min(100, sessionUsage.contextPercent))
-          : undefined;
-      const usageLabel =
-        usagePercent !== undefined ? `${Math.round(usagePercent)}%` : undefined;
-      // Show the model / effort actually in use (live session > saved > default),
-      // not an empty value that the native sheet renders as "Model" / "Effort".
-      const resolved = engineSpec
-        ? resolveEffectiveModelAndEffort({
-            spec: engineSpec,
-            liveModel: sessionUsage?.model,
-            pendingModel,
-            savedModel: enginePrefs.model,
-            pendingEffort,
-            savedEffort: enginePrefs.effort,
-            isZh,
-          })
-        : null;
-      const shownModel = resolved?.activeModelId || enginePrefs.model;
-      const shownEffort = resolved?.activeEffortId || enginePrefs.effort;
-      const result = await openNativeIosComposer({
-        placeholder: composerPlaceholder,
-        text: composerValue,
-        allowImages: Boolean(machineId),
-        theme,
-        tintHex,
-        busy: agentActivity?.busy,
-        models: engineSpec?.models.map((m) => ({
-          id: m.id,
-          label: m.label,
-          shortLabel: m.shortLabel,
-        })),
-        selectedModel: shownModel,
-        efforts: engineSpec?.efforts.map((e) => ({
-          id: e.id,
-          label: e.label,
-          shortLabel: e.shortLabel,
-        })),
-        selectedEffort: shownEffort,
-        slashCommands: engineSpec?.slashCommands.map((c) => ({
-          id: c.id,
-          command: c.command,
-          label: isZh ? c.labelZh : c.labelEn,
-        })),
-        usageLabel,
-        usagePercent,
-      });
-      // Only a choice made in the sheet switches anything.
-      if (result.selectedModel && result.selectedModel !== shownModel) {
-        handleSelectModel(result.selectedModel);
-      }
-      if (result.selectedEffort && result.selectedEffort !== shownEffort) {
-        handleSelectEffort(result.selectedEffort);
-      }
-      if (result.slashCommand) {
-        handleSlashCommand(result.slashCommand);
-        return;
-      }
-      if (result.cancelled) {
-        onComposerChange(result.text);
-        return;
-      }
-      const trimmedText = result.text.trim();
-      const pickedImages = result.images ?? [];
-      if (!trimmedText && pickedImages.length === 0) return;
-
-      if (pickedImages.length > 0 && machineId) {
-        setNativeSending(true);
-        onAttachNoticeChange(
-          isZh
-            ? `正在上传 ${pickedImages.length} 个附件…`
-            : `Uploading ${pickedImages.length} attachment(s)…`,
-        );
-        try {
-          const uploaded: StagedChatAttachment[] = await Promise.all(
-            pickedImages.map(async (img, idx) => {
-              const rawFile = nativeComposerImageToFile(img);
-              const safeName = sanitizeAttachFilename(rawFile.name, idx + 1);
-              const file = new File([rawFile], safeName, {
-                type: rawFile.type || "application/octet-stream",
-              });
-              const res = await uploadToDirectory({
-                machineId,
-                destDir: ASSISTANT_UPLOAD_DIR,
-                file,
-                onConflict: "keep_both",
-                api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
-              });
-              return {
-                id: `native-${Date.now()}-${idx}`,
-                name: rawFile.name,
-                size: file.size,
-                isImage:
-                  file.type.startsWith("image/") ||
-                  /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif)$/i.test(rawFile.name),
-                state: "done",
-                remotePath: res.path,
-              };
-            }),
-          );
-          const finalText = composeMessageWithAttachments(
-            trimmedText,
-            uploaded,
-            isZh,
-          );
-          onAttachNoticeChange(null);
-          onComposerChange("");
-          onSend(finalText);
-        } catch (err) {
-          onAttachNoticeChange(
-            err instanceof Error
-              ? err.message
-              : isZh
-                ? "图片上传失败"
-                : "Image upload failed",
-          );
-        } finally {
-          setNativeSending(false);
-        }
-      } else {
-        onComposerChange("");
-        onSend(trimmedText);
-      }
-    } catch {
-      // Ignore if native sheet fails to present
-    }
-  }, [
-    agentActivity?.busy,
-    composerPlaceholder,
-    composerValue,
-    enginePrefs.effort,
-    enginePrefs.model,
-    engineSpec,
-    handleSelectEffort,
-    handleSelectModel,
-    handleSlashCommand,
-    isZh,
-    machineId,
-    nativeSending,
-    onAttachNoticeChange,
-    onComposerChange,
-    onSend,
-    onRetrySend,
-    pendingEffort,
-    pendingModel,
-    sessionUsage?.contextPercent,
-    sessionUsage?.model,
-  ]);
-
   return (
     <>
       {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
@@ -1270,78 +1097,6 @@ export function PrecisionChatComposer({
             </div>
           ) : null}
 
-          {nativeComposerSupported ? (
-            <div className="flex items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 shadow-sm">
-              <UnstyledAction
-                data-testid="native-ios-composer-trigger"
-                onClick={() => void handleOpenNativeComposer()}
-                disabled={nativeSending}
-                className="flex min-h-[34px] min-w-0 flex-1 items-center gap-2 text-left"
-                aria-label={composerPlaceholder}
-              >
-                {nativeSending ? (
-                  <Loader2
-                    size={15}
-                    className="shrink-0 animate-spin text-foreground-muted"
-                  />
-                ) : (
-                  <Paperclip
-                    size={15}
-                    strokeWidth={1.8}
-                    className="shrink-0 text-foreground-muted"
-                  />
-                )}
-                <span
-                  className={cn(
-                    "min-w-0 flex-1 truncate text-sm",
-                    composerValue.trim()
-                      ? "text-foreground"
-                      : "text-foreground-muted",
-                  )}
-                >
-                  {composerValue.trim() || composerPlaceholder}
-                </span>
-              </UnstyledAction>
-
-              {agentActivity?.busy && onInterrupt ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 shrink-0 gap-1.5 rounded-full border-danger/35 bg-danger/10 px-3 text-xs font-medium text-danger hover:bg-danger/15 hover:text-danger"
-                  data-testid="coss-composer-stop-btn"
-                  disabled={isStopping}
-                  onClick={handleStopClick}
-                  aria-label={isZh ? "停止生成" : "Stop generating"}
-                >
-                  {isStopping ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <Square size={11} className="fill-current" />
-                  )}
-                  <span>
-                    {isStopping
-                      ? isZh
-                        ? "停止中…"
-                        : "Stopping…"
-                      : isZh
-                        ? "停止"
-                        : "Stop"}
-                  </span>
-                </Button>
-              ) : (
-                <Button
-                  variant="default"
-                  size="icon-sm"
-                  className="shrink-0 rounded-full shadow-sm"
-                  disabled={nativeSending}
-                  onClick={() => void handleOpenNativeComposer()}
-                  aria-label={isZh ? "输入消息" : "Compose message"}
-                >
-                  <ArrowUp size={16} strokeWidth={2.2} />
-                </Button>
-              )}
-            </div>
-          ) : (
           <div
             className={cn(
               "flex flex-col rounded-2xl border bg-clip-padding shadow-lg/5 transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
@@ -1714,7 +1469,6 @@ export function PrecisionChatComposer({
                     )}
                     sessionUsage={sessionUsage}
                     busy={agentActivity?.busy}
-                    disabled={nativeSending}
                     onAttachClick={() => fileInputRef.current?.click()}
                     onSelectModel={handleSelectModel}
                     onSelectEffort={handleSelectEffort}
@@ -1822,7 +1576,6 @@ export function PrecisionChatComposer({
               </div>
             </div>
           </div>
-          )}
 
           <div
             className={cn(
