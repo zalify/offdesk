@@ -1045,6 +1045,7 @@ export function PrecisionDesktopShell({
         threadForks={threadForks}
         activeThread={activeThread}
         regularThreads={regularThreads}
+        allThreads={sortedThreads}
         formatThreadRef={formatThreadDisplayRef}
         onTriggerCommandPalette={handleTriggerCommandPalette}
         onSelectAgent={handleSelectAgentClick}

@@ -98,6 +98,9 @@ export function MarqueeActivityText({
 export interface SidebarThreadMetaRowProps {
   ownerAgent: PrecisionAgentMember | null;
   liveActivity: ThreadLiveActivity | null;
+  /** How many conversations came straight from this one (`派生 N`). */
+  derivedCount?: number;
+  isZh?: boolean;
   testId?: string;
 }
 
@@ -108,10 +111,14 @@ export interface SidebarThreadMetaRowProps {
 export function SidebarThreadMetaRow({
   ownerAgent,
   liveActivity,
+  derivedCount = 0,
+  isZh = false,
   testId,
 }: SidebarThreadMetaRowProps) {
   const savedPref = useAgentAvatarPref(ownerAgent?.id ?? "");
-  if (!ownerAgent && !liveActivity) return null;
+  // The live activity wins the space; 派生 N shows when the row is otherwise quiet
+  const showDerived = derivedCount > 0 && !liveActivity;
+  if (!ownerAgent && !liveActivity && !showDerived) return null;
 
   const compactHandle = ownerAgent
     ? formatCompactAgentHandle(ownerAgent, savedPref?.handle)
@@ -166,6 +173,19 @@ export function SidebarThreadMetaRow({
           )}
           <MarqueeActivityText text={liveActivity.summary} />
         </span>
+      ) : null}
+
+      {showDerived ? (
+        <>
+          {ownerAgent ? (
+            <span aria-hidden="true" className="shrink-0 opacity-45">
+              ·
+            </span>
+          ) : null}
+          <span data-testid="sidebar-thread-derived-count" className="shrink-0">
+            {isZh ? `派生 ${derivedCount}` : `${derivedCount} derived`}
+          </span>
+        </>
       ) : null}
     </span>
   );

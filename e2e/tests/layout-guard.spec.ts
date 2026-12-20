@@ -63,8 +63,14 @@ function buildMockFixture() {
     { id: "term-7", machine_id: "m1", title: "ZAL-365 排查 flow 编辑器 show panel 异常", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 10_800_000, created_at: nowSec - 13000 },
     { id: "term-8", machine_id: "m1", title: "MOG-42 重新设计 onboarding 引导流程与埋点", cwd: "/Users/dev/workspaces/Mogiu", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 14_400_000, created_at: nowSec - 14000 },
     { id: "term-9", machine_id: "m1", title: "请检查 MCP 工具的连接状态并修复认证超时", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 18_000_000, created_at: nowSec - 15000 },
-    // Nested under term-2 through the thread.fork.* settings below.
+    // Came from term-2 (a temporary engine switch) through the thread.fork.* settings below.
     { id: "term-10", machine_id: "m1", title: "ODK重构 (Codex)", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 60_000, created_at: nowSec - 600 },
+    // Subtasks term-2's agent started (agent_runs.parent_run_id): three fold into one row.
+    { id: "term-11", machine_id: "m1", title: "手机统一路由器（A）", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 70_000, created_at: nowSec - 500 },
+    { id: "term-12", machine_id: "m1", title: "Relay 路径路由（B-cloud）", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 80_000, created_at: nowSec - 490 },
+    { id: "term-13", machine_id: "m1", title: "Hub 路径路由（B-公开仓库）", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 90_000, created_at: nowSec - 480 },
+    // A side chat opened from one of those subtasks, waiting for the user.
+    { id: "term-14", machine_id: "m1", title: "路由器单测补充：IPv6、Tailscale、双网卡这几种边界情况", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 100_000, created_at: nowSec - 400 },
   ];
 
   const localTaskRefs = terminals.map((t, i) => ({
@@ -182,6 +188,13 @@ function buildMockFixture() {
     agent_runs: [
       { id: "run-1", terminal_id: "term-1", machine_id: "m1", agent: "claude", status: "working", cwd: "/Users/dev/workspaces/ODK", started_at: nowSec - 300, updated_at: nowSec - 10 },
       { id: "run-2", terminal_id: "term-2", machine_id: "m1", agent: "antigravity", status: "idle", cwd: "/Users/dev/workspaces/ODK", started_at: nowSec - 7200, updated_at: nowSec - 120 },
+      ...(["term-11", "term-12", "term-13"] as const).map((terminal_id, i) => ({
+        id: `run-${11 + i}`, terminal_id, machine_id: "m1", agent: "claude", status: i === 2 ? "waiting" : "working",
+        parent_run_id: "run-2", cwd: "/Users/dev/workspaces/ODK", started_at_ms: nowMs - 500_000 + i, updated_at_ms: nowMs - 10_000,
+      })),
+    ],
+    side_chats: [
+      { terminal_id: "term-14", parent_terminal_id: "term-11", state: "review", created_at_ms: nowMs - 400_000, updated_at_ms: nowMs - 100_000 },
     ],
     spaces,
   };
@@ -698,6 +711,40 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     const allFindings: LayoutFinding[] = [];
     allFindings.push(...(await auditLayout(page, "desktop/chat-initial")));
+    const shot = async (name: string) => {
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `${name}.png`) });
+      }
+    };
+    await shot("desktop-flat-list");
+
+    // Three subtasks fold into one row; open it, then open one of them (its origin bar shows)
+    const subtaskGroup = page.locator('[data-testid="precision-subtask-group-term-2"]').first();
+    await expect(subtaskGroup).toBeVisible();
+    // Open by default when the open conversation is one of them
+    for (let i = 0; i < 2 && (await subtaskGroup.getAttribute("aria-expanded")) !== "true"; i += 1) {
+      await subtaskGroup.click();
+      await page.waitForTimeout(200);
+    }
+    allFindings.push(...(await auditLayout(page, "desktop/subtasks-expanded")));
+    await page
+      .locator('[data-testid="precision-subtask-group-items-term-2"] [data-slot="odk-nav-row"][data-active="false"]')
+      .first()
+      .click();
+    await page.waitForTimeout(300);
+    await expect(page.locator('[data-testid="precision-thread-origin-bar"]').first()).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "desktop/derived-chat")));
+    await shot("desktop-derived-chat");
+    // Back to the conversation it came from: its 派生 N lists everything that came from it
+    await page.locator('[data-testid="precision-thread-origin-open-parent"]').first().click();
+    await page.waitForTimeout(300);
+    await page.locator('[data-testid="precision-derived-threads-chip"]').first().click();
+    await page.waitForTimeout(300);
+    await expect(page.locator('[data-testid="precision-derived-threads-list"]').first()).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "desktop/derived-popover")));
+    await shot("desktop-derived-popover");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
 
     const groupBtn = page
       .locator('[aria-label*="分组"], [aria-label*="Group by project"]')
