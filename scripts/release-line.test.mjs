@@ -1,14 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { binaryManifest } from "./release-binaries/manifest.mjs";
 import {
   assetProblems,
+  binaryManifestProblems,
   cargoWorkspaceVersion,
   DESKTOP_SUFFIXES,
   expectedAssets,
+  HUB_MANIFEST,
+  hubBinaryNames,
   newestPublished,
   notesDoc,
   orderProblem,
@@ -80,15 +85,71 @@ const manifest = (tag, v = "0.57.0") => {
   };
 };
 
-test("a Hub release holds the three binaries for four platforms and nothing of the apps", () => {
-  assert.equal(hubAssets().length, 12);
+test("a Hub release holds the three binaries for four platforms, their signed manifest, and nothing of the apps", () => {
+  assert.equal(hubAssets().length, 13);
   assert.ok(hubAssets().includes("offdesk-hub-darwin-arm64"));
+  assert.ok(hubAssets().includes("offdesk-binaries.json"));
   assert.deepEqual(assetProblems(parseTag("v0.57.0"), hubAssets(), null, repo), []);
 
   const missing = assetProblems(parseTag("v0.57.0"), hubAssets().filter((n) => n !== "offdesk-node-linux-arm64"), null, repo);
   assert.deepEqual(missing, ["v0.57.0 has no offdesk-node-linux-arm64"]);
+  const unsigned = assetProblems(parseTag("v0.57.0"), hubAssets().filter((n) => n !== HUB_MANIFEST), null, repo);
+  assert.deepEqual(unsigned, ["v0.57.0 has no offdesk-binaries.json"]);
   const stray = assetProblems(parseTag("v0.57.0"), [...hubAssets(), "offdesk-0.57.0-universal.apk", "latest.json"], null, repo);
   assert.equal(stray.length, 2);
+});
+
+/** A Hub release's binaries on disk, GitHub's listing of them, and the
+ * manifest scripts/release-binaries/manifest.mjs signs for them. */
+function signedHubRelease(version = "0.57.0") {
+  const dir = mkdtempSync(join(tmpdir(), "release-line-bin-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const assets = hubBinaryNames().map((name) => {
+    const bytes = Buffer.from(`${name} built for ${version}`);
+    writeFileSync(join(dir, name), bytes);
+    return { name, size: bytes.length, digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` };
+  });
+  const envelope = binaryManifest({ version, directory: dir, privateKey: privateKey.export({ type: "pkcs8", format: "pem" }) });
+  rmSync(dir, { recursive: true, force: true });
+  const key = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url").toString("base64");
+  return { assets, text: JSON.stringify(envelope), envelope, key };
+}
+
+test("a Hub release's manifest is signed, for this version, and matches every binary on the release", () => {
+  const hub = parseTag("v0.57.0");
+  const { assets, text, envelope, key } = signedHubRelease();
+  assert.deepEqual(binaryManifestProblems(hub, assets, text, key), []);
+  // GitHub listings without digests (older uploads) still check the size.
+  assert.deepEqual(binaryManifestProblems(hub, assets.map(({ digest, ...rest }) => rest), text, key), []);
+
+  // Another key, no key, not a manifest.
+  const other = signedHubRelease().key;
+  assert.match(binaryManifestProblems(hub, assets, text, other)[0], /not signed by the release key/);
+  assert.match(binaryManifestProblems(hub, assets, text, "")[0], /no public key/);
+  assert.match(binaryManifestProblems(hub, assets, "<html>", key)[0], /not JSON/);
+  assert.match(binaryManifestProblems(hub, assets, "{}", key)[0], /not a \{payload, signature\}/);
+
+  // Tampered with after signing.
+  const tampered = JSON.stringify({ ...envelope, payload: envelope.payload.replace("0.57.0", "0.57.1") });
+  assert.match(binaryManifestProblems(hub, assets, tampered, key)[0], /not signed/);
+
+  // Signed for another version (a replay).
+  const old = signedHubRelease("0.56.0");
+  assert.deepEqual(binaryManifestProblems(hub, old.assets, old.text, old.key), ["v0.57.0's offdesk-binaries.json is for 0.56.0, not 0.57.0"]);
+
+  // A binary re-uploaded after the manifest was signed.
+  const rebuilt = assets.map((asset) =>
+    asset.name === "offdesk-hub-darwin-arm64" ? { ...asset, size: asset.size + 1, digest: `sha256:${"0".repeat(64)}` } : asset,
+  );
+  assert.deepEqual(binaryManifestProblems(hub, rebuilt, text, key), [
+    `v0.57.0's offdesk-binaries.json says offdesk-hub-darwin-arm64 is ${assets.find((a) => a.name === "offdesk-hub-darwin-arm64").size} bytes; the release holds ${assets.find((a) => a.name === "offdesk-hub-darwin-arm64").size + 1}`,
+    "v0.57.0's offdesk-binaries.json gives offdesk-hub-darwin-arm64 another SHA-256 than the file on the release",
+  ]);
+
+  // The CLI is in it too, and nothing the release doesn't hold.
+  assert.ok(JSON.parse(envelope.payload).assets["offdesk-darwin-arm64"]);
+  const fewer = assets.filter((asset) => asset.name !== "offdesk-linux-x64");
+  assert.deepEqual(binaryManifestProblems(hub, fewer, text, key), ["v0.57.0's offdesk-binaries.json names offdesk-linux-x64, which v0.57.0 does not hold"]);
 });
 
 test("a shell release holds every app file and an updater manifest into itself", () => {
@@ -237,8 +298,17 @@ test("the command line checks a commit and a draft the way the workflows call it
     writeFileSync(join(dir, "latest.json"), JSON.stringify(manifest("shell-v0.57.0")));
     run("check-assets", "shell-v0.57.0", "assets.json", "latest.json");
     assert.throws(() => run("check-assets", "shell-v0.57.0", "assets.json", "missing.json"), (error) => /no readable latest\.json/.test(error.stderr));
-    writeFileSync(join(dir, "hub.json"), JSON.stringify(hubAssets().map((name) => ({ name }))));
-    run("check-assets", "v0.60.0", "hub.json");
+    const signed = signedHubRelease("0.60.0");
+    writeFileSync(join(dir, "binaries.json"), JSON.stringify(signed.assets));
+    writeFileSync(join(dir, "hub.json"), JSON.stringify([...signed.assets, { name: HUB_MANIFEST, size: signed.text.length }]));
+    writeFileSync(join(dir, HUB_MANIFEST), signed.text);
+    const withKey = (key, ...args) =>
+      execFileSync("node", [SCRIPT, ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_REPOSITORY: repo, OFFDESK_RELEASE_PUBLIC_KEY: key } });
+    assert.match(withKey(signed.key, "check-manifest", "v0.60.0", "binaries.json", HUB_MANIFEST), /every binary's size and SHA-256 match/);
+    assert.match(withKey(signed.key, "check-assets", "v0.60.0", "hub.json", HUB_MANIFEST), /offdesk-binaries\.json: signed/);
+    assert.throws(() => withKey(signed.key, "check-assets", "v0.60.0", "hub.json"), (error) => /no readable offdesk-binaries\.json/.test(error.stderr));
+    assert.throws(() => withKey(signedHubRelease().key, "check-assets", "v0.60.0", "hub.json", HUB_MANIFEST), (error) => /not signed by the release key/.test(error.stderr));
+    assert.throws(() => withKey(signed.key, "check-manifest", "shell-v0.57.0", "assets.json", HUB_MANIFEST), (error) => /for a Hub release/.test(error.stderr));
 
     writeFileSync(join(dir, "releases.json"), JSON.stringify([{ tag_name: "app-v0.57.0", assets: [] }, { tag_name: "v0.59.0", assets: [] }]));
     assert.match(run("check-order", "v0.60.0", "releases.json"), /above 0\.59\.0/);

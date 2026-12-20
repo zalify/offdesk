@@ -174,6 +174,29 @@ jobs:
           releaseBody: "See the assets to download the desktop app for your platform."
           args: ${{ matrix.args }}
 
+      # Tauri signs the sidecars without naming an identifier; they take it
+      # from their embedded Info.plist (crates/*/build.rs). It must be the
+      # one the Hub release binaries are signed with, so the copy this app
+      # seeds and the one the Hub later downloads are the same program to
+      # macOS's privacy settings (docs/releasing.md, "Signing and
+      # notarization").
+      - name: Check the sidecars' signing identity
+        if: matrix.platform == 'macos-latest' && env.APPLE_SIGNING_IDENTITY != ''
+        run: |
+          app=$(find packages/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name "*.app" | head -1)
+          for pair in offdesk-hub=dev.offdesk.hub offdesk-node=dev.offdesk.node; do
+            bin="$app/Contents/MacOS/${pair%%=*}"
+            id="${pair#*=}"
+            codesign --verify --strict "$bin"
+            requirement=$(codesign -d -r - "$bin" 2>&1)
+            if ! grep -Fq "identifier \"$id\"" <<<"$requirement" \
+              || ! grep -Eq "certificate leaf\[subject\.OU\] = \"?$APPLE_TEAM_ID\"?" <<<"$requirement"; then
+              echo "::error::${pair%%=*} in the app is not signed as $id of the team: $requirement"
+              exit 1
+            fi
+            echo "${pair%%=*}: $id"
+          done
+
       - name: Verify macOS drag-to-install layout
         if: matrix.platform == 'macos-latest'
         run: |

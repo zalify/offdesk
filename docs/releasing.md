@@ -144,8 +144,9 @@ has the template.
 | Job | What it does | Produces |
 |---|---|---|
 | **prepare** | checks the tag against `Cargo.toml`'s version and the published `vX.Y.Z` releases; creates the draft release `vX.Y.Z` ("Offdesk Hub vX.Y.Z") with the asset table, the install line and the link to the release note | the draft |
-| **hub** (`build.yml`) | builds `offdesk`, `offdesk-node`, `offdesk-hub` for four platforms, the Hub with the web UI built in | `offdesk-<platform>`, `offdesk-node-<platform>`, `offdesk-hub-<platform>` for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64` (12 files) |
-| **publish** | checks all 12 binaries are on the draft and no app file is; publishes it as **Latest** | |
+| **hub** (`build.yml`) | builds `offdesk`, `offdesk-node`, `offdesk-hub` for four platforms, the Hub with the web UI built in; on macOS signs them with the Developer ID and notarizes them ([below](#signing-and-notarization)) | `offdesk-<platform>`, `offdesk-node-<platform>`, `offdesk-hub-<platform>` for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64` (12 files) |
+| **manifest** | downloads the 12 binaries from the draft, signs their SHA-256 and size (`scripts/release-binaries/manifest.mjs`, the `OFFDESK_UI_SIGNING_KEY` secret), checks the result against `vars.OFFDESK_UI_PUBLIC_KEY` | `offdesk-binaries.json` |
+| **publish** | checks all 12 binaries and `offdesk-binaries.json` are on the draft and no app file is, and that the manifest is signed by the release key, names this version and still matches every binary's size and GitHub digest; publishes it as **Latest** | |
 | **mirror** | copies the release to offdesk.dev and writes `updates/releases.json` again | the [mirror](#the-offdeskdev-mirror) copy |
 
 It builds no app, and never touches `desktop-latest` or an `app-vX.Y.Z`
@@ -178,6 +179,102 @@ The iOS build reaches TestFlight's internal testers during the **ios** job,
 before publishing. Offering it to external testers is a separate step:
 dispatch `TestFlight Release Distribution` with `release_tag`
 `shell-vX.Y.Z` and the build number from the iOS job.
+
+## Signing and notarization
+
+### The Hub, node and CLI on macOS
+
+`build.yml` signs the two darwin builds (`darwin-arm64`, `darwin-x64`) before
+uploading them, with `scripts/release-binaries/sign-macos.sh`:
+
+- **Developer ID**: the same certificate as the desktop app
+  (`APPLE_DEVELOPER_ID_CERTIFICATE`, `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`,
+  `APPLE_DEVELOPMENT_TEAM`), imported into a temporary keychain that is
+  deleted afterwards.
+- `codesign --force --options runtime --timestamp`, with a **fixed
+  identifier** for each program:
+
+  | Binary | Identifier |
+  |---|---|
+  | `offdesk-hub-darwin-*` | `dev.offdesk.hub` |
+  | `offdesk-node-darwin-*` | `dev.offdesk.node` |
+  | `offdesk-darwin-*` (the CLI) | `dev.offdesk.cli` |
+
+  macOS grants privacy permissions (files and folders, Full Disk Access,
+  local network) to identifier + Team ID. With the same two in every
+  release, an update keeps them. An ad-hoc signed binary is known by its
+  hash instead, and asks again after each update.
+- **No entitlements**: hardened runtime's defaults suit all three (no JIT,
+  no unsigned libraries, no `DYLD_` variables), the same as the desktop
+  app's sidecars.
+- **Checked** on the runner: `codesign --verify --strict`, identifier, Team
+  ID, hardened runtime, timestamp, Developer ID authority, and a designated
+  requirement (`codesign -d -r -`) naming the identifier and
+  `certificate leaf[subject.OU] = <team>`.
+- **Notarized**: one zip of the three binaries goes to `notarytool submit
+  --wait` with the App Store Connect key (`APP_STORE_CONNECT_API_KEY`,
+  `_KEY_ID`, `_ISSUER_ID`). Anything but `Accepted` fails the build and
+  prints Apple's log.
+- **Not stapled**: a bare binary has nowhere to put a ticket. Gatekeeper
+  looks it up online the first time a quarantined copy runs. The installer
+  (`curl`) and the Hub's own updates write files without quarantine, so for
+  them Gatekeeper doesn't ask at all; a copy downloaded with a browser needs
+  the network once.
+
+A release (`build.yml` called with a tag) fails when any of those secrets is
+missing, or when Apple doesn't accept the binaries. Nothing reaches the
+draft unsigned. A manual `build.yml` run signs when the secrets are there and
+otherwise leaves the binaries ad-hoc signed, with a warning.
+
+The installer and the Hub's own updates copy the files as they are and never
+re-sign them.
+
+### The same identity inside the desktop app
+
+The app ships `offdesk-hub` and `offdesk-node` as sidecars, and the Hub
+later replaces its writable copy of them with release binaries. To macOS,
+both must be the same program. Tauri signs the sidecars with the same
+Developer ID but without naming an identifier, so `codesign` takes it from
+the binary's embedded `Info.plist`. Each of the three crates writes one in
+its `build.rs` (`__TEXT,__info_plist`, `CFBundleIdentifier` as in the table
+above) for every macOS build, so the identifiers match whichever way the
+binary ships. `sign-macos.sh` checks that the embedded identifier is the
+one it signs with, and `desktop.yml` checks the sidecars in the signed app.
+The identifier only reaches the app's sidecars with a shell release.
+
+### `offdesk-binaries.json`
+
+Every Hub release carries a signed manifest of its binaries:
+
+```json
+{"payload":"{\"format\":1,\"version\":\"X.Y.Z\",\"assets\":{\"offdesk-hub-darwin-arm64\":{\"sha256\":\"…\",\"size\":…},…}}","signature":"<base64 Ed25519 over payload>"}
+```
+
+The **manifest** job makes it after the binaries are signed and notarized,
+from the bytes on the draft, and signs it with the Web UI release key
+(`OFFDESK_UI_SIGNING_KEY`). A Hub updating itself downloads the binaries
+from offdesk.dev or GitHub and checks them against this manifest with the
+public key it is built with (`crates/hub/src/managed_update.rs`), and
+refuses a manifest for another version. The mirror copies it like any other
+asset. **publish** checks it again. A binary re-uploaded after
+signing, for example by a partly re-run build, no longer matches its GitHub
+digest, and the release stays a draft. In that case, re-run the
+**manifest** job and then **publish**.
+
+To make one by hand, for example for a draft:
+
+```sh
+gh release download vX.Y.Z --pattern 'offdesk*-darwin-*' --pattern 'offdesk*-linux-*' --dir bin
+OFFDESK_UI_SIGNING_KEY="$(cat key.pem)" node scripts/release-binaries/manifest.mjs X.Y.Z bin > offdesk-binaries.json
+```
+
+### What only a real release shows
+
+CI runs the scripts' tests and lints the workflows. Signing,
+notarization and the manifest's upload run for real only in `build.yml` and
+`release.yml` with the secrets. Check the first release after a change here:
+the **hub** job's darwin logs (identifier, team, `Notarization …: Accepted`)
+and the **manifest** job.
 
 ## Who reads which release
 

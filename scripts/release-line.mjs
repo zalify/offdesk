@@ -24,12 +24,19 @@
 //        (GitHub's listing JSON)
 //   node scripts/release-line.mjs notes <tag>
 //        the draft release's description
-//   node scripts/release-line.mjs check-assets <tag> <assets.json> [<latest.json>]
+//   node scripts/release-line.mjs check-assets <tag> <assets.json> [<manifest>]
 //        fails unless a release's asset listing (GitHub's JSON) holds every
-//        file its line ships, and the desktop updater manifest is right
+//        file its line ships, and the line's manifest is right: latest.json
+//        (the desktop updater's) for a shell release, offdesk-binaries.json
+//        (the signed hashes of the binaries) for a Hub release
+//   node scripts/release-line.mjs check-manifest <tag> <assets.json> <offdesk-binaries.json>
+//        only the Hub manifest's check, before it is uploaded
+//        Both read the public key to check its signature with from
+//        OFFDESK_RELEASE_PUBLIC_KEY (base64 of the raw Ed25519 key).
 //   node scripts/release-line.mjs shell-hint <path>...
 //        the changed paths that only reach people through a shell release
 
+import { createPublicKey, verify } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -129,6 +136,11 @@ export function versionProblems(release, { cargoToml, tauriConf }) {
 
 export const HUB_PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
 export const HUB_BINARIES = ["offdesk", "offdesk-node", "offdesk-hub"];
+/** The signed SHA-256 and size of every binary of a Hub release
+ * (scripts/release-binaries/manifest.mjs), which the Hub checks its own
+ * updates against. */
+export const HUB_MANIFEST = "offdesk-binaries.json";
+export const hubBinaryNames = () => HUB_BINARIES.flatMap((binary) => HUB_PLATFORMS.map((platform) => `${binary}-${platform}`));
 /** What tauri-action uploads, by the end of the name (the names carry the
  * product name and version, which tauri-action spells per platform). */
 export const DESKTOP_SUFFIXES = [
@@ -153,7 +165,7 @@ export const DESKTOP_PLATFORMS = ["darwin-aarch64", "darwin-x86_64", "linux-x86_
  * exact names, and endings for the desktop installers. */
 export function expectedAssets({ line, version }) {
   if (line === HUB) {
-    return { names: HUB_BINARIES.flatMap((binary) => HUB_PLATFORMS.map((platform) => `${binary}-${platform}`)), suffixes: [] };
+    return { names: [...hubBinaryNames(), HUB_MANIFEST], suffixes: [] };
   }
   return {
     names: ["latest.json", ...ANDROID_ABIS.map((abi) => `offdesk-${version}-${abi}.apk`), `offdesk-${version}.ipa`],
@@ -195,6 +207,58 @@ export function assetProblems(release, assetNames, latest, repo = "zalify/offdes
   return problems;
 }
 
+/** What is wrong with a Hub release's offdesk-binaries.json, or [] when
+ * nothing is: it must be signed by `publicKey` (base64 of the raw Ed25519
+ * key the Hub has built in), name this version, and give every binary the
+ * size and SHA-256 GitHub lists for it. A binary re-uploaded after the
+ * manifest was signed fails here, before anyone's Hub refuses it. */
+export function binaryManifestProblems(release, assets, text, publicKey) {
+  const where = `${release.tag}'s ${HUB_MANIFEST}`;
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch {
+    return [`${where} is not JSON`];
+  }
+  if (typeof envelope?.payload !== "string" || typeof envelope?.signature !== "string") {
+    return [`${where} is not a {payload, signature} envelope`];
+  }
+  if (!publicKey) return [`no public key to check ${where} against (OFFDESK_RELEASE_PUBLIC_KEY)`];
+  let key;
+  try {
+    const raw = Buffer.from(publicKey, "base64");
+    if (raw.length !== 32) throw new Error("length");
+    key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") }, format: "jwk" });
+  } catch {
+    return [`the public key to check ${where} against is not a base64 Ed25519 key`];
+  }
+  if (!verify(null, Buffer.from(envelope.payload), key, Buffer.from(envelope.signature, "base64"))) {
+    return [`${where} is not signed by the release key the Hub checks it with`];
+  }
+  const payload = JSON.parse(envelope.payload);
+  const problems = [];
+  if (payload.format !== 1) problems.push(`${where} is format ${payload.format}, not 1`);
+  if (payload.version !== release.version) problems.push(`${where} is for ${payload.version}, not ${release.version}`);
+  const listed = new Map(assets.map((asset) => [asset.name, asset]));
+  const signed = payload.assets ?? {};
+  for (const name of hubBinaryNames()) {
+    const entry = signed[name];
+    if (!entry) {
+      problems.push(`${where} has no ${name}`);
+      continue;
+    }
+    const asset = listed.get(name);
+    if (!asset) continue; // reported as a missing asset
+    if (asset.size !== entry.size) problems.push(`${where} says ${name} is ${entry.size} bytes; the release holds ${asset.size}`);
+    const digest = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest ?? "")?.[1]?.toLowerCase();
+    if (digest && digest !== entry.sha256) problems.push(`${where} gives ${name} another SHA-256 than the file on the release`);
+  }
+  for (const name of Object.keys(signed)) {
+    if (!listed.has(name)) problems.push(`${where} names ${name}, which ${release.tag} does not hold`);
+  }
+  return problems;
+}
+
 /** The release note for this version, if one was written:
  * docs/releases/<date>-<line>-<version>.md, or the name used before the
  * lines split (<date>-<version>.md) for a Hub release. */
@@ -220,6 +284,9 @@ export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = 
           "| Component | Assets |",
           "|---|---|",
           "| Hub, node and CLI — Linux and macOS, x64 and arm64 | `offdesk-<os>-<arch>`, `offdesk-node-<os>-<arch>`, `offdesk-hub-<os>-<arch>` (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`) |",
+          "| Signed SHA-256 and size of every binary, which the Hub checks its own updates against | `offdesk-binaries.json` |",
+          "",
+          "The macOS binaries are signed with the Developer ID and notarized.",
           "",
           "Install or update the Hub, node and CLI:",
           "",
@@ -317,20 +384,32 @@ function main([command, ...args]) {
     process.stdout.write(releaseNotes(r, { doc: doc && `docs/releases/${doc}`, repo: process.env.GITHUB_REPOSITORY || undefined }));
     return 0;
   }
-  if (command === "check-assets") {
+  if (command === "check-assets" || command === "check-manifest") {
     const r = release(args[0]);
-    const names = JSON.parse(readFileSync(args[1], "utf8")).map((asset) => asset.name);
-    let latest = null;
-    if (args[2] && existsSync(args[2])) {
-      try {
-        latest = JSON.parse(readFileSync(args[2], "utf8"));
-      } catch {
-        // Reported as unreadable.
+    const assets = JSON.parse(readFileSync(args[1], "utf8"));
+    const names = assets.map((asset) => asset.name);
+    const manifest = args[2] && existsSync(args[2]) ? readFileSync(args[2], "utf8") : null;
+    const problems = [];
+    if (command === "check-assets") {
+      console.log(names.join("\n"));
+      let latest = null;
+      if (r.line === SHELL && manifest) {
+        try {
+          latest = JSON.parse(manifest);
+        } catch {
+          // Reported as unreadable.
+        }
       }
+      problems.push(...assetProblems(r, names, latest, process.env.GITHUB_REPOSITORY || undefined));
+    } else if (r.line !== HUB) {
+      throw new Error("check-manifest is for a Hub release's offdesk-binaries.json");
     }
-    console.log(names.join("\n"));
-    const problems = assetProblems(r, names, latest, process.env.GITHUB_REPOSITORY || undefined);
+    if (r.line === HUB) {
+      if (manifest === null) problems.push(`${r.tag} has no readable ${HUB_MANIFEST}`);
+      else problems.push(...binaryManifestProblems(r, assets, manifest, process.env.OFFDESK_RELEASE_PUBLIC_KEY));
+    }
     for (const problem of problems) console.error(`::error::${problem}`);
+    if (!problems.length && r.line === HUB) console.log(`${HUB_MANIFEST}: signed, ${r.version}, every binary's size and SHA-256 match`);
     return problems.length ? 1 : 0;
   }
   if (command === "shell-hint") {
@@ -338,7 +417,7 @@ function main([command, ...args]) {
     if (hint) process.stdout.write(hint);
     return 0;
   }
-  console.error("Usage: node scripts/release-line.mjs prepare|notes|check-assets|shell-hint …");
+  console.error("Usage: node scripts/release-line.mjs prepare|check-order|notes|check-assets|check-manifest|shell-hint …");
   return 2;
 }
 

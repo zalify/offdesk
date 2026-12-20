@@ -3,7 +3,9 @@ name: Build & Release
 # The CLI, the node agent and the hub, for Linux and macOS on x64 and arm64.
 # release.yml (the Hub line) calls this for every vX.Y.Z release and the
 # binaries go into that release; dispatched by hand it builds them as run
-# artifacts only.
+# artifacts only. The macOS ones are Developer ID signed and notarized
+# (scripts/release-binaries/sign-macos.sh); release.yml then signs the
+# manifest of every binary's hash (offdesk-binaries.json).
 
 on:
   workflow_call:
@@ -73,6 +75,30 @@ jobs:
           for name in offdesk offdesk-node offdesk-hub; do
             cp "target/${{ matrix.target }}/release/$name" "$name-${{ matrix.platform }}"
           done
+
+      # Developer ID signature (identifiers dev.offdesk.cli / .node / .hub,
+      # hardened runtime, timestamp) and notarization, checked before
+      # anything is uploaded: macOS keeps privacy permissions for the same
+      # identifier and team across updates, where an ad-hoc binary asks again
+      # after each one. The same secrets as desktop.yml. A release fails
+      # without them, or when Apple does not accept the binaries; a manual
+      # build signs when it can. docs/releasing.md, "Signing and
+      # notarization".
+      - name: Sign and notarize the macOS binaries
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          REQUIRE_SIGNING: ${{ inputs.tag && 'true' || 'false' }}
+        run: |
+          scripts/release-binaries/sign-macos.sh \
+            offdesk-${{ matrix.platform }} \
+            offdesk-node-${{ matrix.platform }} \
+            offdesk-hub-${{ matrix.platform }}
 
       - name: Upload to the release
         if: inputs.tag
