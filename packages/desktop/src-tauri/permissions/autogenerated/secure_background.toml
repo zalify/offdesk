@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-secure-background"
+description = "Enables the secure_background command without any pre-configured scope."
+commands.allow = ["secure_background"]
+
+[[permission]]
+identifier = "deny-secure-background"
+description = "Denies the secure_background command without any pre-configured scope."
+commands.deny = ["secure_background"]

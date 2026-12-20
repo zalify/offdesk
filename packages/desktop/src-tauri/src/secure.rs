@@ -1,5 +1,9 @@
 //! The bundled UI's encrypted connection. Remote Hub origins are never granted
 //! these commands. Keys live in the OS credential store, not WebView storage.
+use crate::route_router::{
+    choose_route, classify_all, connect_lan, fingerprint, swap_in, Attempt, Move, Reach,
+    SystemNetwork, Watch, NETWORK_POLL, REMOTE_CONNECT_WAIT,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use offdesk_secure::{
     client::Client,
@@ -9,15 +13,51 @@ use offdesk_secure::{
     Identity,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     ipc::{Channel, JavaScriptChannelId},
-    AppHandle, Manager, Runtime, State,
+    AppHandle, Emitter, Manager, Runtime, State,
 };
 use tokio::sync::{Mutex, RwLock};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+/// 0: the one session every request and terminal shares. 1: the request gate
+/// (mutations read-lock it; switching sessions needs it free). 2: held for a
+/// whole connection check. 3: the route router's own state.
 #[derive(Default)]
-pub struct SecureState(Mutex<Option<Client>>, RwLock<()>, Mutex<()>);
+pub struct SecureState(Mutex<Option<Client>>, RwLock<()>, Mutex<()>, Router);
+
+/// The phone's route router (see `route_router`): whether the app is in front,
+/// whether the network watcher runs, and what it remembers between checks.
+#[derive(Default)]
+pub struct Router {
+    foreground: AtomicBool,
+    watching: AtomicBool,
+    /// One move at a time, whichever check asked for it.
+    busy: Mutex<()>,
+    watch: std::sync::Mutex<Watch<tokio::time::Instant>>,
+}
+impl Router {
+    fn watch(&self) -> std::sync::MutexGuard<'_, Watch<tokio::time::Instant>> {
+        self.watch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+impl crate::route_router::Session for Client {
+    fn is_open(&self) -> bool {
+        !self.is_closed()
+    }
+    fn idle(&self) -> bool {
+        self.outgoing_idle()
+    }
+    fn same_session(&self, other: &Self) -> bool {
+        Client::same_session(self, other)
+    }
+    fn close(&self) {
+        Client::close(self)
+    }
+}
 impl SecureState {
     async fn request_gate(&self, method: &str) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
         // A stalled settings/bootstrap read must not trap someone on a dead
@@ -364,7 +404,7 @@ async fn connected<R: Runtime>(app: &AppHandle<R>, state: &SecureState) -> Resul
         .ok_or("Pair this device from your Hub before connecting")?;
     let mut status = status;
     let (client, url) = if AUTO_ROUTE {
-        connect_best(&status, &credential).await?
+        connect_routed(&state.3, &status, &credential).await?
     } else {
         let url = status.endpoint.hub_url.clone();
         (resume_at(&status, &credential, &url).await?, url)
@@ -481,6 +521,7 @@ pub async fn secure_pair<R: Runtime>(
     if let Some(previous) = session.replace(client) {
         previous.close();
     }
+    state.3.watch().unpin();
     let _ = store_write(&app, "candidate", None);
     Ok(status)
 }
@@ -624,73 +665,30 @@ async fn resume_within(
 /// The phone apps choose the address themselves each time they connect; a
 /// desktop stays on the one it was given.
 const AUTO_ROUTE: bool = cfg!(any(target_os = "android", target_os = "ios"));
-/// How long a LAN address has to answer before a relay may be used instead.
-/// On the hub's own Wi-Fi it answers in tens of milliseconds.
-const LAN_HEAD_START: std::time::Duration = std::time::Duration::from_millis(200);
 
-type Attempt<'a, C> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<C, String>> + Send + 'a>>;
-
-/// Try every address at once. A LAN address that connects wins at once. A
-/// relay wins only after `head_start`, or sooner when no LAN address is left
-/// to wait for; of several relays the first to connect, so the fastest.
-/// Connections that lose go to `discard`. On failure: each attempt's error,
-/// in the order given.
-async fn first_route<'a, C>(
-    attempts: Vec<(RouteKind, Attempt<'a, C>)>,
-    head_start: std::time::Duration,
-    discard: impl Fn(C),
-) -> Result<(usize, C), Vec<Option<String>>> {
-    use futures::stream::{FuturesUnordered, StreamExt};
-    let mut errors: Vec<Option<String>> = attempts.iter().map(|_| None).collect();
-    let mut locals = attempts
+/// The error to show when no route connects: the one from the address used
+/// last, else the first.
+fn route_error(routes: &[Route], current: &str, mut errors: Vec<(usize, String)>) -> String {
+    let used = errors
         .iter()
-        .filter(|(kind, _)| *kind == RouteKind::Local)
-        .count();
-    let mut pending: FuturesUnordered<_> = attempts
-        .into_iter()
-        .enumerate()
-        .map(|(index, (kind, attempt))| async move { (index, kind, attempt.await) })
-        .collect();
-    let timer = tokio::time::sleep(head_start);
-    tokio::pin!(timer);
-    let mut waited = false;
-    let mut relay: Option<(usize, C)> = None;
-    loop {
-        tokio::select! {
-            landed = pending.next() => match landed {
-                None => break,
-                Some((index, RouteKind::Local, Ok(client))) => {
-                    if let Some((_, other)) = relay.take() {
-                        discard(other);
-                    }
-                    return Ok((index, client));
-                }
-                Some((index, RouteKind::Remote, Ok(client))) => match relay {
-                    None => relay = Some((index, client)),
-                    Some(_) => discard(client),
-                },
-                Some((index, kind, Err(error))) => {
-                    if kind == RouteKind::Local {
-                        locals -= 1;
-                    }
-                    errors[index] = Some(error);
-                }
-            },
-            _ = &mut timer, if !waited => waited = true,
-        }
-        if (waited || locals == 0) && relay.is_some() {
-            break;
-        }
+        .position(|(index, _)| routes[*index].hub_url == current);
+    match used {
+        Some(at) => errors.swap_remove(at).1,
+        None => errors
+            .into_iter()
+            .next()
+            .map(|(_, error)| error)
+            .unwrap_or_else(|| {
+                "This connection is not reachable. Check your network and try again.".into()
+            }),
     }
-    relay.ok_or(errors)
 }
 
-/// Connect on the best saved address (see `first_route`) and say which it was.
-/// The address used last waits as long as a connection always has; another LAN
-/// address only as long as a check does, so a network the phone has left
-/// doesn't hold up the error when nothing answers.
-async fn connect_best(
+/// Open a session for a phone with none (cold start, or the last one dropped)
+/// on the route `choose_route` picks, and say which it was. A route picked by
+/// hand is tried first while the network is the one it was picked on.
+async fn connect_routed(
+    router: &Router,
     status: &Status,
     credential: &Credential,
 ) -> Result<(Client, String), String> {
@@ -698,58 +696,220 @@ async fn connect_best(
         .map(|route| route.hub_url)
         .unwrap_or_else(|_| status.endpoint.hub_url.clone());
     let routes = normalize(status.routes.clone(), &status.endpoint.hub_url);
+    let net = SystemNetwork;
+    router.watch().settle(fingerprint(&net));
     if routes.is_empty() {
         return Ok((resume_at(status, credential, &current).await?, current));
     }
-    let attempts = routes
-        .iter()
-        .map(|route| {
-            let wait = if route.hub_url == current {
-                CONNECT_TIMEOUT
-            } else {
-                match route.kind {
-                    RouteKind::Local => LAN_CHECK_TIMEOUT,
-                    RouteKind::Remote => CONNECT_TIMEOUT,
-                }
-            };
-            let attempt: Attempt<Client> =
-                Box::pin(resume_within(status, credential, &route.hub_url, wait));
-            (route.kind.clone(), attempt)
-        })
-        .collect();
-    match first_route(attempts, LAN_HEAD_START, |client: Client| client.close()).await {
-        Ok((index, client)) => Ok((client, routes[index].hub_url.clone())),
-        Err(mut errors) => {
-            let used = routes.iter().position(|route| route.hub_url == current);
-            Err(used
-                .and_then(|index| errors[index].take())
-                .or_else(|| errors.into_iter().flatten().next())
-                .unwrap_or_else(|| {
-                    "This connection is not reachable. Check your network and try again.".into()
-                }))
+    if router.watch().pinned() {
+        match resume_at(status, credential, &current).await {
+            Ok(client) => return Ok((client, current)),
+            // A route picked by hand that no longer connects is not kept.
+            Err(_) => router.watch().unpin(),
         }
+    }
+    let reaches = classify_all(&net, &routes, true).await;
+    let connect = |index: usize| -> Attempt<'_, Client> {
+        Box::pin(resume_within(
+            status,
+            credential,
+            &routes[index].hub_url,
+            REMOTE_CONNECT_WAIT,
+        ))
+    };
+    match choose_route(&reaches, connect).await {
+        Ok((index, client)) => Ok((client, routes[index].hub_url.clone())),
+        Err(errors) => Err(route_error(&routes, &current, errors)),
     }
 }
 
-/// Remember the address the session is on, when it is not the saved one. The
-/// session is already open on it, so a failed write only means the next start
-/// tries the old address first.
+/// Remember the address the session is on, when it is not the saved one, and
+/// tell the UI. The session is already open on it, so a failed write only
+/// means the next start tries the old address first.
 fn adopt_route<R: Runtime>(app: &AppHandle<R>, status: &mut Status, url: String) {
     if status.endpoint.hub_url != url {
         status.endpoint.hub_url = url;
         let _ = save_status(app, status);
+        let _ = app.emit("secure-route", &*status);
     }
+}
+
+/// Move the open session to the route the router prefers now, or open one. The
+/// new session is opened while the old one keeps serving requests (no lock is
+/// held meanwhile), and replaces it only if nothing changed in the meantime:
+/// same Hub, same saved address, same session, nothing being sent on it.
+/// `asked`: the app just came to the front.
+async fn reroute<R: Runtime>(app: &AppHandle<R>, state: &SecureState, asked: bool) {
+    let router = &state.3;
+    let Ok(_busy) = router.busy.try_lock() else {
+        return;
+    };
+    // A connection check is running; it holds the gate and may rewrite routes.
+    if state.2.try_lock().is_err() {
+        return;
+    }
+    let Ok(Some(status)) = read_status(app) else {
+        return;
+    };
+    let net = SystemNetwork;
+    let now = fingerprint(&net);
+    let changed = router.watch().changed(&now);
+    let routes = normalize(status.routes.clone(), &status.endpoint.hub_url);
+    // Names (`.local`, `.ts.net`) are looked up only when something may have
+    // moved; a periodic check reads local addresses only.
+    let reaches = classify_all(&net, &routes, asked || changed).await;
+    let seen = state
+        .0
+        .lock()
+        .await
+        .clone()
+        .filter(|client| !client.is_closed());
+    let current = Route::from_url(&status.endpoint.hub_url)
+        .map(|route| route.hub_url)
+        .unwrap_or_else(|_| status.endpoint.hub_url.clone());
+    let here = seen.as_ref().map(|_| {
+        routes
+            .iter()
+            .position(|route| route.hub_url == current)
+            .map_or(Reach::Remote, |index| reaches[index])
+    });
+    let lan_here = reaches.contains(&Reach::SameNetwork);
+    let decision =
+        router
+            .watch()
+            .decide(here, lan_here, changed, asked, tokio::time::Instant::now());
+    match decision {
+        Move::Stay => router.watch().settle(now),
+        // Without a session, only coming to the front or a new network opens
+        // one ahead of a request; an offline phone isn't retried every check.
+        Move::Connect if asked || changed => {
+            let _ = connected(app, state).await;
+        }
+        Move::Connect => {}
+        Move::Upgrade | Move::Choose => {
+            // During a transfer or a mutation, nothing moves; the next check retries.
+            if seen.as_ref().is_some_and(|client| !client.outgoing_idle())
+                || state.1.try_write().is_err()
+            {
+                return;
+            }
+            let Ok(Some(credential)) = store_read(app, &status.credential_slot) else {
+                return;
+            };
+            let connect = |index: usize| -> Attempt<'_, Client> {
+                Box::pin(resume_within(
+                    &status,
+                    &credential,
+                    &routes[index].hub_url,
+                    REMOTE_CONNECT_WAIT,
+                ))
+            };
+            if decision == Move::Upgrade {
+                match connect_lan(&reaches, connect).await {
+                    Some((index, client)) => {
+                        let url = routes[index].hub_url.clone();
+                        commit_route(app, state, &status, seen.as_ref(), client, url).await;
+                    }
+                    None => router.watch().upgrade_failed(tokio::time::Instant::now()),
+                }
+                return;
+            }
+            match choose_route(&reaches, connect).await {
+                Ok((index, client)) => {
+                    let url = routes[index].hub_url.clone();
+                    if commit_route(app, state, &status, seen.as_ref(), client, url).await {
+                        router.watch().settle(now);
+                    }
+                }
+                // Nothing connects on this network: the next request tries again.
+                Err(_) => router.watch().settle(now),
+            }
+        }
+    }
+}
+
+/// Replace `seen` with `client` (see `swap_in`), or close `client` if anything
+/// changed while it opened. Whether it was put in place.
+async fn commit_route<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &SecureState,
+    status: &Status,
+    seen: Option<&Client>,
+    client: Client,
+    url: String,
+) -> bool {
+    // A mutation started meanwhile: let it finish on the session it started on.
+    let Ok(_gate) = state.1.try_write() else {
+        client.close();
+        return false;
+    };
+    let mut session = state.0.lock().await;
+    // Read again: a connection check may have refreshed the routes meanwhile.
+    let saved = read_status(app).ok().flatten().filter(|saved| {
+        saved.endpoint.public_key == status.endpoint.public_key
+            && saved.endpoint.hub_url == status.endpoint.hub_url
+    });
+    match swap_in(&mut session, seen, client, saved.is_some()) {
+        Ok(()) => {
+            if let Some(mut saved) = saved {
+                adopt_route(app, &mut saved, url);
+            }
+            true
+        }
+        Err(client) => {
+            client.close();
+            false
+        }
+    }
+}
+
+/// While the app is in front, read the phone's addresses every `NETWORK_POLL`
+/// and let `reroute` act on a change (or move a relay session to the LAN).
+fn watch_network<R: Runtime>(app: AppHandle<R>) {
+    if app
+        .state::<SecureState>()
+        .3
+        .watching
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(NETWORK_POLL).await;
+            let state = app.state::<SecureState>();
+            let router = &state.3;
+            if !router.foreground.load(Ordering::SeqCst) {
+                router.watching.store(false, Ordering::SeqCst);
+                // Back in front between the check and the store: keep going.
+                if router.foreground.load(Ordering::SeqCst)
+                    && !router.watching.swap(true, Ordering::SeqCst)
+                {
+                    continue;
+                }
+                break;
+            }
+            reroute(&app, &state, false).await;
+        }
+    });
 }
 
 /// The routes kept after asking the Hub for its own: what it advertises, then every saved route
 /// that just proved this Hub's identity. A working address is never dropped because the Hub
 /// doesn't list it (an address the phone was paired with that an older Hub can't advertise,
 /// such as a relay's); unreachable ones it no longer lists go.
-fn merge_routes(advertised: Option<Vec<Route>>, saved: Vec<Route>, verified: &[&str], current: &str) -> Vec<Route> {
+fn merge_routes(
+    advertised: Option<Vec<Route>>,
+    saved: Vec<Route>,
+    verified: &[&str],
+    current: &str,
+) -> Vec<Route> {
     match advertised {
         None => normalize(saved, current),
         Some(advertised) => {
-            let working = saved.into_iter().filter(|route| verified.contains(&route.hub_url.as_str()));
+            let working = saved
+                .into_iter()
+                .filter(|route| verified.contains(&route.hub_url.as_str()));
             normalize(advertised.into_iter().chain(working).collect(), current)
         }
     }
@@ -914,90 +1074,39 @@ pub async fn secure_switch_route<R: Runtime>(
     if let Some(previous) = session.replace(client) {
         previous.close();
     }
+    // Picked by hand: the router leaves it until the network changes.
+    state.3.watch().pin(fingerprint(&SystemNetwork));
     Ok(status)
 }
 
 /// The phone app calls this when it starts and each time it comes to the
-/// front, where the network may have changed while it was away.
-/// - On a LAN address that still answers within `LAN_HEAD_START`: stay.
-/// - On a LAN address that doesn't: connect again on the best address, which
-///   is the fastest relay when no LAN address answers in time.
-/// - On a relay: move to a LAN address if one connects within `LAN_HEAD_START`.
-/// - Not connected: connect on the best address.
-/// Never during a transfer or a connection check, and a session that works is
-/// never closed before its replacement is open. Returns the saved status, whose
-/// address says where the session is now.
+/// front. It starts the network watcher and lets the router act at once: open
+/// a session when there is none, choose again when the network changed while
+/// the app was away, or move a relay session to the Hub's LAN when the phone is
+/// on it. Returns the saved status, whose address says where the session is.
+/// (Kept under its old name so earlier UIs on this shell still call it.)
 #[tauri::command]
 pub async fn secure_auto_route<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, SecureState>,
 ) -> Result<Option<Status>, String> {
-    let Some(mut status) = read_status(&app)? else {
+    let Some(status) = read_status(&app)? else {
         return Ok(None);
     };
     if !AUTO_ROUTE {
         return Ok(Some(status));
     }
-    let Ok(_gate) = state.1.try_write() else {
-        return Ok(Some(status));
-    };
-    let mut session = state.0.lock().await;
-    // The address may have changed while this waited for the session.
-    if let Some(saved) = read_status(&app)? {
-        status = saved;
-    }
-    let Some(credential) = store_read(&app, &status.credential_slot)? else {
-        return Ok(Some(status));
-    };
-    if let Some(client) = session.as_ref().filter(|client| !client.is_closed()) {
-        if !client.outgoing_idle() {
-            return Ok(Some(status));
-        }
-        let on_lan = Route::from_url(&status.endpoint.hub_url)
-            .is_ok_and(|route| route.kind == RouteKind::Local);
-        if on_lan {
-            let answer = client.request("GET".into(), "/api/connection-routes".into(), None);
-            if tokio::time::timeout(LAN_HEAD_START, answer)
-                .await
-                .is_ok_and(|response| response.is_ok())
-            {
-                return Ok(Some(status));
-            }
-        } else {
-            let locals: Vec<Route> = normalize(status.routes.clone(), &status.endpoint.hub_url)
-                .into_iter()
-                .filter(|route| route.kind == RouteKind::Local)
-                .collect();
-            let attempts = locals
-                .iter()
-                .map(|route| {
-                    let attempt: Attempt<Client> = Box::pin(resume_within(
-                        &status,
-                        &credential,
-                        &route.hub_url,
-                        LAN_HEAD_START,
-                    ));
-                    (RouteKind::Local, attempt)
-                })
-                .collect();
-            let found =
-                first_route(attempts, LAN_HEAD_START, |client: Client| client.close()).await;
-            if let Ok((index, client)) = found {
-                adopt_route(&app, &mut status, locals[index].hub_url.clone());
-                if let Some(previous) = session.replace(client) {
-                    previous.close();
-                }
-            }
-            return Ok(Some(status));
-        }
-    }
-    if let Ok((client, url)) = connect_best(&status, &credential).await {
-        adopt_route(&app, &mut status, url);
-        if let Some(previous) = session.replace(client) {
-            previous.close();
-        }
-    }
-    Ok(Some(status))
+    state.3.foreground.store(true, Ordering::SeqCst);
+    watch_network(app.clone());
+    reroute(&app, &state, true).await;
+    Ok(read_status(&app)?.or(Some(status)))
+}
+
+/// The phone app went to the background: the network watcher stops at its next
+/// check. Requests still connect as usual.
+#[tauri::command]
+pub fn secure_background(state: State<'_, SecureState>) {
+    state.3.foreground.store(false, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -1084,6 +1193,7 @@ pub async fn secure_switch_hub<R: Runtime>(
     if let Some(previous) = session.replace(client) {
         previous.close();
     }
+    state.3.watch().unpin();
     if let Some(hub) = hubs
         .iter_mut()
         .find(|h| h.status.endpoint.public_key == public_key)
@@ -1104,6 +1214,7 @@ pub async fn secure_forget<R: Runtime>(
     if let Some(client) = session.take() {
         client.close();
     }
+    state.3.watch().unpin();
     forget_saved_connection(&marker(&app)?, &registry(&app)?, |slot| {
         store_write(&app, slot, None)
     })
@@ -1273,107 +1384,6 @@ mod route_tests {
         };
         (status, credential)
     }
-    /// An attempt that connects (as `name`) or fails after `ms`.
-    fn attempt(
-        kind: RouteKind,
-        ms: u64,
-        name: Option<&'static str>,
-    ) -> (RouteKind, Attempt<'static, &'static str>) {
-        let landing: Attempt<&'static str> = Box::pin(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-            name.ok_or_else(|| "unreachable".to_string())
-        });
-        (kind, landing)
-    }
-    const HEAD_START: std::time::Duration = std::time::Duration::from_millis(200);
-    async fn race(
-        attempts: Vec<(RouteKind, Attempt<'static, &'static str>)>,
-    ) -> (
-        Result<(usize, &'static str), Vec<Option<String>>>,
-        Vec<&'static str>,
-        std::time::Duration,
-    ) {
-        let discarded = std::sync::Mutex::new(Vec::new());
-        let started = tokio::time::Instant::now();
-        let won = first_route(attempts, HEAD_START, |client| {
-            discarded.lock().unwrap().push(client)
-        })
-        .await;
-        (won, discarded.into_inner().unwrap(), started.elapsed())
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_lan_address_that_answers_in_time_wins_over_a_faster_relay() {
-        use RouteKind::{Local, Remote};
-        let (won, discarded, took) = race(vec![
-            attempt(Remote, 20, Some("relay")),
-            attempt(Local, 150, Some("lan")),
-        ])
-        .await;
-        assert_eq!(won.unwrap(), (1, "lan"));
-        assert_eq!(discarded, ["relay"]);
-        assert_eq!(took.as_millis(), 150);
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_silent_lan_address_gives_way_to_the_fastest_relay_after_the_head_start() {
-        use RouteKind::{Local, Remote};
-        // The slow relay and the LAN address are still connecting when the fast relay is taken.
-        let (won, discarded, took) = race(vec![
-            attempt(Local, 5_000, Some("lan")),
-            attempt(Remote, 90, Some("near")),
-            attempt(Remote, 60, Some("nearest")),
-            attempt(Remote, 900, Some("far")),
-        ])
-        .await;
-        assert_eq!(won.unwrap(), (2, "nearest"));
-        assert_eq!(discarded, ["near"]);
-        assert_eq!(took.as_millis(), 200);
-        // A relay slower than the head start is taken when it connects.
-        let (won, _, took) = race(vec![
-            attempt(Local, 5_000, None),
-            attempt(Remote, 350, Some("relay")),
-        ])
-        .await;
-        assert_eq!(won.unwrap(), (1, "relay"));
-        assert_eq!(took.as_millis(), 350);
-        // So is a LAN address slower than the head start, when it is first.
-        let (won, _, took) = race(vec![
-            attempt(Local, 300, Some("lan")),
-            attempt(Remote, 2_000, Some("relay")),
-        ])
-        .await;
-        assert_eq!(won.unwrap(), (0, "lan"));
-        assert_eq!(took.as_millis(), 300);
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_relay_does_not_wait_for_lan_addresses_that_have_all_failed() {
-        use RouteKind::{Local, Remote};
-        let (won, _, took) = race(vec![
-            attempt(Local, 10, None),
-            attempt(Remote, 40, Some("relay")),
-        ])
-        .await;
-        assert_eq!(won.unwrap(), (1, "relay"));
-        assert_eq!(took.as_millis(), 40);
-        let (won, _, took) = race(vec![attempt(Remote, 40, Some("relay"))]).await;
-        assert_eq!(won.unwrap(), (0, "relay"));
-        assert_eq!(took.as_millis(), 40);
-    }
-    #[tokio::test(start_paused = true)]
-    async fn nothing_reachable_reports_each_address() {
-        use RouteKind::{Local, Remote};
-        let (won, discarded, _) =
-            race(vec![attempt(Local, 10, None), attempt(Remote, 400, None)]).await;
-        assert_eq!(
-            won.unwrap_err(),
-            [
-                Some("unreachable".to_string()),
-                Some("unreachable".to_string())
-            ]
-        );
-        assert!(discarded.is_empty());
-        let (won, _, _) = race(Vec::new()).await;
-        assert!(won.unwrap_err().is_empty());
-    }
     #[tokio::test]
     async fn stale_reads_allow_switching_while_mutations_hold_the_gate() {
         let state = SecureState::default();
@@ -1454,9 +1464,15 @@ mod route_tests {
     #[test]
     fn pairing_again_moves_a_default_name_with_the_address_and_keeps_a_given_one() {
         let (status, _) = original();
-        let saved = |name: &str| SavedHub { name: name.into(), status: status.clone() };
+        let saved = |name: &str| SavedHub {
+            name: name.into(),
+            status: status.clone(),
+        };
         let relay = "https://ryanz.relay.offdesk.cloud";
-        assert_eq!(name_after_pairing(Some(&saved("https://remote.example")), relay), relay);
+        assert_eq!(
+            name_after_pairing(Some(&saved("https://remote.example")), relay),
+            relay
+        );
         assert_eq!(name_after_pairing(Some(&saved("Home")), relay), "Home");
         assert_eq!(name_after_pairing(None, relay), relay);
     }
