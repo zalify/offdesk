@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  INITIAL_RENDERED_PAGES,
   MAX_CANVAS_PIXELS,
   canvasOutputScale,
   clampZoom,
   isPasswordError,
   layoutPage,
+  pagesToRender,
   pdfAssetUrls,
   pixelRatio,
   stepZoom,
@@ -55,5 +57,22 @@ describe("pdfPreview helpers", () => {
     expect(isPasswordError({ name: "PasswordException" })).toBe(true);
     expect(isPasswordError(new Error("x"))).toBe(false);
     expect(isPasswordError(null)).toBe(false);
+  });
+});
+
+describe("pagesToRender", () => {
+  it("draws only the pages near the viewport, in order", () => {
+    expect(pagesToRender(new Set([7, 5, 6]), 200)).toEqual([5, 6, 7]);
+  });
+
+  it("drops page numbers outside the document", () => {
+    expect(pagesToRender(new Set([0, 3, 4, 9]), 4)).toEqual([3, 4]);
+  });
+
+  it("starts with the first pages before the observer reports", () => {
+    expect(INITIAL_RENDERED_PAGES).toBe(2);
+    expect(pagesToRender(new Set(), 200)).toEqual([1, 2]);
+    expect(pagesToRender(new Set(), 1)).toEqual([1]);
+    expect(pagesToRender(new Set(), 0)).toEqual([]);
   });
 });
