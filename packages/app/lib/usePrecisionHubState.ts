@@ -1069,6 +1069,7 @@ export function usePrecisionHubState({
         handle: "",
         role: "",
         spaceId: defaultSpaceId ?? null,
+        isManager: false,
         saving: false,
         error: null,
       });
@@ -1091,12 +1092,20 @@ export function usePrecisionHubState({
         role: adoptDialog.role.trim() || undefined,
         handle: cleanedHandle || undefined,
         space_id: adoptDialog.spaceId ?? undefined,
+        is_manager: adoptDialog.isManager ? true : undefined,
       });
       setHubBots((prev) => [
         created,
-        ...prev.filter(
-          (b) => b.id !== created.id && b.terminal_id !== created.terminal_id,
-        ),
+        ...prev
+          .filter(
+            (b) => b.id !== created.id && b.terminal_id !== created.terminal_id,
+          )
+          .map((b) =>
+            created.is_manager &&
+            (b.space_id ?? null) === (created.space_id ?? null)
+              ? { ...b, is_manager: false }
+              : b,
+          ),
       ]);
       setActiveThreadId(created.terminal_id);
       setAdoptDialog(null);
@@ -1134,22 +1143,39 @@ export function usePrecisionHubState({
   const updateAgent = useCallback(
     async (
       agentId: string,
-      patch: { name: string; role: string; keepAwake?: boolean },
+      patch: {
+        name: string;
+        role: string;
+        keepAwake?: boolean;
+        isManager?: boolean;
+      },
     ) => {
-      setHubBots((prev) =>
-        prev.map((b) =>
-          b.id === agentId
-            ? {
-                ...b,
-                name: patch.name,
-                role: patch.role,
-                ...(patch.keepAwake !== undefined
-                  ? { keep_awake: patch.keepAwake }
-                  : {}),
-              }
-            : b,
-        ),
-      );
+      setHubBots((prev) => {
+        const target = prev.find((b) => b.id === agentId);
+        const targetSpaceId = target?.space_id ?? null;
+        return prev.map((b) => {
+          if (b.id === agentId) {
+            return {
+              ...b,
+              name: patch.name,
+              role: patch.role,
+              ...(patch.keepAwake !== undefined
+                ? { keep_awake: patch.keepAwake }
+                : {}),
+              ...(patch.isManager !== undefined
+                ? { is_manager: patch.isManager }
+                : {}),
+            };
+          }
+          if (
+            patch.isManager === true &&
+            (b.space_id ?? null) === targetSpaceId
+          ) {
+            return { ...b, is_manager: false };
+          }
+          return b;
+        });
+      });
       try {
         const updated = await patchTerminalBot(agentId, {
           name: patch.name,
@@ -1157,9 +1183,21 @@ export function usePrecisionHubState({
           ...(patch.keepAwake !== undefined
             ? { keep_awake: patch.keepAwake }
             : {}),
+          ...(patch.isManager !== undefined
+            ? { is_manager: patch.isManager }
+            : {}),
         });
         setHubBots((prev) =>
-          prev.map((b) => (b.id === updated.id ? updated : b)),
+          prev.map((b) => {
+            if (b.id === updated.id) return updated;
+            if (
+              updated.is_manager &&
+              (b.space_id ?? null) === (updated.space_id ?? null)
+            ) {
+              return { ...b, is_manager: false };
+            }
+            return b;
+          }),
         );
       } catch (err) {
         void syncFromRealHub();
@@ -1233,17 +1271,25 @@ export function usePrecisionHubState({
             name: payload.asAgent.name,
             handle: payload.asAgent.handle,
             role: payload.asAgent.role,
+            is_manager: payload.asAgent.isManager ? true : undefined,
           });
           if (payload.asAgent.handle) {
             setAgentAvatarPref(createdBot.id, { handle: payload.asAgent.handle });
           }
           setHubBots((prev) => [
             createdBot,
-            ...prev.filter(
-              (b) =>
-                b.id !== createdBot.id &&
-                b.terminal_id !== createdBot.terminal_id,
-            ),
+            ...prev
+              .filter(
+                (b) =>
+                  b.id !== createdBot.id &&
+                  b.terminal_id !== createdBot.terminal_id,
+              )
+              .map((b) =>
+                createdBot.is_manager &&
+                (b.space_id ?? null) === (createdBot.space_id ?? null)
+                  ? { ...b, is_manager: false }
+                  : b,
+              ),
           ]);
           void sendToBot(
             createdBot.id,

@@ -157,10 +157,15 @@ export interface PrecisionWorkbenchProps {
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
-  /** Called when an AI Member's name/role/keepAwake is updated. */
+  /** Called when an AI Member's name/role/keepAwake/isManager is updated. */
   onAgentUpdated?: (
     agentId: string,
-    patch: { name: string; role: string; keepAwake?: boolean },
+    patch: {
+      name: string;
+      role: string;
+      keepAwake?: boolean;
+      isManager?: boolean;
+    },
   ) => Promise<void> | void;
   /** Switch a Bot's underlying runtime engine (claude / codex / antigravity) with optional context handoff. */
   onSwitchAgentRuntime?: (
@@ -591,6 +596,7 @@ export function PrecisionWorkbench({
       <PrecisionAgentWorkspace
         key={`${agent.id}:${initialTab ?? "sessions"}`}
         agent={agent}
+        agents={agents}
         threads={threads ?? []}
         tasks={cloudTasks ?? []}
         drafts={hubDrafts ?? []}
@@ -1292,6 +1298,7 @@ export function PrecisionWorkbench({
         if (!open) setEditingDossierAgent(null);
       }}
       agent={editingDossierAgent}
+      agents={agents}
       spaces={unifiedSpaces}
       onSaveProfile={onAgentUpdated}
       onMoveAgentToSpace={onMoveAgentToSpace}

@@ -3912,9 +3912,43 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["bot", "set", "@atlas", "--name", "Atlas 2"]).unwrap().command,
-            Commands::Bot { action: BotAction::Set { ref bot, ref name, role: None, space: None } }
-                if bot.as_deref() == Some("@atlas") && name.as_deref() == Some("Atlas 2")
+            Commands::Bot {
+                action: BotAction::Set {
+                    ref bot,
+                    ref name,
+                    role: None,
+                    space: None,
+                    manager: false,
+                    no_manager: false,
+                }
+            } if bot.as_deref() == Some("@atlas") && name.as_deref() == Some("Atlas 2")
         ));
+        assert!(matches!(
+            parse(&["bot", "set", "@atlas", "--manager"]).unwrap().command,
+            Commands::Bot {
+                action: BotAction::Set {
+                    ref bot,
+                    manager: true,
+                    no_manager: false,
+                    ..
+                }
+            } if bot.as_deref() == Some("@atlas")
+        ));
+        assert!(matches!(
+            parse(&["bot", "set", "@atlas", "--no-manager"]).unwrap().command,
+            Commands::Bot {
+                action: BotAction::Set {
+                    ref bot,
+                    manager: false,
+                    no_manager: true,
+                    ..
+                }
+            } if bot.as_deref() == Some("@atlas")
+        ));
+        assert!(
+            parse(&["bot", "set", "@atlas", "--manager", "--no-manager"]).is_err(),
+            "--manager and --no-manager must conflict"
+        );
         assert!(matches!(
             parse(&["bot", "ls", "--terminal"]).unwrap().command,
             Commands::Bot { action: BotAction::Ls { terminal: true, .. } }

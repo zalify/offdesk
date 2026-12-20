@@ -9,6 +9,7 @@ import {
 import {
   ArrowUpCircle,
   Cpu,
+  Crown,
   FolderOpen,
   Gauge,
   GitBranch,
@@ -26,6 +27,7 @@ import {
   ActionChip,
   Badge,
   Button,
+  Checkbox,
   Dialog,
   DialogBody,
   DialogDescription,
@@ -62,6 +64,7 @@ export interface NewChatSubmitPayload {
     name: string;
     handle?: string;
     role?: string;
+    isManager?: boolean;
   };
 }
 
@@ -120,6 +123,7 @@ export function PrecisionNewChatDialog({
   const [agentHandle, setAgentHandle] = useState<string>("");
   const [agentHandleDirty, setAgentHandleDirty] = useState<boolean>(false);
   const [agentRole, setAgentRole] = useState<string>("");
+  const [agentIsManager, setAgentIsManager] = useState<boolean>(false);
 
   const [installedAgents, setInstalledAgents] = useState<InstalledAgent[]>([]);
   const [loadingAgents, setLoadingAgents] = useState<boolean>(false);
@@ -147,6 +151,7 @@ export function PrecisionNewChatDialog({
     setAgentHandle("");
     setAgentHandleDirty(false);
     setAgentRole("");
+    setAgentIsManager(false);
     const nextMachine =
       (defaultMachineId &&
       selectableMachines.some((m) => m.id === defaultMachineId)
@@ -297,6 +302,7 @@ export function PrecisionNewChatDialog({
               name: agentName.trim(),
               handle: normalizeCompactAgentHandle(agentHandle) || undefined,
               role: agentRole.trim() || undefined,
+              isManager: agentIsManager || undefined,
             }
           : undefined,
       });
@@ -664,6 +670,19 @@ export function PrecisionNewChatDialog({
               onChange={(e) => setAgentRole(e.target.value)}
               placeholder={isZh ? "职责简介（可选）" : "Role summary (optional)"}
             />
+            <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-foreground">
+              <Checkbox
+                checked={agentIsManager}
+                onCheckedChange={(checked) => setAgentIsManager(checked === true)}
+                data-testid="new-agent-manager-checkbox"
+              />
+              <Crown size={12} className="shrink-0 text-amber-500" />
+              <span>
+                {isZh
+                  ? "设为默认空间管理者（Manager）"
+                  : "Set as Space Manager"}
+              </span>
+            </label>
           </div>
         ) : null}
 

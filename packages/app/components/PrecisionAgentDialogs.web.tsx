@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertTriangle, ArrowLeftRight, Check, Loader2, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, Check, Crown, Loader2, ShieldAlert } from "lucide-react";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import {
   AGENT_AVATAR_COLOR_PRESETS,
@@ -149,14 +149,41 @@ const RUNTIME_ENGINE_OPTIONS: ReadonlyArray<{
   { id: "antigravity", label: "Antigravity" },
 ];
 
+export type AgentEditSaveStep = "profile" | "moveSpace";
+
+/**
+ * Determine the safe execution order when saving Agent profile fields and moving Spaces.
+ * - Promoting a regular Bot to Manager while changing Space MUST move first, so we never
+ *   strip the old Space's manager and we promote cleanly inside the destination Space.
+ * - Demoting a Manager while changing Space MUST clear `isManager` first, so moving into a
+ *   Space that already has a Manager does not fail with 409 Conflict.
+ */
+export function resolveAgentEditSaveOrder(options: {
+  prevIsManager: boolean;
+  nextIsManager: boolean;
+  spaceChanged: boolean;
+}): AgentEditSaveStep[] {
+  if (!options.spaceChanged) return ["profile"];
+  if (!options.prevIsManager && options.nextIsManager) {
+    return ["moveSpace", "profile"];
+  }
+  return ["profile", "moveSpace"];
+}
+
 export interface PrecisionAgentEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   agent: PrecisionAgentMember | null;
+  agents?: readonly PrecisionAgentMember[];
   spaces?: readonly UnifiedSpace[];
   onSaveProfile?: (
     agentId: string,
-    patch: { name: string; role: string; keepAwake?: boolean },
+    patch: {
+      name: string;
+      role: string;
+      keepAwake?: boolean;
+      isManager?: boolean;
+    },
   ) => Promise<void> | void;
   onMoveAgentToSpace?: (
     agentId: string,
@@ -174,12 +201,13 @@ export interface PrecisionAgentEditDialogProps {
 
 /**
  * Coss UI dialog to edit an AI Employee's Name, Avatar (Emoji + Color),
- * Role/Bio, Space assignment, and Keep-Awake preference.
+ * Role/Bio, Space assignment, Manager role, and Keep-Awake preference.
  */
 export function PrecisionAgentEditDialog({
   open,
   onOpenChange,
   agent,
+  agents = [],
   spaces = [],
   onSaveProfile,
   onMoveAgentToSpace,
@@ -195,6 +223,7 @@ export function PrecisionAgentEditDialog({
   const [emoji, setEmoji] = useState<string | null>(null);
   const [color, setColor] = useState<AgentAvatarColorId>("default");
   const [spaceVal, setSpaceVal] = useState<string>(UNASSIGNED_SPACE_VAL);
+  const [isManager, setIsManager] = useState(false);
   const [keepAwake, setKeepAwake] = useState(false);
   const [runtime, setRuntime] = useState<BotRuntimeEngine>("claude");
   const [carryContext, setCarryContext] = useState(true);
@@ -216,6 +245,7 @@ export function PrecisionAgentEditDialog({
     setEmoji(savedAvatar?.emoji ?? null);
     setColor(savedAvatar?.color ?? "default");
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
+    setIsManager(Boolean(agent.isManager));
     setKeepAwake(Boolean(agent.keepAwake));
     setRuntime(normalizeBotRuntimeEngine(agent.engine));
     setCarryContext(true);
@@ -236,6 +266,25 @@ export function PrecisionAgentEditDialog({
   }
   const currentSpaceLabel = spaceItems[spaceVal] ?? unassignedLabel;
 
+  const selectedTargetSpaceId =
+    spaceVal === UNASSIGNED_SPACE_VAL ? null : spaceVal;
+  const selectedSpaceObj = selectedTargetSpaceId
+    ? spaces.find(
+        (s) =>
+          s.id === selectedTargetSpaceId ||
+          s.localSpaceId === selectedTargetSpaceId,
+      )
+    : null;
+  const canonicalTargetSpaceId =
+    selectedSpaceObj?.localSpaceId ?? selectedTargetSpaceId;
+  const existingSpaceManager =
+    agents.find(
+      (a) =>
+        a.id !== agent.id &&
+        Boolean(a.isManager) &&
+        (a.spaceId ?? null) === canonicalTargetSpaceId,
+    ) ?? null;
+
   const handleSave = async (overrideForce?: boolean) => {
     const trimmedName = name.trim();
     if (!trimmedName || saving) return;
@@ -255,18 +304,30 @@ export function PrecisionAgentEditDialog({
         color,
         handle: normalizedHandle || null,
       });
-      if (onSaveProfile) {
-        await onSaveProfile(agent.id, {
-          name: trimmedName,
-          role: role.trim(),
-          keepAwake,
-        });
-      }
+      const prevIsManager = Boolean(agent.isManager);
+      const isManagerChanged = isManager !== prevIsManager;
       const nextSpaceId =
         spaceVal === UNASSIGNED_SPACE_VAL ? null : spaceVal;
       const prevSpaceId = agent.spaceId ?? null;
-      if (onMoveAgentToSpace && nextSpaceId !== prevSpaceId) {
-        await onMoveAgentToSpace(agent.id, nextSpaceId);
+      const spaceChanged =
+        Boolean(onMoveAgentToSpace) && nextSpaceId !== prevSpaceId;
+      const saveSteps = resolveAgentEditSaveOrder({
+        prevIsManager,
+        nextIsManager: isManager,
+        spaceChanged,
+      });
+
+      for (const step of saveSteps) {
+        if (step === "profile" && onSaveProfile) {
+          await onSaveProfile(agent.id, {
+            name: trimmedName,
+            role: role.trim(),
+            keepAwake,
+            ...(isManagerChanged ? { isManager } : {}),
+          });
+        } else if (step === "moveSpace" && onMoveAgentToSpace && spaceChanged) {
+          await onMoveAgentToSpace(agent.id, nextSpaceId);
+        }
       }
       if (onSwitchRuntime && runtime !== initialRuntime) {
         phase = "switch";
@@ -576,6 +637,33 @@ export function PrecisionAgentEditDialog({
             ) : null}
           </div>
         ) : null}
+
+        {/* Space Manager toggle */}
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs">
+          <Checkbox
+            checked={isManager}
+            onCheckedChange={(checked) => setIsManager(checked === true)}
+            className="mt-0.5"
+            data-testid="edit-agent-manager-checkbox"
+          />
+          <span className="flex flex-col gap-0.5">
+            <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+              <Crown size={12} className="text-amber-500" />
+              <span>
+                {isZh ? "设为空间管理者（Manager）" : "Space Manager"}
+              </span>
+            </span>
+            <span className="text-[11px] text-foreground-muted">
+              {isManager && existingSpaceManager
+                ? isZh
+                  ? `保存后将接替「${existingSpaceManager.name}」成为该空间的唯一 Manager，拥有创建和调度下属智能体的权限。`
+                  : `Will replace "${existingSpaceManager.name}" as this Space's sole Manager, with permission to spawn and coordinate worker Bots.`
+                : isZh
+                  ? "每个空间最多一位 Manager，可创建并调度同空间下属智能体（offdesk bot spawn / handoff）。"
+                  : "One Manager per Space. Can spawn and coordinate worker Bots in the same Space."}
+            </span>
+          </span>
+        </label>
 
         {/* Keep awake toggle */}
         <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs">

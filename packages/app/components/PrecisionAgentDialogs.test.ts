@@ -1,0 +1,140 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { I18nProvider } from "@/lib/i18n";
+import { resolveAgentEditSaveOrder } from "./PrecisionAgentDialogs.web";
+import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
+
+const MANAGER_AGENT: PrecisionAgentMember = {
+  id: "bot-mgr",
+  terminalId: "term-mgr",
+  machineId: "mac-1",
+  name: "AGY 运营",
+  handle: "agy",
+  role: "Kitik Space Manager",
+  isManager: true,
+  status: "idle",
+  spaceId: "space-kitik",
+};
+
+const WORKER_AGENT: PrecisionAgentMember = {
+  id: "bot-worker",
+  terminalId: "term-worker",
+  machineId: "mac-1",
+  name: "Worker Bot",
+  handle: "wrk",
+  role: "Executor",
+  isManager: false,
+  status: "idle",
+  spaceId: "space-kitik",
+};
+
+describe("resolveAgentEditSaveOrder", () => {
+  it("only runs profile save when Space did not change", () => {
+    expect(
+      resolveAgentEditSaveOrder({
+        prevIsManager: false,
+        nextIsManager: true,
+        spaceChanged: false,
+      }),
+    ).toEqual(["profile"]);
+    expect(
+      resolveAgentEditSaveOrder({
+        prevIsManager: true,
+        nextIsManager: false,
+        spaceChanged: false,
+      }),
+    ).toEqual(["profile"]);
+  });
+
+  it("moves Space BEFORE promoting to Manager so old Space manager is never stripped", () => {
+    expect(
+      resolveAgentEditSaveOrder({
+        prevIsManager: false,
+        nextIsManager: true,
+        spaceChanged: true,
+      }),
+    ).toEqual(["moveSpace", "profile"]);
+  });
+
+  it("clears Manager BEFORE moving Space so moving into a Space with a Manager succeeds", () => {
+    expect(
+      resolveAgentEditSaveOrder({
+        prevIsManager: true,
+        nextIsManager: false,
+        spaceChanged: true,
+      }),
+    ).toEqual(["profile", "moveSpace"]);
+  });
+
+  it("runs profile then moveSpace when Manager status is unchanged", () => {
+    expect(
+      resolveAgentEditSaveOrder({
+        prevIsManager: false,
+        nextIsManager: false,
+        spaceChanged: true,
+      }),
+    ).toEqual(["profile", "moveSpace"]);
+    expect(
+      resolveAgentEditSaveOrder({
+        prevIsManager: true,
+        nextIsManager: true,
+        spaceChanged: true,
+      }),
+    ).toEqual(["profile", "moveSpace"]);
+  });
+});
+
+describe("Agent Manager badges", () => {
+  it("renders Manager badge in PrecisionAgentWorkspace only when agent.isManager is true", () => {
+    const managerHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionAgentWorkspace, {
+          agent: MANAGER_AGENT,
+          agents: [MANAGER_AGENT, WORKER_AGENT],
+          threads: [],
+          onOpenThread: () => {},
+          onStartNewSession: () => {},
+        }),
+      ),
+    );
+    expect(managerHtml).toContain("agent-workspace-manager-badge");
+    expect(managerHtml).toContain("Manager");
+
+    const workerHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionAgentWorkspace, {
+          agent: WORKER_AGENT,
+          agents: [MANAGER_AGENT, WORKER_AGENT],
+          threads: [],
+          onOpenThread: () => {},
+          onStartNewSession: () => {},
+        }),
+      ),
+    );
+    expect(workerHtml).not.toContain("agent-workspace-manager-badge");
+  });
+
+  it("renders Manager badge in PrecisionPixelOffice roster only for Manager agents", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionPixelOffice, {
+          agents: [MANAGER_AGENT, WORKER_AGENT],
+          threads: [],
+          onOpenAgentChat: () => {},
+          onOpenAgentWorkspace: () => {},
+        }),
+      ),
+    );
+    expect(html).toContain("pixel-office-manager-badge-bot-mgr");
+    expect(html).not.toContain("pixel-office-manager-badge-bot-worker");
+  });
+});
