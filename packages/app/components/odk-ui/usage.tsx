@@ -97,6 +97,52 @@ export function formatResetCountdown(
   return locale === "zh" ? `${Math.max(1, mins)}分钟后重置` : `resets in ${Math.max(1, mins)}m`;
 }
 
+/**
+ * Buckets as they stand now. A snapshot read before a window's reset time is out of date
+ * once that time passes: the window started over, so it shows full and says so.
+ */
+export function currentUsageBuckets(
+  provider: Pick<ProviderModelUsage, "buckets" | "updated_at_ms">,
+  nowMs: number = Date.now(),
+): (ModelUsageBucket & { resetSinceRead?: boolean })[] {
+  return provider.buckets.map((bucket) => {
+    const resetAt = bucket.resets_at ? Date.parse(bucket.resets_at) : Number.NaN;
+    const readAt = provider.updated_at_ms ?? 0;
+    if (Number.isFinite(resetAt) && resetAt <= nowMs && readAt > 0 && readAt < resetAt) {
+      return { ...bucket, remaining_percent: 100, resetSinceRead: true };
+    }
+    return bucket;
+  });
+}
+
+const STALE_USAGE_MS = 30 * 60_000;
+
+/**
+ * "数据更新于 1 天前" when a provider's numbers are old. Claude Code's come from its own
+ * cache in ~/.claude.json, which it refreshes only now and then.
+ */
+export function staleUsageNote(
+  provider: Pick<ProviderModelUsage, "agent" | "updated_at_ms">,
+  locale: "zh" | "en" = "zh",
+  nowMs: number = Date.now(),
+): string | null {
+  const at = provider.updated_at_ms;
+  if (!at || nowMs - at < STALE_USAGE_MS) return null;
+  const mins = Math.floor((nowMs - at) / 60_000);
+  const hours = Math.floor(mins / 60);
+  const days = Math.floor(hours / 24);
+  const age =
+    locale === "zh"
+      ? days > 0 ? `${days} 天` : hours > 0 ? `${hours} 小时` : `${mins} 分钟`
+      : days > 0 ? `${days}d` : hours > 0 ? `${hours}h` : `${mins}m`;
+  if (provider.agent === "claude") {
+    return locale === "zh"
+      ? `数据更新于 ${age}前，Claude Code 只偶尔刷新它`
+      : `Updated ${age} ago; Claude Code refreshes it only now and then`;
+  }
+  return locale === "zh" ? `数据更新于 ${age}前` : `Updated ${age} ago`;
+}
+
 export interface MachineModelUsagePanelProps {
   snapshots: readonly MachineModelUsageSnapshot[];
   loading?: boolean;
@@ -119,13 +165,15 @@ function UsageBucketRow({
   locale,
   compact,
 }: {
-  bucket: ModelUsageBucket;
+  bucket: ModelUsageBucket & { resetSinceRead?: boolean };
   locale: "zh" | "en";
   compact?: boolean;
 }) {
   const pct = Math.max(0, Math.min(100, Math.round(bucket.remaining_percent)));
   const tone = usageToneClass(pct);
-  const reset = formatResetCountdown(bucket.resets_at, locale);
+  const reset = bucket.resetSinceRead
+    ? locale === "zh" ? "已重置" : "reset"
+    : formatResetCountdown(bucket.resets_at, locale);
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-1" : "gap-1.5")}>
@@ -382,7 +430,7 @@ function ProviderUsageBlock({
 
       {provider.buckets.length > 0 ? (
         <div className={cn("flex flex-col", compact ? "gap-1.5" : "gap-2")}>
-          {provider.buckets.map((bucket) => (
+          {currentUsageBuckets(provider).map((bucket) => (
             <UsageBucketRow
               key={bucket.id}
               bucket={bucket}
@@ -390,6 +438,11 @@ function ProviderUsageBlock({
               compact={compact}
             />
           ))}
+          {staleUsageNote(provider, locale) ? (
+            <div className="text-[11px] text-foreground-muted" data-testid="usage-stale-note">
+              {staleUsageNote(provider, locale)}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="text-xs text-foreground-muted">
@@ -689,14 +742,15 @@ export function InlineMachineUsageStrip({
         <span>{isZh ? "剩余配额" : "Quota"}</span>
       </span>
       {providers.map((provider) => {
-        const primary = provider.buckets[0];
+        const buckets = currentUsageBuckets(provider);
+        const primary = buckets[0];
         if (!primary) return null;
-        const lowest = provider.buckets.reduce(
+        const lowest = buckets.reduce(
           (min, b) => (b.remaining_percent < min ? b.remaining_percent : min),
           primary.remaining_percent,
         );
         const tone = usageToneClass(lowest);
-        const summary = provider.buckets
+        const summary = buckets
           .slice(0, 2)
           .map((b) => `${b.label} ${Math.round(b.remaining_percent)}%`)
           .join(" / ");
