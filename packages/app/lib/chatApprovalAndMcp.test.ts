@@ -3,6 +3,9 @@ import type { AgentRunRequest } from "@offdesk/shared";
 import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 import {
   detectMcpDisconnectError,
+  isMcpDiagnosticResolved,
+  mcpDiagnosticKey,
+  mcpToolServer,
   resolveApprovalPromptPreview,
 } from "./chatApprovalAndMcp";
 
@@ -87,6 +90,7 @@ describe("detectMcpDisconnectError", () => {
   it("detects English MCP disconnect errors and extracts server name", () => {
     const messages: TerminalTranscriptMessage[] = [
       makeMsg({ id: "u1", role: "user", text: "check tasks" }),
+      makeMsg({ id: "t1", role: "tool", tool_name: "mcp__offdesk__list_tasks", text: "list_tasks" }),
       makeMsg({
         id: "a1",
         role: "agent",
@@ -102,6 +106,7 @@ describe("detectMcpDisconnectError", () => {
   it("detects Chinese MCP disconnect errors in agent replies", () => {
     const messages: TerminalTranscriptMessage[] = [
       makeMsg({ id: "u1", role: "user", text: "同步任务" }),
+      makeMsg({ id: "t1", role: "tool", tool_name: "mcp__offdesk__list_tasks", text: "list_tasks" }),
       makeMsg({
         id: "a1",
         role: "agent",
@@ -111,6 +116,27 @@ describe("detectMcpDisconnectError", () => {
     const diag = detectMcpDisconnectError(messages);
     expect(diag).not.toBeNull();
     expect(diag?.errorSummary).toContain("MCP 工具未连接");
+    expect(diag?.serverName).toBe("offdesk");
+    expect(diag?.sourceMessageId).toBe("a1");
+  });
+
+  it("reports a send that failed with an MCP error, without an MCP call", () => {
+    const diag = detectMcpDisconnectError(
+      [makeMsg({ id: "u1", role: "user", text: "hi" })],
+      "MCP server 'offdesk' is not connected",
+    );
+    expect(diag?.serverName).toBe("offdesk");
+    expect(diag?.sourceMessageId).toBeUndefined();
+  });
+
+  it("names the server the error names when the turn called it", () => {
+    const diag = detectMcpDisconnectError([
+      makeMsg({ id: "u1", role: "user", text: "go" }),
+      makeMsg({ id: "t1", role: "tool", tool_name: "mcp__offdesk__list_tasks", text: "" }),
+      makeMsg({ id: "t2", role: "tool", tool_name: "mcp__claude_ai_Gmail__search_threads", text: "" }),
+      makeMsg({ id: "a1", role: "agent", text: "Error: MCP server 'offdesk' is not connected" }),
+    ]);
+    expect(diag?.serverName).toBe("offdesk");
   });
 
   it("ignores MCP errors from previous turns once a newer user message exists", () => {
@@ -172,5 +198,83 @@ describe("detectMcpDisconnectError", () => {
       }),
     ];
     expect(detectMcpDisconnectError(messages)).toBeNull();
+  });
+
+  // OFF-186: the agent explaining an MCP problem, with no MCP call in the turn
+  it("does not fire on a reply that only talks about an MCP startup failure", () => {
+    const messages: TerminalTranscriptMessage[] = [
+      makeMsg({ id: "u1", role: "user", text: "你能看到 offdesk 的任务吗？" }),
+      makeMsg({ id: "t1", role: "tool", tool_name: "ToolSearch", text: "ToolSearch: offdesk" }),
+      makeMsg({
+        id: "a1",
+        role: "agent",
+        text:
+          "The offdesk MCP server isn't available in this session: its startup connection failed, so its tools never loaded.\n" +
+          "Typing `/mcp` here should reconnect it; then ask me again.",
+      }),
+    ];
+    expect(detectMcpDisconnectError(messages)).toBeNull();
+  });
+
+  it("does not fire on a Bash command whose comment text mentions MCP", () => {
+    const messages: TerminalTranscriptMessage[] = [
+      makeMsg({ id: "u1", role: "user", text: "继续" }),
+      makeMsg({
+        id: "t1",
+        role: "tool",
+        tool_name: "Bash",
+        text: 'Bash: offdesk cloud comment OFF-183 "PR #1187 已开：MCP 服务支持编辑地址和停用，MCP 连接失败时对话卡片跳到 MCP 服务修复"',
+      }),
+      makeMsg({ id: "a1", role: "agent", text: "已在 OFF-183 下评论 PR 链接。" }),
+    ];
+    expect(detectMcpDisconnectError(messages)).toBeNull();
+  });
+});
+
+describe("mcpToolServer", () => {
+  it("reads the server from an MCP tool name", () => {
+    expect(mcpToolServer("mcp__offdesk__create_task")).toBe("offdesk");
+    expect(mcpToolServer("mcp__claude_ai_Gmail__search_threads")).toBe("claude_ai_Gmail");
+    expect(mcpToolServer("Bash")).toBeNull();
+  });
+});
+
+describe("mcpDiagnosticKey", () => {
+  it("keys a card by its reply, or by the failed send", () => {
+    expect(mcpDiagnosticKey({ serverName: null, errorSummary: "x", sourceMessageId: "m9" })).toBe("msg:m9");
+    expect(mcpDiagnosticKey({ serverName: null, errorSummary: "boom" })).toBe("send:boom");
+  });
+});
+
+describe("isMcpDiagnosticResolved", () => {
+  const servers = [
+    { name: "offdesk", enabled: true, health: "connected" as const },
+    { name: "zalify", enabled: true, health: "failed" as const },
+    { name: "old", enabled: false, health: "failed" as const },
+  ];
+  it("looks at the named server only", () => {
+    expect(isMcpDiagnosticResolved("offdesk", servers)).toBe(true);
+    expect(isMcpDiagnosticResolved("zalify", servers)).toBe(false);
+  });
+  it("needs every agent's entry of the server connected", () => {
+    expect(
+      isMcpDiagnosticResolved("offdesk", [
+        ...servers,
+        { name: "offdesk", enabled: true, health: "needs_auth" },
+      ]),
+    ).toBe(false);
+  });
+  it("matches Claude Code's tool-name form of a server name", () => {
+    expect(
+      isMcpDiagnosticResolved("my_server", [{ name: "my.server", enabled: true, health: "connected" }]),
+    ).toBe(true);
+  });
+  it("is not fixed when the check doesn't list the server", () => {
+    expect(isMcpDiagnosticResolved("claude_ai_Gmail", servers)).toBe(false);
+  });
+  it("without a name, needs every enabled server connected", () => {
+    expect(isMcpDiagnosticResolved(null, servers)).toBe(false);
+    expect(isMcpDiagnosticResolved(null, servers.filter((s) => s.name !== "zalify"))).toBe(true);
+    expect(isMcpDiagnosticResolved(null, [])).toBe(false);
   });
 });

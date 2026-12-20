@@ -67,7 +67,7 @@ import {
 } from "@/lib/mcpServersApi";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
-import { odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
+import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 
 const AGENT_LABEL: Record<McpAgent, string> = { claude: "Claude Code", codex: "Codex" };
@@ -117,8 +117,15 @@ export function PrecisionMcpServersView({
   });
   const check = useMutation({
     mutationFn: () => listMcpServers(machineId, true),
-    onSuccess: (next) => setSharedQueryData(queryKey, next, EMPTY),
+    onSuccess: (next) => shareSnapshot(next),
   });
+  /** Keeps a conversation's MCP error card in step: it turns into "fixed" from a checked snapshot. */
+  const shareSnapshot = (next: McpServersSnapshot) => {
+    setSharedQueryData(queryKey, next, EMPTY);
+    const healthKey = odkQueryKeys.mcpServersHealth(machineId);
+    if (next.checked) setSharedQueryData(healthKey, next, EMPTY);
+    else void odkQueryClient.invalidateQueries({ queryKey: healthKey });
+  };
   const remove = useMutation({
     mutationFn: (v: { agent: McpAgent; name: string }) => removeMcpServer(machineId, v.agent, v.name),
     onSuccess: (next) => setSharedQueryData(queryKey, next, EMPTY),
@@ -297,7 +304,7 @@ export function PrecisionMcpServersView({
         name={signingIn?.name ?? ""}
         fresh={signingIn?.fresh ?? false}
         onClose={() => setSigningIn(null)}
-        onSignedIn={(next) => setSharedQueryData(queryKey, next, EMPTY)}
+        onSignedIn={shareSnapshot}
       />
 
       <EditMcpServerDialog
