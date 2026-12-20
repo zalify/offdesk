@@ -2702,6 +2702,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "ed25519-dalek",
  "flate2",
  "futures",
  "getrandom 0.3.4",

@@ -101,6 +101,10 @@ describe("a part this app bundles, on the hub machine", () => {
     expect(bundledPart("0.23.1", "0.23.1", true, false)).toEqual({ red: false, newer: true, action: "comes with the next app update" });
     expect(bundledPart("0.23.1", "0.23.1", true, true)).toEqual({ red: false, newer: true, action: "with the app" });
     expect(bundledPart("0.23.1", "0.23.1", false, false)).toEqual({ red: false, newer: false, action: "current" });
+    // A hub that follows releases installs the newer one by itself.
+    expect(bundledPart("0.23.1", "0.23.1", true, false, true)).toEqual({ red: false, newer: true, action: "updates on its own" });
+    expect(bundledPart("0.23.1", "0.23.1", true, true, true).action).toBe("updates on its own");
+    expect(bundledPart("0.23.0", "0.23.1", false, false, true).action).toBe("restarts at next launch");
   });
 
   it("falls back to the hub's word when the bundled version is unknown", () => {

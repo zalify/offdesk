@@ -22,6 +22,7 @@ mod shared_bots;
 mod shutdown;
 pub mod db;
 mod machine_manager;
+mod managed_update;
 mod prompt_queue;
 mod routes;
 mod versions;
@@ -134,6 +135,26 @@ enum Command {
         /// browser.
         #[arg(long)]
         json: bool,
+    },
+    /// Finish an update of the binaries the desktop app manages: restart the
+    /// services onto them, check they come up, roll back if not. Started by
+    /// the hub itself.
+    #[command(hide = true)]
+    ManagedUpdate {
+        #[command(subcommand)]
+        action: ManagedUpdateCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ManagedUpdateCommand {
+    Watch {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value = "auto")]
+        source: String,
     },
 }
 
@@ -454,6 +475,20 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         }
         return None;
     }
+    if let Some(Command::ManagedUpdate {
+        action: ManagedUpdateCommand::Watch { from, to, source },
+    }) = &args.command
+    {
+        let (from, to, source, listen) = (from.clone(), to.clone(), source.clone(), args.listen.clone());
+        // Blocking on purpose: it sleeps between checks for a couple of minutes.
+        let result =
+            tokio::task::spawn_blocking(move || managed_update::run_watch(&from, &to, &source, &listen)).await;
+        if let Ok(Err(error)) = result {
+            eprintln!("error: {error}");
+            std::process::exit(1);
+        }
+        return None;
+    }
     if let Some(Command::Link { json }) = &args.command {
         if *json {
             run_link_json(&args);
@@ -532,6 +567,8 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     state.manager.start_bot_hibernation_task();
     // Keeps each Bot's latest-message preview for the 助理 list fresh
     bot_previews::start(state.manager.clone());
+    // A hub the desktop app manages follows Hub releases on its own.
+    managed_update::spawn_auto_follow(args.listen.clone());
 
     let secure_identity = Arc::new(
         secure::store::load_identity(&database)

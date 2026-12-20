@@ -68,6 +68,7 @@ import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
 import { ArrowUpCircle, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
+import { managedUpdateLine } from "@/lib/managedUpdate";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
   Badge,
@@ -1096,6 +1097,32 @@ export function PrecisionWorkbench({
                       {isZh ? "，升级后即可远程一键升级所有节点。" : "."}
                     </div>
                   ) : null}
+                  {modelUsage.hubVersion?.managed?.auto_follow ? (() => {
+                    const line = managedUpdateLine(modelUsage.hubVersion.managed.last, {
+                      zh: isZh,
+                      updating: modelUsage.hubVersion.managed.updating,
+                    });
+                    return (
+                      <div className="flex flex-col gap-0.5 text-xs">
+                        <span className="text-muted-foreground">
+                          {isZh
+                            ? "Hub / Node 由桌面 App 管理，自动跟随 Hub 发版（一小时内）。"
+                            : "The desktop app manages this Hub and its Node: they follow Hub releases on their own, within the hour."}
+                        </span>
+                        {line ? (
+                          <span
+                            className={
+                              line.tone === "danger"
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-muted-foreground"
+                            }
+                          >
+                            {line.text}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })() : null}
                   {modelUsage.hubUpgradeState?.status === "error" ? (
                     <div className="text-xs text-rose-600 dark:text-rose-400">
                       {isZh
@@ -1283,7 +1310,7 @@ export function PrecisionWorkbench({
               terminalDark={terminalDark}
               onTerminalDarkChange={handleTerminalDarkChange}
             />
-            <PrecisionDesktopUpdateCard />
+            <PrecisionDesktopUpdateCard hubManaged={modelUsage.hubVersion?.managed ?? null} />
             <PrecisionUiUpdateCard />
           </>
         }

@@ -18,6 +18,7 @@ import type {
   AgentBrowserControlRequest,
   TokenAccess,
 } from "@offdesk/shared";
+import type { ManagedHubInfo } from "@offdesk/shared";
 
 import { generateDeviceId } from "./deviceIdShared";
 
@@ -1442,7 +1443,11 @@ export interface HubVersionInfo {
   hub: string;
   latest: string | null;
   update_available: boolean;
+  /** Present when the desktop app manages the hub's binaries (hub 0.57+):
+   *  they follow Hub releases on their own. */
+  managed?: ManagedHubInfo;
 }
+export type { ManagedHubInfo, ManagedUpdateOutcome } from "@offdesk/shared";
 /** An online node; `version` is null for a node from before 0.23. */
 export interface MachineVersionInfo {
   id: string;

@@ -30,6 +30,10 @@ pub struct HubVersion {
     /// The newest hub/node/CLI release, once the hub has looked it up.
     pub latest: Option<String>,
     pub update_available: bool,
+    /// Present when the desktop app manages this hub's binaries: they follow
+    /// releases on their own, and this is how the last update went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<crate::managed_update::ManagedStatus>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -63,6 +67,7 @@ fn hub_version(latest: Option<String>) -> HubVersion {
         hub: HUB_VERSION,
         latest,
         update_available,
+        managed: crate::managed_update::status(),
     }
 }
 
@@ -176,7 +181,11 @@ async fn get_version(Query(query): Query<VersionQuery>) -> Json<HubVersion> {
     } else {
         latest_release()
     };
-    Json(hub_version(latest))
+    let version = hub_version(latest);
+    if version.update_available && version.managed.as_ref().is_some_and(|m| m.auto_follow) {
+        crate::managed_update::nudge();
+    }
+    Json(version)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -380,143 +389,133 @@ async fn perform_hub_self_upgrade(
     manager: &crate::machine_manager::MachineManager,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("failed to locate hub exe: {e}"))?;
-    let app_bundle = find_mac_app_bundle(&exe);
+    let broadcast = |stage: UpgradeStage, message: String| {
+        manager.broadcast_to_user(
+            user_id.to_string(),
+            BrowserEvent::HubUpgradeProgress {
+                target_version: version.to_string(),
+                stage,
+                message: Some(message),
+            },
+        );
+    };
 
-    manager.broadcast_to_user(
-        user_id.to_string(),
-        BrowserEvent::HubUpgradeProgress {
-            target_version: version.to_string(),
-            stage: UpgradeStage::Downloading,
-            message: Some(format!("Downloading Hub v{version}")),
-        },
+    // The copy the desktop app manages: the same update it makes on its own,
+    // with a restart that is checked and rolled back.
+    if let Some(dir) = offdesk_protocol::managed::current_dir() {
+        return crate::managed_update::run_update(
+            &dir,
+            version,
+            offdesk_protocol::managed::Source::Manual,
+            &crate::managed_update::listen(),
+            |stage, message| {
+                broadcast(
+                    match stage {
+                        crate::managed_update::Stage::Downloading => UpgradeStage::Downloading,
+                        crate::managed_update::Stage::Installing => UpgradeStage::Installing,
+                        crate::managed_update::Stage::Restarting => UpgradeStage::Restarting,
+                    },
+                    message,
+                )
+            },
+        )
+        .await;
+    }
+    // Inside a signed app bundle: never rewritten in place. The app moves its
+    // services to the managed copy when it opens.
+    if find_mac_app_bundle(&exe).is_some() {
+        return Err(
+            "This Hub runs from inside the Offdesk app, which can't be changed in place. \
+                    Open the app once: it moves the Hub to a copy that follows releases by itself."
+                .to_string(),
+        );
+    }
+
+    broadcast(
+        UpgradeStage::Downloading,
+        format!("Downloading Hub v{version}"),
     );
-
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .user_agent(concat!("offdesk-hub/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
-
-    if let Some(app_path) = app_bundle {
-        let (asset_name, bytes) = match fetch_release_asset(&client, version, "Offdesk_universal.app.tar.gz").await {
-            Ok(b) => ("Offdesk_universal.app.tar.gz", b),
-            Err(_) => (
-                "ODK_universal.app.tar.gz",
-                fetch_release_asset(&client, version, "ODK_universal.app.tar.gz").await?,
-            ),
-        };
-        manager.broadcast_to_user(
-            user_id.to_string(),
-            BrowserEvent::HubUpgradeProgress {
-                target_version: version.to_string(),
-                stage: UpgradeStage::Installing,
-                message: Some(format!("Installing Offdesk.app v{version}")),
-            },
-        );
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "offdesk-hub-upgrade-{version}-{}",
-            uuid::Uuid::new_v4()
-        ));
-        tokio::fs::create_dir_all(&tmp_dir)
-            .await
-            .map_err(|e| format!("failed to create temp dir: {e}"))?;
-        let tar_path = tmp_dir.join(asset_name);
-        tokio::fs::write(&tar_path, &bytes)
-            .await
-            .map_err(|e| format!("failed to write archive: {e}"))?;
-        let status = tokio::process::Command::new("tar")
-            .args(["-xzf"])
-            .arg(&tar_path)
-            .arg("-C")
-            .arg(&tmp_dir)
-            .status()
-            .await
-            .map_err(|e| format!("failed to run tar: {e}"))?;
-        if !status.success() {
-            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            return Err(format!("failed to extract {asset_name}"));
+    let target = crate::managed_update::platform_target()?;
+    let asset = format!("offdesk-hub-{target}");
+    // Checked against the release's hashes when they can be found; an
+    // install-script hub that can't find them updates as it always has.
+    let expected = crate::managed_update::expected_digests(&client, version)
+        .await
+        .ok()
+        .and_then(|(assets, _)| assets.get(&asset).cloned());
+    let bytes = match expected {
+        Some(expected) => {
+            crate::managed_update::download_verified(&client, version, &asset, &expected).await?
         }
-        let extracted = ["Offdesk.app", "ODK.app"]
-            .into_iter()
-            .map(|name| tmp_dir.join(name))
-            .find(|dir| dir.join("Contents/MacOS/offdesk-hub").is_file());
-        let Some(extracted) = extracted else {
-            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            return Err("extracted archive missing Offdesk.app/Contents/MacOS/offdesk-hub".to_string());
-        };
-        let bak = app_path.with_extension("app.bak");
-        let _ = tokio::fs::remove_dir_all(&bak).await;
-        tokio::fs::rename(&app_path, &bak)
-            .await
-            .map_err(|e| format!("failed to move existing app bundle: {e}"))?;
-        if let Err(err) = tokio::fs::rename(&extracted, &app_path).await {
-            let _ = tokio::fs::rename(&bak, &app_path).await;
-            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            return Err(format!("failed to replace app bundle: {err}"));
-        }
-        let _ = tokio::fs::remove_dir_all(&bak).await;
-        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-    } else {
-        let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "darwin-arm64",
-            ("macos", "x86_64") => "darwin-x64",
-            ("linux", "aarch64") => "linux-arm64",
-            ("linux", "x86_64") => "linux-x64",
-            (os, arch) => return Err(format!("unsupported platform: {os}/{arch}")),
-        };
-        let asset = format!("offdesk-hub-{target}");
-        let bytes = fetch_release_asset(&client, version, &asset).await?;
-        manager.broadcast_to_user(
-            user_id.to_string(),
-            BrowserEvent::HubUpgradeProgress {
-                target_version: version.to_string(),
-                stage: UpgradeStage::Installing,
-                message: Some(format!("Installing offdesk-hub v{version}")),
-            },
-        );
-        let tmp_bin = exe.with_extension("new");
-        tokio::fs::write(&tmp_bin, &bytes)
-            .await
-            .map_err(|e| format!("failed to write new hub binary: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755))
-                .await
-                .map_err(|e| format!("failed to chmod hub binary: {e}"))?;
-        }
-        tokio::fs::rename(&tmp_bin, &exe)
-            .await
-            .map_err(|e| format!("failed to replace hub binary: {e}"))?;
-    }
-
-    manager.broadcast_to_user(
-        user_id.to_string(),
-        BrowserEvent::HubUpgradeProgress {
-            target_version: version.to_string(),
-            stage: UpgradeStage::Restarting,
-            message: Some(format!("Restarting Hub v{version}")),
-        },
+        None => fetch_release_asset(&client, version, &asset).await?,
+    };
+    broadcast(
+        UpgradeStage::Installing,
+        format!("Installing offdesk-hub v{version}"),
     );
+    let tmp_bin = exe.with_extension("new");
+    tokio::fs::write(&tmp_bin, &bytes)
+        .await
+        .map_err(|e| format!("failed to write new hub binary: {e}"))?;
+    offdesk_protocol::managed::make_executable(&tmp_bin)
+        .map_err(|e| format!("failed to chmod hub binary: {e}"))?;
+    offdesk_protocol::managed::strip_quarantine(&tmp_bin);
+    tokio::fs::rename(&tmp_bin, &exe)
+        .await
+        .map_err(|e| format!("failed to replace hub binary: {e}"))?;
 
+    broadcast(
+        UpgradeStage::Restarting,
+        format!("Restarting Hub v{version}"),
+    );
+    // The Cloud connector runs the same binary: it restarts with the hub, or
+    // it keeps running the old one until the machine restarts.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let cloud = offdesk_protocol::service::named(
+        offdesk_protocol::service::CLOUD.0,
+        offdesk_protocol::service::CLOUD.1,
+    );
+    let with_cloud = offdesk_protocol::service::installed_program(&cloud, &home).as_deref()
+        == Some(exe.as_path());
     #[cfg(target_os = "macos")]
     {
+        let cloud = if with_cloud {
+            "launchctl kickstart -k \"gui/$(id -u)/dev.offdesk.cloud\" >/dev/null 2>&1; "
+        } else {
+            ""
+        };
         let _ = std::process::Command::new("sh")
             .args([
                 "-c",
-                "sleep 1; launchctl kickstart -k \"gui/$(id -u)/dev.offdesk.hub\" >/dev/null 2>&1 || true",
+                &format!("sleep 1; {cloud}launchctl kickstart -k \"gui/$(id -u)/dev.offdesk.hub\" >/dev/null 2>&1 || true"),
             ])
             .spawn();
     }
     #[cfg(target_os = "linux")]
     {
+        let cloud = if with_cloud {
+            "systemctl --user restart offdesk-cloud >/dev/null 2>&1; "
+        } else {
+            ""
+        };
         let _ = std::process::Command::new("sh")
             .args([
                 "-c",
-                "sleep 1; systemctl --user restart offdesk-hub >/dev/null 2>&1 || true",
+                &format!(
+                    "sleep 1; {cloud}systemctl --user restart offdesk-hub >/dev/null 2>&1 || true"
+                ),
             ])
             .spawn();
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = with_cloud;
 
     Ok(())
 }

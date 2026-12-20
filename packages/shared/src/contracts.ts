@@ -520,6 +520,27 @@ export interface HubVersionInfo {
   hub: string
   latest: string | null
   update_available: boolean
+  /** Present when the desktop app manages the hub's binaries (hub 0.57+):
+   *  they follow Hub releases on their own. */
+  managed?: ManagedHubInfo
+}
+
+/** How an update of the app-managed hub and node binaries ended
+ *  (offdesk_protocol::managed::Outcome). */
+export interface ManagedUpdateOutcome {
+  from: string
+  to: string
+  source: 'auto' | 'manual' | 'app'
+  result: 'ok' | 'failed' | 'rolled_back'
+  error: string | null
+  /** Unix seconds. */
+  at: number
+}
+
+export interface ManagedHubInfo {
+  auto_follow: boolean
+  updating: boolean
+  last: ManagedUpdateOutcome | null
 }
 
 export interface UpgradeAcceptedResponse {

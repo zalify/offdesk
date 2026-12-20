@@ -45,6 +45,7 @@ qrcode = { version = "0.14", default-features = false }
 
 offdesk-secure = { path = "../secure" }
 base64 = "0.22"
+ed25519-dalek = "2"
 getrandom = "0.3"
 zeroize = "1"
 flate2 = "1"
