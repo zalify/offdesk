@@ -46,6 +46,40 @@ describe("encrypted native transport", () => {
     expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("http://192.168.1.2:4317");
     expect(transport.secureConnectionError()).toBeNull();
   });
+  it("a phone left on a relay keeps trying the hub's Wi-Fi while the app is in front", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      mock.mobile = true;
+      const lan = { ...paired, endpoint: { ...paired.endpoint, hub_url: "http://192.168.1.2:4317" } };
+      const page = { visibilityState: "visible", addEventListener: () => {} };
+      vi.stubGlobal("document", page);
+      let landed: unknown = paired;
+      mock.invoke.mockImplementation(command => Promise.resolve(command === "secure_status" ? paired : command === "secure_auto_route" ? landed : undefined));
+      const transport = await import("./secureTransport");
+      await transport.restoreSecureConnection();
+      await tick();
+      const asked = () => mock.invoke.mock.calls.filter(([command]) => command === "secure_auto_route").length;
+      expect(asked()).toBe(1);
+      // In the background nothing is tried.
+      page.visibilityState = "hidden";
+      vi.advanceTimersByTime(20_000);
+      await tick();
+      expect(asked()).toBe(1);
+      // In front, on the relay: tried again, and it lands on the LAN.
+      page.visibilityState = "visible";
+      landed = lan;
+      vi.advanceTimersByTime(20_000);
+      await tick();
+      expect(asked()).toBe(2);
+      expect(transport.secureConnectionStatus()?.endpoint.hub_url).toBe("http://192.168.1.2:4317");
+      // On the LAN there is nothing to move to.
+      vi.advanceTimersByTime(60_000);
+      await tick();
+      expect(asked()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("a desktop keeps the address it was given", async () => {
     mock.invoke.mockImplementation(command => Promise.resolve(command === "secure_status" ? paired : undefined));
     const transport = await import("./secureTransport");
@@ -277,5 +311,21 @@ describe("routeLatencyLabel", () => {
       { kind: "remote" as const, hub_url: "https://kr.example", available: false },
     ];
     expect(routes.map(route => routeLatencyLabel(route, routes))).toEqual(["4 ms", "180 ms", "42 ms · fastest", null]);
+  });
+});
+
+describe("onRelayRoute", () => {
+  it("tells a relay from a LAN address, by the saved routes or else by the address", async () => {
+    const { onRelayRoute } = await import("./secureTransport");
+    const at = (hub_url: string, routes?: { kind: "local" | "remote"; hub_url: string }[]) =>
+      onRelayRoute({ endpoint: { hub_url, public_key: "k" }, device_id: "d", routes });
+    expect(at("https://ryan.relay.offdesk.cloud")).toBe(true);
+    expect(at("http://192.168.1.229:4317")).toBe(false);
+    expect(at("http://10.0.0.5:4317")).toBe(false);
+    expect(at("http://172.20.1.1:4317")).toBe(false);
+    expect(at("http://100.101.1.1:4317")).toBe(false);
+    expect(at("http://mac.local:4317")).toBe(false);
+    expect(at("https://hub.example", [{ kind: "local", hub_url: "https://hub.example" }])).toBe(false);
+    expect(onRelayRoute(null)).toBe(false);
   });
 });

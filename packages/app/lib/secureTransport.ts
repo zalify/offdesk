@@ -69,6 +69,8 @@ export async function switchConnectionRoute(url: string): Promise<void> {
  * fastest relay (secure_auto_route). Asked at start and each time the app comes to the front,
  * where the network may have changed. Sockets on a replaced session close and reconnect by themselves. */
 let autoRoute: Promise<void> | null = null;
+/** False on shells without native `secure_auto_route`, whose fallback checks every route. */
+let nativeAutoRoute = true;
 export function autoSelectConnectionRoute(): Promise<void> {
   if (!enabled || changingHub || routeRefresh || !status) return Promise.resolve();
   const checked = status.endpoint.public_key;
@@ -88,6 +90,7 @@ export function autoSelectConnectionRoute(): Promise<void> {
       // probe saved routes and switch to the fastest reachable LAN address automatically.
       const msg = detail(err);
       if (!isTauriMobile() || !/not found|unknown command/i.test(msg)) return;
+      nativeAutoRoute = false;
       if (!enabled || changingHub || !status || status.endpoint.public_key !== checked) return;
       const currentKind = status.routes?.find(r => r.hub_url === status?.endpoint.hub_url)?.kind;
       if (currentKind === "local") return;
@@ -104,6 +107,22 @@ export function autoSelectConnectionRoute(): Promise<void> {
     })
     .finally(() => { autoRoute = null; });
 }
+/** Whether the session is on a relay rather than a LAN address. */
+export function onRelayRoute(current: SecureStatus | null): boolean {
+  if (!current) return false;
+  const url = current.endpoint.hub_url;
+  const saved = current.routes?.find(route => route.hub_url === url)?.kind;
+  if (saved) return saved === "remote";
+  let host: string;
+  try { host = new URL(url).hostname.replace(/^\[|\]$/g, ""); } catch { return false; }
+  const local = host === "localhost" || host.endsWith(".local") || host.endsWith(".ts.net")
+    || /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host)
+    || /^(f[cd]|fe80:|::1$)/i.test(host);
+  return !local;
+}
+/** A phone that started on a relay (its LAN answered too slowly for the first request)
+ * keeps trying the LAN while the app is in front. Native keeps the relay serving meanwhile. */
+const LAN_RETRY_MS = 20_000;
 let watchingForeground = false;
 function autoSelectOnEntering(): void {
   if (!isTauriMobile() || !enabled) return;
@@ -111,6 +130,9 @@ function autoSelectOnEntering(): void {
   if (watchingForeground || typeof document === "undefined") return;
   watchingForeground = true;
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void autoSelectConnectionRoute(); });
+  setInterval(() => {
+    if (nativeAutoRoute && document.visibilityState === "visible" && onRelayRoute(status)) void autoSelectConnectionRoute();
+  }, LAN_RETRY_MS);
 }
 
 type WireResponse = { type: string; id: string; data?: string; status?: number; body?: string; message?: string };

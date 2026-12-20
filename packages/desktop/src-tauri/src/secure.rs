@@ -624,9 +624,19 @@ async fn resume_within(
 /// The phone apps choose the address themselves each time they connect; a
 /// desktop stays on the one it was given.
 const AUTO_ROUTE: bool = cfg!(any(target_os = "android", target_os = "ios"));
-/// How long a LAN address has to answer before a relay may be used instead.
-/// On the hub's own Wi-Fi it answers in tens of milliseconds.
+/// How long a LAN address has to answer before a relay may be used instead,
+/// when nothing is connected yet and someone is waiting for the first answer.
+/// A phone on the Hub's Wi-Fi often needs longer: opening a session is four
+/// round trips, at 50–120 ms each on a phone's Wi-Fi. The relay then wins the
+/// start, and `secure_auto_route` moves the session to the LAN afterwards.
 const LAN_HEAD_START: std::time::Duration = std::time::Duration::from_millis(200);
+/// How long a move from a relay to the LAN may take. The relay session keeps
+/// serving requests meanwhile, so this costs nobody a wait.
+const LAN_UPGRADE_WAIT: std::time::Duration = LAN_CHECK_TIMEOUT;
+/// How long a LAN session has to answer one request before it counts as gone
+/// (the phone left the network). A phone's Wi-Fi waking from power saving
+/// answers in a few hundred milliseconds, which is not gone.
+const LAN_ALIVE_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
 
 type Attempt<'a, C> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<C, String>> + Send + 'a>>;
@@ -745,11 +755,18 @@ fn adopt_route<R: Runtime>(app: &AppHandle<R>, status: &mut Status, url: String)
 /// that just proved this Hub's identity. A working address is never dropped because the Hub
 /// doesn't list it (an address the phone was paired with that an older Hub can't advertise,
 /// such as a relay's); unreachable ones it no longer lists go.
-fn merge_routes(advertised: Option<Vec<Route>>, saved: Vec<Route>, verified: &[&str], current: &str) -> Vec<Route> {
+fn merge_routes(
+    advertised: Option<Vec<Route>>,
+    saved: Vec<Route>,
+    verified: &[&str],
+    current: &str,
+) -> Vec<Route> {
     match advertised {
         None => normalize(saved, current),
         Some(advertised) => {
-            let working = saved.into_iter().filter(|route| verified.contains(&route.hub_url.as_str()));
+            let working = saved
+                .into_iter()
+                .filter(|route| verified.contains(&route.hub_url.as_str()));
             normalize(advertised.into_iter().chain(working).collect(), current)
         }
     }
@@ -949,7 +966,11 @@ pub async fn secure_auto_route<R: Runtime>(
     let Some(credential) = store_read(&app, &status.credential_slot)? else {
         return Ok(Some(status));
     };
-    if let Some(client) = session.as_ref().filter(|client| !client.is_closed()) {
+    if let Some(client) = session
+        .as_ref()
+        .filter(|client| !client.is_closed())
+        .cloned()
+    {
         if !client.outgoing_idle() {
             return Ok(Some(status));
         }
@@ -957,7 +978,7 @@ pub async fn secure_auto_route<R: Runtime>(
             .is_ok_and(|route| route.kind == RouteKind::Local);
         if on_lan {
             let answer = client.request("GET".into(), "/api/connection-routes".into(), None);
-            if tokio::time::timeout(LAN_HEAD_START, answer)
+            if tokio::time::timeout(LAN_ALIVE_WAIT, answer)
                 .await
                 .is_ok_and(|response| response.is_ok())
             {
@@ -968,6 +989,12 @@ pub async fn secure_auto_route<R: Runtime>(
                 .into_iter()
                 .filter(|route| route.kind == RouteKind::Local)
                 .collect();
+            if locals.is_empty() {
+                return Ok(Some(status));
+            }
+            // Requests keep using the relay while the LAN is tried.
+            drop(session);
+            drop(_gate);
             let attempts = locals
                 .iter()
                 .map(|route| {
@@ -975,18 +1002,36 @@ pub async fn secure_auto_route<R: Runtime>(
                         &status,
                         &credential,
                         &route.hub_url,
-                        LAN_HEAD_START,
+                        LAN_UPGRADE_WAIT,
                     ));
                     (RouteKind::Local, attempt)
                 })
                 .collect();
-            let found =
-                first_route(attempts, LAN_HEAD_START, |client: Client| client.close()).await;
-            if let Ok((index, client)) = found {
-                adopt_route(&app, &mut status, locals[index].hub_url.clone());
-                if let Some(previous) = session.replace(client) {
-                    previous.close();
-                }
+            let Ok((index, lan)) =
+                first_route(attempts, LAN_UPGRADE_WAIT, |client: Client| client.close()).await
+            else {
+                return Ok(Some(status));
+            };
+            // Move only if nothing changed meanwhile: same Hub, same relay
+            // session, and nothing being sent on it.
+            let Ok(_gate) = state.1.try_write() else {
+                lan.close();
+                return Ok(Some(status));
+            };
+            let mut session = state.0.lock().await;
+            let unchanged = read_status(&app)?.is_some_and(|saved| {
+                saved.endpoint.hub_url == status.endpoint.hub_url
+                    && saved.endpoint.public_key == status.endpoint.public_key
+            }) && session.as_ref().is_some_and(|current| {
+                current.same_session(&client) && !current.is_closed() && current.outgoing_idle()
+            });
+            if !unchanged {
+                lan.close();
+                return Ok(read_status(&app)?.or(Some(status)));
+            }
+            adopt_route(&app, &mut status, locals[index].hub_url.clone());
+            if let Some(previous) = session.replace(lan) {
+                previous.close();
             }
             return Ok(Some(status));
         }
@@ -1302,6 +1347,17 @@ mod route_tests {
         (won, discarded.into_inner().unwrap(), started.elapsed())
     }
     #[tokio::test(start_paused = true)]
+    async fn a_phone_on_a_relay_moves_to_a_lan_that_takes_several_round_trips() {
+        // Four round trips at 120 ms: too slow for the head start, in time for the move.
+        let attempts = vec![attempt(RouteKind::Local, 480, Some("lan"))];
+        let started = tokio::time::Instant::now();
+        let won = first_route(attempts, LAN_UPGRADE_WAIT, |_| {}).await;
+        assert_eq!(won.unwrap(), (0, "lan"));
+        assert_eq!(started.elapsed().as_millis(), 480);
+        assert!(LAN_HEAD_START < std::time::Duration::from_millis(480));
+        assert!(LAN_ALIVE_WAIT > std::time::Duration::from_millis(500));
+    }
+    #[tokio::test(start_paused = true)]
     async fn a_lan_address_that_answers_in_time_wins_over_a_faster_relay() {
         use RouteKind::{Local, Remote};
         let (won, discarded, took) = race(vec![
@@ -1454,9 +1510,15 @@ mod route_tests {
     #[test]
     fn pairing_again_moves_a_default_name_with_the_address_and_keeps_a_given_one() {
         let (status, _) = original();
-        let saved = |name: &str| SavedHub { name: name.into(), status: status.clone() };
+        let saved = |name: &str| SavedHub {
+            name: name.into(),
+            status: status.clone(),
+        };
         let relay = "https://ryanz.relay.offdesk.cloud";
-        assert_eq!(name_after_pairing(Some(&saved("https://remote.example")), relay), relay);
+        assert_eq!(
+            name_after_pairing(Some(&saved("https://remote.example")), relay),
+            relay
+        );
         assert_eq!(name_after_pairing(Some(&saved("Home")), relay), "Home");
         assert_eq!(name_after_pairing(None, relay), relay);
     }
