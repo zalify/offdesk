@@ -265,7 +265,7 @@ async fn upgrade_standalone_binary(
     Ok(())
 }
 
-async fn download_release_asset(
+pub(crate) async fn download_release_asset(
     client: &reqwest::Client,
     version: &str,
     asset: &str,
