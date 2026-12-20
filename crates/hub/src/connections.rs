@@ -92,5 +92,27 @@ mod tests {
         let urls: Vec<_> = routes.iter().map(|r| r.hub_url.as_str()).collect();
         assert_eq!(urls, ["https://ryanz.relay.offdesk.cloud", "https://ryanz.hk.relay.offdesk.cloud",
             "https://ryanz.kr.relay.offdesk.cloud", "http://192.168.1.2:5555"]);
+        // Path routes on the regions' fixed hosts are advertised next to the slug routes
+        let hk = "https://hk.relay.offdesk.cloud/h/0b6f3c2e-8d4a-4f1e-9c7b-2a5d6e8f0a1b";
+        let extra = [extra[0].clone(), extra[1].clone(), hk.to_string()];
+        let ips = vec!["192.168.1.2".parse().unwrap()];
+        let routes = advertise(
+            "192.168.1.2:5555",
+            "https://ryanz.relay.offdesk.cloud",
+            &extra,
+            ips,
+        );
+        let urls: Vec<_> = routes.iter().map(|r| r.hub_url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://ryanz.relay.offdesk.cloud",
+                "https://ryanz.hk.relay.offdesk.cloud",
+                "https://ryanz.kr.relay.offdesk.cloud",
+                hk,
+                "http://192.168.1.2:5555"
+            ]
+        );
+        assert_eq!(routes[3].kind, RouteKind::Remote);
     }
 }

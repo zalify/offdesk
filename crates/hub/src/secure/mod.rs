@@ -166,7 +166,12 @@ async fn create_pairing_code(
         .filter(|s| !s.is_empty())
     {
         Some(requested) => {
-            if let Some(matched) = routes.iter().find(|r| r.hub_url == requested) {
+            // Compared in the routes' own form: origin plus any relay `/h/<id>` prefix
+            let requested = Route::from_url(requested).map(|r| r.hub_url);
+            if let Some(matched) = routes
+                .iter()
+                .find(|r| requested.as_deref() == Ok(r.hub_url.as_str()))
+            {
                 matched.hub_url.clone()
             } else {
                 return Err(err(
@@ -1074,8 +1079,49 @@ mod tests {
         assert_eq!(paired.name, "Second iPhone");
         drop(conn);
 
-        // 5. Active unused code rate limit kicks in at MAX_ACTIVE_PAIRING_CODES_PER_USER.
-        for _ in 0..MAX_ACTIVE_PAIRING_CODES_PER_USER {
+        // 5. On the relay: the QR code keeps the global slug address, and a relay path route
+        // that was verified and advertised can be asked for.
+        let managed_dir = root.join("hub.db.cloud");
+        std::fs::create_dir(&managed_dir).unwrap();
+        let path_route = "https://hk.relay.offdesk.cloud/h/0b6f3c2e-8d4a-4f1e-9c7b-2a5d6e8f0a1b";
+        let global = "https://ryanz.relay.offdesk.cloud";
+        std::fs::write(managed_dir.join("verified-url"), global).unwrap();
+        std::fs::write(managed_dir.join("verified-routes"), path_route).unwrap();
+        let mint = |body: String| {
+            app.clone().oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/security/pairing-codes")
+                    .header("authorization", format!("Bearer {jwt}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let default = mint("{}".into()).await.unwrap();
+        assert_eq!(default.status(), StatusCode::OK);
+        let body = to_bytes(default.into_body(), 64 * 1024).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["hub_url"], global);
+        let routes = payload["routes"].as_array().unwrap();
+        assert!(routes.iter().any(|r| r["hub_url"] == path_route));
+        let chosen = mint(format!(r#"{{"hub_url":"{path_route}/"}}"#))
+            .await
+            .unwrap();
+        assert_eq!(chosen.status(), StatusCode::OK);
+        let body = to_bytes(chosen.into_body(), 64 * 1024).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let uri = payload["pairing_uri"].as_str().unwrap();
+        let parsed = offdesk_secure::pairing::PairingDescriptor::parse(uri).unwrap();
+        assert_eq!(parsed.endpoint.hub_url, path_route);
+        // Another Hub's prefix on the same host was never advertised
+        let other = r#"{"hub_url":"https://hk.relay.offdesk.cloud/h/11111111-2222-3333-4444-555555555555"}"#;
+        let other = mint(other.into()).await.unwrap();
+        assert_eq!(other.status(), StatusCode::BAD_REQUEST);
+
+        // 6. Active unused code rate limit kicks in at MAX_ACTIVE_PAIRING_CODES_PER_USER
+        // (two of them minted just above).
+        for _ in 0..MAX_ACTIVE_PAIRING_CODES_PER_USER - 2 {
             let res = app
                 .clone()
                 .oneshot(
