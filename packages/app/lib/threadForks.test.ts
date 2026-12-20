@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
+  EMPTY_THREAD_FORKS,
   foldedSideChats,
   forkChildRowClass,
+  mergeRunChildren,
   mergeSideChats,
   openSideChatCount,
   formatForkRowLabel,
@@ -176,5 +178,35 @@ describe("labels and classes", () => {
     expect(foldedSideChats(links, parents, "main").size).toBe(0);
     expect(foldedSideChats(links, parents, "c").size).toBe(0);
     expect(foldedSideChats(links, parents, "b").size).toBe(0);
+  });
+});
+
+describe("mergeRunChildren", () => {
+  const run = (over: Partial<AgentRunInfo>): AgentRunInfo => ({
+    id: "r", machine_id: "m", agent: "claude", cwd: "/", status: "working",
+    started_at_ms: 1, updated_at_ms: 1, ...over,
+  });
+  it("nests an agent another agent started under that agent's conversation", () => {
+    const runs = [
+      run({ id: "lead", terminal_id: "t-lead" }),
+      run({ id: "w1", terminal_id: "t-w1", parent_run_id: "lead", started_at_ms: 5 }),
+      run({ id: "w2", terminal_id: "t-w2", parent_run_id: "lead", ended_at_ms: 9 }),
+      run({ id: "orphan", terminal_id: "t-o", parent_run_id: "gone-run" }),
+      run({ id: "self", terminal_id: "t-lead", parent_run_id: "lead" }),
+    ];
+    const merged = mergeRunChildren(EMPTY_THREAD_FORKS, runs);
+    expect(merged.get("t-w1")).toEqual({ parentId: "t-lead", at: 5, kind: "branch", state: "active", fromRun: true });
+    expect(merged.get("t-w2")?.state).toBe("done");
+    expect(merged.has("t-o")).toBe(false);
+    expect(merged.has("t-lead")).toBe(false);
+  });
+  it("keeps a saved link or a Hub side chat over the run's parent", () => {
+    const links = new Map([["t-w1", { parentId: "t-other", kind: "branch" as const, state: "review" as const }]]);
+    const merged = mergeRunChildren(links, [
+      run({ id: "lead", terminal_id: "t-lead" }),
+      run({ id: "w1", terminal_id: "t-w1", parent_run_id: "lead" }),
+    ]);
+    expect(merged.get("t-w1")?.parentId).toBe("t-other");
+    expect(mergeRunChildren(links, [])).toBe(links);
   });
 });

@@ -1933,7 +1933,7 @@ export function PrecisionSidebar({
                 </FloatingMenuItem>
               ) : null}
 
-              {onUnnestThread && threadForks?.has(contextMenu.record.id) ? (
+              {onUnnestThread && threadForks?.has(contextMenu.record.id) && !threadForks.get(contextMenu.record.id)?.fromRun ? (
                 <FloatingMenuItem
                   data-testid="precision-context-unnest-thread"
                   onClick={() => {
