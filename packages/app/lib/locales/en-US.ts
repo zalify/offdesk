@@ -61,6 +61,8 @@ export const enUS: LocaleMessages = {
   "settings.accentTheme": "Accent Theme",
   "settings.terminalAlwaysDark": "Always use dark terminal surface",
   "settings.terminalAlwaysDarkHint": "Keep high-contrast dark terminal surface in Light mode",
+  "settings.sidebarHoverSwitch": "Hover to switch chats",
+  "settings.sidebarHoverSwitchHint": "Switch conversations or agents automatically when resting the pointer on sidebar rows",
   "settings.accent.monochrome": "Monochrome",
   "settings.accent.indigo": "Indigo",
   "settings.accent.blue": "Blue",

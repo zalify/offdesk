@@ -1,7 +1,11 @@
 import React from "react";
-import { Check, Globe, Monitor, Moon, Sun, Terminal } from "lucide-react";
+import { Check, Globe, Monitor, Moon, MousePointerClick, Sun, Terminal } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n, type LocalePreference, type MessageKey } from "@/lib/i18n";
+import {
+  useSidebarHoverPreferences,
+  writeSidebarHoverPreferences,
+} from "@/lib/sidebarHoverPreferences";
 import {
   CardFrame,
   CardFrameDescription,
@@ -132,6 +136,7 @@ export function PrecisionAppearancePanel({
   className,
 }: PrecisionAppearancePanelProps) {
   const { localePreference, setLocalePreference, t } = useI18n();
+  const { hoverSwitch } = useSidebarHoverPreferences();
 
   return (
     <CardFrame
@@ -300,6 +305,38 @@ export function PrecisionAppearancePanel({
             onCheckedChange={onTerminalDarkChange}
             aria-labelledby="precision-terminal-dark-label"
             data-testid="terminal-dark-toggle"
+          />
+        </div>
+
+        {/* Sidebar hover-to-switch toggle */}
+        <div className="flex items-center justify-between gap-3 border-t border-border-outline pt-3.5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span
+              aria-hidden="true"
+              className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-outline bg-background-secondary text-foreground"
+            >
+              <MousePointerClick size={14} strokeWidth={1.8} />
+            </span>
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span
+                id="precision-sidebar-hover-switch-label"
+                className="font-sans text-[13px] font-medium text-foreground"
+              >
+                {t("settings.sidebarHoverSwitch")}
+              </span>
+              <span className="font-sans text-xs text-foreground-muted">
+                {t("settings.sidebarHoverSwitchHint")}
+              </span>
+            </div>
+          </div>
+
+          <Switch
+            checked={hoverSwitch}
+            onCheckedChange={(checked) =>
+              writeSidebarHoverPreferences({ hoverSwitch: checked })
+            }
+            aria-labelledby="precision-sidebar-hover-switch-label"
+            data-testid="sidebar-hover-switch-toggle"
           />
         </div>
       </CardPanel>

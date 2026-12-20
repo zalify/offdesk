@@ -1,11 +1,19 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import {
+  createHoverDwellController,
+  isFineMousePointer,
+  useSidebarHoverPreferences,
+  type HoverDwellController,
+} from "@/lib/sidebarHoverPreferences";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
 import {
@@ -419,9 +427,70 @@ export function PrecisionSidebar({
     }));
   }, []);
 
+  const { hoverSwitch } = useSidebarHoverPreferences();
+  const hoverBlocked =
+    !hoverSwitch ||
+    Boolean(
+      contextMenu ||
+        renameTarget ||
+        switcherOpen ||
+        createMenuOpen ||
+        accentMenuOpen ||
+        newSpaceOpen ||
+        editingSpaceId ||
+        renameOrgOpen,
+    );
+  const hoverBlockedRef = useRef(hoverBlocked);
+  hoverBlockedRef.current = hoverBlocked;
+  const hoverDwellRef = useRef<HoverDwellController | null>(null);
+  if (!hoverDwellRef.current) {
+    hoverDwellRef.current = createHoverDwellController({
+      canSwitch: () => !hoverBlockedRef.current && isFineMousePointer(),
+    });
+  }
+  const scheduleHoverSwitch = useCallback(
+    (action: () => void, buttons: number) => {
+      hoverDwellRef.current?.schedule(action, { buttons });
+    },
+    [],
+  );
+  const cancelHoverSwitch = useCallback(() => {
+    hoverDwellRef.current?.cancel();
+  }, []);
+  const holdHoverSwitch = useCallback(() => {
+    hoverDwellRef.current?.hold();
+  }, []);
+  const releaseHoverHold = useCallback(() => {
+    if (hoverDwellRef.current?.isHeld()) {
+      hoverDwellRef.current.releaseHold();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (hoverBlocked) {
+      hoverDwellRef.current?.cancel();
+    }
+  }, [hoverBlocked]);
+
+  useEffect(() => () => hoverDwellRef.current?.cancel(), []);
+
+  // If a thread or agent vanishes from under a stationary pointer (e.g. deleted),
+  // hold hover-switching until the user actually moves the pointer again.
+  const prevThreadIdsRef = useRef<string[]>(regularThreads.map((r) => r.id));
+  useLayoutEffect(() => {
+    const nextIds = regularThreads.map((r) => r.id);
+    const nextSet = new Set(nextIds);
+    const removed = prevThreadIdsRef.current.some((id) => !nextSet.has(id));
+    prevThreadIdsRef.current = nextIds;
+    if (removed) holdHoverSwitch();
+  }, [regularThreads, holdHoverSwitch]);
+
   useEffect(() => {
     if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    const close = () => {
+      holdHoverSwitch();
+      setContextMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
@@ -433,7 +502,7 @@ export function PrecisionSidebar({
       window.removeEventListener("contextmenu", close);
       window.removeEventListener("keydown", onKey);
     };
-  }, [contextMenu]);
+  }, [contextMenu, holdHoverSwitch]);
 
   return (
     <>
@@ -978,6 +1047,8 @@ export function PrecisionSidebar({
             role="list"
             aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-agents-list"
+            onPointerMove={releaseHoverHold}
+            onMouseLeave={cancelHoverSwitch}
           >
             {onOpenPixelOffice ? (
               <NavRow
@@ -1038,6 +1109,12 @@ export function PrecisionSidebar({
                     data-active={isActive ? "true" : "false"}
                     data-testid={`precision-agent-${agent.id}`}
                     onClick={() => onSelectAgent(agent)}
+                    onMouseEnter={(e) => {
+                      if (!isActive) {
+                        scheduleHoverSwitch(() => onSelectAgent(agent), e.buttons);
+                      }
+                    }}
+                    onMouseLeave={cancelHoverSwitch}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -1109,6 +1186,8 @@ export function PrecisionSidebar({
             aria-label="Active threads"
             data-testid="precision-threads-list"
             data-thread-view={threadViewMode}
+            onPointerMove={releaseHoverHold}
+            onMouseLeave={cancelHoverSwitch}
           >
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
               <span className="font-sans text-xs font-medium text-foreground-muted">
@@ -1373,6 +1452,15 @@ export function PrecisionSidebar({
                                     data-active={isActive ? "true" : "false"}
                                     data-testid={`precision-thread-${record.ref}`}
                                     onClick={() => onSelectThread(record)}
+                                    onMouseEnter={(e) => {
+                                      if (!isActive) {
+                                        scheduleHoverSwitch(
+                                          () => onSelectThread(record),
+                                          e.buttons,
+                                        );
+                                      }
+                                    }}
+                                    onMouseLeave={cancelHoverSwitch}
                                     onContextMenu={(e) => {
                                       e.preventDefault();
                                       e.stopPropagation();
@@ -1475,6 +1563,15 @@ export function PrecisionSidebar({
                       data-active={isActive ? "true" : "false"}
                       data-testid={`precision-thread-${record.ref}`}
                       onClick={() => onSelectThread(record)}
+                      onMouseEnter={(e) => {
+                        if (!isActive) {
+                          scheduleHoverSwitch(
+                            () => onSelectThread(record),
+                            e.buttons,
+                          );
+                        }
+                      }}
+                      onMouseLeave={cancelHoverSwitch}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
