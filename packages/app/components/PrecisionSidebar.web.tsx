@@ -75,15 +75,19 @@ import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   EMPTY_THREAD_FORKS,
   canBranch,
-  FORK_GROUP_GAP_CLASS,
-  foldedSideChats,
-  forkChildRowClass,
-  formatForkRowLabel,
-  nestForkedThreads,
-  nestedOriginIds,
-  resolveThreadParents,
+  derivedThreadCount,
+  flatThreadList,
+  hiddenDoneThreads,
+  resolveThreadOrigins,
+  type ThreadListEntry,
   type ThreadForkMap,
 } from "@/lib/threadForks";
+import { useOdkUiStore } from "@/lib/odkUiStore";
+import {
+  SubtaskGroupRows,
+  ThreadOriginIcon,
+  ThreadOriginLine,
+} from "./PrecisionThreadLineage.web";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
 import {
   ActionChip,
@@ -185,10 +189,12 @@ export interface PrecisionSidebarProps {
   onOpenPixelOffice?: () => void;
   agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
-  /** Temporary engine-switch links (child → parent) used to nest chats. */
+  /** Where derived conversations came from (child → parent): side chats, subtasks, engine switches. */
   threadForks?: ThreadForkMap;
   activeThread: LocalAgentTaskRecord | null;
   regularThreads: readonly LocalAgentTaskRecord[];
+  /** Every conversation, outside this space too: names the one a derived conversation came from. */
+  allThreads?: readonly LocalAgentTaskRecord[];
   formatThreadRef: (record: LocalAgentTaskRecord) => string;
 
   onTriggerCommandPalette: () => void;
@@ -255,6 +261,7 @@ export function PrecisionSidebar({
   threadForks,
   activeThread,
   regularThreads,
+  allThreads,
   formatThreadRef,
   onTriggerCommandPalette,
   onSelectAgent,
@@ -407,31 +414,26 @@ export function PrecisionSidebar({
     () => sortThreadsByMode(scopedThreads, threadSortMode),
     [scopedThreads, threadSortMode],
   );
-  const threadParentById = useMemo(
-    () => resolveThreadParents(regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
-    [regularThreads, threadForks],
+  const threadOrigins = useMemo(
+    () => resolveThreadOrigins(allThreads ?? regularThreads, threadForks ?? EMPTY_THREAD_FORKS),
+    [allThreads, regularThreads, threadForks],
   );
-  // A side chat opened from another nested conversation says which one ("来自 …")
-  const threadOriginTitleById = useMemo(() => {
-    const origins = nestedOriginIds(threadForks ?? EMPTY_THREAD_FORKS, threadParentById);
-    const out = new Map<string, string>();
-    if (origins.size === 0) return out;
-    const byId = new Map(regularThreads.map((t) => [t.id, t] as const));
-    for (const [childId, parentId] of origins) {
-      const parent = byId.get(parentId);
-      if (parent) out.set(childId, cleanConversationTitle(parent.title));
-    }
-    return out;
-  }, [threadForks, threadParentById, regularThreads]);
-  // Done side chats fold away unless their conversation is the one open
-  const foldedThreadIds = useMemo(
-    () => foldedSideChats(threadForks ?? EMPTY_THREAD_FORKS, threadParentById, activeThread?.id),
-    [threadForks, threadParentById, activeThread?.id],
+  // A derived conversation names the one it came from, even when that one isn't listed here
+  const threadTitleById = useMemo(
+    () => new Map((allThreads ?? regularThreads).map((t) => [t.id, cleanConversationTitle(t.title)] as const)),
+    [allThreads, regularThreads],
+  );
+  // Done side chats and subtasks drop out of the list, unless one is the one open
+  const hiddenThreadIds = useMemo(
+    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThread?.id),
+    [threadForks, activeThread?.id],
   );
   const flatThreadEntries = useMemo(
-    () => nestForkedThreads(orderedFlatThreads, threadParentById, foldedThreadIds),
-    [orderedFlatThreads, threadParentById, foldedThreadIds],
+    () => flatThreadList(orderedFlatThreads, threadOrigins, hiddenThreadIds),
+    [orderedFlatThreads, threadOrigins, hiddenThreadIds],
   );
+  const subtaskGroupsExpanded = useOdkUiStore((s) => s.subtaskGroupsExpanded);
+  const setSubtaskGroupExpanded = useOdkUiStore((s) => s.setSubtaskGroupExpanded);
 
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
     setCollapsedProjects((prev) => ({
@@ -516,6 +518,121 @@ export function PrecisionSidebar({
       window.removeEventListener("keydown", onKey);
     };
   }, [contextMenu, holdHoverSwitch]);
+
+  const openThreadContextMenu = (record: LocalAgentTaskRecord, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ kind: "thread", x: e.clientX, y: e.clientY, record });
+  };
+
+  // Every conversation is a top-level row; a derived one says where it came from above its title
+  const renderThreadEntries = (entries: readonly ThreadListEntry[], rowClassName?: string) =>
+    entries.map((entry) => {
+      if (entry.type === "subtasks") {
+        const { group } = entry;
+        const expanded =
+          subtaskGroupsExpanded[group.parentId] ??
+          group.records.some((r) => r.id === activeThread?.id);
+        return (
+          <SubtaskGroupRows
+            key={`subtasks:${group.parentId}`}
+            group={group}
+            origins={threadOrigins}
+            parentTitle={threadTitleById.get(group.parentId)}
+            expanded={expanded}
+            onToggle={() => setSubtaskGroupExpanded(group.parentId, !expanded)}
+            activeThreadId={activeThread?.id}
+            onSelectThread={onSelectThread}
+            onThreadContextMenu={openThreadContextMenu}
+            liveActivityById={threadLiveActivityById}
+            ageLabel={formatThreadActivityAge(group.latest.updatedAt, nowMs, isZh)}
+            isZh={isZh}
+            className={rowClassName}
+          />
+        );
+      }
+      const { record } = entry;
+      const isActive = activeThread?.id === record.id;
+      const linkedRef = record.cloudBinding?.cloudRef ?? null;
+      const cleanTitle = cleanConversationTitle(record.title);
+      const origin = threadOrigins.get(record.id) ?? null;
+      const sideChat = origin?.link?.kind === "branch" ? origin.link : null;
+      const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
+      const liveActivity = threadLiveActivityById?.get(record.id) ?? null;
+      const derivedCount = derivedThreadCount(record.id, threadOrigins);
+      const ageLabel = formatThreadActivityAge(record.updatedAt, nowMs, isZh);
+      return (
+        <NavRow
+          key={record.id}
+          role="listitem"
+          active={isActive}
+          className={cn(
+            "text-[13px]",
+            rowClassName,
+            (ownerAgent || liveActivity || origin || derivedCount > 0) && "h-auto py-1.5",
+          )}
+          data-active={isActive ? "true" : "false"}
+          data-testid={`precision-thread-${record.ref}`}
+          onClick={() => onSelectThread(record)}
+          onMouseEnter={(e) => {
+            if (!isActive) {
+              scheduleHoverSwitch(() => onSelectThread(record), e.buttons);
+            }
+          }}
+          onMouseLeave={cancelHoverSwitch}
+          onContextMenu={(e) => openThreadContextMenu(record, e)}
+          title={
+            ownerAgent
+              ? `${ownerAgent.name} · ${cleanTitle}`
+              : linkedRef
+                ? `${linkedRef} · ${cleanTitle}`
+                : cleanTitle
+          }
+          leading={<ThreadOriginIcon record={record} origin={origin} />}
+          trailing={
+            sideChat?.state === "review" ? (
+              <Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">
+                {isZh ? "等你" : "You"}
+              </Badge>
+            ) : ageLabel ? (
+              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
+                {ageLabel}
+              </span>
+            ) : undefined
+          }
+        >
+          <span className="flex min-w-0 flex-1 flex-col">
+            {origin ? (
+              <ThreadOriginLine
+                origin={origin}
+                parentTitle={threadTitleById.get(origin.parentId)}
+                isZh={isZh}
+              />
+            ) : null}
+            <span className="flex min-w-0 items-center gap-1.5">
+              {linkedRef && !cleanTitle.toUpperCase().startsWith(linkedRef.toUpperCase()) ? (
+                <span
+                  className={cn(
+                    "shrink-0 font-mono text-[11px] font-medium",
+                    isActive ? "text-brand" : "text-foreground-muted",
+                  )}
+                >
+                  {linkedRef}
+                </span>
+              ) : null}
+              <span className="min-w-0 flex-1 truncate">{cleanTitle}</span>
+            </span>
+            <SidebarThreadMetaRow
+              ownerAgent={ownerAgent}
+              liveActivity={liveActivity}
+              derivedCount={derivedCount}
+              isZh={isZh}
+              testId={`precision-thread-agent-${record.ref}`}
+            />
+          </span>
+        </NavRow>
+      );
+    });
 
   return (
     <>
@@ -1432,118 +1549,10 @@ export function PrecisionSidebar({
                                 </div>
                               ) : null}
 
-                              {nestForkedThreads(wt.threads, threadParentById, foldedThreadIds).map(({ record: record, depth, isLastChild, gapBefore }) => {
-                                const isActive = activeThread?.id === record.id;
-                                const linkedRef =
-                                  record.cloudBinding?.cloudRef ?? null;
-                                const agentBrand = resolveConversationAgent(record);
-                                const cleanTitle = cleanConversationTitle(record.title);
-                                const isFork = depth === 1;
-                                const forkLink = isFork ? threadForks?.get(record.id) : undefined;
-                                // A side chat shows its own short title; its type is the icon
-                                const sideChat = forkLink?.kind === "branch" ? forkLink : null;
-                                const forkLabel = isFork && !sideChat ? formatForkRowLabel(record, isZh, forkLink) : null;
-                                const ownerAgent =
-                                  agentByTerminalId?.get(record.id) ?? null;
-                                const liveActivity =
-                                  threadLiveActivityById?.get(record.id) ?? null;
-                                const ageLabel = formatThreadActivityAge(
-                                  record.updatedAt,
-                                  nowMs,
-                                  isZh,
-                                );
-                                return (
-                                  <NavRow
-                                    key={record.id}
-                                    role="listitem"
-                                    active={isActive}
-                                    className={cn(
-                                      "px-2 text-[13px]",
-                                      (ownerAgent || liveActivity) && "h-auto py-1.5",
-                                      isFork ? forkChildRowClass(isLastChild, isActive) : gapBefore && FORK_GROUP_GAP_CLASS,
-                                    )}
-                                    data-active={isActive ? "true" : "false"}
-                                    data-testid={`precision-thread-${record.ref}`}
-                                    onClick={() => onSelectThread(record)}
-                                    onMouseEnter={(e) => {
-                                      if (!isActive) {
-                                        scheduleHoverSwitch(
-                                          () => onSelectThread(record),
-                                          e.buttons,
-                                        );
-                                      }
-                                    }}
-                                    onMouseLeave={cancelHoverSwitch}
-                                    onContextMenu={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      setContextMenu({
-                                        kind: "thread",
-                                        x: e.clientX,
-                                        y: e.clientY,
-                                        record,
-                                      });
-                                    }}
-                                    title={
-                                      ownerAgent
-                                        ? `${ownerAgent.name} · ${cleanTitle}`
-                                        : linkedRef
-                                          ? `${linkedRef} · ${cleanTitle}`
-                                          : cleanTitle
-                                    }
-                                    leading={
-                                      sideChat ? (<GitBranch size={14} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />) : (<ConversationAgentLogo
-                                        agent={agentBrand}
-                                        size={14}
-                                      />)
-                                    }
-                                    trailing={
-                                      sideChat?.state === "review" ? (
-<Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">{isZh ? "等你" : "You"}</Badge>
-) : ageLabel ? (
-                                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
-                                          {ageLabel}
-                                        </span>
-                                      ) : undefined
-                                    }
-                                  >
-                                    <span className="flex min-w-0 flex-1 flex-col">
-                                      <span className="flex min-w-0 items-center gap-1.5">
-                                        {!isFork &&
-                                        linkedRef &&
-                                        !cleanTitle
-                                          .toUpperCase()
-                                          .startsWith(linkedRef.toUpperCase()) ? (
-                                          <span
-                                            className={cn(
-                                              "shrink-0 font-mono text-[11px] font-medium",
-                                              isActive
-                                                ? "text-brand"
-                                                : "text-foreground-muted",
-                                            )}
-                                          >
-                                            {linkedRef}
-                                          </span>
-                                        ) : null}
-                                        <span className="min-w-0 flex-1 truncate">
-                                          {forkLabel ?? cleanTitle}
-                                        </span>
-                                      </span>
-                                      {isFork && threadOriginTitleById.has(record.id) ? (
-                                        <span className="truncate text-[11px] text-foreground-muted" data-testid="precision-thread-origin">
-                                          {isZh ? "来自 " : "From "}
-                                          {threadOriginTitleById.get(record.id)}
-                                        </span>
-                                      ) : null}
-                                      <SidebarThreadMetaRow
-                                        ownerAgent={isFork ? null : ownerAgent}
-                                        liveActivity={liveActivity}
-                                        testId={`precision-thread-agent-${record.ref}`}
-                                      />
-                                    </span>
-                                  </NavRow>
-                                );
-                              })}
+                              {renderThreadEntries(
+                                flatThreadList(wt.threads, threadOrigins, hiddenThreadIds),
+                                "px-2",
+                              )}
                             </div>
                           ))}
                         </div>
@@ -1551,111 +1560,7 @@ export function PrecisionSidebar({
                     </div>
                   );
                 })
-              : flatThreadEntries.map(({ record: record, depth, isLastChild, gapBefore }) => {
-                  const isActive = activeThread?.id === record.id;
-                  const linkedRef = record.cloudBinding?.cloudRef ?? null;
-                  const agentBrand = resolveConversationAgent(record);
-                  const cleanTitle = cleanConversationTitle(record.title);
-                  const isFork = depth === 1;
-                  const forkLink = isFork ? threadForks?.get(record.id) : undefined;
-                  // A side chat shows its own short title; its type is the icon
-                  const sideChat = forkLink?.kind === "branch" ? forkLink : null;
-                  const forkLabel = isFork && !sideChat ? formatForkRowLabel(record, isZh, forkLink) : null;
-                  const ownerAgent = agentByTerminalId?.get(record.id) ?? null;
-                  const liveActivity =
-                    threadLiveActivityById?.get(record.id) ?? null;
-                  const ageLabel = formatThreadActivityAge(
-                    record.updatedAt,
-                    nowMs,
-                    isZh,
-                  );
-                  return (
-                    <NavRow
-                      key={record.id}
-                      role="listitem"
-                      active={isActive}
-                      className={cn(
-                        "text-[13px]",
-                        (ownerAgent || liveActivity) && "h-auto py-1.5",
-                        isFork ? forkChildRowClass(isLastChild, isActive) : gapBefore && FORK_GROUP_GAP_CLASS,
-                      )}
-                      data-active={isActive ? "true" : "false"}
-                      data-testid={`precision-thread-${record.ref}`}
-                      onClick={() => onSelectThread(record)}
-                      onMouseEnter={(e) => {
-                        if (!isActive) {
-                          scheduleHoverSwitch(
-                            () => onSelectThread(record),
-                            e.buttons,
-                          );
-                        }
-                      }}
-                      onMouseLeave={cancelHoverSwitch}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setContextMenu({
-                          kind: "thread",
-                          x: e.clientX,
-                          y: e.clientY,
-                          record,
-                        });
-                      }}
-                      title={
-                        ownerAgent
-                          ? `${ownerAgent.name} · ${cleanTitle}`
-                          : linkedRef
-                            ? `${linkedRef} · ${cleanTitle}`
-                            : cleanTitle
-                      }
-                      leading={
-                        sideChat ? (<GitBranch size={14} strokeWidth={1.8} className="shrink-0 text-foreground-muted" />) : (<ConversationAgentLogo agent={agentBrand} size={14} />)
-                      }
-                      trailing={
-                        sideChat?.state === "review" ? (
-<Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">{isZh ? "等你" : "You"}</Badge>
-) : ageLabel ? (
-                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
-                            {ageLabel}
-                          </span>
-                        ) : undefined
-                      }
-                    >
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          {!isFork &&
-                          linkedRef &&
-                          !cleanTitle
-                            .toUpperCase()
-                            .startsWith(linkedRef.toUpperCase()) ? (
-                            <span
-                              className={cn(
-                                "shrink-0 font-mono text-[11px] font-medium",
-                                isActive ? "text-brand" : "text-foreground-muted",
-                              )}
-                            >
-                              {linkedRef}
-                            </span>
-                          ) : null}
-                          <span className="min-w-0 flex-1 truncate">
-                            {forkLabel ?? cleanTitle}
-                          </span>
-                        </span>
-                        {isFork && threadOriginTitleById.has(record.id) ? (
-                          <span className="truncate text-[11px] text-foreground-muted" data-testid="precision-thread-origin">
-                            {isZh ? "来自 " : "From "}
-                            {threadOriginTitleById.get(record.id)}
-                          </span>
-                        ) : null}
-                        <SidebarThreadMetaRow
-                          ownerAgent={isFork ? null : ownerAgent}
-                          liveActivity={liveActivity}
-                          testId={`precision-thread-agent-${record.ref}`}
-                        />
-                      </span>
-                    </NavRow>
-                  );
-                })}
+              : renderThreadEntries(flatThreadEntries)}
           </div>
         ) : (
           <div className="min-h-0 flex-1" />

@@ -40,6 +40,8 @@ export interface PrecisionLiveChatHeaderProps {
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   /** 支线对话: branch this conversation into a side chat nested under it. */
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** `⑂ 派生 N`: the conversations started from this one. */
+  derivedChip?: React.ReactNode;
 }
 
 const DOT_TONE: Record<string, StatusDotTone> = {
@@ -66,6 +68,7 @@ export function PrecisionLiveChatHeader({
   onHandoffThread,
   onSwitchThreadRuntime,
   onBranchThread,
+  derivedChip,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -301,6 +304,8 @@ export function PrecisionLiveChatHeader({
             className="inline-flex shrink-0 items-center gap-1.5"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
+            {derivedChip}
+
             {activeThread && onBranchThread && canBranch(activeThread) ? (
               <Button
                 variant="outline"

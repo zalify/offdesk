@@ -61,9 +61,12 @@ import {
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
+  derivedThreadCount,
+  derivedThreadTree,
   mergeRunChildren,
   mergeSideChats,
   openSideChatCount,
+  resolveThreadOrigins,
   removeThreadForkLink,
   saveThreadForkLink,
   stripRuntimeSuffix,
@@ -182,6 +185,7 @@ import {
   PrecisionConnectionDialog,
 } from "./PrecisionConnectionDialog.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
+import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
 import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
 import { PrecisionNewTaskDialog } from "./PrecisionNewTaskDialog.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -547,6 +551,10 @@ export function PrecisionLiveBridge({
   const threadForks = useMemo(
     () => mergeRunChildren(mergeSideChats(threadForkLinks, hubSnapshot?.side_chats), hubSnapshot?.agent_runs),
     [threadForkLinks, hubSnapshot?.side_chats, hubSnapshot?.agent_runs],
+  );
+  const threadOrigins = useMemo(
+    () => resolveThreadOrigins(records, threadForks),
+    [records, threadForks],
   );
 
   // Space invitations waiting for this person (Settings → Space 邀请, and a dot on Settings)
@@ -2298,6 +2306,22 @@ export function PrecisionLiveBridge({
         activeThread && activeSideChat?.kind === "branch" && activeSideChat.state === "review"
           ? activeSideChat
           : null;
+      // Where this conversation came from (one level up) and what came from it
+      const activeOrigin = activeThread ? (threadOrigins.get(activeThread.id) ?? null) : null;
+      const originParent = activeOrigin
+        ? (records.find((r) => r.id === activeOrigin.parentId) ?? null)
+        : null;
+      const derivedCount = activeThread ? derivedThreadCount(activeThread.id, threadOrigins) : 0;
+      const openRelatedThread = (record: LocalAgentTaskRecord) => setActiveThreadId(record.id);
+      const derivedChip =
+        activeThread && derivedCount > 0 ? (
+          <DerivedThreadsChip
+            count={derivedCount}
+            nodes={derivedThreadTree(activeThread.id, records, threadOrigins)}
+            isZh={isZh}
+            onOpenThread={openRelatedThread}
+          />
+        ) : null;
 
       return (
         <div
@@ -2317,6 +2341,7 @@ export function PrecisionLiveBridge({
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
+            derivedChip={derivedChip}
             onBranchThread={(record) => {
               void handleBranchThread(record).catch((err) =>
                 showNotice(err instanceof Error ? err.message : String(err)),
@@ -2331,6 +2356,18 @@ export function PrecisionLiveBridge({
                 "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
             )}
           >
+            {activeThread && (activeOrigin || (hideHeader && derivedChip)) ? (
+              <ThreadOriginBar
+                origin={activeOrigin}
+                parent={originParent}
+                parentTitle={
+                  originParent ? cleanConversationTitle(originParent.title) : null
+                }
+                isZh={isZh}
+                onOpenParent={openRelatedThread}
+                trailing={hideHeader ? derivedChip : undefined}
+              />
+            ) : null}
             {activeThread && sideChatInReview ? (
               <div className="shrink-0 px-3 pt-3">
                 <NoticeBanner
@@ -2546,6 +2583,9 @@ export function PrecisionLiveBridge({
       steerQueuedItem,
       transcriptLoadingId,
       threadForks,
+      threadOrigins,
+      records,
+      setActiveThreadId,
       transcriptsByThread,
       usageByThread,
       waitingRunsMap,

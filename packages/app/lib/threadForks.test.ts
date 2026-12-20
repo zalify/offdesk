@@ -2,17 +2,23 @@ import { describe, expect, it } from "vitest";
 import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   EMPTY_THREAD_FORKS,
-  foldedSideChats,
-  forkChildRowClass,
+  derivedThreadCount,
+  derivedThreadStatus,
+  derivedThreadTree,
+  flatThreadList,
+  formatDerivedThreadStatus,
+  formatSubtaskGroupTitle,
+  formatThreadOriginKind,
+  hiddenDoneThreads,
   mergeRunChildren,
-  nestedOriginIds,
   mergeSideChats,
   openSideChatCount,
-  formatForkRowLabel,
-  nestForkedThreads,
   parseThreadForkSettings,
-  resolveThreadParents,
+  resolveThreadOrigins,
   stripRuntimeSuffix,
+  threadOriginKind,
+  type ThreadForkLink,
+  type ThreadListEntry,
 } from "./threadForks";
 
 function rec(
@@ -48,17 +54,17 @@ describe("parseThreadForkSettings", () => {
   });
 });
 
-describe("resolveThreadParents", () => {
-  it("uses explicit Hub links and collapses chains to the root", () => {
+describe("resolveThreadOrigins", () => {
+  it("gives each conversation its direct parent only, never the whole chain", () => {
     const threads = [rec("p", "OFF-179 设计", 1), rec("a", "x", 2), rec("b", "y", 3)];
-    const forks = new Map([
+    const forks = new Map<string, ThreadForkLink>([
       ["a", { parentId: "p" }],
-      ["b", { parentId: "a" }],
+      ["b", { parentId: "a", kind: "branch" }],
     ]);
-    const parents = resolveThreadParents(threads, forks);
-    expect(parents.get("a")).toBe("p");
-    expect(parents.get("b")).toBe("p");
-    expect(parents.has("p")).toBe(false);
+    const origins = resolveThreadOrigins(threads, forks);
+    expect(origins.get("a")).toMatchObject({ parentId: "p", kind: "switch" });
+    expect(origins.get("b")).toMatchObject({ parentId: "a", kind: "branch" });
+    expect(origins.has("p")).toBe(false);
   });
 
   it("falls back to the ` (Engine)` title suffix for forks saved before links", () => {
@@ -67,89 +73,106 @@ describe("resolveThreadParents", () => {
       rec("fork1", "OFF-179 设计 Bot (Claude Code)", 2),
       rec("other", "Unrelated (Codex)", 3, 3, "codex"),
     ];
-    const parents = resolveThreadParents(threads, new Map());
-    expect(parents.get("fork1")).toBe("orig");
-    expect(parents.has("other")).toBe(false);
-  });
-
-  it("ignores links whose parent is gone", () => {
-    const threads = [rec("a", "x", 2)];
-    const parents = resolveThreadParents(threads, new Map([["a", { parentId: "gone" }]]));
-    expect(parents.size).toBe(0);
-  });
-});
-
-describe("nestForkedThreads", () => {
-  it("puts forks under their parent at the family's highest position", () => {
-    const ordered = [
-      rec("fork", "t (Claude Code)", 3),
-      rec("x", "x", 2),
-      rec("p", "t", 1),
-    ];
-    const rows = nestForkedThreads(ordered, new Map([["fork", "p"]]));
-    expect(rows.map((r) => [r.record.id, r.depth, r.isLastChild])).toEqual([
-      ["p", 0, false],
-      ["fork", 1, true],
-      ["x", 0, false],
-    ]);
-  });
-
-  it("spaces a family apart from its neighbours", () => {
-    const ordered = [rec("y", "y", 4), rec("fork", "t (Codex)", 3), rec("p", "t", 2), rec("x", "x", 1)];
-    const rows = nestForkedThreads(ordered, new Map([["fork", "p"]]));
-    expect(rows.map((r) => [r.record.id, !!r.gapBefore])).toEqual([
-      ["y", false],
-      ["p", true],
-      ["fork", false],
-      ["x", true],
-    ]);
-  });
-
-  it("keeps a fork top-level when its parent is not in the list", () => {
-    const rows = nestForkedThreads([rec("fork", "t", 1)], new Map([["fork", "p"]]));
-    expect(rows).toEqual([
-      { record: expect.objectContaining({ id: "fork" }), depth: 0, isLastChild: false, gapBefore: false },
-    ]);
-  });
-});
-
-describe("labels and classes", () => {
-  it("labels forks by engine and strips the suffix", () => {
+    const origins = resolveThreadOrigins(threads, new Map());
+    expect(origins.get("fork1")).toEqual({ parentId: "orig", kind: "switch" });
+    expect(origins.has("other")).toBe(false);
     expect(stripRuntimeSuffix("✳ OFF-1 Fix (Codex)")).toBe("OFF-1 Fix");
-    expect(formatForkRowLabel({ title: "a (Codex)", agentKind: "claude" }, true)).toBe(
-      "Codex · 临时切换",
-    );
-    expect(formatForkRowLabel({ title: "a", agentKind: "claude" }, false)).toBe(
-      "Claude Code · temporary switch",
-    );
   });
 
-  it("stops the guide line midway on the last child", () => {
-    expect(forkChildRowClass(true)).toContain("before:h-[calc(50%+8px)]");
-    expect(forkChildRowClass(false)).toContain("before:bottom-0");
+  it("keeps the origin when the parent is gone, so the row can still say what it is", () => {
+    const origins = resolveThreadOrigins([rec("a", "x", 2)], new Map([["a", { parentId: "gone" }]]));
+    expect(origins.get("a")?.parentId).toBe("gone");
   });
-  it("side chats keep their kind and are labelled 支线对话", () => {
-    const links = parseThreadForkSettings({
-      "thread.fork.side": JSON.stringify({ parentId: "main", agent: "claude", kind: "branch" }),
-      "thread.fork.sw": JSON.stringify({ parentId: "main", agent: "codex" }),
-      "thread.fork.gone": "",
-    });
-    expect(links.get("side")?.kind).toBe("branch");
-    expect(links.get("sw")?.kind).toBeUndefined();
-    expect(links.has("gone")).toBe(false);
-    expect(formatForkRowLabel(rec("side", "主对话 · 支线", 2), true, links.get("side"))).toBe("支线对话");
-    expect(formatForkRowLabel(rec("side", "x", 2), false, links.get("side"))).toBe("Side chat");
-    expect(formatForkRowLabel(rec("sw", "主对话", 2, 2, "codex"), true, links.get("sw"))).toBe("Codex · 临时切换");
-    // Nests under its parent like a switch does
-    const threads = [rec("main", "主对话", 1), rec("side", "主对话 · 支线", 2)];
-    const parents = resolveThreadParents(threads, links);
-    expect(parents.get("side")).toBe("main");
-    expect(nestForkedThreads(threads, parents).map((e) => [e.record.id, e.depth])).toEqual([
-      ["main", 0],
-      ["side", 1],
+
+  it("ignores links to itself", () => {
+    const origins = resolveThreadOrigins([rec("a", "x", 2)], new Map([["a", { parentId: "a" }]]));
+    expect(origins.size).toBe(0);
+  });
+});
+
+describe("origin kinds", () => {
+  it("tells subtasks, side chats and engine switches apart", () => {
+    expect(threadOriginKind({ parentId: "p", kind: "branch", fromRun: true })).toBe("subtask");
+    expect(threadOriginKind({ parentId: "p", kind: "branch" })).toBe("branch");
+    expect(threadOriginKind({ parentId: "p" })).toBe("switch");
+    expect(threadOriginKind(null)).toBe("switch");
+    expect(formatThreadOriginKind("subtask", true)).toBe("子任务");
+    expect(formatThreadOriginKind("subtask", false)).toBe("Subtask");
+    expect(formatThreadOriginKind("branch", true)).toBe("支线");
+    expect(formatThreadOriginKind("branch", false)).toBe("Side chat");
+    expect(formatThreadOriginKind("switch", true)).toBe("临时切换");
+    expect(formatThreadOriginKind("switch", false)).toBe("Switched engine");
+  });
+
+  it("reads where a derived conversation stands", () => {
+    expect(derivedThreadStatus({ parentId: "p", kind: "branch", state: "done" })).toBe("done");
+    expect(derivedThreadStatus({ parentId: "p", kind: "branch", state: "review" })).toBe("needs-you");
+    expect(derivedThreadStatus({ parentId: "p", kind: "branch", fromRun: true, runStatus: "waiting" })).toBe("needs-you");
+    expect(derivedThreadStatus({ parentId: "p", kind: "branch", fromRun: true, runStatus: "working" })).toBe("running");
+    expect(derivedThreadStatus(undefined)).toBe("running");
+    expect(formatDerivedThreadStatus("needs-you", true)).toBe("等你回复");
+    expect(formatDerivedThreadStatus("done", false)).toBe("Done");
+  });
+});
+
+const ids = (entries: ThreadListEntry[]) =>
+  entries.map((e) => (e.type === "thread" ? e.record.id : `group:${e.group.parentId}`));
+
+describe("flatThreadList", () => {
+  it("keeps every conversation top-level in the given order", () => {
+    const ordered = [rec("fork", "t (Claude Code)", 3), rec("x", "x", 2), rec("p", "t", 1)];
+    const origins = resolveThreadOrigins(ordered, new Map([["fork", { parentId: "p" }]]));
+    expect(ids(flatThreadList(ordered, origins))).toEqual(["fork", "x", "p"]);
+  });
+
+  it("leaves out hidden conversations", () => {
+    const ordered = [rec("a", "a", 2), rec("b", "b", 1)];
+    expect(ids(flatThreadList(ordered, new Map(), new Set(["a"])))).toEqual(["b"]);
+  });
+
+  it("folds three or more subtasks of one conversation into a row where the first of them is", () => {
+    const forks = new Map<string, ThreadForkLink>([
+      ["w1", { parentId: "lead", kind: "branch", state: "active", fromRun: true, runStatus: "working" }],
+      ["w2", { parentId: "lead", kind: "branch", state: "active", fromRun: true, runStatus: "waiting" }],
+      ["w3", { parentId: "lead", kind: "branch", state: "active", fromRun: true, runStatus: "idle" }],
+      ["mine", { parentId: "lead", kind: "branch", state: "active" }],
+      ["sw", { parentId: "lead" }],
     ]);
+    const ordered = [
+      rec("x", "x", 1, 90),
+      rec("w2", "w2", 2, 80),
+      rec("mine", "mine", 3, 70),
+      rec("w1", "w1", 4, 95),
+      rec("sw", "sw", 5, 60),
+      rec("w3", "w3", 6, 50),
+      rec("lead", "lead", 7, 40),
+    ];
+    const entries = flatThreadList(ordered, resolveThreadOrigins(ordered, forks));
+    expect(ids(entries)).toEqual(["x", "group:lead", "mine", "sw", "lead"]);
+    const group = entries.find((e) => e.type === "subtasks");
+    if (group?.type !== "subtasks") throw new Error("no group");
+    expect(group.group.records.map((r) => r.id)).toEqual(["w2", "w1", "w3"]);
+    expect(group.group.running).toBe(2);
+    expect(group.group.latest.id).toBe("w1");
+    expect(formatSubtaskGroupTitle(group.group, true)).toBe("3 个子任务 · 2 进行中");
+    expect(formatSubtaskGroupTitle(group.group, false)).toBe("3 subtasks · 2 running");
+    expect(formatSubtaskGroupTitle({ ...group.group, running: 0 }, true)).toBe("3 个子任务");
   });
-  it("the Hub's side chats carry their state, and done ones fold away outside their family", () => {
+
+  it("keeps two subtasks, or three once a done one is hidden, as their own rows", () => {
+    const sub = (state: "active" | "done"): ThreadForkLink => ({
+      parentId: "lead", kind: "branch", state, fromRun: true, runStatus: "working",
+    });
+    const forks = new Map([["w1", sub("active")], ["w2", sub("active")], ["w3", sub("done")]]);
+    const ordered = [rec("w1", "w1", 1), rec("w2", "w2", 2), rec("w3", "w3", 3), rec("lead", "lead", 4)];
+    const origins = resolveThreadOrigins(ordered, forks);
+    expect(ids(flatThreadList(ordered, origins, hiddenDoneThreads(forks, null)))).toEqual(["w1", "w2", "lead"]);
+    expect(ids(flatThreadList(ordered, origins))).toEqual(["group:lead", "lead"]);
+  });
+});
+
+describe("hiddenDoneThreads", () => {
+  it("hides done side chats and subtasks everywhere but when one is open", () => {
     const settings = parseThreadForkSettings({
       "thread.fork.sw": JSON.stringify({ parentId: "main", agent: "codex" }),
       "thread.fork.a": JSON.stringify({ parentId: "main", agent: "claude", kind: "branch" }),
@@ -166,19 +189,57 @@ describe("labels and classes", () => {
     expect(links.has("loop")).toBe(false);
     expect(mergeSideChats(settings, undefined)).toBe(settings);
     expect(openSideChatCount(links, "main")).toBe(2);
-    expect(formatForkRowLabel(rec("a", "x", 2), true, links.get("a"))).toBe("支线 · 等你确认");
-    expect(formatForkRowLabel(rec("b", "x", 2), true, links.get("b"))).toBe("支线 · 已完成");
 
-    const threads = [rec("main", "主对话", 1), rec("a", "a", 2), rec("b", "b", 3), rec("c", "c", 4), rec("other", "其他", 5)];
-    const parents = resolveThreadParents(threads, links);
-    // Somewhere else: the done one folds away
-    expect([...foldedSideChats(links, parents, "other")]).toEqual(["b"]);
-    expect(nestForkedThreads(threads, parents, foldedSideChats(links, parents, "other")).map((e) => e.record.id))
-      .toEqual(["main", "a", "c", "other"]);
-    // In its conversation, or in one of its side chats, or in it: it shows
-    expect(foldedSideChats(links, parents, "main").size).toBe(0);
-    expect(foldedSideChats(links, parents, "c").size).toBe(0);
-    expect(foldedSideChats(links, parents, "b").size).toBe(0);
+    // Not tied to the family any more: open the parent and it still stays hidden
+    expect([...hiddenDoneThreads(links, "main")]).toEqual(["b"]);
+    expect([...hiddenDoneThreads(links, "other")]).toEqual(["b"]);
+    expect(hiddenDoneThreads(links, "b").size).toBe(0);
+  });
+});
+
+describe("derived conversations", () => {
+  it("lists what came from a conversation as a tree, done ones included, three levels deep", () => {
+    const forks = new Map<string, ThreadForkLink>([
+      ["sw", { parentId: "root" }],
+      ["r1", { parentId: "root", kind: "branch", fromRun: true, state: "active", runStatus: "working" }],
+      ["side", { parentId: "r1", kind: "branch", state: "review" }],
+      ["deep", { parentId: "side", kind: "branch" }],
+      ["deeper", { parentId: "deep", kind: "branch" }],
+      ["r2", { parentId: "root", kind: "branch", fromRun: true, state: "done" }],
+      ["elsewhere", { parentId: "other", kind: "branch" }],
+    ]);
+    const threads = [
+      rec("root", "root", 1),
+      rec("r2", "r2", 6),
+      rec("sw", "sw", 2),
+      rec("r1", "r1", 3),
+      rec("side", "side", 4),
+      rec("deep", "deep", 5),
+      rec("deeper", "deeper", 7),
+      rec("elsewhere", "elsewhere", 8),
+    ];
+    const origins = resolveThreadOrigins(threads, forks);
+    expect(derivedThreadCount("root", origins)).toBe(3);
+    expect(derivedThreadCount("r1", origins)).toBe(1);
+    expect(derivedThreadCount("sw", origins)).toBe(0);
+    const tree = derivedThreadTree("root", threads, origins);
+    expect(tree.map((n) => [n.record.id, n.depth, n.origin.kind])).toEqual([
+      ["sw", 1, "switch"],
+      ["r1", 1, "subtask"],
+      ["side", 2, "branch"],
+      ["deep", 3, "branch"],
+      ["r2", 1, "subtask"],
+    ]);
+    expect(derivedThreadStatus(tree[4].origin.link)).toBe("done");
+  });
+
+  it("does not loop on a cycle", () => {
+    const forks = new Map<string, ThreadForkLink>([
+      ["a", { parentId: "b" }],
+      ["b", { parentId: "a" }],
+    ]);
+    const threads = [rec("a", "a", 1), rec("b", "b", 2)];
+    expect(derivedThreadTree("a", threads, resolveThreadOrigins(threads, forks)).map((n) => n.record.id)).toEqual(["b"]);
   });
 });
 
@@ -196,7 +257,9 @@ describe("mergeRunChildren", () => {
       run({ id: "self", terminal_id: "t-lead", parent_run_id: "lead" }),
     ];
     const merged = mergeRunChildren(EMPTY_THREAD_FORKS, runs);
-    expect(merged.get("t-w1")).toEqual({ parentId: "t-lead", at: 5, kind: "branch", state: "active", fromRun: true });
+    expect(merged.get("t-w1")).toEqual({
+      parentId: "t-lead", at: 5, kind: "branch", state: "active", fromRun: true, runStatus: "working",
+    });
     expect(merged.get("t-w2")?.state).toBe("done");
     expect(merged.has("t-o")).toBe(false);
     expect(merged.has("t-lead")).toBe(false);
@@ -209,17 +272,5 @@ describe("mergeRunChildren", () => {
     ]);
     expect(merged.get("t-w1")?.parentId).toBe("t-other");
     expect(mergeRunChildren(links, [])).toBe(links);
-  });
-});
-
-describe("nestedOriginIds", () => {
-  it("names the parent of a side chat opened from another nested conversation", () => {
-    const forks = new Map([
-      ["me", { parentId: "root" }],
-      ["worker", { parentId: "me", kind: "branch" as const }],
-      ["deeper", { parentId: "worker", kind: "branch" as const }],
-    ]);
-    const roots = new Map([["me", "root"], ["worker", "root"], ["deeper", "root"]]);
-    expect(nestedOriginIds(forks, roots)).toEqual(new Map([["worker", "me"], ["deeper", "worker"]]));
   });
 });

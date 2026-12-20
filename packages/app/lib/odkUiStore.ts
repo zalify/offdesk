@@ -84,6 +84,12 @@ export interface OdkUiState {
   focusedDocTarget: FocusedDocTarget | null;
   focusedWorkItemNumber: number | null;
   composerDraftsByThread: Record<string, string>;
+  /**
+   * Folded subtask rows in the conversation list, by the conversation that started them:
+   * opened (`true`) or closed (`false`) by hand. Unset follows whether the open
+   * conversation is one of them.
+   */
+  subtaskGroupsExpanded: Record<string, boolean>;
 
   // ── Global Dialogs & Overlays ─────────────────────────────────────────
   newChatOpen: boolean;
@@ -117,6 +123,7 @@ export interface OdkUiState {
     threadKey: string,
     next: string | ((prev: string) => string),
   ) => void;
+  setSubtaskGroupExpanded: (parentId: string, expanded: boolean) => void;
 
   openNewChatDialog: (opts?: { asAgent?: boolean; cwd?: string | null }) => void;
   closeNewChatDialog: () => void;
@@ -153,6 +160,7 @@ function createInitialDataState() {
     focusedDocTarget: null as FocusedDocTarget | null,
     focusedWorkItemNumber: null as number | null,
     composerDraftsByThread: {} as Record<string, string>,
+    subtaskGroupsExpanded: {} as Record<string, boolean>,
     newChatOpen: false,
     newChatDefaultAgent: false,
     newChatDefaultCwd: null as string | null,
@@ -278,6 +286,18 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
         },
       };
     }),
+
+  setSubtaskGroupExpanded: (parentId, expanded) =>
+    set((state) =>
+      state.subtaskGroupsExpanded[parentId] === expanded
+        ? state
+        : {
+            subtaskGroupsExpanded: {
+              ...state.subtaskGroupsExpanded,
+              [parentId]: expanded,
+            },
+          },
+    ),
 
   openNewChatDialog: (opts) =>
     set({

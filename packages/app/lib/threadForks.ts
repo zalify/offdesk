@@ -1,8 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import type { AgentRunInfo, LocalAgentTaskRecord, SideChatInfo, SideChatState } from "@offdesk/shared";
+import type {
+  AgentRunInfo,
+  AgentRunStatus,
+  LocalAgentTaskRecord,
+  SideChatInfo,
+  SideChatState,
+} from "@offdesk/shared";
 import { getSettings, updateSettings } from "./api";
 import { odkQueryKeys, setSharedQueryData } from "./queryClient";
-import { formatRuntimeDisplayName } from "./conversationRuntimeSwitch";
 
 /**
  * A "fork" is a conversation started from another one by the temporary runtime
@@ -28,6 +33,8 @@ export interface ThreadForkLink {
   summary?: string;
   /** Nested because another agent started it (orchestration worker), not a saved link. */
   fromRun?: true;
+  /** For `fromRun`: where the run that started it stands. */
+  runStatus?: AgentRunStatus;
 }
 
 export type ThreadForkKind = "switch" | "branch";
@@ -146,30 +153,10 @@ export function mergeRunChildren(
       kind: "branch",
       state: ended ? "done" : "active",
       fromRun: true,
+      runStatus: run.status,
     });
   }
   return next ?? links;
-}
-
-/**
- * Side chats that are done fold away: they show only while their conversation, or one
- * of its side chats, is the one open.
- */
-export function foldedSideChats(
-  links: ThreadForkMap,
-  parents: ReadonlyMap<string, string>,
-  activeId: string | null | undefined,
-): Set<string> {
-  const activeRoot = activeId ? (parents.get(activeId) ?? activeId) : null;
-  const folded = new Set<string>();
-  for (const [childId, link] of links) {
-    if (link.kind !== "branch" || link.state !== "done") continue;
-    if (childId === activeId) continue;
-    const root = parents.get(childId) ?? link.parentId;
-    if (root === activeRoot) continue;
-    folded.add(childId);
-  }
-  return folded;
 }
 
 /** How many of a conversation's side chats aren't done yet. */
@@ -219,16 +206,41 @@ export function stripRuntimeSuffix(title: string): string {
   return normalizeTitle(title).replace(RUNTIME_SUFFIX_RE, "").trim();
 }
 
+
 /**
- * Resolve each thread's root parent: an explicit Hub link first, then (for forks
- * created before links were saved) a ` (Engine)` title suffix whose base title
- * matches another thread. Chains collapse to the root so nesting is one level.
+ * How a conversation came from another one: a subtask another agent started, a side chat
+ * (支线) the user opened, or a temporary engine switch that carried on elsewhere.
  */
-export function resolveThreadParents(
+export type ThreadOriginKind = "subtask" | "branch" | "switch";
+
+export function threadOriginKind(link?: ThreadForkLink | null): ThreadOriginKind {
+  if (link?.kind === "branch") return link.fromRun ? "subtask" : "branch";
+  return "switch";
+}
+
+export function formatThreadOriginKind(kind: ThreadOriginKind, isZh: boolean): string {
+  if (kind === "subtask") return isZh ? "子任务" : "Subtask";
+  if (kind === "branch") return isZh ? "支线" : "Side chat";
+  return isZh ? "临时切换" : "Switched engine";
+}
+
+export interface ThreadOrigin {
+  /** The conversation it came from directly (one level up, never the whole chain). */
+  parentId: string;
+  kind: ThreadOriginKind;
+  link?: ThreadForkLink;
+}
+
+/**
+ * Each conversation's direct origin: a saved link, a side chat the Hub tracks or a run
+ * another run started (kept even when that conversation is gone, so the row can still
+ * name it), else for forks made before links were saved a ` (Engine)` title suffix whose
+ * base title matches another conversation.
+ */
+export function resolveThreadOrigins(
   threads: readonly LocalAgentTaskRecord[],
   forks: ThreadForkMap,
-): Map<string, string> {
-  const byId = new Map(threads.map((t) => [t.id, t] as const));
+): Map<string, ThreadOrigin> {
   const byTitle = new Map<string, LocalAgentTaskRecord[]>();
   for (const t of threads) {
     const title = normalizeTitle(t.title);
@@ -238,11 +250,11 @@ export function resolveThreadParents(
     byTitle.set(title, list);
   }
 
-  const direct = new Map<string, string>();
+  const out = new Map<string, ThreadOrigin>();
   for (const t of threads) {
     const link = forks.get(t.id);
-    if (link && link.parentId !== t.id && byId.has(link.parentId)) {
-      direct.set(t.id, link.parentId);
+    if (link && link.parentId && link.parentId !== t.id) {
+      out.set(t.id, { parentId: link.parentId, kind: threadOriginKind(link), link });
       continue;
     }
     const title = normalizeTitle(t.title);
@@ -252,145 +264,173 @@ export function resolveThreadParents(
     if (candidates.length === 0) continue;
     const earlier = candidates.filter((c) => c.createdAt <= t.createdAt);
     const pool = earlier.length > 0 ? earlier : candidates;
-    const pick = pool.reduce((best, c) =>
-      c.createdAt > best.createdAt ? c : best,
-    );
-    direct.set(t.id, pick.id);
+    const pick = pool.reduce((best, c) => (c.createdAt > best.createdAt ? c : best));
+    out.set(t.id, { parentId: pick.id, kind: "switch" });
   }
-
-  const roots = new Map<string, string>();
-  for (const childId of direct.keys()) {
-    let cur = childId;
-    const seen = new Set<string>([cur]);
-    while (direct.has(cur)) {
-      const next = direct.get(cur)!;
-      if (seen.has(next)) break;
-      seen.add(next);
-      cur = next;
-    }
-    if (cur !== childId && !direct.has(cur)) roots.set(childId, cur);
-  }
-  return roots;
+  return out;
 }
 
 /**
- * For a nested row whose own parent isn't the root it sits under (a side chat opened from
- * another nested conversation): that parent's id, so the row can say where it came from.
+ * Side chats and subtasks that are done drop out of the list (the conversation they came
+ * from still lists them under 派生 N), except the one that is open.
  */
-export function nestedOriginIds(
+export function hiddenDoneThreads(
   forks: ThreadForkMap,
-  roots: ReadonlyMap<string, string>,
-): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const [childId, root] of roots) {
-    const direct = forks.get(childId)?.parentId;
-    if (direct && direct !== root && direct !== childId) out.set(childId, direct);
+  activeId: string | null | undefined,
+): Set<string> {
+  const hidden = new Set<string>();
+  for (const [childId, link] of forks) {
+    if (link.kind !== "branch" || link.state !== "done") continue;
+    if (childId === activeId) continue;
+    hidden.add(childId);
   }
-  return out;
+  return hidden;
 }
 
-export interface NestedThreadEntry {
-  record: LocalAgentTaskRecord;
-  /** 0 = top-level conversation, 1 = temporary engine switch under its parent. */
-  depth: 0 | 1;
-  /** For depth 1: whether this is the last child under its parent. */
-  isLastChild: boolean;
-  /**
-   * For depth 0: a parent with nested rows, or the row right after a group.
-   * Gets extra space above so the group reads as one block.
-   */
-  gapBefore?: boolean;
+/** Fold a conversation's subtasks into one row from this many on. */
+export const SUBTASK_FOLD_MIN = 3;
+
+const RUNNING_RUN_STATUSES: ReadonlySet<AgentRunStatus> = new Set([
+  "starting",
+  "working",
+  "waiting",
+]);
+
+export function isRunningSubtask(link?: ThreadForkLink | null): boolean {
+  return !!link?.runStatus && RUNNING_RUN_STATUSES.has(link.runStatus);
 }
+
+export interface SubtaskGroup {
+  /** The conversation that started them. */
+  parentId: string;
+  /** In list order. */
+  records: LocalAgentTaskRecord[];
+  /** How many of their runs are starting, working or waiting. */
+  running: number;
+  /** The one with the latest activity. */
+  latest: LocalAgentTaskRecord;
+}
+
+export type ThreadListEntry =
+  | { type: "thread"; record: LocalAgentTaskRecord }
+  | { type: "subtasks"; group: SubtaskGroup };
 
 /**
- * Flatten an ordered thread list into rows where forked conversations sit right
- * under their parent. A family takes the position of its highest-ranked member,
- * so a busy fork keeps its original conversation near the top. Children keep
- * the input order among themselves. A fork whose parent is not in this list
- * (filtered out, or in another bucket) stays a top-level row.
+ * The conversation list: every conversation is a top-level row in the given order, done
+ * side chats and subtasks left out (`hidden`). Subtasks another agent started under the
+ * same conversation fold into one row once there are `SUBTASK_FOLD_MIN` of them, placed
+ * where the first of them (in the given order) would be. Side chats the user opened and
+ * engine switches never fold.
  */
-export function nestForkedThreads(
+export function flatThreadList(
   ordered: readonly LocalAgentTaskRecord[],
-  parents: ReadonlyMap<string, string>,
+  origins: ReadonlyMap<string, ThreadOrigin>,
   hidden?: ReadonlySet<string>,
-): NestedThreadEntry[] {
-  if (hidden && hidden.size > 0) {
-    ordered = ordered.filter((t) => !hidden.has(t.id));
-  }
-  if (parents.size === 0) {
-    return ordered.map((record) => ({ record, depth: 0, isLastChild: false }));
-  }
-  const present = new Set(ordered.map((t) => t.id));
-  const childrenOf = new Map<string, LocalAgentTaskRecord[]>();
-  const rootOf = (t: LocalAgentTaskRecord): string => {
-    const p = parents.get(t.id);
-    return p && present.has(p) ? p : t.id;
-  };
-  for (const t of ordered) {
-    const root = rootOf(t);
-    if (root === t.id) continue;
-    const list = childrenOf.get(root) ?? [];
+): ThreadListEntry[] {
+  const visible = hidden && hidden.size > 0 ? ordered.filter((t) => !hidden.has(t.id)) : ordered;
+  const subtasksOf = new Map<string, LocalAgentTaskRecord[]>();
+  for (const t of visible) {
+    const origin = origins.get(t.id);
+    if (origin?.kind !== "subtask") continue;
+    const list = subtasksOf.get(origin.parentId) ?? [];
     list.push(t);
-    childrenOf.set(root, list);
+    subtasksOf.set(origin.parentId, list);
   }
 
-  const out: NestedThreadEntry[] = [];
-  const emitted = new Set<string>();
-  const byId = new Map(ordered.map((t) => [t.id, t] as const));
-  for (const t of ordered) {
-    const rootId = rootOf(t);
-    if (emitted.has(rootId)) continue;
-    emitted.add(rootId);
-    const root = byId.get(rootId);
-    if (!root) continue;
-    const kids = childrenOf.get(rootId) ?? [];
-    const prev = out[out.length - 1];
+  const out: ThreadListEntry[] = [];
+  const emittedGroups = new Set<string>();
+  for (const t of visible) {
+    const origin = origins.get(t.id);
+    const siblings = origin?.kind === "subtask" ? subtasksOf.get(origin.parentId) : undefined;
+    if (!origin || !siblings || siblings.length < SUBTASK_FOLD_MIN) {
+      out.push({ type: "thread", record: t });
+      continue;
+    }
+    if (emittedGroups.has(origin.parentId)) continue;
+    emittedGroups.add(origin.parentId);
     out.push({
-      record: root,
-      depth: 0,
-      isLastChild: false,
-      gapBefore: !!prev && (kids.length > 0 || prev.depth === 1),
-    });
-    kids.forEach((kid, i) => {
-      out.push({ record: kid, depth: 1, isLastChild: i === kids.length - 1 });
+      type: "subtasks",
+      group: {
+        parentId: origin.parentId,
+        records: siblings,
+        running: siblings.filter((s) => isRunningSubtask(origins.get(s.id)?.link)).length,
+        latest: siblings.reduce((best, s) => (s.updatedAt > best.updatedAt ? s : best)),
+      },
     });
   }
   return out;
 }
 
+export function formatSubtaskGroupTitle(group: SubtaskGroup, isZh: boolean): string {
+  const n = group.records.length;
+  const base = isZh ? `${n} 个子任务` : `${n} subtasks`;
+  if (group.running === 0) return base;
+  return isZh ? `${base} · ${group.running} 进行中` : `${base} · ${group.running} running`;
+}
+
+/** Where a derived conversation stands, as its parent lists it. */
+export type DerivedThreadStatus = "running" | "needs-you" | "done";
+
+export function derivedThreadStatus(link?: ThreadForkLink | null): DerivedThreadStatus {
+  if (link?.state === "done") return "done";
+  if (link?.state === "review" || link?.runStatus === "waiting") return "needs-you";
+  return "running";
+}
+
+export function formatDerivedThreadStatus(status: DerivedThreadStatus, isZh: boolean): string {
+  if (status === "done") return isZh ? "已完成" : "Done";
+  if (status === "needs-you") return isZh ? "等你回复" : "Needs you";
+  return isZh ? "进行中" : "Running";
+}
+
+export interface DerivedThreadNode {
+  record: LocalAgentTaskRecord;
+  origin: ThreadOrigin;
+  /** 1 = came straight from the conversation, 2 = from one of those, … */
+  depth: number;
+}
+
+/** How many conversations came straight from this one (done ones included). */
+export function derivedThreadCount(
+  parentId: string,
+  origins: ReadonlyMap<string, ThreadOrigin>,
+): number {
+  let n = 0;
+  for (const origin of origins.values()) if (origin.parentId === parentId) n += 1;
+  return n;
+}
+
 /**
- * Row label for a nested conversation: 支线对话 for a side chat, otherwise the
- * engine a temporary switch continued on.
+ * The conversations that came from this one (done ones included), each followed by the
+ * ones that came from it, oldest first, down to `maxDepth` levels.
  */
-export function formatForkRowLabel(
-  record: Pick<LocalAgentTaskRecord, "agentKind" | "title">,
-  isZh: boolean,
-  link?: ThreadForkLink | null,
-): string {
-  if (link?.kind === "branch") {
-    if (link.state === "review") return isZh ? "支线 · 等你确认" : "Side chat · needs you";
-    if (link.state === "done") return isZh ? "支线 · 已完成" : "Side chat · done";
-    return isZh ? "支线对话" : "Side chat";
+export function derivedThreadTree(
+  rootId: string,
+  threads: readonly LocalAgentTaskRecord[],
+  origins: ReadonlyMap<string, ThreadOrigin>,
+  maxDepth = 3,
+): DerivedThreadNode[] {
+  const childrenOf = new Map<string, LocalAgentTaskRecord[]>();
+  for (const t of threads) {
+    const origin = origins.get(t.id);
+    if (!origin) continue;
+    const list = childrenOf.get(origin.parentId) ?? [];
+    list.push(t);
+    childrenOf.set(origin.parentId, list);
   }
-  const suffix = RUNTIME_SUFFIX_RE.exec(normalizeTitle(record.title))?.[1];
-  const engine = suffix ?? formatRuntimeDisplayName(record.agentKind);
-  return isZh ? `${engine} · 临时切换` : `${engine} · temporary switch`;
-}
+  for (const list of childrenOf.values()) list.sort((a, b) => a.createdAt - b.createdAt);
 
-/**
- * A nested row hugs its parent: indented so the guide line drops from the
- * parent's engine icon, shorter and muted, and pulled up against the parent.
- * Put it last in `cn(...)` so it wins over the row's own height and padding.
- */
-export function forkChildRowClass(isLastChild: boolean, active = false): string {
-  return [
-    "-mt-1 ml-[26px] w-[calc(100%-26px)] h-auto min-h-8 py-1 text-[12.5px]",
-    active ? "" : "text-foreground-muted",
-    "before:pointer-events-none before:absolute before:-left-2 before:top-[-8px] before:w-px before:bg-border before:content-['']",
-    isLastChild ? "before:h-[calc(50%+8px)]" : "before:bottom-0",
-    "after:pointer-events-none after:absolute after:-left-2 after:top-1/2 after:h-px after:w-2 after:bg-border after:content-['']",
-  ].join(" ");
+  const out: DerivedThreadNode[] = [];
+  const seen = new Set<string>([rootId]);
+  const walk = (parentId: string, depth: number) => {
+    if (depth > maxDepth) return;
+    for (const child of childrenOf.get(parentId) ?? []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      out.push({ record: child, origin: origins.get(child.id)!, depth });
+      walk(child.id, depth + 1);
+    }
+  };
+  walk(rootId, 1);
+  return out;
 }
-
-/** Space above a parent with nested rows and above the row after a group. */
-export const FORK_GROUP_GAP_CLASS = "mt-2";
