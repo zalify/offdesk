@@ -3,10 +3,11 @@ members = ["crates/*"]
 exclude = ["packages/desktop/src-tauri"]
 resolver = "2"
 
-# What `offdesk --version` and `offdesk-node --version` print. Every component
-# shares one version: bump this together with "version" in
-# packages/desktop/src-tauri/tauri.conf.json before tagging vX.Y.Z, or the
-# Release workflow refuses the tag (docs/releasing.md).
+# What `offdesk --version`, `offdesk-node --version` and the Hub report: the
+# Hub line's version. Bump it before tagging vX.Y.Z, or the Release workflow
+# refuses the tag. The apps have their own version ("version" in
+# packages/desktop/src-tauri/tauri.conf.json, tagged shell-vX.Y.Z); see
+# docs/releasing.md.
 [workspace.package]
 version = "0.56.1"
 

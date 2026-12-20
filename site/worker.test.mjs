@@ -58,6 +58,27 @@ test("/mac is the dmg, /windows the msi, /linux the AppImage, /desktop the page"
   assert.equal(desktopTarget(releases, "release"), releases[4].html_url);
 });
 
+test("after the split the apps come from shell-v, never from a Hub-only v release", () => {
+  const dl = (tag, name) => ({ name, browser_download_url: `https://github.com/zalify/offdesk/releases/download/${tag}/${name}` });
+  const split = [
+    // The last release with every component, then a Hub-only one above it.
+    { tag_name: "v0.56.1", html_url: "unified", assets: [dl("v0.56.1", "offdesk-0.56.1-arm64-v8a.apk"), dl("v0.56.1", "Offdesk_0.56.1_universal.dmg")] },
+    { tag_name: "v0.60.0", html_url: "hub", assets: [dl("v0.60.0", "offdesk-hub-linux-x64")] },
+    { tag_name: "app-v0.57.0", html_url: "copy", assets: [dl("app-v0.57.0", "offdesk-0.57.0-arm64-v8a.apk")] },
+    { tag_name: "shell-v0.57.0", html_url: "shell", assets: [dl("shell-v0.57.0", "offdesk-0.57.0-arm64-v8a.apk"), dl("shell-v0.57.0", "Offdesk_0.57.0_universal.dmg")] },
+    { tag_name: "shell-v0.58.0", draft: true, html_url: "draft", assets: [dl("shell-v0.58.0", "offdesk-0.58.0-arm64-v8a.apk")] },
+  ];
+  // The shell release wins over its own app-v copy at the same version.
+  assert.equal(newestAppRelease(split).tag_name, "shell-v0.57.0");
+  assert.equal(newestAppRelease([...split].reverse()).tag_name, "shell-v0.57.0");
+  assert.equal(newestDesktopRelease(split).tag_name, "shell-v0.57.0");
+  assert.match(apkTarget(split, "arm64-v8a"), /shell-v0\.57\.0\/offdesk-0\.57\.0-arm64-v8a\.apk$/);
+  assert.match(desktopTarget(split, "mac"), /shell-v0\.57\.0\/Offdesk_0\.57\.0_universal\.dmg$/);
+  // Before the first shell release, the last unified one still serves.
+  assert.equal(newestAppRelease(split.slice(0, 2)).tag_name, "v0.56.1");
+  assert.equal(newestDesktopRelease(split.slice(0, 2)).tag_name, "v0.56.1");
+});
+
 test("a flavour the release does not carry falls back to the release page", () => {
   assert.equal(apkTarget(releases, "x86_64"), releases[1].html_url);
 });

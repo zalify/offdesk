@@ -71,6 +71,42 @@ class ReleasePolicyTest {
     }
 
     @Test
+    fun readsShellReleasesAndSkipsHubOnlyOnes() {
+        val tagged = { tag: String, version: String ->
+            release(version, "arm64-v8a").also { json ->
+                json.put("tag_name", tag)
+                val asset = json.getJSONArray("assets").getJSONObject(0)
+                asset.put(
+                    "browser_download_url",
+                    "https://github.com/zalify/offdesk/releases/download/$tag/${asset.getString("name")}",
+                )
+            }
+        }
+        // A Hub-only vX.Y.Z carries no APK, however high its number.
+        val hubOnly =
+            JSONObject()
+                .put("tag_name", "v0.60.0")
+                .put("draft", false)
+                .put("prerelease", false)
+                .put("assets", JSONArray())
+        val picked =
+            select(
+                tagged("v0.56.1", "0.56.1"),
+                hubOnly,
+                tagged("app-v0.57.0", "0.57.0"),
+                tagged("shell-v0.57.0", "0.57.0"),
+                current = "0.56.1",
+            )
+        assertEquals("0.57.0", picked?.version)
+        assertNull(select(hubOnly, current = "0.56.1"))
+        val shell = select(tagged("shell-v0.58.0", "0.58.0"), current = "0.57.0")
+        assertEquals(
+            "https://github.com/zalify/offdesk/releases/download/shell-v0.58.0/offdesk-0.58.0-arm64-v8a.apk",
+            shell?.url,
+        )
+    }
+
+    @Test
     fun skipsDraftPrereleaseCurrentAndDowngrade() {
         assertNull(
             select(

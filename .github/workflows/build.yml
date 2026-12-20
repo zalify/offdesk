@@ -1,8 +1,9 @@
 name: Build & Release
 
 # The CLI, the node agent and the hub, for Linux and macOS on x64 and arm64.
-# release.yml calls this for every vX.Y.Z release and the binaries go into
-# that release; dispatched by hand it builds them as run artifacts only.
+# release.yml (the Hub line) calls this for every vX.Y.Z release and the
+# binaries go into that release; dispatched by hand it builds them as run
+# artifacts only.
 
 on:
   workflow_call:

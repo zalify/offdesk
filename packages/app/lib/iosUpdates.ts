@@ -1,7 +1,8 @@
 // P02 on iPhone: the app comes from TestFlight, which has no in-app check, so
-// the newest build is read off the repo's GitHub releases: one `vX.Y.Z` per
-// version from 0.23.0 (with every component, the .ipa among them), `ios-vX.Y.Z`
-// before that. Each holds the build sent to TestFlight. A release counts once
+// the newest build is read off the repo's GitHub releases: the apps' own
+// `shell-vX.Y.Z` releases, one `vX.Y.Z` with every component from 0.23.0 to
+// 0.56.1, `ios-vX.Y.Z` before that. Each holds the build sent to TestFlight.
+// `vX.Y.Z` is now the Hub alone, with its own numbering and no .ipa. A release counts once
 // it is a day old: TestFlight's external testers get a build only after Beta
 // App Review, which lags the GitHub release. At most one check a day,
 // cached in localStorage; "later" holds the card back for a day too. The
@@ -36,9 +37,9 @@ export interface IosUpdateCache {
 export const IOS_RELEASE_SETTLE_MS = 24 * 60 * 60 * 1000;
 
 /** The newest published iOS build in a GitHub releases listing that is at
- * least a day old at `now`: a `vX.Y.Z` release with an .ipa, or an older
- * `ios-vX.Y.Z`. Drafts, pre-releases, other tags (app-v, desktop-v, ui-stable)
- * and Hub-only `v` releases (before 0.23.0) are not iOS builds. */
+ * least a day old at `now`: a `shell-vX.Y.Z` or `vX.Y.Z` release with an
+ * .ipa, or an older `ios-vX.Y.Z`. Drafts, pre-releases, other tags (app-v,
+ * desktop-v, ui-stable) and Hub-only `v` releases are not iOS builds. */
 export function newestIosVersion(releases: unknown, now: number): string | null {
   if (!Array.isArray(releases)) return null;
   let newest: string | null = null;
@@ -49,11 +50,11 @@ export function newestIosVersion(releases: unknown, now: number): string | null 
     if (draft || prerelease || typeof tag !== "string") continue;
     const published = typeof publishedAt === "string" ? Date.parse(publishedAt) : NaN;
     if (!(now - published >= IOS_RELEASE_SETTLE_MS)) continue;
-    const match = /^(ios-)?v(\d+\.\d+\.\d+)$/.exec(tag);
+    const match = /^(ios-|shell-)?v(\d+\.\d+\.\d+)$/.exec(tag);
     if (!match) continue;
     const hasIpa = Array.isArray(assets) && assets.some((asset) =>
       typeof (asset as { name?: unknown })?.name === "string" && (asset as { name: string }).name.endsWith(".ipa"));
-    if (!match[1] && !hasIpa) continue;
+    if (match[1] !== "ios-" && !hasIpa) continue;
     if (newest === null || (compareVersions(match[2], newest) ?? 0) > 0) newest = match[2];
   }
   return newest;

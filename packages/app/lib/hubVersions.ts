@@ -1,8 +1,10 @@
 // What the hub says about versions (GET /api/version and
 // /api/machines/versions, hub 0.23+), for Settings › versions and the phone
 // panel on a node. The desktop app (lib/desktopUpdate.ts) and the hub, node
-// and CLI (here) are checked separately and never compared: before 0.23.0 they
-// had their own numbering, and an install can mix versions either way.
+// and CLI (here) are checked separately and never compared: they are released
+// on two lines with their own numbering (shell-vX.Y.Z for the apps, vX.Y.Z for
+// the hub, node and CLI; docs/releasing.md), and an install can mix versions
+// either way.
 
 import { useEffect, useSyncExternalStore } from "react";
 

@@ -1,9 +1,11 @@
 // offdesk.dev on Workers: the static site from ./dist, plus a few dynamic
-// paths that follow the newest release carrying a file. From 0.23.0 every
-// release is one `vX.Y.Z` with every component; before that the apps had
-// their own `app-v*` and `desktop-v*` releases and `v*` was the Hub alone, so
-// a release only counts when it has the file asked for. Nothing static can
-// follow that, so these resolve at request time.
+// paths that follow the newest release carrying a file. The apps are
+// released as `shell-vX.Y.Z` and the Hub alone as `vX.Y.Z`, each with its
+// own numbering (docs/releasing.md); from 0.23.0 to 0.56.1 one `vX.Y.Z` held
+// every component, and before that the apps had their own `app-v*` and
+// `desktop-v*` releases. `app-vX.Y.Z` is also a copy of a shell release's
+// APKs for older Android apps. So a release only counts when it has the file
+// asked for. Nothing static can follow that, so these resolve at request time.
 //
 //   /apk            the arm64-v8a build, right for every phone made this decade
 //   /apk/universal  every ABI in one file, for the unsure
@@ -32,8 +34,8 @@
 const REPO = "zalify/offdesk";
 const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download`;
 const GITHUB_API_RELEASES = `https://api.github.com/repos/${REPO}/releases`;
-const APP_TAG = /^(?:app-)?v(\d+)\.(\d+)\.(\d+)$/;
-const DESKTOP_TAG = /^(?:desktop-)?v(\d+)\.(\d+)\.(\d+)$/;
+const APP_TAG = /^(?:app-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
+const DESKTOP_TAG = /^(?:desktop-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
 const hasAsset = (release, test) => (release.assets ?? []).some((asset) => test(asset.name ?? ""));
 const isApk = (name) => name.endsWith(".apk");
 const isDesktop = (name) => Object.values(DESKTOP_FILES).some((wanted) => wanted(name));
@@ -45,8 +47,9 @@ const DESKTOP_FILES = {
 };
 
 /** The newest release whose tag matches and that carries a wanted file, in a
- * GitHub releases listing, or null. At the same version the one release
- * (`vX.Y.Z`) wins over a transitional copy (`app-vX.Y.Z`). */
+ * GitHub releases listing, or null. At the same version the full release
+ * (`shell-vX.Y.Z`, or `vX.Y.Z` up to 0.56.1) wins over its APK copy
+ * (`app-vX.Y.Z`). */
 function newestRelease(releases, tag, carries) {
   let best = null;
   for (const release of releases) {
@@ -55,7 +58,7 @@ function newestRelease(releases, tag, carries) {
     if (!match || !hasAsset(release, carries)) continue;
     const version = match.slice(1).map(Number);
     const order = best ? compare(version, best.version) : 1;
-    if (order > 0 || (order === 0 && release.tag_name.startsWith("v"))) {
+    if (order > 0 || (order === 0 && !release.tag_name.startsWith("app-"))) {
       best = { version, release };
     }
   }

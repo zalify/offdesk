@@ -4,7 +4,9 @@ name: Desktop Updater Channel
 # "desktop-latest" prerelease. Installed desktop apps check
 # https://github.com/zalify/offdesk/releases/download/desktop-latest/latest.json
 # (the endpoint in every shipped app), so that pointer and its URL stay put
-# while the releases it points into change.
+# while the releases it points into change. Those are the shell line's
+# shell-vX.Y.Z releases (vX.Y.Z up to 0.56.1, when every component shared one
+# release); a Hub-only vX.Y.Z release has no latest.json and is refused.
 #
 # It then copies that release and the rewritten manifest to offdesk.dev's
 # mirror (scripts/mirror-release.mjs): apps released after 0.24.0 ask
@@ -12,8 +14,9 @@ name: Desktop Updater Channel
 # is unreliable from mainland China. Without the CLOUDFLARE_API_TOKEN secret
 # that step warns and skips; with it, a failed upload fails the job.
 #
-# release.yml calls this right after it publishes a vX.Y.Z release. Dispatch
-# it by hand only to retry that step for a published release.
+# release-shell.yml calls this right after it publishes a shell-vX.Y.Z
+# release. Dispatch it by hand only to retry that step for a published
+# release.
 
 on:
   workflow_call:
@@ -25,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Published release whose latest.json the desktop apps should follow (vX.Y.Z)"
+        description: "Published release whose latest.json the desktop apps should follow (shell-vX.Y.Z)"
         required: true
         type: string
 
@@ -48,9 +51,12 @@ jobs:
             exit 1
           fi
           mkdir -p /tmp/latest
-          gh release download "$SOURCE_TAG" --repo "$GITHUB_REPOSITORY" -p latest.json -D /tmp/latest --clobber
+          if ! gh release download "$SOURCE_TAG" --repo "$GITHUB_REPOSITORY" -p latest.json -D /tmp/latest --clobber; then
+            echo "::error::$SOURCE_TAG has no latest.json: desktop apps follow shell-vX.Y.Z releases, not the Hub's vX.Y.Z" >&2
+            exit 1
+          fi
 
-          notes="Floating pointer for the desktop auto-updater. The actual installers live in the vX.Y.Z releases."
+          notes="Floating pointer for the desktop auto-updater. The actual installers live in the shell-vX.Y.Z releases."
           if gh release view desktop-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload desktop-latest /tmp/latest/latest.json \
               --repo "$GITHUB_REPOSITORY" --clobber
