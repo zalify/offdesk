@@ -52,7 +52,9 @@ fn reap_expired() {
     });
 }
 
-pub async fn start(agent: RunAgent, name: &str) -> Result<McpLoginStarted, String> {
+/// `fresh` forgets the stored sign-in first (`claude mcp logout`), so an expired or
+/// refused token, or one for the server's old address, is replaced.
+pub async fn start(agent: RunAgent, name: &str, fresh: bool) -> Result<McpLoginStarted, String> {
     if !is_mcp_server_name(name) {
         return Err("No such server".into());
     }
@@ -79,6 +81,10 @@ pub async fn start(agent: RunAgent, name: &str) -> Result<McpLoginStarted, Strin
     }
     let binary = crate::headless_agent::find_binary("claude")
         .ok_or("Claude Code isn't installed on this machine")?;
+    if fresh {
+        // Nothing stored is fine too
+        let _ = crate::mcp_servers::claude_logout(name).await;
+    }
     let name_owned = name.to_string();
     let (child, output) = tokio::task::spawn_blocking(move || spawn_login(&binary, &name_owned))
         .await

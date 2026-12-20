@@ -323,8 +323,8 @@ export interface PrecisionChatPaneProps {
   ) => void;
   /** Called when the user skips an open Bot ask card. */
   onSkipBotAsk?: (ask: BotAskInfo) => void;
-  /** Called when the user clicks "Connect MCP" on an MCP disconnection error card. */
-  onConnectMcp?: (serverName: string | null) => void;
+  /** Opens MCP 服务 (Settings) from an MCP error card, pointing at that server. */
+  onManageMcp?: (serverName: string | null) => void;
   /** Called when the user wants to inspect the live terminal directly. */
   onOpenTerminal?: () => void;
   /** Available AI Agents for `@agent` composer mention & direct dispatch. */
@@ -378,7 +378,7 @@ export function PrecisionChatPane({
   botAskError = null,
   onAnswerBotAsk,
   onSkipBotAsk,
-  onConnectMcp,
+  onManageMcp,
   onOpenTerminal,
   agents = [],
   activeAgentId = null,
@@ -1486,7 +1486,7 @@ export function PrecisionChatPane({
                       className="inline-block h-2 w-2 shrink-0 rounded-full bg-danger"
                       aria-hidden="true"
                     />
-                    {isZh ? "MCP 工具未连接" : "MCP tool disconnected"}
+                    {isZh ? "MCP 服务连不上或需要授权" : "An MCP server failed or needs sign-in"}
                   </span>
                   {mcpDiagnostic.serverName ? (
                     <Badge variant="outline" size="sm" className="font-mono">
@@ -1507,14 +1507,14 @@ export function PrecisionChatPane({
                       {isZh ? "打开终端排查" : "Open terminal"}
                     </Button>
                   ) : null}
-                  {onConnectMcp ? (
+                  {onManageMcp ? (
                     <Button
                       variant="primary"
                       size="xs"
-                      onClick={() => onConnectMcp(mcpDiagnostic.serverName)}
-                      data-testid="chat-connect-mcp-btn"
+                      onClick={() => onManageMcp(mcpDiagnostic.serverName)}
+                      data-testid="chat-manage-mcp-btn"
                     >
-                      {isZh ? "连接 MCP 工具" : "Connect MCP"}
+                      {isZh ? "去 MCP 服务修复" : "Fix in MCP servers"}
                     </Button>
                   ) : null}
                 </div>

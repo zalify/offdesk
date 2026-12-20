@@ -89,6 +89,7 @@ import {
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to Offdesk Cloud (or a self-hosted server). */
@@ -521,6 +522,16 @@ export function PrecisionWorkbench({
       setFocusNavRequest({ nav: "tasks", seq: navFocusSeqRef.current });
     }
   }, [focusedTaskTarget?.listKey, focusedTaskTarget?.seq, selectedTaskListKey]);
+
+  // Settings › MCP 服务 asked for from elsewhere (a conversation's MCP error)
+  const mcpFocusSeq = useOdkUiStore((s) => s.mcpServersFocus?.seq ?? 0);
+  const lastMcpFocusSeqRef = useRef(0);
+  useEffect(() => {
+    if (!mcpFocusSeq || mcpFocusSeq === lastMcpFocusSeqRef.current) return;
+    lastMcpFocusSeqRef.current = mcpFocusSeq;
+    navFocusSeqRef.current += 1;
+    setFocusNavRequest({ nav: "settings", seq: navFocusSeqRef.current });
+  }, [mcpFocusSeq]);
 
   useEffect(() => {
     if (!focusedDocTarget?.seq) return;

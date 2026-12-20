@@ -5,8 +5,11 @@
 //!   `check` also asks Claude Code which of them connect (takes seconds).
 //! - `POST /api/machines/{machine_id}/mcp-servers`: add one (`{agent, name, server}`).
 //! - `DELETE /api/machines/{machine_id}/mcp-servers/{agent}/{name}`: remove one.
+//! - `PATCH /api/machines/{machine_id}/mcp-servers/{agent}/{name}`: change its address
+//!   or command (`{url}` / `{command, args}`), or turn it off and on (`{enabled}`).
 //! - `POST /api/machines/{machine_id}/mcp-servers/{agent}/{name}/login`: start signing
-//!   the agent in to an OAuth server; the answer's `login` has the page to open.
+//!   the agent in to an OAuth server (`{fresh: true}` forgets the old sign-in first);
+//!   the answer's `login` has the page to open.
 //! - `POST /api/machines/{machine_id}/mcp-logins/{login_id}`: finish it with the address
 //!   the browser came back to (`{callback_url}`), from whichever device it was opened on.
 //!
@@ -145,21 +148,87 @@ async fn remove(
     .await
 }
 
-async fn login_start(
+#[derive(Deserialize)]
+struct UpdateBody {
+    url: Option<String>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    enabled: Option<bool>,
+}
+
+/// Turning on or off, or changing where the server is: one at a time.
+fn update_op(agent: RunAgent, name: String, body: UpdateBody) -> Result<McpServersOp, ApiErr> {
+    let edits = body.url.is_some() || body.command.is_some() || body.args.is_some();
+    match (body.enabled, edits) {
+        (Some(enabled), false) => Ok(McpServersOp::SetEnabled {
+            agent,
+            name,
+            enabled,
+        }),
+        (None, true) => {
+            if body.url.as_ref().is_some_and(|u| u.len() > 4096)
+                || body.command.as_ref().is_some_and(|c| c.len() > 4096)
+                || body
+                    .args
+                    .as_ref()
+                    .is_some_and(|a| a.len() > 256 || a.iter().any(|x| x.len() > 4096))
+            {
+                return Err((StatusCode::BAD_REQUEST, "That is too long".into()));
+            }
+            Ok(McpServersOp::Edit {
+                agent,
+                name,
+                url: body.url,
+                command: body.command,
+                args: body.args,
+            })
+        }
+        (Some(_), true) => Err((
+            StatusCode::BAD_REQUEST,
+            "Turn a server on or off, or change it: not both at once".into(),
+        )),
+        (None, false) => Err((StatusCode::BAD_REQUEST, "Nothing to change".into())),
+    }
+}
+
+async fn update(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path((machine_id, agent, name)): Path<(String, String, String)>,
+    Json(body): Json<UpdateBody>,
 ) -> Result<Json<McpServersSnapshot>, ApiErr> {
     full_access(&auth_user)?;
     let agent = agent_named(&agent)?;
     if !is_mcp_server_name(&name) {
         return Err((StatusCode::NOT_FOUND, "No such server".into()));
     }
+    let op = update_op(agent, name, body)?;
+    ask(&state, &auth_user, &machine_id, op).await
+}
+
+#[derive(Deserialize, Default)]
+struct LoginStartBody {
+    #[serde(default)]
+    fresh: bool,
+}
+
+async fn login_start(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((machine_id, agent, name)): Path<(String, String, String)>,
+    body: Option<Json<LoginStartBody>>,
+) -> Result<Json<McpServersSnapshot>, ApiErr> {
+    full_access(&auth_user)?;
+    let agent = agent_named(&agent)?;
+    if !is_mcp_server_name(&name) {
+        return Err((StatusCode::NOT_FOUND, "No such server".into()));
+    }
+    let fresh = body.map(|Json(b)| b.fresh).unwrap_or_default();
     ask(
         &state,
         &auth_user,
         &machine_id,
-        McpServersOp::LoginStart { agent, name },
+        McpServersOp::LoginStart { agent, name, fresh },
     )
     .await
 }
@@ -199,7 +268,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/machines/{machine_id}/mcp-servers/{agent}/{name}",
-            delete(remove),
+            delete(remove).patch(update),
         )
         .route(
             "/api/machines/{machine_id}/mcp-servers/{agent}/{name}/login",
@@ -209,4 +278,42 @@ pub fn router() -> Router<AppState> {
             "/api/machines/{machine_id}/mcp-logins/{login_id}",
             post(login_finish),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(url: Option<&str>, enabled: Option<bool>) -> UpdateBody {
+        UpdateBody {
+            url: url.map(str::to_string),
+            command: None,
+            args: None,
+            enabled,
+        }
+    }
+
+    #[test]
+    fn an_update_is_one_change() {
+        let name = || "offdesk".to_string();
+        assert!(matches!(
+            update_op(RunAgent::Claude, name(), body(None, Some(false))),
+            Ok(McpServersOp::SetEnabled { enabled: false, .. })
+        ));
+        assert!(matches!(
+            update_op(
+                RunAgent::Claude,
+                name(),
+                body(Some("https://app.offdesk.so/api/mcp"), None)
+            ),
+            Ok(McpServersOp::Edit { url: Some(_), .. })
+        ));
+        assert!(update_op(
+            RunAgent::Claude,
+            name(),
+            body(Some("https://x"), Some(true))
+        )
+        .is_err());
+        assert!(update_op(RunAgent::Claude, name(), body(None, None)).is_err());
+    }
 }

@@ -2,7 +2,8 @@
 //! reads and edits their config files; the hub only passes the request on.
 
 use offdesk_protocol::{
-    HubToMachine, McpServersOp, McpServersSnapshot, MCP_LOGIN_CAPABILITY, MCP_SERVERS_CAPABILITY,
+    HubToMachine, McpServersOp, McpServersSnapshot, MCP_EDIT_CAPABILITY, MCP_LOGIN_CAPABILITY,
+    MCP_SERVERS_CAPABILITY,
 };
 
 use super::{MachineManager, PendingResult};
@@ -41,6 +42,17 @@ impl MachineManager {
         if login && !self.machine_supports(machine_id, MCP_LOGIN_CAPABILITY).await {
             return Err(McpServersError::Unavailable(
                 "Update Offdesk on that machine to sign in to MCP servers from here",
+            ));
+        }
+        let edit = matches!(
+            op,
+            McpServersOp::Edit { .. }
+                | McpServersOp::SetEnabled { .. }
+                | McpServersOp::LoginStart { fresh: true, .. }
+        );
+        if edit && !self.machine_supports(machine_id, MCP_EDIT_CAPABILITY).await {
+            return Err(McpServersError::Unavailable(
+                "Update Offdesk on that machine to change its MCP servers from here",
             ));
         }
         // Checking starts every server; adding runs the agent's CLI; signing in waits

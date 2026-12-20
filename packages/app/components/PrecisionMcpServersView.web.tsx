@@ -1,6 +1,16 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Activity, Braces, KeyRound, Plus, Server, Trash2 } from "lucide-react";
+import {
+  Activity,
+  Braces,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+  Wrench,
+} from "lucide-react";
 import { PrecisionMcpLoginDialog } from "@/components/PrecisionMcpLoginDialog.web";
 import {
   Badge,
@@ -16,7 +26,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  IconButton,
   Input,
   NoticeBanner,
   SegmentedControl,
@@ -28,27 +37,35 @@ import {
   SelectValue,
   Spinner,
   StatusDot,
+  Switch,
   Textarea,
 } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
 import {
   addMcpServer,
+  describeMcpFailure,
   importMcpJson,
   joinCommandLine,
   listMcpServers,
   MCP_SERVER_NAME_RE,
+  mcpCanSignInAgain,
   mcpErrorText,
+  mcpServerFix,
   mcpServerTarget,
+  mcpUrlHost,
   parsePairs,
   removeMcpServer,
   splitCommandLine,
+  updateMcpServer,
   type McpAgent,
   type McpAgentServers,
   type McpServerEntry,
   type McpServerSpec,
   type McpServersSnapshot,
+  type McpServerUpdate,
   type McpTransport,
 } from "@/lib/mcpServersApi";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
@@ -61,7 +78,10 @@ const EMPTY: McpServersSnapshot = { agents: [], checked: false };
  * Settings › MCP 服务: the MCP servers each machine's Claude Code and Codex load in
  * every folder (Claude's user scope, Codex's config.toml). See, check, add and remove
  * them from any device; the node edits the agents' own config, so a new session (and
- * `claude`/`codex` in a terminal) picks the change up.
+ * `claude`/`codex` in a terminal) picks the change up. A server can be edited (its
+ * address or command), turned off and on, signed in to again, and fixed in one tap
+ * when the check finds it moved (`moved_to`, e.g. offdesk.so → app.offdesk.so).
+ * A conversation whose MCP server failed opens this page (`openMcpServers`).
  */
 export function PrecisionMcpServersView({
   isZh,
@@ -74,8 +94,15 @@ export function PrecisionMcpServersView({
   machineId?: string;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
+  const focus = useOdkUiStore((s) => s.mcpServersFocus);
+  const clearFocus = useOdkUiStore((s) => s.clearMcpServersFocus);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const focusMachine =
+    !fixedMachineId && focus?.machineId && machines.some((m) => m.id === focus.machineId)
+      ? focus.machineId
+      : null;
   const machine =
-    machines.find((m) => m.id === (fixedMachineId ?? picked)) ??
+    machines.find((m) => m.id === (fixedMachineId ?? picked ?? focusMachine)) ??
     (fixedMachineId ? null : (machines.find((m) => m.online) ?? machines[0])) ??
     null;
   const machineId = machine?.id ?? "";
@@ -96,16 +123,54 @@ export function PrecisionMcpServersView({
     mutationFn: (v: { agent: McpAgent; name: string }) => removeMcpServer(machineId, v.agent, v.name),
     onSuccess: (next) => setSharedQueryData(queryKey, next, EMPTY),
   });
+  const update = useMutation({
+    mutationFn: (v: { agent: McpAgent; name: string; update: McpServerUpdate }) =>
+      updateMcpServer(machineId, v.agent, v.name, v.update),
+    onSuccess: (next) => setSharedQueryData(queryKey, next, EMPTY),
+  });
 
   const [adding, setAdding] = useState(false);
-  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ agent: McpAgent; server: McpServerEntry } | null>(
+    null,
+  );
+  const [signingIn, setSigningIn] = useState<{ name: string; fresh: boolean } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<{ agent: McpAgent; name: string } | null>(
     null,
   );
 
   const snapshot = query.data;
   const installed = (snapshot?.agents ?? []).filter((a) => a.installed).map((a) => a.agent);
-  const error = query.error ?? check.error ?? remove.error;
+  const error = query.error ?? check.error ?? remove.error ?? update.error;
+
+  // Opened from a conversation: show that computer, point at the server, check once
+  const handledFocus = useRef(0);
+  useEffect(() => {
+    if (!focus || focus.seq === handledFocus.current) return;
+    // Keep that computer once the focus is cleared
+    if (focusMachine && picked !== focusMachine) {
+      setPicked(focusMachine);
+      return;
+    }
+    if (!machine?.online) {
+      handledFocus.current = focus.seq;
+      clearFocus();
+      return;
+    }
+    if (!snapshot) return;
+    handledFocus.current = focus.seq;
+    setHighlight(focus.serverName?.toLowerCase() ?? null);
+    clearFocus();
+    check.mutate();
+    // `check` is a new object every render; the seq is what matters
+  }, [focus?.seq, focusMachine, picked, Boolean(snapshot), machine?.online]);
+
+  /** Moves a server to the address it says it lives at; a Claude Code OAuth server then signs in there. */
+  const fixMoved = async (agent: McpAgent, server: McpServerEntry) => {
+    if (!server.moved_to) return;
+    await update.mutateAsync({ agent, name: server.name, update: { url: server.moved_to } });
+    if (mcpCanSignInAgain(agent, server)) setSigningIn({ name: server.name, fresh: true });
+    else check.mutate();
+  };
 
   if (machines.length === 0) {
     return (
@@ -197,9 +262,23 @@ export function PrecisionMcpServersView({
           isZh={isZh}
           agent={agent}
           checked={Boolean(snapshot?.checked)}
-          removing={remove.isPending ? remove.variables : undefined}
+          highlight={highlight}
+          busy={
+            remove.isPending
+              ? remove.variables
+              : update.isPending
+                ? { agent: update.variables.agent, name: update.variables.name }
+                : undefined
+          }
           onRemove={(name) => setConfirmRemove({ agent: agent.agent, name })}
-          onLogin={agent.agent === "claude" ? (name) => setSigningIn(name) : undefined}
+          onEdit={(server) => setEditing({ agent: agent.agent, server })}
+          onToggle={(name, enabled) =>
+            update.mutate({ agent: agent.agent, name, update: { enabled } })
+          }
+          onFixMoved={(server) => void fixMoved(agent.agent, server).catch(() => undefined)}
+          onLogin={
+            agent.agent === "claude" ? (name, fresh) => setSigningIn({ name, fresh }) : undefined
+          }
         />
       ))}
 
@@ -215,9 +294,21 @@ export function PrecisionMcpServersView({
         isZh={isZh}
         open={signingIn !== null}
         machineId={machineId}
-        name={signingIn ?? ""}
+        name={signingIn?.name ?? ""}
+        fresh={signingIn?.fresh ?? false}
         onClose={() => setSigningIn(null)}
         onSignedIn={(next) => setSharedQueryData(queryKey, next, EMPTY)}
+      />
+
+      <EditMcpServerDialog
+        isZh={isZh}
+        target={editing}
+        onClose={() => setEditing(null)}
+        onSave={async (next) => {
+          if (!editing) return;
+          await update.mutateAsync({ agent: editing.agent, name: editing.server.name, update: next });
+          check.mutate();
+        }}
       />
 
       <AddMcpServerDialog
@@ -287,17 +378,26 @@ function AgentServers({
   isZh,
   agent,
   checked,
-  removing,
+  highlight,
+  busy,
   onRemove,
+  onEdit,
+  onToggle,
+  onFixMoved,
   onLogin,
 }: {
   isZh: boolean;
   agent: McpAgentServers;
   checked: boolean;
-  removing?: { agent: McpAgent; name: string };
+  /** A server's name to point at (lower case), from a conversation. */
+  highlight: string | null;
+  busy?: { agent: McpAgent; name: string };
   onRemove: (name: string) => void;
-  /** Claude Code's servers: sign in to one that needs it. */
-  onLogin?: (name: string) => void;
+  onEdit: (server: McpServerEntry) => void;
+  onToggle: (name: string, enabled: boolean) => void;
+  onFixMoved: (server: McpServerEntry) => void;
+  /** Claude Code's servers: sign in (again, `fresh`). */
+  onLogin?: (name: string, fresh: boolean) => void;
 }) {
   return (
     <CardFrame data-testid={`precision-mcp-agent-${agent.agent}`}>
@@ -327,12 +427,17 @@ function AgentServers({
           <ServerRow
             key={server.name}
             isZh={isZh}
+            agent={agent.agent}
             server={server}
             checked={checked && agent.agent === "claude"}
             first={i === 0}
-            busy={removing?.agent === agent.agent && removing.name === server.name}
+            highlighted={highlight !== null && server.name.toLowerCase() === highlight}
+            busy={busy?.agent === agent.agent && busy.name === server.name}
             onRemove={() => onRemove(server.name)}
-            onLogin={onLogin ? () => onLogin(server.name) : undefined}
+            onEdit={() => onEdit(server)}
+            onToggle={(enabled) => onToggle(server.name, enabled)}
+            onFixMoved={() => onFixMoved(server)}
+            onLogin={onLogin ? (fresh) => onLogin(server.name, fresh) : undefined}
           />
         ))}
       </CardPanel>
@@ -351,7 +456,7 @@ function HealthBadge({ isZh, server }: { isZh: boolean; server: McpServerEntry }
     case "needs_auth":
       return (
         <Badge size="sm" variant="warning">
-          {isZh ? "需要登录" : "Needs sign-in"}
+          {isZh ? "需授权" : "Needs sign-in"}
         </Badge>
       );
     case "failed":
@@ -373,29 +478,55 @@ function HealthBadge({ isZh, server }: { isZh: boolean; server: McpServerEntry }
 
 function ServerRow({
   isZh,
+  agent,
   server,
   checked,
   first,
+  highlighted,
   busy,
   onRemove,
+  onEdit,
+  onToggle,
+  onFixMoved,
   onLogin,
 }: {
   isZh: boolean;
+  agent: McpAgent;
   server: McpServerEntry;
   checked: boolean;
   first: boolean;
+  highlighted: boolean;
   busy: boolean;
   onRemove: () => void;
-  onLogin?: () => void;
+  onEdit: () => void;
+  onToggle: (enabled: boolean) => void;
+  onFixMoved: () => void;
+  onLogin?: (fresh: boolean) => void;
 }) {
   const secrets = [...(server.env_keys ?? []), ...(server.header_keys ?? [])];
+  const fix = mcpServerFix(agent, server, checked);
+  const failed = checked && server.health === "failed";
+  const reason = (checked || server.moved_to) && server.enabled ? describeMcpFailure(server, isZh) : null;
+  // The agent's own words, unless the move already says it all
+  const rawDetail = checked && server.enabled && !server.moved_to ? server.detail : undefined;
+  const signInAgain = onLogin && mcpCanSignInAgain(agent, server) && fix !== "sign_in";
   return (
     <div
-      className={cn("flex items-start gap-3 px-4 py-3", !first && "border-t border-border/60")}
+      className={cn(
+        "flex items-start gap-3 px-4 py-3",
+        !first && "border-t border-border/60",
+        highlighted && "bg-warning/8",
+      )}
       data-testid={`precision-mcp-server-${server.name}`}
+      data-highlighted={highlighted ? "true" : undefined}
     >
-      <Server className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <Server
+        className={cn(
+          "mt-0.5 size-4 shrink-0 text-muted-foreground",
+          !server.enabled && "opacity-50",
+        )}
+      />
+      <div className={cn("flex min-w-0 flex-1 flex-col gap-1", !server.enabled && "opacity-70")}>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="truncate text-sm font-medium text-foreground">{server.name}</span>
           <Badge size="sm" variant="outline">
@@ -406,7 +537,12 @@ function ServerRow({
               {isZh ? "已停用" : "Off"}
             </Badge>
           ) : null}
-          {checked ? <HealthBadge isZh={isZh} server={server} /> : null}
+          {checked && server.enabled ? <HealthBadge isZh={isZh} server={server} /> : null}
+          {server.moved_to && server.enabled ? (
+            <Badge size="sm" variant="warning">
+              {isZh ? "地址已迁移" : "Moved"}
+            </Badge>
+          ) : null}
         </div>
         <span className="truncate font-mono text-xs text-muted-foreground">
           {mcpServerTarget(server)}
@@ -417,31 +553,220 @@ function ServerRow({
             {secrets.join(", ")}
           </span>
         ) : null}
-        {checked && server.detail ? (
-          <span className="text-xs break-words text-destructive">{server.detail}</span>
+        {reason ? (
+          <span
+            className={cn("text-xs break-words", failed || server.moved_to ? "text-destructive" : "text-muted-foreground")}
+            data-testid={`precision-mcp-reason-${server.name}`}
+          >
+            {reason}
+          </span>
         ) : null}
+        {rawDetail ? (
+          <span
+            className={cn(
+              "font-mono text-[11px] break-words",
+              reason ? "text-muted-foreground" : "text-destructive",
+            )}
+          >
+            {rawDetail}
+          </span>
+        ) : null}
+        {server.moved_to && server.enabled ? (
+          <span className="truncate font-mono text-xs text-foreground">
+            {isZh ? "新地址：" : "New address: "}
+            {server.moved_to}
+          </span>
+        ) : null}
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          {fix === "move" ? (
+            <Button
+              size="xs"
+              variant="primary"
+              disabled={busy}
+              data-testid={`precision-mcp-fix-${server.name}`}
+              onClick={onFixMoved}
+            >
+              <Wrench />
+              {isZh ? `改用 ${mcpUrlHost(server.moved_to ?? "")}` : `Use ${mcpUrlHost(server.moved_to ?? "")}`}
+            </Button>
+          ) : null}
+          {onLogin && fix === "sign_in" ? (
+            <Button
+              size="xs"
+              variant="primary"
+              data-testid={`precision-mcp-login-${server.name}`}
+              onClick={() => onLogin(false)}
+            >
+              <KeyRound />
+              {isZh ? "登录授权" : "Sign in"}
+            </Button>
+          ) : null}
+          {signInAgain && fix !== "move" ? (
+            <Button
+              size="xs"
+              variant={fix === "sign_in_again" ? "primary" : "outline"}
+              data-testid={`precision-mcp-relogin-${server.name}`}
+              onClick={() => onLogin(true)}
+            >
+              <RefreshCw />
+              {isZh ? "重新授权" : "Sign in again"}
+            </Button>
+          ) : null}
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={busy}
+            data-testid={`precision-mcp-edit-${server.name}`}
+            onClick={onEdit}
+          >
+            <Pencil />
+            {isZh ? "编辑" : "Edit"}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={busy}
+            aria-label={isZh ? `移除 ${server.name}` : `Remove ${server.name}`}
+            onClick={onRemove}
+          >
+            <Trash2 />
+            {isZh ? "移除" : "Remove"}
+          </Button>
+        </div>
       </div>
-      {onLogin && checked && server.health === "needs_auth" ? (
-        <Button
-          size="xs"
-          variant="outline"
-          data-testid={`precision-mcp-login-${server.name}`}
-          onClick={onLogin}
-        >
-          <KeyRound />
-          {isZh ? "登录" : "Sign in"}
-        </Button>
-      ) : null}
-      <IconButton
-        size="icon-sm"
-        variant="ghost"
-        aria-label={isZh ? `移除 ${server.name}` : `Remove ${server.name}`}
-        disabled={busy}
-        onClick={onRemove}
-      >
-        {busy ? <Spinner className="size-3.5" /> : <Trash2 />}
-      </IconButton>
+      <div className="flex shrink-0 items-center gap-2 pt-0.5">
+        {busy ? <Spinner className="size-3.5" /> : null}
+        <Switch
+          checked={server.enabled}
+          disabled={busy}
+          onCheckedChange={(next) => onToggle(next)}
+          aria-label={isZh ? `启用 ${server.name}` : `Use ${server.name}`}
+          data-testid={`precision-mcp-toggle-${server.name}`}
+        />
+      </div>
     </div>
+  );
+}
+
+/** Changes where a server is: its address, or its command line. Its keys are kept. */
+function EditMcpServerDialog({
+  isZh,
+  target,
+  onClose,
+  onSave,
+}: {
+  isZh: boolean;
+  target: { agent: McpAgent; server: McpServerEntry } | null;
+  onClose: () => void;
+  onSave: (update: McpServerUpdate) => Promise<void>;
+}) {
+  const server = target?.server ?? null;
+  const remote = server ? server.transport !== "stdio" : false;
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const open = target !== null;
+
+  useDialogOpenInit(open, target ? `${target.agent}/${target.server.name}` : null, () => {
+    setValue(target ? mcpServerTarget(target.server) : "");
+    setSaving(false);
+    setError(null);
+  });
+
+  const built = useMemo((): { update?: McpServerUpdate; problem?: string } => {
+    if (!server) return {};
+    if (remote) {
+      const url = value.trim();
+      if (!/^https?:\/\/[^\s/]+/.test(url)) {
+        return { problem: isZh ? "地址以 https:// 开头" : "The address starts with https://" };
+      }
+      if (url === (server.url ?? "")) return {};
+      return { update: { url } };
+    }
+    const words = splitCommandLine(value);
+    if (words.length === 0) return { problem: isZh ? "填写启动命令" : "Enter the command" };
+    if (value.trim() === mcpServerTarget(server)) return {};
+    return { update: { command: words[0]!, args: words.slice(1) } };
+  }, [isZh, remote, server, value]);
+
+  const submit = async () => {
+    if (!built.update) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(built.update);
+      onClose();
+    } catch (err) {
+      setError(mcpErrorText(err, isZh));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !saving) onClose();
+      }}
+      data-testid="precision-mcp-edit-dialog"
+    >
+      <DialogHeader>
+        <DialogTitle>
+          {isZh ? `编辑「${server?.name ?? ""}」` : `Edit ${server?.name ?? ""}`}
+        </DialogTitle>
+        <DialogDescription>
+          {isZh
+            ? `${target ? AGENT_LABEL[target.agent] : ""} 新开的对话用新的设置；密钥保持不变。`
+            : `New ${target ? AGENT_LABEL[target.agent] : ""} sessions use it; keys stay as they are.`}
+        </DialogDescription>
+      </DialogHeader>
+      <DialogBody className="gap-3.5">
+        <Field
+          label={remote ? (isZh ? "服务地址" : "URL") : isZh ? "启动命令" : "Command"}
+          hint={
+            remote && target?.agent === "claude"
+              ? isZh
+                ? "改了地址后要重新授权一次"
+                : "Sign in again after changing the address"
+              : undefined
+          }
+        >
+          <Input
+            className="font-mono"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            inputMode={remote ? "url" : undefined}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            data-testid="precision-mcp-edit-value"
+          />
+        </Field>
+        {error ? (
+          <div className="text-xs whitespace-pre-line text-destructive" role="alert">
+            {error}
+          </div>
+        ) : built.problem ? (
+          <div className="text-xs text-muted-foreground">{built.problem}</div>
+        ) : null}
+      </DialogBody>
+      <DialogFooter>
+        <Button size="sm" variant="outline" disabled={saving} onClick={onClose}>
+          {isZh ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={saving || !built.update}
+          onClick={() => void submit()}
+          data-testid="precision-mcp-edit-confirm"
+        >
+          {saving ? <Spinner className="size-3.5" /> : null}
+          {isZh ? "保存" : "Save"}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 
@@ -709,8 +1034,8 @@ function AddMcpServerDialog({
                   label={isZh ? "请求头（可选）" : "Headers (optional)"}
                   hint={
                     isZh
-                      ? "每行一个 Name: value。要 OAuth 登录的服务不用填，在终端里跑一次 /mcp 登录"
-                      : "One Name: value per line. For OAuth servers leave empty and sign in once with /mcp"
+                      ? "每行一个 Name: value。要 OAuth 登录的服务不用填，添加后点「检查连接」，再点「登录授权」"
+                      : "One Name: value per line. For OAuth servers leave empty: after adding, Check, then Sign in"
                   }
                 >
                   <Textarea

@@ -836,7 +836,9 @@ export function CloudWebMcpView({ apiOrigin }: { apiOrigin: string }) {
         <CardFrameHeader>
           <CardFrameTitle>Claude Code</CardFrameTitle>
           <CardFrameDescription>
-            {isZh ? "在终端运行下方命令添加 MCP，然后在会话里执行 /mcp 完成授权。" : "Run in your terminal, then authenticate via /mcp."}
+            {isZh
+              ? "在终端运行下方命令添加，再到 Offdesk 应用的 设置 › MCP 服务 点「检查连接」→「登录授权」，手机上也能完成。"
+              : "Run this in your terminal, then in the Offdesk app open Settings › MCP servers, Check, and Sign in (works from your phone too)."}
           </CardFrameDescription>
         </CardFrameHeader>
         <CardPanel className="p-4">

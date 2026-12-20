@@ -102,6 +102,13 @@ const MCP_ERROR_PATTERNS: readonly RegExp[] = [
   /\b(?:not connected|disconnected|failed to connect|connection closed|transport closed|server not found|unknown server|unauthorized|authentication required)\b[^\n]{0,80}\bmcp\b/i,
   /mcp\s*(?:服务|服务器|工具|客户端)?[^\n]{0,24}(?:未连接|断开|连接失败|不可用|未配置|未授权|超时|失败)/i,
   /(?:未连接|断开|无法连接)[^\n]{0,24}mcp/i,
+  // Sign-in trouble: an expired or refused token, a server that moved
+  /\bmcp\b[^\n]{0,80}\b(?:needs? (?:re-?)?auth\w*|re-?authenticat\w*|auth\w* (?:failed|expired|required)|token (?:expired|invalid)|invalid_token|protected resource)/i,
+  /\bprotected resource\b[^\n]{0,160}\bdoes not match\b/i,
+  /mcp[^\n]{0,40}(?:重新授权|授权失败|授权过期|授权地址|需要授权|需授权|登录过期|认证失败)/i,
+  /(?:重新授权|授权失败|授权过期|授权地址[^\n]{0,8}(?:不匹配|对不上))[^\n]{0,40}mcp/i,
+  // The agent telling you to type /mcp yourself
+  /(?:运行|输入|执行|\brun\b|\btype\b)\s*[`'"]?\/mcp\b/i,
 ];
 
 const MCP_SERVER_NAME_PATTERNS: readonly RegExp[] = [
@@ -169,7 +176,10 @@ export function detectMcpDisconnectError(
     const matched = findMatchingMcpErrorLine(text, msg.role === "agent");
     if (matched) {
       return {
-        serverName: extractMcpServerName(matched) ?? extractMcpServerName(text),
+        serverName:
+          extractMcpServerName(matched) ??
+          extractMcpServerName(text) ??
+          (msg.tool_name ? extractMcpServerName(msg.tool_name) : null),
         errorSummary: matched,
         sourceMessageId: msg.id,
       };
@@ -177,28 +187,4 @@ export function detectMcpDisconnectError(
   }
 
   return null;
-}
-
-/**
- * Build the reconnect / setup command or prompt to send when the user clicks
- * "Connect MCP" on an MCP disconnection diagnostic card.
- */
-export function buildMcpConnectPrompt(
-  agentKind: string | undefined,
-  serverName: string | null,
-  isZh: boolean,
-): string {
-  const kind = (agentKind ?? "").toLowerCase();
-  if (kind.includes("claude")) {
-    return "/mcp";
-  }
-  const target = serverName ? ` (${serverName})` : "";
-  if (kind.includes("codex")) {
-    return isZh
-      ? `请检查当前 MCP 工具${target}的连接状态（运行 \`codex mcp list\`），如果未连接 offdesk MCP 请先连接或给出登录指引，然后继续之前的任务。`
-      : `Please check the MCP server${target} connection status (\`codex mcp list\`), reconnect or guide me through authenticating it, and then continue the previous task.`;
-  }
-  return isZh
-    ? `请检查 MCP 工具${target}的连接状态并尝试重新连接，然后继续之前的任务。`
-    : `Please check the MCP tool${target} connection status, reconnect it, and continue the previous task.`;
 }
