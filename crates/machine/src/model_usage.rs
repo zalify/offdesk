@@ -18,10 +18,12 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MODEL_USAGE_POLL_INTERVAL: Duration = Duration::from_secs(180);
 
 /// Collect remaining usage across all supported coding agents on this machine.
-pub async fn collect_all() -> MachineModelUsage {
+/// `asked` is true when someone pressed refresh: Claude Code's numbers are then read
+/// live instead of waiting for the periodic live read.
+pub async fn collect_all(asked: bool) -> MachineModelUsage {
     let now_ms = now_unix_ms();
     let (claude, codex, agy) = tokio::join!(
-        collect_claude(),
+        collect_claude(asked, now_ms),
         collect_codex(now_ms),
         collect_antigravity(now_ms),
     );
@@ -62,11 +64,163 @@ fn unix_secs_to_iso(secs: i64) -> Option<String> {
 // Claude Code (~/.claude.json cachedUsageUtilization)
 // ---------------------------------------------------------------------------
 
-async fn collect_claude() -> Option<ProviderModelUsage> {
+/// Claude Code keeps its quota in `~/.claude.json` but refreshes it only now and then
+/// (it was a day old while sessions ran). So read it live from the endpoint Claude Code
+/// itself uses, with the token Claude Code saved: on every refresh press, and otherwise at
+/// most every `CLAUDE_LIVE_EVERY`. The cache stays the fallback (signed out, token expired,
+/// endpoint down); this never refreshes Claude Code's token itself.
+async fn collect_claude(asked: bool, now_ms: i64) -> Option<ProviderModelUsage> {
     let home = dirs::home_dir()?;
-    let path = home.join(".claude.json");
-    let raw = tokio::fs::read_to_string(&path).await.ok()?;
-    parse_claude_config(&raw)
+    // `~/.claude.json`, or inside `CLAUDE_CONFIG_DIR` when Claude Code is pointed there.
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) => PathBuf::from(dir).join(".claude.json"),
+        None => home.join(".claude.json"),
+    };
+    let raw = tokio::fs::read_to_string(&config).await.ok()?;
+    let mut usage = parse_claude_config(&raw)?;
+
+    if claude_live_due(asked, now_ms) {
+        if let Some(token) = claude_access_token(&home, now_ms).await {
+            match fetch_claude_live(&token).await {
+                Ok(buckets) => {
+                    *CLAUDE_LIVE.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some((now_ms, buckets));
+                }
+                Err(err) => tracing::debug!("claude live usage: {err}"),
+            }
+        }
+    }
+    let live = CLAUDE_LIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    apply_claude_live(&mut usage, live);
+    Some(usage)
+}
+
+/// The last live read: when, and what it said.
+static CLAUDE_LIVE: std::sync::Mutex<Option<(i64, Vec<ModelUsageBucket>)>> =
+    std::sync::Mutex::new(None);
+/// When a live read was last tried, to keep the periodic and pressed reads apart.
+static CLAUDE_LIVE_TRIED: std::sync::Mutex<i64> = std::sync::Mutex::new(0);
+const CLAUDE_LIVE_EVERY_MS: i64 = 10 * 60_000;
+const CLAUDE_LIVE_ASKED_GAP_MS: i64 = 15_000;
+
+fn claude_live_due(asked: bool, now_ms: i64) -> bool {
+    let mut tried = CLAUDE_LIVE_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    let gap = if asked {
+        CLAUDE_LIVE_ASKED_GAP_MS
+    } else {
+        CLAUDE_LIVE_EVERY_MS
+    };
+    if now_ms - *tried < gap {
+        return false;
+    }
+    *tried = now_ms;
+    true
+}
+
+/// Use a live read over the cache when it's newer.
+pub fn apply_claude_live(
+    usage: &mut ProviderModelUsage,
+    live: Option<(i64, Vec<ModelUsageBucket>)>,
+) {
+    let Some((at_ms, buckets)) = live else {
+        return;
+    };
+    if buckets.is_empty() || usage.updated_at_ms.is_some_and(|cached| cached >= at_ms) {
+        return;
+    }
+    usage.buckets = buckets;
+    usage.updated_at_ms = Some(at_ms);
+    usage.source = Some("live".to_string());
+    usage.error = None;
+}
+
+fn claude_config_dir(home: &Path) -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"))
+}
+
+/// Claude Code's OAuth access token if it hasn't expired: the macOS Keychain item
+/// Claude Code writes, else `.credentials.json` in its config folder (Linux, Windows).
+async fn claude_access_token(home: &Path, now_ms: i64) -> Option<String> {
+    let mut raw = None;
+    #[cfg(target_os = "macos")]
+    {
+        let user = std::env::var("USER").unwrap_or_default();
+        let mut tries: Vec<Vec<&str>> = Vec::new();
+        if !user.is_empty() {
+            tries.push(vec!["-s", "Claude Code-credentials", "-a", user.as_str()]);
+        }
+        tries.push(vec!["-s", "Claude Code-credentials"]);
+        for args in tries {
+            let out = tokio::time::timeout(
+                CLI_TIMEOUT,
+                tokio::process::Command::new("/usr/bin/security")
+                    .arg("find-generic-password")
+                    .args(&args)
+                    .arg("-w")
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await;
+            if let Ok(Ok(out)) = out {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                    if claude_token_from_credentials(&text, now_ms).is_some() {
+                        raw = Some(text);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if raw.is_none() {
+        raw = tokio::fs::read_to_string(claude_config_dir(home).join(".credentials.json"))
+            .await
+            .ok();
+    }
+    claude_token_from_credentials(raw.as_deref()?, now_ms)
+}
+
+pub fn claude_token_from_credentials(raw: &str, now_ms: i64) -> Option<String> {
+    let root: Value = serde_json::from_str(raw.trim()).ok()?;
+    let oauth = root.get("claudeAiOauth")?;
+    let expires = oauth.get("expiresAt").and_then(Value::as_i64).unwrap_or(0);
+    if expires <= now_ms + 60_000 {
+        return None;
+    }
+    oauth
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+async fn fetch_claude_live(token: &str) -> Result<Vec<ModelUsageBucket>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get("https://api.anthropic.com/api/oauth/usage")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("User-Agent", "offdesk-node")
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let body: Value = resp.json().await.map_err(|e| e.without_url().to_string())?;
+    let buckets = claude_buckets(&body);
+    if buckets.is_empty() {
+        return Err("no quota windows in the reply".to_string());
+    }
+    Ok(buckets)
 }
 
 pub fn parse_claude_config(raw: &str) -> Option<ProviderModelUsage> {
@@ -103,87 +257,10 @@ pub fn parse_claude_config(raw: &str) -> Option<ProviderModelUsage> {
         .and_then(|c| c.get("fetchedAtMs"))
         .and_then(Value::as_i64);
 
-    let mut buckets = Vec::new();
-    if let Some(util) = cached.and_then(|c| c.get("utilization")) {
-        if let Some(five_h) = util.get("five_hour").filter(|v| v.is_object()) {
-            if let Some(used) = five_h
-                .get("utilization_precise")
-                .and_then(Value::as_f64)
-                .or_else(|| five_h.get("utilization").and_then(Value::as_f64))
-            {
-                buckets.push(ModelUsageBucket {
-                    id: "5h".to_string(),
-                    label: "5h".to_string(),
-                    remaining_percent: round1(100.0 - used),
-                    group: None,
-                    window: Some("5h".to_string()),
-                    resets_at: five_h
-                        .get("resets_at")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                });
-            }
-        }
-
-        if let Some(seven_d) = util.get("seven_day").filter(|v| v.is_object()) {
-            if let Some(used) = seven_d
-                .get("utilization_precise")
-                .and_then(Value::as_f64)
-                .or_else(|| seven_d.get("utilization").and_then(Value::as_f64))
-            {
-                buckets.push(ModelUsageBucket {
-                    id: "7d".to_string(),
-                    label: "7d".to_string(),
-                    remaining_percent: round1(100.0 - used),
-                    group: None,
-                    window: Some("7d".to_string()),
-                    resets_at: seven_d
-                        .get("resets_at")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
-                });
-            }
-        }
-
-        // Fallback to `limits[]` if top-level five_hour / seven_day weren't populated.
-        if buckets.is_empty() {
-            if let Some(limits) = util.get("limits").and_then(Value::as_array) {
-                for lim in limits {
-                    let kind = lim.get("kind").and_then(Value::as_str).unwrap_or("");
-                    let is_active = lim
-                        .get("is_active")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if !is_active && kind != "weekly_all" && kind != "five_hour" {
-                        continue;
-                    }
-                    let Some(used) = lim
-                        .get("percent_precise")
-                        .and_then(Value::as_f64)
-                        .or_else(|| lim.get("percent").and_then(Value::as_f64))
-                    else {
-                        continue;
-                    };
-                    let (id, label, window) = match kind {
-                        "five_hour" => ("5h", "5h", "5h"),
-                        "weekly_all" => ("7d", "7d", "7d"),
-                        other => (other, other, other),
-                    };
-                    buckets.push(ModelUsageBucket {
-                        id: id.to_string(),
-                        label: label.to_string(),
-                        remaining_percent: round1(100.0 - used),
-                        group: None,
-                        window: Some(window.to_string()),
-                        resets_at: lim
-                            .get("resets_at")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned),
-                    });
-                }
-            }
-        }
-    }
+    let buckets = cached
+        .and_then(|c| c.get("utilization"))
+        .map(claude_buckets)
+        .unwrap_or_default();
 
     let error = if buckets.is_empty() {
         Some("暂无本地缓存配额数据".to_string())
@@ -204,6 +281,90 @@ pub fn parse_claude_config(raw: &str) -> Option<ProviderModelUsage> {
         latest_cli_version: None,
         active_session_count: None,
     })
+}
+
+/// Quota windows from Claude's usage reply (the same shape Claude Code caches).
+pub fn claude_buckets(util: &Value) -> Vec<ModelUsageBucket> {
+    let mut buckets = Vec::new();
+    if let Some(five_h) = util.get("five_hour").filter(|v| v.is_object()) {
+        if let Some(used) = five_h
+            .get("utilization_precise")
+            .and_then(Value::as_f64)
+            .or_else(|| five_h.get("utilization").and_then(Value::as_f64))
+        {
+            buckets.push(ModelUsageBucket {
+                id: "5h".to_string(),
+                label: "5h".to_string(),
+                remaining_percent: round1(100.0 - used),
+                group: None,
+                window: Some("5h".to_string()),
+                resets_at: five_h
+                    .get("resets_at")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            });
+        }
+    }
+
+    if let Some(seven_d) = util.get("seven_day").filter(|v| v.is_object()) {
+        if let Some(used) = seven_d
+            .get("utilization_precise")
+            .and_then(Value::as_f64)
+            .or_else(|| seven_d.get("utilization").and_then(Value::as_f64))
+        {
+            buckets.push(ModelUsageBucket {
+                id: "7d".to_string(),
+                label: "7d".to_string(),
+                remaining_percent: round1(100.0 - used),
+                group: None,
+                window: Some("7d".to_string()),
+                resets_at: seven_d
+                    .get("resets_at")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            });
+        }
+    }
+
+    // Fallback to `limits[]` if top-level five_hour / seven_day weren't populated.
+    if buckets.is_empty() {
+        if let Some(limits) = util.get("limits").and_then(Value::as_array) {
+            for lim in limits {
+                let kind = lim.get("kind").and_then(Value::as_str).unwrap_or("");
+                let is_active = lim
+                    .get("is_active")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !is_active && kind != "weekly_all" && kind != "five_hour" {
+                    continue;
+                }
+                let Some(used) = lim
+                    .get("percent_precise")
+                    .and_then(Value::as_f64)
+                    .or_else(|| lim.get("percent").and_then(Value::as_f64))
+                else {
+                    continue;
+                };
+                let (id, label, window) = match kind {
+                    "five_hour" => ("5h", "5h", "5h"),
+                    "weekly_all" => ("7d", "7d", "7d"),
+                    other => (other, other, other),
+                };
+                buckets.push(ModelUsageBucket {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    remaining_percent: round1(100.0 - used),
+                    group: None,
+                    window: Some(window.to_string()),
+                    resets_at: lim
+                        .get("resets_at")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                });
+            }
+        }
+    }
+    buckets
 }
 
 fn humanize_claude_tier(raw: &str) -> Option<String> {
@@ -645,6 +806,68 @@ fn find_binary(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_claude_token_only_while_valid() {
+        let now = 1_800_000_000_000_i64;
+        let creds = |expires: i64| {
+            format!(
+                r#"{{"claudeAiOauth":{{"accessToken":"tok","expiresAt":{expires}}},"mcpOAuth":{{}}}}"#
+            )
+        };
+        assert_eq!(
+            claude_token_from_credentials(&creds(now + 3_600_000), now).as_deref(),
+            Some("tok")
+        );
+        assert_eq!(claude_token_from_credentials(&creds(now - 1), now), None);
+        assert_eq!(
+            claude_token_from_credentials(r#"{"mcpOAuth":{}}"#, now),
+            None
+        );
+        assert_eq!(claude_token_from_credentials("not json", now), None);
+    }
+
+    #[test]
+    fn live_claude_read_replaces_an_older_cache() {
+        let reply: Value = serde_json::from_str(
+            r#"{"five_hour":null,"seven_day":{"utilization":31.0,"utilization_precise":30.1,"resets_at":"2026-12-23T15:00:00+00:00"}}"#,
+        )
+        .unwrap();
+        let live = claude_buckets(&reply);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].remaining_percent, 69.9);
+
+        let cached = |at: i64| ProviderModelUsage {
+            agent: RunAgent::Claude,
+            account: None,
+            plan: None,
+            buckets: vec![ModelUsageBucket {
+                id: "7d".into(),
+                label: "7d".into(),
+                remaining_percent: 79.8,
+                group: None,
+                window: Some("7d".into()),
+                resets_at: None,
+            }],
+            credits_balance: None,
+            source: Some("cache".into()),
+            error: None,
+            updated_at_ms: Some(at),
+            cli_version: None,
+            latest_cli_version: None,
+            active_session_count: None,
+        };
+        let mut older = cached(100);
+        apply_claude_live(&mut older, Some((200, live.clone())));
+        assert_eq!(older.buckets[0].remaining_percent, 69.9);
+        assert_eq!(older.source.as_deref(), Some("live"));
+        assert_eq!(older.updated_at_ms, Some(200));
+
+        let mut newer = cached(300);
+        apply_claude_live(&mut newer, Some((200, live)));
+        assert_eq!(newer.buckets[0].remaining_percent, 79.8);
+        assert_eq!(newer.source.as_deref(), Some("cache"));
+    }
 
     #[test]
     fn parses_claude_cached_usage() {
