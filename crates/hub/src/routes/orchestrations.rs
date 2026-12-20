@@ -1089,8 +1089,11 @@ async fn post_mail(
         let from_run_id = req.from_run_id.as_deref();
         let to_run_id = match req.to_run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(to) => Some(resolve_recipient(&conn, &auth_user.user_id, &orch, from_run_id, to)?),
-            // A worker's report goes to whoever spawned it, so it wakes them
-            None if req.kind == OrchestrationMailKind::WorkerDone => {
+            // A worker's report goes to whoever spawned it, so it wakes them (unless it's
+            // explicitly for the human: `--to human`)
+            None if req.kind == OrchestrationMailKind::WorkerDone
+                && req.to_label.as_deref().map(str::trim) != Some("human") =>
+            {
                 db::orchestrations::default_worker_done_recipient(
                     &conn,
                     &auth_user.user_id,
@@ -1419,6 +1422,24 @@ mod tests {
         // A question with no recipient is for the human: nobody is woken
         let Json(human) = send(OrchestrationMailKind::Question, Some(&worker), None).await.unwrap();
         assert_eq!(human.to_run_id, None);
+        // So is a report the CLI sent `--to human` (no run id, labelled human)
+        let Json(for_human) = post_mail(
+            State(state.clone()),
+            auth.clone(),
+            Path(orch_id.clone()),
+            Json(PostMailRequest {
+                kind: OrchestrationMailKind::WorkerDone,
+                body: "done".into(),
+                thread_id: None,
+                from_run_id: Some(worker.clone()),
+                from_label: None,
+                to_run_id: None,
+                to_label: Some("human".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!((for_human.to_run_id, for_human.to_label.as_deref()), (None, Some("human")));
 
         // Mail for a run that isn't there is refused, not silently kept for no one
         let refused = send(OrchestrationMailKind::Handoff, Some(&root), Some("deadbeef")).await;
