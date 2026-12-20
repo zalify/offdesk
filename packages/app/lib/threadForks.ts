@@ -273,6 +273,22 @@ export function resolveThreadParents(
   return roots;
 }
 
+/**
+ * For a nested row whose own parent isn't the root it sits under (a side chat opened from
+ * another nested conversation): that parent's id, so the row can say where it came from.
+ */
+export function nestedOriginIds(
+  forks: ThreadForkMap,
+  roots: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [childId, root] of roots) {
+    const direct = forks.get(childId)?.parentId;
+    if (direct && direct !== root && direct !== childId) out.set(childId, direct);
+  }
+  return out;
+}
+
 export interface NestedThreadEntry {
   record: LocalAgentTaskRecord;
   /** 0 = top-level conversation, 1 = temporary engine switch under its parent. */

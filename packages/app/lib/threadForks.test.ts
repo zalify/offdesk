@@ -5,6 +5,7 @@ import {
   foldedSideChats,
   forkChildRowClass,
   mergeRunChildren,
+  nestedOriginIds,
   mergeSideChats,
   openSideChatCount,
   formatForkRowLabel,
@@ -208,5 +209,17 @@ describe("mergeRunChildren", () => {
     ]);
     expect(merged.get("t-w1")?.parentId).toBe("t-other");
     expect(mergeRunChildren(links, [])).toBe(links);
+  });
+});
+
+describe("nestedOriginIds", () => {
+  it("names the parent of a side chat opened from another nested conversation", () => {
+    const forks = new Map([
+      ["me", { parentId: "root" }],
+      ["worker", { parentId: "me", kind: "branch" as const }],
+      ["deeper", { parentId: "worker", kind: "branch" as const }],
+    ]);
+    const roots = new Map([["me", "root"], ["worker", "root"], ["deeper", "root"]]);
+    expect(nestedOriginIds(forks, roots)).toEqual(new Map([["worker", "me"], ["deeper", "worker"]]));
   });
 });
