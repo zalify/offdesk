@@ -2191,6 +2191,16 @@ export const TerminalView = forwardRef<TerminalViewRef, TerminalViewProps>(
           }
         },
         fitToContainer,
+        fitToWindow: () => {
+          fitToContainer();
+          const target = dimsRef.current;
+          const remote = remotePtyDimsRef.current;
+          const resizeSent =
+            callbacksRef.current.canResizeTerminal &&
+            (remote.cols !== target.cols || remote.rows !== target.rows);
+          // Same size: a resize is a no-op, so repaint from a fresh attach snapshot
+          if (!resizeSent) setSessionGen((v) => v + 1);
+        },
         scrollToBottom: () => {
           void enqueueTermOp(() =>
             invokeNativeTerm<NativeTermFrame>("native_term_snap_bottom", { id: terminalId }),

@@ -19,6 +19,7 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import { setAgentAvatarPref } from "@/lib/agentAvatarPrefs";
 import {
   assignLocalTaskRef,
+  createTerminal,
   destroyTerminal,
   getBootstrap,
   getDeviceId,
@@ -1669,6 +1670,50 @@ export function usePrecisionHubState({
     [setActiveThreadId, syncFromRealHub, taskRefStore],
   );
 
+  /** OFF-194: a plain shell terminal (no agent) opened as a new conversation. */
+  const launchNewTerminal = useCallback(
+    async (input: { machineId: string; cwd: string }) => {
+      const deviceId = getDeviceId();
+      try {
+        await requestControl(input.machineId, deviceId);
+      } catch {
+        // Best-effort: Hub may already grant control lease to this device
+      }
+      const term = await createTerminal(input.machineId, input.cwd, deviceId);
+      const allocated =
+        taskRefStore.getBySessionId(term.id) ??
+        taskRefStore.allocate({
+          sessionId: term.id,
+          title:
+            term.title ||
+            (term.cwd || input.cwd).split("/").filter(Boolean).pop() ||
+            "Terminal",
+          cwd: term.cwd || input.cwd,
+          machineId: term.machine_id || input.machineId,
+          agentKind: "terminal",
+          status: "in-progress",
+        });
+      protectSessionRecord(allocated);
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: [
+                term,
+                ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
+              ],
+            }
+          : prev,
+      );
+      const ui = useOdkUiStore.getState();
+      ui.setThreadMainView(term.id, "terminal");
+      // A new shell starts at the Hub default size; size it to its pane once painted
+      ui.requestFitOnOpen(term.id);
+      setActiveThreadId(term.id);
+    },
+    [protectSessionRecord, setActiveThreadId, setHubSnapshot, taskRefStore],
+  );
+
   const startAgentSession = useCallback(
     async (
       agent: PrecisionAgentMember,
@@ -1909,6 +1954,7 @@ export function usePrecisionHubState({
     archiveAgent,
     updateAgent,
     launchNewChat,
+    launchNewTerminal,
     startAgentSession,
     handoffThreadToAgent,
   };

@@ -386,6 +386,8 @@ export interface PrecisionDesktopShellProps {
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
   onNewChat?: () => void;
+  /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
+  onNewTerminal?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
   onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
@@ -530,6 +532,7 @@ export function PrecisionDesktopShell({
   onDeleteThread,
   onRenameThread,
   onNewChat,
+  onNewTerminal,
   onNewChatInCwd,
   onNewTask,
   onNewMemo,
@@ -1268,6 +1271,7 @@ export function PrecisionDesktopShell({
         onNewAgent={onNewAgent}
         onArchiveAgent={onArchiveAgent}
         onNewChat={onNewChat}
+        onNewTerminal={onNewTerminal}
         onNewChatInCwd={onNewChatInCwd}
         onNewTask={onNewTask}
         onNewMemo={onNewMemo}

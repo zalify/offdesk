@@ -4,7 +4,7 @@ import {
   setAgentAvatarPref,
   useAgentAvatarStore,
 } from "./agentAvatarPrefs";
-import { useOdkUiStore } from "./odkUiStore";
+import { resolveThreadMainView, useOdkUiStore } from "./odkUiStore";
 import {
   odkQueryClient,
   odkQueryKeys,
@@ -35,6 +35,28 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
     expect(useOdkUiStore.getState().phoneDockHiders).toBe(1);
     releaseB();
     expect(useOdkUiStore.getState().phoneDockHiders).toBe(0);
+  });
+
+  it("shows the terminal as each conversation's main view until it is switched (OFF-194)", () => {
+    const store = useOdkUiStore.getState();
+    expect(resolveThreadMainView(store.threadMainViews, "t1")).toBe("terminal");
+    expect(resolveThreadMainView(store.threadMainViews, null)).toBe("terminal");
+    store.setThreadMainView("t1", "chat");
+    const views = useOdkUiStore.getState().threadMainViews;
+    expect(resolveThreadMainView(views, "t1")).toBe("chat");
+    // Each conversation keeps its own view
+    expect(resolveThreadMainView(views, "t2")).toBe("terminal");
+    // Setting the current value again changes nothing
+    store.setThreadMainView("t2", "terminal");
+    expect(useOdkUiStore.getState().threadMainViews).toBe(views);
+  });
+
+  it("fits a newly created terminal once (OFF-194)", () => {
+    const store = useOdkUiStore.getState();
+    expect(store.takeFitOnOpen("t1")).toBe(false);
+    store.requestFitOnOpen("t1");
+    expect(useOdkUiStore.getState().takeFitOnOpen("t1")).toBe(true);
+    expect(useOdkUiStore.getState().takeFitOnOpen("t1")).toBe(false);
   });
 
   it("dispatches navigation, space scope, and dialog actions cleanly", () => {
