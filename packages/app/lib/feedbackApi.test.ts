@@ -17,10 +17,10 @@ function input() {
 describe("submitFeedback", () => {
   it("posts the form to Cloud and returns the issue", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
-      new Response(JSON.stringify({ number: 42, url: "https://github.com/o/r/issues/42" }), { status: 201 }),
+      new Response(JSON.stringify({ number: 42, url: "", task: "OFF-300" }), { status: 201 }),
     );
     const receipt = await submitFeedback(input(), { fetchImpl: fetchImpl as unknown as typeof fetch, baseUrl: "https://cloud.test/", token: "tok" });
-    expect(receipt).toEqual({ number: 42, url: "https://github.com/o/r/issues/42" });
+    expect(receipt).toEqual({ number: 42, url: "" });
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe("https://cloud.test/api/feedback");
     expect((init?.headers as Record<string, string>).authorization).toBe("Bearer tok");

@@ -1,6 +1,6 @@
-// OFF-176: sending a problem report. Offdesk Cloud (POST /api/feedback) files
-// it as a GitHub issue with the screenshots; the GitHub credentials live only
-// there. Signed out of Cloud, a report still goes (without an account).
+// OFF-176: sending a problem report. Offdesk Cloud (POST /api/feedback) keeps
+// it and opens a task for the Offdesk team with the screenshots attached;
+// nothing but the report leaves the app. Signed out of Cloud, a report still goes (without an account).
 
 import { DEFAULT_CLOUD_URL } from "./cloudEndpoints";
 import { loadCloudConfig } from "./cloudClient";
@@ -21,7 +21,9 @@ export interface FeedbackSubmission {
 }
 
 export interface FeedbackReceipt {
+  /** The report's number, for the person to quote. */
   number: number;
+  /** Where the report can be seen; empty when the reporter can't (not in the team). */
   url: string;
 }
 
@@ -83,10 +85,10 @@ export async function submitFeedback(
       typeof body?.error === "string" ? body.error : typeof body?.message === "string" ? body.message : `http_${response.status}`;
     throw new FeedbackError(code, response.status);
   }
-  if (typeof body?.number !== "number" || typeof body.url !== "string") {
+  if (typeof body?.number !== "number") {
     throw new FeedbackError("bad_response", response.status);
   }
-  return { number: body.number, url: body.url };
+  return { number: body.number, url: typeof body.url === "string" ? body.url : "" };
 }
 
 /** What to tell the person when sending failed. */

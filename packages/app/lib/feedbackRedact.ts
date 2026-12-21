@@ -1,4 +1,4 @@
-// OFF-176: what a problem report may carry. Reports become GitHub issues, so
+// OFF-176: what a problem report may carry. Reports become tasks the team reads, so
 // every string that goes in (error lines, the Hub's address, the description)
 // passes through here first: tokens, passwords and keys are masked. Offdesk
 // Cloud masks again on its side.

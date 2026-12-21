@@ -1,7 +1,7 @@
 // OFF-176 问题反馈: one form, in a dialog (opened from the sidebar, ⌘K or an
 // error notice) and as a Settings page. A description, screenshots (the page
 // as it was, or from the photo library) and the facts gathered on their own,
-// all shown before sending. Offdesk Cloud files it as a GitHub issue.
+// all shown before sending. Offdesk Cloud keeps it and opens a task for the team.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -485,15 +485,19 @@ function FeedbackReceiptView({ isZh, receipt }: { isZh: boolean; receipt: Feedba
       <CircleCheck className="size-9 text-success" />
       <div className="flex flex-col gap-1">
         <span className="text-[15px] font-semibold text-foreground">
-          {isZh ? `已提交，编号 #${receipt.number}` : `Sent as #${receipt.number}`}
+          {isZh ? `已收到，反馈编号 #${receipt.number}` : `Received as report #${receipt.number}`}
         </span>
         <span className="text-xs text-muted-foreground">
-          {isZh ? "谢谢！我们会在这个 issue 里跟进。" : "Thanks! We'll follow up on the issue."}
+          {isZh
+            ? "谢谢！开发团队会跟进，再联系时报这个编号就能找到。"
+            : "Thanks! The team will follow up; quote this number if you get in touch."}
         </span>
       </div>
-      <Button size="sm" variant="outline" onClick={() => openExternalUrl(receipt.url)}>
-        {isZh ? "在 GitHub 查看" : "View on GitHub"}
-      </Button>
+      {receipt.url ? (
+        <Button size="sm" variant="outline" onClick={() => openExternalUrl(receipt.url)}>
+          {isZh ? "查看反馈" : "View report"}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -578,8 +582,8 @@ export function PrecisionFeedbackDialog({
         </DialogTitle>
         <DialogDescription>
           {isZh
-            ? "描述问题并附上截图，设备和版本信息会自动带上。提交后会在 GitHub 生成 issue，我们在那里跟进。"
-            : "Describe it and add a screenshot; device and versions are added for you. It becomes a GitHub issue we follow up on."}
+            ? "描述问题并附上截图，设备和版本信息会自动带上，提交后开发团队会跟进。"
+            : "Describe it and add a screenshot; device and versions are added for you. The team follows up on every report."}
         </DialogDescription>
       </DialogHeader>
       <DialogBody>
@@ -652,8 +656,8 @@ export function PrecisionFeedbackSettingsPage({
       title={isZh ? "问题反馈" : "Report a problem"}
       description={
         isZh
-          ? "遇到问题可以在这里反馈。设备、系统、App 和 Hub/节点版本会自动带上，提交后在 GitHub 生成 issue。"
-          : "Tell us what went wrong. Device, system, app and Hub/node versions are added; it becomes a GitHub issue."
+          ? "遇到问题可以在这里反馈。设备、系统、App 和 Hub/节点版本会自动带上，提交后开发团队会跟进。"
+          : "Tell us what went wrong. Device, system, app and Hub/node versions are added; the team follows up."
       }
       footer={
         sent ? (
