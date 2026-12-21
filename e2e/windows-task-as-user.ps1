@@ -5,7 +5,7 @@
 param([string]$Out)
 $ErrorActionPreference = 'Stop'
 try {
-    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -21,9 +21,12 @@ try {
   <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c exit 0</Arguments></Exec></Actions>
 </Task>
 "@
-    $file = Join-Path $env:TEMP 'offdesk-probe.xml'
+    # This user's own folder: Start-Process -Credential passes the caller's TEMP on
+    $own = [Environment]::GetFolderPath('LocalApplicationData')
+    New-Item -ItemType Directory -Force -Path $own | Out-Null
+    $file = Join-Path $own 'offdesk-probe.xml'
     [IO.File]::WriteAllText($file, $xml, [Text.Encoding]::Unicode)
-    $name = "Offdesk\probe-$env:USERNAME"
+    $name = "Offdesk\probe-" + ($user -split '\\')[-1]
     $created = & cmd.exe /d /c "schtasks /Create /TN `"$name`" /XML `"$file`" /F 2>&1"
     if ($LASTEXITCODE -ne 0) { throw "schtasks /Create: $created" }
     $ran = & cmd.exe /d /c "schtasks /Run /TN `"$name`" 2>&1"
