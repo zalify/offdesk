@@ -1108,7 +1108,8 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - 先给结论，三五行以内；不要汇报过程（「我做了什么」那种），过程用户可以展开看。\n\
          - 超过十行的内容写成文档：`offdesk draft write --title … < file`，回复里只说一句结论并附上文档。\n\
          - 表格用 `offdesk db`，文件用 `offdesk fetch`。\n\
-         - 需要用户决定时，直接在聊天回复里列出简明选项和你的推荐，让用户直接回复即可（不要用 `offdesk ask` 弹确认卡片）。\n",
+         - 需要用户决定时，直接在聊天回复里列出简明选项和你的推荐，让用户直接回复即可（不要用 `offdesk ask` 弹确认卡片）。\n\
+         - 遇到多模块并行或需要多角色协作的复杂任务时（若运行在 Antigravity / `agy`），先读 `offdesk` skill 并直接调用 `swarm` 并行拆活；简单单步任务直接做，不用开 swarm。\n",
     );
 
     out.push_str("\n## 你的笔记\n");

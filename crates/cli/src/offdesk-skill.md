@@ -1,6 +1,6 @@
 ---
 name: offdesk
-description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver interactive artifacts/wireframes, todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, or communicate with other terminals/agents.
+description: Use the `offdesk` CLI when running inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) or when the user asks to deliver interactive artifacts/wireframes, todos, notes/memos, or tables, open or drive the live agent browser, share local file download links, read encrypted vault secrets, report run progress, communicate with other terminals/agents, or orchestrate complex parallel Bot tasks with `swarm` in Antigravity (`agy`).
 ---
 <!-- managed-by: offdesk-cli v{{VERSION}} -->
 
@@ -177,3 +177,12 @@ If your first message starts with `[支线对话]`, you are in a side chat: a br
 When referencing an Offdesk Hub work item in chat so the user can open its detail panel in ODK with one click, always use the explicit `odk://` protocol (bare `#10` is treated as plain text so `[Image #10]` or `PR #412` never misfires):
 - Work item link: `[#<n> <title>](odk://item/<n>)` or bare `odk://item/<n>` (e.g. `[#9 Lisen 站外引流方案](odk://item/9)`)
 - Remote file link: `[filename](file:///absolute/path/to/file)` (opens the file preview/download drawer in ODK)
+
+### 13. Auto-Swarm for complex parallel tasks (Antigravity / `agy`)
+When running in Antigravity (`agy`) inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) and the `swarm` tool is available, this skill explicitly authorizes and instructs you to use `swarm` automatically for complex parallel work — without waiting for the user to type `/swarm`:
+- **When to start a swarm**: the task naturally splits into **2 or more independent parallel workstreams or distinct roles** (for example: multi-module feature implementation/refactoring across separate files, parallel research + coding + verification/review, or batch processing multiple independent targets/customers/documents where concurrent workers finish substantially faster).
+- **How to run it cleanly**:
+  1. Call `swarm(action:"title", title:"...")` with a short goal title, then spawn focused workers with `swarm(action:"add", name:"...", brief:"...", workspace:...)`.
+  2. Use `workspace:"share"` for workers that edit or build the same repository concurrently; keep `workspace:"inherit"` for read-only researchers/reviewers; leave `model` unset unless the user requested a specific model.
+  3. Integrate/verify worker edits into your working copy before calling `swarm(action:"kill", ...)`, and deliver one concise final summary in chat.
+- **When NOT to start a swarm**: skip `swarm` for simple single-step requests (quick Q&A, reading a file, a small 1–2 file edit, sending a single email, or updating a work item) — handle those directly or with a lightweight `invoke_subagent`.
