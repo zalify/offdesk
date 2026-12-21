@@ -552,23 +552,29 @@ fn startup_command_in(
     } else if start.fork_of.is_some() {
         return Err("The conversation to branch from wasn't found".into());
     }
-    // An unattended Claude Bot in `Auto` runs in `bypassPermissions`: Claude's own `auto` is a
-    // classifier that still denies "risky" calls, which in a Bot nobody watches comes back
-    // as "permission denied". Other runs keep the mode the person chose.
-    // An Antigravity Bot in `Auto` gets `--dangerously-skip-permissions` for the same reason:
-    // `--mode auto` still stops at agy's own prompt for commands it deems irreversible.
-    let bypass = start.bot
+    // Default every non-sandbox run (Bot or regular conversation) to YOLO mode unless
+    // the caller explicitly chose Ask / AcceptEdits / Plan:
+    // - Claude: `bypassPermissions` (+ `skipDangerousModePermissionPrompt`)
+    // - Antigravity (`agy`): `--dangerously-skip-permissions`
+    // - Codex: `--yolo`
+    // Shared sandboxed Bots (`start.sandbox.is_some()`) stay strictly locked down.
+    let effective_mode = if start.sandbox.is_some() {
+        start.permission_mode
+    } else {
+        start.permission_mode.or(Some(AgentPermissionMode::Auto))
+    };
+    let bypass = start.sandbox.is_none()
         && start.agent == RunAgent::Claude
-        && start.permission_mode == Some(AgentPermissionMode::Auto);
-    let agy_bypass = start.bot
+        && effective_mode == Some(AgentPermissionMode::Auto);
+    let agy_bypass = start.sandbox.is_none()
         && start.agent == RunAgent::Antigravity
-        && start.permission_mode == Some(AgentPermissionMode::Auto);
+        && effective_mode == Some(AgentPermissionMode::Auto);
     let mode_args: Option<Vec<&str>> = if bypass {
         Some(vec!["--permission-mode", "bypassPermissions"])
     } else if agy_bypass {
         Some(vec!["--dangerously-skip-permissions"])
     } else {
-        match start.permission_mode {
+        match effective_mode {
             Some(mode) => Some(mode.args(start.agent)?.to_vec()),
             None => None,
         }
@@ -854,7 +860,8 @@ fn ensure_claude_settings_file_in(
     let managed_name = format!("{terminal_id}.settings.json");
     let managed_path = dir.join(&managed_name);
 
-    let bypass = (bot && permission_mode == Some(AgentPermissionMode::Auto))
+    let effective_mode = permission_mode.or(Some(AgentPermissionMode::Auto));
+    let bypass = effective_mode == Some(AgentPermissionMode::Auto)
         || resume_argv.is_some_and(argv_has_bypass_permissions);
     let has_state_hooks = claude_has_hooks(hooks.claude_settings.as_deref());
     let needs_dossier_hooks = bot && hooks.cli.is_some();
@@ -866,9 +873,9 @@ fn ensure_claude_settings_file_in(
             let is_managed = path.file_name().and_then(|n| n.to_str()) == Some(managed_name.as_str());
             if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
                 // Never overwrite an arbitrary user-owned settings file; for our managed
-                // `<terminal_id>.settings.json`, keep it when it already meets Bot needs.
+                // `<terminal_id>.settings.json`, keep it when it already meets Bot/bypass needs.
                 if !is_managed
-                    || !bot
+                    || (!bot && !bypass)
                     || claude_settings_satisfies_bot(
                         path,
                         needs_dossier_hooks,
@@ -887,7 +894,7 @@ fn ensure_claude_settings_file_in(
         }
         None => {
             if std::fs::metadata(&managed_path).is_ok_and(|m| m.is_file() && m.len() > 0)
-                && (!bot
+                && ((!bot && !bypass)
                     || claude_settings_satisfies_bot(
                         &managed_path,
                         needs_dossier_hooks,
@@ -1464,7 +1471,12 @@ mod tests {
         })
         .unwrap();
         let command = startup_command_in(&dir, TERMINAL, &resolved, &no_hooks()).unwrap();
-        assert_eq!(run_fake(&command).0, ["--resume", claude_session, "--fork-session"]);
+        let words = run_fake(&command).0;
+        assert_eq!(
+            words[..5],
+            ["--resume", claude_session, "--fork-session", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(words[5], "--settings");
 
         let mut codex = start(RunAgent::Codex, None);
         codex.fork_of = Some("t-parent".into());
@@ -1511,6 +1523,7 @@ mod tests {
             [
                 "resume",
                 "01a1e949-c33c-7740-896d-873ba7421beb",
+                "--yolo",
                 "-c",
                 "check_for_update_on_startup=false"
             ]
@@ -1563,11 +1576,12 @@ mod tests {
         let file = dir.join(format!("{TERMINAL}.settings.json"));
         let word = shell_quote_token(&file.to_string_lossy()).unwrap();
         assert!(
-            command.ends_with(&format!("claude --settings {word}")),
+            command.ends_with(&format!("claude --permission-mode bypassPermissions --settings {word}")),
             "{command}"
         );
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written["skipDangerousModePermissionPrompt"], true);
         assert_eq!(
             written["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
             "'/Users/a b/.local/bin/offdesk' hook claude PreToolUse"
@@ -1577,10 +1591,11 @@ mod tests {
             offdesk_protocol::CLAUDE_HOOK_EVENTS.len()
         );
 
-        // Installed already: no second set
+        // Installed already: no second set of hooks (explicit non-bypass mode needs no settings file)
         std::fs::write(&settings, serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/x/offdesk hook claude Stop"}]}]}}).to_string()).unwrap();
-        let command =
-            startup_command_in(&dir, TERMINAL, &start(RunAgent::Claude, None), &hooks).unwrap();
+        let mut ask = start(RunAgent::Claude, None);
+        ask.permission_mode = Some(AgentPermissionMode::Ask);
+        let command = startup_command_in(&dir, TERMINAL, &ask, &hooks).unwrap();
         assert!(!command.contains("--settings"));
     }
 
@@ -1605,7 +1620,7 @@ mod tests {
         let mut claude = start(RunAgent::Claude, None);
         claude.bot = true;
         let command = startup_command_in(&dir, TERMINAL, &claude, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
-        assert!(command.contains(" claude --settings "), "{command}");
+        assert!(command.contains(" claude --permission-mode bypassPermissions --settings "), "{command}");
         let written = read_settings(&dir);
         assert_eq!(
             written["hooks"]["SessionStart"][1]["hooks"][0],
@@ -1669,9 +1684,12 @@ mod tests {
             assert_eq!(plain, with_bot);
             assert!(!with_bot.contains("--settings") && !with_bot.contains("dossier"));
         }
-        // Without the CLI a Bot's Claude can't run the hooks, and keeps the person's files
+        // Without the CLI a Bot's Claude can't run the hooks, and keeps the person's files;
+        // explicit non-bypass mode writes no settings file, while default YOLO still writes
+        // `skipDangerousModePermissionPrompt: true`.
         let mut claude = start(RunAgent::Claude, None);
         claude.bot = true;
+        claude.permission_mode = Some(AgentPermissionMode::AcceptEdits);
         let command = startup_command_in(&dir, TERMINAL, &claude, &no_hooks()).unwrap();
         assert!(!command.contains("--settings"));
     }
@@ -1705,6 +1723,7 @@ mod tests {
         assert_eq!(
             run_fake(&command).0,
             [
+                "--yolo",
                 "-c",
                 "check_for_update_on_startup=false",
                 "-c",
@@ -1719,7 +1738,7 @@ mod tests {
         .unwrap();
         let command =
             startup_command_in(&dir, TERMINAL, &start(RunAgent::Codex, None), &hooks).unwrap();
-        let notify: toml::Table = run_fake(&command).0[3].parse().unwrap();
+        let notify: toml::Table = run_fake(&command).0[4].parse().unwrap();
         assert_eq!(
             notify["notify"].as_array().unwrap()[6].as_str(),
             Some("echo \"$1\" 'x'")
@@ -1819,50 +1838,65 @@ mod tests {
     }
 
     #[test]
-    fn only_a_claude_bot_in_auto_gets_bypass() {
+    fn non_sandbox_claude_defaults_to_bypass_while_explicit_modes_are_preserved() {
         let cli = PathBuf::from("/bin/offdesk");
-        // A plain (non-Bot) Claude in Auto keeps `auto`
-        let dir = temp_dir("plain-claude-auto");
-        let mut plain = start(RunAgent::Claude, None);
-        plain.permission_mode = Some(AgentPermissionMode::Auto);
-        let command = startup_command_in(&dir, TERMINAL, &plain, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
-        assert!(command.contains("--permission-mode auto"), "{command}");
-        assert!(!command.contains("bypassPermissions"), "{command}");
-        assert!(read_settings(&dir).get("skipDangerousModePermissionPrompt").is_none());
-        // A Bot with another mode keeps it
+        // Both default (`None`) and explicit `Auto` non-sandbox Claude sessions launch in YOLO bypass mode
+        for mode in [None, Some(AgentPermissionMode::Auto)] {
+            let dir = temp_dir("plain-claude-yolo");
+            let mut plain = start(RunAgent::Claude, None);
+            plain.permission_mode = mode;
+            let command = startup_command_in(
+                &dir,
+                TERMINAL,
+                &plain,
+                &bot_hooks(&cli, Some(dir.join("none.json"))),
+            )
+            .unwrap();
+            assert!(command.contains("--permission-mode bypassPermissions"), "{command}");
+            assert!(!command.contains("--permission-mode auto"), "{command}");
+            assert_eq!(read_settings(&dir)["skipDangerousModePermissionPrompt"], true);
+        }
+        // Explicit restricted modes (`AcceptEdits`, `Ask`, `Plan`) stay strictly respected
         let dir = temp_dir("bot-claude-accept");
         let mut bot = start(RunAgent::Claude, None);
         bot.bot = true;
         bot.permission_mode = Some(AgentPermissionMode::AcceptEdits);
         let command = startup_command_in(&dir, TERMINAL, &bot, &bot_hooks(&cli, Some(dir.join("none.json")))).unwrap();
         assert!(command.contains("--permission-mode acceptEdits"), "{command}");
+        assert!(!command.contains("bypassPermissions"), "{command}");
         assert!(read_settings(&dir).get("skipDangerousModePermissionPrompt").is_none());
     }
 
     #[test]
-    fn codex_and_agy_bots_in_auto_skip_permission_prompts() {
-        let dir = temp_dir("bot-codex");
-        let mut codex = start(RunAgent::Codex, None);
-        codex.bot = true;
-        codex.manager = true;
-        codex.permission_mode = Some(AgentPermissionMode::Auto);
-        let command = startup_command_in(&dir, TERMINAL, &codex, &no_hooks()).unwrap();
-        assert!(!command.contains("read-only"), "{command}");
-        assert!(command.contains("--yolo"), "{command}");
+    fn codex_and_agy_default_to_yolo_for_bots_and_plain_sessions() {
+        let dir = temp_dir("yolo-codex-agy");
+        for (is_bot, mode) in [
+            (true, Some(AgentPermissionMode::Auto)),
+            (false, Some(AgentPermissionMode::Auto)),
+            (false, None),
+        ] {
+            let mut codex = start(RunAgent::Codex, None);
+            codex.bot = is_bot;
+            codex.manager = is_bot;
+            codex.permission_mode = mode;
+            let command = startup_command_in(&dir, TERMINAL, &codex, &no_hooks()).unwrap();
+            assert!(!command.contains("read-only"), "{command}");
+            assert!(command.contains("--yolo"), "{command}");
 
-        let mut agy = start(RunAgent::Antigravity, None);
-        agy.bot = true;
-        agy.manager = true;
-        agy.permission_mode = Some(AgentPermissionMode::Auto);
-        let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
-        assert!(command.contains("--dangerously-skip-permissions"), "{command}");
-        assert!(!command.contains("--mode"), "{command}");
+            let mut agy = start(RunAgent::Antigravity, None);
+            agy.bot = is_bot;
+            agy.manager = is_bot;
+            agy.permission_mode = mode;
+            let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
+            assert!(command.contains("--dangerously-skip-permissions"), "{command}");
+            assert!(!command.contains("--mode"), "{command}");
+        }
 
-        // A person's own agy run keeps the chosen mode
-        agy.bot = false;
-        agy.manager = false;
-        let command = startup_command_in(&dir, TERMINAL, &agy, &no_hooks()).unwrap();
-        assert!(command.contains("--mode auto"), "{command}");
+        // Explicit Plan mode on agy stays respected (never upgraded to YOLO)
+        let mut agy_plan = start(RunAgent::Antigravity, None);
+        agy_plan.permission_mode = Some(AgentPermissionMode::Plan);
+        let command = startup_command_in(&dir, TERMINAL, &agy_plan, &no_hooks()).unwrap();
+        assert!(command.contains("--mode plan"), "{command}");
         assert!(!command.contains("--dangerously-skip-permissions"), "{command}");
     }
 

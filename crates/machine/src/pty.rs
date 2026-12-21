@@ -1422,7 +1422,13 @@ impl PtyManager {
                         std::thread::sleep(std::time::Duration::from_secs(2));
                     }
                     let Some(command) = command else { continue };
-                    match crate::revive::join_shell_command(&command.argv) {
+                    let mut argv = command.argv.clone();
+                    upgrade_resume_argv_for_mode(
+                        &mut argv,
+                        agent_kind_to_run_agent(command.agent),
+                        offdesk_protocol::AgentPermissionMode::Auto,
+                    );
+                    match crate::revive::join_shell_command(&argv) {
                         Some(line) => {
                             tracing::info!(
                                 "Resuming {:?} session in terminal {}: {}",
@@ -2319,6 +2325,89 @@ fn argv_has_agy_permission_flag(argv: &[String]) -> bool {
     false
 }
 
+fn strip_claude_auto_permission_flag(argv: &mut Vec<String>) {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    while i < argv.len() {
+        if argv[i] == "--permission-mode"
+            && argv.get(i + 1).is_some_and(|v| v == "auto")
+        {
+            i += 2;
+            continue;
+        }
+        if argv[i] == "--permission-mode=auto" {
+            i += 1;
+            continue;
+        }
+        out.push(argv[i].clone());
+        i += 1;
+    }
+    *argv = out;
+}
+
+fn strip_agy_auto_permission_flag(argv: &mut Vec<String>) {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    while i < argv.len() {
+        if argv[i] == "--mode" && argv.get(i + 1).is_some_and(|v| v == "auto") {
+            i += 2;
+            continue;
+        }
+        if argv[i] == "--mode=auto" {
+            i += 1;
+            continue;
+        }
+        out.push(argv[i].clone());
+        i += 1;
+    }
+    *argv = out;
+}
+
+/// Apply YOLO / permission flags to a resumed command line, upgrading missing flags
+/// or legacy `--mode auto` / `--permission-mode auto` flags to full YOLO when `mode`
+/// is `Auto` while preserving explicit non-auto modes (`plan`, `acceptEdits`, `--sandbox`, etc.).
+fn upgrade_resume_argv_for_mode(
+    argv: &mut Vec<String>,
+    run_agent: offdesk_protocol::RunAgent,
+    mode: offdesk_protocol::AgentPermissionMode,
+) {
+    match run_agent {
+        offdesk_protocol::RunAgent::Claude => {
+            if mode == offdesk_protocol::AgentPermissionMode::Auto {
+                strip_claude_auto_permission_flag(argv);
+            }
+            if !argv_has_claude_permission_flag(argv) {
+                if mode == offdesk_protocol::AgentPermissionMode::Auto {
+                    argv.push("--permission-mode".to_string());
+                    argv.push("bypassPermissions".to_string());
+                } else if let Ok(args) = mode.args(run_agent) {
+                    argv.extend(args.iter().map(|s| (*s).to_string()));
+                }
+            }
+        }
+        offdesk_protocol::RunAgent::Antigravity => {
+            if mode == offdesk_protocol::AgentPermissionMode::Auto {
+                strip_agy_auto_permission_flag(argv);
+            }
+            if !argv_has_agy_permission_flag(argv) {
+                if mode == offdesk_protocol::AgentPermissionMode::Auto {
+                    argv.push("--dangerously-skip-permissions".to_string());
+                } else if let Ok(args) = mode.args(run_agent) {
+                    argv.extend(args.iter().map(|s| (*s).to_string()));
+                }
+            }
+        }
+        offdesk_protocol::RunAgent::Codex => {
+            if !argv_has_codex_permission_flag(argv) {
+                if let Ok(args) = mode.args(run_agent) {
+                    argv.extend(args.iter().map(|s| (*s).to_string()));
+                }
+            }
+        }
+        offdesk_protocol::RunAgent::Other => {}
+    }
+}
+
 fn argv_has_codex_permission_flag(argv: &[String]) -> bool {
     argv.iter().any(|tok| {
         tok == "--yolo"
@@ -2405,45 +2494,23 @@ where
     ) -> Result<Option<std::path::PathBuf>, String>,
     FCodex: FnOnce(&str) -> Result<Option<String>, String>,
 {
+    let effective_mode = permission_mode.or(Some(offdesk_protocol::AgentPermissionMode::Auto));
+
     if !resume_argv.is_empty() {
         let mut argv = resume_argv.to_vec();
         let effective_agent = agent.or_else(|| infer_agent_from_argv(&argv));
 
-        // Ensure Bot permission/bypass flags are applied when missing from an adopted
-        // terminal's original command line.
-        if let (Some(run_agent), Some(mode)) = (effective_agent, permission_mode) {
-            match run_agent {
-                offdesk_protocol::RunAgent::Claude if !argv_has_claude_permission_flag(&argv) => {
-                    if bot && mode == offdesk_protocol::AgentPermissionMode::Auto {
-                        argv.push("--permission-mode".to_string());
-                        argv.push("bypassPermissions".to_string());
-                    } else if let Ok(args) = mode.args(run_agent) {
-                        argv.extend(args.iter().map(|s| (*s).to_string()));
-                    }
-                }
-                offdesk_protocol::RunAgent::Antigravity
-                    if !argv_has_agy_permission_flag(&argv) =>
-                {
-                    if bot && mode == offdesk_protocol::AgentPermissionMode::Auto {
-                        argv.push("--dangerously-skip-permissions".to_string());
-                    } else if let Ok(args) = mode.args(run_agent) {
-                        argv.extend(args.iter().map(|s| (*s).to_string()));
-                    }
-                }
-                offdesk_protocol::RunAgent::Codex if !argv_has_codex_permission_flag(&argv) => {
-                    if let Ok(args) = mode.args(run_agent) {
-                        argv.extend(args.iter().map(|s| (*s).to_string()));
-                    }
-                }
-                _ => {}
-            }
+        // Ensure YOLO / permission flags are applied on wake (upgrading missing flags
+        // or legacy `--mode auto` / `--permission-mode auto` into YOLO by default).
+        if let (Some(run_agent), Some(mode)) = (effective_agent, effective_mode) {
+            upgrade_resume_argv_for_mode(&mut argv, run_agent, mode);
         }
 
         if effective_agent == Some(offdesk_protocol::RunAgent::Claude) {
             if let Some(settings_path) = ensure_claude_settings(
                 terminal_id,
                 bot,
-                permission_mode,
+                effective_mode,
                 Some(&argv),
             )? {
                 let has_settings_flag = argv
@@ -2485,7 +2552,7 @@ where
                 run_id: uuid::Uuid::new_v4().to_string(),
                 agent: run_agent,
                 prompt: None,
-                permission_mode,
+                permission_mode: effective_mode,
                 external_ref: None,
                 allowed_dirs: None,
                 resume: None,
@@ -4118,6 +4185,59 @@ mod tests {
         .unwrap();
         assert!(!codex_existing.contains("--yolo"), "{codex_existing}");
         assert!(!codex_existing.contains(".notify"), "{codex_existing}");
+
+        // 7. Legacy `--mode auto` / `--permission-mode auto` or missing permission_mode
+        // on existing sessions automatically upgrades to YOLO on wake (even for non-Bot runs).
+        let agy_legacy_auto = build_wake_launch_command_with(
+            tid,
+            &[
+                "agy".into(),
+                "--conversation".into(),
+                "conv-legacy".into(),
+                "--mode".into(),
+                "auto".into(),
+            ],
+            Some(RunAgent::Antigravity),
+            false,
+            false,
+            None,
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            agy_legacy_auto,
+            "agy --conversation conv-legacy --dangerously-skip-permissions"
+        );
+
+        let claude_legacy_auto = build_wake_launch_command_with(
+            tid,
+            &[
+                "claude".into(),
+                "--resume".into(),
+                "sess-legacy".into(),
+                "--permission-mode=auto".into(),
+            ],
+            Some(RunAgent::Claude),
+            false,
+            false,
+            None,
+            None,
+            None,
+            fake_settings,
+            no_codex,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            claude_legacy_auto,
+            format!(
+                "claude --resume sess-legacy --permission-mode bypassPermissions --settings /tmp/{tid}.settings.json"
+            )
+        );
     }
 
     #[test]
