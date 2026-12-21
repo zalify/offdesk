@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef } from "react";
 import { Expand } from "lucide-react";
 import { BootScreen } from "@/components/BootScreen.web";
 import { Button } from "@/components/odk-ui";
+import { getDeviceId, requestControl } from "@/lib/api";
 import { lazyWithReload } from "@/lib/lazyWithReload";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { TerminalViewRef } from "./TerminalView.types";
@@ -62,6 +63,19 @@ export function PrecisionTerminalSlot({
     if (autoFocus && readyRef.current) terminalRef.current?.focus();
   }, [autoFocus, terminalId]);
 
+  // The Hub drops resizes from a device that is not the machine's controller
+  // (e.g. the phone typed last), and a resize does not take control the way
+  // typing does. Take it first, so the click always resizes.
+  const fitToWindow = useCallback(async () => {
+    try {
+      await requestControl(machineId, getDeviceId());
+    } catch {
+      // Still try: this device may already be the controller
+    }
+    terminalRef.current?.fitToWindow();
+    terminalRef.current?.focus();
+  }, [machineId]);
+
   const label = isZh ? "适配窗口" : "Fit to Window";
 
   return (
@@ -87,8 +101,7 @@ export function PrecisionTerminalSlot({
               : "Resize the terminal to this window; also repaints a garbled screen"
           }
           onClick={() => {
-            terminalRef.current?.fitToWindow();
-            terminalRef.current?.focus();
+            void fitToWindow();
           }}
         >
           <Expand size={12} strokeWidth={2} />
