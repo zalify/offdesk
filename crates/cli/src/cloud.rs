@@ -12,6 +12,7 @@ use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cloud_checklist as checklist;
 use crate::commands::{json_pretty, out_line};
 use crate::config::ConfigFile;
 use crate::CliError;
@@ -61,6 +62,20 @@ pub enum CloudAction {
         /// The comment (Markdown); the words are joined with spaces
         #[arg(required = true, allow_hyphen_values = true)]
         text: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Tick items of a task's checklist (its `- [ ]` lines) as you finish them: by number,
+    /// or by words from the item. Only those boxes change. Without items it lists them
+    Check {
+        /// Task ref (OFF-146, or zalify/OFF-146 when two orgs both have it) or id
+        task: String,
+        /// Item numbers (from the list) or words from the item
+        items: Vec<String>,
+        /// Clear the boxes instead
+        #[arg(long)]
+        undo: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -195,6 +210,15 @@ pub async fn run(action: CloudAction, file: Option<&ConfigFile>) -> Result<(), C
             }
             Ok(())
         }
+        CloudAction::Check {
+            task,
+            items,
+            undo,
+            json,
+        } => {
+            let client = Client::new(&resolve(env_url.as_deref(), env_token.as_deref(), file)?)?;
+            check(&client, &task, &items, !undo, json).await
+        }
         CloudAction::Comment { task, text, json } => {
             let client = Client::new(&resolve(env_url.as_deref(), env_token.as_deref(), file)?)?;
             let body = if text.len() == 1 && text[0] == "-" {
@@ -217,6 +241,77 @@ pub async fn run(action: CloudAction, file: Option<&ConfigFile>) -> Result<(), C
             }
             Ok(())
         }
+    }
+}
+
+/// Ticks (or clears) checklist items, writing from the version read: when someone changed
+/// the description meanwhile (409), read it again and pick the items again, once.
+async fn check(
+    client: &Client,
+    task: &str,
+    queries: &[String],
+    checked: bool,
+    json: bool,
+) -> Result<(), CliError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let current = client.task(task).await?;
+        let description = current.description.clone().unwrap_or_default();
+        let all = checklist::items(&description);
+        let mut changed = Vec::new();
+        let mut final_items = all.clone();
+        if !queries.is_empty() {
+            if all.is_empty() {
+                return Err(CliError::Usage(format!(
+                    "{task} has no checklist (no `- [ ]` lines)"
+                )));
+            }
+            let chosen = checklist::pick(&all, queries)?;
+            changed = chosen
+                .iter()
+                .filter(|item| item.checked != checked)
+                .map(|item| item.number)
+                .collect();
+            if let Some(next) = checklist::set(&description, &chosen, checked) {
+                match client.set_description(task, &next, current.version).await? {
+                    Some(_) => final_items = checklist::items(&next),
+                    None if attempt < 2 => continue,
+                    None => {
+                        return Err(CliError::Usage(format!(
+                            "{task}'s description keeps changing; try again"
+                        )))
+                    }
+                }
+            }
+        }
+        if json {
+            let items: Vec<Value> = final_items
+                .iter()
+                .map(|item| serde_json::json!({ "number": item.number, "checked": item.checked, "text": item.text }))
+                .collect();
+            out_line(&json_pretty(
+                &serde_json::json!({ "task": task, "changed": changed, "items": items }),
+            )?);
+            return Ok(());
+        }
+        if final_items.is_empty() {
+            out_line(&format!("{task} has no checklist"));
+            return Ok(());
+        }
+        if !queries.is_empty() {
+            let done = if checked { "Ticked" } else { "Cleared" };
+            if changed.is_empty() {
+                out_line(&format!("Nothing to change on {task}"));
+            } else {
+                let numbers: Vec<String> = changed.iter().map(usize::to_string).collect();
+                out_line(&format!("{done} {} on {task}", numbers.join(", ")));
+            }
+        }
+        for line in checklist::render(&final_items) {
+            out_line(&line);
+        }
+        return Ok(());
     }
 }
 
@@ -397,6 +492,20 @@ pub struct Comment {
     pub attachments: Vec<Value>,
 }
 
+/// What `check` needs of a task.
+#[derive(Deserialize)]
+pub struct TaskBody {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub version: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct TaskResponse {
+    task: TaskBody,
+}
+
 #[derive(Deserialize)]
 struct CommentsResponse {
     comments: Vec<Comment>,
@@ -488,6 +597,34 @@ impl Client {
         Ok(response.comments)
     }
 
+    pub async fn task(&self, task: &str) -> Result<TaskBody, CliError> {
+        let response: TaskResponse = self
+            .call(Method::GET, &["tasks", task.trim()], None)
+            .await?;
+        Ok(response.task)
+    }
+
+    /// Writes the description from `base_version`; None when it changed since (409).
+    pub async fn set_description(
+        &self,
+        task: &str,
+        description: &str,
+        base_version: Option<i64>,
+    ) -> Result<Option<TaskBody>, CliError> {
+        let mut body = serde_json::json!({ "description": description });
+        if let Some(version) = base_version {
+            body["baseVersion"] = version.into();
+        }
+        match self
+            .call::<TaskResponse>(Method::PATCH, &["tasks", task.trim()], Some(body))
+            .await
+        {
+            Ok(response) => Ok(Some(response.task)),
+            Err(CliError::Conflict(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn add_comment(&self, task: &str, body: &str) -> Result<Comment, CliError> {
         let response: CommentResponse = self
             .call(
@@ -517,6 +654,7 @@ fn api_error(status: u16, text: &str) -> CliError {
                 .to_string(),
         ),
         404 if message == "Task not found" => CliError::Usage("task not found (or you can't see it)".to_string()),
+        409 => CliError::Conflict(format!("Offdesk Cloud: {message}")),
         429 => CliError::Network("Offdesk Cloud is rate limiting this key; try again in a minute".to_string()),
         _ => CliError::Usage(format!("Offdesk Cloud: {message} (HTTP {status})")),
     }

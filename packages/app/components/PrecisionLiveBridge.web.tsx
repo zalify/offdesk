@@ -182,6 +182,7 @@ import {
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
 import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
+import { buildTaskHandoffPrompt } from "@/lib/taskHandoffPrompt";
 import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
@@ -2837,12 +2838,25 @@ export function PrecisionLiveBridge({
       agent: PrecisionAgentMember,
     ): Promise<string | undefined> => {
       const todo = hubTodos.find((item) => item.id === task.id);
-      const notesBlock = todo?.notes?.trim()
-        ? `\n\n${todo.notes.trim()}`
-        : "";
-      const prompt = isZh
-        ? `请处理任务 ${task.ref}：${task.title}${notesBlock}`
-        : `Please work on task ${task.ref}: ${task.title}${notesBlock}`;
+      // A Cloud task is linked to the run by its ref (Cloud moves it to in progress); the
+      // Agent needs its whole description and how to report back and tick its checklist.
+      const cloud =
+        !todo && !task.isLocalOnly && cloudWorkspace.status === "connected";
+      let description = todo?.notes ?? task.description ?? null;
+      if (cloud) {
+        // The list only carries the start of the description
+        description = await cloudWorkspace
+          .fetchFullDoc(task.id)
+          .then((full) => full.content)
+          .catch(() => description);
+      }
+      const prompt = buildTaskHandoffPrompt({
+        ref: task.ref,
+        title: task.title,
+        description,
+        cloud,
+        isZh,
+      });
       try {
         const record = await handleStartAgentSession(agent, {
           title: `${task.ref} ${task.title}`,
@@ -2861,6 +2875,7 @@ export function PrecisionLiveBridge({
       }
     },
     [
+      cloudWorkspace,
       handleStartAgentSession,
       hubTodos,
       isZh,

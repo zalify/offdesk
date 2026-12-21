@@ -462,6 +462,7 @@ offdesk cloud login [--key odk_...]             # Offdesk Cloud (offdesk.so): sa
 offdesk cloud whoami [--json]                   # who the key acts for, and their teams
 offdesk cloud comments <task> [--json]          # a task's comments, oldest first (OFF-146, or zalify/OFF-146)
 offdesk cloud comment <task> <text...>          # comment on it; @username notifies people; `-` reads the text from stdin
+offdesk cloud check <task> [items...] [--undo]  # tick its checklist (`- [ ]` lines) by number or words; only those boxes change. No items: list them
 offdesk cloud logout                            # forget the key. `odc ...` is short for `offdesk cloud ...`
 offdesk bridges on|off|rm <bridge>              # off and rm hang up at once
 ```
