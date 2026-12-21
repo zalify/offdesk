@@ -49,11 +49,13 @@ import {
   derivedThreadCount,
   flatThreadList,
   hiddenDoneThreads,
+  formatFoldedDoneToggle,
   resolveThreadOrigins,
   type ThreadForkMap,
   type ThreadListEntry,
 } from "@/lib/threadForks";
 import {
+  DerivedStatusBadge,
   SubtaskGroupRows,
   ThreadOriginIcon,
   ThreadOriginLine,
@@ -223,6 +225,8 @@ export interface PrecisionMobileShellProps {
  * - `< 680px` (phone): Safe-area top bar + slide-over Agents/Chats drawer + full chat + 4-tab bottom bar + bottom stage sheet.
  * - `680px–1024px` (foldable unfolded): 56px thumb rail + hinge-safe dual-pane split (Chat | Stage).
  */
+const NO_HIDDEN_THREADS: ReadonlySet<string> = new Set();
+
 export function PrecisionMobileShell({
   viewportWidth,
   viewportHeight,
@@ -534,11 +538,15 @@ export function PrecisionMobileShell({
     () => new Map(sortedThreads.map((t) => [t.id, cleanConversationTitle(t.title)] as const)),
     [sortedThreads],
   );
-  // Done side chats and subtasks drop out of the list, unless one is the one open
-  const hiddenThreadIds = useMemo(
-    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThreadId),
-    [threadForks, activeThreadId],
+  // Done side chats and subtasks drop out of the list, unless one is the one open; a
+  // subtask that just finished stays a while, and the 已收起 row brings them all back
+  const foldedDoneThreadIds = useMemo(
+    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThreadId, nowMs),
+    [threadForks, activeThreadId, nowMs],
   );
+  const foldedDoneThreadsShown = useOdkUiStore((s) => s.foldedDoneThreadsShown);
+  const setFoldedDoneThreadsShown = useOdkUiStore((s) => s.setFoldedDoneThreadsShown);
+  const hiddenThreadIds = foldedDoneThreadsShown ? NO_HIDDEN_THREADS : foldedDoneThreadIds;
   const flatThreadEntries = useMemo(
     () => flatThreadList(orderedFlatThreads, threadOrigins, hiddenThreadIds),
     [orderedFlatThreads, threadOrigins, hiddenThreadIds],
@@ -609,6 +617,8 @@ export function PrecisionMobileShell({
               <Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">
                 {isZh ? "等你" : "You"}
               </Badge>
+            ) : sideChat?.state === "done" ? (
+              <DerivedStatusBadge status="done" isZh={isZh} />
             ) : ageLabel ? (
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
                 {ageLabel}
@@ -1360,6 +1370,17 @@ export function PrecisionMobileShell({
                 );
               })
             : renderThreadEntries(flatThreadEntries)}
+            {foldedDoneThreadIds.size > 0 ? (
+              <Button
+                variant="outline"
+                size="xs"
+                className="mx-2 mt-2 justify-center text-[12.5px] text-foreground-muted"
+                data-testid="precision-mobile-folded-done-toggle"
+                onClick={() => setFoldedDoneThreadsShown(!foldedDoneThreadsShown)}
+              >
+                {formatFoldedDoneToggle(foldedDoneThreadIds.size, foldedDoneThreadsShown, isZh)}
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col gap-1 border-t border-border-outline pt-2">
