@@ -33,6 +33,7 @@ import {
   openExternalUrl,
 } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
+import { highlightMentionsInHtml } from "@/lib/commentMentions";
 import "./PrecisionChatPane.css";
 
 const TASK_PROSE_CLASS = "coss-chat-prose coss-task-prose";
@@ -874,12 +875,19 @@ export function CloudMarkdownWithCanvases({
   cloudWorkspace,
   isZh,
   className,
+  mentionHandles,
 }: {
   markdown: string;
   cloudWorkspace?: CloudWorkspaceState;
   isZh: boolean;
   className?: string;
+  /** `@handle`s shown as mentions (task comments, OFF-198). */
+  mentionHandles?: ReadonlySet<string>;
 }) {
+  const render = (md: string) => {
+    const html = renderSafeMarkdownHtml(md, { simplifyLinks: true });
+    return mentionHandles?.size ? highlightMentionsInHtml(html, mentionHandles) : html;
+  };
   const segments = useMemo(
     () => splitMarkdownWithCloudCanvases(markdown),
     [markdown],
@@ -891,7 +899,7 @@ export function CloudMarkdownWithCanvases({
       <HtmlContent
         className={cn(TASK_PROSE_CLASS, className)}
         onClick={handleTaskProseClick}
-        html={renderSafeMarkdownHtml(markdown, { simplifyLinks: true })}
+        html={render(markdown)}
       />
     );
   }
@@ -912,7 +920,7 @@ export function CloudMarkdownWithCanvases({
             key={`md-${idx}`}
             className={TASK_PROSE_CLASS}
             onClick={handleTaskProseClick}
-            html={renderSafeMarkdownHtml(seg.content, { simplifyLinks: true })}
+            html={render(seg.content)}
           />
         ),
       )}

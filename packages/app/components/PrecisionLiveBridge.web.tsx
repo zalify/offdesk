@@ -201,6 +201,7 @@ import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
 import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import {
+  type AssignTaskToBotOptions,
   buildTaskHandoffPrompt,
   localTodoExternalRef,
 } from "@/lib/taskHandoffPrompt";
@@ -3211,6 +3212,7 @@ export function PrecisionLiveBridge({
     async (
       task: CloudTaskItem,
       agent: PrecisionAgentMember,
+      options?: AssignTaskToBotOptions,
     ): Promise<string | undefined> => {
       const todo = hubTodos.find((item) => item.id === task.id);
       // The run is linked to its task: a Cloud task by its ref, a local task (Hub todo) by
@@ -3232,6 +3234,7 @@ export function PrecisionLiveBridge({
         title: task.title,
         description,
         linked: cloud || Boolean(externalRef),
+        comment: options?.comment,
         isZh,
       });
       try {
@@ -3242,7 +3245,9 @@ export function PrecisionLiveBridge({
           initialPrompt: prompt,
         });
         return record.id;
-      } catch {
+      } catch (err) {
+        // From a comment: the task stays open, which says it couldn't start
+        if (options?.stay) throw err;
         // Fallback to existing agent terminal if spawning fails
         selectAgent(agent);
         if (agent.terminalId) {

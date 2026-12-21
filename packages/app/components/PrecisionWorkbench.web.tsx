@@ -54,6 +54,7 @@ import {
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
 import {
   PrecisionFilesView,
   type FilesMachineOption,
@@ -252,6 +253,7 @@ export interface PrecisionWorkbenchProps {
   onAssignTaskToBot?: (
     task: CloudTaskItem,
     agent: PrecisionAgentMember,
+    options?: AssignTaskToBotOptions,
   ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
@@ -924,9 +926,11 @@ export function PrecisionWorkbench({
             onOpenConversationThread={onOpenThread}
             cloudWorkspace={cloudWorkspace}
             onDeleteLocalTask={onDeleteLocalTask}
-            onAssignTaskToBot={async (task, agent) => {
-              const targetThreadId =
-                (await onAssignTaskToBot?.(task, agent)) || agent.terminalId;
+            onAssignTaskToBot={async (task, agent, options) => {
+              const created = await onAssignTaskToBot?.(task, agent, options);
+              // A Bot @-mentioned in a comment works on in the background
+              if (options?.stay) return created;
+              const targetThreadId = created || agent.terminalId;
               if (targetThreadId) {
                 onOpenThread(targetThreadId);
               }

@@ -45,6 +45,23 @@ describe("buildTaskHandoffPrompt", () => {
     ).toBe("请处理任务 ODK-2：快捷键");
   });
 
+  it("puts the comment that @-mentioned the Agent before the description", () => {
+    const prompt = buildTaskHandoffPrompt({
+      ref: "OFF-198",
+      title: "评论 @",
+      description,
+      comment: "@odk 看下这个\n\n顺便补测试",
+      linked: true,
+      isZh: true,
+    });
+    expect(prompt).toContain(
+      "请处理任务 OFF-198：评论 @\n\n任务评论里 @ 了你：\n\n> @odk 看下这个\n>\n> 顺便补测试\n\n任务描述：",
+    );
+    expect(
+      buildTaskHandoffPrompt({ ref: "ODK-3", title: "x", comment: "@odk go", linked: false, isZh: false }),
+    ).toBe("Please work on task ODK-3: x\n\nA comment on the task mentioned you:\n\n> @odk go");
+  });
+
   it("caps a long description", () => {
     const prompt = buildTaskHandoffPrompt({
       ref: "OFF-2",

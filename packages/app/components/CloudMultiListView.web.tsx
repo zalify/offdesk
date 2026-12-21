@@ -80,6 +80,10 @@ import { useI18n } from "@/lib/i18n";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
+import { TaskCommentComposer } from "./TaskCommentComposer.web";
+import { mentionableMembers, mentionedAgents } from "@/lib/commentMentions";
+import { resolveAgentHandle } from "@/lib/composerAgentMention";
+import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
 import {
   classifyAttachmentKind,
   TaskAttachmentPreviewDialog,
@@ -988,6 +992,7 @@ export interface CloudMultiListViewProps {
   onAssignTaskToBot?: (
     task: CloudTaskItem,
     agent: PrecisionAgentMember,
+    options?: AssignTaskToBotOptions,
   ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud team list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
@@ -1095,6 +1100,8 @@ export function CloudMultiListView({
   const [taskComments, setTaskComments] = useState<ItemCommentInfo[]>([]);
   const [commentDraft, setCommentDraft] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
+  // A Bot @-mentioned in a comment that couldn't be handed the task
+  const [commentMentionError, setCommentMentionError] = useState<string | null>(null);
   const [taskAttachments, setTaskAttachments] = useState<CloudAttachmentItem[]>([]);
   const [attachmentBlobUrls, setAttachmentBlobUrls] = useState<
     Record<string, string>
@@ -1461,8 +1468,30 @@ export function CloudMultiListView({
       cloudWorkspace?.status === "connected",
   );
 
+  // Who a comment on the selected task can @: its Cloud team's members (a personal or
+  // local task has no one) and, through onAssignTaskToBot, the local Bots (OFF-198)
+  const selectedTeamId = isSelectedTaskCloud ? (selectedTask?.teamId ?? null) : null;
+  const selectedTeamMembers = selectedTeamId
+    ? cloudWorkspace?.membersByTeamId?.[selectedTeamId]
+    : undefined;
+  const meUserId = cloudWorkspace?.me?.id ?? null;
+  const commentMembers = useMemo(
+    () => mentionableMembers(selectedTeamMembers ?? [], meUserId),
+    [selectedTeamMembers, meUserId],
+  );
+  const commentMentionHandles = useMemo(() => {
+    const handles = new Set<string>(
+      mentionableMembers(selectedTeamMembers ?? []).map((m) => m.handle),
+    );
+    for (const agent of agents ?? []) handles.add(resolveAgentHandle(agent));
+    // Cloud's own agents, as its web showed them
+    for (const name of ["claude", "codex", "antigravity"]) handles.add(name);
+    return handles;
+  }, [selectedTeamMembers, agents]);
+
   // Reset transient per-task UI state only when switching to a different task
   useEffect(() => {
+    setCommentMentionError(null);
     setShareCopied(false);
     setEditingTitle(false);
     setPreviewAttachmentIndex(null);
@@ -1708,6 +1737,25 @@ export function CloudMultiListView({
         setTaskComments((prev) => [...prev, created]);
       }
       setCommentDraft("");
+      setCommentMentionError(null);
+      // Each @-mentioned Bot is handed the task with this comment; it works on in the
+      // background while the task stays open (teammates are notified by Cloud itself)
+      const bots = onAssignTaskToBot ? mentionedAgents(trimmed, agents ?? []) : [];
+      const failed: string[] = [];
+      for (const bot of bots) {
+        try {
+          await onAssignTaskToBot!(task, bot, { comment: trimmed, stay: true });
+        } catch {
+          failed.push(bot.name);
+        }
+      }
+      if (failed.length > 0) {
+        setCommentMentionError(
+          isZh
+            ? `评论已发出，但没能交给 ${failed.join("、")}，请检查它所在的电脑是否在线`
+            : `Comment posted, but ${failed.join(", ")} couldn't be handed the task. Check that its computer is online.`,
+        );
+      }
     } finally {
       setCommentBusy(false);
     }
@@ -3121,6 +3169,7 @@ export function CloudMultiListView({
                             cloudWorkspace={cloudWorkspace}
                             isZh={isZh}
                             className="coss-comment-prose"
+                            mentionHandles={commentMentionHandles}
                           />
                         </div>
                       </div>
@@ -3134,36 +3183,22 @@ export function CloudMultiListView({
               </p>
             )}
 
-            <div className="flex items-center gap-2 pt-1">
-              <div className="min-w-0 flex-1">
-                <Input
-                  size="sm"
-                  value={commentDraft}
-                  onChange={(e) => setCommentDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (isImeComposingEvent(e)) return;
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSubmitTaskComment(task);
-                    }
-                  }}
-                  placeholder={
-                    isZh ? "写一条评论，回车发送…" : "Add a comment…"
-                  }
-                />
-              </div>
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                className="shrink-0 px-2.5"
-                disabled={commentBusy || !commentDraft.trim()}
-                onClick={() => void handleSubmitTaskComment(task)}
-                aria-label={isZh ? "发送评论" : "Send comment"}
-              >
-                <Send size={13} />
-              </Button>
-            </div>
+            {commentMentionError ? (
+              <NoticeBanner
+                tone="danger"
+                title={commentMentionError}
+                data-testid="task-comment-mention-error"
+              />
+            ) : null}
+            <TaskCommentComposer
+              value={commentDraft}
+              onChange={setCommentDraft}
+              onSubmit={() => void handleSubmitTaskComment(task)}
+              busy={commentBusy}
+              agents={onAssignTaskToBot ? (agents ?? []) : []}
+              members={commentMembers}
+              isZh={isZh}
+            />
           </div>
         </div>
       </div>
