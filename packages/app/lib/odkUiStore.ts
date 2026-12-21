@@ -122,6 +122,8 @@ export interface OdkUiState {
    * conversation is one of them.
    */
   subtaskGroupsExpanded: Record<string, boolean>;
+  /** The conversation list shows its done side chats and subtasks (已收起 N 个 opened). */
+  foldedDoneThreadsShown: boolean;
   /** Tapped actions by key, e.g. "task-ai:retry-save:<taskId>" (see `runTrackedAction`). */
   actionStates: Record<string, OdkActionState>;
 
@@ -158,6 +160,7 @@ export interface OdkUiState {
     next: string | ((prev: string) => string),
   ) => void;
   setSubtaskGroupExpanded: (parentId: string, expanded: boolean) => void;
+  setFoldedDoneThreadsShown: (shown: boolean) => void;
   /**
    * Runs a tapped action under `key`: marks it running (a second tap while it runs is
    * ignored), then done or failed. Its error is kept in the state, not thrown.
@@ -202,6 +205,7 @@ function createInitialDataState() {
     focusedWorkItemNumber: null as number | null,
     composerDraftsByThread: {} as Record<string, string>,
     subtaskGroupsExpanded: {} as Record<string, boolean>,
+    foldedDoneThreadsShown: false,
     actionStates: {} as Record<string, OdkActionState>,
     newChatOpen: false,
     newChatDefaultAgent: false,
@@ -379,6 +383,9 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
             },
           },
     ),
+
+  setFoldedDoneThreadsShown: (shown) =>
+    set((state) => (state.foldedDoneThreadsShown === shown ? state : { foldedDoneThreadsShown: shown })),
 
   openNewChatDialog: (opts) =>
     set({

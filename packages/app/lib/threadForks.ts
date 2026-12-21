@@ -35,6 +35,8 @@ export interface ThreadForkLink {
   fromRun?: true;
   /** For `fromRun`: where the run that started it stands. */
   runStatus?: AgentRunStatus;
+  /** For `fromRun`: when its run ended (ms), so the list keeps it a while after. */
+  endedAt?: number;
 }
 
 export type ThreadForkKind = "switch" | "branch";
@@ -154,6 +156,7 @@ export function mergeRunChildren(
       state: ended ? "done" : "active",
       fromRun: true,
       runStatus: run.status,
+      ...(ended ? { endedAt: run.ended_at_ms ?? run.updated_at_ms } : {}),
     });
   }
   return next ?? links;
@@ -271,20 +274,35 @@ export function resolveThreadOrigins(
 }
 
 /**
+ * How long a subtask another agent started stays listed, marked done, after its run
+ * ends: long enough to come back and read what it did, instead of it vanishing.
+ */
+export const DONE_SUBTASK_LINGER_MS = 12 * 60 * 60 * 1000;
+
+/**
  * Side chats and subtasks that are done drop out of the list (the conversation they came
- * from still lists them under 派生 N), except the one that is open.
+ * from still lists them under 派生 N, and the list's 已收起 row shows them again), except
+ * the one that is open. A side chat drops out once the user confirms it done; a subtask
+ * another agent started stays `DONE_SUBTASK_LINGER_MS` after its run ended.
  */
 export function hiddenDoneThreads(
   forks: ThreadForkMap,
   activeId: string | null | undefined,
+  nowMs: number = Date.now(),
 ): Set<string> {
   const hidden = new Set<string>();
   for (const [childId, link] of forks) {
     if (link.kind !== "branch" || link.state !== "done") continue;
     if (childId === activeId) continue;
+    if (link.fromRun && link.endedAt != null && nowMs - link.endedAt < DONE_SUBTASK_LINGER_MS) continue;
     hidden.add(childId);
   }
   return hidden;
+}
+
+export function formatFoldedDoneToggle(count: number, shown: boolean, isZh: boolean): string {
+  if (shown) return isZh ? "收起已完成的对话" : "Hide finished conversations";
+  return isZh ? `已收起 ${count} 个已完成的对话` : `${count} finished conversations hidden`;
 }
 
 /** Fold a conversation's subtasks into one row from this many on. */
