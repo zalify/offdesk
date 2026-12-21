@@ -2,7 +2,7 @@
 # (crates/protocol/src/service.rs render_windows_task), as whoever runs this:
 # CI runs it as a standard, non-administrator account, since GitHub's runner
 # account is an elevated administrator. Writes "ok" or the error to $Out.
-param([string]$Out)
+param([string]$Out, [string]$Dir)
 $ErrorActionPreference = 'Stop'
 try {
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -21,10 +21,9 @@ try {
   <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c exit 0</Arguments></Exec></Actions>
 </Task>
 "@
-    # This user's own folder: Start-Process -Credential passes the caller's TEMP on
-    $own = [Environment]::GetFolderPath('LocalApplicationData')
-    New-Item -ItemType Directory -Force -Path $own | Out-Null
-    $file = Join-Path $own 'offdesk-probe.xml'
+    # A folder this user may write in (the caller's TEMP isn't, and a fresh
+    # account may have no profile yet)
+    $file = Join-Path $Dir 'offdesk-probe.xml'
     [IO.File]::WriteAllText($file, $xml, [Text.Encoding]::Unicode)
     $name = "Offdesk\probe-" + ($user -split '\\')[-1]
     $created = & cmd.exe /d /c "schtasks /Create /TN `"$name`" /XML `"$file`" /F 2>&1"
