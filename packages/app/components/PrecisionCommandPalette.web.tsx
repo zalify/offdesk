@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import {
   CheckSquare,
   CornerDownLeft,
@@ -8,7 +8,13 @@ import {
   Settings,
   Shapes,
 } from "lucide-react";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
+import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
+import {
+  matchesPaletteQuery,
+  normalizeRef,
+  refFromQuery,
+} from "@/lib/paletteSearch";
 import { useI18n } from "@/lib/i18n";
 import { useAgentAvatarStore } from "@/lib/agentAvatarPrefs";
 import { formatCompactAgentHandle } from "@/lib/agentHandle";
@@ -47,6 +53,8 @@ export interface PrecisionCommandPaletteProps {
   onClose: () => void;
   agents: readonly PrecisionAgentMember[];
   threads: readonly LocalAgentTaskRecord[];
+  /** Synced Offdesk Cloud tasks of every list, searched by ref, title, tags and notes. */
+  tasks?: readonly CloudTaskItem[];
   onSelectAgent: (agent: PrecisionAgentMember) => void;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onNewChat: () => void;
@@ -60,7 +68,7 @@ interface PaletteItem {
   searchText: string;
   subtitle?: string;
   badge?: string;
-  icon: "plus" | "chat" | "tasks" | "docs" | "files" | "settings" | "agent" | "thread";
+  icon: "plus" | "chat" | "tasks" | "task" | "docs" | "files" | "settings" | "agent" | "thread";
   initial?: string;
   agent?: PrecisionAgentMember;
   agentBrand?: ConversationAgentBrand;
@@ -77,6 +85,7 @@ export function PrecisionCommandPalette({
   onClose,
   agents,
   threads,
+  tasks,
   onSelectAgent,
   onSelectThread,
   onNewChat,
@@ -86,6 +95,7 @@ export function PrecisionCommandPalette({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const avatarPrefs = useAgentAvatarStore((s) => s.prefs);
+  const [query, setQuery] = useState("");
 
   const groupedItems = useMemo<PaletteGroup[]>(() => {
     const agentTermIds = new Set(agents.map((a) => a.terminalId));
@@ -167,16 +177,20 @@ export function PrecisionCommandPalette({
       };
     });
 
+    const searching = query.trim().length > 0;
+    const searchRef = refFromQuery(query);
+    const matches = (item: PaletteItem) => matchesPaletteQuery(item.searchText, query);
+
+    // Without a query: the 20 latest chats. With one: every chat that matches.
     const chatItems: PaletteItem[] = threads
       .filter((t) => !agentTermIds.has(t.id))
-      .slice(0, 20)
       .map((rec) => {
         const ref = formatThreadDisplayRef(rec);
         const title = cleanConversationTitle(rec.title);
         return {
           value: `thread:${rec.id}`,
           label: title,
-          searchText: `${title} ${ref} ${rec.cwd ?? ""}`,
+          searchText: `${title} ${ref} ${rec.cloudBinding?.cloudRef ?? ""} ${rec.cwd ?? ""}`,
           badge: ref,
           icon: "thread",
           agentBrand: resolveConversationAgent(rec),
@@ -187,19 +201,77 @@ export function PrecisionCommandPalette({
         };
       });
 
+    const openRef = (ref: string) => {
+      tryOpenInAppCloudLink(`/p/${encodeURIComponent(ref)}`);
+    };
+
+    // Tasks only once something is typed: a ref, then the title, then the notes
+    const taskItems: PaletteItem[] = [];
+    if (searching && tasks) {
+      const ranked: Array<{ rank: number; item: PaletteItem }> = [];
+      for (const task of tasks) {
+        const head = `${task.ref} ${task.title} ${(task.tags ?? []).join(" ")}`;
+        const rank =
+          searchRef && normalizeRef(task.ref) === searchRef
+            ? 0
+            : matchesPaletteQuery(head, query)
+              ? 1
+              : task.description && matchesPaletteQuery(task.description, query)
+                ? 2
+                : -1;
+        if (rank < 0) continue;
+        ranked.push({
+          rank,
+          item: {
+            value: `task:${task.id}`,
+            label: task.title || task.ref,
+            searchText: head,
+            badge: task.ref,
+            icon: "task",
+            onSelect: () => openRef(task.ref),
+          },
+        });
+      }
+      ranked.sort((a, b) => a.rank - b.rank);
+      taskItems.push(...ranked.slice(0, 20).map((r) => r.item));
+    }
+    // A ref nothing synced has (archived, or a list not loaded yet): look it up in Cloud
+    if (searchRef && !taskItems.some((item) => item.badge && normalizeRef(item.badge) === searchRef)) {
+      taskItems.push({
+        value: `ref:${searchRef}`,
+        label: isZh ? `打开 ${searchRef}` : `Open ${searchRef}`,
+        searchText: searchRef,
+        icon: "task",
+        onSelect: () => openRef(searchRef),
+      });
+    }
+
     const groups: PaletteGroup[] = [];
-    if (agentItems.length > 0) {
-      groups.push({ value: isZh ? "智能体" : "Agents", items: agentItems });
+    const push = (value: string, items: PaletteItem[]) => {
+      if (items.length > 0) groups.push({ value, items });
+    };
+    const tasksLabel = isZh ? "任务" : "Tasks";
+    const chatsLabel = isZh ? "对话" : "Chats";
+    const agentsLabel = isZh ? "智能体" : "Agents";
+    const navLabel = isZh ? "导航与操作" : "Navigation";
+    if (!searching) {
+      push(agentsLabel, agentItems);
+      push(chatsLabel, chatItems.slice(0, 20));
+      push(navLabel, quickItems);
+      return groups;
     }
-    if (chatItems.length > 0) {
-      groups.push({ value: isZh ? "对话" : "Chats", items: chatItems });
+    const chatHits = chatItems.filter(matches).slice(0, 30);
+    if (searchRef) {
+      push(tasksLabel, taskItems);
+      push(chatsLabel, chatHits);
+    } else {
+      push(chatsLabel, chatHits);
+      push(tasksLabel, taskItems);
     }
-    groups.push({
-      value: isZh ? "导航与操作" : "Navigation",
-      items: quickItems,
-    });
+    push(agentsLabel, agentItems.filter(matches));
+    push(navLabel, quickItems.filter(matches));
     return groups;
-  }, [agents, avatarPrefs, isZh, onNewChat, onNewTask, onSelectAgent, onSelectNav, onSelectThread, threads]);
+  }, [agents, avatarPrefs, isZh, onNewChat, onNewTask, onSelectAgent, onSelectNav, onSelectThread, query, tasks, threads]);
 
   const renderIcon = (item: PaletteItem) => {
     if (item.icon === "agent") {
@@ -230,6 +302,7 @@ export function PrecisionCommandPalette({
       case "plus":
         return <Plus {...iconProps} />;
       case "tasks":
+      case "task":
         return <CheckSquare {...iconProps} />;
       case "docs":
         return <Shapes {...iconProps} />;
@@ -248,26 +321,32 @@ export function PrecisionCommandPalette({
     <CommandDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) {
+          setQuery("");
+          onClose();
+        }
       }}
     >
       <CommandDialogPopup data-testid="precision-command-palette">
         <Command
           items={groupedItems}
+          filteredItems={groupedItems}
+          value={query}
+          onValueChange={setQuery}
           itemToStringValue={(item) => (item as PaletteItem).searchText}
         >
           <CommandInput
             placeholder={
               isZh
-                ? "搜索智能体、对话或命令…"
-                : "Search Agents, chats, or commands…"
+                ? "搜索对话、任务（如 ZAL-384）、智能体或命令…"
+                : "Search chats, tasks (e.g. ZAL-384), Agents, or commands…"
             }
           />
           <CommandPanel>
             <CommandEmpty>
               {isZh
-                ? "没有匹配的智能体、对话或命令"
-                : "No matching Agents, chats, or commands"}
+                ? "没有匹配的对话、任务、智能体或命令"
+                : "No matching chats, tasks, Agents, or commands"}
             </CommandEmpty>
             <CommandList>
               {(group: PaletteGroup, groupIndex: number) => (
@@ -281,6 +360,7 @@ export function PrecisionCommandPalette({
                           key={item.value}
                           value={item}
                           onClick={() => {
+                            setQuery("");
                             onClose();
                             item.onSelect();
                           }}

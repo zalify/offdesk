@@ -386,6 +386,28 @@ describe("matchPrecisionGlobalShortcut", () => {
     );
   });
 
+  it("opens search with Cmd+F / Ctrl+F, but leaves Ctrl+F to a terminal", () => {
+    expect(matchPrecisionGlobalShortcut(keyEvt("f", { metaKey: true }))).toBe(
+      "command-palette",
+    );
+    expect(matchPrecisionGlobalShortcut(keyEvt("F", { ctrlKey: true }))).toBe(
+      "command-palette",
+    );
+    const terminalTarget = {
+      classList: { contains: (cls: string) => cls === "xterm-helper-textarea" },
+    } as unknown as EventTarget;
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("f", { ctrlKey: true, target: terminalTarget })),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("f", { metaKey: true, target: terminalTarget })),
+    ).toBe("command-palette");
+    // Cmd+Shift+F is left alone
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("f", { metaKey: true, shiftKey: true })),
+    ).toBeNull();
+  });
+
   it("matches Ctrl+N and Ctrl+T outside terminal surfaces, but yields inside terminals", () => {
     expect(matchPrecisionGlobalShortcut(keyEvt("n", { ctrlKey: true }))).toBe(
       "new-chat",
