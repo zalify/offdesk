@@ -40,6 +40,7 @@ describe("preferred name", () => {
     expect(shouldAskPreferredName(onboarding(), "")).toBe(true);
     expect(shouldAskPreferredName(undefined, "")).toBe(false);
     expect(shouldAskPreferredName(onboarding(), undefined)).toBe(false);
+    expect(shouldAskPreferredName({} as HubOnboarding, "")).toBe(false);
     expect(shouldAskPreferredName(onboarding(), "Ryan")).toBe(false);
     expect(shouldAskPreferredName(onboarding({ tips_seen: [PREFERRED_NAME_TIP] }), "")).toBe(false);
     expect(

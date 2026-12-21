@@ -49,6 +49,10 @@ export function shouldAskPreferredName(
 ): boolean {
   if (!onboarding || preferredName === undefined) return false;
   if (preferredName) return false;
+  // An answer that isn't the Hub's onboarding (an older Hub, a proxy) never asks
+  if (!Array.isArray(onboarding.tips_seen) || typeof onboarding.done?.session !== "boolean") {
+    return false;
+  }
   if (onboarding.tips_seen.includes(PREFERRED_NAME_TIP)) return false;
   return !onboarding.done.session;
 }
