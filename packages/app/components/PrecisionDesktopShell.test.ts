@@ -24,6 +24,8 @@ import {
   PRECISION_NAV_ITEMS,
   PRECISION_SIDEBAR_WIDTH,
   PRECISION_STAGE_TABS,
+  effectiveStageTab,
+  visibleStageTabs,
   PrecisionDesktopShell,
   createPrecisionShellState,
   formatRelayStatusLabel,
@@ -73,6 +75,22 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
       "files",
       "terminal",
     ]);
+  });
+
+  it("hides Artifacts / Task / Files from the stage tab bar unless a chat link opened them", () => {
+    // Default ("doc") and Canvas aren't offered: the stage shows Profile, or Terminal without one.
+    expect(effectiveStageTab("doc", true)).toBe("agent");
+    expect(effectiveStageTab("doc", false)).toBe("terminal");
+    expect(effectiveStageTab("canvas", true)).toBe("agent");
+    expect(effectiveStageTab("agent", false)).toBe("terminal");
+    expect(effectiveStageTab("files", true)).toBe("files");
+    expect(effectiveStageTab("task", false)).toBe("task");
+
+    expect(visibleStageTabs("agent", true)).toEqual(["agent", "terminal"]);
+    expect(visibleStageTabs("terminal", false)).toEqual(["terminal"]);
+    // A file link or task ref in the chat opens its panel; its tab shows while it's open.
+    expect(visibleStageTabs("files", true)).toEqual(["agent", "files", "terminal"]);
+    expect(visibleStageTabs("task", false)).toEqual(["task", "terminal"]);
   });
 
   it("transitions nav, stage tab, and active thread state cleanly", () => {
@@ -286,12 +304,12 @@ describe("PrecisionDesktopShell SSR rendering", () => {
         children: createElement(PrecisionDesktopShell, {
           taskRefStore: store,
           activeNav: "chat",
-          activeStageTab: "canvas",
+          activeStageTab: "files",
           defaultStageOpen: true,
           renderChat: ({ activeThread }) =>
             createElement("div", { "data-slot": "chat" }, activeThread?.ref ?? "none"),
-          renderCanvas: ({ activeThread }) =>
-            createElement("div", { "data-slot": "canvas" }, activeThread?.title ?? "empty"),
+          renderFiles: ({ activeThread }) =>
+            createElement("div", { "data-slot": "files" }, activeThread?.title ?? "empty"),
         }),
       }),
     );
@@ -309,7 +327,12 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain("Mac Studio · Direct 12ms");
     expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-slot="chat">ODK-1');
-    expect(html).toContain('data-slot="canvas">Wire desktop shell');
+    expect(html).toContain('data-slot="files">Wire desktop shell');
+    // Only Files (opened from a chat link) and Terminal are listed; Artifacts / Task stay hidden.
+    expect(html).toContain('data-testid="precision-stage-tab-files"');
+    expect(html).toContain('data-testid="precision-stage-tab-terminal"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-doc"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-task"');
     expect(html).toContain('data-testid="precision-stage-collapse"');
 
     const collapsedHtml = renderToStaticMarkup(

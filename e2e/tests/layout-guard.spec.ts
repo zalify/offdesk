@@ -300,7 +300,8 @@ async function setupApiMocks(page: Page) {
       p.includes("/vault") ||
       p.includes("/devices") ||
       p.includes("/integrations") ||
-      p.includes("/tokens")
+      p.includes("/tokens") ||
+      p.endsWith("/shares")
     ) {
       return json([]);
     }
@@ -874,6 +875,20 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "desktop/derived-popover")));
     await shot("desktop-derived-popover");
     await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+
+    // The conversation stage lists only Profile / Terminal: Artifacts, Task and Files aren't
+    // tied to the conversation yet, so their tabs stay hidden (Files and Task open from chat links).
+    await page.locator('[data-testid="precision-stage-expand"]').first().click();
+    await page.waitForTimeout(300);
+    await expect(page.locator('[data-testid="precision-live-stage"]')).toBeVisible();
+    await expect(page.locator('[data-testid="precision-stage-tab-terminal"]')).toBeVisible();
+    for (const hidden of ["doc", "task", "files", "canvas"]) {
+      await expect(page.locator(`[data-testid="precision-stage-tab-${hidden}"]`)).toHaveCount(0);
+    }
+    allFindings.push(...(await auditLayout(page, "desktop/stage-tabs")));
+    await shot("desktop-stage-tabs");
+    await page.locator('[data-testid="precision-stage-collapse"]').first().click();
     await page.waitForTimeout(200);
 
     const groupBtn = page
