@@ -578,6 +578,9 @@ struct AiDraftTaskRequest {
     available_bots: Vec<offdesk_protocol::TaskDraftBotHint>,
     #[serde(default)]
     locale: Option<String>,
+    /// Save the draft to this Cloud task from the Hub (OFF-191), with the phone's token.
+    #[serde(default)]
+    cloud_write_back: Option<crate::task_ai_writeback::CloudWriteBackRequest>,
 }
 
 fn parse_engine_str(raw: Option<&str>) -> Option<offdesk_protocol::RunAgent> {
@@ -601,6 +604,8 @@ struct AiDraftJobRecord {
     machine_id: String,
     pm_bot_id: Option<String>,
     created_at: std::time::Instant,
+    /// Present when the Hub saves the draft to Cloud itself. Holds no token.
+    cloud_write_back: Option<crate::task_ai_writeback::WriteBackState>,
 }
 
 static AI_DRAFT_JOBS: std::sync::LazyLock<
@@ -791,8 +796,16 @@ async fn ai_draft_task(
 async fn start_ai_draft_job(
     State(state): State<AppState>,
     auth_user: AuthUser,
-    Json(body): Json<AiDraftTaskRequest>,
+    Json(mut body): Json<AiDraftTaskRequest>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
+    // Taken out first: the token stays in this handler and the job's own task, never in
+    // the job record that polls read.
+    let write_back = body.cloud_write_back.take();
+    let write_back_requested = write_back.is_some();
+    let write_back_refusal = write_back
+        .as_ref()
+        .and_then(|wb| wb.refusal(crate::cloud::cloud_api()));
+    let write_back = write_back.filter(|_| write_back_refusal.is_none());
     let prepared = prepare_ai_draft(&state, &auth_user.user_id, body).await?;
     let job_id = format!("aidraft-{}", uuid::Uuid::new_v4());
     let machine_id = prepared.machine_id.clone();
@@ -803,6 +816,8 @@ async fn start_ai_draft_job(
         machine_id = %machine_id,
         images = prepared.payload.image_paths.len(),
         mode = ?prepared.payload.context_mode,
+        cloud_write_back = write_back.is_some(),
+        cloud_write_back_refused = ?write_back_refusal,
         "ai_draft_job started"
     );
 
@@ -823,6 +838,9 @@ async fn start_ai_draft_job(
                 machine_id: machine_id.clone(),
                 pm_bot_id: pm_bot_id.clone(),
                 created_at: now,
+                cloud_write_back: write_back
+                    .as_ref()
+                    .map(|_| crate::task_ai_writeback::WriteBackState::pending()),
             },
         );
     }
@@ -835,8 +853,11 @@ async fn start_ai_draft_job(
         let res = manager
             .draft_task(&user_id, &machine_id_bg, prepared.payload)
             .await;
-        let mut jobs = AI_DRAFT_JOBS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rec) = jobs.get_mut(&job_id_bg) {
+        let draft = {
+            let mut jobs = AI_DRAFT_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(rec) = jobs.get_mut(&job_id_bg) else {
+                return;
+            };
             match res {
                 Ok(reply) if reply.ok => {
                     tracing::info!(job_id = %job_id_bg, duration_ms = reply.duration_ms, "ai_draft_job completed");
@@ -851,7 +872,9 @@ async fn start_ai_draft_job(
                     tracing::warn!(job_id = %job_id_bg, error = ?reply.error, "ai_draft_job returned error");
                     rec.status = "error";
                     rec.ok = false;
-                    rec.error = reply.error.or_else(|| Some("Local AI failed to draft task".into()));
+                    rec.error = reply
+                        .error
+                        .or_else(|| Some("Local AI failed to draft task".into()));
                     rec.engine = reply.engine;
                     rec.duration_ms = reply.duration_ms;
                 }
@@ -862,6 +885,19 @@ async fn start_ai_draft_job(
                     rec.error = Some(err);
                 }
             }
+            rec.result
+                .clone()
+                .filter(|d| rec.ok && !d.title.trim().is_empty())
+        };
+        if let Some(spec) = write_back {
+            run_cloud_write_back(
+                &job_id_bg,
+                spec,
+                draft.as_ref(),
+                crate::cloud::cloud_api(),
+                &crate::task_ai_writeback::RetryPolicy::default(),
+            )
+            .await;
         }
     });
 
@@ -870,7 +906,71 @@ async fn start_ai_draft_job(
         "status": "running",
         "machine_id": machine_id,
         "pm_bot_id": pm_bot_id,
+        "cloud_write_back": match (write_back_requested, write_back_refusal) {
+            (false, _) => serde_json::Value::Null,
+            (true, None) => serde_json::json!({ "accepted": true }),
+            (true, Some(reason)) => serde_json::json!({ "accepted": false, "reason": reason }),
+        },
     })))
+}
+
+fn set_write_back(job_id: &str, state: crate::task_ai_writeback::WriteBackState) {
+    let mut jobs = AI_DRAFT_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(rec) = jobs.get_mut(job_id) {
+        rec.cloud_write_back = Some(state);
+    }
+}
+
+/// Saves the job's draft to its Cloud task (OFF-191) and records how it went on the job,
+/// for the phone's polls. `spec`, and the token in it, is dropped when this returns.
+async fn run_cloud_write_back(
+    job_id: &str,
+    spec: crate::task_ai_writeback::CloudWriteBackRequest,
+    draft: Option<&offdesk_protocol::TaskDraftOutput>,
+    cloud: &str,
+    policy: &crate::task_ai_writeback::RetryPolicy,
+) {
+    use crate::task_ai_writeback::{build_patch, write_back, WriteBackState};
+    let Some(draft) = draft else {
+        set_write_back(
+            job_id,
+            WriteBackState {
+                status: "skipped",
+                ..WriteBackState::pending()
+            },
+        );
+        return;
+    };
+    let body = build_patch(draft, &spec);
+    set_write_back(
+        job_id,
+        WriteBackState {
+            status: "saving",
+            ..WriteBackState::pending()
+        },
+    );
+    let (outcome, attempts) = write_back(cloud, &spec.token, &body, policy, |n| {
+        set_write_back(
+            job_id,
+            WriteBackState {
+                status: "saving",
+                attempts: n,
+                ..WriteBackState::pending()
+            },
+        );
+    })
+    .await;
+    let state = outcome.into_state(attempts);
+    // Never the token, nor the text: only where the write ended up.
+    tracing::info!(
+        job_id = %job_id,
+        task_id = %spec.task_id,
+        attempts,
+        outcome = state.status,
+        http_status = ?state.http_status,
+        "ai_draft_job cloud write-back finished"
+    );
+    set_write_back(job_id, state);
 }
 
 async fn get_ai_draft_job(
@@ -897,6 +997,7 @@ async fn get_ai_draft_job(
         "duration_ms": rec.duration_ms,
         "machine_id": rec.machine_id,
         "pm_bot_id": rec.pm_bot_id,
+        "cloud_write_back": rec.cloud_write_back,
     })))
 }
 
@@ -1272,5 +1373,169 @@ mod tests {
 
         let (_, fetched_after) = call(&state, "u1", "GET", &format!("/api/todos/{todo_id}"), None).await;
         assert!(fetched_after["attachments"].as_array().unwrap().is_empty());
+    }
+
+    fn insert_job(job_id: &str, user: &str, with_write_back: bool) {
+        let mut jobs = super::AI_DRAFT_JOBS.lock().unwrap();
+        jobs.insert(
+            job_id.to_string(),
+            super::AiDraftJobRecord {
+                user_id: user.to_string(),
+                status: "done",
+                ok: true,
+                result: Some(crate::task_ai_writeback::tests::draft()),
+                error: None,
+                engine: None,
+                duration_ms: 1,
+                machine_id: "m1".into(),
+                pm_bot_id: None,
+                created_at: std::time::Instant::now(),
+                cloud_write_back: with_write_back
+                    .then(crate::task_ai_writeback::WriteBackState::pending),
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn each_job_saves_to_cloud_as_the_person_who_started_it() {
+        use crate::task_ai_writeback::tests::{fast, request, serve, FakeCloud};
+        let state = test_state();
+        let cloud = Arc::new(std::sync::Mutex::new(FakeCloud::default()));
+        let url = serve(cloud.clone()).await;
+
+        // Two people on one shared Hub, each with their own Cloud token and task.
+        let job_a = format!("aidraft-test-{}", uuid::Uuid::new_v4());
+        let job_b = format!("aidraft-test-{}", uuid::Uuid::new_v4());
+        insert_job(&job_a, "u1", true);
+        insert_job(&job_b, "u2", true);
+        let mut spec_a = request(&url, "token-of-u1");
+        spec_a.task_id = "task-a".into();
+        let mut spec_b = request(&url, "token-of-u2");
+        spec_b.task_id = "task-b".into();
+        let draft = crate::task_ai_writeback::tests::draft();
+        let policy = fast();
+        tokio::join!(
+            super::run_cloud_write_back(&job_a, spec_a, Some(&draft), &url, &policy),
+            super::run_cloud_write_back(&job_b, spec_b, Some(&draft), &url, &policy),
+        );
+
+        let seen = cloud.lock().unwrap().seen.clone();
+        assert_eq!(seen.len(), 2);
+        for (auth, body) in &seen {
+            match body["id"].as_str().unwrap() {
+                "task-a" => assert_eq!(auth, "Bearer token-of-u1"),
+                "task-b" => assert_eq!(auth, "Bearer token-of-u2"),
+                other => panic!("unexpected task {other}"),
+            }
+        }
+
+        let (status, polled) = call(
+            &state,
+            "u1",
+            "GET",
+            &format!("/api/tasks/ai-draft/jobs/{job_a}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(polled["cloud_write_back"]["status"], "saved");
+        assert_eq!(polled["cloud_write_back"]["attempts"], 1);
+        assert_eq!(polled["cloud_write_back"]["version"], 2);
+        assert_eq!(polled["result"]["title"], "Fix the login timeout");
+        let text = polled.to_string();
+        assert!(
+            !text.contains("token-of-u1"),
+            "a poll never returns the token: {text}"
+        );
+
+        // The other person can't read it.
+        let (status, _) = call(
+            &state,
+            "u2",
+            "GET",
+            &format!("/api/tasks/ai-draft/jobs/{job_a}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_conflict_and_a_missing_draft_are_reported_on_the_job() {
+        use crate::task_ai_writeback::tests::{fast, request, serve, FakeCloud};
+        let state = test_state();
+        let cloud = Arc::new(std::sync::Mutex::new(FakeCloud {
+            seen: vec![],
+            script: vec![(
+                409,
+                json!({ "error": "The text changed since version 1" }),
+                std::time::Duration::ZERO,
+            )],
+        }));
+        let url = serve(cloud.clone()).await;
+
+        let conflicted = format!("aidraft-test-{}", uuid::Uuid::new_v4());
+        insert_job(&conflicted, "u1", true);
+        let draft = crate::task_ai_writeback::tests::draft();
+        super::run_cloud_write_back(&conflicted, request(&url, "t"), Some(&draft), &url, &fast())
+            .await;
+        let (_, polled) = call(
+            &state,
+            "u1",
+            "GET",
+            &format!("/api/tasks/ai-draft/jobs/{conflicted}"),
+            None,
+        )
+        .await;
+        assert_eq!(polled["cloud_write_back"]["status"], "conflict");
+        assert_eq!(polled["cloud_write_back"]["http_status"], 409);
+        assert_eq!(
+            cloud.lock().unwrap().seen.len(),
+            1,
+            "a conflict is not retried"
+        );
+
+        let no_draft = format!("aidraft-test-{}", uuid::Uuid::new_v4());
+        insert_job(&no_draft, "u1", true);
+        super::run_cloud_write_back(&no_draft, request(&url, "t"), None, &url, &fast()).await;
+        let (_, polled) = call(
+            &state,
+            "u1",
+            "GET",
+            &format!("/api/tasks/ai-draft/jobs/{no_draft}"),
+            None,
+        )
+        .await;
+        assert_eq!(polled["cloud_write_back"]["status"], "skipped");
+        assert_eq!(
+            cloud.lock().unwrap().seen.len(),
+            1,
+            "nothing sent without a draft"
+        );
+
+        // A job started without write-back says nothing about it.
+        let plain = format!("aidraft-test-{}", uuid::Uuid::new_v4());
+        insert_job(&plain, "u1", false);
+        let (_, polled) = call(
+            &state,
+            "u1",
+            "GET",
+            &format!("/api/tasks/ai-draft/jobs/{plain}"),
+            None,
+        )
+        .await;
+        assert!(polled["cloud_write_back"].is_null());
+    }
+
+    #[tokio::test]
+    async fn the_version_endpoint_lists_the_write_back_capability() {
+        let state = test_state();
+        let (status, body) = call(&state, "u1", "GET", "/api/version", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == crate::task_ai_writeback::CAPABILITY));
     }
 }

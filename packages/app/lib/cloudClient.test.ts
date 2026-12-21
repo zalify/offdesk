@@ -413,3 +413,52 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
     expect(errController.getSnapshot().error).toBe('Unauthorized')
   })
 })
+
+// OFF-191: the Hub saves a local AI draft to Cloud with the person's own token.
+describe('getHandOffAccess', () => {
+  const base = 'https://app.offdesk.so'
+
+  it('refreshes a token that would expire before the Hub is done, once for concurrent callers', async () => {
+    const fetchMock = vi.fn<CloudFetch>(async (input) => {
+      if (String(input).endsWith('/api/auth/oauth2/token')) {
+        return jsonResponse({ access_token: 'fresh', refresh_token: 'r2', expires_in: 3600 })
+      }
+      return jsonResponse({}, 404)
+    })
+    const controller = createCloudWorkspaceController({
+      storage: createMemoryStorage(),
+      fetchImpl: fetchMock,
+      initialConfig: { baseUrl: base, token: 'old', refreshToken: 'r1', expiresAt: Date.now() + 5 * 60_000 },
+    })
+    const [a, b] = await Promise.all([controller.getHandOffAccess(), controller.getHandOffAccess()])
+    expect(a).toEqual({ baseUrl: base, token: 'fresh' })
+    expect(b).toEqual({ baseUrl: base, token: 'fresh' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("doesn't wait long on a refresh that can't reach Cloud, and hands over a token still good for a while", async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = createCloudWorkspaceController({
+        storage: createMemoryStorage(),
+        fetchImpl: vi.fn<CloudFetch>(() => new Promise<Response>(() => {})),
+        initialConfig: { baseUrl: base, token: 'still-good', refreshToken: 'r1', expiresAt: Date.now() + 5 * 60_000 },
+      })
+      const access = controller.getHandOffAccess()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(await access).toEqual({ baseUrl: base, token: 'still-good' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hands over nothing when signed out or about to expire', async () => {
+    const signedOut = createCloudWorkspaceController({ storage: createMemoryStorage() })
+    expect(await signedOut.getHandOffAccess()).toBeNull()
+    const expiring = createCloudWorkspaceController({
+      storage: createMemoryStorage(),
+      initialConfig: { baseUrl: base, token: 'nearly-gone', expiresAt: Date.now() + 30_000 },
+    })
+    expect(await expiring.getHandOffAccess()).toBeNull()
+  })
+})

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  composeTaskAiDraftDescription,
+  mergeTaskAiDraftFields,
   deriveFallbackTitleFromNotes,
   isPlaceholderAiTitle,
   isRetryableWriteError,
@@ -208,5 +210,47 @@ describe("writeWithRetry", () => {
       ),
     ).rejects.toThrow("Task not found");
     expect(calls).toBe(1);
+  });
+});
+
+// The Hub writes the same text and fields (crates/hub/src/task_ai_writeback.rs,
+// `the_patch_matches_what_the_app_writes`): the same fixture, the same answer.
+describe("the AI draft's description and fields match the Hub's", () => {
+  const draft = {
+    title: "Fix the login timeout",
+    description: "Users are logged out after 5 minutes.",
+    tags: ["bug", "auth"],
+    start_date: null,
+    due_date: "2026-12-24",
+    recurrence: "  ",
+    related_files: ["src/auth.ts"],
+  };
+
+  it("composes the description like the Hub", () => {
+    expect(composeTaskAiDraftDescription(draft, "login\nkeeps timing out", "zh-CN")).toBe(
+      "Users are logged out after 5 minutes.\n\n### 涉及文件\n- `src/auth.ts`\n\n---\n> **原始输入**：login keeps timing out",
+    );
+    expect(
+      composeTaskAiDraftDescription(
+        { ...draft, description: "See src/auth.ts. login\nkeeps timing out" },
+        "nothing in common",
+        "en",
+      ),
+    ).toBe("See src/auth.ts. login\nkeeps timing out\n\n---\n> **Original note**：nothing in common");
+  });
+
+  it("merges tags and dates like the Hub", () => {
+    expect(mergeTaskAiDraftFields(draft, { tags: ["auth", "p1"], startDate: null, dueDate: null })).toEqual({
+      tags: ["auth", "p1", "bug"],
+      startDate: null,
+      dueDate: "2026-12-24",
+      recurrence: null,
+    });
+    expect(
+      mergeTaskAiDraftFields(
+        { ...draft, start_date: "2026-12-22", recurrence: "FREQ=WEEKLY" },
+        { dueDate: "2026-12-31" },
+      ),
+    ).toEqual({ tags: ["bug", "auth"], startDate: "2026-12-22", dueDate: "2026-12-31", recurrence: "FREQ=WEEKLY" });
   });
 });

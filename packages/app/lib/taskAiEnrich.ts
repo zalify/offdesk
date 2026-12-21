@@ -4,6 +4,7 @@ import { create } from "zustand";
 import {
   ApiError,
   draftTaskWithLocalAi,
+  getHubVersion,
   getSettings,
   getTaskAiDraftJob,
   startTaskAiDraftJob,
@@ -12,6 +13,8 @@ import {
   uploadBegin,
   uploadChunk,
   uploadEnd,
+  type TaskAiCloudWriteBackRequest,
+  type TaskAiCloudWriteBackState,
   type TaskAiDraftBotHint,
   type TaskAiDraftOutput,
   type TaskAiDraftRequest,
@@ -362,7 +365,87 @@ export interface RunBackgroundTaskEnrichParams {
   availableBots?: TaskAiDraftBotHint[];
   locale: string;
   onUploadTaskAttachment?: (file: File) => Promise<void>;
+  /** Writes the draft to the task from this device: the path on older Hubs, and the
+   *  fallback when the Hub couldn't save it (and behind "Retry save"). */
   onApplyEnriched: (result: TaskAiDraftOutput, mergedDescription: string) => Promise<void>;
+  /** For a Cloud task: let a Hub that can (`task-ai-cloud-write-back`) save the draft to
+   *  Cloud itself, so it lands even if this device can't reach Cloud or goes away. */
+  cloudWriteBack?: TaskAiCloudWriteBackParams;
+}
+
+export interface TaskAiCloudWriteBackParams {
+  /** The task's description version when the draft was asked for. */
+  baseVersion?: number | null;
+  /** What the person set themselves; the draft only adds to these. */
+  baseTags?: readonly string[];
+  baseStartDate?: string | null;
+  baseDueDate?: string | null;
+  /** This person's Cloud address and access token, handed to the Hub for this one write
+   *  (so it writes as them, never as whoever else is signed in on the Hub). */
+  getAccess: () => Promise<{ baseUrl: string; token: string } | null>;
+  /** After the Hub saved it: bring the task's new title and text into view. */
+  onSaved?: () => void | Promise<void>;
+}
+
+/** In the Hub's `GET /api/version` `capabilities`: it saves AI drafts to Cloud itself. */
+export const HUB_TASK_AI_CLOUD_WRITE_BACK = "task-ai-cloud-write-back";
+
+/** Whether the connected Hub saves local AI drafts to Cloud itself (Hub 0.57+). */
+export async function hubSavesTaskAiDraftsToCloud(): Promise<boolean> {
+  try {
+    const info = await odkQueryClient.fetchQuery({
+      queryKey: odkQueryKeys.hubVersion(),
+      queryFn: () => getHubVersion(),
+      staleTime: 60_000,
+    });
+    return (
+      Array.isArray(info?.capabilities) &&
+      info.capabilities.includes(HUB_TASK_AI_CLOUD_WRITE_BACK)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The task description the AI draft becomes: its text, its related files when it doesn't
+ * mention any, and the person's own words when it left them out. The Hub writes the same
+ * (`draft_description` in crates/hub/src/task_ai_writeback.rs): keep the two in step.
+ */
+export function composeTaskAiDraftDescription(
+  draft: Pick<TaskAiDraftOutput, "description" | "related_files">,
+  originalNote: string,
+  locale: string,
+): string {
+  const isZh = locale.toLowerCase().startsWith("zh");
+  let text = draft.description.trim();
+  const files = draft.related_files ?? [];
+  if (files.length > 0 && !files.some((f) => text.includes(f))) {
+    text += (isZh ? "\n\n### 涉及文件\n" : "\n\n### Related Files\n") + files.map((f) => `- \`${f}\``).join("\n");
+  }
+  const note = originalNote.trim();
+  if (note && !text.includes(note)) {
+    const label = isZh ? "原始输入" : "Original note";
+    text += `\n\n---\n> **${label}**：${note.replace(/\n+/g, " ")}`;
+  }
+  return text;
+}
+
+/**
+ * The fields besides title and text the draft sets: the person's tags plus the draft's
+ * (at most 6), their own dates over the draft's, and the draft's repeat rule. The Hub
+ * merges the same way (`build_patch` in crates/hub/src/task_ai_writeback.rs).
+ */
+export function mergeTaskAiDraftFields(
+  draft: Pick<TaskAiDraftOutput, "tags" | "start_date" | "due_date" | "recurrence">,
+  base: { tags?: readonly string[]; startDate?: string | null; dueDate?: string | null },
+): { tags: string[]; startDate: string | null; dueDate: string | null; recurrence: string | null } {
+  return {
+    tags: Array.from(new Set([...(base.tags ?? []), ...(draft.tags ?? [])])).slice(0, 6),
+    startDate: base.startDate || draft.start_date || null,
+    dueDate: base.dueDate || draft.due_date || null,
+    recurrence: draft.recurrence?.trim() || null,
+  };
 }
 
 /**
@@ -421,41 +504,77 @@ export async function writeWithRetry(
 const DRAFT_POLL_INTERVAL_MS = 1_000;
 const DRAFT_POLL_MAX_FAILURES = 8;
 
+/** How the Hub's own save of the draft to Cloud ended, as far as this device saw. */
+type HubWriteBackResult =
+  | { kind: "settled"; state: TaskAiCloudWriteBackState }
+  /** The Hub took it on, but this device lost track of it (the Hub may still save it). */
+  | { kind: "lost" };
+
+const WRITE_BACK_DONE = new Set<TaskAiCloudWriteBackState["status"]>([
+  "saved",
+  "conflict",
+  "failed",
+  "skipped",
+]);
+// The Hub keeps trying for about 4 minutes; watch a little longer, less often.
+const WRITE_BACK_WATCH_MS = 5 * 60_000;
+const WRITE_BACK_POLL_INTERVAL_MS = 2_000;
+
 async function executeDraftWithPolling(
   body: TaskAiDraftRequest,
-): Promise<TaskAiDraftResponse> {
+  options: { onDraftReady?: () => void } = {},
+): Promise<TaskAiDraftResponse & { hubWriteBack?: HubWriteBackResult }> {
   let jobId: string | null = null;
+  let hubSaves = false;
   try {
     const started = await startTaskAiDraftJob(body);
     jobId = started.job_id;
+    hubSaves = !!body.cloud_write_back && started.cloud_write_back?.accepted === true;
   } catch (err) {
     // Backwards compatibility for Hubs before /api/tasks/ai-draft/jobs
     if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-      return draftTaskWithLocalAi(body);
+      const { cloud_write_back: _token, ...plain } = body;
+      return draftTaskWithLocalAi(plain);
     }
     throw err;
   }
 
-  const deadline = Date.now() + 72_000;
+  let deadline = Date.now() + 72_000;
   let transientFailures = 0;
+  // Once the draft is in and the Hub is saving it: the draft, kept in case the Hub is lost.
+  let drafted: TaskAiDraftResponse | null = null;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, DRAFT_POLL_INTERVAL_MS));
+    await new Promise((r) =>
+      setTimeout(r, drafted ? WRITE_BACK_POLL_INTERVAL_MS : DRAFT_POLL_INTERVAL_MS),
+    );
     try {
       const poll = await getTaskAiDraftJob(jobId);
       transientFailures = 0;
-      if (poll.status !== "running") {
+      if (poll.status === "running") continue;
+      if (!hubSaves || poll.status !== "done" || !poll.ok || !poll.cloud_write_back) {
         return poll;
+      }
+      if (WRITE_BACK_DONE.has(poll.cloud_write_back.status)) {
+        return { ...poll, hubWriteBack: { kind: "settled", state: poll.cloud_write_back } };
+      }
+      if (!drafted) {
+        drafted = poll;
+        deadline = Date.now() + WRITE_BACK_WATCH_MS;
+        options.onDraftReady?.();
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
+        if (drafted) return { ...drafted, hubWriteBack: { kind: "lost" } };
         return { ok: false, error: "AI draft job expired on Hub" };
       }
       transientFailures += 1;
       if (transientFailures >= DRAFT_POLL_MAX_FAILURES) {
+        if (drafted) return { ...drafted, hubWriteBack: { kind: "lost" } };
         throw err;
       }
     }
   }
+  if (drafted) return { ...drafted, hubWriteBack: { kind: "lost" } };
   return { ok: false, error: "Local AI task analysis timed out" };
 }
 
@@ -479,6 +598,7 @@ export async function runBackgroundTaskAiEnrich(
     locale,
     onUploadTaskAttachment,
     onApplyEnriched,
+    cloudWriteBack,
   } = params;
 
   const settings = readCachedSettings();
@@ -544,18 +664,52 @@ export async function runBackgroundTaskAiEnrich(
       ? ""
       : originalTitle.trim();
     const promptParts = [cleanTitle, originalNotes.trim()].filter(Boolean);
-    const res = await executeDraftWithPolling({
-      machine_id: machineId || undefined,
-      cwd: cwd || undefined,
-      prompt: promptParts.join("\n\n"),
-      image_paths: uploadedPaths,
-      context_mode: "light",
-      pm_bot_id: settings.pmBotId,
-      space_name: spaceName,
-      recent_task_titles: recentTaskTitles.slice(0, 15),
-      available_bots: availableBots.slice(0, 12),
-      locale,
-    });
+    const rawNoteCombined = promptParts.join("\n").trim();
+
+    // On a Hub that can, the Hub saves the draft to Cloud itself, as this person.
+    let writeBackRequest: TaskAiCloudWriteBackRequest | undefined;
+    if (cloudWriteBack && (await hubSavesTaskAiDraftsToCloud())) {
+      const access = await cloudWriteBack.getAccess().catch(() => null);
+      if (access) {
+        writeBackRequest = {
+          task_id: taskId,
+          base_version: cloudWriteBack.baseVersion ?? null,
+          base_url: access.baseUrl,
+          token: access.token,
+          base_tags: [...(cloudWriteBack.baseTags ?? [])],
+          base_start_date: cloudWriteBack.baseStartDate ?? null,
+          base_due_date: cloudWriteBack.baseDueDate ?? null,
+          original_note: rawNoteCombined,
+          locale,
+        };
+      }
+    }
+
+    const res = await executeDraftWithPolling(
+      {
+        machine_id: machineId || undefined,
+        cwd: cwd || undefined,
+        prompt: promptParts.join("\n\n"),
+        image_paths: uploadedPaths,
+        context_mode: "light",
+        pm_bot_id: settings.pmBotId,
+        space_name: spaceName,
+        recent_task_titles: recentTaskTitles.slice(0, 15),
+        available_bots: availableBots.slice(0, 12),
+        locale,
+        ...(writeBackRequest ? { cloud_write_back: writeBackRequest } : {}),
+      },
+      {
+        onDraftReady: () =>
+          setTaskEnrichingState(taskId, {
+            taskId,
+            startedAt: Date.now(),
+            originalTitle,
+            phase: "saving",
+            hasImages,
+          }),
+      },
+    );
 
     if (!res.ok || !res.result || !res.result.title?.trim()) {
       recordTaskAiError(
@@ -575,25 +729,9 @@ export async function runBackgroundTaskAiEnrich(
 
     const isZh = locale.toLowerCase().startsWith("zh");
     const draft = res.result;
-    let finalDescription = draft.description.trim();
-    if (draft.related_files && draft.related_files.length > 0) {
-      const hasFilesMentioned = draft.related_files.some((f) =>
-        finalDescription.includes(f),
-      );
-      if (!hasFilesMentioned) {
-        const filesHeading = isZh ? "\n\n### 涉及文件\n" : "\n\n### Related Files\n";
-        finalDescription +=
-          filesHeading + draft.related_files.map((f) => `- \`${f}\``).join("\n");
-      }
-    }
-    const rawNoteCombined = promptParts.join("\n").trim();
-    if (rawNoteCombined && !finalDescription.includes(rawNoteCombined)) {
-      const origLabel = isZh ? "原始输入" : "Original note";
-      finalDescription += `\n\n---\n> **${origLabel}**：${rawNoteCombined.replace(/\n+/g, " ")}`;
-    }
+    const finalDescription = composeTaskAiDraftDescription(draft, rawNoteCombined, locale);
 
-    const saveDraft = async (): Promise<void> => {
-      await writeWithRetry(() => onApplyEnriched(draft, finalDescription));
+    const recordSaved = () => {
       clearTaskAiError(taskId);
       recordTaskAiRewrite({
         taskId,
@@ -604,6 +742,10 @@ export async function runBackgroundTaskAiEnrich(
         engine: res.engine,
         at: Date.now(),
       });
+    };
+    const saveDraft = async (): Promise<void> => {
+      await writeWithRetry(() => onApplyEnriched(draft, finalDescription));
+      recordSaved();
     };
     const recordSaveError = (err: unknown) => {
       recordTaskAiError(
@@ -632,6 +774,31 @@ export async function runBackgroundTaskAiEnrich(
         },
       );
     };
+
+    const hubWriteBack = res.hubWriteBack;
+    if (hubWriteBack?.kind === "settled" && hubWriteBack.state.status === "saved") {
+      recordSaved();
+      try {
+        await cloudWriteBack?.onSaved?.();
+      } catch {
+        // the next sync brings it in
+      }
+      return;
+    }
+    if (hubWriteBack?.kind === "settled" && hubWriteBack.state.status === "conflict") {
+      // Someone changed the task's text while the AI drafted: not written over. "Retry
+      // save" writes the draft anyway, from this device.
+      recordSaveError(
+        new Error(
+          isZh
+            ? "分析期间任务内容被改过，草稿没有覆盖它；点「重试保存」会用草稿覆盖。"
+            : "The task's text was changed while the AI drafted, so the draft didn't overwrite it. Retry save writes it anyway.",
+        ),
+      );
+      return;
+    }
+    // An older Hub, a Hub that couldn't save it (or this device lost track of it): save it
+    // from here. The same values either way, so a save the Hub also made changes nothing.
     try {
       await saveDraft();
     } catch (err) {

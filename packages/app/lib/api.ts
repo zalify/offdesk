@@ -1446,6 +1446,9 @@ export interface HubVersionInfo {
   /** Present when the desktop app manages the hub's binaries (hub 0.57+):
    *  they follow Hub releases on their own. */
   managed?: ManagedHubInfo;
+  /** What this hub can do that older hubs can't (hub 0.57+), e.g.
+   *  `task-ai-cloud-write-back`. Missing on older hubs. */
+  capabilities?: string[];
 }
 export type { ManagedHubInfo, ManagedUpdateOutcome } from "@offdesk/shared";
 /** An online node; `version` is null for a node from before 0.23. */
@@ -1491,6 +1494,34 @@ export interface TaskAiDraftRequest {
   recent_task_titles?: string[];
   available_bots?: TaskAiDraftBotHint[];
   locale?: string;
+  /** Hubs with `task-ai-cloud-write-back`: save the draft to this Cloud task from the Hub. */
+  cloud_write_back?: TaskAiCloudWriteBackRequest;
+}
+
+/** What the Hub needs to save an AI draft to a Cloud task as the person (OFF-191). */
+export interface TaskAiCloudWriteBackRequest {
+  task_id: string;
+  /** The description version the draft replaces; a newer one is left alone. */
+  base_version?: number | null;
+  /** Must be the Hub's own Cloud, or the Hub declines. */
+  base_url: string;
+  /** This person's Cloud access token, for this one write; the Hub keeps it in memory only. */
+  token: string;
+  base_tags?: string[];
+  base_start_date?: string | null;
+  base_due_date?: string | null;
+  /** The person's own words (title and notes), kept under the draft if it left them out. */
+  original_note?: string;
+  locale?: string;
+}
+
+/** How the Hub's save of the draft to Cloud stands. */
+export interface TaskAiCloudWriteBackState {
+  status: "pending" | "saving" | "saved" | "conflict" | "failed" | "skipped";
+  attempts: number;
+  error?: string | null;
+  http_status?: number | null;
+  version?: number | null;
 }
 
 export interface TaskAiDraftOutput {
@@ -1520,11 +1551,14 @@ export interface TaskAiDraftJobStartResponse {
   status: "running";
   machine_id?: string;
   pm_bot_id?: string | null;
+  /** Whether the Hub took on saving the draft to Cloud; missing on older hubs. */
+  cloud_write_back?: { accepted: boolean; reason?: string | null } | null;
 }
 
 export interface TaskAiDraftJobPollResponse extends TaskAiDraftResponse {
   job_id: string;
   status: "running" | "done" | "error";
+  cloud_write_back?: TaskAiCloudWriteBackState | null;
 }
 
 export const draftTaskWithLocalAi = (body: TaskAiDraftRequest) =>

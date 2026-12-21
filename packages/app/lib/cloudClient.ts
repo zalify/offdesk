@@ -224,8 +224,15 @@ export type ResolvedCloudRef =
   | { kind: 'doc'; doc: CloudDocSummary; fullDoc: CloudFullDoc }
   | { kind: 'task'; task: CloudTaskItem }
 
+/** What the Hub needs to write to Cloud as the signed-in person, for one job. */
+export interface CloudHandOffAccess {
+  baseUrl: string
+  token: string
+}
+
 export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   connect(config: CloudClientConfig): Promise<void>
+  getHandOffAccess?(minValidityMs?: number): Promise<CloudHandOffAccess | null>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
   fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
@@ -1489,6 +1496,7 @@ export interface CloudWorkspaceController {
   connect(config: CloudClientConfig): Promise<void>
   disconnect(): void
   refresh(options?: { silent?: boolean }): Promise<void>
+  getHandOffAccess(minValidityMs?: number): Promise<CloudHandOffAccess | null>
   fetchTasksForList(listKey: string): Promise<CloudTaskItem[]>
   fetchCanvas(canvasId: string): Promise<CloudFullCanvas>
   pollActivities(since?: string): Promise<string | null>
@@ -1573,31 +1581,70 @@ export function createCloudWorkspaceController(
       : {}),
   }
 
-  async function ensureFreshToken(): Promise<void> {
+  let refreshInFlight: Promise<void> | null = null
+
+  // One refresh at a time: Cloud rotates refresh tokens, so two at once would spend the
+  // same one twice.
+  async function ensureFreshToken(minValidityMs = 60_000): Promise<void> {
     if (!activeConfig.refreshToken) return
     const needsRefresh =
       !activeConfig.token ||
       (typeof activeConfig.expiresAt === 'number' &&
-        activeConfig.expiresAt - Date.now() < 60_000)
+        activeConfig.expiresAt - Date.now() < minValidityMs)
     if (!needsRefresh) return
-    try {
-      const refreshed = await refreshCloudAccessToken({
-        baseUrl: activeConfig.baseUrl,
-        refreshToken: activeConfig.refreshToken,
-        fetchImpl: fetchImpl as unknown as typeof fetch | undefined,
-      })
-      activeConfig = saveCloudConfig(
-        {
-          baseUrl: activeConfig.baseUrl,
-          token: refreshed.accessToken,
-          refreshToken: refreshed.refreshToken ?? activeConfig.refreshToken,
-          expiresAt: refreshed.expiresAt,
-        },
-        storage,
-      )
-    } catch {
-      // Fall through and let the API call report 401 if token is truly expired
+    if (!refreshInFlight) {
+      refreshInFlight = (async () => {
+        try {
+          const refreshed = await refreshCloudAccessToken({
+            baseUrl: activeConfig.baseUrl,
+            refreshToken: activeConfig.refreshToken as string,
+            fetchImpl: fetchImpl as unknown as typeof fetch | undefined,
+          })
+          activeConfig = saveCloudConfig(
+            {
+              baseUrl: activeConfig.baseUrl,
+              token: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken ?? activeConfig.refreshToken,
+              expiresAt: refreshed.expiresAt,
+            },
+            storage,
+          )
+        } catch {
+          // Fall through and let the API call report 401 if token is truly expired
+        } finally {
+          refreshInFlight = null
+        }
+      })()
     }
+    await refreshInFlight
+  }
+
+  /**
+   * The Cloud address and a current access token, for the Hub to save one AI draft to
+   * Cloud as this person (OFF-191). The token is refreshed first when it would expire
+   * within `minValidityMs`, so it outlasts the Hub's retries; a refresh that can't reach
+   * Cloud is not waited on for more than a few seconds (then a token still good for a
+   * couple of minutes is handed over as it is). Null when signed out or expired.
+   */
+  async function getHandOffAccess(
+    minValidityMs = 10 * 60_000,
+  ): Promise<CloudHandOffAccess | null> {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    await Promise.race([
+      ensureFreshToken(minValidityMs),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 6_000)
+      }),
+    ])
+    if (timer !== null) clearTimeout(timer)
+    if (!activeConfig.token) return null
+    if (
+      typeof activeConfig.expiresAt === 'number' &&
+      activeConfig.expiresAt - Date.now() < 2 * 60_000
+    ) {
+      return null
+    }
+    return { baseUrl: activeConfig.baseUrl, token: activeConfig.token }
   }
 
   let snapshot: CloudWorkspaceSnapshot = buildLoggedOutSnapshot(
@@ -2355,6 +2402,7 @@ export function createCloudWorkspaceController(
     connect,
     disconnect,
     refresh,
+    getHandOffAccess,
     fetchTasksForList,
     fetchCanvas,
     pollActivities,
@@ -2440,6 +2488,10 @@ export function useCloudWorkspace(
   const disconnect = useCallback(() => controller.disconnect(), [controller])
   const refresh = useCallback(
     (refreshOptions?: { silent?: boolean }) => controller.refresh(refreshOptions),
+    [controller],
+  )
+  const getHandOffAccess = useCallback(
+    (minValidityMs?: number) => controller.getHandOffAccess(minValidityMs),
     [controller],
   )
   const fetchTasksForList = useCallback(
@@ -2559,6 +2611,7 @@ export function useCloudWorkspace(
       connect,
       disconnect,
       refresh,
+      getHandOffAccess,
       fetchTasksForList,
       fetchCanvas,
       promoteLocalTask,
@@ -2591,6 +2644,7 @@ export function useCloudWorkspace(
       connect,
       disconnect,
       refresh,
+      getHandOffAccess,
       fetchTasksForList,
       fetchCanvas,
       promoteLocalTask,
