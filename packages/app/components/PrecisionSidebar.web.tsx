@@ -37,6 +37,7 @@ import {
   Moon,
   Palette,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   Settings,
@@ -1841,6 +1842,28 @@ export function PrecisionSidebar({
             </>
           ) : (
             <>
+              <FloatingMenuItem
+                data-testid="precision-context-pin-thread"
+                onClick={() => {
+                  const target = contextMenu.record;
+                  setContextMenu(null);
+                  useOdkUiStore.getState().togglePinThread(target.id);
+                }}
+              >
+                <Pin strokeWidth={1.75} />
+                <span>
+                  {useOdkUiStore
+                    .getState()
+                    .pinnedThreadIds.includes(contextMenu.record.id)
+                    ? isZh
+                      ? "取消顶部固定"
+                      : "Unpin from top"
+                    : isZh
+                      ? "固定到顶部栏"
+                      : "Pin to top bar"}
+                </span>
+              </FloatingMenuItem>
+
               {onRenameThread ? (
                 <FloatingMenuItem
                   data-testid="precision-context-rename-thread"

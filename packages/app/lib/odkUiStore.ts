@@ -7,6 +7,68 @@ import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 export type { SettingsSection };
 
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
+const PINNED_THREADS_STORAGE_KEY = "odk.precision.pinnedThreadIds";
+export const PINNED_THREADS_SETTING = "pinned.threads";
+export const MAX_PINNED_THREADS = 12;
+
+let persistPinnedThreadsToHub: ((ids: string[]) => void) | null = null;
+
+export function setPinnedThreadsPersistence(
+  fn: ((ids: string[]) => void) | null,
+): void {
+  persistPinnedThreadsToHub = fn;
+}
+
+function normalizePinnedThreadIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_PINNED_THREADS) break;
+  }
+  return out;
+}
+
+export function parsePinnedThreadsSetting(raw: string | null | undefined): string[] {
+  if (!raw?.trim()) return [];
+  try {
+    return normalizePinnedThreadIds(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function readInitialPinnedThreadIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    return parsePinnedThreadsSetting(
+      window.localStorage.getItem(PINNED_THREADS_STORAGE_KEY),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistPinnedThreadIdsLocal(ids: readonly string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ids.length > 0) {
+      window.localStorage.setItem(
+        PINNED_THREADS_STORAGE_KEY,
+        JSON.stringify(ids),
+      );
+    } else {
+      window.localStorage.removeItem(PINNED_THREADS_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted WebViews
+  }
+}
 
 function readInitialActiveThreadId(): string | null {
   if (typeof window === "undefined") return null;
@@ -99,6 +161,7 @@ export interface OdkUiState {
   stageMaximized: boolean;
   selectedAgentId: string | null;
   activeThreadId: string | null;
+  pinnedThreadIds: string[];
   activeSpaceId: string;
   /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
   phoneDockHiders: number;
@@ -145,6 +208,9 @@ export interface OdkUiState {
   setActiveThreadId: (
     next: string | null | ((prev: string | null) => string | null),
   ) => void;
+  togglePinThread: (threadId: string) => void;
+  unpinThread: (threadId: string) => void;
+  hydratePinnedThreadIds: (ids: readonly string[]) => void;
   setActiveSpaceId: (spaceId: string) => void;
   /** Hides the phone dock until the returned release is called. */
   hidePhoneDock: () => () => void;
@@ -193,6 +259,7 @@ function createInitialDataState() {
     stageMaximized: false,
     selectedAgentId: null as string | null,
     activeThreadId: readInitialActiveThreadId(),
+    pinnedThreadIds: readInitialPinnedThreadIds(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
     // The Hub's `org.name`, loaded once it is connected
@@ -291,6 +358,41 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       if (resolved === state.activeThreadId) return state;
       persistActiveThreadId(resolved);
       return { activeThreadId: resolved };
+    }),
+
+  togglePinThread: (threadId) =>
+    set((state) => {
+      const id = threadId.trim();
+      if (!id) return state;
+      const exists = state.pinnedThreadIds.includes(id);
+      const next = exists
+        ? state.pinnedThreadIds.filter((item) => item !== id)
+        : [...state.pinnedThreadIds, id].slice(-MAX_PINNED_THREADS);
+      persistPinnedThreadIdsLocal(next);
+      persistPinnedThreadsToHub?.(next);
+      return { pinnedThreadIds: next };
+    }),
+
+  unpinThread: (threadId) =>
+    set((state) => {
+      if (!state.pinnedThreadIds.includes(threadId)) return state;
+      const next = state.pinnedThreadIds.filter((item) => item !== threadId);
+      persistPinnedThreadIdsLocal(next);
+      persistPinnedThreadsToHub?.(next);
+      return { pinnedThreadIds: next };
+    }),
+
+  hydratePinnedThreadIds: (ids) =>
+    set((state) => {
+      const normalized = normalizePinnedThreadIds(ids);
+      if (
+        normalized.length === state.pinnedThreadIds.length &&
+        normalized.every((id, idx) => id === state.pinnedThreadIds[idx])
+      ) {
+        return state;
+      }
+      persistPinnedThreadIdsLocal(normalized);
+      return { pinnedThreadIds: normalized };
     }),
 
   hidePhoneDock: () => {
@@ -439,6 +541,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       stageMaximized: false,
       selectedAgentId: null,
       activeThreadId: null,
+      pinnedThreadIds: [],
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
       phoneDockHiders: 0,
       customOrgName: null,
