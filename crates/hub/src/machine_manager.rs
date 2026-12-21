@@ -5792,6 +5792,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_reports_land_in_the_log_of_the_bot_work_item_its_terminal_is_on() {
+        use crate::db::bot_item_progress::link_terminal;
+        use crate::db::bot_work_items::{create_item, list_events, NewItem};
+        use crate::db::terminal_bots::{adopt_terminal, Actor, AdoptRequest};
+        use offdesk_protocol::{AgentReportKind, AgentRunProgress, AgentSignal, RunAgent};
+        let pool = test_db();
+        seed_machine(&pool, "user-a", "machine-a");
+        let manager = MachineManager::new(pool.clone());
+        manager.register_machine(machine("machine-a"), Some("user-a".into())).await;
+        manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::ExistingTerminals { terminals: vec![terminal("machine-a", "term-a")] },
+            )
+            .await;
+        let item = {
+            let conn = pool.get().unwrap();
+            let bot = adopt_terminal(
+                &conn,
+                "user-a",
+                &AdoptRequest { terminal_id: "term-a", name: "Alpha", role: None, handle: None, space_id: None, is_manager: false },
+            )
+            .unwrap();
+            let new = NewItem { title: "圣诞充值包买一送一", body: "", done_means: "", status: None };
+            let item = create_item(&conn, "user-a", &Actor::Bot(bot.id.clone()), None, &new).unwrap();
+            link_terminal(&conn, "term-a", &item.id, 0).unwrap();
+            item
+        };
+        let signal = |signal| MachineToHub::AgentSignal {
+            terminal_id: "term-a".into(),
+            agent: Some(RunAgent::Claude),
+            source: "offdesk".into(),
+            signal,
+        };
+        // Hook signals carry none of the agent's words: nothing written.
+        manager.handle_machine_message("machine-a", signal(AgentSignal::Working)).await;
+        let report = |text: &str, link: Option<&str>| {
+            signal(AgentSignal::Report { kind: AgentReportKind::Note, text: text.into(), link: link.map(str::to_string) })
+        };
+        manager.handle_machine_message("machine-a", report("全量测试 6,881/6,881 全过", None)).await;
+        manager.handle_machine_message("machine-a", report("全量测试 6,881/6,881 全过", None)).await;
+        let progress = AgentRunProgress { done: 2, total: 5, current: Some("正在跑 pnpm build".into()) };
+        manager.handle_machine_message("machine-a", signal(AgentSignal::Progress(progress))).await;
+
+        let events = list_events(&pool.get().unwrap(), &item.id).unwrap();
+        let progress: Vec<_> = events.iter().filter(|e| e.kind == "progress").collect();
+        // Same text once; the step a moment later merges into the same event.
+        assert_eq!(progress.len(), 1, "{events:?}");
+        assert_eq!(progress[0].payload["text"], "2/5 · 正在跑 pnpm build");
+        assert_eq!(progress[0].actor_name.as_deref(), Some("Alpha"));
+    }
+
+    #[tokio::test]
     async fn claude_folder_trust_is_an_approval_answered_by_choosing_its_yes() {
         use super::agent_runs::AnswerError;
         use offdesk_protocol::{
