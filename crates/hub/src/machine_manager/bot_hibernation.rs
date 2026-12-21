@@ -1348,7 +1348,7 @@ impl MachineManager {
     }
 
     /// Hibernate an arbitrary live terminal (sub-session or standalone chat) and wait for confirmation.
-    async fn hibernate_raw_terminal(
+    pub(super) async fn hibernate_raw_terminal(
         &self,
         machine_id: &str,
         terminal_id: &str,
@@ -1388,7 +1388,7 @@ impl MachineManager {
         }
     }
 
-    async fn hibernate_bot_inner(
+    pub(super) async fn hibernate_bot_inner(
         &self,
         user_id: &str,
         bot_id: &str,
@@ -1922,6 +1922,7 @@ impl MachineManager {
     /// Handle `MachineToHub::TerminalWoke`: re-insert the live terminal entry and clear
     /// `terminal_sessions.hibernated_at`. Bot stays `waking` until `TerminalPromptReady`.
     pub(super) async fn on_terminal_woke(&self, machine_id: &str, terminal_id: String) {
+        self.resolve_reload_wake_waiter(&terminal_id, Ok(()));
         let terminal_info = {
             let Ok(db) = self.db.get() else { return };
             let _ = terminal_sessions::clear_hibernated(&db, &terminal_id);
@@ -1994,6 +1995,7 @@ impl MachineManager {
             .lock()
             .unwrap()
             .remove(&terminal_id);
+        self.resolve_reload_wake_waiter(&terminal_id, Err(error.clone()));
         tracing::warn!(
             machine_id = %machine_id,
             terminal_id = %terminal_id,

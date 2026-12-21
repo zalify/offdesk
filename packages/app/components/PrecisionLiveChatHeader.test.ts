@@ -23,3 +23,15 @@ describe("PrecisionLiveChatHeader", () => {
     expect(SRC).toContain('onSelectMainView("chat")');
   });
 });
+
+describe("PrecisionLiveChatHeader 重载对话 (OFF-197)", () => {
+  it("shows the reload button only when the conversation can be reloaded", () => {
+    expect(SRC).toContain('data-testid="precision-header-reload-btn"');
+    expect(SRC).toContain("if (!reload.shown) return null;");
+  });
+
+  it("disables it while the agent answers or a reload runs, saying why", () => {
+    expect(SRC).toContain("disabled={reloadRunning || Boolean(reload.disabledReason)}");
+    expect(SRC).toContain("reload.disabledReason ??");
+  });
+});

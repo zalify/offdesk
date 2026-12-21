@@ -1816,6 +1816,48 @@ async fn switch_terminal_runtime(
     }
 }
 
+#[derive(Serialize)]
+struct ReloadTerminalResponse {
+    terminal_id: String,
+    agent: String,
+}
+
+/// `POST /api/machines/{machine_id}/terminals/{terminal_id}/reload` (OFF-197): restart the
+/// agent on the same session so it loads its MCP servers again.
+async fn reload_terminal(
+    Path((machine_id, terminal_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    if let Err((status, msg)) =
+        super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人重载对话")
+    {
+        return (status, msg).into_response();
+    }
+    use crate::machine_manager::ReloadError;
+    match state
+        .manager
+        .reload_terminal_agent(&auth_user.user_id, &machine_id, &terminal_id)
+        .await
+    {
+        Ok(outcome) => Json(ReloadTerminalResponse {
+            terminal_id: outcome.terminal_id,
+            agent: outcome.agent.as_str().to_string(),
+        })
+        .into_response(),
+        Err(e) => {
+            let (status, m) = match e {
+                ReloadError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+                ReloadError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+                ReloadError::Conflict(m) => (StatusCode::CONFLICT, m),
+                ReloadError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+            };
+            (status, Json(serde_json::json!({ "error": m }))).into_response()
+        }
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/machines", get(list_machines))
@@ -1859,6 +1901,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/machines/{machine_id}/terminals/{terminal_id}/switch-runtime",
             post(switch_terminal_runtime),
+        )
+        .route(
+            "/api/machines/{machine_id}/terminals/{terminal_id}/reload",
+            post(reload_terminal),
         )
         .route("/api/machines/{machine_id}/fs/list", get(list_directory))
         .route("/api/machines/{machine_id}/fs/read", get(read_file))

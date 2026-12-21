@@ -10,6 +10,8 @@ mod mcp_servers;
 pub use agent_rewind::{RewindError, RewindOutcome};
 pub use mcp_servers::McpServersError;
 mod bot_hibernation;
+mod terminal_reload;
+pub use terminal_reload::ReloadError;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
 pub use bot_hibernation::{
     HibernateError, SwitchRuntimeError, SwitchRuntimeRequest,
@@ -471,6 +473,10 @@ pub struct MachineManager {
     /// Pending temporary per-terminal runtime switches keyed by `terminal_id`, flushed on `TerminalPromptReady`.
     pending_terminal_switches:
         Arc<std::sync::Mutex<HashMap<String, bot_hibernation::PendingTerminalSwitch>>>,
+    /// `POST …/terminals/{id}/reload` callers waiting for `TerminalWoke` / `TerminalWakeError`,
+    /// keyed by `terminal_id`.
+    reload_wake_waiters:
+        Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>,
     /// Timeout waiting for `TerminalPromptReady` after sending `WakeTerminal`.
     wake_timeout: Duration,
     /// Timeout waiting for `TerminalHibernated` / `TerminalHibernateRejected` on manual hibernate.
@@ -567,6 +573,7 @@ impl MachineManager {
             bot_last_freed_bytes: Arc::new(std::sync::Mutex::new(HashMap::new())),
             hibernate_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_terminal_switches: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            reload_wake_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
             wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
             hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
         }

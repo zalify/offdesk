@@ -49,8 +49,15 @@ import {
   startSideChat,
   switchBotRuntime,
   switchTerminalRuntime,
+  reloadTerminal,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
+import {
+  chatReloadActionKey,
+  chatReloadAvailability,
+  chatReloadErrorText,
+  type ChatReloadAvailability,
+} from "@/lib/chatReload";
 import {
   PrecisionThreadRuntimeSwitchDialog,
   type BotRuntimeEngine,
@@ -2175,6 +2182,61 @@ export function PrecisionLiveBridge({
   const [switchRuntimeThread, setSwitchRuntimeThread] =
     useState<LocalAgentTaskRecord | null>(null);
 
+  // 重载对话 (OFF-197): restart the agent on the same session so its MCP servers load again.
+  const reloadAvailabilityFor = useCallback(
+    (thread: LocalAgentTaskRecord): ChatReloadAvailability => {
+      const agent = resolveConversationAgent({
+        agentKind:
+          hubSnapshot?.agent_runs?.find((r) => r.terminal_id === thread.id)
+            ?.agent || thread.agentKind,
+        title: thread.title,
+      });
+      return chatReloadAvailability(
+        agent,
+        resolveThreadAgentActivity(thread).busy,
+        isZh,
+      );
+    },
+    [hubSnapshot?.agent_runs, isZh, resolveThreadAgentActivity],
+  );
+
+  const handleReloadThread = useCallback(
+    (thread: LocalAgentTaskRecord) => {
+      const key = chatReloadActionKey(thread.id);
+      const machineId =
+        thread.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+      void useOdkUiStore.getState().runTrackedAction(key, async () => {
+        if (!machineId) {
+          const text = isZh ? "未找到可用机器" : "No available machine";
+          showNotice(text, { id: key, tone: "error" });
+          throw new Error(text);
+        }
+        showNotice(isZh ? "正在重载对话…" : "Reloading the chat…", {
+          id: key,
+          timeoutMs: 0,
+          dismissOnClick: false,
+        });
+        try {
+          await reloadTerminal(machineId, thread.id);
+        } catch (err) {
+          const text = chatReloadErrorText(err, isZh);
+          showNotice(text, { id: key, tone: "error", timeoutMs: 8000 });
+          throw new Error(text);
+        }
+        void syncFromRealHub();
+        showNotice(isZh ? "已重新连接" : "Reconnected", {
+          id: key,
+          action: {
+            label: isZh ? "查看 MCP" : "View MCP",
+            run: () =>
+              useOdkUiStore.getState().openMcpServers({ machineId }),
+          },
+        });
+      });
+    },
+    [hubChat.hubStatus.machineId, isZh, primaryMachine?.id, syncFromRealHub],
+  );
+
   const handleSwitchThreadRuntime = useCallback(
     async (
       thread: LocalAgentTaskRecord,
@@ -2779,6 +2841,8 @@ export function PrecisionLiveBridge({
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
+            onReloadThread={handleReloadThread}
+            reloadAvailabilityFor={reloadAvailabilityFor}
             isPinned={
               Boolean(activeThread) && pinnedThreadIds.includes(activeThread!.id)
             }
@@ -3274,6 +3338,8 @@ export function PrecisionLiveBridge({
         }
         onHandoffThread={setHandoffTargetThread}
         onSwitchThreadRuntime={setSwitchRuntimeThread}
+        onReloadThread={handleReloadThread}
+        reloadAvailabilityFor={reloadAvailabilityFor}
         onBranchThread={(record) => {
           void handleBranchThread(record).catch((err) =>
             showNotice(err instanceof Error ? err.message : String(err)),

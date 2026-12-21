@@ -28,7 +28,9 @@ import {
   UserPlus,
   X,
   CornerLeftUp,
+  RotateCw,
 } from "lucide-react";
+import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
@@ -177,6 +179,9 @@ export interface PrecisionMobileShellProps {
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** 重载对话: restart the agent on the same session (OFF-197). */
+  onReloadThread?: (record: LocalAgentTaskRecord) => void;
+  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -266,6 +271,8 @@ export function PrecisionMobileShell({
   onUnnestThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onReloadThread,
+  reloadAvailabilityFor,
   onDeleteThread,
   relay,
   onRelayClick,
@@ -558,6 +565,7 @@ export function PrecisionMobileShell({
     [threadForks, activeThreadId, nowMs],
   );
   const foldedDoneThreadsShown = useOdkUiStore((s) => s.foldedDoneThreadsShown);
+  const actionStates = useOdkUiStore((s) => s.actionStates);
   const setFoldedDoneThreadsShown = useOdkUiStore((s) => s.setFoldedDoneThreadsShown);
   const hiddenThreadIds = foldedDoneThreadsShown ? NO_HIDDEN_THREADS : foldedDoneThreadIds;
   const flatThreadEntries = useMemo(
@@ -2303,6 +2311,7 @@ export function PrecisionMobileShell({
           {showingConversation &&
           activeThread &&
           (onSwitchThreadRuntime ||
+            (onReloadThread && reloadAvailabilityFor?.(activeThread).shown) ||
             onBranchThread ||
             (!activeAgent && (onAdoptThread || onHandoffThread)) ||
             onDeleteThread) ? (
@@ -2332,6 +2341,36 @@ export function PrecisionMobileShell({
                     ) : null}
                   </MenuItem>
                 ) : null}
+                {(() => {
+                  if (!onReloadThread || !reloadAvailabilityFor) return null;
+                  const reload = reloadAvailabilityFor(activeThread);
+                  if (!reload.shown) return null;
+                  const running =
+                    actionStates[chatReloadActionKey(activeThread.id)]?.status === "running";
+                  return (
+                    <MenuItem
+                      data-testid="precision-mobile-reload-thread-item"
+                      disabled={running || Boolean(reload.disabledReason)}
+                      onClick={() => onReloadThread(activeThread)}
+                    >
+                      <RotateCw size={14} className={running ? "animate-spin" : undefined} />
+                      <span className="flex-1">
+                        {running
+                          ? isZh
+                            ? "重载中…"
+                            : "Reloading…"
+                          : isZh
+                            ? "重载对话"
+                            : "Reload chat"}
+                      </span>
+                      {reload.disabledReason ? (
+                        <span className="text-[11px] text-foreground-muted">
+                          {reload.disabledReason}
+                        </span>
+                      ) : null}
+                    </MenuItem>
+                  );
+                })()}
                 {onBranchThread && canBranch(activeThread) ? (
                   <MenuItem
                     data-testid="precision-mobile-header-branch-thread"
