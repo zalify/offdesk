@@ -39,6 +39,7 @@ import {
   CodeEditorTextarea,
   SegmentedControl,
   SegmentedControlItem,
+  HtmlContent,
 } from "@/components/odk-ui";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
 import "./PrecisionChatPane.css";
@@ -907,10 +908,10 @@ export function PrecisionRemoteFilePreview({
             />
           </div>
         ) : showMarkdownPreview ? (
-          <div
+          <HtmlContent
             className="coss-chat-prose px-4 py-3"
             data-testid="precision-file-md-rendered"
-            dangerouslySetInnerHTML={{ __html: markdownHtml }}
+            html={markdownHtml}
           />
         ) : lines ? (
           <pre className="m-0 py-3 font-mono text-xs leading-[19px] text-foreground [tab-size:2]">

@@ -123,6 +123,7 @@ import {
   StatusDot,
   Textarea,
   UnstyledAction,
+  HtmlContent,
 } from "@/components/odk-ui";
 import { createSharedBotsApi } from "@/lib/sharedBotsCloudApi";
 import { showsOrgLayer } from "@/lib/orgLayer";
@@ -1419,14 +1420,12 @@ export function CloudWebShell() {
                     </CardFrameHeader>
                     <CardPanel className="p-4 text-sm leading-relaxed text-muted-foreground">
                       {selectedTask.description || selectedTask.text ? (
-                        <div
+                        <HtmlContent
                           className="odk-md max-w-none space-y-2 text-sm leading-relaxed text-foreground [&_a]:underline [&_a]:underline-offset-2 [&_p]:my-1.5 [&_ul]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5"
                           onClick={(e) => handleCloudWebMarkdownClick(e, navigate)}
-                          dangerouslySetInnerHTML={{
-                            __html: renderSafeMarkdownHtml(
+                          html={renderSafeMarkdownHtml(
                               selectedTask.description || selectedTask.text || "",
-                            ),
-                          }}
+                            )}
                         />
                       ) : (
                         <span>{isZh ? "暂无详细说明。" : "No description yet."}</span>
@@ -1485,14 +1484,12 @@ export function CloudWebShell() {
                       </CardFrameHeader>
                       <CardPanel className="p-5">
                         {selectedDoc.text || selectedDoc.description ? (
-                          <div
+                          <HtmlContent
                             className="odk-md max-w-none space-y-2.5 text-sm leading-relaxed text-foreground [&_a]:underline [&_a]:underline-offset-2 [&_h1]:mt-4 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_p]:my-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
                             onClick={(e) => handleCloudWebMarkdownClick(e, navigate)}
-                            dangerouslySetInnerHTML={{
-                              __html: renderSafeMarkdownHtml(
+                            html={renderSafeMarkdownHtml(
                                 selectedDoc.text || selectedDoc.description || "",
-                              ),
-                            }}
+                              )}
                           />
                         ) : (
                           <p className="m-0 text-sm text-muted-foreground">

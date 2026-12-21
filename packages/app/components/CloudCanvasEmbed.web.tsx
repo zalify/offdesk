@@ -25,6 +25,7 @@ import {
   Sheet,
   SheetPopup,
   UnstyledAction,
+  HtmlContent,
 } from "@/components/odk-ui";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
 import {
@@ -887,12 +888,10 @@ export function CloudMarkdownWithCanvases({
   const hasCanvases = segments.some((s) => s.kind === "canvas");
   if (!hasCanvases) {
     return (
-      <div
+      <HtmlContent
         className={cn(TASK_PROSE_CLASS, className)}
         onClick={handleTaskProseClick}
-        dangerouslySetInnerHTML={{
-          __html: renderSafeMarkdownHtml(markdown, { simplifyLinks: true }),
-        }}
+        html={renderSafeMarkdownHtml(markdown, { simplifyLinks: true })}
       />
     );
   }
@@ -909,13 +908,11 @@ export function CloudMarkdownWithCanvases({
             isZh={isZh}
           />
         ) : (
-          <div
+          <HtmlContent
             key={`md-${idx}`}
             className={TASK_PROSE_CLASS}
             onClick={handleTaskProseClick}
-            dangerouslySetInnerHTML={{
-              __html: renderSafeMarkdownHtml(seg.content, { simplifyLinks: true }),
-            }}
+            html={renderSafeMarkdownHtml(seg.content, { simplifyLinks: true })}
           />
         ),
       )}

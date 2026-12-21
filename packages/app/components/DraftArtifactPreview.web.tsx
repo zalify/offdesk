@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Code2, Copy, Eye, Maximize2, Minimize2, PanelRight } from "lucide-react";
-import { Button, Dialog, DialogBody } from "@/components/odk-ui";
+import { Button, Dialog, DialogBody, HtmlContent } from "@/components/odk-ui";
 import { listMachines, readFile as apiReadFile } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
@@ -861,7 +861,7 @@ function ZoomModal({
             ) : null}
           </>
         ) : (
-          <div
+          <HtmlContent
             className="odk-mmd-svg"
             style={{
               maxWidth: "88vw",
@@ -869,7 +869,7 @@ function ZoomModal({
               overflow: "auto",
               padding: 12,
             }}
-            dangerouslySetInnerHTML={{ __html: zoomed.svg }}
+            html={zoomed.svg}
           />
         )}
       </DialogBody>

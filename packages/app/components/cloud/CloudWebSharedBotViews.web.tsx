@@ -31,6 +31,7 @@ import {
   NoticeBanner,
   StatusDot,
   Textarea,
+  HtmlContent,
 } from "@/components/odk-ui";
 
 const PROSE_CLASS =
@@ -492,5 +493,5 @@ function SharedMessageRow({ message }: { message: SharedMessage }) {
       </div>
     );
   }
-  return <div className={PROSE_CLASS} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <HtmlContent className={PROSE_CLASS} html={html} />;
 }
