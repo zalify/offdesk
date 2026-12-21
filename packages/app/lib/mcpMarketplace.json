@@ -5,6 +5,54 @@
   "syncedAt": "2026-12-21",
   "servers": [
     {
+      "key": "zalify",
+      "registryName": "",
+      "builtin": true,
+      "title": "Zalify",
+      "description": "Run and optimize your store's Google and Reddit ads, email campaigns and flows, order attribution and AI creatives.",
+      "descriptionZh": "店铺的 Google / Reddit 广告、邮件营销、订单归因和 AI 素材",
+      "category": "marketing",
+      "tags": [
+        "ads",
+        "google ads",
+        "email",
+        "attribution",
+        "shopify",
+        "广告",
+        "邮件营销",
+        "归因",
+        "素材"
+      ],
+      "url": "https://app.zalify.com/api/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://zalify.com"
+    },
+    {
+      "key": "mogiu",
+      "registryName": "",
+      "builtin": true,
+      "title": "Mogiu",
+      "description": "Find Instagram and TikTok creators, read their posts and stats, and manage outreach.",
+      "descriptionZh": "找 Instagram / TikTok 达人，看帖子和数据，管理建联",
+      "category": "marketing",
+      "tags": [
+        "creators",
+        "influencers",
+        "instagram",
+        "tiktok",
+        "达人",
+        "红人",
+        "网红"
+      ],
+      "url": "https://api.mogiu.com/api/v1/business/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://mogiu.com"
+    },
+    {
       "key": "github",
       "registryName": "io.github.github/github-mcp-server",
       "version": "2.4.1",
@@ -863,7 +911,7 @@
       "title": "Close",
       "description": "Close CRM to manage your sales pipeline. Learn more at https://close.com or https://mcp.close.com",
       "descriptionZh": "Close CRM 客户和销售线索",
-      "category": "commerce",
+      "category": "marketing",
       "tags": [
         "crm",
         "sales"
@@ -880,7 +928,7 @@
       "title": "Resend",
       "description": "Send and receive emails, and manage contacts, broadcasts, templates, domains, and webhooks.",
       "descriptionZh": "Resend 发送邮件",
-      "category": "commerce",
+      "category": "marketing",
       "tags": [
         "email",
         "sending"
@@ -898,7 +946,7 @@
       "title": "Bitly",
       "description": "Shorten links, generate QR codes, and track performance across your Bitly account.",
       "descriptionZh": "Bitly 短链接和点击数据",
-      "category": "commerce",
+      "category": "marketing",
       "tags": [
         "links",
         "marketing"
@@ -916,7 +964,7 @@
       "title": "Ahrefs",
       "description": "Official Ahrefs MCP server. Access SEO data, including backlinks, keywords, and competitor research.",
       "descriptionZh": "Ahrefs SEO 关键词和外链",
-      "category": "commerce",
+      "category": "marketing",
       "tags": [
         "seo",
         "marketing",
