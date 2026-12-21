@@ -2421,9 +2421,16 @@ enum MachinesAction {
     },
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     offdesk_protocol::service::platform_init(None);
+    offdesk_protocol::service::with_big_stack(|| tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(offdesk_protocol::service::BIG_STACK)
+            .build()
+            .expect("failed to start the async runtime").block_on(cli_main()))
+}
+
+async fn cli_main() {
     let cli = Cli::parse_from(cloud::argv_for_alias(std::env::args_os().collect()));
     if cli.verbose {
         tracing_subscriber::fmt()

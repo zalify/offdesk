@@ -795,6 +795,21 @@ pub fn restart_later(names: &[&str]) {
     }
 }
 
+/// Runs `main` on a thread with a 16 MiB stack ([`BIG_STACK`]; give the Tokio
+/// runtime's threads as much). Windows gives a program's main thread 1 MiB (macOS
+/// and Linux 8), which the larger async state machines overflow.
+pub const BIG_STACK: usize = 16 << 20;
+
+pub fn with_big_stack<T: Send + 'static>(main: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(BIG_STACK)
+        .spawn(main)
+        .expect("failed to start the main thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 /// What every offdesk binary does first on Windows: give `HOME` a value
 /// (Windows has `USERPROFILE`; much of the code, and the agents it starts,
 /// read `HOME`), and, when `service` names it, detach from a console of its

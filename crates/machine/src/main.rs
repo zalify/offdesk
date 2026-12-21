@@ -121,9 +121,16 @@ enum ServiceCommands {
     Status,
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     offdesk_protocol::service::platform_init(Some("offdesk-node"));
+    offdesk_protocol::service::with_big_stack(|| tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(offdesk_protocol::service::BIG_STACK)
+            .build()
+            .expect("failed to start the async runtime").block_on(node_main()))
+}
+
+async fn node_main() {
     install_tls_crypto_provider();
     tracing_subscriber::fmt::init();
 
