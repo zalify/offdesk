@@ -1,19 +1,24 @@
 #!/usr/bin/env node
-// The two release lines, as the Release workflows and CI see them
+// The three release lines, as the Release workflows and CI see them
 // (docs/releasing.md):
 //
-//   Hub line    vX.Y.Z        the Hub, node and CLI (build.yml). Version from
-//                             Cargo.toml's [workspace.package]. Published as
-//                             Latest; what the installer and the Hub's own
-//                             "newer release" check follow.
-//   Shell line  shell-vX.Y.Z  the desktop app, the Android APKs and the iOS
-//                             app (desktop.yml, mobile-android.yml,
-//                             mobile-ios.yml). Version from tauri.conf.json.
-//                             Never Latest; desktop-latest and the app-vX.Y.Z
-//                             copy follow it.
+//   Hub line      vX.Y.Z          the Hub, node and CLI (build.yml). Version
+//                                 from Cargo.toml's [workspace.package].
+//                                 Published as Latest; what the installer and
+//                                 the Hub's own "newer release" check follow.
+//   Desktop line  desktop-vX.Y.Z  the desktop app for macOS, Windows and Linux
+//                                 (desktop.yml). Version from tauri.conf.json.
+//                                 Never Latest; desktop-latest follows it.
+//   Mobile line   mobile-vX.Y.Z   the Android APKs and the iOS app
+//                                 (mobile-android.yml, mobile-ios.yml).
+//                                 Version from tauri.android.conf.json and
+//                                 tauri.ios.conf.json, which must agree. Never
+//                                 Latest; the app-vX.Y.Z copy follows it.
 //
-// The two numberings are independent: a Hub at 0.60.0 and an app at 0.57.2
-// are both current.
+// The numberings are independent: a Hub at 0.60.0, a desktop app at 0.57.4
+// and a phone app at 0.57.2 are all current. shell-vX.Y.Z (desktop, Android
+// and iOS in one release, 0.57.0 to 0.57.1) is retired: its releases still
+// count when ordering the desktop and mobile lines, but a new one is refused.
 //
 // Usage (from the repository root):
 //   node scripts/release-line.mjs prepare <tag>
@@ -26,35 +31,52 @@
 //        the draft release's description
 //   node scripts/release-line.mjs check-assets <tag> <assets.json> [<manifest>]
 //        fails unless a release's asset listing (GitHub's JSON) holds every
-//        file its line ships, and the line's manifest is right: latest.json
-//        (the desktop updater's) for a shell release, offdesk-binaries.json
-//        (the signed hashes of the binaries) for a Hub release
+//        file its line ships and none of another line's, and the line's
+//        manifest is right: latest.json (the desktop updater's) for a desktop
+//        release, offdesk-binaries.json (the signed hashes of the binaries)
+//        for a Hub release
 //   node scripts/release-line.mjs check-manifest <tag> <assets.json> <offdesk-binaries.json>
 //        only the Hub manifest's check, before it is uploaded
 //        Both read the public key to check its signature with from
 //        OFFDESK_RELEASE_PUBLIC_KEY (base64 of the raw Ed25519 key).
-//   node scripts/release-line.mjs shell-hint <path>...
-//        the changed paths that only reach people through a shell release
+//   node scripts/release-line.mjs release-hint <path>...
+//        the changed paths that only reach people through a desktop or a
+//        mobile release
 
 import { createPublicKey, verify } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const HUB = "hub";
+export const DESKTOP = "desktop";
+export const MOBILE = "mobile";
+/** The retired line that held desktop, Android and iOS in one release. */
 export const SHELL = "shell";
 
 const SEMVER = String.raw`(\d+)\.(\d+)\.(\d+)`;
-const HUB_TAG = new RegExp(`^v(${SEMVER})$`);
-const SHELL_TAG = new RegExp(`^shell-v(${SEMVER})$`);
+const TAGS = [
+  [HUB, new RegExp(`^v(${SEMVER})$`)],
+  [DESKTOP, new RegExp(`^desktop-v(${SEMVER})$`)],
+  [MOBILE, new RegExp(`^mobile-v(${SEMVER})$`)],
+  [SHELL, new RegExp(`^shell-v(${SEMVER})$`)],
+];
 
-/** `v0.57.0` → the Hub line, `shell-v0.57.0` → the shell line, anything else
- * → null. */
+/** `v0.57.0` → the Hub line, `desktop-v0.57.2` → the desktop line,
+ * `mobile-v0.57.2` → the mobile line, `shell-v0.57.1` → the retired shell
+ * line, anything else → null. (The desktop-v releases up to 0.9.x, from
+ * before 0.23.0, parse as the desktop line too: all are far below it.) */
 export function parseTag(tag) {
-  const hub = HUB_TAG.exec(tag ?? "");
-  if (hub) return { line: HUB, tag, version: hub[1] };
-  const shell = SHELL_TAG.exec(tag ?? "");
-  if (shell) return { line: SHELL, tag, version: shell[1] };
+  for (const [line, re] of TAGS) {
+    const match = re.exec(tag ?? "");
+    if (match) return { line, tag, version: match[1] };
+  }
   return null;
+}
+
+/** Why a new release of this tag's line is refused, or null. */
+export function retiredProblem(release) {
+  if (release.line !== SHELL) return null;
+  return `shell-vX.Y.Z is retired: release the desktop app as desktop-vX.Y.Z and the phone apps as mobile-vX.Y.Z (docs/releasing.md). ${release.tag} was not released.`;
 }
 
 function compareVersions(a, b) {
@@ -64,11 +86,21 @@ function compareVersions(a, b) {
   return 0;
 }
 
+const has = (release, test) => (release.assets ?? []).some((asset) => test(asset.name ?? ""));
+const isDesktopFile = (name) => name === "latest.json" || /\.(dmg|msi|AppImage)$/.test(name);
+const isMobileFile = (name) => /\.(apk|ipa)$/.test(name);
+
 /** The newest version this line has published, in a GitHub releases
- * listing, or null. For the shell line that is every release installed apps
- * updated from: shell-vX.Y.Z, the app-vX.Y.Z copies, and the vX.Y.Z releases
- * from before the split that carried APKs. The desktop and Android updaters
- * only move to a higher version, so a shell release must be above all of
+ * listing, or null. That is every release installed apps of the line
+ * updated from, whatever it was tagged:
+ *
+ * - desktop: desktop-vX.Y.Z, the retired shell-vX.Y.Z, and the vX.Y.Z
+ *   releases up to 0.56.1 that held the desktop app;
+ * - mobile: mobile-vX.Y.Z, the app-vX.Y.Z copies, shell-vX.Y.Z, ios-vX.Y.Z,
+ *   and the vX.Y.Z releases up to 0.56.1 that held APKs or an .ipa.
+ *
+ * The desktop and Android updaters only move to a higher version, and
+ * TestFlight only takes a higher one, so a release must be above all of
  * them; the Hub's own check likewise only offers a higher vX.Y.Z. */
 export function newestPublished(line, releases) {
   let newest = null;
@@ -76,27 +108,38 @@ export function newestPublished(line, releases) {
     if (release.draft || release.prerelease) continue;
     const tag = release.tag_name ?? "";
     const parsed = parseTag(tag);
-    const app = /^app-v(\d+\.\d+\.\d+)$/.exec(tag);
-    const hasApk = (release.assets ?? []).some((asset) => (asset.name ?? "").endsWith(".apk"));
+    const other = /^(app|ios)-v(\d+\.\d+\.\d+)$/.exec(tag);
     let version = null;
     if (line === HUB && parsed?.line === HUB) version = parsed.version;
-    if (line === SHELL) {
-      if (parsed?.line === SHELL) version = parsed.version;
-      else if (app) version = app[1];
-      else if (parsed?.line === HUB && hasApk) version = parsed.version;
+    if (line === DESKTOP) {
+      if (parsed?.line === DESKTOP || parsed?.line === SHELL) version = parsed.version;
+      else if (parsed?.line === HUB && has(release, isDesktopFile)) version = parsed.version;
+    }
+    if (line === MOBILE) {
+      if (parsed?.line === MOBILE || parsed?.line === SHELL) version = parsed.version;
+      else if (other) version = other[2];
+      else if (parsed?.line === HUB && has(release, isMobileFile)) version = parsed.version;
     }
     if (version && (!newest || compareVersions(version, newest) > 0)) newest = version;
   }
   return newest;
 }
 
+/** The file (or files) each line takes its version from. */
+export const VERSION_FILES = {
+  [HUB]: "Cargo.toml's [workspace.package] version",
+  [DESKTOP]: "tauri.conf.json's version",
+  [MOBILE]: "the version in tauri.android.conf.json and tauri.ios.conf.json",
+};
+
+const LINE_NAMES = { [HUB]: "Hub", [DESKTOP]: "desktop", [MOBILE]: "mobile" };
+
 /** Why this tag may not be released after what is already published, or
  * null. */
 export function orderProblem(release, releases) {
   const newest = newestPublished(release.line, releases);
   if (!newest || compareVersions(release.version, newest) > 0) return null;
-  const file = release.line === HUB ? "Cargo.toml's [workspace.package] version" : "tauri.conf.json's version";
-  return `${release.tag} is not above ${newest}, the newest ${release.line === HUB ? "Hub" : "app"} release already published; raise ${file} past it`;
+  return `${release.tag} is not above ${newest}, the newest ${LINE_NAMES[release.line]} release already published; raise ${VERSION_FILES[release.line]} past it`;
 }
 
 /** `[workspace.package] version` out of the root Cargo.toml. */
@@ -114,24 +157,36 @@ export function cargoWorkspaceVersion(cargoToml) {
   return null;
 }
 
+export const TAURI_CONF = "packages/desktop/src-tauri/tauri.conf.json";
+export const TAURI_ANDROID_CONF = "packages/desktop/src-tauri/tauri.android.conf.json";
+export const TAURI_IOS_CONF = "packages/desktop/src-tauri/tauri.ios.conf.json";
+
+function jsonVersion(text) {
+  try {
+    return JSON.parse(text).version ?? null;
+  } catch {
+    return null; // Reported as a mismatch.
+  }
+}
+
 /** Why the tag does not match its line's version file, or [] when it does.
- * Each line checks its own file only: the other one moves on its own. */
-export function versionProblems(release, { cargoToml, tauriConf }) {
+ * Each line checks its own files only: the others move on their own. The
+ * phone apps take their version from the Android and iOS overrides, which
+ * Tauri merges over tauri.conf.json for those builds; both must say it. */
+export function versionProblems(release, { cargoToml, tauriConf, tauriAndroidConf, tauriIosConf }) {
+  const need = (file, found) =>
+    found === release.version ? [] : [{ file, message: `version is ${found}; the tag ${release.tag} needs ${release.version}` }];
   if (release.line === HUB) {
     const cargo = cargoWorkspaceVersion(cargoToml);
     return cargo === release.version
       ? []
       : [{ file: "Cargo.toml", message: `[workspace.package] version is ${cargo}; the tag ${release.tag} needs ${release.version}` }];
   }
-  let app = null;
-  try {
-    app = JSON.parse(tauriConf).version ?? null;
-  } catch {
-    // Reported below as a mismatch.
+  if (release.line === DESKTOP) return need(TAURI_CONF, jsonVersion(tauriConf));
+  if (release.line === MOBILE) {
+    return [...need(TAURI_ANDROID_CONF, jsonVersion(tauriAndroidConf)), ...need(TAURI_IOS_CONF, jsonVersion(tauriIosConf))];
   }
-  return app === release.version
-    ? []
-    : [{ file: "packages/desktop/src-tauri/tauri.conf.json", message: `version is ${app}; the tag ${release.tag} needs ${release.version}` }];
+  return [{ file: TAURI_CONF, message: retiredProblem(release) }];
 }
 
 export const HUB_PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
@@ -161,24 +216,33 @@ export const DESKTOP_SUFFIXES = [
 export const ANDROID_ABIS = ["arm64-v8a", "x86_64", "universal"];
 export const DESKTOP_PLATFORMS = ["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"];
 
+export const mobileAssetNames = (version) => [...ANDROID_ABIS.map((abi) => `offdesk-${version}-${abi}.apk`), `offdesk-${version}.ipa`];
+
 /** Every file a release of this line must hold before it is published:
  * exact names, and endings for the desktop installers. */
 export function expectedAssets({ line, version }) {
-  if (line === HUB) {
-    return { names: [...hubBinaryNames(), HUB_MANIFEST], suffixes: [] };
-  }
-  return {
-    names: ["latest.json", ...ANDROID_ABIS.map((abi) => `offdesk-${version}-${abi}.apk`), `offdesk-${version}.ipa`],
-    suffixes: DESKTOP_SUFFIXES,
-  };
+  if (line === HUB) return { names: [...hubBinaryNames(), HUB_MANIFEST], suffixes: [] };
+  if (line === DESKTOP) return { names: ["latest.json"], suffixes: DESKTOP_SUFFIXES };
+  if (line === MOBILE) return { names: mobileAssetNames(version), suffixes: [] };
+  return { names: [], suffixes: [] };
 }
 
+/** Files of another line on a release, which mean it was built by the wrong
+ * workflow (or by the retired one). */
+const STRAY = {
+  [HUB]: (name) => name === "latest.json" || /\.(apk|ipa|dmg|msi)$/.test(name),
+  [DESKTOP]: (name) => /\.(apk|ipa)$/.test(name) || name === HUB_MANIFEST || /^offdesk-(hub|node)-/.test(name),
+  [MOBILE]: (name) => name === "latest.json" || DESKTOP_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name === HUB_MANIFEST || /^offdesk-(hub|node)-/.test(name),
+};
+
 /** What is wrong with a draft before publishing, or [] when nothing is.
- * `latest` is the desktop updater manifest on the draft (shell line only):
+ * `latest` is the desktop updater manifest on the draft (desktop line only):
  * it must name this version and every desktop platform, and link into this
  * release by its tag (a draft's own links say untagged-… and die when it is
  * published) to files that are there. */
 export function assetProblems(release, assetNames, latest, repo = "zalify/offdesk") {
+  const retired = retiredProblem(release);
+  if (retired) return [retired];
   const have = new Set(assetNames);
   const problems = [];
   const { names, suffixes } = expectedAssets(release);
@@ -186,12 +250,10 @@ export function assetProblems(release, assetNames, latest, repo = "zalify/offdes
   for (const suffix of suffixes) {
     if (!assetNames.some((name) => name.endsWith(suffix))) problems.push(`${release.tag} has no asset ending in ${suffix}`);
   }
-  if (release.line === HUB) {
-    // A Hub release that picked up app files was built by the wrong line.
-    const stray = assetNames.filter((name) => name === "latest.json" || /\.(apk|ipa|dmg|msi)$/.test(name));
-    for (const name of stray) problems.push(`${release.tag} is a Hub release but holds ${name}`);
-    return problems;
+  for (const name of assetNames.filter(STRAY[release.line])) {
+    problems.push(`${release.tag} is a ${LINE_NAMES[release.line]} release but holds ${name}`);
   }
+  if (release.line !== DESKTOP) return problems;
   if (!latest) return [...problems, `${release.tag} has no readable latest.json`];
   const prefix = `https://github.com/${repo}/releases/download/${release.tag}/`;
   if (latest.version !== release.version) problems.push(`latest.json names ${latest.version}, not ${release.version}`);
@@ -271,96 +333,158 @@ export function notesDoc(release, files) {
 }
 
 /** The release's title on GitHub. */
-export const releaseName = (release) => (release.line === HUB ? `Offdesk Hub ${release.tag}` : `Offdesk apps ${release.version}`);
+export function releaseName(release) {
+  if (release.line === HUB) return `Offdesk Hub ${release.tag}`;
+  if (release.line === DESKTOP) return `Offdesk desktop ${release.version}`;
+  if (release.line === MOBILE) return `Offdesk mobile ${release.version}`;
+  return `Offdesk apps ${release.version}`;
+}
+
+const OTHER_LINES = "The Hub, node and CLI are released as `vX.Y.Z`, the desktop app as `desktop-vX.Y.Z` and the Android and iOS apps as `mobile-vX.Y.Z`, each with its own version.";
 
 /** The draft release's description. */
 export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = {}) {
   const v = release.version;
-  const lines =
-    release.line === HUB
-      ? [
-          `Offdesk Hub ${release.tag}: the Hub, node and CLI at ${v}, built from one commit. The apps are released separately as \`shell-vX.Y.Z\`.`,
-          "",
-          "| Component | Assets |",
-          "|---|---|",
-          "| Hub, node and CLI — Linux and macOS, x64 and arm64 | `offdesk-<os>-<arch>`, `offdesk-node-<os>-<arch>`, `offdesk-hub-<os>-<arch>` (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`) |",
-          "| Signed SHA-256 and size of every binary, which the Hub checks its own updates against | `offdesk-binaries.json` |",
-          "",
-          "The macOS binaries are signed with the Developer ID and notarized.",
-          "",
-          "Install or update the Hub, node and CLI:",
-          "",
-          "```sh",
-          "curl -fsSL https://offdesk.dev/install | sh",
-          "```",
-        ]
-      : [
-          `Offdesk apps ${v} (${release.tag}): the desktop app, Android and iOS, built from one commit. The Hub, node and CLI are released separately as \`vX.Y.Z\`; the desktop app ships a Hub and node from this commit and updates them from those releases.`,
-          "",
-          "| Component | Assets |",
-          "|---|---|",
-          `| Desktop app — macOS (universal) | \`Offdesk_${v}_universal.dmg\`; updater: \`Offdesk_universal.app.tar.gz\` |`,
-          `| Desktop app — Windows | \`Offdesk.Dev_${v}_x64_en-US.msi\`, \`Offdesk.Dev_${v}_x64-setup.exe\` |`,
-          `| Desktop app — Linux | \`Offdesk.Dev_${v}_amd64.AppImage\`, \`Offdesk.Dev_${v}_amd64.deb\`, \`Offdesk.Dev-${v}-1.x86_64.rpm\` |`,
-          "| Desktop updater | `latest.json` and the `.sig` beside each updater bundle |",
-          `| Android | \`offdesk-${v}-arm64-v8a.apk\` (modern phones), \`offdesk-${v}-x86_64.apk\`, \`offdesk-${v}-universal.apk\` (any phone, larger) |`,
-          `| iOS | \`offdesk-${v}.ipa\` — install from TestFlight; the .ipa is the same build, for the record |`,
-          "",
-          "Download: https://offdesk.dev/mac · https://offdesk.dev/windows · https://offdesk.dev/linux · https://offdesk.dev/apk",
-        ];
+  let lines;
+  if (release.line === HUB) {
+    lines = [
+      `Offdesk Hub ${release.tag}: the Hub, node and CLI at ${v}, built from one commit. ${OTHER_LINES}`,
+      "",
+      "| Component | Assets |",
+      "|---|---|",
+      "| Hub, node and CLI — Linux and macOS, x64 and arm64 | `offdesk-<os>-<arch>`, `offdesk-node-<os>-<arch>`, `offdesk-hub-<os>-<arch>` (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`) |",
+      "| Signed SHA-256 and size of every binary, which the Hub checks its own updates against | `offdesk-binaries.json` |",
+      "",
+      "The macOS binaries are signed with the Developer ID and notarized.",
+      "",
+      "Install or update the Hub, node and CLI:",
+      "",
+      "```sh",
+      "curl -fsSL https://offdesk.dev/install | sh",
+      "```",
+    ];
+  } else if (release.line === DESKTOP) {
+    lines = [
+      `Offdesk desktop ${v} (${release.tag}): the desktop app for macOS, Windows and Linux. ${OTHER_LINES} The desktop app ships a Hub and node from this commit and updates them from the Hub's releases.`,
+      "",
+      "| Component | Assets |",
+      "|---|---|",
+      `| macOS (universal) | \`Offdesk_${v}_universal.dmg\`; updater: \`Offdesk_universal.app.tar.gz\` |`,
+      `| Windows | \`Offdesk.Dev_${v}_x64_en-US.msi\`, \`Offdesk.Dev_${v}_x64-setup.exe\` |`,
+      `| Linux | \`Offdesk.Dev_${v}_amd64.AppImage\`, \`Offdesk.Dev_${v}_amd64.deb\`, \`Offdesk.Dev-${v}-1.x86_64.rpm\` |`,
+      "| Desktop updater | `latest.json` and the `.sig` beside each updater bundle |",
+      "",
+      "Download: https://offdesk.dev/mac · https://offdesk.dev/windows · https://offdesk.dev/linux",
+    ];
+  } else {
+    lines = [
+      `Offdesk mobile ${v} (${release.tag}): the Android and iOS apps. ${OTHER_LINES}`,
+      "",
+      "| Component | Assets |",
+      "|---|---|",
+      `| Android | \`offdesk-${v}-arm64-v8a.apk\` (modern phones), \`offdesk-${v}-x86_64.apk\`, \`offdesk-${v}-universal.apk\` (any phone, larger) |`,
+      `| iOS | \`offdesk-${v}.ipa\` — install from TestFlight; the .ipa is the same build, for the record |`,
+      "",
+      `Download: https://offdesk.dev/apk. Android apps up to 0.57.x find this update through its copy, \`app-v${v}\`.`,
+    ];
+  }
   if (doc) lines.push("", `What changed: [${doc}](https://github.com/${repo}/blob/${release.tag}/${doc})`);
   return `${lines.join("\n")}\n`;
 }
 
-/** Paths whose changes reach people only through a shell release: the app
- * shell itself, its Tauri plugins, the native iOS and Android projects
- * under src-tauri/gen, the workspace crates it compiles in (path
- * dependencies of src-tauri/Cargo.toml), and the scripts that package its
- * sidecars. The interface (packages/app) goes out over the air, and the
- * Hub, node and CLI (crates/*) through the Hub line. */
-export const SHELL_PATHS = [
-  /^packages\/desktop\//,
-  /^crates\/(secure|ui-updates)\//,
-  /^scripts\/(desktop-sidecars|build-tmux-sidecar)\.sh$/,
-];
+/** Which apps a changed path reaches people through, or [] when none: the
+ * interface (packages/app) goes out over the air and the Hub, node and CLI
+ * (crates/*) through the Hub line. The app shell (packages/desktop), its
+ * Tauri plugins, the workspace crates it compiles in (path dependencies of
+ * src-tauri/Cargo.toml) and the Tauri config reach every app; the native
+ * Android and iOS projects, their plugins and config overrides only that
+ * platform; the desktop bundling (macOS config and sidecars, DMG, Windows
+ * installer, desktop icons) and the scripts that package the sidecars only
+ * the desktop app. */
+export function appsOf(path) {
+  const all = ["desktop", "android", "ios"];
+  if (/^scripts\/(desktop-sidecars|build-tmux-sidecar)\.sh$/.test(path)) return ["desktop"];
+  if (/^crates\/(secure|ui-updates)\//.test(path)) return all;
+  const shell = /^packages\/desktop\/(.*)$/.exec(path)?.[1];
+  if (shell === undefined) return [];
+  if (/^android-[^/]+\//.test(shell)) return ["android"];
+  if (/^ios-tabbar\//.test(shell)) return ["ios"];
+  const tauri = /^src-tauri\/(.*)$/.exec(shell)?.[1];
+  if (tauri === undefined) return all;
+  if (/^gen\/android\//.test(tauri) || tauri === "tauri.android.conf.json" || /^icons\/android\//.test(tauri)) return ["android"];
+  if (/^gen\/apple\//.test(tauri) || tauri === "tauri.ios.conf.json" || tauri === "Info.ios.plist" || /^icons\/ios\//.test(tauri)) return ["ios"];
+  if (/^tauri\.(macos|windows|linux|sidecars\.[^/]+)\.conf\.json$/.test(tauri) || /^(dmg|windows|icons)\//.test(tauri)) return ["desktop"];
+  return all;
+}
 
-/** The changed paths a shell release would carry. */
-export const shellReleasePaths = (paths) => paths.filter((path) => SHELL_PATHS.some((re) => re.test(path)));
+/** The changed paths a desktop release would carry. */
+export const desktopReleasePaths = (paths) => paths.filter((path) => appsOf(path).includes("desktop"));
 
-/** The job-summary note for a change that needs a shell release, or null. */
-export function shellHint(paths) {
-  const matched = shellReleasePaths(paths);
-  if (!matched.length) return null;
-  const shown = matched.slice(0, 20).map((path) => `- \`${path}\``);
-  if (matched.length > shown.length) shown.push(`- … and ${matched.length - shown.length} more`);
-  const lockOnly = matched.every((path) => path === "packages/desktop/src-tauri/Cargo.lock");
-  return [
-    "### 合并后需要发壳线版本 / Needs a shell release after merge",
-    "",
-    "This change touches the app shell, which installed apps only get from a `shell-vX.Y.Z` release (desktop, Android, iOS). Over-the-air Web UI updates and Hub releases do not carry it. See docs/releasing.md.",
-    "",
-    ...shown,
-    ...(lockOnly
-      ? ["", "Only the shell's Cargo.lock changed: if that is just the workspace version of `offdesk-secure` after a Hub version bump, no shell release is needed."]
-      : []),
-    "",
-  ].join("\n");
+/** The changed paths a mobile release would carry. */
+export const mobileReleasePaths = (paths) => paths.filter((path) => appsOf(path).some((app) => app !== "desktop"));
+
+function listed(paths) {
+  const shown = paths.slice(0, 20).map((path) => `- \`${path}\``);
+  if (paths.length > shown.length) shown.push(`- … and ${paths.length - shown.length} more`);
+  return shown;
+}
+
+/** The job-summary note for a change that needs a desktop or a mobile
+ * release, or null. */
+export function releaseHint(paths) {
+  const desktop = desktopReleasePaths(paths);
+  const mobile = mobileReleasePaths(paths);
+  if (!desktop.length && !mobile.length) return null;
+  const lines = [];
+  if (desktop.length) {
+    lines.push(
+      "### 合并后需要发桌面版 / Needs a desktop release after merge",
+      "",
+      "This change touches the desktop app, which installed apps only get from a `desktop-vX.Y.Z` release. Over-the-air Web UI updates and Hub releases do not carry it. See docs/releasing.md.",
+      "",
+      ...listed(desktop),
+      "",
+    );
+  }
+  if (mobile.length) {
+    lines.push(
+      "### 合并后需要发手机版 / Needs a mobile release after merge",
+      "",
+      "This change touches the Android or iOS app, which installed apps only get from a `mobile-vX.Y.Z` release. Over-the-air Web UI updates and Hub releases do not carry it. See docs/releasing.md.",
+      "",
+      ...listed(mobile),
+      "",
+    );
+  }
+  if ([...desktop, ...mobile].every((path) => path === "packages/desktop/src-tauri/Cargo.lock")) {
+    lines.push(
+      "Only the shell's Cargo.lock changed: if that is just the workspace version of `offdesk-secure` after a Hub version bump, no app release is needed.",
+      "",
+    );
+  }
+  return lines.join("\n");
 }
 
 // ── command line ─────────────────────────────────────────────────────
 
 function release(tag) {
   const parsed = parseTag(tag);
-  if (!parsed) throw new Error(`'${tag}' is neither a vX.Y.Z (Hub) nor a shell-vX.Y.Z (apps) release tag`);
+  if (!parsed) throw new Error(`'${tag}' is not a vX.Y.Z (Hub), desktop-vX.Y.Z or mobile-vX.Y.Z release tag`);
+  const retired = retiredProblem(parsed);
+  if (retired) throw new Error(retired);
   return parsed;
 }
+
+const readIf = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
 
 function main([command, ...args]) {
   if (command === "prepare") {
     const r = release(args[0]);
     const problems = versionProblems(r, {
-      cargoToml: readFileSync("Cargo.toml", "utf8"),
-      tauriConf: readFileSync("packages/desktop/src-tauri/tauri.conf.json", "utf8"),
+      cargoToml: readIf("Cargo.toml"),
+      tauriConf: readIf(TAURI_CONF),
+      tauriAndroidConf: readIf(TAURI_ANDROID_CONF),
+      tauriIosConf: readIf(TAURI_IOS_CONF),
     });
     for (const { file, message } of problems) console.error(`::error file=${file}::${message}`);
     if (problems.length) return 1;
@@ -393,7 +517,7 @@ function main([command, ...args]) {
     if (command === "check-assets") {
       console.log(names.join("\n"));
       let latest = null;
-      if (r.line === SHELL && manifest) {
+      if (r.line === DESKTOP && manifest) {
         try {
           latest = JSON.parse(manifest);
         } catch {
@@ -412,12 +536,12 @@ function main([command, ...args]) {
     if (!problems.length && r.line === HUB) console.log(`${HUB_MANIFEST}: signed, ${r.version}, every binary's size and SHA-256 match`);
     return problems.length ? 1 : 0;
   }
-  if (command === "shell-hint") {
-    const hint = shellHint(args);
+  if (command === "release-hint") {
+    const hint = releaseHint(args);
     if (hint) process.stdout.write(hint);
     return 0;
   }
-  console.error("Usage: node scripts/release-line.mjs prepare|check-order|notes|check-assets|check-manifest|shell-hint …");
+  console.error("Usage: node scripts/release-line.mjs prepare|check-order|notes|check-assets|check-manifest|release-hint …");
   return 2;
 }
 

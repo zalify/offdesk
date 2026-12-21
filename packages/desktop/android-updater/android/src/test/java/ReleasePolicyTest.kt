@@ -107,6 +107,45 @@ class ReleasePolicyTest {
     }
 
     @Test
+    fun readsMobileReleasesAndTheirAppCopies() {
+        val tagged = { tag: String, version: String ->
+            release(version, "arm64-v8a").also { json ->
+                json.put("tag_name", tag)
+                val asset = json.getJSONArray("assets").getJSONObject(0)
+                asset.put(
+                    "browser_download_url",
+                    "https://github.com/zalify/offdesk/releases/download/$tag/${asset.getString("name")}",
+                )
+            }
+        }
+        // After the desktop and mobile lines split: a desktop-v release holds
+        // no APK, so it never counts, however high.
+        val desktop =
+            JSONObject()
+                .put("tag_name", "desktop-v0.59.0")
+                .put("draft", false)
+                .put("prerelease", false)
+                .put("assets", JSONArray().put(JSONObject().put("name", "latest.json")))
+        val picked =
+            select(
+                tagged("shell-v0.57.1", "0.57.1"),
+                desktop,
+                tagged("app-v0.57.2", "0.57.2"),
+                tagged("mobile-v0.57.2", "0.57.2"),
+                current = "0.57.1",
+            )
+        assertEquals("0.57.2", picked?.version)
+        assertNull(select(desktop, current = "0.57.1"))
+        val mobile = select(tagged("mobile-v0.57.3", "0.57.3"), current = "0.57.2")
+        assertEquals(
+            "https://github.com/zalify/offdesk/releases/download/mobile-v0.57.3/offdesk-0.57.3-arm64-v8a.apk",
+            mobile?.url,
+        )
+        // An APK of another version than the tag says is not this release's.
+        assertNull(select(tagged("mobile-v0.57.4", "0.57.3"), current = "0.57.2"))
+    }
+
+    @Test
     fun skipsDraftPrereleaseCurrentAndDowngrade() {
         assertNull(
             select(

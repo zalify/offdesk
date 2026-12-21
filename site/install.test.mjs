@@ -139,8 +139,8 @@ test("picks the newest vX.Y.Z release", () => {
   }
 });
 
-test("an app release (shell-v, app-v) is never taken for the Hub, however high", () => {
-  const { result, tempDir } = run({ mirrorTags: ["shell-v9.0.0", "app-v9.0.0", "v1.2.3", "v1.2.10"] });
+test("an app release (desktop-v, mobile-v, shell-v, app-v) is never taken for the Hub, however high", () => {
+  const { result, tempDir } = run({ mirrorTags: ["desktop-v9.0.0", "mobile-v9.0.0", "shell-v9.0.0", "app-v9.0.0", "v1.2.3", "v1.2.10"] });
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Installing offdesk v1\.2\.10 /);

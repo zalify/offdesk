@@ -5,9 +5,10 @@ resolver = "2"
 
 # What `offdesk --version`, `offdesk-node --version` and the Hub report: the
 # Hub line's version. Bump it before tagging vX.Y.Z, or the Release workflow
-# refuses the tag. The apps have their own version ("version" in
-# packages/desktop/src-tauri/tauri.conf.json, tagged shell-vX.Y.Z); see
-# docs/releasing.md.
+# refuses the tag. The apps have their own versions: the desktop app's is
+# "version" in packages/desktop/src-tauri/tauri.conf.json (tagged
+# desktop-vX.Y.Z), the phone apps' is "version" in tauri.android.conf.json and
+# tauri.ios.conf.json there (tagged mobile-vX.Y.Z); see docs/releasing.md.
 [workspace.package]
 version = "0.56.7"
 

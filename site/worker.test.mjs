@@ -79,6 +79,29 @@ test("after the split the apps come from shell-v, never from a Hub-only v releas
   assert.equal(newestDesktopRelease(split.slice(0, 2)).tag_name, "v0.56.1");
 });
 
+test("after the desktop and mobile lines split, each download follows its own line", () => {
+  const dl = (tag, name) => ({ name, browser_download_url: `https://github.com/zalify/offdesk/releases/download/${tag}/${name}` });
+  const lines = [
+    { tag_name: "shell-v0.57.1", html_url: "shell", assets: [dl("shell-v0.57.1", "offdesk-0.57.1-arm64-v8a.apk"), dl("shell-v0.57.1", "Offdesk_0.57.1_universal.dmg")] },
+    { tag_name: "app-v0.57.1", html_url: "copy-1", assets: [dl("app-v0.57.1", "offdesk-0.57.1-arm64-v8a.apk")] },
+    { tag_name: "desktop-v0.57.4", html_url: "desktop", assets: [dl("desktop-v0.57.4", "Offdesk_0.57.4_universal.dmg"), dl("desktop-v0.57.4", "latest.json")] },
+    { tag_name: "app-v0.57.2", html_url: "copy-2", assets: [dl("app-v0.57.2", "offdesk-0.57.2-arm64-v8a.apk")] },
+    { tag_name: "mobile-v0.57.2", html_url: "mobile", assets: [dl("mobile-v0.57.2", "offdesk-0.57.2-arm64-v8a.apk"), dl("mobile-v0.57.2", "offdesk-0.57.2.ipa")] },
+    { tag_name: "mobile-v0.57.3", draft: true, html_url: "draft", assets: [dl("mobile-v0.57.3", "offdesk-0.57.3-arm64-v8a.apk")] },
+    // The old desktop-v releases, from before 0.23.0, sit far below.
+    { tag_name: "desktop-v0.9.0", html_url: "old", assets: [dl("desktop-v0.9.0", "Offdesk_0.9.0_universal.dmg")] },
+  ];
+  assert.equal(newestDesktopRelease(lines).tag_name, "desktop-v0.57.4");
+  assert.match(desktopTarget(lines, "mac"), /desktop-v0\.57\.4\/Offdesk_0\.57\.4_universal\.dmg$/);
+  // The mobile release wins over its own app-v copy, whatever the order.
+  assert.equal(newestAppRelease(lines).tag_name, "mobile-v0.57.2");
+  assert.equal(newestAppRelease([...lines].reverse()).tag_name, "mobile-v0.57.2");
+  assert.match(apkTarget(lines, "arm64-v8a"), /mobile-v0\.57\.2\/offdesk-0\.57\.2-arm64-v8a\.apk$/);
+  // A desktop release alone never answers /apk, nor a mobile one /mac.
+  assert.equal(newestAppRelease(lines.filter((r) => r.tag_name.startsWith("desktop-"))), null);
+  assert.equal(newestDesktopRelease(lines.filter((r) => r.tag_name.startsWith("mobile-"))), null);
+});
+
 test("a flavour the release does not carry falls back to the release page", () => {
   assert.equal(apkTarget(releases, "x86_64"), releases[1].html_url);
 });

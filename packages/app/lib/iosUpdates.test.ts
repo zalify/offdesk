@@ -43,6 +43,17 @@ describe("iOS update source", () => {
     expect(newestIosVersion([...releases, shell, hub, copy], NOW)).toBe("0.57.0");
     expect(newestIosVersion([{ ...shell, assets: [] }, hub], NOW)).toBeNull();
   });
+  it("reads the phone apps' mobile-v releases, and never a desktop-v one", () => {
+    const shell = { tag_name: "shell-v0.57.1", draft: false, prerelease: false, published_at: old,
+      assets: [{ name: "offdesk-0.57.1-universal.apk" }, { name: "offdesk-0.57.1.ipa" }] };
+    const mobile = { tag_name: "mobile-v0.57.2", draft: false, prerelease: false, published_at: old,
+      assets: [{ name: "offdesk-0.57.2-universal.apk" }, { name: "offdesk-0.57.2.ipa" }] };
+    const desktop = { tag_name: "desktop-v0.59.0", draft: false, prerelease: false, published_at: old,
+      assets: [{ name: "latest.json" }, { name: "Offdesk_0.59.0_universal.dmg" }] };
+    expect(newestIosVersion([...releases, shell, desktop, mobile], NOW)).toBe("0.57.2");
+    expect(newestIosVersion([shell, desktop], NOW)).toBe("0.57.1");
+    expect(newestIosVersion([{ ...mobile, assets: [] }], NOW)).toBeNull();
+  });
   it("waits a day after a release, for TestFlight review to catch up", () => {
     const fresh = { tag_name: "ios-v0.9.1", draft: false, prerelease: false, published_at: new Date(NOW - 60_000).toISOString() };
     expect(newestIosVersion([...releases, fresh], NOW)).toBe("0.9.0");

@@ -18,11 +18,14 @@ and prereleases, and prefers the phone's supported ARM64/x86_64 asset, falling
 back to the universal APK. GitHub's SHA-256 asset digest is required. The APK
 link must be that release's own file on GitHub or on
 `https://offdesk.dev/download/`; an offdesk.dev download that fails is tried
-again from GitHub. Apps after 0.56.x read `shell-vMAJOR.MINOR.PATCH`
-releases (the apps' own release line), `vMAJOR.MINOR.PATCH` and
-`app-vMAJOR.MINOR.PATCH`; apps from 0.23.0 to 0.56.x read only the last two,
+again from GitHub. Apps after 0.57.1 read `mobile-vMAJOR.MINOR.PATCH`
+releases (the phone apps' own release line), `shell-vMAJOR.MINOR.PATCH` (the
+retired line that held desktop and phones together, 0.57.0 and 0.57.1),
+`vMAJOR.MINOR.PATCH` and `app-vMAJOR.MINOR.PATCH`; apps 0.57.0 and 0.57.1 read
+all but `mobile-v`; apps from 0.23.0 to 0.56.x read only `vX.Y.Z` and `app-v`,
 and apps up to 0.9.x only `app-v*`. A `vX.Y.Z` release is the Hub alone now and
-holds no APK, so it is never offered. Other tags are ignored.
+holds no APK, and a `desktop-vX.Y.Z` release the desktop app alone, so neither
+is ever offered. Other tags are ignored.
 
 Tapping Install update opens a native confirmation. On Android 8 and later,
 first allow Offdesk under “Install unknown apps”, return to Offdesk and tap
@@ -42,13 +45,17 @@ their Hub.
 
 ## Release requirements
 
-The APKs ship in every `shell-vX.Y.Z` release ([Releasing](releasing.md)) under
-the existing official filename convention (`offdesk-VERSION-arm64-v8a.apk`,
-`-x86_64.apk`, `-universal.apk`), where VERSION is the app's own version
-(`tauri.conf.json`), which the Android version code is derived from. Until
-Android installs are on an app that reads `shell-v*` releases, the `Release
-apps` workflow also publishes an `app-vX.Y.Z` release with copies of the same
-APKs, so apps up to 0.56.x find the update; it is never Latest.
+The APKs ship in every `mobile-vX.Y.Z` release ([Releasing](releasing.md))
+under the existing official filename convention (`offdesk-VERSION-arm64-v8a.apk`,
+`-x86_64.apk`, `-universal.apk`), where VERSION is the phone apps' own version
+(`"version"` in `tauri.android.conf.json`, which Tauri merges over
+`tauri.conf.json` for Android builds), which the Android version code is
+derived from. No Android app released before the lines split (up to 0.57.1)
+reads `mobile-v*` releases, so the `Release mobile` workflow also publishes an
+`app-vX.Y.Z` release with copies of the same APKs, which all of them read; it
+is never Latest. Keep it until Android installs are on an app that reads
+`mobile-v*` ([Releasing](releasing.md#the-app-vxyz-copy)).
+
 Keep the Android application ID and release signing key unchanged. The updater
 intentionally rejects a different signer, including an unplanned signing-key
 rotation. A debug-signed APK cannot update to an official release-signed APK.

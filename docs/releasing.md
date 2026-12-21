@@ -1,21 +1,35 @@
 # Releasing
 
-Offdesk is released on two lines, each with its own tag, version and workflow:
+Offdesk is released on three lines, each with its own tag, version and
+workflow:
 
-| | Hub line | Shell line |
-|---|---|---|
-| What | the Hub (with the web UI built in), the node and the CLI | the apps: desktop (macOS, Windows, Linux), Android, iOS |
-| Tag | `vX.Y.Z` | `shell-vX.Y.Z` |
-| Version from | `[workspace.package] version` in `Cargo.toml` | `"version"` in `packages/desktop/src-tauri/tauri.conf.json` |
-| Workflow | `Release` (`.github/workflows/release.yml`) | `Release apps` (`.github/workflows/release-shell.yml`) |
-| Builds | four Rust targets | three desktop platforms, Android and iOS (about an hour; iOS also goes to TestFlight) |
-| GitHub release | `Offdesk Hub vX.Y.Z`, marked **Latest** | `Offdesk apps X.Y.Z`, never Latest |
-| Also moves | the offdesk.dev mirror | `desktop-latest`, `app-vX.Y.Z`, the offdesk.dev mirror |
+| | Hub line | Desktop line | Mobile line |
+|---|---|---|---|
+| What | the Hub (with the web UI built in), the node and the CLI | the desktop app: macOS, Windows, Linux | the phone apps: Android, iOS |
+| Tag | `vX.Y.Z` | `desktop-vX.Y.Z` | `mobile-vX.Y.Z` |
+| Version from | `[workspace.package] version` in `Cargo.toml` | `"version"` in `packages/desktop/src-tauri/tauri.conf.json` | `"version"` in `packages/desktop/src-tauri/tauri.android.conf.json` and `tauri.ios.conf.json` (both, the same) |
+| Workflow | `Release` (`release.yml`) | `Release desktop` (`release-desktop.yml`) | `Release mobile` (`release-mobile.yml`) |
+| Builds | four Rust targets | three desktop platforms (about 40 minutes) | Android and iOS (about an hour; iOS also goes to TestFlight) |
+| GitHub release | `Offdesk Hub vX.Y.Z`, marked **Latest** | `Offdesk desktop X.Y.Z`, never Latest | `Offdesk mobile X.Y.Z`, never Latest |
+| Also moves | the offdesk.dev mirror | `desktop-latest`, the offdesk.dev mirror | `app-vX.Y.Z`, the offdesk.dev mirror |
 
-The two numberings are independent: a Hub at 0.60.0 next to an app at 0.57.2
-is normal, and neither is "behind" the other. The app versions continue from
-0.56.1, the last release that held every component, so the desktop and Android
-updaters keep seeing higher numbers.
+The numberings are independent: a Hub at 0.60.0, a desktop app at 0.57.4 and
+phone apps at 0.57.2 are normal together, and none is "behind" another. A
+desktop-only fix ships only a desktop release, so phones get no update without
+a change and TestFlight no extra build; a phone-only fix likewise leaves the
+desktop app alone.
+
+The Android and iOS versions come from Tauri's platform overrides
+(`tauri.android.conf.json`, `tauri.ios.conf.json`), which Tauri merges over
+`tauri.conf.json` when it builds for that platform, so the desktop app's
+version in `tauri.conf.json` never reaches a phone. The two overrides must
+say the same version; the mobile **prepare** job and
+`scripts/release-line.test.mjs` check it.
+
+Both app lines continue from 0.57.1, the last `shell-vX.Y.Z` release, which
+held the desktop app, Android and iOS together (see [History](#history)): the
+first desktop release is `desktop-v0.57.2`, the first mobile release
+`mobile-v0.57.2`, so every installed app keeps seeing higher numbers.
 
 Interface-only changes need neither: the `Publish Web UI` workflow ships them
 to installed apps over the air (see [Web UI updates](web-ui-updates.md)). A
@@ -29,43 +43,47 @@ browsers get.
 link, and the interface as browsers see it from a Hub (built into
 `offdesk-hub`).
 
-**Shell line** — anything that only reaches people inside an installed app:
+**Desktop and mobile lines** — anything that only reaches people inside an
+installed app. Which app it reaches decides the line:
 
-- `packages/desktop/**`: the Tauri shell (`src-tauri/src`, `tauri*.conf.json`,
-  `capabilities`, `Cargo.toml` and `Cargo.lock`, `build.rs`, icons, DMG and
-  Windows bundling), its native iOS and Android projects (`src-tauri/gen/apple`,
-  `src-tauri/gen/android`, `Info.ios.plist`), and the shell's own Tauri plugins
-  (`android-updater`, `android-downloads`, `android-file-preview`,
-  `android-keepalive`, `ios-tabbar`, `keystore`);
-- the workspace crates the shell compiles in, the path dependencies of
-  `packages/desktop/src-tauri/Cargo.toml`: `crates/secure` and
-  `crates/ui-updates` (the Hub links `crates/secure` too, so a change there
-  usually needs both lines);
-- `scripts/desktop-sidecars.sh` and `scripts/build-tmux-sidecar.sh`, which
-  package what ships inside the desktop app.
+| Change | Desktop | Mobile |
+|---|---|---|
+| The shared Tauri shell: `packages/desktop/src-tauri/src`, `tauri.conf.json`, `capabilities`, `permissions`, `Cargo.toml` and `Cargo.lock`, `build.rs`; the `keystore` plugin; the workspace crates the shell compiles in, `crates/secure` and `crates/ui-updates` (the Hub links `crates/secure` too, so a change there usually needs the Hub line as well) | yes | yes |
+| Desktop bundling: `tauri.macos.conf.json`, `tauri.sidecars.*.conf.json`, `dmg/`, `windows/`, the desktop icons in `icons/`; `scripts/desktop-sidecars.sh` and `scripts/build-tmux-sidecar.sh`, which package what ships inside the desktop app | yes | |
+| Android: `src-tauri/gen/android`, `tauri.android.conf.json`, `icons/android`, the `android-updater`, `android-downloads`, `android-file-preview` and `android-keepalive` plugins | | yes |
+| iOS: `src-tauri/gen/apple`, `Info.ios.plist`, `tauri.ios.conf.json`, `icons/ios`, the `ios-tabbar` plugin | | yes |
 
-`SHELL_PATHS` in `scripts/release-line.mjs` is that list. On every pull request
+`appsOf` in `scripts/release-line.mjs` is that table. On every pull request
 and push to main, CI's **Change Scope** job writes a note to its job summary
-when a change touches one of them: *合并后需要发壳线版本 / Needs a shell release
-after merge*. It is only a note and never fails the check. Two things it
-cannot see:
+when a change touches one of them: *合并后需要发桌面版 / Needs a desktop
+release after merge* and/or *合并后需要发手机版 / Needs a mobile release after
+merge*. It is only a note and never fails the check. Two things it cannot see:
 
 - Interface code that calls a native command or plugin the shell does not have
-  yet. Ship the shell release first; until installed apps have it, the
+  yet. Ship the app release first; until installed apps have it, the
   interface must cope with the command missing.
 - A change to `packages/desktop/src-tauri/Cargo.lock` that only moves the
   workspace version of `offdesk-secure` after a Hub version bump. The note
-  says so; that alone needs no shell release.
+  says so; that alone needs no app release.
+
+The same table decides CI's **Android Updater Check** (an Android build, the
+native updater's tests and a start on an emulator) on pull requests: it runs
+for changes that reach the Android app, the toolchain locks, the check itself
+and the few screens its startup test reads, and not for desktop-only, iOS-only,
+Hub-only or documentation changes. A preparation PR that only bumps the Hub's
+or the desktop app's version (`Cargo.toml`, `tauri.conf.json` and the shell's
+`Cargo.lock` changing nothing but version lines) skips it too. Pushes to main
+run it with every runtime change.
 
 The desktop app also ships a Hub, a node and (on macOS) tmux built from the
-shell release's commit. They are a seed: once installed they update from the
-Hub line, so a Hub change does not need a shell release to reach desktop
+desktop release's commit. They are a seed: once installed they update from
+the Hub line, so a Hub change does not need a desktop release to reach desktop
 users.
 
 ## Prepare and tag
 
 Releases are cut from main. Each line has its own preparation PR; one PR may
-prepare both when both are due.
+prepare more than one when they are due together.
 
 ### Hub line
 
@@ -76,9 +94,9 @@ prepare both when both are due.
    - adds `docs/releases/<YYYY-MM-DD>-hub-<version>.md` (see
      [Release notes](#release-notes)).
 
-   Leave `tauri.conf.json` alone. `packages/desktop/src-tauri/Cargo.lock` may
+   Leave the Tauri configs alone. `packages/desktop/src-tauri/Cargo.lock` may
    be left behind (it records `offdesk-secure` at the old workspace version);
-   the next shell preparation refreshes it.
+   the next app preparation refreshes it.
 2. Merge it once CI passes.
 3. Tag the merge commit and push the tag:
 
@@ -87,42 +105,72 @@ prepare both when both are due.
    git push origin v0.57.0
    ```
 
-### Shell line
+### Desktop line
 
 1. Open a PR that:
    - sets `"version"` in `packages/desktop/src-tauri/tauri.conf.json` to the
-     new app version, above every app release so far (`shell-vX.Y.Z`,
-     `app-vX.Y.Z`, and the `vX.Y.Z` releases up to 0.56.1 that held the apps);
+     new desktop version, above every desktop release so far
+     (`desktop-vX.Y.Z`, the retired `shell-vX.Y.Z`, and the `vX.Y.Z` releases
+     up to 0.56.1 that held the apps);
    - runs `cargo check` in `packages/desktop/src-tauri` so its lockfile picks
      up the current workspace version of `offdesk-secure` (`cargo update -p`
      there would also move other crates);
-   - adds `docs/releases/<YYYY-MM-DD>-shell-<version>.md`.
+   - adds `docs/releases/<YYYY-MM-DD>-desktop-<version>.md`.
 
-   Leave `Cargo.toml`'s version alone.
+   Leave `Cargo.toml`'s version and the Android and iOS overrides alone.
 2. Merge it once CI passes.
 3. Tag the merge commit and push the tag:
 
    ```sh
-   git tag shell-v0.57.0 <merge commit>
-   git push origin shell-v0.57.0
+   git tag desktop-v0.57.2 <merge commit>
+   git push origin desktop-v0.57.2
    ```
 
-### Both lines
+### Mobile line
+
+1. Open a PR that:
+   - sets `"version"` in both `packages/desktop/src-tauri/tauri.android.conf.json`
+     and `packages/desktop/src-tauri/tauri.ios.conf.json` to the new mobile
+     version, above every phone release so far (`mobile-vX.Y.Z`, its
+     `app-vX.Y.Z` copies, the retired `shell-vX.Y.Z`, and the `vX.Y.Z`
+     releases up to 0.56.1 that held the apps);
+   - runs `cargo check` in `packages/desktop/src-tauri`, as for the desktop
+     line;
+   - adds `docs/releases/<YYYY-MM-DD>-mobile-<version>.md`.
+
+   Leave `Cargo.toml`'s version and `tauri.conf.json` alone.
+2. Merge it once CI passes.
+3. Tag the merge commit and push the tag:
+
+   ```sh
+   git tag mobile-v0.57.2 <merge commit>
+   git push origin mobile-v0.57.2
+   ```
+4. Once the **ios** job has uploaded the build, offer it to external testers:
+   dispatch `TestFlight Release Distribution` with `release_tag`
+   `mobile-vX.Y.Z` and the build number from that job.
+
+### Every line
 
 Use a lightweight tag, as above: with an annotated one (`git tag -a`), the
 Android build in the tag's own run can't fetch the tag ("would clobber
-existing tag") and nothing publishes. If that happened, dispatch `Release apps`
-with `components: android` (below); it checks out main first, so the fetch
-works.
+existing tag") and nothing publishes. If that happened, dispatch `Release
+mobile` with `components: android` (below); it checks out main first, so the
+fetch works.
 
 Never move a tag that has been pushed. If a release needs another code change,
 ship the next patch version of that line.
 
 Each workflow's **prepare** job refuses a tag that does not match its own
 version file, and a version that is not above everything its line has already
-published (the updaters only ever move up, and an existing `app-vX.Y.Z` must
-never be overwritten). The checks live in `scripts/release-line.mjs`, tested by
-`scripts/release-line.test.mjs`.
+published (the updaters only ever move up, TestFlight wants a higher version,
+and an existing `app-vX.Y.Z` must never be overwritten). The checks live in
+`scripts/release-line.mjs`, tested by `scripts/release-line.test.mjs`.
+
+`shell-vX.Y.Z` is retired. A pushed `shell-v` tag starts only `Release apps
+(retired)`, which builds nothing and fails with directions; delete the tag
+(`git push --delete origin shell-vX.Y.Z`) and tag the desktop or mobile line
+instead.
 
 ## Release notes
 
@@ -130,12 +178,14 @@ Each release has a note in `docs/releases/`, named by the release date, the
 line and the version:
 
 - `docs/releases/<YYYY-MM-DD>-hub-<version>.md` for `vX.Y.Z`;
-- `docs/releases/<YYYY-MM-DD>-shell-<version>.md` for `shell-vX.Y.Z`.
+- `docs/releases/<YYYY-MM-DD>-desktop-<version>.md` for `desktop-vX.Y.Z`;
+- `docs/releases/<YYYY-MM-DD>-mobile-<version>.md` for `mobile-vX.Y.Z`.
 
 The draft release links to it. Notes from before the split are named
-`<YYYY-MM-DD>-<version>.md` and covered every component; a Hub release still
-finds a note under that name. [`docs/releases/README.md`](releases/README.md)
-has the template.
+`<YYYY-MM-DD>-<version>.md` and covered every component, and the two shell
+releases have `<YYYY-MM-DD>-shell-<version>.md`; a Hub release still finds a
+note under the oldest name. [`docs/releases/README.md`](releases/README.md)
+has the templates.
 
 ## What the workflows do
 
@@ -152,33 +202,40 @@ has the template.
 It builds no app, and never touches `desktop-latest` or an `app-vX.Y.Z`
 release.
 
-### `release-shell.yml` — the shell line
+### `release-desktop.yml` — the desktop line
 
 | Job | What it does | Produces |
 |---|---|---|
-| **prepare** | checks the tag against `tauri.conf.json` and the published app releases; creates the draft release `shell-vX.Y.Z` ("Offdesk apps X.Y.Z"), not Latest | the draft |
+| **prepare** | checks the tag against `tauri.conf.json` and the published desktop releases; creates the draft release `desktop-vX.Y.Z` ("Offdesk desktop X.Y.Z"), not Latest | the draft |
 | **desktop** (`desktop.yml`) | builds the desktop app, with a Hub, node and tmux from the same commit inside; signs and notarizes on macOS; checks the DMG's drag-to-install layout | `Offdesk_X.Y.Z_universal.dmg`, `Offdesk_universal.app.tar.gz`, `Offdesk.Dev_X.Y.Z_x64_en-US.msi`, `Offdesk.Dev_X.Y.Z_x64-setup.exe`, `Offdesk.Dev_X.Y.Z_amd64.AppImage`, `Offdesk.Dev_X.Y.Z_amd64.deb`, `Offdesk.Dev-X.Y.Z-1.x86_64.rpm`, the `.sig` beside each updater bundle, `latest.json` |
-| **android** (`mobile-android.yml`) | builds and signs the APKs with the release key (version code from the version: 0.57.0 → 57000), starts the signed x86_64 APK on an emulator | `offdesk-X.Y.Z-arm64-v8a.apk`, `-x86_64.apk`, `-universal.apk` |
-| **ios** (`mobile-ios.yml`) | builds the iOS app (build number `<run>.<attempt>`), checks it holds the Web UI public key, uploads it to TestFlight for internal testers | `offdesk-X.Y.Z.ipa` |
-| **publish** | checks every app file is on the draft, and that `latest.json` names this version, every desktop platform and files of this release under `/releases/download/shell-vX.Y.Z/`; publishes it (not Latest) | |
-| **updater-channel** (`desktop-updater-channel.yml`) | copies `latest.json` into the `desktop-latest` prerelease, then mirrors the release and the manifest to offdesk.dev | `desktop-latest/latest.json` |
-| **android-compat-release** | publishes `app-vX.Y.Z` with copies of the three APKs (see [below](#the-app-vxyz-copy)) | `app-vX.Y.Z` |
-| **mirror** | copies `app-vX.Y.Z` to offdesk.dev and writes `updates/releases.json` again | |
-
-Release builds take the `stable` Web UI channel. The three builds run in
-parallel; publishing waits for all of them.
+| **publish** | checks every installer is on the draft and no phone or Hub file is, and that `latest.json` names this version, every desktop platform and files of this release under `/releases/download/desktop-vX.Y.Z/`; publishes it (not Latest) | |
+| **updater-channel** (`desktop-updater-channel.yml`) | copies `latest.json` into the `desktop-latest` prerelease, then mirrors the release, the manifest and the release listing to offdesk.dev | `desktop-latest/latest.json` |
 
 Installed desktop apps update from
 `releases/download/desktop-latest/latest.json` (and its offdesk.dev copy),
-which is built into every shipped app, so that pointer stays.
-`desktop-updater-channel.yml` can be dispatched by hand to retry that step for
-a published `shell-vX.Y.Z` release; it refuses a release without
-`latest.json`, such as a Hub one.
+which is built into every shipped app, so that pointer stays; only the desktop
+line moves it. `desktop-updater-channel.yml` can be dispatched by hand to
+retry that step for a published `desktop-vX.Y.Z` release; it refuses a
+release without `latest.json`, such as a Hub or a mobile one.
 
-The iOS build reaches TestFlight's internal testers during the **ios** job,
-before publishing. Offering it to external testers is a separate step:
-dispatch `TestFlight Release Distribution` with `release_tag`
-`shell-vX.Y.Z` and the build number from the iOS job.
+### `release-mobile.yml` — the mobile line
+
+| Job | What it does | Produces |
+|---|---|---|
+| **prepare** | checks the tag against `tauri.android.conf.json` and `tauri.ios.conf.json` and the published phone releases; creates the draft release `mobile-vX.Y.Z` ("Offdesk mobile X.Y.Z"), not Latest | the draft |
+| **android** (`mobile-android.yml`) | builds and signs the APKs with the release key (version code from the version: 0.57.2 → 57002), starts the signed x86_64 APK on an emulator | `offdesk-X.Y.Z-arm64-v8a.apk`, `-x86_64.apk`, `-universal.apk` |
+| **ios** (`mobile-ios.yml`) | builds the iOS app (build number `<run>.<attempt>`), checks it holds the Web UI public key, uploads it to TestFlight for internal testers | `offdesk-X.Y.Z.ipa` |
+| **publish** | checks the three APKs and the `.ipa` are on the draft and no desktop or Hub file is (above all no `latest.json`); publishes it (not Latest) | |
+| **android-compat-release** | publishes `app-vX.Y.Z` with copies of the three APKs (see [below](#the-app-vxyz-copy)) | `app-vX.Y.Z` |
+| **mirror** | copies `mobile-vX.Y.Z` and `app-vX.Y.Z` to offdesk.dev and writes `updates/releases.json` again | |
+
+The two builds run in parallel; publishing waits for both. The iOS build
+reaches TestFlight's internal testers during the **ios** job, before
+publishing. Offering it to external testers is a separate step: dispatch
+`TestFlight Release Distribution` with `release_tag` `mobile-vX.Y.Z` and the
+build number from the iOS job.
+
+Release builds of both app lines take the `stable` Web UI channel.
 
 ## Signing and notarization
 
@@ -240,7 +297,7 @@ its `build.rs` (`__TEXT,__info_plist`, `CFBundleIdentifier` as in the table
 above) for every macOS build, so the identifiers match whichever way the
 binary ships. `sign-macos.sh` checks that the embedded identifier is the
 one it signs with, and `desktop.yml` checks the sidecars in the signed app.
-The identifier only reaches the app's sidecars with a shell release.
+The identifier only reaches the app's sidecars with a desktop release.
 
 ### `offdesk-binaries.json`
 
@@ -280,39 +337,43 @@ and the **manifest** job.
 
 | Reader | Follows |
 |---|---|
-| The installer (`curl -fsSL https://offdesk.dev/install \| sh`) | the newest `vX.Y.Z` in the listing; `shell-v*` and `app-v*` never match |
+| The installer (`curl -fsSL https://offdesk.dev/install \| sh`) | the newest `vX.Y.Z` in the listing; `desktop-v*`, `mobile-v*`, `shell-v*` and `app-v*` never match |
 | The Hub's "newer release" check (`crates/hub/src/versions.rs`) and the app's Hub upgrade buttons | the newest published `vX.Y.Z` |
 | GitHub's `/releases/latest` | the Hub line |
-| The desktop updater | `desktop-latest/latest.json`, which the shell line moves |
-| The Android updater, apps after 0.56.x | the newest `shell-vX.Y.Z`, `app-vX.Y.Z` or `vX.Y.Z` release holding an APK for the phone |
+| The desktop updater, every version | `desktop-latest/latest.json`, which only the desktop line moves |
+| The Android updater, apps after 0.57.1 | the newest `mobile-vX.Y.Z`, `shell-vX.Y.Z`, `app-vX.Y.Z` or `vX.Y.Z` release holding an APK for the phone |
+| The Android updater, apps 0.57.0 and 0.57.1 | the newest `shell-vX.Y.Z`, `app-vX.Y.Z` (the compat copy of each mobile release) or `vX.Y.Z` holding an APK |
 | The Android updater, apps 0.23.0 to 0.56.x | `app-vX.Y.Z` (the compat copy) and `vX.Y.Z` with APKs (none after 0.56.1) |
-| The iPhone notice, apps after 0.56.x | the newest `shell-vX.Y.Z` or `vX.Y.Z` holding an `.ipa`, or `ios-vX.Y.Z`, a day after publishing |
-| offdesk.dev `/mac`, `/windows`, `/linux`, `/desktop`, `/apk…` | the newest release of any line holding that file (`shell-vX.Y.Z` over its `app-vX.Y.Z` copy) |
+| The iPhone notice | the newest `mobile-vX.Y.Z`, `shell-vX.Y.Z` or `vX.Y.Z` holding an `.ipa`, or `ios-vX.Y.Z`, a day after publishing. It is interface code, so it reads `mobile-v` once installed apps have a Web UI from after the split |
+| offdesk.dev `/mac`, `/windows`, `/linux`, `/desktop` | the newest `desktop-vX.Y.Z`, `shell-vX.Y.Z` or `vX.Y.Z` holding that file |
+| offdesk.dev `/apk…` | the newest `mobile-vX.Y.Z`, `shell-vX.Y.Z`, `app-vX.Y.Z` or `vX.Y.Z` holding that file (a full release over its `app-vX.Y.Z` copy) |
 
 In the app, Settings shows the two apart: the Hub card shows the Hub's version
 and offers a Hub update from the Hub line; the desktop update card shows the
 app's own version and updates it from `desktop-latest`. They are never
 compared with each other. When the phone app is about to open a Hub's
 interface, it compares that Hub with the Hub version it was built with (the
-Cargo version at the shell release's commit), not with the app's version.
+Cargo version at the app release's commit), not with the app's version.
 
 ## When a build fails
 
 Nothing is published while any build of a line fails. The release stays a
-draft, and for the shell line `desktop-latest` and the `app-v` copy are left
-alone; only TestFlight may already have the iOS build.
+draft; for the desktop line `desktop-latest` is left alone, for the mobile
+line the `app-v` copy, and only TestFlight may already have the iOS build.
 
 - **A flaky failure:** open the run and choose **Re-run failed jobs**. That
   runs the failed build again, then the publish steps.
 - **Again, later:**
   - Hub line: dispatch `Release` with `tag` `vX.Y.Z`. It rebuilds the binaries
     from the tag into the same draft, replacing them, and publishes.
-  - Shell line: dispatch `Release apps` with `tag` `shell-vX.Y.Z` and
-    `components` set to `desktop`, `android` or `ios` to rebuild that one into
-    the same draft (the others keep their assets), or `all`. It publishes once
-    the draft is complete.
+  - Desktop line: dispatch `Release desktop` with `tag` `desktop-vX.Y.Z`. It
+    rebuilds the installers into the same draft and publishes.
+  - Mobile line: dispatch `Release mobile` with `tag` `mobile-vX.Y.Z` and
+    `components` set to `android` or `ios` to rebuild that one into the same
+    draft (the other keeps its assets), or `all`. It publishes once the draft
+    is complete.
 
-  Both refuse a tag whose release is already published.
+  All refuse a tag whose release is already published.
 - **The fix needs a code change:** delete the draft and release the next patch
   version of that line.
 
@@ -362,9 +423,9 @@ GitHub's). The clients ask offdesk.dev first and GitHub second:
 
 `scripts/mirror-release.mjs` fills the bucket. It downloads with `gh` and
 uploads with `npx wrangler@4 r2 object put … --remote`, skips what was copied
-before, and is safe to re-run. `release.yml`, `release-shell.yml` (also
-through `desktop-updater-channel.yml`) and `ui-release.yml` run it after
-publishing. They need the repository secrets `CLOUDFLARE_ACCOUNT_ID` and
+before, and is safe to re-run. `release.yml`, `release-desktop.yml` (through
+`desktop-updater-channel.yml`), `release-mobile.yml` and `ui-release.yml` run
+it after publishing. They need the repository secrets `CLOUDFLARE_ACCOUNT_ID` and
 `CLOUDFLARE_API_TOKEN`, the ones the site deploys with; the token also needs
 **Account → Workers R2 Storage → Edit**. Without the token the step warns and
 skips, so a release never waits for the mirror; with a token that cannot
@@ -380,9 +441,11 @@ from a checkout with `gh` signed in and either `npx wrangler@4 login` done or
 # A Hub release and the listing:
 node scripts/mirror-release.mjs v0.57.0 --updates
 
-# An app release, its Android copy, the listing and the desktop updater
-# manifest:
-node scripts/mirror-release.mjs shell-v0.57.0 app-v0.57.0 --updates
+# A desktop release, the listing and the desktop updater manifest:
+node scripts/mirror-release.mjs desktop-v0.57.2 --updates
+
+# A mobile release, its Android copy and the listing:
+node scripts/mirror-release.mjs mobile-v0.57.2 app-v0.57.2 --updates
 
 # The Web UI channels' bundles:
 node scripts/mirror-release.mjs ui-stable ui-rc
@@ -397,23 +460,29 @@ script for that tag again.
 
 ## The `app-vX.Y.Z` copy
 
-Android apps from 0.23.0 to 0.56.x look for updates only among `vX.Y.Z` and
-`app-vX.Y.Z` releases, and `vX.Y.Z` is the Hub alone now. So after publishing
-a shell release, `release-shell.yml` creates the release `app-vX.Y.Z`, with
-the shell release's version, holding copies of its three APKs. It is
-published but never Latest, and its description says it exists only for
-those apps and links the full `shell-vX.Y.Z` release. (Before the split this
-copy served apps up to 0.9.x, which read only `app-v*`; it serves them too.)
+No Android app released before the desktop and mobile lines split reads
+`mobile-vX.Y.Z` releases: apps 0.57.0 and 0.57.1 read `shell-vX.Y.Z`,
+`app-vX.Y.Z` and `vX.Y.Z`, apps from 0.23.0 to 0.56.x only `app-vX.Y.Z` and
+`vX.Y.Z`, and `vX.Y.Z` is the Hub alone now. So after publishing a mobile
+release, `release-mobile.yml` creates the release `app-vX.Y.Z`, with the
+mobile release's version, holding copies of its three APKs. It is published
+but never Latest, and its description says it exists only for those apps and
+links the full `mobile-vX.Y.Z` release. (Apps up to 0.9.x, which read only
+`app-v*`, find it too.) Only the mobile line makes `app-v` releases, so the
+desktop line's version never collides with one.
 
-Apps after 0.56.x also read `shell-vX.Y.Z`. Once Android installs are on such
+Apps after 0.57.1 also read `mobile-vX.Y.Z`. Once Android installs are on such
 an app, delete the `android-compat-release` job (and the `app-v` tag from the
-`mirror` job) in `release-shell.yml` and this section, and update
+`mirror` job) in `release-mobile.yml` and this section, and update
 [Android app updates](android-updates.md). The `app-v*` releases that already
 exist can stay.
 
-iPhones on apps up to 0.56.x look for `vX.Y.Z` releases with an `.ipa`, so
-their in-app notice no longer appears after the split; TestFlight itself still
-tells testers about new builds.
+iPhones read releases for their in-app notice through the Web UI
+(`packages/app/lib/iosUpdates.ts`), which updates over the air: once the
+`stable` channel carries a Web UI from after the split, installed iPhone apps
+see `mobile-vX.Y.Z` releases. Until then their notice stops at 0.57.1;
+TestFlight itself still tells testers about new builds. iPhones on apps up to
+0.56.x look for `vX.Y.Z` releases with an `.ipa` and see no notice either way.
 
 ## History
 
@@ -422,8 +491,15 @@ tells testers about new builds.
   apps (up to 0.9.x).
 - **0.23.0 to 0.56.1:** one `vX.Y.Z` tag built every component into one
   release, at one version kept in both `Cargo.toml` and `tauri.conf.json`.
-- **After 0.56.1:** the two lines above.
+- **0.57.0 and 0.57.1** (December 2026): two lines, the Hub as `vX.Y.Z` and
+  every app (desktop, Android, iOS) as `shell-vX.Y.Z` (`release-shell.yml`).
+  A desktop-only fix pushed an unchanged update to phones and an extra
+  TestFlight build.
+- **From 0.57.2:** the three lines above; the desktop line reuses the
+  `desktop-v` prefix of the releases before 0.23.0, far above them.
 
-Those releases stay as they are. Nothing builds the old `desktop-v*`, `app-v*`
-or `ios-v*` tags any more, and pushing one starts no workflow. A `vX.Y.Z` tag
-from before the split can only be rebuilt as a Hub release now.
+Those releases stay as they are. Nothing builds the old `app-v*`, `ios-v*` or
+`shell-v*` tags any more (a pushed `shell-v` tag fails with directions, an
+`app-v` or `ios-v` tag starts nothing), and a `desktop-v*` tag is the desktop
+line, whose **prepare** refuses a version below the newest desktop release. A
+`vX.Y.Z` tag from before the split can only be rebuilt as a Hub release now.

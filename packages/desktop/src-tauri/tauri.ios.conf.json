@@ -1,6 +1,7 @@
 {
   "$schema": "../gen/schemas/ios-schema.json",
   "productName": "Offdesk",
+  "version": "0.57.1",
   "identifier": "dev.offdesk.ios",
   "build": {
     "beforeBuildCommand": "",

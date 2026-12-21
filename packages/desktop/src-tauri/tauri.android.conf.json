@@ -1,6 +1,7 @@
 {
   "$schema": "../gen/schemas/android-schema.json",
   "productName": "Offdesk",
+  "version": "0.57.1",
   "build": {
     "beforeBuildCommand": "",
     "beforeDevCommand": ""

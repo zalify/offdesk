@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { changedPaths, scopeFor } from './changed-scope.mjs';
+import { changedPaths, diffRange, scopeFor, versionOnlyDiff, versionOnlyFiles } from './changed-scope.mjs';
 
 test('website, its dependencies and accompanying docs use the site suite only', () => {
   assert.deepEqual(scopeFor(['site/src/pages/docs/mac.astro', 'site/worker.js', 'site/pnpm-lock.yaml', 'site/public/media/guide.webp', 'docs/testing/first-run.md', 'README.md']), {site:true,runtime:false,android:false});
@@ -30,6 +30,33 @@ test('pull requests run the Android check only for what it depends on', () => {
     assert.equal(scope.runtime,true,path);
     assert.equal(scope.android,false,path);
   }
+});
+test('desktop-only, iOS-only, Hub and docs changes skip the Android check on pull requests', () => {
+  for (const path of ['packages/desktop/src-tauri/tauri.macos.conf.json','packages/desktop/src-tauri/tauri.sidecars.linux.conf.json','packages/desktop/src-tauri/dmg/background.png','packages/desktop/src-tauri/windows/installer.nsi','packages/desktop/src-tauri/icons/icon.icns','scripts/desktop-sidecars.sh','scripts/build-tmux-sidecar.sh','packages/desktop/src-tauri/gen/apple/project.yml','packages/desktop/src-tauri/Info.ios.plist','packages/desktop/src-tauri/tauri.ios.conf.json','packages/desktop/ios-tabbar/src/lib.rs','crates/hub/src/versions.rs','Cargo.lock','.github/workflows/release-desktop.yml','.github/workflows/release-mobile.yml','scripts/release-line.mjs']) {
+    assert.equal(scopeFor([path]).android,false,path);
+  }
+  assert.equal(scopeFor(['docs/releasing.md']).android,false);
+  for (const path of ['packages/desktop/src-tauri/tauri.android.conf.json','packages/desktop/src-tauri/gen/android/app/build.gradle.kts','packages/desktop/android-keepalive/src/lib.rs','packages/desktop/src-tauri/icons/android/mipmap-hdpi/ic_launcher.png','packages/desktop/src-tauri/tauri.conf.json','packages/desktop/src-tauri/Cargo.lock']) {
+    assert.equal(scopeFor([path]).android,true,path);
+  }
+});
+test('a release preparation that only bumps versions skips the Android check', () => {
+  const hubPrep = ['Cargo.toml','Cargo.lock','docs/releases/2026-12-22-hub-0.57.0.md'];
+  assert.equal(scopeFor(hubPrep).android,true);
+  assert.equal(scopeFor(hubPrep,'pull_request',['Cargo.toml']).android,false);
+  const desktopPrep = ['packages/desktop/src-tauri/tauri.conf.json','packages/desktop/src-tauri/Cargo.lock','docs/releases/2026-12-22-desktop-0.57.2.md'];
+  assert.equal(scopeFor(desktopPrep,'pull_request',['packages/desktop/src-tauri/tauri.conf.json','packages/desktop/src-tauri/Cargo.lock']).android,false);
+  // A mobile preparation bumps the Android override: that always runs it.
+  assert.equal(scopeFor(['packages/desktop/src-tauri/tauri.android.conf.json','packages/desktop/src-tauri/tauri.ios.conf.json']).android,true);
+  // On pushes the runtime suite still decides.
+  assert.equal(scopeFor(hubPrep,'push',['Cargo.toml']).android,true);
+});
+test('a version-only diff is told apart from any other change', () => {
+  assert.equal(versionOnlyDiff('diff --git a/Cargo.toml b/Cargo.toml\n--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -12 +12 @@\n-version = "0.56.7"\n+version = "0.57.0"\n'),true);
+  assert.equal(versionOnlyDiff('--- a/tauri.conf.json\n+++ b/tauri.conf.json\n@@ -3 +3 @@\n-  "version": "0.57.1",\n+  "version": "0.57.2",\n'),true);
+  assert.equal(versionOnlyDiff('--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -12 +12,2 @@\n-version = "0.56.7"\n+version = "0.57.0"\n+tokio = "1"\n'),false);
+  assert.equal(versionOnlyDiff('--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -5 +5,2 @@\n-version = "1.0.1"\n+version = "1.0.2"\n-checksum = "aa"\n+checksum = "bb"\n'),false);
+  assert.equal(versionOnlyDiff(''),false);
 });
 test('pushes and other events run the Android check with the runtime suite', () => {
   assert.deepEqual(scopeFor(['packages/app/components/TerminalWorkspace.web.tsx'],'push'),{site:false,runtime:true,android:true});
@@ -69,6 +96,18 @@ test('PR diff excludes unrelated base-branch changes and preserves unusual filen
   const paths=changedPaths({pull_request:{base:{sha:base},head:{sha:head}}},'pull_request',r.dir);
   assert.deepEqual(paths,['site/public/with space\nand newline.txt']);
   assert.deepEqual(scopeFor(paths),{site:true,runtime:false,android:false});
+});
+test('version-only files are read off the real diff', t => {
+  const r=repository(t);
+  r.write('Cargo.toml','[workspace.package]\nversion = "0.56.7"\n\n[workspace.dependencies]\nserde = "1"\n');
+  r.write('packages/desktop/src-tauri/tauri.conf.json','{\n  "productName": "Offdesk",\n  "version": "0.57.1",\n  "identifier": "dev.offdesk"\n}\n');
+  const base=r.commit();
+  r.write('Cargo.toml','[workspace.package]\nversion = "0.57.0"\n\n[workspace.dependencies]\nserde = "1"\n');
+  r.write('packages/desktop/src-tauri/tauri.conf.json','{\n  "productName": "Offdesk",\n  "version": "0.57.2",\n  "identifier": "dev.offdesk.app"\n}\n');
+  const head=r.commit();
+  const range=diffRange({before:base,after:head},'push',r.dir);
+  const paths=changedPaths({before:base,after:head},'push',r.dir);
+  assert.deepEqual(versionOnlyFiles(range,paths,r.dir),['Cargo.toml']);
 });
 test('missing git revision fails rather than reporting a safe empty change', t => {
   const r=repository(t);r.write('README.md','base');const head=r.commit();
