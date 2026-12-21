@@ -86,6 +86,9 @@ pub struct SessionViewResponse {
     pub queued_prompts: Vec<QueuedPromptInfo>,
     pub activity: &'static str,
     pub revision_ms: i64,
+    /// Whether the person's messages here can be recalled (撤回): the machine's node
+    /// supports it and the caller has full access. Claude Code and Codex only.
+    pub can_rewind: bool,
 }
 
 pub fn derive_session_activity(
@@ -187,6 +190,11 @@ async fn get_terminal_session_view(
 
     let activity = derive_session_activity(active_run.as_ref(), &conversation.messages);
     let revision_ms = chrono::Utc::now().timestamp_millis();
+    let can_rewind = auth_user.is_full()
+        && state
+            .manager
+            .machine_supports(&machine_id, offdesk_protocol::AGENT_REWIND_CAPABILITY)
+            .await;
 
     Ok(Json(SessionViewResponse {
         terminal_id,
@@ -198,6 +206,7 @@ async fn get_terminal_session_view(
         queued_prompts,
         activity,
         revision_ms,
+        can_rewind,
     }))
 }
 
@@ -567,6 +576,63 @@ mod tests {
         assert_eq!(json["messages"].as_array().unwrap().len(), 1);
         assert_eq!(json["queued_prompts"].as_array().unwrap().len(), 1);
         assert!(json["revision_ms"].as_i64().unwrap() > 0);
+        // This node can't recall messages
+        assert_eq!(json["can_rewind"], false);
+    }
+
+    #[tokio::test]
+    async fn session_view_says_when_messages_can_be_recalled() {
+        let (state, token) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![
+                    AGENT_TRANSCRIPT_CAPABILITY.to_string(),
+                    offdesk_protocol::AGENT_REWIND_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+        let manager = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::AgentTranscript { request_id, .. }) = rx.recv().await else {
+                panic!("expected AgentTranscript command");
+            };
+            manager
+                .handle_machine_message(
+                    "machine-1",
+                    MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        found: true,
+                        usage: None,
+                        messages: Vec::new(),
+                    },
+                )
+                .await;
+        });
+        let response = router()
+            .with_state(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/machines/machine-1/terminals/term-1/session-view")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["can_rewind"], true);
     }
 
     #[tokio::test]

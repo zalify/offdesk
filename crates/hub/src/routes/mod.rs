@@ -31,6 +31,7 @@ mod bot_dossier;
 mod bot_messages;
 mod bot_routines;
 mod terminal_bots;
+mod terminal_rewind;
 mod terminal_transcript;
 mod terminals;
 mod todos;
@@ -47,6 +48,7 @@ pub fn router() -> Router<AppState> {
         .merge(auth::router())
         .merge(terminals::router())
         .merge(terminal_transcript::router())
+        .merge(terminal_rewind::router())
         .merge(agent_browser::router())
         .merge(agent_sessions::router())
         .merge(agent_runs::router())

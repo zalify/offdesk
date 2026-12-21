@@ -757,6 +757,34 @@ pub fn mark_hibernated(
     Ok(changed > 0)
 }
 
+/// Point a Bot at the session a recall (撤回) left its agent on: `agent_session_ref`
+/// (`None` when nothing was left, so it wakes as a new conversation) and, when it has a
+/// hibernation snapshot, that snapshot with its resume command swapped.
+pub fn set_rewound_session(
+    conn: &Connection,
+    bot_id: &str,
+    agent_session_ref: Option<&str>,
+    engine: RunAgent,
+    resume_json: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "UPDATE terminal_bots
+         SET agent_session_ref = ?1,
+             engine = ?2,
+             resume_json = COALESCE(?3, resume_json),
+             updated_at = ?4
+         WHERE id = ?5 AND archived_at IS NULL",
+        params![
+            agent_session_ref,
+            engine.as_str(),
+            resume_json,
+            now_ms(),
+            bot_id
+        ],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Persist updated runtime target when switching a Bot to a different coding agent.
 /// Updates `engine` and `resume_json` (clearing `resume_argv`), clears `agent_session_ref`
 /// so the old engine's session id is never reused for offline transcript reading, and sets
