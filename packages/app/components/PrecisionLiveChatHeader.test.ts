@@ -16,4 +16,10 @@ describe("PrecisionLiveChatHeader", () => {
     const count = SRC.split('data-testid="precision-header-switch-runtime-btn"').length - 1;
     expect(count).toBe(1);
   });
+
+  it("offers a Terminal / Chat switch for the main view when the conversation has a terminal", () => {
+    expect(SRC).toContain('data-testid="precision-main-view-switch"');
+    expect(SRC).toContain('onSelectMainView("terminal")');
+    expect(SRC).toContain('onSelectMainView("chat")');
+  });
 });

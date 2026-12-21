@@ -153,6 +153,16 @@ export interface OdkActionState {
   error?: string;
 }
 
+/** The desktop main column: the live terminal, or the chat built from its transcript. */
+export type ThreadMainView = "terminal" | "chat";
+
+export function resolveThreadMainView(
+  views: Readonly<Record<string, ThreadMainView>>,
+  threadId: string | null | undefined,
+): ThreadMainView {
+  return (threadId ? views[threadId] : undefined) ?? "terminal";
+}
+
 export interface OdkUiState {
   // ── Navigation, Stage & Scope ─────────────────────────────────────────
   activeNav: OdkPrimaryNav;
@@ -160,6 +170,14 @@ export interface OdkUiState {
   stageOpen: boolean;
   stageMaximized: boolean;
   selectedAgentId: string | null;
+  /**
+   * What the desktop main column shows for each conversation. Missing means the
+   * terminal (OFF-194: the terminal is the main view, chat is one click away).
+   * Kept in memory only: the default is the terminal, so nothing is lost on reload.
+   */
+  threadMainViews: Record<string, ThreadMainView>;
+  /** Terminals just created here: fit them to their pane once they first paint. */
+  fitOnOpenTerminalIds: Record<string, true>;
   activeThreadId: string | null;
   pinnedThreadIds: string[];
   activeSpaceId: string;
@@ -205,6 +223,10 @@ export interface OdkUiState {
   setStageOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setStageMaximized: (max: boolean | ((prev: boolean) => boolean)) => void;
   setSelectedAgentId: (agentId: string | null) => void;
+  setThreadMainView: (threadId: string, view: ThreadMainView) => void;
+  requestFitOnOpen: (terminalId: string) => void;
+  /** True once per requested terminal: the caller fits it. */
+  takeFitOnOpen: (terminalId: string) => boolean;
   setActiveThreadId: (
     next: string | null | ((prev: string | null) => string | null),
   ) => void;
@@ -258,6 +280,8 @@ function createInitialDataState() {
     stageOpen: false,
     stageMaximized: false,
     selectedAgentId: null as string | null,
+    threadMainViews: {} as Record<string, ThreadMainView>,
+    fitOnOpenTerminalIds: {} as Record<string, true>,
     activeThreadId: readInitialActiveThreadId(),
     pinnedThreadIds: readInitialPinnedThreadIds(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
@@ -350,6 +374,28 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
     set((state) =>
       state.selectedAgentId === agentId ? state : { selectedAgentId: agentId },
     ),
+
+  setThreadMainView: (threadId, view) =>
+    set((state) =>
+      resolveThreadMainView(state.threadMainViews, threadId) === view
+        ? state
+        : { threadMainViews: { ...state.threadMainViews, [threadId]: view } },
+    ),
+
+  requestFitOnOpen: (terminalId) =>
+    set((state) => ({
+      fitOnOpenTerminalIds: { ...state.fitOnOpenTerminalIds, [terminalId]: true },
+    })),
+
+  takeFitOnOpen: (terminalId) => {
+    if (!get().fitOnOpenTerminalIds[terminalId]) return false;
+    set((state) => {
+      const next = { ...state.fitOnOpenTerminalIds };
+      delete next[terminalId];
+      return { fitOnOpenTerminalIds: next };
+    });
+    return true;
+  },
 
   setActiveThreadId: (next) =>
     set((state) => {
@@ -540,6 +586,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       stageOpen: false,
       stageMaximized: false,
       selectedAgentId: null,
+      threadMainViews: {},
+      fitOnOpenTerminalIds: {},
       activeThreadId: null,
       pinnedThreadIds: [],
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,

@@ -45,6 +45,7 @@ import {
   SlidersHorizontal,
   Settings2,
   Sparkles,
+  SquareTerminal,
   Sun,
   Table2,
   Trash2,
@@ -215,6 +216,8 @@ export interface PrecisionSidebarProps {
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
 
   onNewChat?: () => void;
+  /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
+  onNewTerminal?: () => void;
   onNewChatInCwd?: (cwd: string) => void;
   onNewTask?: () => void;
   onNewMemo?: () => void;
@@ -283,6 +286,7 @@ export function PrecisionSidebar({
   onNewAgent,
   onArchiveAgent,
   onNewChat,
+  onNewTerminal,
   onNewChatInCwd,
   onNewTask,
   onNewMemo,
@@ -1077,6 +1081,18 @@ export function PrecisionSidebar({
                       <MessageSquarePlus size={14} />
                       <span>{isZh ? "新建对话" : "New Chat"}</span>
                       <MenuShortcut>⌘N</MenuShortcut>
+                    </MenuItem>
+                  ) : null}
+                  {onNewTerminal ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-terminal"
+                      onClick={() => {
+                        onNewTerminal();
+                        onSelectNav("chat");
+                      }}
+                    >
+                      <SquareTerminal size={14} />
+                      <span>{isZh ? "新建终端" : "New Terminal"}</span>
                     </MenuItem>
                   ) : null}
                   {onNewTask ? (

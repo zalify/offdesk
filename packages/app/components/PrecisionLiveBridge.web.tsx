@@ -1,6 +1,4 @@
 import React, {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -16,7 +14,6 @@ import type {
   CloudTaskStatus,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
-import { BootScreen } from "@/components/BootScreen.web";
 import {
   ApiError,
   answerAgentRun,
@@ -109,9 +106,11 @@ import {
 import {
   parsePinnedThreadsSetting,
   PINNED_THREADS_SETTING,
+  resolveThreadMainView,
   setPinnedThreadsPersistence,
   useOdkUiStore,
 } from "@/lib/odkUiStore";
+import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
   CloudApiError,
@@ -142,7 +141,6 @@ import {
   type TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
 import { useI18n } from "@/lib/i18n";
-import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
   localTaskRefStore,
   setLocalTaskStatusOverride,
@@ -200,6 +198,7 @@ import {
 import { PrecisionAdoptAgentDialog } from "./PrecisionAdoptAgentDialog.web";
 import { PrecisionHandoffAgentDialog } from "./PrecisionHandoffAgentDialog.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
+import { PrecisionTerminalSlot } from "./PrecisionTerminalSlot.web";
 import {
   isLocalHubUrl,
   PrecisionConnectionDialog,
@@ -228,13 +227,19 @@ export {
   type RelayFailoverOverride,
 };
 
-const LazyTerminalView = lazy(() =>
-  lazyWithReload(() =>
-    import("./TerminalView.web").then((module) => ({
-      default: module.TerminalView,
-    })),
-  ),
-);
+/** True when the workbench lays out as desktop (not phone/foldable), matching PrecisionWorkbench. */
+function subscribeViewportResize(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+
+function useIsDesktopFormFactor(): boolean {
+  return useSyncExternalStore(
+    subscribeViewportResize,
+    () => resolveMobileFormFactor(window.innerWidth, window.innerHeight) === "desktop",
+    () => true,
+  );
+}
 
 export interface PrecisionLiveBridgeProps {
   /** Optional `LocalTaskRefStore` override (defaults to shared `localTaskRefStore`). */
@@ -358,6 +363,7 @@ export function PrecisionLiveBridge({
     archiveAgent,
     updateAgent,
     launchNewChat,
+    launchNewTerminal,
     startAgentSession,
     handoffThreadToAgent,
   } = usePrecisionHubState({
@@ -2529,6 +2535,104 @@ export function PrecisionLiveBridge({
     [isZh, syncFromRealHub],
   );
 
+  const renderTerminal = useCallback(
+    ({
+      activeThread,
+      autoFocus = false,
+    }: {
+      activeThread: LocalAgentTaskRecord | null;
+      autoFocus?: boolean;
+    }) => {
+      if (!activeThread) {
+        return (
+          <div
+            data-testid="precision-live-terminal-slot"
+            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
+          >
+            {isZh ? "请先选择一个对话" : "Select a conversation first"}
+          </div>
+        );
+      }
+
+      const slot = resolveTerminalSlotConfig(
+        activeThread,
+        hubSnapshot?.terminals,
+        primaryMachine?.id,
+      );
+      if (!slot) {
+        return (
+          <div
+            data-testid="precision-live-terminal-slot"
+            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
+          >
+            {isZh ? "当前会话没有关联终端" : "No live terminal attached"}
+          </div>
+        );
+      }
+
+      const { machineId, terminalId, cols, rows, cwd } = slot;
+      return (
+        <PrecisionTerminalSlot
+          machineId={machineId}
+          terminalId={terminalId}
+          wsUrl={terminalWsUrl(machineId, terminalId, getDeviceId())}
+          cols={cols}
+          rows={rows}
+          cwd={cwd}
+          isZh={isZh}
+          autoFocus={autoFocus}
+        />
+      );
+    },
+    [hubSnapshot?.terminals, isZh, primaryMachine?.id],
+  );
+
+  const isDesktopFormFactor = useIsDesktopFormFactor();
+  const threadMainViews = useOdkUiStore((s) => s.threadMainViews);
+  const setThreadMainView = useOdkUiStore((s) => s.setThreadMainView);
+  /** OFF-194: on desktop a conversation with a live terminal shows the terminal in the main column. */
+  const threadHasTerminal = useCallback(
+    (thread: LocalAgentTaskRecord | null) =>
+      Boolean(
+        thread &&
+          resolveTerminalSlotConfig(thread, hubSnapshot?.terminals, primaryMachine?.id),
+      ),
+    [hubSnapshot?.terminals, primaryMachine?.id],
+  );
+  const mainShowsTerminal = useCallback(
+    (thread: LocalAgentTaskRecord | null) =>
+      isDesktopFormFactor &&
+      threadHasTerminal(thread) &&
+      resolveThreadMainView(threadMainViews, thread?.id) === "terminal",
+    [isDesktopFormFactor, threadHasTerminal, threadMainViews],
+  );
+
+  // The stage's Terminal tab: when the main column already shows this terminal, a
+  // second view of it would fight it over the PTY size, so point there instead.
+  const renderStageTerminal = useCallback(
+    ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => {
+      if (activeThread && mainShowsTerminal(activeThread)) {
+        return (
+          <div
+            data-testid="precision-stage-terminal-in-main"
+            className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 bg-surface p-6 text-center text-sm text-foreground-muted"
+          >
+            <span>{isZh ? "终端正在左侧主区域显示" : "The terminal is open in the main view"}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setThreadMainView(activeThread.id, "chat")}
+            >
+              {isZh ? "主区域切到对话" : "Show chat in the main view"}
+            </Button>
+          </div>
+        );
+      }
+      return renderTerminal({ activeThread });
+    },
+    [isZh, mainShowsTerminal, renderTerminal, setThreadMainView],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -2600,9 +2704,12 @@ export function PrecisionLiveBridge({
           />
         ) : null;
 
+      const showTerminalMain = !hideHeader && mainShowsTerminal(activeThread);
+
       return (
         <div
           data-testid="precision-live-chat"
+          data-main-view={showTerminalMain ? "terminal" : "chat"}
           data-theme-mode={isDark ? "dark" : "light"}
           className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground"
         >
@@ -2623,6 +2730,16 @@ export function PrecisionLiveBridge({
             }
             onTogglePinThread={(record) => togglePinThread(record.id)}
             derivedChip={derivedChip}
+            mainView={
+              !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
+                ? showTerminalMain
+                  ? "terminal"
+                  : "chat"
+                : undefined
+            }
+            onSelectMainView={(view) => {
+              if (activeThread) setThreadMainView(activeThread.id, view);
+            }}
             onBranchThread={(record) => {
               void handleBranchThread(record).catch((err) =>
                 showNotice(err instanceof Error ? err.message : String(err)),
@@ -2679,6 +2796,14 @@ export function PrecisionLiveBridge({
                 />
               </div>
             ) : null}
+            {showTerminalMain ? (
+              <div
+                className="flex min-h-0 flex-1 flex-col"
+                data-testid="precision-main-terminal"
+              >
+                {renderTerminal({ activeThread, autoFocus: true })}
+              </div>
+            ) : (
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
                 activeThread={activeThread}
@@ -2812,6 +2937,10 @@ export function PrecisionLiveBridge({
                   });
                 }}
                 onOpenTerminal={() => {
+                  if (activeThread && !hideHeader && isDesktopFormFactor) {
+                    setThreadMainView(activeThread.id, "terminal");
+                    return;
+                  }
                   onSelectStageTab("terminal");
                 }}
                 agents={agentMembers}
@@ -2825,11 +2954,17 @@ export function PrecisionLiveBridge({
                 }
               />
             </div>
+            )}
           </div>
         </div>
       );
     },
     [
+      isDesktopFormFactor,
+      mainShowsTerminal,
+      renderTerminal,
+      setThreadMainView,
+      threadHasTerminal,
       agentMembers,
       effectiveMentionSpaceId,
       spaceNameById,
@@ -2984,65 +3119,6 @@ export function PrecisionLiveBridge({
     ],
   );
 
-  const renderTerminal = useCallback(
-    ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => {
-      if (!activeThread) {
-        return (
-          <div
-            data-testid="precision-live-terminal-slot"
-            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
-          >
-            {isZh ? "请先选择一个对话" : "Select a conversation first"}
-          </div>
-        );
-      }
-
-      const slot = resolveTerminalSlotConfig(
-        activeThread,
-        hubSnapshot?.terminals,
-        primaryMachine?.id,
-      );
-      if (!slot) {
-        return (
-          <div
-            data-testid="precision-live-terminal-slot"
-            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
-          >
-            {isZh ? "当前会话没有关联终端" : "No live terminal attached"}
-          </div>
-        );
-      }
-
-      const { machineId, terminalId, cols, rows, cwd } = slot;
-      const wsUrl = terminalWsUrl(machineId, terminalId, getDeviceId());
-
-      return (
-        <div
-          data-testid="precision-live-terminal-slot"
-          className="box-border flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#111214] p-2"
-        >
-          <Suspense fallback={<BootScreen step="hub" />}>
-            <LazyTerminalView
-              key={`${machineId}:${terminalId}`}
-              machineId={machineId}
-              terminalId={terminalId}
-              wsUrl={wsUrl}
-              cols={cols}
-              rows={rows}
-              displayMode="immersive"
-              isController
-              isActive
-              canType
-              canResizeTerminal
-              cwd={cwd}
-              style={{ width: "100%", height: "100%" }}
-            />
-          </Suspense>
-        </div>
-      );
-    },
-    [hubSnapshot?.terminals, isZh, primaryMachine?.id],
-  );
 
   return (
     <>
@@ -3059,6 +3135,22 @@ export function PrecisionLiveBridge({
         onNewChat={() => {
           setNewTaskOpen(false);
           openNewChatDialog({ asAgent: false, cwd: null });
+        }}
+        onNewTerminal={() => {
+          const source = records.find((r) => r.id === activeThreadId) ?? null;
+          const machineId =
+            source?.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+          if (!machineId) {
+            showNotice(isZh ? "没有可用的电脑" : "No machine available");
+            return;
+          }
+          const cwd =
+            source?.machineId === machineId && source.cwd
+              ? source.cwd
+              : (recentCwds[0] ?? "~");
+          void launchNewTerminal({ machineId, cwd }).catch((err) =>
+            showNotice(err instanceof Error ? err.message : String(err)),
+          );
         }}
         onNewChatInCwd={(cwd) => {
           setNewTaskOpen(false);
@@ -3143,7 +3235,7 @@ export function PrecisionLiveBridge({
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
-        renderTerminal={renderTerminal}
+        renderTerminal={renderStageTerminal}
         onOpenCommandPalette={onOpenCommandPalette}
         onReferenceFileInChat={handleReferenceFileInChat}
         onSendCanvasInstruction={handleSendCanvasInstruction}

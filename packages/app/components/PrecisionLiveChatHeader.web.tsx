@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ArrowLeftRight, GitBranch, PanelRight, Pencil, Pin, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { ArrowLeftRight, GitBranch, MessageSquare, PanelRight, Pencil, Pin, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { canBranch } from "@/lib/threadForks";
@@ -20,6 +20,8 @@ import {
   Button,
   IconButton,
   Input,
+  SegmentedControl,
+  SegmentedControlItem,
   StatusDot,
   type StatusDotTone,
 } from "@/components/odk-ui";
@@ -46,6 +48,12 @@ export interface PrecisionLiveChatHeaderProps {
   onTogglePinThread?: (record: LocalAgentTaskRecord) => void;
   /** `⑂ 派生 N`: the conversations started from this one. */
   derivedChip?: React.ReactNode;
+  /**
+   * What the main column shows (desktop, conversation with a live terminal).
+   * When set, the header shows a 终端 / 对话 switch instead of the open-terminal button.
+   */
+  mainView?: "terminal" | "chat";
+  onSelectMainView?: (view: "terminal" | "chat") => void;
 }
 
 const DOT_TONE: Record<string, StatusDotTone> = {
@@ -75,6 +83,8 @@ export function PrecisionLiveChatHeader({
   isPinned = false,
   onTogglePinThread,
   derivedChip,
+  mainView,
+  onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -425,7 +435,33 @@ export function PrecisionLiveChatHeader({
               </Button>
             ) : null}
 
-            {activeThread ? (
+            {activeThread && mainView && onSelectMainView ? (
+              <SegmentedControl
+                size="sm"
+                aria-label={isZh ? "主区域显示" : "Main view"}
+                data-testid="precision-main-view-switch"
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <SegmentedControlItem
+                  aria-pressed={mainView === "terminal"}
+                  onClick={() => onSelectMainView("terminal")}
+                  data-testid="precision-main-view-terminal"
+                  className="gap-1 px-2 text-xs"
+                >
+                  <Terminal size={13} strokeWidth={1.8} />
+                  <span>{isZh ? "终端" : "Terminal"}</span>
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  aria-pressed={mainView === "chat"}
+                  onClick={() => onSelectMainView("chat")}
+                  data-testid="precision-main-view-chat"
+                  className="gap-1 px-2 text-xs"
+                >
+                  <MessageSquare size={13} strokeWidth={1.8} />
+                  <span>{isZh ? "对话" : "Chat"}</span>
+                </SegmentedControlItem>
+              </SegmentedControl>
+            ) : activeThread ? (
               <IconButton
                 variant="ghost"
                 size="icon-sm"
