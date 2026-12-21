@@ -518,7 +518,7 @@ function buildBotOnboardingPrompt(
     return (
       `你刚刚作为 Bot「${name}」${roleHint}入职。` +
       `请先运行 \`offdesk dossier\` 读取当前档案；如果人设（SOUL）或规则还是空的，` +
-      `请用简洁友好的对话或 \`offdesk ask\` 引导我回答 2–3 个关键问题` +
+      `请直接在聊天里简洁友好地引导我回答 2–3 个关键问题` +
       `（职责边界、工作风格与偏好、交付标准/常用工具），` +
       `拿到我的回复后，直接用 \`offdesk soul propose\` 和 \`offdesk rule propose\` 帮我完善档案。`
     );
@@ -526,7 +526,7 @@ function buildBotOnboardingPrompt(
   return (
     `You were just onboarded as Bot "${name}"${roleHint}. ` +
     `Run \`offdesk dossier\` first; if your Soul or standing rules are empty, ` +
-    `guide me with 2–3 concise questions (via chat or \`offdesk ask\`) about your scope, working style, and delivery standards, ` +
+    `guide me right in chat with 2–3 concise questions about your scope, working style, and delivery standards, ` +
     `then populate your profile using \`offdesk soul propose\` and \`offdesk rule propose\`.`
   );
 }

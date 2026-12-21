@@ -642,6 +642,12 @@ fn apply_patch(
         append_event(&tx, &item.id, "status", actor, payload, now)?;
     }
     if status_changes && !is_open_status(to) {
+        // Closing (done / canceled) supersedes any open asks tied to this item
+        // so stale decision cards never linger after work finishes.
+        tx.execute(
+            "UPDATE bot_asks SET status = 'superseded' WHERE item_id = ?1 AND status = 'open'",
+            params![item.id],
+        )?;
         // Closing (done / canceled) writes its journal line in the same transaction.
         super::bot_dossier::append_journal(
             &tx,

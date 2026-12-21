@@ -36,6 +36,8 @@ export interface BotAskInfo {
   created_at: number;
 }
 
+const BOT_ASK_MUTATION_TIMEOUT_MS = 10_000;
+
 async function botAskRequest<T>(
   method: "GET" | "POST",
   path: string,
@@ -48,14 +50,35 @@ async function botAskRequest<T>(
   const serialized = body !== undefined ? JSON.stringify(body) : undefined;
   if (serialized !== undefined) headers["Content-Type"] = "application/json";
 
-  const res = isSecureConnection()
-    ? await secureFetch(method, path, serialized, signal)
-    : await fetch(`${getBaseUrl()}${path}`, {
-        method,
-        headers,
-        body: serialized,
-        signal,
-      });
+  let timeoutController: AbortController | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let effectiveSignal = signal;
+  if (method === "POST" && !signal) {
+    timeoutController = new AbortController();
+    effectiveSignal = timeoutController.signal;
+    timeoutId = setTimeout(() => {
+      timeoutController?.abort();
+    }, BOT_ASK_MUTATION_TIMEOUT_MS);
+  }
+
+  let res: Response;
+  try {
+    res = isSecureConnection()
+      ? await secureFetch(method, path, serialized, effectiveSignal)
+      : await fetch(`${getBaseUrl()}${path}`, {
+          method,
+          headers,
+          body: serialized,
+          signal: effectiveSignal,
+        });
+  } catch (err) {
+    if (timeoutController?.signal.aborted) {
+      throw new Error("Request timed out — please check your Hub connection and retry.");
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
 
   if (!res.ok) {
     const text = await res.text();

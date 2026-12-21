@@ -73,7 +73,7 @@ export function BotAskCard({
         </div>
         {onSkip ? (
           <Button variant="ghost" size="xs" disabled={busy} onClick={() => onSkip(ask)}>
-            {isZh ? "跳过" : "Skip"}
+            {busy ? (isZh ? "跳过中…" : "Skipping…") : isZh ? "跳过" : "Skip"}
           </Button>
         ) : null}
       </div>
@@ -146,7 +146,17 @@ export function BotAskCard({
           <Button variant="default" size="xs" disabled={!canSubmit} onClick={submit}>
             <Send size={11} />
             <span>
-              {trimmedDraft ? (isZh ? "发送" : "Reply") : isZh ? "确认选择" : "Submit"}
+              {busy
+                ? isZh
+                  ? "提交中…"
+                  : "Submitting…"
+                : trimmedDraft
+                  ? isZh
+                    ? "发送"
+                    : "Reply"
+                  : isZh
+                    ? "确认选择"
+                    : "Submit"}
             </span>
           </Button>
         </div>

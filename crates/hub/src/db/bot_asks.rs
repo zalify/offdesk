@@ -1037,4 +1037,79 @@ mod tests {
         .unwrap();
         assert_eq!(count(SpaceScope::Unscoped), 2);
     }
+
+    #[test]
+    fn closing_work_item_supersedes_its_open_asks() {
+        use crate::db::bot_work_items::{update_item, ItemPatch};
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let actor = Actor::Bot(a.clone());
+        let it_done = item(&conn, &a, "finish email");
+        let it_cancel = item(&conn, &a, "canceled task");
+
+        let xs = opts(&["A", "B"]);
+        let q_done = create_ask(
+            &conn,
+            "u1",
+            &actor,
+            &NewAsk {
+                question: "Send email now?",
+                options: &xs,
+                recommended: Some("A"),
+                allow_free_text: true,
+                item: Some(&it_done.number.to_string()),
+                terminal: None,
+            },
+        )
+        .unwrap();
+        let q_cancel = create_ask(
+            &conn,
+            "u1",
+            &actor,
+            &NewAsk {
+                question: "Continue canceled task?",
+                options: &xs,
+                recommended: Some("A"),
+                allow_free_text: true,
+                item: Some(&it_cancel.number.to_string()),
+                terminal: None,
+            },
+        )
+        .unwrap();
+        let q_standalone = create_ask(
+            &conn,
+            "u1",
+            &actor,
+            &NewAsk {
+                question: "Unrelated standalone question?",
+                options: &xs,
+                recommended: Some("A"),
+                allow_free_text: true,
+                item: None,
+                terminal: None,
+            },
+        )
+        .unwrap();
+
+        update_item(
+            &conn,
+            "u1",
+            &actor,
+            &it_done.number.to_string(),
+            &ItemPatch { status: Some("done"), note: Some("sent"), ..Default::default() },
+        )
+        .unwrap();
+        update_item(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &it_cancel.number.to_string(),
+            &ItemPatch { status: Some("canceled"), note: Some("not needed"), ..Default::default() },
+        )
+        .unwrap();
+
+        assert_eq!(find_ask(&conn, "u1", &q_done.id).unwrap().unwrap().status, "superseded");
+        assert_eq!(find_ask(&conn, "u1", &q_cancel.id).unwrap().unwrap().status, "superseded");
+        assert_eq!(find_ask(&conn, "u1", &q_standalone.id).unwrap().unwrap().status, "open");
+    }
 }
