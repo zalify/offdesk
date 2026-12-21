@@ -35,6 +35,8 @@ import {
   Collapsible,
   CollapsiblePanel,
   CollapsibleTrigger,
+  NoticeBanner,
+  NoticeBannerAction,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -56,10 +58,13 @@ import {
   hubIsReady,
   hubLink,
   hubPortCheck,
+  firstRunError,
   hubStatus,
+  isRefusedByShell,
   setDesktopRole,
   tokenFromLink,
   type DesktopRole,
+  type FirstRunError,
   type HubLink,
   type HubPortCheck,
   type HubStatus,
@@ -214,7 +219,15 @@ export function DesktopGate({ children }: { children: ReactNode }) {
   }, [role]);
 
   const pick = useCallback(async (picked: DesktopRole) => {
-    await setDesktopRole(picked);
+    try {
+      await setDesktopRole(picked);
+    } catch (error) {
+      // A shell that won't store the answer can still connect this Mac to a
+      // Hub: nothing after this needs the shell, and a saved Hub address
+      // makes it a client again on the next launch. Becoming the Hub needs
+      // the shell for every step after this one, so that stops here.
+      if (picked !== "client" || !isRefusedByShell(error)) throw error;
+    }
     setStatus(null);
     setSettingUp(picked === "hub");
     setReconnectAfterSetup(false);
@@ -534,7 +547,7 @@ function FirstRun({
   onPick: (role: DesktopRole) => Promise<void>;
 }) {
   const [busy, setBusy] = useState<DesktopRole | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FirstRunError | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
 
   const choose = useCallback(
@@ -542,7 +555,7 @@ function FirstRun({
       setBusy(role);
       setError(null);
       onPick(role).catch((e: unknown) => {
-        setError(String(e));
+        setError(firstRunError(e));
         setBusy(null);
       });
     },
@@ -626,10 +639,36 @@ function FirstRun({
         />
 
         {error ? (
-          <Alert variant="error">
-            <AlertCircle aria-hidden="true" />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <NoticeBanner
+            tone="danger"
+            icon={<AlertCircle className="size-[15px] text-danger" aria-hidden="true" />}
+            title={error.title}
+            description={
+              error.details ? (
+                <>
+                  {error.help}
+                  <span
+                    className="mt-1.5 block select-all break-all font-mono text-[11px]"
+                    data-testid="first-run-error-details"
+                  >
+                    {error.details}
+                  </span>
+                </>
+              ) : undefined
+            }
+            actions={
+              error.details ? (
+                <NoticeBannerAction
+                  actionKey="desktop-first-run:copy-error-details"
+                  icon={<Copy aria-hidden="true" />}
+                  onAction={() => navigator.clipboard.writeText(error.details ?? "")}
+                >
+                  Copy details
+                </NoticeBannerAction>
+              ) : undefined
+            }
+            data-testid="first-run-error"
+          />
         ) : null}
 
         <div className="mt-auto flex flex-wrap items-start justify-between gap-3 pt-2 text-xs text-muted-foreground">
