@@ -7,7 +7,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
+import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, X } from "lucide-react";
 import type {
   BotSleepState,
   LocalAgentTaskRecord,
@@ -43,6 +43,7 @@ import {
   collectAgentThreads,
 } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
+import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
 import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
@@ -444,6 +445,9 @@ export interface PrecisionDesktopShellProps {
   renderAgentWorkspace?: (ctx: {
     agent: PrecisionAgentMember;
     initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+    /** "column": the narrow thread feed kept beside an open thread. */
+    layout?: "page" | "column";
+    selectedThreadId?: string | null;
     onOpenThread: (record: LocalAgentTaskRecord) => void;
     onEnterThreadMode: () => void;
   }) => ReactNode;
@@ -954,7 +958,10 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
-      const matched = collectAgentThreads(agent, sortedThreads)[0] ?? null;
+      // An Agent opens on its thread feed; a thread opens from there.
+      const matched = renderAgentWorkspace
+        ? null
+        : (collectAgentThreads(agent, sortedThreads)[0] ?? null);
       if (matched) {
         setAgentViewMode("thread");
         if (controlledThreadId === undefined) {
@@ -1054,6 +1061,13 @@ export function PrecisionDesktopShell({
   const relayLabel = formatRelayStatusLabel(relay, t);
   const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
+  // A thread opened from an Agent's page keeps the Agent's thread feed beside it
+  // (wide windows, no stage open); narrow windows show the thread alone.
+  const showAgentFeedColumn =
+    activeNav === "bots" &&
+    agentViewMode === "thread" &&
+    Boolean(renderAgentWorkspace) &&
+    !stageOpen;
   const tauriDesktop = isTauri() && !isTauriMobile();
   const isMacTauri = tauriDesktop && detectOS() === "macos";
 
@@ -1186,10 +1200,24 @@ export function PrecisionDesktopShell({
 
       {/* Rounded Main Panel (Coss UI surface elevation: distinct from recessed sidebar) */}
       <main
-        className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
+        className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
-        {activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
+        {activeNav === "bots" &&
+        agentViewMode === "office" &&
+        scopedAgents.length > 0 &&
+        renderAgentWorkspace ? (
+          <PrecisionAgentRoster
+            agents={scopedAgents}
+            threads={sortedThreads}
+            onNewAgent={onNewAgent}
+            onOpenAgent={(agent) => {
+              setSelectedAgentId(agent.id);
+              setAgentWorkspaceInitialTab("sessions");
+              setAgentViewMode("workspace");
+            }}
+          />
+        ) : activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
           <PrecisionPixelOffice
             agents={agents}
             spaces={spaces}
@@ -1255,6 +1283,20 @@ export function PrecisionDesktopShell({
             )}
             data-testid="precision-chat-split"
           >
+            {showAgentFeedColumn && threadBreadcrumbAgent && renderAgentWorkspace ? (
+              <div
+                className="hidden w-[380px] shrink-0 flex-col overflow-hidden border-r border-border-outline @min-[1100px]/main:flex"
+                data-testid="agent-thread-feed-column"
+              >
+                {renderAgentWorkspace({
+                  agent: threadBreadcrumbAgent,
+                  layout: "column",
+                  selectedThreadId: activeThread?.id ?? null,
+                  onOpenThread: handleOpenAgentThread,
+                  onEnterThreadMode: () => setAgentViewMode("thread"),
+                })}
+              </div>
+            ) : null}
             <section
               className={cn(
                 "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
@@ -1315,12 +1357,32 @@ export function PrecisionDesktopShell({
                       setAgentWorkspaceInitialTab("sessions");
                       setAgentViewMode("workspace");
                     }}
-                    className="shrink-0"
+                    className={cn(
+                      "shrink-0",
+                      showAgentFeedColumn && "@min-[1100px]/main:hidden",
+                    )}
                   >
                     {isZh
-                      ? `全部对话 (${threadBreadcrumbChatCount})`
-                      : `All chats (${threadBreadcrumbChatCount})`}
+                      ? `全部话题 (${threadBreadcrumbChatCount})`
+                      : `All threads (${threadBreadcrumbChatCount})`}
                   </Button>
+                  {showAgentFeedColumn ? (
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => {
+                        setSelectedAgentId(threadBreadcrumbAgent.id);
+                        setAgentWorkspaceInitialTab("sessions");
+                        setAgentViewMode("workspace");
+                      }}
+                      aria-label={isZh ? "关闭话题" : "Close thread"}
+                      title={isZh ? "关闭话题" : "Close thread"}
+                      className="hidden shrink-0 @min-[1100px]/main:inline-flex"
+                      data-testid="agent-thread-close"
+                    >
+                      <X size={13} />
+                    </IconButton>
+                  ) : null}
                 </div>
               ) : null}
               {renderChat ? (

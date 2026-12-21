@@ -42,6 +42,7 @@ import {
   Settings,
   Shapes,
   SlidersHorizontal,
+  Settings2,
   Sparkles,
   Sun,
   Table2,
@@ -1194,14 +1195,14 @@ export function PrecisionSidebar({
                 data-testid="precision-pixel-office-nav"
                 onClick={onOpenPixelOffice}
                 leading={
-                  <Sparkles
+                  <Settings2
                     size={14}
                     strokeWidth={1.85}
-                    className="shrink-0 text-brand"
+                    className="shrink-0 text-foreground-muted"
                   />
                 }
               >
-                <span>{isZh ? "智能体团队" : "AI Team"}</span>
+                <span>{isZh ? "管理智能体" : "Manage Agents"}</span>
               </NavRow>
             ) : null}
 

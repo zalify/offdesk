@@ -169,7 +169,7 @@ describe("Agent Manager badges", () => {
               cwd: "/home/chareice",
               machineId: "m-1",
               agentKind: "antigravity",
-              status: "done",
+              status: "not-started",
               createdAt: 500,
               updatedAt: 1500,
             },

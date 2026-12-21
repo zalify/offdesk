@@ -30,6 +30,9 @@ export const odkQueryKeys = {
   hubBots: () => ["odk", "hub", "bots"] as const,
   hubSpaces: () => ["odk", "hub", "spaces"] as const,
   hubBotAsks: () => ["odk", "hub", "bot-asks"] as const,
+  /** A thread card's latest reply on an Agent's page, per last activity. */
+  threadPreview: (machineId: string, terminalId: string, updatedAt: number) =>
+    ["odk", "hub", "thread-preview", machineId, terminalId, updatedAt] as const,
   /** Every Bot work item (closed included), for the task stage's list. */
   hubWorkItems: () => ["odk", "hub", "work-items"] as const,
   /** One work item with its activity log. */

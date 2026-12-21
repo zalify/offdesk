@@ -1,15 +1,24 @@
-import React, { useMemo, useState } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowUpRight,
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Crown,
   FileText,
   Folder,
   MessageSquare,
+  PanelRight,
   Pencil,
-  Plus,
   Send,
   Shapes,
   Sparkles,
@@ -23,6 +32,18 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import type { UnifiedSpace } from "@/lib/unifiedSpaces";
 import {
+  splitThreadFeed,
+  threadsToPreview,
+  type ThreadFeedLiveStatus,
+  type ThreadFeedPreview,
+} from "@/lib/agentThreadFeed";
+import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
+import {
+  useAgentThreadPreviews,
+  useThreadBotAsks,
+} from "@/lib/useAgentThreadFeed";
+import type { BotAskInfo } from "@/lib/botAsksApi";
+import {
   Badge,
   Button,
   CardFrame,
@@ -33,6 +54,7 @@ import {
   Tabs,
   TabsList,
   TabsTab,
+  Textarea,
   UnstyledAction,
   type StatusDotTone,
 } from "@/components/odk-ui";
@@ -47,6 +69,7 @@ import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export type AgentWorkspaceTab = "sessions" | "tasks" | "dossier" | "artifacts";
+type AgentPanelTab = Exclude<AgentWorkspaceTab, "sessions">;
 
 export interface PrecisionAgentWorkspaceProps {
   agent: PrecisionAgentMember;
@@ -60,13 +83,22 @@ export interface PrecisionAgentWorkspaceProps {
   drafts?: readonly DraftInfo[];
   /** Optional unified Spaces list for displaying & editing the Agent's Space. */
   spaces?: readonly UnifiedSpace[];
-  /** Optional controlled initial sub-tab. */
+  /** Opens the side panel on this tab; "sessions" keeps only the thread feed. */
   initialTab?: AgentWorkspaceTab;
+  /**
+   * "page" is the Agent's whole page; "column" is the narrow thread feed kept
+   * beside an open thread, without the header's profile actions.
+   */
+  layout?: "page" | "column";
+  /** The thread open beside the feed, highlighted in it. */
+  selectedThreadId?: string | null;
+  /** Shows a back button in the header (phones, where the page owns the top bar). */
+  onBack?: () => void;
   /** Open one of this Agent's conversations. */
   onOpenThread: (record: LocalAgentTaskRecord) => void;
-  /** Rename one of this Agent's conversations inline from the Chats tab. */
+  /** Rename one of this Agent's conversations inline. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
-  /** Spawn a brand-new independent conversation under this Agent. */
+  /** Spawn a brand-new independent conversation (a new thread) under this Agent. */
   onStartNewSession: (
     agent: PrecisionAgentMember,
     options?: { initialPrompt?: string; title?: string; taskRef?: string },
@@ -135,6 +167,242 @@ function shortenCwd(cwd?: string | null): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
+interface ThreadCardProps {
+  rec: LocalAgentTaskRecord;
+  live: ThreadFeedLiveStatus;
+  preview: ThreadFeedPreview | undefined;
+  asks: BotAskInfo[];
+  taskRef?: string;
+  selected: boolean;
+  compact: boolean;
+  sleeping: boolean;
+  waking: boolean;
+  ageLabel: string | null;
+  isZh: boolean;
+  answeringAskId: string | null;
+  renaming: boolean;
+  renameDraft: string;
+  onRenameDraft: (next: string) => void;
+  onCommitRename: () => void;
+  onCancelRename: () => void;
+  onStartRename?: () => void;
+  onOpen: () => void;
+  onAnswer: (ask: BotAskInfo, payload: { option_id?: string }) => void;
+}
+
+function ThreadCard({
+  rec,
+  live,
+  preview,
+  asks,
+  taskRef,
+  selected,
+  compact,
+  sleeping,
+  waking,
+  ageLabel,
+  isZh,
+  answeringAskId,
+  renaming,
+  renameDraft,
+  onRenameDraft,
+  onCommitRename,
+  onCancelRename,
+  onStartRename,
+  onOpen,
+  onAnswer,
+}: ThreadCardProps) {
+  const title = cleanConversationTitle(rec.title) || rec.ref;
+  const finished = rec.status === "done";
+  const waiting = live === "waiting" || asks.length > 0;
+  const working = !waiting && live === "working";
+  const ask = asks[0] ?? null;
+  const question = ask ? null : preview?.question ?? null;
+
+  return (
+    <CardFrame
+      className={cn(
+        "transition-shadow",
+        selected && "ring-2 ring-brand/40",
+      )}
+      data-testid={`agent-session-card-${rec.id}`}
+      data-thread-state={waiting ? "waiting" : working ? "working" : finished ? "done" : "idle"}
+    >
+      <CardPanel className={cn("flex flex-col gap-2", compact ? "px-3 py-2.5" : "px-4 py-3")}>
+        {renaming ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <Input
+              size="sm"
+              value={renameDraft}
+              onChange={(e) => onRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingEvent(e)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onCommitRename();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  onCancelRename();
+                }
+              }}
+              autoFocus
+              className="min-w-0 flex-1"
+              placeholder={isZh ? "输入话题名称…" : "Thread title…"}
+              data-testid={`agent-session-rename-input-${rec.id}`}
+            />
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={onCommitRename}
+              title={isZh ? "保存名称" : "Save title"}
+              aria-label={isZh ? "保存名称" : "Save title"}
+              data-testid={`agent-session-rename-save-${rec.id}`}
+            >
+              <Check size={13} />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={onCancelRename}
+              title={isZh ? "取消" : "Cancel"}
+              aria-label={isZh ? "取消" : "Cancel"}
+            >
+              <X size={13} />
+            </IconButton>
+          </div>
+        ) : (
+          <UnstyledAction
+            onClick={onOpen}
+            className="block min-w-0 text-left"
+            data-testid={`agent-session-open-${rec.id}`}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate text-[13.5px] text-foreground",
+                  finished ? "font-medium" : "font-semibold",
+                )}
+              >
+                {title}
+              </span>
+              {waking ? (
+                <Badge variant="info" size="sm" data-testid={`agent-session-waking-${rec.id}`}>
+                  {isZh ? "唤醒中" : "Waking"}
+                </Badge>
+              ) : null}
+              {sleeping ? (
+                <Badge variant="secondary" size="sm" data-testid={`agent-session-sleeping-${rec.id}`}>
+                  {isZh ? "休眠" : "Sleeping"}
+                </Badge>
+              ) : null}
+              {waiting ? (
+                <Badge variant="warning" size="sm">
+                  {isZh ? "待你决定" : "Needs you"}
+                </Badge>
+              ) : working ? (
+                <Badge variant="success" size="sm">
+                  <StatusDot tone="run" className="mr-1" />
+                  {isZh ? "进行中" : "Working"}
+                </Badge>
+              ) : finished ? (
+                <Badge variant="secondary" size="sm">
+                  {isZh ? "已完成" : "Done"}
+                </Badge>
+              ) : null}
+            </div>
+            {preview?.reply || preview?.doing ? (
+              <div className="mt-1.5 border-l-2 border-border-outline pl-2.5 text-[12.5px] leading-relaxed text-foreground-secondary">
+                {preview.reply ? (
+                  <p className={cn(compact ? "line-clamp-2" : "line-clamp-3")}>
+                    {preview.reply}
+                  </p>
+                ) : null}
+                {preview.doing ? (
+                  <p className="mt-0.5 truncate font-mono text-[11px] text-foreground-muted">
+                    {isZh ? "正在执行 " : "Running "}
+                    {preview.doing}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </UnstyledAction>
+        )}
+
+        {ask ? (
+          <div className="flex flex-col gap-1.5" data-testid={`agent-session-ask-${rec.id}`}>
+            <p className="text-[12.5px] font-medium text-foreground">{ask.question}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {ask.options.map((option) => (
+                <Button
+                  key={option.id}
+                  variant={ask.recommended === option.id ? "default" : "outline"}
+                  size="xs"
+                  disabled={answeringAskId === ask.id}
+                  onClick={() => onAnswer(ask, { option_id: option.id })}
+                  data-testid={`agent-session-ask-option-${option.id}`}
+                >
+                  {option.label}
+                </Button>
+              ))}
+              {ask.allow_free_text ? (
+                <Button variant="outline" size="xs" onClick={onOpen}>
+                  {isZh ? "我来说…" : "Reply…"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : question ? (
+          <div className="flex flex-col gap-1.5">
+            <p className="text-[12.5px] font-medium text-foreground">{question}</p>
+            <div>
+              <Button variant="outline" size="xs" onClick={onOpen}>
+                {isZh ? "去回答" : "Answer"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex min-w-0 items-center gap-2 text-[11px] text-foreground-muted">
+          {ageLabel ? <span className="shrink-0">{ageLabel}</span> : null}
+          {taskRef ? (
+            <Badge variant="outline" size="sm" className="shrink-0 font-mono">
+              {taskRef}
+            </Badge>
+          ) : null}
+          {!compact ? (
+            <span className="min-w-0 truncate font-mono">{shortenCwd(rec.cwd)}</span>
+          ) : null}
+          <span className="flex-1" />
+          {onStartRename && !renaming ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={onStartRename}
+              title={isZh ? "重命名话题" : "Rename thread"}
+              aria-label={isZh ? "重命名话题" : "Rename thread"}
+              data-testid={`agent-session-rename-${rec.id}`}
+            >
+              <Pencil size={12} />
+            </IconButton>
+          ) : null}
+          {!selected ? (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={onOpen}
+              className="shrink-0 gap-1"
+              data-testid={`agent-session-view-${rec.id}`}
+            >
+              <span>{isZh ? "查看话题" : "Open"}</span>
+              <ArrowUpRight size={12} />
+            </Button>
+          ) : null}
+        </div>
+      </CardPanel>
+    </CardFrame>
+  );
+}
+
 export function PrecisionAgentWorkspace({
   agent,
   agents = [],
@@ -143,6 +411,9 @@ export function PrecisionAgentWorkspace({
   drafts = [],
   spaces = [],
   initialTab = "sessions",
+  layout = "page",
+  selectedThreadId = null,
+  onBack,
   onOpenThread,
   onRenameThread,
   onStartNewSession,
@@ -156,10 +427,24 @@ export function PrecisionAgentWorkspace({
 }: PrecisionAgentWorkspaceProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const [activeTab, setActiveTab] = useState<AgentWorkspaceTab>(initialTab);
-  const [quickPrompt, setQuickPrompt] = useState("");
+  const compact = layout === "column";
+  const [panelTab, setPanelTab] = useState<AgentPanelTab | null>(
+    initialTab === "sessions" || compact ? null : initialTab,
+  );
+  const [draft, setDraft] = useState("");
+  const [showFinished, setShowFinished] = useState(false);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [launching, setLaunching] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const feedRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const startRenamingThread = (rec: LocalAgentTaskRecord) => {
     if (!onRenameThread) return;
@@ -180,9 +465,6 @@ export function PrecisionAgentWorkspace({
       onRenameThread(rec, next);
     }
   };
-  const [launching, setLaunching] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [archiveOpen, setArchiveOpen] = useState(false);
 
   const sessionIdSet = useMemo(() => {
     const set = new Set<string>();
@@ -193,9 +475,7 @@ export function PrecisionAgentWorkspace({
     return set;
   }, [agent.sessionIds, agent.terminalId]);
 
-  const resolveLiveStatus = (
-    rec: LocalAgentTaskRecord,
-  ): "working" | "waiting" | "idle" => {
+  const resolveLiveStatus = (rec: LocalAgentTaskRecord): ThreadFeedLiveStatus => {
     const live = agent.sessionStatuses?.[rec.id];
     if (live) return live;
     if (rec.id === agent.terminalId && agent.sleepState === "waking") {
@@ -205,31 +485,20 @@ export function PrecisionAgentWorkspace({
     return "idle";
   };
 
-  const agentThreads = useMemo(() => {
-    const rank = (s: "working" | "waiting" | "idle") =>
-      s === "waiting" ? 2 : s === "working" ? 1 : 0;
-    return threads
-      .filter((t) => sessionIdSet.has(t.id))
-      .sort((a, b) => {
-        const ra = rank(resolveLiveStatus(a));
-        const rb = rank(resolveLiveStatus(b));
-        if (ra !== rb) return rb - ra;
-        return b.updatedAt - a.updatedAt;
-      });
-  }, [agent.sessionStatuses, sessionIdSet, threads]);
+  const agentThreads = useMemo(
+    () => threads.filter((t) => sessionIdSet.has(t.id)),
+    [sessionIdSet, threads],
+  );
+  const feed = useMemo(() => splitThreadFeed(agentThreads), [agentThreads]);
+  const previewTargets = useMemo(() => threadsToPreview(feed), [feed]);
+  const previews = useAgentThreadPreviews(previewTargets);
+  const botAsks = useThreadBotAsks();
 
-  const activeThreads = useMemo(
-    () =>
-      agentThreads.filter((t) => {
-        const s = resolveLiveStatus(t);
-        return s === "working" || s === "waiting";
-      }),
-    [agent.sessionStatuses, agentThreads],
-  );
-  const historyThreads = useMemo(
-    () => agentThreads.filter((t) => resolveLiveStatus(t) === "idle"),
-    [agent.sessionStatuses, agentThreads],
-  );
+  // Keep the newest thread in view, next to the composer, like a chat.
+  useLayoutEffect(() => {
+    const el = feedRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [agent.id, feed.open.length]);
 
   const agentDrafts = useMemo(() => {
     return drafts.filter(
@@ -255,16 +524,16 @@ export function PrecisionAgentWorkspace({
     return map;
   }, [agent.sessionTaskRefs, agentThreads]);
 
-  const handleQuickLaunch = async () => {
-    if (launching) return;
-    const trimmed = quickPrompt.trim();
+  const handleSend = async () => {
+    const trimmed = draft.trim();
+    if (launching || !trimmed) return;
     setLaunching(true);
     try {
       await onStartNewSession(agent, {
-        initialPrompt: trimmed || undefined,
-        title: trimmed ? trimmed.slice(0, 48) : undefined,
+        initialPrompt: trimmed,
+        title: trimmed.slice(0, 48),
       });
-      setQuickPrompt("");
+      setDraft("");
     } finally {
       setLaunching(false);
     }
@@ -283,28 +552,70 @@ export function PrecisionAgentWorkspace({
         : null,
     [agent.spaceId, spaces],
   );
-  const latestThread = agentThreads[0] ?? null;
+
+  const renderCard = (rec: LocalAgentTaskRecord) => {
+    const live = resolveLiveStatus(rec);
+    return (
+      <ThreadCard
+        key={rec.id}
+        rec={rec}
+        live={live}
+        preview={previews.get(rec.id)}
+        asks={botAsks.asksFor(rec.id)}
+        taskRef={agent.sessionTaskRefs?.[rec.id]}
+        selected={rec.id === selectedThreadId}
+        compact={compact}
+        sleeping={
+          rec.id === agent.terminalId &&
+          agent.machineOnline !== false &&
+          (agent.sleepState === "hibernated" || agent.sleepState === "hibernating")
+        }
+        waking={rec.id === agent.terminalId && agent.sleepState === "waking"}
+        ageLabel={formatThreadActivityAge(rec.updatedAt, nowMs, isZh)}
+        isZh={isZh}
+        answeringAskId={botAsks.answeringId}
+        renaming={renamingThreadId === rec.id}
+        renameDraft={renameDraft}
+        onRenameDraft={setRenameDraft}
+        onCommitRename={() => commitThreadRename(rec)}
+        onCancelRename={cancelThreadRename}
+        onStartRename={onRenameThread ? () => startRenamingThread(rec) : undefined}
+        onOpen={() => onOpenThread(rec)}
+        onAnswer={(ask, payload) => void botAsks.answer(ask, payload)}
+      />
+    );
+  };
+
+  const panelOpen = panelTab !== null && !compact;
 
   return (
     <div
       className="@container flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background-secondary"
       data-testid="precision-agent-workspace"
+      data-layout={layout}
     >
-      {/* Unified h-12 top bar (aligns flush with Master column's h-12 Space strip) */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 bg-background-secondary px-3.5 @[600px]:px-5">
         <div className="flex min-w-0 items-center gap-2">
+          {onBack ? (
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              onClick={onBack}
+              aria-label={isZh ? "返回智能体列表" : "Back to Agents"}
+              data-testid="agent-workspace-back"
+              className="-ml-1.5 shrink-0"
+            >
+              <ChevronLeft size={19} strokeWidth={2} />
+            </IconButton>
+          ) : null}
           <AgentAvatarBadge agent={agent} size="sm" />
           <h1 className="truncate text-[14px] font-semibold tracking-tight text-foreground">
             {agent.name}
           </h1>
-          {agent.isManager ? (
+          {agent.isManager && !compact ? (
             <UnstyledAction
               onClick={() => setEditOpen(true)}
-              title={
-                isZh
-                  ? "空间管理者（点击编辑）"
-                  : "Space Manager (click to edit)"
-              }
+              title={isZh ? "空间管理者（点击编辑）" : "Space Manager (click to edit)"}
               className="shrink-0 rounded-full transition-opacity hover:opacity-80"
               data-testid="agent-workspace-manager-badge"
             >
@@ -319,104 +630,258 @@ export function PrecisionAgentWorkspace({
               @{agent.handle}
             </span>
           ) : null}
-          <UnstyledAction
-            onClick={() => setEditOpen(true)}
-            title={isZh ? "点击切换运行引擎或编辑资料" : "Switch runtime or edit agent"}
-            className="hidden shrink-0 rounded-full transition-opacity hover:opacity-80 @[420px]:inline-flex"
-            data-testid="agent-workspace-engine-badge"
-          >
-            <Badge variant="outline" size="sm">
-              <StatusDot
-                tone={
-                  agent.status === "working"
-                    ? "run"
-                    : agent.status === "waiting"
-                      ? "wa"
-                      : agent.status === "offline"
-                        ? "offline"
-                        : agent.sleepState === "hibernated" ||
-                            agent.sleepState === "hibernating"
-                          ? "idle"
-                          : "ok"
-                }
-                className="mr-1"
-              />
-              {engineLabel}
-            </Badge>
-          </UnstyledAction>
+          {!compact ? (
+            <UnstyledAction
+              onClick={() => setEditOpen(true)}
+              title={isZh ? "点击切换运行引擎或编辑资料" : "Switch runtime or edit agent"}
+              className="hidden shrink-0 rounded-full transition-opacity hover:opacity-80 @[420px]:inline-flex"
+              data-testid="agent-workspace-engine-badge"
+            >
+              <Badge variant="outline" size="sm">
+                <StatusDot
+                  tone={
+                    agent.status === "working"
+                      ? "run"
+                      : agent.status === "waiting"
+                        ? "wa"
+                        : agent.status === "offline"
+                          ? "offline"
+                          : agent.sleepState === "hibernated" ||
+                              agent.sleepState === "hibernating"
+                            ? "idle"
+                            : "ok"
+                  }
+                  className="mr-1"
+                />
+                {engineLabel}
+              </Badge>
+            </UnstyledAction>
+          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {latestThread ? (
+        {!compact ? (
+          <div className="flex shrink-0 items-center gap-1">
             <Button
-              variant="outline"
+              variant={panelOpen ? "default" : "outline"}
               size="xs"
-              onClick={() => onOpenThread(latestThread)}
-              data-testid="agent-workspace-open-latest"
-              className="hidden gap-1 @[460px]:inline-flex"
+              onClick={() => setPanelTab((prev) => (prev ? null : "tasks"))}
+              data-testid="agent-workspace-panel-toggle"
+              className="gap-1"
             >
-              <MessageSquare size={12} strokeWidth={1.9} />
-              <span>{isZh ? "进入对话" : "Chat"}</span>
+              <PanelRight size={12} strokeWidth={1.9} />
+              <span className="hidden @[520px]:inline">
+                {isZh ? "档案 · 任务 · 产出" : "Profile · Tasks · Artifacts"}
+              </span>
+              <span className="@[520px]:hidden">{isZh ? "档案" : "Profile"}</span>
             </Button>
-          ) : null}
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setEditOpen(true)}
-            aria-label={isZh ? "编辑智能体资料" : "Edit agent"}
-            title={isZh ? "编辑智能体资料" : "Edit agent"}
-            data-testid="agent-workspace-edit-btn"
-          >
-            <Pencil size={13} strokeWidth={1.85} />
-          </IconButton>
-          {onArchiveAgent ? (
             <IconButton
               variant="ghost"
               size="icon-xs"
-              onClick={() => setArchiveOpen(true)}
-              aria-label={isZh ? "移除智能体" : "Archive agent"}
-              title={isZh ? "移除智能体" : "Archive agent"}
-              data-testid="agent-workspace-archive-btn"
-              className="text-foreground-muted hover:text-danger"
+              onClick={() => setEditOpen(true)}
+              aria-label={isZh ? "编辑智能体资料" : "Edit agent"}
+              title={isZh ? "编辑智能体资料" : "Edit agent"}
+              data-testid="agent-workspace-edit-btn"
             >
-              <Trash2 size={13} strokeWidth={1.85} />
+              <Pencil size={13} strokeWidth={1.85} />
             </IconButton>
-          ) : null}
-          <Button
-            variant="primary"
-            size="xs"
-            disabled={launching}
-            onClick={() => void handleQuickLaunch()}
-            data-testid="agent-workspace-new-session"
-            className="ml-0.5 gap-1"
-          >
-            <Plus size={13} strokeWidth={2.2} />
-            <span>
-              {launching
-                ? isZh
-                  ? "启动中…"
-                  : "Starting…"
-                : isZh
-                  ? "新对话"
-                  : "New"}
-            </span>
-          </Button>
-        </div>
+            {onArchiveAgent ? (
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setArchiveOpen(true)}
+                aria-label={isZh ? "移除智能体" : "Archive agent"}
+                title={isZh ? "移除智能体" : "Archive agent"}
+                data-testid="agent-workspace-archive-btn"
+                className="text-foreground-muted hover:text-danger"
+              >
+                <Trash2 size={13} strokeWidth={1.85} />
+              </IconButton>
+            ) : null}
+          </div>
+        ) : null}
       </header>
 
-      {/* Raised white surface body (matches Tasks detail & Stage cards) */}
-      <div className="-mx-px -mb-px flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
-        {/* Compact role / metadata + single-row scrollable sub-tabs */}
-        <div className="shrink-0 border-b border-border-outline/70 px-3.5 pt-2.5 pb-2 @[600px]:px-5">
-          {agent.role?.trim() || agentSpace || agent.cwd || machineName ? (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <p className="min-w-0 flex-1 truncate text-[12px] text-foreground-secondary">
-                {agent.role?.trim() ||
-                  (isZh
-                    ? "独立人设、长期记忆与工具权限，支持多对话并行"
-                    : "Independent SOUL, memory & tools across parallel chats")}
-              </p>
-              <div className="flex shrink-0 items-center gap-1.5">
+      <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface">
+        {/* Thread feed: oldest at top, newest beside the composer */}
+        <div
+          className={cn(
+            "min-h-0 min-w-0 flex-1 flex-col",
+            panelOpen ? "hidden @[760px]:flex" : "flex",
+          )}
+          data-testid="agent-thread-feed"
+        >
+          <div
+            ref={feedRef}
+            className="min-h-0 flex-1 overflow-y-auto bg-background-secondary/35"
+          >
+            <div
+              className={cn(
+                "mx-auto flex min-h-full w-full max-w-[820px] flex-col justify-end gap-2.5",
+                compact ? "px-2.5 py-3" : "px-3.5 py-4 @[600px]:px-6",
+              )}
+            >
+              {feed.finished.length > 0 ? (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex justify-center">
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setShowFinished((v) => !v)}
+                      className="gap-1 rounded-full"
+                      data-testid="agent-thread-feed-finished-toggle"
+                    >
+                      {showFinished ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      <span>
+                        {isZh
+                          ? `已完成 ${feed.finished.length} 个话题`
+                          : `${feed.finished.length} finished`}
+                      </span>
+                    </Button>
+                  </div>
+                  {showFinished ? feed.finished.map(renderCard) : null}
+                </div>
+              ) : null}
+
+              {feed.open.length === 0 && feed.finished.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-1.5 py-10 text-center">
+                  <Sparkles size={20} className="text-foreground-muted" />
+                  <p className="text-[14px] font-semibold text-foreground">
+                    {isZh
+                      ? `和 ${agent.name} 开始第一个话题`
+                      : `Start your first thread with ${agent.name}`}
+                  </p>
+                  {agent.role?.trim() ? (
+                    <p className="max-w-[420px] text-[12px] text-foreground-muted">
+                      {agent.role.trim()}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {feed.open.map(renderCard)}
+
+              {botAsks.error ? (
+                <p className="px-1 text-[12px] text-danger">{botAsks.error}</p>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Composer: every message starts a new thread */}
+          <div
+            className={cn(
+              "shrink-0 border-t border-border-outline/70 bg-surface",
+              compact ? "px-2.5 py-2" : "px-3.5 py-3 @[600px]:px-6",
+            )}
+          >
+            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-1">
+              <div className="flex items-end gap-2">
+                <Textarea
+                  size="sm"
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposingEvent(e)) return;
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  autoFocus={!compact && agentThreads.length === 0}
+                  placeholder={
+                    isZh
+                      ? `给 ${agent.name} 开个新话题…`
+                      : `Start a new thread with ${agent.name}…`
+                  }
+                  className="min-w-0 flex-1 resize-none"
+                  data-testid="agent-workspace-quick-input"
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={launching || !draft.trim()}
+                  onClick={() => void handleSend()}
+                  className="shrink-0 gap-1"
+                  data-testid="agent-workspace-new-session"
+                >
+                  <Send size={12} />
+                  <span>
+                    {launching ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send"}
+                  </span>
+                </Button>
+              </div>
+              {!compact ? (
+                <p className="text-[11px] text-foreground-muted">
+                  {isZh
+                    ? "每条消息都会开一个新话题；要接着聊，点话题回复"
+                    : "Each message starts a new thread; to continue one, open it and reply"}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {/* Side panel: tasks, profile and artifacts, beside the feed */}
+        {panelOpen ? (
+          <aside
+            className="flex min-h-0 w-full flex-col border-border-outline @[760px]:w-[360px] @[760px]:shrink-0 @[760px]:border-l"
+            data-testid="agent-workspace-panel"
+          >
+            <div className="flex shrink-0 items-center gap-2 border-b border-border-outline/70 px-3 py-2">
+              <Tabs
+                value={panelTab}
+                onValueChange={(v) => setPanelTab(v as AgentPanelTab)}
+                className="min-w-0 flex-1"
+              >
+                <TabsList size="sm" className="w-full">
+                  <TabsTab
+                    value="tasks"
+                    data-testid="agent-ws-tab-tasks"
+                    className="flex-1 gap-1.5 whitespace-nowrap px-2 text-xs"
+                  >
+                    <CheckSquare size={12.5} className="opacity-75" />
+                    <span>{isZh ? "任务" : "Tasks"}</span>
+                    <span className="font-mono text-[10px] text-foreground-muted">
+                      {openTasks.length}
+                    </span>
+                  </TabsTab>
+                  <TabsTab
+                    value="dossier"
+                    data-testid="agent-ws-tab-dossier"
+                    className="flex-1 gap-1.5 whitespace-nowrap px-2 text-xs"
+                  >
+                    <User size={12.5} className="opacity-75" />
+                    <span>{isZh ? "档案" : "Profile"}</span>
+                  </TabsTab>
+                  <TabsTab
+                    value="artifacts"
+                    data-testid="agent-ws-tab-artifacts"
+                    className="flex-1 gap-1.5 whitespace-nowrap px-2 text-xs"
+                  >
+                    <Shapes size={12.5} className="opacity-75" />
+                    <span>{isZh ? "产出" : "Artifacts"}</span>
+                    <span className="font-mono text-[10px] text-foreground-muted">
+                      {agentDrafts.length}
+                    </span>
+                  </TabsTab>
+                </TabsList>
+              </Tabs>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setPanelTab(null)}
+                aria-label={isZh ? "关闭" : "Close"}
+                title={isZh ? "关闭" : "Close"}
+                data-testid="agent-workspace-panel-close"
+              >
+                <X size={13} />
+              </IconButton>
+            </div>
+            {agent.role?.trim() || agentSpace || agent.cwd || machineName ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border-outline/70 px-3 py-2 text-[11.5px] text-foreground-secondary">
+                {agent.role?.trim() ? (
+                  <span className="w-full truncate">{agent.role.trim()}</span>
+                ) : null}
                 {agentSpace ? (
                   <UnstyledAction
                     onClick={() => setEditOpen(true)}
@@ -426,423 +891,25 @@ export function PrecisionAgentWorkspace({
                       className="size-1.5 rounded-full"
                       style={{ backgroundColor: agentSpace.color || "#2563eb" }}
                     />
-                    <span className="max-w-[90px] truncate">
-                      {agentSpace.name}
-                    </span>
+                    <span className="max-w-[90px] truncate">{agentSpace.name}</span>
                   </UnstyledAction>
                 ) : null}
                 {agent.cwd ? (
-                  <span className="hidden items-center gap-1 rounded-md border border-border-outline/70 bg-background-secondary/50 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground-muted @[520px]:inline-flex">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-border-outline/70 bg-background-secondary/50 px-1.5 py-0.5 font-mono text-[10.5px] text-foreground-muted">
                     <Folder size={10} className="opacity-70" />
-                    <span className="max-w-[140px] truncate">
-                      {shortenCwd(agent.cwd)}
-                    </span>
+                    <span className="max-w-[140px] truncate">{shortenCwd(agent.cwd)}</span>
+                  </span>
+                ) : null}
+                {machineName ? (
+                  <span className="font-mono text-[10.5px] text-foreground-muted">
+                    {machineName}
                   </span>
                 ) : null}
               </div>
-            </div>
-          ) : null}
-
-          <div className="overflow-x-auto overflow-y-hidden">
-            <Tabs
-              value={activeTab}
-              onValueChange={(v) => setActiveTab(v as AgentWorkspaceTab)}
-            >
-              <TabsList size="sm" className="w-max">
-                <TabsTab
-                  value="sessions"
-                  data-testid="agent-ws-tab-sessions"
-                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
-                >
-                  <MessageSquare size={12.5} className="opacity-75" />
-                  <span>{isZh ? "对话" : "Chats"}</span>
-                  <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
-                    {agentThreads.length}
-                  </span>
-                </TabsTab>
-                <TabsTab
-                  value="tasks"
-                  data-testid="agent-ws-tab-tasks"
-                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
-                >
-                  <CheckSquare size={12.5} className="opacity-75" />
-                  <span>{isZh ? "任务" : "Tasks"}</span>
-                  <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
-                    {openTasks.length}
-                  </span>
-                </TabsTab>
-                <TabsTab
-                  value="dossier"
-                  data-testid="agent-ws-tab-dossier"
-                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
-                >
-                  <User size={12.5} className="opacity-75" />
-                  <span>{isZh ? "档案" : "Profile"}</span>
-                </TabsTab>
-                <TabsTab
-                  value="artifacts"
-                  data-testid="agent-ws-tab-artifacts"
-                  className="shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
-                >
-                  <Shapes size={12.5} className="opacity-75" />
-                  <span>{isZh ? "产出" : "Artifacts"}</span>
-                  <span className="rounded-full bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-foreground-muted">
-                    {agentDrafts.length}
-                  </span>
-                </TabsTab>
-              </TabsList>
-            </Tabs>
-          </div>
-        </div>
-
-        {/* Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto bg-background-secondary/35">
-          {activeTab === "sessions" ? (
-            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-4 px-3.5 py-3.5 @[600px]:gap-5 @[600px]:px-5 @[600px]:py-4">
-              {/* Quick-launch bar — compact so it never overflows on phone or foldable */}
-              <div className="flex items-center gap-1.5">
-                <div className="min-w-0 flex-1">
-                  <Input
-                    size="sm"
-                    value={quickPrompt}
-                    onChange={(e) => setQuickPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (isImeComposingEvent(e)) return;
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleQuickLaunch();
-                      }
-                    }}
-                    placeholder={
-                      isZh
-                        ? `给 ${agent.name} 交代新事，回车新开对话…`
-                        : `Assign ${agent.name} a new parallel session…`
-                    }
-                    data-testid="agent-workspace-quick-input"
-                  />
-                </div>
-                <Button
-                  variant="default"
-                  size="sm"
-                  disabled={launching}
-                  onClick={() => void handleQuickLaunch()}
-                  className="h-8 shrink-0 gap-1 px-3"
-                >
-                  <Send size={12} />
-                  <span>{isZh ? "派活" : "Start"}</span>
-                </Button>
-              </div>
-
-            {/* Active / Running sessions */}
-            {activeThreads.length > 0 ? (
-              <section className="flex flex-col gap-2">
-                <div className="flex items-center justify-between px-1 text-[12px] font-medium text-foreground-muted">
-                  <span>
-                    {isZh
-                      ? `进行中 (${activeThreads.length})`
-                      : `Active (${activeThreads.length})`}
-                  </span>
-                </div>
-                <CardFrame>
-                  <div className="flex flex-col gap-1">
-                    {activeThreads.map((rec) => {
-                      const taskRef = agent.sessionTaskRefs?.[rec.id];
-                      const liveStatus = resolveLiveStatus(rec);
-                      const isWaiting = liveStatus === "waiting";
-                      const isWakingPrimary =
-                        rec.id === agent.terminalId &&
-                        agent.sleepState === "waking";
-                      const isRenaming = renamingThreadId === rec.id;
-                      return (
-                        <CardPanel
-                          key={rec.id}
-                          className="flex flex-row items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-surface-hover/50"
-                          data-testid={`agent-session-card-${rec.id}`}
-                        >
-                          {isRenaming ? (
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <StatusDot tone={isWaiting ? "wa" : "online"} />
-                              <Input
-                                size="sm"
-                                value={renameDraft}
-                                onChange={(e) => setRenameDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (isImeComposingEvent(e)) return;
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    commitThreadRename(rec);
-                                  } else if (e.key === "Escape") {
-                                    e.preventDefault();
-                                    cancelThreadRename();
-                                  }
-                                }}
-                                autoFocus
-                                className="min-w-0 flex-1"
-                                placeholder={isZh ? "输入会话名称…" : "Chat title…"}
-                                data-testid={`agent-session-rename-input-${rec.id}`}
-                              />
-                              <IconButton
-                                variant="ghost"
-                                size="icon-xs"
-                                onClick={() => commitThreadRename(rec)}
-                                title={isZh ? "保存名称" : "Save title"}
-                                aria-label={isZh ? "保存名称" : "Save title"}
-                                data-testid={`agent-session-rename-save-${rec.id}`}
-                              >
-                                <Check size={13} />
-                              </IconButton>
-                              <IconButton
-                                variant="ghost"
-                                size="icon-xs"
-                                onClick={cancelThreadRename}
-                                title={isZh ? "取消" : "Cancel"}
-                                aria-label={isZh ? "取消" : "Cancel"}
-                              >
-                                <X size={13} />
-                              </IconButton>
-                            </div>
-                          ) : (
-                            <>
-                              <UnstyledAction
-                                onClick={() => onOpenThread(rec)}
-                                className="block min-w-0 flex-1 text-left"
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <StatusDot
-                                    tone={isWaiting ? "wa" : "online"}
-                                  />
-                                  <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-foreground">
-                                    {cleanConversationTitle(rec.title) || rec.ref}
-                                  </span>
-                                  {isWakingPrimary ? (
-                                    <Badge
-                                      variant="info"
-                                      size="sm"
-                                      data-testid={`agent-session-waking-${rec.id}`}
-                                    >
-                                      {isZh ? "唤醒中" : "Waking"}
-                                    </Badge>
-                                  ) : null}
-                                  {isWaiting ? (
-                                    <Badge variant="warning" size="sm">
-                                      {isZh ? "等待决策" : "Needs decision"}
-                                    </Badge>
-                                  ) : null}
-                                </div>
-                                <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
-                                  {taskRef ? (
-                                    <>
-                                      <span className="shrink-0 font-medium text-foreground-secondary">
-                                        {taskRef}
-                                      </span>
-                                      <span aria-hidden="true" className="opacity-50">
-                                        ·
-                                      </span>
-                                    </>
-                                  ) : null}
-                                  <span className="truncate">
-                                    {shortenCwd(rec.cwd)}
-                                  </span>
-                                </div>
-                              </UnstyledAction>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {onRenameThread ? (
-                                  <IconButton
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    onClick={() => startRenamingThread(rec)}
-                                    title={isZh ? "重命名会话" : "Rename chat"}
-                                    aria-label={isZh ? "重命名会话" : "Rename chat"}
-                                    data-testid={`agent-session-rename-${rec.id}`}
-                                  >
-                                    <Pencil size={13} />
-                                  </IconButton>
-                                ) : null}
-                                <IconButton
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={() => onOpenThread(rec)}
-                                  title={isZh ? "打开会话" : "Open chat"}
-                                  aria-label={isZh ? "打开会话" : "Open chat"}
-                                >
-                                  <ArrowUpRight
-                                    size={15}
-                                    className="text-foreground-muted"
-                                  />
-                                </IconButton>
-                              </div>
-                            </>
-                          )}
-                        </CardPanel>
-                      );
-                    })}
-                  </div>
-                </CardFrame>
-              </section>
             ) : null}
-
-            {/* History / Idle sessions */}
-            {historyThreads.length > 0 || activeThreads.length === 0 ? (
-              <section className="flex flex-col gap-2">
-                <div className="flex items-center justify-between px-1 text-[12px] font-medium text-foreground-muted">
-                  <span>
-                    {isZh
-                      ? `空闲 / 历史会话 (${historyThreads.length})`
-                      : `Idle / History (${historyThreads.length})`}
-                  </span>
-                </div>
-                {historyThreads.length === 0 ? (
-                  <CardFrame>
-                    <CardPanel className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-                      <Sparkles size={20} className="text-foreground-muted" />
-                      <p className="text-[13px] font-medium text-foreground">
-                        {isZh
-                          ? `${agent.name} 还没有活跃对话`
-                          : `No conversations for ${agent.name} yet`}
-                      </p>
-                      <p className="text-[12px] text-foreground-muted">
-                        {isZh
-                          ? "在上方输入任务，或点击「给 TA 开新对话」开启第一条独立工作会话"
-                          : "Type above or click New conversation to start a dedicated session"}
-                      </p>
-                    </CardPanel>
-                  </CardFrame>
-                ) : (
-                  <CardFrame>
-                    <div className="flex flex-col gap-1">
-                      {historyThreads.map((rec) => {
-                        const taskRef = agent.sessionTaskRefs?.[rec.id];
-                        const isSleepingPrimary =
-                          rec.id === agent.terminalId &&
-                          agent.machineOnline !== false &&
-                          (agent.sleepState === "hibernated" ||
-                            agent.sleepState === "hibernating");
-                        const isRenaming = renamingThreadId === rec.id;
-                        return (
-                          <CardPanel
-                            key={rec.id}
-                            className="flex flex-row items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-surface-hover/50"
-                            data-testid={`agent-session-card-${rec.id}`}
-                          >
-                            {isRenaming ? (
-                              <div className="flex min-w-0 flex-1 items-center gap-2">
-                                <StatusDot tone="idle" />
-                                <Input
-                                  size="sm"
-                                  value={renameDraft}
-                                  onChange={(e) => setRenameDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (isImeComposingEvent(e)) return;
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      commitThreadRename(rec);
-                                    } else if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      cancelThreadRename();
-                                    }
-                                  }}
-                                  autoFocus
-                                  className="min-w-0 flex-1"
-                                  placeholder={isZh ? "输入会话名称…" : "Chat title…"}
-                                  data-testid={`agent-session-rename-input-${rec.id}`}
-                                />
-                                <IconButton
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={() => commitThreadRename(rec)}
-                                  title={isZh ? "保存名称" : "Save title"}
-                                  aria-label={isZh ? "保存名称" : "Save title"}
-                                  data-testid={`agent-session-rename-save-${rec.id}`}
-                                >
-                                  <Check size={13} />
-                                </IconButton>
-                                <IconButton
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  onClick={cancelThreadRename}
-                                  title={isZh ? "取消" : "Cancel"}
-                                  aria-label={isZh ? "取消" : "Cancel"}
-                                >
-                                  <X size={13} />
-                                </IconButton>
-                              </div>
-                            ) : (
-                              <>
-                                <UnstyledAction
-                                  onClick={() => onOpenThread(rec)}
-                                  className="block min-w-0 flex-1 text-left"
-                                >
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <StatusDot tone="idle" />
-                                    <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-foreground">
-                                      {cleanConversationTitle(rec.title) || rec.ref}
-                                    </span>
-                                    {isSleepingPrimary ? (
-                                      <Badge
-                                        variant="secondary"
-                                        size="sm"
-                                        data-testid={`agent-session-sleeping-${rec.id}`}
-                                      >
-                                        {isZh ? "休眠" : "Sleeping"}
-                                      </Badge>
-                                    ) : null}
-                                    {taskRef ? (
-                                      <Badge variant="outline" size="sm">
-                                        {taskRef}
-                                      </Badge>
-                                    ) : null}
-                                  </div>
-                                  <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
-                                    <span>{rec.ref}</span>
-                                    <span aria-hidden="true" className="opacity-50">
-                                      ·
-                                    </span>
-                                    <span className="truncate">
-                                      {shortenCwd(rec.cwd)}
-                                    </span>
-                                  </div>
-                                </UnstyledAction>
-                                <div className="flex shrink-0 items-center gap-1">
-                                  {onRenameThread ? (
-                                    <IconButton
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      onClick={() => startRenamingThread(rec)}
-                                      title={isZh ? "重命名会话" : "Rename chat"}
-                                      aria-label={isZh ? "重命名会话" : "Rename chat"}
-                                      data-testid={`agent-session-rename-${rec.id}`}
-                                    >
-                                      <Pencil size={13} />
-                                    </IconButton>
-                                  ) : null}
-                                  <IconButton
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    onClick={() => onOpenThread(rec)}
-                                    title={isZh ? "打开会话" : "Open chat"}
-                                    aria-label={isZh ? "打开会话" : "Open chat"}
-                                  >
-                                    <ArrowUpRight
-                                      size={15}
-                                      className="text-foreground-muted"
-                                    />
-                                  </IconButton>
-                                </div>
-                              </>
-                            )}
-                          </CardPanel>
-                        );
-                      })}
-                    </div>
-                  </CardFrame>
-                )}
-              </section>
-            ) : null}
-          </div>
-        ) : null}
-
-        {activeTab === "tasks" ? (
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5 px-3.5 py-3.5 @[600px]:px-5 @[600px]:py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto bg-background-secondary/35">
+        {panelTab === "tasks" ? (
+          <div className="mx-auto flex w-full flex-col gap-2.5 px-3 py-3">
             <div className="px-1 text-[12px] font-medium text-foreground-muted">
               {isZh
                 ? `可指派给 ${agent.name} 执行的任务 (${openTasks.length})`
@@ -941,7 +1008,7 @@ export function PrecisionAgentWorkspace({
           </div>
         ) : null}
 
-        {activeTab === "dossier" ? (
+        {panelTab === "dossier" ? (
           <div className="h-full min-h-0">
             <PrecisionAgentDossierPanel
               agent={agent}
@@ -950,8 +1017,8 @@ export function PrecisionAgentWorkspace({
           </div>
         ) : null}
 
-        {activeTab === "artifacts" ? (
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5 px-3.5 py-3.5 @[600px]:px-5 @[600px]:py-4">
+        {panelTab === "artifacts" ? (
+          <div className="mx-auto flex w-full flex-col gap-2.5 px-3 py-3">
             <div className="px-1 text-[12px] font-medium text-foreground-muted">
               {isZh
                 ? `${agent.name} 跨对话沉淀的产出 (${agentDrafts.length})`
@@ -1007,7 +1074,9 @@ export function PrecisionAgentWorkspace({
             )}
           </div>
         ) : null}
-        </div>
+            </div>
+          </aside>
+        ) : null}
       </div>
 
       {/* Edit Agent Profile (Name, Avatar Emoji/Color, Role, Space, Manager, Keep-Awake) */}
