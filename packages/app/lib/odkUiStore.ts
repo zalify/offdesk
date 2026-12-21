@@ -6,6 +6,17 @@ import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 
 export type { SettingsSection };
 
+/** The 问题反馈 dialog: where it was opened, the error that led there, the page captured. */
+export interface FeedbackDialogState {
+  source: "sidebar" | "settings" | "palette" | "error" | "hint";
+  /** The error notice it was opened from, put in the description to start. */
+  errorText?: string | null;
+  /** The page as it was when the dialog was asked for (null: capture failed). */
+  pageCapture?: Blob | null;
+  /** Bumped on each open, so the form starts fresh. */
+  seq: number;
+}
+
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
 const PINNED_THREADS_STORAGE_KEY = "odk.precision.pinnedThreadIds";
 export const PINNED_THREADS_SETTING = "pinned.threads";
@@ -222,6 +233,8 @@ export interface OdkUiState {
   connectionDialogOpen: boolean;
   handoffTargetThread: LocalAgentTaskRecord | null;
   adoptDialog: AdoptAgentDialogState | null;
+  /** 问题反馈 (OFF-176): open, and what it was opened from (see lib/feedbackOpen.ts). */
+  feedback: FeedbackDialogState | null;
 
   // ── Unified Dispatcher Actions ────────────────────────────────────────
   setActiveNav: (nav: OdkPrimaryNav) => void;
@@ -275,6 +288,8 @@ export interface OdkUiState {
       | ((prev: AdoptAgentDialogState | null) => AdoptAgentDialogState | null),
   ) => void;
 
+  setFeedback: (next: FeedbackDialogState | null) => void;
+
   /** Reset store state to clean defaults (used in unit tests). */
   resetUiStore: () => void;
 }
@@ -311,6 +326,7 @@ function createInitialDataState() {
     connectionDialogOpen: false,
     handoffTargetThread: null as LocalAgentTaskRecord | null,
     adoptDialog: null as AdoptAgentDialogState | null,
+    feedback: null as FeedbackDialogState | null,
   };
 }
 
@@ -464,6 +480,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   setSettingsSection: (section) => set({ settingsSection: section }),
 
+  setFeedback: (next) => set({ feedback: next }),
+
   openMcpServers: ({ machineId, serverName }) => {
     mcpServersFocusSeq += 1;
     set({
@@ -611,5 +629,6 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       connectionDialogOpen: false,
       handoffTargetThread: null,
       adoptDialog: null,
+      feedback: null,
     }),
 }));

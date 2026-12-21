@@ -51,6 +51,10 @@ export const odkQueryKeys = {
   /** Conversations made with New Terminal (they open as their terminal). */
   terminalThreads: () => ["odk", "hub", "terminal-threads"] as const,
   preferredName: () => ["odk", "hub", "preferred-name"] as const,
+  /** Whether the 问题反馈 hint was shown (OFF-176, a Hub setting). */
+  feedbackHint: () => ["odk", "hub", "feedback-hint"] as const,
+  /** The app shell's own version (Tauri getVersion). */
+  appVersion: () => ["odk", "app-version"] as const,
   onboarding: () => ["odk", "hub", "onboarding"] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,

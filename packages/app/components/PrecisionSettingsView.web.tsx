@@ -7,6 +7,7 @@ import {
   KeyRound,
   Laptop,
   MailOpen,
+  MessageSquareWarning,
   Plug,
   Server,
   Settings2,
@@ -61,6 +62,10 @@ import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
 import { PreferredNameSettingsCard } from "./PrecisionPreferredName.web";
+import {
+  PrecisionFeedbackSettingsPage,
+  type FeedbackConnection,
+} from "./PrecisionFeedback.web";
 import { distinctOrgs, showsOrgLayer } from "@/lib/orgLayer";
 import {
   settingsSectionForCloudPath,
@@ -86,6 +91,8 @@ export interface PrecisionSettingsViewProps {
   headerDetail?: ReactNode;
   /** The Hub's computers, for MCP 服务. */
   machines?: readonly FilesMachineOption[];
+  /** How this device reaches the Hub, for 问题反馈's environment. */
+  feedbackConnection?: FeedbackConnection;
   /** With a Hub: 账户 starts with what agents call the person (kept in the Hub). */
   preferredName?: { suggestion: string };
 }
@@ -103,6 +110,7 @@ const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
   "space-members": <Users className="size-4" />,
   device: <Laptop className="size-4" />,
   "mcp-servers": <Server className="size-4" />,
+  feedback: <MessageSquareWarning className="size-4" />,
 };
 
 /**
@@ -124,6 +132,7 @@ export function PrecisionSettingsView({
   headerDetail,
   machines,
   preferredName,
+  feedbackConnection,
 }: PrecisionSettingsViewProps) {
   const section = useOdkUiStore((s) => s.settingsSection);
   const setSection = useOdkUiStore((s) => s.setSettingsSection);
@@ -244,6 +253,9 @@ export function PrecisionSettingsView({
 
   const renderPage = (key: SettingsSection): ReactNode => {
     if (key === "device") return deviceContent;
+    if (key === "feedback") {
+      return <PrecisionFeedbackSettingsPage isZh={isZh} connection={feedbackConnection ?? null} />;
+    }
     if (key === "mcp-servers") {
       return <PrecisionMcpServersView isZh={isZh} machines={machines ?? []} />;
     }
@@ -591,11 +603,12 @@ export function PrecisionSettingsView({
   );
 }
 
-const GROUP_LABELS: Record<"account" | "org" | "space" | "device", [string, string]> = {
+const GROUP_LABELS: Record<"account" | "org" | "space" | "device" | "help", [string, string]> = {
   account: ["账户", "Account"],
   org: ["组织", "Organization"],
   space: ["Space", "Space"],
   device: ["这台设备", "This device"],
+  help: ["帮助", "Help"],
 };
 
 const SECTION_LABELS: Record<SettingsSection, [string, string]> = {
@@ -611,4 +624,5 @@ const SECTION_LABELS: Record<SettingsSection, [string, string]> = {
   "space-members": ["Space 成员", "Members"],
   device: ["Hub 与设备", "Hub & device"],
   "mcp-servers": ["MCP 服务", "MCP servers"],
+  feedback: ["问题反馈", "Report a problem"],
 };
