@@ -6,8 +6,14 @@
 //! so an `offdesk` command the patrol runs acts as that Bot.
 //!
 //! - patrol: `--tools Read,Grep,Glob,Bash` and `--allowedTools Read Grep Glob "Bash(offdesk:*)"`
-//!   with `--permission-mode dontAsk`, so anything else is denied without asking.
-//! - tidy: `--tools ""`, no tools at all.
+//!   with `--permission-mode dontAsk`, so anything else is denied without asking. Model
+//!   `PATROL_MODEL`.
+//! - tidy: `--tools ""`, no tools at all. Model `TIDY_MODEL`.
+//!
+//! Both run with `--strict-mcp-config` and `--disable-slash-commands`: with `--tools` set,
+//! the person's MCP tools are no longer deferred, so every schema of every server they
+//! connected (claude.ai connectors included) went inline into the prompt: about 500k input
+//! tokens for a tidy that answers in one line. A routine works through `offdesk` only.
 //!
 //! The run is killed after `RUN_TIMEOUT`; stdout is cut to `MAX_OUTPUT` bytes and a failure
 //! carries the tail of stderr.
@@ -22,6 +28,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const MAX_OUTPUT: usize = 16 * 1024;
 const MAX_STDERR_TAIL: usize = 2_000;
+/// Patrol reads the dossier, looks around with read tools and `offdesk`, and decides what
+/// needs doing: the mid-tier model, not the person's default (often Opus at high effort).
+pub const PATROL_MODEL: &str = "sonnet";
+/// Tidy only merges a list of notes into structured output: the fast model.
+pub const TIDY_MODEL: &str = "haiku";
 
 /// What a run needs; `binary` is the resolved `claude` (None when it isn't installed).
 pub struct Run<'a> {
@@ -49,11 +60,16 @@ pub fn build_args(mode: RoutineMode, settings_file: &Path) -> Vec<String> {
     .map(String::from)
     .collect();
     args.push(settings_file.to_string_lossy().into_owned());
+    args.extend(["--strict-mcp-config", "--disable-slash-commands", "--model"].map(String::from));
     match mode {
         RoutineMode::Patrol => {
+            args.push(PATROL_MODEL.into());
             args.extend(["--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob", "Bash(offdesk:*)"].map(String::from));
         }
-        RoutineMode::Tidy => args.extend(["--tools", ""].map(String::from)),
+        RoutineMode::Tidy => {
+            args.push(TIDY_MODEL.into());
+            args.extend(["--tools", ""].map(String::from));
+        }
     }
     args
 }
@@ -253,16 +269,18 @@ mod tests {
             args,
             [
                 "-p", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk",
-                "--settings", "/tmp/s.json", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob",
-                "Bash(offdesk:*)"
+                "--settings", "/tmp/s.json", "--strict-mcp-config", "--disable-slash-commands", "--model", "sonnet",
+                "--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob", "Bash(offdesk:*)"
             ]
         );
     }
 
     #[test]
-    fn tidy_argv_has_no_tools() {
+    fn tidy_argv_has_no_tools_no_mcp_and_the_fast_model() {
         let args = build_args(RoutineMode::Tidy, Path::new("/tmp/s.json"));
         assert_eq!(&args[args.len() - 2..], ["--tools", ""]);
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(args.windows(2).any(|w| w == ["--model", "haiku"]));
         assert!(!args.iter().any(|a| a == "--allowedTools"));
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
     }

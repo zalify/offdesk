@@ -677,12 +677,12 @@ mod tests {
         assert_eq!(f.manager.deliver_due_dossier_notices().await, 0);
         assert_eq!(notice_state(&f), vec![(1, "held_typing".to_string())]);
         assert!(f.rx.try_recv().is_err());
-        // A burst of changes while it waits coalesces into one notice at the newest version.
+        // A burst of owner changes while it waits coalesces into one notice at the newest version.
         {
             let conn = f.manager.db.get().unwrap();
             let bot = crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1").unwrap().unwrap();
             for i in 0..3 {
-                crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, "t", &format!("m{i}")).unwrap();
+                crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Owner, &bot.id, "t", &format!("m{i}")).unwrap();
             }
         }
         assert_eq!(notice_state(&f).len(), 1);

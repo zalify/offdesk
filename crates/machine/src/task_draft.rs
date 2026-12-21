@@ -742,17 +742,23 @@ async fn run_claude_once(
     }
 }
 
-async fn run_codex(
-    binary: &str,
-    cwd: &Path,
-    tmp_dir: &Path,
+/// `codex exec` for a draft, the counterpart of `build_claude_args`: the person's Codex
+/// config otherwise applies in full. Overrides, all `-c` (a key an older Codex doesn't
+/// know is ignored):
+/// - every MCP server in their config off (`mcp_server_names`): each one was started and
+///   its tools offered for a draft that uses none (and an expired login stalled the start);
+/// - plugins and ChatGPT apps (connectors) off, for the same reason;
+/// - no AGENTS.md from the working directory (`project_doc_max_bytes=0`);
+/// - low reasoning effort (people often set `high` for coding).
+///
+/// The model stays the person's default unless the PM bot names one: which models a Codex
+/// account may use varies, so none is hard-coded. Screenshots go inline with `-i`.
+pub fn build_codex_args(
     payload: &TaskDraftPayload,
-) -> Result<TaskDraftOutput, String> {
-    let schema_file = tmp_dir.join("schema.json");
-    let output_file = tmp_dir.join("last-message.json");
-    let _ = std::fs::write(&schema_file, OUTPUT_JSON_SCHEMA);
-
-    let prompt = build_prompt(payload, true);
+    schema_file: &Path,
+    output_file: &Path,
+    mcp_server_names: &[String],
+) -> Vec<String> {
     let mut args = vec![
         "exec".to_string(),
         "--sandbox".to_string(),
@@ -763,6 +769,24 @@ async fn run_codex(
         "--output-last-message".to_string(),
         output_file.to_string_lossy().into_owned(),
     ];
+    let mut config = |value: String| {
+        args.push("-c".to_string());
+        args.push(value);
+    };
+    for name in mcp_server_names {
+        // A dotted -c path can't name a server whose name needs quoting
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            config(format!("mcp_servers.{name}.enabled=false"));
+        }
+    }
+    config("features.plugins=false".to_string());
+    config("features.apps=false".to_string());
+    config("project_doc_max_bytes=0".to_string());
+    config("model_reasoning_effort=\"low\"".to_string());
     if let Some(model) = payload
         .preferred_model
         .as_deref()
@@ -779,6 +803,26 @@ async fn run_codex(
         }
     }
     args.push("-".to_string());
+    args
+}
+
+async fn run_codex(
+    binary: &str,
+    cwd: &Path,
+    tmp_dir: &Path,
+    payload: &TaskDraftPayload,
+) -> Result<TaskDraftOutput, String> {
+    let schema_file = tmp_dir.join("schema.json");
+    let output_file = tmp_dir.join("last-message.json");
+    let _ = std::fs::write(&schema_file, OUTPUT_JSON_SCHEMA);
+
+    let prompt = build_prompt(payload, true);
+    let args = build_codex_args(
+        payload,
+        &schema_file,
+        &output_file,
+        &crate::mcp_servers::codex_mcp_server_names(),
+    );
 
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(&args)
@@ -937,6 +981,56 @@ mod tests {
             available_bots: vec![],
             locale: Some("zh-CN".into()),
         }
+    }
+
+    #[test]
+    fn codex_drafts_turn_off_the_users_mcp_servers_plugins_and_reasoning() {
+        let dir = std::env::temp_dir().join(format!("odk-codex-args-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        std::fs::write(&shot, b"\x89PNG").unwrap();
+        let payload = payload_with_images(vec![shot.to_string_lossy().into_owned()]);
+        let servers = vec![
+            "zalify".to_string(),
+            "computer-use".to_string(),
+            "has.dot".to_string(),
+        ];
+        let args = build_codex_args(
+            &payload,
+            Path::new("/s.json"),
+            Path::new("/o.json"),
+            &servers,
+        );
+        let overrides: Vec<&str> = args
+            .windows(2)
+            .filter(|w| w[0] == "-c")
+            .map(|w| w[1].as_str())
+            .collect();
+        assert_eq!(
+            overrides,
+            [
+                "mcp_servers.zalify.enabled=false",
+                "mcp_servers.computer-use.enabled=false",
+                "features.plugins=false",
+                "features.apps=false",
+                "project_doc_max_bytes=0",
+                "model_reasoning_effort=\"low\"",
+            ]
+        );
+        // No model named: the account's own default (none hard-coded)
+        assert!(!args.iter().any(|a| a == "-m"));
+        // The screenshot goes inline; the prompt comes on stdin
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-i" && w[1] == shot.to_string_lossy()));
+        assert_eq!(args.last().map(String::as_str), Some("-"));
+        let named = TaskDraftPayload {
+            preferred_model: Some("gpt-x".into()),
+            ..payload_with_images(vec![])
+        };
+        let args = build_codex_args(&named, Path::new("/s.json"), Path::new("/o.json"), &[]);
+        assert!(args.windows(2).any(|w| w[0] == "-m" && w[1] == "gpt-x"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
