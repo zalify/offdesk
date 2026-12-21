@@ -33,12 +33,8 @@ pub enum Format {
     Antigravity,
 }
 
-/// The session file of the agent running in the pane whose root process is `pane_pid`.
-pub fn locate(pane_pid: u32, processes: &[Process]) -> Option<(Format, PathBuf)> {
-    locate_with_hint(pane_pid, None, processes)
-}
-
-/// Like `locate`, with an optional terminal OSC title hint to disambiguate
+/// The session file of the agent running in the pane whose root process is
+/// `pane_pid`, with an optional terminal OSC title hint to disambiguate
 /// multiple managed-daemon Codex TUIs sharing one working directory.
 pub fn locate_with_hint(
     pane_pid: u32,

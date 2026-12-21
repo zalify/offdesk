@@ -392,7 +392,7 @@ fn read_thread_meta_from_rollout_head(
     rollout_path: &Path,
 ) -> Option<ThreadCandidate> {
     use std::io::Read;
-    let mut file = std::fs::File::open(rollout_path).ok()?;
+    let file = std::fs::File::open(rollout_path).ok()?;
     let mut buf = Vec::new();
     file.take(32 * 1024).read_to_end(&mut buf).ok()?;
     let first_line = buf.split(|&b| b == b'\n').next()?;
@@ -710,13 +710,9 @@ pub(crate) fn thread_id_for_pane_pid_with(
     rollout_for_pane(&pane, processes, open_files).map(|(_, thread, _)| thread)
 }
 
-/// The rollout the codex process under `pane_pid` is conversing in.
-pub(crate) fn rollout_path_for_pane_pid(pane_pid: u32, processes: &[Process]) -> Option<PathBuf> {
-    rollout_path_for_pane_with_hint(pane_pid, None, processes)
-}
-
-/// Like `rollout_path_for_pane_pid`, with an optional pane OSC title hint to
-/// disambiguate multiple managed-daemon Codex TUIs sharing one working folder.
+/// The rollout the codex process under `pane_pid` is conversing in, with an
+/// optional pane OSC title hint to disambiguate multiple managed-daemon Codex
+/// TUIs sharing one working folder.
 pub(crate) fn rollout_path_for_pane_with_hint(
     pane_pid: u32,
     pane_title: Option<&str>,
