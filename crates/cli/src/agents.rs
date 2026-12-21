@@ -736,6 +736,31 @@ fn link_or_copy_skill(canonical_dir: &Path, target_dir: &Path, skill_content: &s
     }
 }
 
+/// Where each agent looks for user skills, relative to home: `(agent, the folder whose
+/// presence says the agent is used here, the skills folder the offdesk link goes in)`.
+/// - Gemini CLI: `~/.gemini/skills/`.
+/// - Antigravity CLI (`agy`): its global customization root is `~/.gemini/config/` (where
+///   its `hooks.json` lives too), so skills go in `~/.gemini/config/skills/`.
+const AGENT_SKILL_DIRS: &[(&str, &str, &str)] = &[
+    ("claude", ".claude", ".claude/skills"),
+    ("codex", ".codex", ".codex/skills"),
+    ("gemini", ".gemini", ".gemini/skills"),
+    (
+        "antigravity",
+        ".gemini/antigravity-cli",
+        ".gemini/config/skills",
+    ),
+];
+
+/// The agents used on this machine, each with the path of its offdesk skill link.
+fn agent_skill_links(home: &Path) -> Vec<(&'static str, PathBuf)> {
+    AGENT_SKILL_DIRS
+        .iter()
+        .filter(|(_, marker, _)| home.join(marker).is_dir())
+        .map(|(agent, _, skills)| (*agent, home.join(skills).join("offdesk")))
+        .collect()
+}
+
 fn install_skill_in_home(home: &Path, version: &str, force: bool) -> Result<Vec<PathBuf>, CliError> {
     let canonical_dir = home.join(".agents").join("skills").join("offdesk");
     let canonical_file = canonical_dir.join("SKILL.md");
@@ -757,13 +782,9 @@ fn install_skill_in_home(home: &Path, version: &str, force: bool) -> Result<Vec<
         .map_err(|e| CliError::Config(format!("failed to write {}: {e}", canonical_file.display())))?;
 
     let mut installed = vec![canonical_file];
-    for agent_root in [".claude", ".codex"] {
-        let root = home.join(agent_root);
-        if root.is_dir() {
-            let link_path = root.join("skills").join("offdesk");
-            link_or_copy_skill(&canonical_dir, &link_path, &content)?;
-            installed.push(link_path);
-        }
+    for (_, link_path) in agent_skill_links(home) {
+        link_or_copy_skill(&canonical_dir, &link_path, &content)?;
+        installed.push(link_path);
     }
     Ok(installed)
 }
@@ -785,10 +806,9 @@ fn auto_install_skill_in_home(home: &Path, version: &str) -> Result<bool, CliErr
     let needed = match inspect_skill_file(&canonical, version)? {
         SkillInstallState::CustomUnmanaged => return Ok(false),
         SkillInstallState::NotInstalled | SkillInstallState::Outdated { .. } => true,
-        SkillInstallState::UpToDate(_) => [".claude", ".codex"].iter().any(|root| {
-            home.join(root).is_dir()
-                && std::fs::symlink_metadata(home.join(root).join("skills").join("offdesk")).is_err()
-        }),
+        SkillInstallState::UpToDate(_) => agent_skill_links(home)
+            .iter()
+            .any(|(_, link)| std::fs::symlink_metadata(link).is_err()),
     };
     if needed {
         install_skill_in_home(home, version, false)?;
@@ -810,8 +830,8 @@ fn uninstall_skill_in_home(home: &Path, force: bool) -> Result<Vec<PathBuf>, Cli
         }
     }
 
-    for agent_root in [".claude", ".codex"] {
-        let link_path = home.join(agent_root).join("skills").join("offdesk");
+    for (_, _, skills) in AGENT_SKILL_DIRS {
+        let link_path = home.join(skills).join("offdesk");
         if let Ok(meta) = std::fs::symlink_metadata(&link_path) {
             if meta.file_type().is_symlink() {
                 std::fs::remove_file(&link_path).map_err(|e| {
@@ -898,20 +918,16 @@ pub fn skill_status() -> Result<(), CliError> {
             println!("skill:       custom unmanaged file — {}", canonical.display());
         }
     }
-    for agent_root in [".claude", ".codex"] {
-        let root = home.join(agent_root);
-        if root.is_dir() {
-            let link_path = root.join("skills").join("offdesk");
-            let linked = std::fs::symlink_metadata(&link_path).is_ok();
-            println!(
-                "  {agent_root:<8} {}",
-                if linked {
-                    format!("linked ({})", link_path.display())
-                } else {
-                    "not linked".to_string()
-                }
-            );
-        }
+    for (agent, link_path) in agent_skill_links(&home) {
+        let linked = std::fs::symlink_metadata(&link_path).is_ok();
+        println!(
+            "  {agent:<12} {}",
+            if linked {
+                format!("linked ({})", link_path.display())
+            } else {
+                "not linked".to_string()
+            }
+        );
     }
     Ok(())
 }
@@ -1335,6 +1351,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&canonical).unwrap(), "# mine\n");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gemini_and_antigravity_get_the_skill_too() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-skill-gemini-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join(".gemini/antigravity-cli")).unwrap();
+
+        let paths = install_skill_in_home(&dir, "0.56.0", false).unwrap();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        for link in [".gemini/skills/offdesk", ".gemini/config/skills/offdesk"] {
+            let skill = std::fs::read_to_string(dir.join(link).join("SKILL.md")).unwrap();
+            assert!(skill.contains("managed-by: offdesk-cli v0.56.0"), "{link}");
+        }
+        // Agents that aren't here get no folder
+        assert!(!dir.join(".claude").exists());
+        assert!(!auto_install_skill_in_home(&dir, "0.56.0").unwrap());
+
+        let removed = uninstall_skill_in_home(&dir, false).unwrap();
+        assert_eq!(removed.len(), 3);
+        assert!(std::fs::symlink_metadata(dir.join(".gemini/config/skills/offdesk")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_skill_asks_for_absolute_paths_to_local_files() {
+        let skill = render_skill("1.0.0");
+        assert!(skill.contains("full absolute path"));
+        assert!(skill.contains("![caption](/abs/path.png)"));
     }
 
     #[test]

@@ -2567,10 +2567,13 @@ export function PrecisionLiveBridge({
                     hubChat.hubStatus.machineId ||
                     "";
                   if (!resolvedMachineId) return;
+                  const isDir = filePath.endsWith("/");
                   setFocusedFileTarget({
                     machineId: resolvedMachineId,
-                    path: filePath,
+                    path: isDir ? filePath.replace(/\/+$/, "") || "/" : filePath,
                     cwd: activeThread?.cwd,
+                    kind: isDir ? "dir" : "file",
+                    seq: Date.now(),
                   });
                   onSelectStageTab("files");
                 }}

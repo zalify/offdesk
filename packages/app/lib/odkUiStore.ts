@@ -34,6 +34,10 @@ export interface FocusedFileTarget {
   machineId: string;
   path: string;
   cwd?: string;
+  /** A directory (a chat link to a folder) opens the file browser there, not the preview. */
+  kind?: "file" | "dir";
+  /** Bumped on each open, so following the same folder link again goes back to it. */
+  seq?: number;
 }
 
 export interface FocusedTaskTarget {

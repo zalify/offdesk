@@ -26,7 +26,9 @@ import { readFile, RemoteFileError } from "@/lib/api";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
 import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { useI18n } from "@/lib/i18n";
+import { ChatFileMediaStrip } from "./ChatFileMediaStrip.web";
 import {
+  extractLocalMediaRefs,
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
   parseFileHrefMachineId,
@@ -263,6 +265,13 @@ function formatClock(ms?: number): string {
   });
 }
 
+/** The conversation's machine and folder, for reading the files a message names. */
+const ChatFileContext = React.createContext<{
+  machineId: string;
+  cwd?: string;
+  isZh: boolean;
+}>({ machineId: "", isZh: false });
+
 const MarkdownBubble = React.memo(function MarkdownBubble({
   text,
   onClick,
@@ -276,12 +285,26 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
     () => renderSafeMarkdownHtml(text, { linkifyFilePaths: true }),
     [text],
   );
-  return (
+  const media = useMemo(() => extractLocalMediaRefs(html), [html]);
+  const files = React.useContext(ChatFileContext);
+  const prose = (
     <div
       className={cn("coss-chat-prose", className)}
       onClick={onClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />
+  );
+  if (media.length === 0) return prose;
+  return (
+    <>
+      {prose}
+      <ChatFileMediaStrip
+        items={media}
+        machineId={files.machineId}
+        cwd={files.cwd}
+        isZh={files.isZh}
+      />
+    </>
   );
 });
 
@@ -576,6 +599,10 @@ export function PrecisionChatPane({
     [isZh, machineId],
   );
   activeThreadCwdRef.current = activeThread?.cwd;
+  const chatFileContext = useMemo(
+    () => ({ machineId, cwd: activeThread?.cwd, isZh }),
+    [machineId, activeThread?.cwd, isZh],
+  );
 
   const handleSubmitQuestionsStable = useCallback(
     (
@@ -622,12 +649,15 @@ export function PrecisionChatPane({
         anchor.getAttribute("data-file-path")?.trim() ||
         parseFileHrefPath(href);
       if (filePath) {
-        const linkMachineId = parseFileHrefMachineId(href);
+        const linkMachineId =
+          anchor.getAttribute("data-machine-id")?.trim() ||
+          parseFileHrefMachineId(href);
         if (onOpenFileLinkRef.current) {
+          // A path ending in `/` is a directory: the handler opens the file browser there.
           onOpenFileLinkRef.current(filePath, linkMachineId ?? machineId ?? "");
           return;
         }
-        if (machineId) {
+        if (machineId && !filePath.endsWith("/")) {
           const name = pathBasename(filePath);
           setAttachNotice(
             isZh
@@ -1045,6 +1075,7 @@ export function PrecisionChatPane({
   );
 
   return (
+    <ChatFileContext.Provider value={chatFileContext}>
     <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {showStepsOrRecap ? (
@@ -1590,5 +1621,6 @@ export function PrecisionChatPane({
         />
       ) : null}
     </div>
+    </ChatFileContext.Provider>
   );
 }
