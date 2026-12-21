@@ -1,6 +1,7 @@
 mod acp;
 mod headless_agent;
 mod agent_detect;
+mod agent_launch;
 mod agent_socket;
 mod agent_start;
 mod agent_rewind;
@@ -86,6 +87,16 @@ enum Command {
     /// Show node status
     Status,
 
+    /// Start a coding agent from a launch file, in this terminal (Windows; see agent_launch.rs)
+    #[command(hide = true)]
+    Launch {
+        file: std::path::PathBuf,
+    },
+
+    /// Print every pty-daemon terminal's screen (diagnostics; the smoke test uses it)
+    #[command(hide = true)]
+    Screens,
+
     /// Run the standalone persistent native PTY daemon (used when OFFDESK_PTY_BACKEND=native)
     PtyDaemon {
         /// Unix domain socket path
@@ -110,8 +121,16 @@ enum ServiceCommands {
     Status,
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    offdesk_protocol::service::platform_init(Some("offdesk-node"));
+    offdesk_protocol::service::with_big_stack(|| tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(offdesk_protocol::service::BIG_STACK)
+            .build()
+            .expect("failed to start the async runtime").block_on(node_main()))
+}
+
+async fn node_main() {
     install_tls_crypto_provider();
     tracing_subscriber::fmt::init();
 
@@ -144,6 +163,16 @@ async fn main() {
         },
         Some(Command::Status) => {
             cmd_status();
+        }
+        Some(Command::Launch { file }) => {
+            std::process::exit(agent_launch::run(&file));
+        }
+        Some(Command::Screens) => {
+            #[cfg(any(unix, windows))]
+            for session in pty_daemon::list_sessions() {
+                println!("===== {} ({:?})", session.id, session.current_command);
+                println!("{}", pty_daemon::capture_screen(&session.id).unwrap_or_default());
+            }
         }
         Some(Command::PtyDaemon { socket }) => {
             let sock = socket.unwrap_or_else(pty_daemon::default_socket_path);

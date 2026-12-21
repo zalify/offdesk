@@ -589,7 +589,7 @@ terminals — those live only in tmux on the machine.
   service survives logout.
 - macOS: a **launchd** agent with label `com.webmux.node`; logs go to
   `~/Library/Logs/webmux/stderr.log`.
-- Windows: no service support in this file.
+- Windows: a Task Scheduler logon task (`\Offdesk\<name>`) that restarts on failure; logs in `%LOCALAPPDATA%\offdesk\logs` (docs/windows.md).
 
 ## 14. Deployment shape in the repo
 

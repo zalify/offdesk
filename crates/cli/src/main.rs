@@ -2421,8 +2421,16 @@ enum MachinesAction {
     },
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    offdesk_protocol::service::platform_init(None);
+    offdesk_protocol::service::with_big_stack(|| tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(offdesk_protocol::service::BIG_STACK)
+            .build()
+            .expect("failed to start the async runtime").block_on(cli_main()))
+}
+
+async fn cli_main() {
     let cli = Cli::parse_from(cloud::argv_for_alias(std::env::args_os().collect()));
     if cli.verbose {
         tracing_subscriber::fmt()
@@ -2478,12 +2486,17 @@ fn link(no_open: bool, configured_url: Option<&str>) -> Result<(), CliError> {
     let url = url.trim_end_matches('/');
     println!("{url}");
     if !no_open {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
+        let mut opener = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else if cfg!(windows) {
+            // The shell's URL handler, without cmd.exe (it would read `&` in the URL)
+            let mut start = std::process::Command::new("rundll32.exe");
+            start.arg("url.dll,FileProtocolHandler");
+            start
         } else {
-            "xdg-open"
+            std::process::Command::new("xdg-open")
         };
-        let _ = std::process::Command::new(opener)
+        let _ = opener
             .arg(url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -2493,16 +2506,17 @@ fn link(no_open: bool, configured_url: Option<&str>) -> Result<(), CliError> {
 }
 
 fn find_beside_or_on_path(name: &str) -> Option<std::path::PathBuf> {
+    let name = offdesk_protocol::release::exe_name(name);
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
         .filter(|path| path.is_file());
     if beside.is_some() {
         return beside;
     }
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
+            .map(|dir| dir.join(&name))
             .find(|candidate| candidate.is_file())
     })
 }

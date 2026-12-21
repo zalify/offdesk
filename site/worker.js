@@ -297,7 +297,7 @@ const DEFAULT_APP_ORIGIN = "https://app.offdesk.so";
 
 const PUBLIC_HOST = "offdesk.so";
 const LEGACY_HOST = "offdesk.dev";
-const KEPT_ON_LEGACY_HOST = /^\/(?:install|apk(?:\/[a-z0-9_-]+)?|mac|windows|linux|desktop)\/?$/;
+const KEPT_ON_LEGACY_HOST = /^\/(?:install|install\.ps1|apk(?:\/[a-z0-9_-]+)?|mac|windows|linux|desktop)\/?$/;
 
 /** The mirrored listing links files on offdesk.dev, which the Android app
  * requires. Someone who asked offdesk.so for /mac gets the same file from
@@ -475,6 +475,16 @@ export default {
       const flavour = desktop[1] === "desktop" ? "release" : desktop[1];
       const listing = await releases(env);
       return Response.redirect(onThisHost((listing && desktopTarget(listing, flavour)) ?? fallback, url), 302);
+    }
+
+    // The Windows installer: `irm https://offdesk.so/install.ps1 | iex` wants
+    // text, and a .ps1 would otherwise go out as a binary download.
+    if (url.pathname === "/install.ps1") {
+      const asset = await env.ASSETS.fetch(request);
+      if (!asset.ok) return asset;
+      const headers = new Headers(asset.headers);
+      headers.set("content-type", "text/plain; charset=utf-8");
+      return new Response(asset.body, { status: asset.status, headers });
     }
 
     return env.ASSETS.fetch(request);

@@ -8,8 +8,12 @@
 //! and low-battery sleep are unaffected — this only stops the machine from
 //! nodding off on its own.
 //!
-//! Other platforms are a no-op: Linux servers do not idle-sleep by default,
-//! and laptops running one of these are told so.
+//! On Windows a thread of ours holds `SetThreadExecutionState(ES_CONTINUOUS |
+//! ES_SYSTEM_REQUIRED)` for as long as the guard lives: the same "no idle
+//! sleep", released when the thread (or the process) ends.
+//!
+//! Linux is a no-op: servers do not idle-sleep by default, and laptops running
+//! one of these are told so.
 
 #[cfg(target_os = "macos")]
 use std::process::{Child, Command, Stdio};
@@ -19,6 +23,9 @@ use std::process::{Child, Command, Stdio};
 pub struct KeepAwakeGuard {
     #[cfg(target_os = "macos")]
     caffeinate: Child,
+    /// Dropped to tell the holding thread to let go.
+    #[cfg(windows)]
+    release: Option<std::sync::mpsc::Sender<()>>,
 }
 
 /// What happened when we asked.
@@ -59,7 +66,33 @@ pub fn prevent_idle_sleep() -> Result<(Option<KeepAwakeGuard>, KeepAwake), Strin
         Ok((Some(KeepAwakeGuard { caffeinate }), KeepAwake::Held))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{
+            SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
+        };
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, took) = std::sync::mpsc::channel::<bool>();
+        std::thread::Builder::new()
+            .name("keep-awake".into())
+            .spawn(move || {
+                // SAFETY: sets this thread's own execution state.
+                let ok = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } != 0;
+                let _ = held.send(ok);
+                if ok {
+                    let _ = released.recv();
+                    // SAFETY: as above, back to the default.
+                    unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+                }
+            })
+            .map_err(|error| format!("failed to start the keep-awake thread: {error}"))?;
+        return match took.recv() {
+            Ok(true) => Ok((Some(KeepAwakeGuard { release: Some(release) }), KeepAwake::Held)),
+            _ => Err("SetThreadExecutionState refused to keep the PC awake".to_string()),
+        };
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Ok((None, KeepAwake::Unsupported))
     }
@@ -77,6 +110,8 @@ impl Drop for KeepAwakeGuard {
             let _ = self.caffeinate.kill();
             let _ = self.caffeinate.wait();
         }
+        #[cfg(windows)]
+        drop(self.release.take());
     }
 }
 
@@ -93,7 +128,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    fn windows_holds_and_lets_go() {
+        let (guard, outcome) = prevent_idle_sleep().unwrap();
+        assert_eq!(outcome, KeepAwake::Held);
+        drop(guard);
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "macos", windows)))]
     fn elsewhere_there_is_nothing_to_hold() {
         let (guard, outcome) = prevent_idle_sleep().unwrap();
         assert!(guard.is_none());

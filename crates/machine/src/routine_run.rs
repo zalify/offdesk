@@ -171,7 +171,7 @@ async fn run_in(run: &Run<'_>, binary: &str, cwd: &str, dir: &PathBuf) -> (bool,
     if let Err(error) = std::fs::write(&settings_file, build_settings(run.home).to_string()) {
         return (false, format!("could not write the Claude settings: {error}"));
     }
-    let mut command = tokio::process::Command::new(binary);
+    let mut command = crate::agent_launch::agent_command(binary);
     command
         .args(build_args(run.mode, &settings_file))
         .current_dir(cwd)
@@ -239,7 +239,8 @@ fn kill_group(pid: Option<u32>) {
     let _ = pid;
 }
 
-#[cfg(test)]
+// POSIX shells, modes and fake binaries throughout
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

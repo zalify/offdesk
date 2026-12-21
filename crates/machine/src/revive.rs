@@ -673,6 +673,7 @@ pub fn resolve_resume_commands(
 /// `^[A-Za-z0-9_@%+=:,./-]+$` pass through bare; anything else is wrapped in
 /// single quotes. A token containing `'` or `\` cannot be quoted safely
 /// across all three shells -> None (caller must skip with a warning).
+#[cfg(not(windows))]
 pub fn shell_quote_token(token: &str) -> Option<String> {
     if token.contains('\'') || token.contains('\\') {
         return None;
@@ -689,10 +690,51 @@ pub fn shell_quote_token(token: &str) -> Option<String> {
     }
 }
 
+/// Windows terminals run PowerShell: a token is bare when it can't mean
+/// anything else there, else single-quoted, where only `'` is special (and
+/// doubled). Backslashes are plain characters, so any token can be quoted.
+#[cfg(windows)]
+pub fn shell_quote_token(token: &str) -> Option<String> {
+    Some(powershell_quote(token))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn powershell_quote(token: &str) -> String {
+    let bare = !token.is_empty()
+        && !token.starts_with('@')
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '=' | ':' | '.' | '/' | '\\' | '-'));
+    if bare {
+        token.to_string()
+    } else {
+        // PowerShell ends a single-quoted string at any of these; doubled, each is itself
+        let mut quoted = String::with_capacity(token.len() + 2);
+        quoted.push('\'');
+        for c in token.chars() {
+            if is_powershell_single_quote(c) {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
+    }
+}
+
+/// ' and the typographic single quotes PowerShell also takes for one.
+pub fn is_powershell_single_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
 /// Join a sanitized argv into one command line; None if any token is
-/// unquotable.
+/// unquotable. In PowerShell it starts with the call operator, so a quoted
+/// program runs rather than being printed as a string.
 pub fn join_shell_command(argv: &[String]) -> Option<String> {
-    let mut parts = Vec::with_capacity(argv.len());
+    let mut parts = Vec::with_capacity(argv.len() + 1);
+    if cfg!(windows) && !argv.is_empty() {
+        parts.push("&".to_string());
+    }
     for token in argv {
         parts.push(shell_quote_token(token)?);
     }
@@ -939,10 +981,32 @@ mod tests {
         assert_eq!(shell_quote_token("--resume").as_deref(), Some("--resume"));
         assert_eq!(shell_quote_token("a b").as_deref(), Some("'a b'"));
         assert_eq!(shell_quote_token("").as_deref(), Some("''"));
+        #[cfg(not(windows))]
         assert_eq!(shell_quote_token("it's"), None);
+        #[cfg(not(windows))]
         assert_eq!(shell_quote_token("a\\b"), None);
     }
 
+    #[test]
+    fn powershell_quote_doubles_quotes_and_keeps_backslashes() {
+        assert_eq!(powershell_quote("claude"), "claude");
+        assert_eq!(powershell_quote(r"C:\Users\a\x.exe"), r"C:\Users\a\x.exe");
+        assert_eq!(powershell_quote(r"C:\Program Files\x"), r"'C:\Program Files\x'");
+        assert_eq!(powershell_quote("it's"), "'it''s'");
+        assert_eq!(powershell_quote("@splat"), "'@splat'");
+        assert_eq!(powershell_quote("a,b"), "'a,b'");
+        assert_eq!(powershell_quote("$x"), "'$x'");
+        assert_eq!(powershell_quote(""), "''");
+        assert_eq!(powershell_quote("O\u{2019}Brien"), "'O\u{2019}\u{2019}Brien'");
+        // and back, through the launch file's parser
+        let word = powershell_quote("a\u{2018}b'c\u{201B}");
+        assert_eq!(
+            crate::agent_launch::spec_from_words(&["x".into(), word]).unwrap().argv[1],
+            crate::agent_launch::Arg::Text("a\u{2018}b'c\u{201B}".into())
+        );
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn join_shell_command_joins_and_propagates_none() {
         assert_eq!(

@@ -409,15 +409,22 @@ fn env_opt(key: &str) -> Option<String> {
 }
 
 fn main() {
+    offdesk_protocol::service::platform_init(Some("offdesk-hub"));
     tracing_subscriber::fmt::init();
 
     promote_legacy_env();
     let args = Args::parse();
 
-    let runtime = tokio::runtime::Runtime::new().expect("Failed to start the async runtime");
-    if let Some(stopped) = runtime.block_on(run(args)) {
-        stopped.finish(runtime);
-    }
+    offdesk_protocol::service::with_big_stack(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(offdesk_protocol::service::BIG_STACK)
+            .build()
+            .expect("failed to start the async runtime");
+        if let Some(stopped) = runtime.block_on(run(args)) {
+            stopped.finish(runtime);
+        }
+    });
 }
 
 /// Runs a subcommand, or the hub until it is told to stop.
