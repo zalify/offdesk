@@ -11,6 +11,14 @@
 /** A run's `external_ref` for a local task (a Hub todo); its ODK-n is only a list position. */
 export const localTodoExternalRef = (todoId: string) => `todo:${todoId}`;
 
+/** How a task is handed to a Bot: from「交给 Bot」, or by `@`-mentioning it in a comment. */
+export interface AssignTaskToBotOptions {
+  /** The comment that mentioned the Bot, which the hand-off passes on. */
+  comment?: string;
+  /** Stay on the task instead of opening the Bot's new conversation (commenting goes on). */
+  stay?: boolean;
+}
+
 /** About as much of the description as Cloud's own task prompt sends. */
 export const TASK_HANDOFF_DESCRIPTION_MAX_CHARS = 6000;
 
@@ -21,6 +29,8 @@ export interface TaskHandoffPromptInput {
   description?: string | null;
   /** Whether the run is linked to the task (it has an `external_ref`), so reports reach it. */
   linked: boolean;
+  /** A task comment that `@`-mentioned the Agent (OFF-198): what it is asked to do now. */
+  comment?: string | null;
   isZh: boolean;
 }
 
@@ -37,6 +47,12 @@ export function hasChecklist(markdown: string): boolean {
   return false;
 }
 
+const quote = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => (line ? `> ${line}` : ">"))
+    .join("\n");
+
 export function buildTaskHandoffPrompt(input: TaskHandoffPromptInput): string {
   const { ref, title, isZh } = input;
   const description = (input.description ?? "")
@@ -46,11 +62,18 @@ export function buildTaskHandoffPrompt(input: TaskHandoffPromptInput): string {
   const head = isZh
     ? `请处理任务 ${ref}：${title}`
     : `Please work on task ${ref}: ${title}`;
+  const comment = (input.comment ?? "").trim();
+  const asked = comment
+    ? isZh
+      ? `任务评论里 @ 了你：\n\n${quote(comment)}`
+      : `A comment on the task mentioned you:\n\n${quote(comment)}`
+    : null;
   if (!input.linked) {
-    return description ? `${head}\n\n${description}` : head;
+    return [head, asked, description].filter(Boolean).join("\n\n");
   }
 
   const parts = [head];
+  if (asked) parts.push(asked);
   if (description) {
     parts.push(isZh ? `任务描述：\n\n${description}` : `From the task:\n\n${description}`);
   }

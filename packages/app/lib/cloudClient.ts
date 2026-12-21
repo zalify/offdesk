@@ -36,6 +36,9 @@ export interface CloudTeamMember {
   email?: string | null
   role?: string | null
   image?: string | null
+  /** What `@` mentions them by in comments (username or email local part; null: none). */
+  handle?: string | null
+  username?: string | null
 }
 
 export interface CloudCreateTeamResult {
@@ -700,6 +703,8 @@ export class CloudClient {
         email?: string | null
         role?: string | null
         image?: string | null
+        handle?: string | null
+        username?: string | null
       }>
     }>('GET', `/teams/${encodeURIComponent(teamId)}/members`)
     const list = Array.isArray(payload?.members) ? payload.members : []
@@ -710,6 +715,9 @@ export class CloudClient {
       email: m.email ?? null,
       role: m.role ?? null,
       image: m.image ?? null,
+      // Older Clouds send no handle (undefined); null means the member has none
+      ...(m.handle !== undefined ? { handle: m.handle } : {}),
+      username: m.username ?? null,
     }))
   }
 
