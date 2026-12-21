@@ -65,6 +65,8 @@ import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useDockInset } from "@/lib/useDockInset";
+import { usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
+import { isIosWebKit } from "@/lib/iosFocusZoom";
 import { isTauriMobile } from "@/lib/platform";
 import {
   calculateHingeSafeSplit,
@@ -703,8 +705,13 @@ export function PrecisionMobileShell({
       (botChatOpen || (agentWorkspaceOpen && Boolean(workspaceAgent && renderAgentWorkspace))));
   // A view that wants the whole screen (a doc's canvas) hides the dock
   const phoneDockHidden = useOdkUiStore((s) => s.phoneDockHiders > 0);
+  // On iOS the keyboard covers the home indicator: the dock steps aside so the
+  // composer sits right on the keyboard (OFF-196). Android pads for the IME natively.
+  const keyboardOpen = usePhoneKeyboardOpen(
+    !isFoldable && !nativeSafeAreaHandled && isIosWebKit(),
+  );
   const dockFloats =
-    !isFoldable && !phoneShowsComposer && !phoneDockHidden;
+    !isFoldable && !phoneShowsComposer && !phoneDockHidden && !keyboardOpen;
   useDockInset(phoneMainRef, dockRef, dockFloats);
 
   useEffect(() => {
@@ -2144,6 +2151,7 @@ export function PrecisionMobileShell({
   return (
     <div
       data-testid="precision-mobile-phone"
+      data-keyboard-open={keyboardOpen ? "" : undefined}
       style={phoneViewportStyle}
       className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
@@ -2389,7 +2397,10 @@ export function PrecisionMobileShell({
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-hidden",
           // Without the dock, the view keeps the home indicator clear itself
-          phoneDockHidden && !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
+          phoneDockHidden &&
+            !keyboardOpen &&
+            !nativeSafeAreaHandled &&
+            "pb-[env(safe-area-inset-bottom)]",
           hidePhoneTopBar && "bg-background-secondary",
           hidePhoneTopBar &&
             !nativeSafeAreaHandled &&
@@ -2487,8 +2498,8 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* Floating 5-tab dock (a doc's canvas hides it) */}
-      {!phoneDockHidden ? (
+      {/* Floating 5-tab dock (a doc's canvas and the iOS keyboard hide it) */}
+      {!phoneDockHidden && !keyboardOpen ? (
         <nav
           ref={dockRef}
           aria-label="Mobile navigation"

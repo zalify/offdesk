@@ -639,6 +639,53 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(allFindings).toEqual([]);
   });
 
+  test("iPhone keyboard hides the dock and the composer sits on the keyboard (OFF-196)", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+
+    const dock = page.locator('[data-testid="precision-mobile-dock"]');
+    const composer = page.locator('[data-testid="precision-chat-composer"]').first();
+    await expect(dock).toBeVisible();
+    await expect(composer).toBeVisible();
+    const keyboard = (visible: boolean) =>
+      page.evaluate((v) => {
+        window.dispatchEvent(new CustomEvent("offdesk:keyboard-visibility", { detail: v }));
+      }, visible);
+
+    await keyboard(true);
+    await expect(dock).toHaveCount(0);
+    await page.waitForTimeout(150);
+    // From the composer card's bottom edge to the keyboard (the phone shell's bottom)
+    const gap = await page.evaluate(() => {
+      const shell = document.querySelector('[data-testid="precision-mobile-phone"]');
+      let el = document.querySelector('[data-testid="precision-chat-composer"]') as HTMLElement | null;
+      while (el && getComputedStyle(el).borderTopWidth === "0px") el = el.parentElement;
+      if (!shell || !el) return null;
+      return shell.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom;
+    });
+    expect(gap).not.toBeNull();
+    // Only the composer's own margin is left between it and the keyboard
+    expect(gap!).toBeLessThanOrEqual(16);
+    if (process.env.LAYOUT_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-keyboard.png") });
+    }
+
+    await keyboard(false);
+    await expect(dock).toBeVisible();
+    await context.close();
+  });
+
   test("Foldable (768x960, pointer:coarse touch) has zero overflow or overlap bugs", async ({
     browser,
   }) => {
