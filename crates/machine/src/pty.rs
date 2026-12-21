@@ -935,6 +935,194 @@ impl PtyManager {
         Some((resume.agent, session))
     }
 
+    /// The root process of a live terminal's pane.
+    fn live_pane_pid(&self, id: &str) -> Option<u32> {
+        #[cfg(unix)]
+        if use_native_pty_backend() {
+            return crate::pty_daemon::list_sessions()
+                .into_iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.pid);
+        }
+        self.tmux_pane_pid(id).ok()
+    }
+
+    /// Recall (撤回) the person's message `message_id` (with `text`) in the agent's
+    /// conversation in terminal `id`: the session is copied up to just before it under a
+    /// new id (`agent_rewind.rs`) and the agent is restarted in the same terminal on the
+    /// copy. Checks the message is there before stopping anything; a hibernated terminal
+    /// only has its resume command pointed at the copy. Claude Code and Codex only.
+    pub fn rewind_agent(
+        &self,
+        id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<RewindOutcome, String> {
+        use crate::agent_transcript::Format;
+        use crate::revive::AgentKind;
+
+        if !self.has_live_session(id) {
+            let hibernated = self
+                .get_hibernated_session(id)
+                .ok_or_else(|| format!("no terminal {id}"))?;
+            return self.rewind_hibernated(id, hibernated, message_id, text);
+        }
+
+        let pane_pid = self
+            .live_pane_pid(id)
+            .ok_or_else(|| "这个终端里没有正在运行的 Agent".to_string())?;
+        let processes = crate::codex_title::snapshot_processes();
+        let (format, path) = crate::agent_transcript::locate(pane_pid, &processes)
+            .ok_or_else(|| "这个终端里没有正在运行的 Agent 会话".to_string())?;
+        let (kind, name) = match format {
+            Format::Claude => (AgentKind::Claude, "claude"),
+            Format::Codex => (AgentKind::Codex, "codex"),
+            Format::Antigravity => return Err(crate::agent_rewind::UNSUPPORTED.to_string()),
+        };
+        let pane = HashMap::from([(
+            id.to_string(),
+            PaneInfo {
+                pid: Some(pane_pid),
+                ..Default::default()
+            },
+        )]);
+        let resume = crate::revive::resolve_resume_commands(&pane)
+            .remove(id)
+            .flatten()
+            .filter(|r| r.agent == kind)
+            .ok_or_else(|| "认不出 Agent 的启动参数，没有撤回".to_string())?;
+        let agent_pids = crate::codex_title::find_named_descendants(&processes, pane_pid, name);
+        let &[agent_pid] = agent_pids.as_slice() else {
+            return Err("这个终端里没有正在运行的 Agent".to_string());
+        };
+        // Check before stopping anything: a missing message changes nothing
+        let content = std::fs::read(&path).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?;
+        crate::agent_rewind::find_cut(format, &content, message_id, text)?;
+        let line_check = crate::agent_rewind::resume_argv_for(kind, &resume.argv, "x", true)
+            .and_then(|argv| {
+                crate::revive::join_shell_command(&argv)
+                    .ok_or_else(|| "Agent 的启动参数无法重新输入".to_string())
+            });
+        line_check?;
+
+        // Mid-turn: interrupt it first, the way the stop button does
+        if self
+            .sample_prompt_ready(id, false)
+            .is_some_and(|sample| sample.agent_working)
+        {
+            let _ = self.send_agent_keys(id, &[offdesk_protocol::AgentKey::Escape]);
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+        stop_agent_process(agent_pid)?;
+
+        // The agent is gone, so the file holds still now
+        let rewound = crate::agent_rewind::rewind_file(format, &path, message_id, text)?;
+        let argv = crate::agent_rewind::resume_argv_for(
+            kind,
+            &resume.argv,
+            &rewound.session_id,
+            rewound.path.is_some(),
+        )?;
+        let line = crate::revive::join_shell_command(&argv)
+            .ok_or_else(|| "Agent 的启动参数无法重新输入".to_string())?;
+        // Let the shell take the terminal back before typing into it
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        send_keys_line(id, &line);
+        tracing::info!(
+            "Recalled a message in terminal {id}: {:?} restarted on session {}",
+            kind,
+            rewound.session_id
+        );
+
+        let resume_argv = if rewound.path.is_some() {
+            let command = crate::revive::ResumeCommand {
+                agent: kind,
+                argv: argv.clone(),
+            };
+            self.resume_commands
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), command);
+            argv
+        } else {
+            self.resume_commands.lock().unwrap().remove(id);
+            Vec::new()
+        };
+        self.persist();
+        Ok(RewindOutcome {
+            agent: agent_kind_to_run_agent(kind),
+            session_id: rewound.session_id,
+            resume_argv,
+        })
+    }
+
+    /// A hibernated terminal has no agent to stop: copy its session and point the
+    /// resume command it wakes with at the copy.
+    fn rewind_hibernated(
+        &self,
+        id: &str,
+        hibernated: HibernatedSession,
+        message_id: &str,
+        text: &str,
+    ) -> Result<RewindOutcome, String> {
+        let resume = hibernated
+            .resume
+            .clone()
+            .ok_or_else(|| "这个对话还没有可以撤回的会话".to_string())?;
+        let agent = agent_kind_to_run_agent(resume.agent);
+        if !matches!(
+            agent,
+            offdesk_protocol::RunAgent::Claude | offdesk_protocol::RunAgent::Codex
+        ) {
+            return Err(crate::agent_rewind::UNSUPPORTED.to_string());
+        }
+        let session = resume
+            .session_id()
+            .ok_or_else(|| "这个对话还没有可以撤回的会话".to_string())?
+            .to_string();
+        let (format, path) = crate::local_sessions::session_file(agent, &session)
+            .ok_or_else(|| "找不到 Agent 的会话文件".to_string())?;
+        let rewound = crate::agent_rewind::rewind_file(format, &path, message_id, text)?;
+        let (resume_argv, new_resume) = if rewound.path.is_some() {
+            let argv = crate::agent_rewind::resume_argv_for(
+                resume.agent,
+                &resume.argv,
+                &rewound.session_id,
+                true,
+            )?;
+            let command = crate::revive::ResumeCommand {
+                agent: resume.agent,
+                argv: argv.clone(),
+            };
+            (argv, Some(command))
+        } else {
+            // Nothing left: it wakes as a new conversation
+            (Vec::new(), None)
+        };
+        if let Some(h) = self.hibernated_sessions.lock().unwrap().get_mut(id) {
+            h.resume = new_resume.clone();
+            h.session_id = new_resume.as_ref().map(|_| rewound.session_id.clone());
+            h.agent = Some(agent);
+        }
+        match new_resume {
+            Some(command) => {
+                self.resume_commands
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), command);
+            }
+            None => {
+                self.resume_commands.lock().unwrap().remove(id);
+            }
+        }
+        self.persist();
+        Ok(RewindOutcome {
+            agent,
+            session_id: rewound.session_id,
+            resume_argv,
+        })
+    }
+
     pub fn locate_agent_transcript(
         &self,
         id: &str,
@@ -1985,6 +2173,47 @@ impl PtyManager {
             has_open_session,
         })
     }
+}
+
+/// What a recall (`PtyManager::rewind_agent`) left the terminal running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindOutcome {
+    pub agent: offdesk_protocol::RunAgent,
+    pub session_id: String,
+    /// Resumes the new session; empty when there was nothing left to resume.
+    pub resume_argv: Vec<String>,
+}
+
+/// Stop the agent process (SIGTERM, then SIGKILL) and wait until it is gone, so its
+/// session file stops changing and the shell has the terminal back.
+#[cfg(unix)]
+fn stop_agent_process(pid: u32) -> Result<(), String> {
+    let pid_t = pid as libc::pid_t;
+    let alive = || unsafe { libc::kill(pid_t, 0) } == 0;
+    let wait_gone = |ms: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < deadline {
+            if !alive() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        !alive()
+    };
+    unsafe { libc::kill(pid_t, libc::SIGTERM) };
+    if wait_gone(5_000) {
+        return Ok(());
+    }
+    unsafe { libc::kill(pid_t, libc::SIGKILL) };
+    if wait_gone(2_000) {
+        return Ok(());
+    }
+    Err("Agent 没有退出，撤回没有完成".to_string())
+}
+
+#[cfg(not(unix))]
+fn stop_agent_process(_pid: u32) -> Result<(), String> {
+    Err("这台电脑上还不能撤回消息".to_string())
 }
 
 pub const HIBERNATE_MIN_PTY_QUIET_MS: i64 = 15_000;
