@@ -19,6 +19,7 @@ import {
   enqueueTerminalPrompt,
   getTerminalPromptQueue,
   removeQueuedTerminalPrompt,
+  rewindTerminalMessage,
   sendTerminalKeys,
   steerTerminalPrompt,
   type QueuedPromptInfo,
@@ -159,6 +160,33 @@ export function classifySteerError(err: unknown): SteerErrorKind {
     return "busy";
   }
   return "fatal";
+}
+
+/**
+ * The Hub's reason a recall (撤回) failed. The node already words its refusals for the
+ * person (e.g. the message is no longer in the session); the Hub's few English ones are
+ * put in the app's language.
+ */
+export function formatRecallErrorMessage(err: unknown, isZh: boolean): string {
+  const status = extractErrorStatus(err);
+  const raw = (err instanceof Error ? err.message : String(err ?? "")).trim();
+  const body = raw.replace(/^\d{3}\s*:\s*/, "").trim();
+  if (status === 404) {
+    return isZh
+      ? "这个对话的终端已经关闭，没有撤回"
+      : "This conversation's terminal is closed. Nothing was recalled.";
+  }
+  if (status === 503) {
+    return isZh
+      ? "电脑离线或没有及时回应，没有撤回"
+      : "The computer is offline or didn't answer. Nothing was recalled.";
+  }
+  if (/take control/i.test(body)) {
+    return isZh
+      ? "这台设备没有电脑的控制权，没有撤回"
+      : "This device doesn't control the computer. Nothing was recalled.";
+  }
+  return body || (isZh ? "撤回失败" : "Couldn't recall the message");
 }
 
 /**
@@ -562,6 +590,14 @@ export function usePrecisionTranscripts({
   const [interruptedAtByThread, setInterruptedAtByThread] = useState<
     Record<string, number>
   >({});
+  /** Threads whose machine can recall (撤回) the person's messages (`can_rewind`). */
+  const [canRewindByThread, setCanRewindByThread] = useState<
+    Record<string, boolean>
+  >({});
+  /** The message being recalled in each thread, while the request runs. */
+  const [recallingMessageIdByThread, setRecallingMessageIdByThread] = useState<
+    Record<string, string>
+  >({});
   /** Lightweight 6-message tails for working non-active threads (sidebar live activity). */
   const [backgroundTailByThread, setBackgroundTailByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
@@ -759,6 +795,12 @@ export function usePrecisionTranscripts({
         }
 
         if (sessionView) {
+          const canRewind = Boolean(sessionView.can_rewind);
+          setCanRewindByThread((prev) =>
+            Boolean(prev[thread.id]) === canRewind
+              ? prev
+              : { ...prev, [thread.id]: canRewind },
+          );
           const liveRun = sessionView.active_run ?? null;
           const currentSnap = hubSnapshotRef.current;
           if (currentSnap && liveRun) {
@@ -1635,6 +1677,88 @@ export function usePrecisionTranscripts({
     [],
   );
 
+  /**
+   * Recall (撤回) one of the person's messages: the Hub restarts the agent on its session
+   * cut just before it. On success the message and everything after it leave the
+   * transcript here too (the kept messages keep their ids, so a merge alone would keep
+   * them) and the transcript is read again from the start. Resolves with the Hub's
+   * error text when it refused.
+   */
+  const recallMessage = useCallback(
+    async (
+      thread: LocalAgentTaskRecord,
+      message: TerminalTranscriptMessage,
+    ): Promise<{ ok: true } | { ok: false; error: string } | null> => {
+      const machineId =
+        thread.machineId ||
+        (hubSnapshotRef.current?.terminals ?? []).find((t) => t.id === thread.id)
+          ?.machine_id ||
+        hubBotsRef.current.find(
+          (b) => !b.archived_at && b.terminal_id === thread.id,
+        )?.machine_id ||
+        "";
+      if (recallingMessageIdByThread[thread.id]) return null;
+      setRecallingMessageIdByThread((prev) => ({
+        ...prev,
+        [thread.id]: message.id,
+      }));
+      try {
+        const deviceId = getDeviceId();
+        if (machineId) {
+          await requestControl(machineId, deviceId).catch(() => {});
+        }
+        await rewindTerminalMessage(thread.id, message.id, message.text, deviceId);
+      } catch (err) {
+        return {
+          ok: false,
+          error: formatRecallErrorMessage(err, isZhRef.current),
+        };
+      } finally {
+        setRecallingMessageIdByThread((prev) => {
+          if (!(thread.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[thread.id];
+          return next;
+        });
+      }
+
+      setTranscriptsByThread((prev) => {
+        const current = prev[thread.id] ?? [];
+        const index = current.findIndex((m) => m.id === message.id);
+        if (index < 0) return prev;
+        const kept = current.slice(0, index);
+        const last = kept[kept.length - 1];
+        if (last) {
+          transcriptTailRef.current[thread.id] = last.id;
+        } else {
+          delete transcriptTailRef.current[thread.id];
+        }
+        return { ...prev, [thread.id]: kept };
+      });
+      fullHistoryFetchedRef.current.delete(thread.id);
+      persistOptimisticTurn(thread.id, null);
+      setPendingTurnSinceByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      setUnconfirmedTextByThread((prev) => {
+        if (!(thread.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[thread.id];
+        return next;
+      });
+      // The agent is starting again on the new session: read it once it is up
+      void pollActiveTranscript(thread, { initial: false });
+      window.setTimeout(() => {
+        void pollActiveTranscript(thread, { initial: false });
+      }, 2500);
+      return { ok: true };
+    },
+    [pollActiveTranscript, recallingMessageIdByThread],
+  );
+
   const submitQuestions = useCallback(
     async (
       thread: LocalAgentTaskRecord,
@@ -1865,6 +1989,9 @@ export function usePrecisionTranscripts({
     answeredQuestionAt,
     questionErrorByMsgId,
     queuedByThread,
+    canRewindByThread,
+    recallingMessageIdByThread,
+    recallMessage,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,
     retryLastUnconfirmed,

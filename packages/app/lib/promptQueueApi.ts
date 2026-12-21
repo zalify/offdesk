@@ -142,6 +142,32 @@ export const sendTerminalKeys = (
     ...(deviceId ? { device_id: deviceId } : {}),
   });
 
+export function buildTerminalRewindPath(terminalId: string): string {
+  return `/api/terminals/${encodeURIComponent(terminalId)}/rewind`;
+}
+
+export interface TerminalRewindResult {
+  terminal_id: string;
+  agent: string;
+  session_id: string;
+}
+
+/**
+ * Recall (撤回) one of the person's messages: the agent restarts in the same terminal on
+ * a copy of its session cut just before that message. Needs the machine's control lease.
+ */
+export const rewindTerminalMessage = (
+  terminalId: string,
+  messageId: string,
+  text: string,
+  deviceId?: string,
+) =>
+  queueRequest<TerminalRewindResult>("POST", buildTerminalRewindPath(terminalId), {
+    message_id: messageId,
+    text,
+    ...(deviceId ? { device_id: deviceId } : {}),
+  });
+
 /** Pure helper to move an item up or down by one slot and return the new id order. */
 export function moveQueueItem(
   items: readonly Pick<QueuedPromptInfo, "id">[],

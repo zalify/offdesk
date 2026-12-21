@@ -1125,6 +1125,12 @@ pub const LOCAL_SESSIONS_CAPABILITY: &str = "local-sessions-v1";
 /// (`AgentStart::fork_of`).
 pub const AGENT_FORK_CAPABILITY: &str = "agent-fork-v1";
 
+/// A node that recalls (撤回) a message the person sent to the agent in a terminal
+/// (`HubToMachine::RewindAgent`): it copies the agent's session up to just before that
+/// message under a new session id (the original file is left as it was) and restarts the
+/// agent in the same terminal on the copy. Claude Code and Codex only.
+pub const AGENT_REWIND_CAPABILITY: &str = "agent-rewind-v1";
+
 /// A node that reports live PTY dimensions (not stale startup dimensions) in
 /// `MachineToHub::ExistingTerminals` on reconnect.
 pub const LIVE_TERMINAL_SIZES_CAPABILITY: &str = "live-terminal-sizes-v1";
@@ -3248,6 +3254,21 @@ pub enum HubToMachine {
         after: Option<String>,
         limit: u32,
     },
+    /// Recall one of the person's messages in a terminal's conversation (nodes with
+    /// AGENT_REWIND_CAPABILITY): the agent restarts on a copy of its session cut just
+    /// before that message. Answered by `AgentRewound` or `AgentRewindError`; nothing
+    /// changes when the message isn't found.
+    #[serde(rename = "rewind_agent")]
+    RewindAgent {
+        request_id: String,
+        terminal_id: String,
+        /// The message's id in the transcript (`AgentMessage::id`).
+        message_id: String,
+        /// The message's text, used to check the id and to find the message when the id
+        /// no longer points at it.
+        #[serde(default)]
+        text: String,
+    },
     /// Type an answer into an agent run's terminal (nodes with AGENT_KEYS_CAPABILITY).
     #[serde(rename = "send_agent_keys")]
     SendAgentKeys {
@@ -3447,6 +3468,20 @@ pub enum MachineToHub {
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },
+    /// Reply to `HubToMachine::RewindAgent`: the agent now runs on `session_id`.
+    #[serde(rename = "agent_rewound")]
+    AgentRewound {
+        request_id: String,
+        terminal_id: String,
+        agent: RunAgent,
+        /// The new session (the cut copy) the agent was restarted on.
+        session_id: String,
+        /// The command line that resumes it, for a later wake.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resume_argv: Vec<String>,
+    },
+    #[serde(rename = "agent_rewind_error")]
+    AgentRewindError { request_id: String, error: String },
     /// Live incremental transcript push triggered by `SubscribeTranscript`.
     #[serde(rename = "agent_transcript_delta")]
     AgentTranscriptDelta {

@@ -4,8 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use crate::agent_browser_stream::{Frame, NodeAction, Params, Streams, ViewerMsg};
 
+mod agent_rewind;
 mod agent_runs;
 mod mcp_servers;
+pub use agent_rewind::{RewindError, RewindOutcome};
 pub use mcp_servers::McpServersError;
 mod bot_hibernation;
 pub use agent_runs::{AnswerError, StartError, START_TIMEOUT};
@@ -152,6 +154,8 @@ pub enum PendingResult {
     AgentBrowser(Result<serde_json::Value, String>),
     /// Node's reply to `HubToMachine::DraftTask`.
     TaskDraft(TaskDraftReply),
+    /// Node's reply to `HubToMachine::RewindAgent`.
+    AgentRewound(RewindOutcome),
 }
 
 #[derive(Debug, Clone)]
@@ -3544,6 +3548,26 @@ impl MachineManager {
                 }
             }
             MachineToHub::AgentTranscriptError { request_id, error } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Err(error));
+                }
+            }
+            MachineToHub::AgentRewound {
+                request_id,
+                agent,
+                session_id,
+                resume_argv,
+                ..
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::AgentRewound(RewindOutcome {
+                        agent,
+                        session_id,
+                        resume_argv,
+                    })));
+                }
+            }
+            MachineToHub::AgentRewindError { request_id, error } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Err(error));
                 }

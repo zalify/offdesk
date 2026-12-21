@@ -313,6 +313,13 @@ export interface PrecisionChatPaneProps {
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => Promise<boolean> | boolean | void;
   onRetrySend?: () => void;
+  /**
+   * Recall (撤回) one of the person's messages: shown on their own bubbles only when
+   * given (Claude Code and Codex terminals on a node that supports it).
+   */
+  onRecallMessage?: (message: TerminalTranscriptMessage) => void;
+  /** The message being recalled, while the request runs. */
+  recallingMessageId?: string | null;
   onSwitchModel?: (
     modelId: string,
     command: string,
@@ -399,6 +406,8 @@ export function PrecisionChatPane({
   onComposerChange,
   onSend,
   onRetrySend,
+  onRecallMessage,
+  recallingMessageId = null,
   onSwitchModel,
   onSwitchEffort,
   onRunSlashCommand,
@@ -821,6 +830,11 @@ export function PrecisionChatPane({
                 const parsedAskDelivery = cleanText
                   ? parseBotAskDeliveryMessage(cleanText)
                   : null;
+                const canRecall =
+                  Boolean(onRecallMessage) &&
+                  !msg.id.startsWith("optimistic-") &&
+                  !parsedAskDelivery &&
+                  Boolean(cleanText || paths.length > 0);
                 return (
                   <div key={msg.id} className="flex flex-col items-end gap-1">
                     {userImageMedia.length > 0 ? (
@@ -893,13 +907,39 @@ export function PrecisionChatPane({
                         />
                       </div>
                     ) : null}
-                    {timeStr ? (
-                      <span
-                        className="px-0.5 font-mono text-[11px] text-foreground-muted"
-                        title={timeTitle}
-                      >
-                        {timeStr}
-                      </span>
+                    {timeStr || canRecall ? (
+                      <div className="flex items-center gap-2">
+                        {canRecall ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            data-testid="precision-recall-message"
+                            disabled={Boolean(recallingMessageId)}
+                            title={
+                              isZh
+                                ? "撤回这条消息和之后的对话，文字放回输入框"
+                                : "Recall this message and what came after; its text goes back to the composer"
+                            }
+                            onClick={() => onRecallMessage?.(msg)}
+                          >
+                            {recallingMessageId === msg.id
+                              ? isZh
+                                ? "撤回中…"
+                                : "Recalling…"
+                              : isZh
+                                ? "撤回"
+                                : "Recall"}
+                          </Button>
+                        ) : null}
+                        {timeStr ? (
+                          <span
+                            className="px-0.5 font-mono text-[11px] text-foreground-muted"
+                            title={timeTitle}
+                          >
+                            {timeStr}
+                          </span>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 );
@@ -1074,6 +1114,8 @@ export function PrecisionChatPane({
       activeBotName,
       activeThread?.agentKind,
       activeThread?.cwd,
+      onRecallMessage,
+      recallingMessageId,
       activeThread?.title,
       answeredQuestions,
       answeredQuestionAt,
