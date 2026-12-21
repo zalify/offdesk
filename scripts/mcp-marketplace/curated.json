@@ -1,0 +1,66 @@
+{
+  "$comment": "Which official MCP Registry servers the app's MCP catalog offers, and how to file them. Name, description, address and headers come from the registry (scripts/mcp-marketplace/sync.mjs); this file adds the short name (key), category, tags and a Chinese summary, and may override a poor registry title (title) or description (en). host is the address the server must live at: a registry entry pointing anywhere else is refused.",
+  "servers": [
+    { "registry": "io.github.github/github-mcp-server", "key": "github", "host": "api.githubcopilot.com", "category": "dev", "tags": ["git", "code", "issues", "pull requests"], "zh": "GitHub 仓库、Issue、PR 和 Actions" },
+    { "registry": "com.gitlab/mcp", "key": "gitlab", "title": "GitLab", "host": "gitlab.com", "category": "dev", "tags": ["git", "code", "merge requests", "ci"], "zh": "GitLab 项目、合并请求和流水线" },
+    { "registry": "app.linear/linear", "key": "linear", "host": "mcp.linear.app", "category": "productivity", "tags": ["issues", "project management"], "zh": "Linear 任务、项目和迭代" },
+    { "registry": "com.atlassian/atlassian-mcp-server", "key": "atlassian", "title": "Atlassian", "host": "mcp.atlassian.com", "category": "productivity", "tags": ["jira", "confluence", "issues", "wiki"], "zh": "Jira 工单和 Confluence 文档" },
+    { "registry": "com.notion/mcp", "key": "notion", "title": "Notion", "host": "mcp.notion.com", "category": "productivity", "tags": ["docs", "wiki", "notes", "database"], "zh": "Notion 页面和数据库" },
+    { "registry": "com.airtable/mcp", "key": "airtable", "title": "Airtable", "host": "mcp.airtable.com", "category": "productivity", "tags": ["database", "spreadsheet"], "zh": "Airtable 表格和记录" },
+    { "registry": "com.monday/monday.com", "key": "monday", "title": "monday.com", "host": "mcp.monday.com", "category": "productivity", "tags": ["project management", "boards"], "zh": "monday.com 看板和任务" },
+    { "registry": "com.zapier/mcp", "key": "zapier", "host": "mcp.zapier.com", "category": "productivity", "tags": ["automation", "integrations"], "zh": "通过 Zapier 调用上千个应用" },
+    { "registry": "com.make/mcp-server", "key": "make", "host": "mcp.make.com", "category": "productivity", "tags": ["automation", "scenarios"], "zh": "运行 Make 自动化场景" },
+    { "registry": "ai.fireflies/fireflies", "key": "fireflies", "host": "api.fireflies.ai", "category": "productivity", "tags": ["meetings", "transcripts"], "zh": "Fireflies 会议记录和转写" },
+    { "registry": "com.egnyte/mcp-server", "key": "egnyte", "title": "Egnyte", "host": "mcp-server.egnyte.com", "category": "productivity", "tags": ["files", "storage"], "zh": "Egnyte 企业文件" },
+
+    { "registry": "io.github.getsentry/sentry-mcp", "key": "sentry", "host": "mcp.sentry.dev", "category": "observability", "tags": ["errors", "monitoring", "debugging"], "zh": "Sentry 报错、事件和性能问题" },
+    { "registry": "com.posthog/mcp", "key": "posthog", "host": "mcp.posthog.com", "category": "observability", "tags": ["analytics", "feature flags", "experiments"], "zh": "PostHog 产品分析、功能开关和实验" },
+    { "registry": "com.amplitude/mcp-server", "key": "amplitude", "host": "mcp.amplitude.com", "category": "observability", "tags": ["analytics", "charts"], "zh": "Amplitude 产品分析图表" },
+    { "registry": "io.github.PagerDuty/pagerduty-mcp", "key": "pagerduty", "host": "mcp.pagerduty.com", "category": "observability", "tags": ["incidents", "on-call"], "zh": "PagerDuty 事故和值班" },
+    { "registry": "io.honeycomb/mcp", "key": "honeycomb", "host": "mcp.honeycomb.io", "category": "observability", "tags": ["tracing", "monitoring"], "zh": "Honeycomb 链路追踪和查询" },
+    { "registry": "io.github.grafana/mcp-grafana", "key": "grafana", "host": "mcp.grafana.com", "category": "observability", "tags": ["dashboards", "monitoring", "metrics"], "zh": "Grafana 看板、指标和告警" },
+
+    { "registry": "io.github.buildkite/buildkite-mcp-server", "key": "buildkite", "title": "Buildkite", "host": "mcp.buildkite.com", "category": "dev", "tags": ["ci", "builds"], "zh": "Buildkite 构建和流水线" },
+    { "registry": "com.circleci/mcp", "key": "circleci", "host": "mcp.circleci.com", "category": "dev", "tags": ["ci", "builds"], "zh": "CircleCI 构建失败排查" },
+    { "registry": "com.postman/postman-mcp-server", "key": "postman", "title": "Postman", "host": "mcp.postman.com", "category": "dev", "tags": ["api", "collections", "testing"], "zh": "Postman 接口集合和测试" },
+    { "registry": "dev.jam/jam", "key": "jam", "host": "mcp.jam.dev", "category": "dev", "tags": ["bug reports", "debugging"], "zh": "Jam 录屏 Bug 报告" },
+
+    { "registry": "io.github.upstash/context7", "key": "context7", "host": "mcp.context7.com", "category": "docs", "tags": ["documentation", "libraries", "code"], "zh": "各种开源库的最新文档和示例" },
+    { "registry": "com.microsoft/microsoft-learn-mcp", "key": "microsoft-learn", "title": "Microsoft Learn", "host": "learn.microsoft.com", "category": "docs", "tags": ["documentation", "azure", "dotnet"], "zh": "微软官方文档（Azure、.NET 等）" },
+    { "registry": "com.cloudflare.mcp/mcp", "key": "cloudflare-docs", "title": "Cloudflare Docs", "en": "Search Cloudflare's documentation: Workers, Pages, R2, D1, Zero Trust and more", "host": "docs.mcp.cloudflare.com", "category": "docs", "tags": ["documentation", "cloudflare", "workers"], "zh": "Cloudflare 官方文档" },
+    { "registry": "co.huggingface/hf-mcp-server", "key": "huggingface", "host": "huggingface.co", "category": "docs", "tags": ["models", "datasets", "ai"], "zh": "Hugging Face 模型、数据集和 Spaces" },
+
+    { "registry": "com.vercel/vercel-mcp", "key": "vercel", "title": "Vercel", "host": "mcp.vercel.com", "category": "cloud", "tags": ["deploy", "hosting", "logs"], "zh": "Vercel 项目、部署和日志" },
+    { "registry": "com.supabase/mcp", "key": "supabase", "host": "mcp.supabase.com", "category": "cloud", "tags": ["database", "postgres", "auth"], "zh": "Supabase 数据库、迁移和边缘函数" },
+    { "registry": "com.neon/mcp", "key": "neon", "host": "mcp.neon.tech", "category": "cloud", "tags": ["database", "postgres"], "zh": "Neon Postgres 数据库和分支" },
+    { "registry": "com.digitalocean/mcp", "key": "digitalocean", "host": "mcp.digitalocean.com", "category": "cloud", "tags": ["hosting", "servers", "deploy"], "zh": "DigitalOcean 云服务器和应用" },
+    { "registry": "com.railway/mcp", "key": "railway", "title": "Railway", "host": "mcp.railway.com", "category": "cloud", "tags": ["deploy", "hosting"], "zh": "Railway 项目和部署" },
+    { "registry": "io.fly/fly-mcp", "key": "fly", "title": "Fly.io", "host": "mcp.fly.io", "category": "cloud", "tags": ["deploy", "hosting"], "zh": "Fly.io 应用和机器" },
+    { "registry": "com.clerk/mcp", "key": "clerk", "host": "mcp.clerk.com", "category": "cloud", "tags": ["auth", "users"], "zh": "Clerk 登录和用户管理" },
+    { "registry": "com.workos/mcp", "key": "workos", "host": "mcp.workos.com", "category": "cloud", "tags": ["auth", "sso"], "zh": "WorkOS 单点登录和用户管理" },
+    { "registry": "io.sanity.www/mcp", "key": "sanity", "host": "mcp.sanity.io", "category": "cloud", "tags": ["cms", "content"], "zh": "Sanity 内容管理" },
+
+    { "registry": "com.figma.mcp/mcp", "key": "figma", "title": "Figma", "host": "mcp.figma.com", "category": "design", "tags": ["design", "ui", "prototypes"], "zh": "Figma 设计稿转代码" },
+    { "registry": "com.canva.mcp/mcp", "key": "canva", "title": "Canva", "host": "mcp.canva.com", "category": "design", "tags": ["design", "graphics", "presentations"], "zh": "Canva 设计和导出" },
+    { "registry": "com.webflow/mcp", "key": "webflow", "title": "Webflow", "host": "mcp.webflow.com", "category": "design", "tags": ["website", "cms"], "zh": "Webflow 网站和 CMS" },
+    { "registry": "app.lucid.mcp/lucid", "key": "lucid", "host": "mcp.lucid.app", "category": "design", "tags": ["diagrams", "whiteboard"], "zh": "Lucid 流程图和白板" },
+    { "registry": "com.kapwing/kapwing", "key": "kapwing", "host": "www.kapwing.com", "category": "media", "tags": ["video", "editing"], "zh": "Kapwing 视频剪辑" },
+    { "registry": "io.elevenlabs/mcp", "key": "elevenlabs", "host": "api.us.elevenlabs.io", "category": "media", "tags": ["voice", "speech", "audio"], "zh": "ElevenLabs 配音和语音合成" },
+    { "registry": "com.mux/mcp", "key": "mux", "title": "Mux", "host": "mcp.mux.com", "category": "media", "tags": ["video", "streaming"], "zh": "Mux 视频上传和播放" },
+
+    { "registry": "com.stripe/mcp", "key": "stripe", "title": "Stripe", "host": "mcp.stripe.com", "category": "commerce", "tags": ["payments", "billing", "subscriptions"], "zh": "Stripe 收款、订阅和账单" },
+    { "registry": "com.paypal.mcp/mcp", "key": "paypal", "title": "PayPal", "host": "mcp.paypal.com", "category": "commerce", "tags": ["payments", "invoices"], "zh": "PayPal 收款和发票" },
+    { "registry": "com.close/close-mcp", "key": "close", "title": "Close", "host": "mcp.close.com", "category": "commerce", "tags": ["crm", "sales"], "zh": "Close CRM 客户和销售线索" },
+    { "registry": "com.resend/mcp", "key": "resend", "host": "mcp.resend.com", "category": "commerce", "tags": ["email", "sending"], "zh": "Resend 发送邮件" },
+    { "registry": "com.bitly/mcp", "key": "bitly", "host": "api-ssl.bitly.com", "category": "commerce", "tags": ["links", "marketing"], "zh": "Bitly 短链接和点击数据" },
+    { "registry": "com.ahrefs/mcp", "key": "ahrefs", "host": "api.ahrefs.com", "category": "commerce", "tags": ["seo", "marketing", "keywords"], "zh": "Ahrefs SEO 关键词和外链" },
+    { "registry": "ai.financialdatasets/mcp", "key": "financial-datasets", "host": "mcp.financialdatasets.ai", "category": "commerce", "tags": ["finance", "stocks", "market data"], "zh": "股票行情和财报数据" },
+
+    { "registry": "ai.exa/exa", "key": "exa", "host": "mcp.exa.ai", "category": "web", "tags": ["search", "web"], "zh": "Exa 网页搜索" },
+    { "registry": "io.github.firecrawl/firecrawl-mcp-server", "key": "firecrawl", "title": "Firecrawl", "host": "mcp.firecrawl.dev", "category": "web", "tags": ["scraping", "crawl", "web"], "zh": "Firecrawl 网页抓取和爬取" },
+    { "registry": "com.apify/apify-mcp-server", "key": "apify", "host": "mcp.apify.com", "category": "web", "tags": ["scraping", "automation", "web"], "zh": "Apify 爬虫和数据采集" },
+    { "registry": "com.zyte/mcp", "key": "zyte", "title": "Zyte", "host": "mcp.zyte.com", "category": "web", "tags": ["scraping", "web"], "zh": "Zyte 网页数据提取" },
+    { "registry": "dev.steel/mcp-server", "key": "steel", "title": "Steel", "host": "mcp.steel.dev", "category": "web", "tags": ["browser", "automation"], "zh": "Steel 云端浏览器" },
+    { "registry": "io.browserless/mcp", "key": "browserless", "host": "mcp.browserless.io", "category": "web", "tags": ["browser", "automation", "scraping"], "zh": "Browserless 云端浏览器" }
+  ]
+}

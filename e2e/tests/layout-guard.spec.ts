@@ -269,7 +269,7 @@ async function setupApiMocks(page: Page) {
               { name: "mogiu-staff", transport: "http", url: "https://api.mogiu.com/api/v1/backoffice/mcp", header_keys: ["Authorization"], enabled: true, health: "needs_auth" },
             ],
           },
-          { agent: "codex", installed: true, servers: [{ name: "pencil", transport: "stdio", command: "pencil", enabled: false }] },
+          { agent: "codex", installed: true, servers: [{ name: "linear", transport: "http", url: "https://mcp.linear.app/mcp", enabled: false }] },
         ],
       });
     }
@@ -623,6 +623,25 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
       await page.keyboard.press("Escape");
       await page.waitForTimeout(300);
+      // Adding from the catalog: chips that scroll, rows with an added server and a search
+      await page.locator('[data-testid="precision-mcp-add"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-catalog"]')).toBeVisible();
+      // Codex has Linear already: the row offers Claude Code only
+      await expect(page.locator('[data-testid="precision-mcp-catalog-add-linear"]')).toContainText("Claude Code");
+      await page.waitForTimeout(300);
+      allFindings.push(...(await auditLayout(page, "phone/computer-mcp-catalog")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-catalog.png") });
+      }
+      await page.locator('[data-testid="precision-mcp-catalog-search"]').first().fill("数据库");
+      await expect(page.locator('[data-testid="precision-mcp-catalog-supabase"]')).toBeVisible();
+      await expect(page.locator('[data-testid="precision-mcp-catalog-github"]')).toHaveCount(0);
+      allFindings.push(...(await auditLayout(page, "phone/computer-mcp-catalog-search")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-catalog-search.png") });
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
       await page.locator('[data-testid="computer-section-files"]').first().click();
       await page.waitForTimeout(300);
     }
@@ -708,6 +727,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings-mcp-add.png") });
       }
+      await page.locator('[data-testid="precision-mcp-add-mode-custom"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-name"]')).toBeVisible();
+      allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-add-custom")));
       await page.keyboard.press("Escape");
       await page.waitForTimeout(300);
     }

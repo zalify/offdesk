@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   Braces,
+  Check,
   KeyRound,
   Pencil,
   Plus,
@@ -30,6 +31,8 @@ import {
   NoticeBanner,
   SegmentedControl,
   SegmentedControlItem,
+  ActionChip,
+  SearchInput,
   Select,
   SelectItem,
   SelectPopup,
@@ -65,6 +68,18 @@ import {
   type McpServerUpdate,
   type McpTransport,
 } from "@/lib/mcpServersApi";
+import {
+  MCP_CATALOG,
+  MCP_CATALOG_CATEGORIES,
+  mcpCatalogAddedTo,
+  mcpCatalogCategoryLabel,
+  mcpCatalogHeaderTemplate,
+  mcpCatalogNeedsKey,
+  mcpCatalogSpec,
+  searchMcpCatalog,
+  type McpCatalogCategory,
+  type McpCatalogEntry,
+} from "@/lib/mcpMarketplace";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
@@ -322,7 +337,12 @@ export function PrecisionMcpServersView({
         isZh={isZh}
         open={adding}
         installed={installed}
+        configured={snapshot?.agents ?? []}
         onClose={() => setAdding(false)}
+        onSignIn={(name) => {
+          setAdding(false);
+          setSigningIn({ name, fresh: false });
+        }}
         onAdd={async (agents, name, spec) => {
           let last: McpServersSnapshot | null = null;
           const failed: string[] = [];
@@ -793,15 +813,22 @@ function AddMcpServerDialog({
   isZh,
   open,
   installed,
+  configured,
   onClose,
+  onSignIn,
   onAdd,
 }: {
   isZh: boolean;
   open: boolean;
   installed: McpAgent[];
+  /** The machine's servers now, to mark catalog entries already added. */
+  configured: readonly McpAgentServers[];
   onClose: () => void;
+  /** Close and sign Claude Code in to a server just added from the catalog. */
+  onSignIn: (name: string) => void;
   onAdd: (agents: McpAgent[], name: string, spec: McpServerSpec) => Promise<void>;
 }) {
+  const [mode, setMode] = useState<"catalog" | "custom">("catalog");
   const [choice, setChoice] = useState<AgentChoice>("claude");
   const [name, setName] = useState("");
   const [transport, setTransport] = useState<McpTransport>("stdio");
@@ -815,6 +842,7 @@ function AddMcpServerDialog({
   const [error, setError] = useState<string | null>(null);
 
   useDialogOpenInit(open, open ? "add" : null, () => {
+    setMode("catalog");
     setChoice(installed.length > 1 ? "both" : (installed[0] ?? "claude"));
     setName("");
     setTransport("stdio");
@@ -830,6 +858,17 @@ function AddMcpServerDialog({
 
   const agents: McpAgent[] = choice === "both" ? ["claude", "codex"] : [choice];
   const codexPicked = agents.includes("codex");
+
+  /** A server that needs a key: fill the form with it and let the key be typed. */
+  const prefill = (entry: McpCatalogEntry) => {
+    setName(entry.key);
+    setTransport(entry.transport);
+    setUrl(entry.url);
+    setHeadersText(mcpCatalogHeaderTemplate(entry));
+    setJsonOpen(false);
+    setError(null);
+    setMode("custom");
+  };
 
   const built = useMemo((): { spec?: McpServerSpec; problem?: string } => {
     if (!MCP_SERVER_NAME_RE.test(name.trim())) {
@@ -932,7 +971,33 @@ function AddMcpServerDialog({
           </Field>
         ) : null}
 
-        {jsonOpen ? (
+        <SegmentedControl
+          aria-label={isZh ? "添加方式" : "How to add"}
+          className="grid w-full grid-cols-2"
+        >
+          {(["catalog", "custom"] as const).map((m) => (
+            <SegmentedControlItem
+              key={m}
+              aria-pressed={mode === m}
+              onClick={() => setMode(m)}
+              className="w-full justify-center"
+              data-testid={`precision-mcp-add-mode-${m}`}
+            >
+              {m === "catalog" ? (isZh ? "从目录选" : "Catalog") : isZh ? "手动填写" : "Custom"}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+
+        {mode === "catalog" ? (
+          <McpCatalogPicker
+            isZh={isZh}
+            agents={agents}
+            configured={configured}
+            onAdd={onAdd}
+            onPrefill={prefill}
+            onSignIn={onSignIn}
+          />
+        ) : jsonOpen ? (
           <Field
             label={isZh ? "粘贴 JSON 配置" : "Paste JSON config"}
             hint={isZh ? "服务说明里的 mcpServers 片段" : "The mcpServers snippet from the server's README"}
@@ -1059,7 +1124,7 @@ function AddMcpServerDialog({
           </>
         )}
 
-        {error ? (
+        {mode === "catalog" ? null : error ? (
           <div className="text-xs whitespace-pre-line text-destructive" role="alert">
             {error}
           </div>
@@ -1068,20 +1133,199 @@ function AddMcpServerDialog({
         ) : null}
       </DialogBody>
       <DialogFooter>
-        <Button size="sm" variant="outline" disabled={saving} onClick={onClose}>
-          {isZh ? "取消" : "Cancel"}
-        </Button>
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={saving || jsonOpen || !built.spec}
-          onClick={() => void submit()}
-          data-testid="precision-mcp-add-confirm"
-        >
-          {saving ? <Spinner className="size-3.5" /> : null}
-          {isZh ? "添加" : "Add"}
-        </Button>
+        {mode === "catalog" ? (
+          <Button size="sm" variant="outline" onClick={onClose} data-testid="precision-mcp-add-done">
+            {isZh ? "完成" : "Done"}
+          </Button>
+        ) : (
+          <>
+            <Button size="sm" variant="outline" disabled={saving} onClick={onClose}>
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={saving || jsonOpen || !built.spec}
+              onClick={() => void submit()}
+              data-testid="precision-mcp-add-confirm"
+            >
+              {saving ? <Spinner className="size-3.5" /> : null}
+              {isZh ? "添加" : "Add"}
+            </Button>
+          </>
+        )}
       </DialogFooter>
     </Dialog>
+  );
+}
+
+/** The status line under a catalog entry's buttons. */
+type CatalogRowState = { key: string; adding: boolean; error?: string };
+
+/**
+ * 从目录选: hosted MCP servers from the official MCP Registry (lib/mcpMarketplace.ts),
+ * searched by name, description, tag or category. One tap adds a server to the picked
+ * agents; a server that needs a key fills the form instead, and an OAuth server added
+ * to Claude Code offers its sign-in right there.
+ */
+function McpCatalogPicker({
+  isZh,
+  agents,
+  configured,
+  onAdd,
+  onPrefill,
+  onSignIn,
+}: {
+  isZh: boolean;
+  agents: McpAgent[];
+  configured: readonly McpAgentServers[];
+  onAdd: (agents: McpAgent[], name: string, spec: McpServerSpec) => Promise<void>;
+  onPrefill: (entry: McpCatalogEntry) => void;
+  onSignIn: (name: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<McpCatalogCategory | null>(null);
+  const [row, setRow] = useState<CatalogRowState | null>(null);
+  const results = useMemo(() => searchMcpCatalog(query, category), [query, category]);
+
+  const add = async (entry: McpCatalogEntry, missing: McpAgent[]) => {
+    if (mcpCatalogNeedsKey(entry)) {
+      onPrefill(entry);
+      return;
+    }
+    setRow({ key: entry.key, adding: true });
+    try {
+      await onAdd(missing, entry.key, mcpCatalogSpec(entry));
+      setRow(null);
+    } catch (err) {
+      setRow({
+        key: entry.key,
+        adding: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5" data-testid="precision-mcp-catalog">
+      <SearchInput
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder={isZh ? "搜索名称、用途或标签，如 GitHub、数据库、支付" : "Search by name, use or tag: GitHub, database, payments"}
+        aria-label={isZh ? "搜索 MCP 服务" : "Search MCP servers"}
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        data-testid="precision-mcp-catalog-search"
+      />
+      <div className="-mx-1 flex gap-1.5 overflow-x-auto overflow-y-hidden px-1 py-0.5">
+        {[null, ...MCP_CATALOG_CATEGORIES].map((c) => (
+          <ActionChip
+            key={c ?? "all"}
+            active={category === c}
+            onClick={() => setCategory(c)}
+            className="h-7 shrink-0 px-2.5"
+          >
+            {c ? mcpCatalogCategoryLabel(c, isZh) : isZh ? "全部" : "All"}
+          </ActionChip>
+        ))}
+      </div>
+      <div className="rounded-lg border border-border/60">
+        {results.length === 0 ? (
+          <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+            {isZh ? "没找到，试试别的词，或切到「手动填写」" : "Nothing found. Try another word, or add it by hand under Custom"}
+          </div>
+        ) : null}
+        {results.map((entry, i) => {
+          const addedTo = mcpCatalogAddedTo(entry, configured);
+          // Codex takes HTTP only
+          const usable = agents.filter((a) => entry.transport === "http" || a !== "codex");
+          const missing = usable.filter((a) => !addedTo.includes(a));
+          const state = row?.key === entry.key ? row : null;
+          const canSignIn =
+            entry.auth === "oauth" && addedTo.includes("claude") && agents.includes("claude");
+          return (
+            <div
+              key={entry.key}
+              className={cn("flex items-start gap-3 px-3 py-2.5", i > 0 && "border-t border-border/60")}
+              data-testid={`precision-mcp-catalog-${entry.key}`}
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-medium text-foreground">{entry.title}</span>
+                  {mcpCatalogNeedsKey(entry) ? (
+                    <Badge size="sm" variant="outline">
+                      {isZh ? "需要密钥" : "API key"}
+                    </Badge>
+                  ) : entry.auth === "none" ? (
+                    <Badge size="sm" variant="outline">
+                      {isZh ? "免登录" : "No sign-in"}
+                    </Badge>
+                  ) : null}
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {isZh && entry.descriptionZh ? entry.descriptionZh : entry.description}
+                </span>
+                <span className="truncate font-mono text-[11px] text-muted-foreground/80">
+                  {mcpUrlHost(entry.url)}
+                </span>
+                {addedTo.length > 0 && missing.length > 0 ? (
+                  <span className="text-xs text-success-foreground">
+                    {isZh ? "已加给 " : "Added to "}
+                    {addedTo.map((a) => AGENT_LABEL[a]).join(isZh ? "、" : ", ")}
+                  </span>
+                ) : null}
+                {state?.error ? (
+                  <span className="text-xs whitespace-pre-line text-destructive" role="alert">
+                    {state.error}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-1.5">
+                {missing.length === 0 ? (
+                  <Badge size="sm" variant="success" data-testid={`precision-mcp-catalog-added-${entry.key}`}>
+                    <Check className="size-3" />
+                    {isZh ? "已添加" : "Added"}
+                  </Badge>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={state?.adding || row?.adding}
+                    onClick={() => void add(entry, missing)}
+                    data-testid={`precision-mcp-catalog-add-${entry.key}`}
+                  >
+                    {state?.adding ? <Spinner className="size-3" /> : <Plus />}
+                    {addedTo.length > 0 && missing.length === 1
+                      ? isZh
+                        ? `加给 ${AGENT_LABEL[missing[0]!]}`
+                        : `Add to ${AGENT_LABEL[missing[0]!]}`
+                      : isZh
+                        ? "添加"
+                        : "Add"}
+                  </Button>
+                )}
+                {canSignIn ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onSignIn(entry.key)}
+                    data-testid={`precision-mcp-catalog-login-${entry.key}`}
+                  >
+                    <KeyRound />
+                    {isZh ? "登录授权" : "Sign in"}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="m-0 text-[11.5px] leading-relaxed text-muted-foreground">
+        {isZh
+          ? `${MCP_CATALOG.servers.length} 个服务方官方托管的服务，数据来自官方 MCP Registry（${MCP_CATALOG.syncedAt} 同步）。`
+          : `${MCP_CATALOG.servers.length} servers hosted by their own makers. This data comes from the Official MCP Registry (synced ${MCP_CATALOG.syncedAt}).`}
+      </p>
+    </div>
   );
 }
