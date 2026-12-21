@@ -511,6 +511,31 @@ impl PtyManager {
         }
     }
 
+    /// Wait until the terminal's shell has drawn something: its prompt. Typed
+    /// input before then may never reach it (PowerShell). Gives up quietly.
+    #[cfg(windows)]
+    pub fn wait_for_shell_prompt(&self, id: &str, timeout: std::time::Duration) {
+        let started = std::time::Instant::now();
+        let mut last = String::new();
+        let mut steady = 0;
+        while started.elapsed() < timeout {
+            let screen = crate::pty_daemon::capture_screen(id).unwrap_or_default();
+            let text = screen.trim().to_string();
+            // A prompt that has stopped changing for half a second
+            if !text.is_empty() && text == last {
+                steady += 1;
+                if (steady >= 2 && text.ends_with('>')) || steady >= 4 {
+                    return;
+                }
+            } else {
+                steady = 0;
+            }
+            last = text;
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        tracing::warn!(terminal_id = id, "no shell prompt after {timeout:?}; typing anyway");
+    }
+
     /// Send a string to the terminal as if the user typed it. Used to
     /// replay startup_command after terminal creation. Goes through
     /// `tmux send-keys`, so we don't need a long-lived PTY here.

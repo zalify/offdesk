@@ -178,6 +178,12 @@ def main():
         hub_log.close()
         node_log.close()
         if not ok:
+            print("----- terminal screens")
+            try:
+                print(subprocess.run([NODE, "screens"], env=env, capture_output=True,
+                                     text=True, errors="replace", timeout=30).stdout)
+            except Exception as error:  # diagnostics only
+                print(f"(no screens: {error})")
             for name in ("hub.log", "node.log", "agent-trace.txt"):
                 if not os.path.exists(os.path.join(work, name)):
                     print(f"----- {name}: none")

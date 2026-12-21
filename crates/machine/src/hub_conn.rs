@@ -1094,6 +1094,17 @@ async fn handle_hub_message(
                             let tid = terminal_id.clone();
                             tokio::spawn(async move {
                                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                                // PowerShell takes seconds to start on a cold
+                                // PC, and what is typed before its prompt is lost
+                                #[cfg(windows)]
+                                {
+                                    let pty = pty_clone.clone();
+                                    let id = tid.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        pty.wait_for_shell_prompt(&id, std::time::Duration::from_secs(30))
+                                    })
+                                    .await;
+                                }
                                 let cmd_with_cr = format!("{}\r", cmd);
                                 let _ = pty_clone.write_to_terminal(&tid, cmd_with_cr.as_bytes());
                             });
