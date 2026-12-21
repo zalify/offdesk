@@ -929,7 +929,13 @@ impl MachineManager {
             run_id: uuid::Uuid::new_v4().to_string(),
             agent: start.agent,
             prompt: AgentStart::normalize_prompt(start.prompt.as_deref().unwrap_or("")).map_err(bad)?,
-            permission_mode: start.permission_mode,
+            permission_mode: if start.sandbox.is_some() {
+                start.permission_mode
+            } else {
+                start
+                    .permission_mode
+                    .or(Some(offdesk_protocol::AgentPermissionMode::Auto))
+            },
             external_ref: AgentStart::normalize_label(start.external_ref.as_deref().unwrap_or(""))
                 .map_err(bad)?,
             allowed_dirs,

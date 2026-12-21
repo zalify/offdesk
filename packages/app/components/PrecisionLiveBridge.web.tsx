@@ -1268,6 +1268,7 @@ export function PrecisionLiveBridge({
       label: name,
       device_id: deviceId,
       bot: true,
+      permission_mode: "auto",
     });
     const createdBot = await adoptTerminalBot({
       terminal_id: started.terminal.id,
@@ -2070,6 +2071,7 @@ export function PrecisionLiveBridge({
           label: nextTitle,
           prompt: handoff.prompt,
           device_id: deviceId,
+          permission_mode: "auto",
         });
         const term = started.terminal;
         const run = started.run;
@@ -2243,6 +2245,7 @@ export function PrecisionLiveBridge({
           label,
           prompt: seed,
           device_id: deviceId,
+          permission_mode: "auto",
         });
       }
 

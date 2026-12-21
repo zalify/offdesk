@@ -1321,6 +1321,7 @@ export function usePrecisionHubState({
         label: payload.asAgent?.name || payload.label,
         device_id: deviceId,
         bot: Boolean(payload.asAgent),
+        permission_mode: "auto",
         worktree: payload.worktree,
         model: payload.model,
         effort: payload.effort,
@@ -1476,6 +1477,7 @@ export function usePrecisionHubState({
         external_ref: externalRef,
         device_id: deviceId,
         bot: true,
+        permission_mode: "auto",
       });
 
       const term = started.terminal;
