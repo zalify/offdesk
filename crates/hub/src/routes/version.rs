@@ -576,7 +576,7 @@ mod tests {
     fn the_hub_is_behind_only_when_a_newer_release_is_known() {
         assert!(!hub_version(None).update_available);
         assert!(!hub_version(Some(HUB_VERSION.to_string())).update_available);
-        assert!(hub_version(Some("999.0.0".to_string())).update_available);
+        assert!(hub_version(Some("9999.0.0".to_string())).update_available);
     }
 
     #[test]

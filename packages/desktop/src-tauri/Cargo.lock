@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-protocol"
-version = "0.56.3"
+version = "2026.1221.0"
 dependencies = [
  "bytes",
  "dirs 5.0.1",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-secure"
-version = "0.56.3"
+version = "2026.1221.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
