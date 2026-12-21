@@ -94,6 +94,8 @@ import {
   type PrecisionRelayStatus,
   type PrecisionStageTab,
   type SidebarThreadViewMode,
+  effectiveStageTab,
+  visibleStageTabs,
 } from "./PrecisionDesktopShell.web";
 import {
   ActionChip,
@@ -740,8 +742,11 @@ export function PrecisionMobileShell({
     }
   };
 
+  const hasStageProfile = Boolean(activeAgent && renderAgentDossier);
+  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile);
+
   const renderStageBody = () => {
-    switch (activeStageTab) {
+    switch (shownStageTab) {
       case "agent":
         return activeAgent && renderAgentDossier
           ? renderAgentDossier({ agent: activeAgent, activeThread })
@@ -759,15 +764,15 @@ export function PrecisionMobileShell({
     }
   };
 
-  const stageTabs: { id: PrecisionStageTab; label: string }[] = [
-    ...(activeAgent && renderAgentDossier
-      ? [{ id: "agent" as const, label: isZh ? "档案" : "Profile" }]
-      : []),
-    { id: "task", label: isZh ? "任务" : "Task" },
-    { id: "doc", label: isZh ? "产出" : "Artifacts" },
-    { id: "files", label: isZh ? "文件" : "Files" },
-    { id: "terminal", label: isZh ? "终端" : "Terminal" },
-  ];
+  const stageTabLabels: Partial<Record<PrecisionStageTab, string>> = {
+    agent: isZh ? "档案" : "Profile",
+    task: isZh ? "任务" : "Task",
+    files: isZh ? "文件" : "Files",
+    terminal: isZh ? "终端" : "Terminal",
+  };
+  const stageTabs = visibleStageTabs(shownStageTab, hasStageProfile).map(
+    (id) => ({ id, label: stageTabLabels[id] ?? id }),
+  );
 
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
@@ -2043,7 +2048,7 @@ export function PrecisionMobileShell({
                 })()}
                 {renderChat?.({
                   activeThread,
-                  activeStageTab,
+                  activeStageTab: shownStageTab,
                   onSelectStageTab: handleOpenStageTab,
                   stageOpen: foldableStageOpen,
                   onToggleStage: () => setFoldableStageOpen((prev) => !prev),
@@ -2057,7 +2062,7 @@ export function PrecisionMobileShell({
                 >
                   <div className="box-border flex h-12 shrink-0 items-center justify-between gap-1 bg-transparent px-3">
                     <Tabs
-                      value={activeStageTab}
+                      value={shownStageTab}
                       onValueChange={(val) =>
                         setActiveStageTab(val as PrecisionStageTab)
                       }
@@ -2511,7 +2516,7 @@ export function PrecisionMobileShell({
         ) : showingConversation
           ? renderChat?.({
               activeThread,
-              activeStageTab,
+              activeStageTab: shownStageTab,
               onSelectStageTab: handleOpenStageTab,
               stageOpen: false,
               onToggleStage: () => setStageSheetOpen(true),
@@ -2595,7 +2600,7 @@ export function PrecisionMobileShell({
         >
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3">
               <Tabs
-                value={activeStageTab}
+                value={shownStageTab}
                 onValueChange={(val) =>
                   setActiveStageTab(val as PrecisionStageTab)
                 }

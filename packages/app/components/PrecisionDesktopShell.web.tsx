@@ -145,6 +145,39 @@ export const PRECISION_STAGE_TABS: readonly {
   { id: "terminal", labelKey: "stage.terminal" },
 ] as const;
 
+/**
+ * The conversation stage's Artifacts / Task / Files panels aren't tied to the conversation
+ * yet, so the tab bar hides them: it always offers Profile (when there's an AI member) and
+ * Terminal. Task and Files still open from links in the chat (a task ref, a file path); while
+ * one of them is showing, its tab is listed so you can see where you are.
+ */
+const LINK_OPENED_STAGE_TABS: ReadonlySet<PrecisionStageTab> = new Set([
+  "task",
+  "files",
+]);
+
+/** The tab the stage actually shows: hidden panels (Artifacts, Canvas) fall back to Profile or Terminal. */
+export function effectiveStageTab(
+  tab: PrecisionStageTab,
+  hasProfile: boolean,
+): PrecisionStageTab {
+  if (tab === "agent") return hasProfile ? "agent" : "terminal";
+  if (tab === "doc" || tab === "canvas") return hasProfile ? "agent" : "terminal";
+  return tab;
+}
+
+/** Tabs listed in the stage's tab bar, in order, for the tab it shows. */
+export function visibleStageTabs(
+  shown: PrecisionStageTab,
+  hasProfile: boolean,
+): PrecisionStageTab[] {
+  const tabs: PrecisionStageTab[] = [];
+  if (hasProfile) tabs.push("agent");
+  if (LINK_OPENED_STAGE_TABS.has(shown)) tabs.push(shown);
+  tabs.push("terminal");
+  return tabs;
+}
+
 export function createPrecisionShellState(
   initial?: Partial<PrecisionDesktopShellState>,
 ): PrecisionDesktopShellState {
@@ -869,6 +902,8 @@ export function PrecisionDesktopShell({
       resolveThreadAgent(activeThread, agentByTerminalId, agents, selectedAgentId),
     [activeThread, agentByTerminalId, agents, selectedAgentId],
   );
+  const hasStageProfile = Boolean(activeAgent && renderAgentDossier);
+  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile);
 
   const workspaceAgent = useMemo(() => {
     if (selectedAgentRecord) return selectedAgentRecord;
@@ -1179,7 +1214,7 @@ export function PrecisionDesktopShell({
   const isMacTauri = tauriDesktop && detectOS() === "macos";
 
   const renderStageContent = () => {
-    switch (activeStageTab) {
+    switch (shownStageTab) {
       case "agent":
         return activeAgent && renderAgentDossier ? (
           renderAgentDossier({ agent: activeAgent, activeThread })
@@ -1236,7 +1271,7 @@ export function PrecisionDesktopShell({
       )}
       data-testid="precision-desktop-shell"
       data-active-nav={activeNav}
-      data-active-stage={activeStageTab}
+      data-active-stage={shownStageTab}
     >
       <PrecisionSidebar
         tauriDesktop={tauriDesktop}
@@ -1563,7 +1598,7 @@ export function PrecisionDesktopShell({
               {renderChat ? (
                 renderChat({
                   activeThread,
-                  activeStageTab,
+                  activeStageTab: shownStageTab,
                   onSelectStageTab: handleSelectStageTab,
                   stageOpen,
                   onToggleStage: handleToggleStage,
@@ -1621,7 +1656,7 @@ export function PrecisionDesktopShell({
                   data-tauri-drag-region={tauriDesktop ? true : undefined}
                 >
                   <Tabs
-                    value={activeStageTab}
+                    value={shownStageTab}
                     onValueChange={(val) =>
                       handleSelectStageTab(val as PrecisionStageTab)
                     }
@@ -1632,28 +1667,26 @@ export function PrecisionDesktopShell({
                       aria-label="Live stage views"
                       style={noDragRegionStyle}
                     >
-                      {activeAgent && renderAgentDossier ? (
-                        <TabsTab
-                          key="agent"
-                          value="agent"
-                          style={noDragRegionStyle}
-                          data-testid="precision-stage-tab-agent"
-                          className="h-7 px-[11px] text-[13px]"
-                        >
-                          {isZh ? "档案" : "Profile"}
-                        </TabsTab>
-                      ) : null}
-                      {PRECISION_STAGE_TABS.map(({ id, labelKey }) => (
-                        <TabsTab
-                          key={id}
-                          value={id}
-                          style={noDragRegionStyle}
-                          data-testid={`precision-stage-tab-${id}`}
-                          className="h-7 px-[11px] text-[13px]"
-                        >
-                          {t(labelKey)}
-                        </TabsTab>
-                      ))}
+                      {visibleStageTabs(shownStageTab, hasStageProfile).map(
+                        (id) => (
+                          <TabsTab
+                            key={id}
+                            value={id}
+                            style={noDragRegionStyle}
+                            data-testid={`precision-stage-tab-${id}`}
+                            className="h-7 px-[11px] text-[13px]"
+                          >
+                            {id === "agent"
+                              ? isZh
+                                ? "档案"
+                                : "Profile"
+                              : t(
+                                  PRECISION_STAGE_TABS.find((tab) => tab.id === id)
+                                    ?.labelKey ?? "stage.terminal",
+                                )}
+                          </TabsTab>
+                        ),
+                      )}
                     </TabsList>
                   </Tabs>
                   <div
@@ -1714,7 +1747,7 @@ export function PrecisionDesktopShell({
                 <div
                   className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]"
                   role="tabpanel"
-                  data-testid={`precision-stage-panel-${activeStageTab}`}
+                  data-testid={`precision-stage-panel-${shownStageTab}`}
                 >
                   {renderStageContent()}
                 </div>

@@ -537,8 +537,8 @@ export function PrecisionLiveChatHeader({
                 aria-label={isZh ? "展开右侧工具面板" : "Open stage panel"}
                 title={
                   isZh
-                    ? "展开 产出 / 任务 / 文件 / 终端"
-                    : "Open Artifacts / Tasks / Files / Terminal"
+                    ? "展开 档案 / 终端"
+                    : "Open Profile / Terminal"
                 }
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
