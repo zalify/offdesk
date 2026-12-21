@@ -7,7 +7,8 @@ name: Release desktop
 # publishes it (never as Latest: that is the Hub line's), points
 # desktop-latest at it, which installed desktop apps update from, and copies
 # it to offdesk.dev (/mac, /windows, /linux and the updater manifest). The
-# version is "version" in packages/desktop/src-tauri/tauri.conf.json;
+# version is "version" in packages/desktop/src-tauri/tauri.conf.json, a date
+# version (YYYY.MMDD.N; `node scripts/release-line.mjs bump desktop`);
 # docs/releasing.md is the process around it. The phone apps are the mobile
 # line (release-mobile.yml), with their own version.
 #
@@ -63,9 +64,11 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           path: tagged
 
-      # Only tauri.conf.json: the Cargo version is the Hub line's and the
-      # Android and iOS overrides are the mobile line's. The desktop updater
-      # compares this version with the installed app's, so it only goes up.
+      # Only tauri.conf.json (and the MSI version derived from it in
+      # tauri.windows.conf.json): the Cargo version is the Hub line's and the
+      # Android and iOS overrides are the mobile line's. A date version,
+      # YYYY.MMDD.N. The desktop updater compares it with the installed app's,
+      # so it only goes up.
       - name: Check the tag matches tauri.conf.json
         id: check
         working-directory: tagged

@@ -54,6 +54,16 @@ describe("iOS update source", () => {
     expect(newestIosVersion([shell, desktop], NOW)).toBe("0.57.1");
     expect(newestIosVersion([{ ...mobile, assets: [] }], NOW)).toBeNull();
   });
+  it("offers a date-versioned mobile release to an iPhone on 0.57.1", () => {
+    const dated = (tag: string) => ({ tag_name: tag, draft: false, prerelease: false, published_at: old,
+      assets: [{ name: `offdesk-${tag.replace(/^mobile-v/, "")}.ipa` }] });
+    const shell = { tag_name: "shell-v0.57.1", draft: false, prerelease: false, published_at: old, assets: [{ name: "offdesk-0.57.1.ipa" }] };
+    const newest = newestIosVersion([shell, dated("mobile-v2026.1221.0"), dated("mobile-v2026.1221.1"), dated("mobile-v2026.1220.3")], NOW);
+    expect(newest).toBe("2026.1221.1");
+    expect(iosUpdateFor("0.57.1", newest)).toBe("2026.1221.1");
+    expect(iosUpdateFor("2026.1221.1", newest)).toBeNull();
+    expect(newestIosVersion([dated("mobile-v2027.105.0"), dated("mobile-v2026.1231.4")], NOW)).toBe("2027.105.0");
+  });
   it("waits a day after a release, for TestFlight review to catch up", () => {
     const fresh = { tag_name: "ios-v0.9.1", draft: false, prerelease: false, published_at: new Date(NOW - 60_000).toISOString() };
     expect(newestIosVersion([...releases, fresh], NOW)).toBe("0.9.0");

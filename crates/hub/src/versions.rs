@@ -346,6 +346,25 @@ mod tests {
     }
 
     #[test]
+    fn a_date_versioned_hub_release_is_newest_and_app_tags_never_count() {
+        let releases = serde_json::json!([
+            {"tag_name": "desktop-v2027.105.0", "draft": false, "prerelease": false},
+            {"tag_name": "mobile-v2027.105.0", "draft": false, "prerelease": false},
+            {"tag_name": "app-v2027.105.0", "draft": false, "prerelease": false},
+            {"tag_name": "shell-v0.57.1", "draft": false, "prerelease": false},
+            {"tag_name": "v0.56.7", "draft": false, "prerelease": false},
+            {"tag_name": "v2026.1221.1", "draft": false, "prerelease": false},
+            {"tag_name": "v2026.1221.0", "draft": false, "prerelease": false}
+        ]);
+        assert_eq!(newest_release(&releases).as_deref(), Some("2026.1221.1"));
+        assert_eq!(release_version("v2026.1221.0").as_deref(), Some("2026.1221.0"));
+        assert_eq!(release_version("desktop-v2026.1221.0"), None);
+        assert_eq!(release_version("mobile-v2026.1221.0"), None);
+        // A Hub on the last 0.x release is offered the first date version.
+        assert!(is_newer("2026.1221.0", "0.56.7"));
+    }
+
+    #[test]
     fn offdesk_dev_is_asked_and_github_too() {
         assert_eq!(RELEASE_FEEDS[0], "https://offdesk.dev/updates/releases.json");
         assert!(RELEASE_FEEDS[1].starts_with("https://api.github.com/repos/zalify/offdesk/releases"));

@@ -5,7 +5,8 @@ name: Release
 # macOS binaries Developer ID signed and notarized) into a draft release,
 # signs the manifest of their hashes (offdesk-binaries.json), publishes it
 # as Latest once every file is there and checks out, and copies it to
-# offdesk.dev. The version is Cargo.toml's [workspace.package] version.
+# offdesk.dev. The version is Cargo.toml's [workspace.package] version, a
+# date version (YYYY.MMDD.N; `node scripts/release-line.mjs bump hub`).
 #
 # The apps have lines of their own: desktop-vX.Y.Z (release-desktop.yml) for
 # the desktop app and mobile-vX.Y.Z (release-mobile.yml) for Android and iOS.

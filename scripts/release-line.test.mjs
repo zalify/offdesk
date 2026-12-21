@@ -20,8 +20,15 @@ import {
   parseTag,
   releaseName,
   releaseNotes,
+  androidVersionCode,
   appsOf,
+  bumpedFiles,
+  dateVersion,
   desktopReleasePaths,
+  msiVersion,
+  nextVersion,
+  parseDateVersion,
+  releaseDay,
   mobileReleasePaths,
   releaseHint,
   retiredProblem,
@@ -55,29 +62,150 @@ test("the Cargo version is the one under [workspace.package]", () => {
   assert.equal(cargoWorkspaceVersion("[package]\nversion = \"1.0.0\"\n"), null);
 });
 
+const androidConf = (version, versionCode) => JSON.stringify({ productName: "Offdesk", version, bundle: { android: { versionCode } } });
+const windowsConf = (wix) => JSON.stringify({ bundle: { windows: { wix: { version: wix } } } });
+
 test("each line checks its own version files only", () => {
-  const files = { cargoToml: cargo("0.60.0"), tauriConf: tauri("0.57.4"), tauriAndroidConf: tauri("0.57.2"), tauriIosConf: tauri("0.57.2") };
+  const files = {
+    cargoToml: cargo("2026.1222.0"),
+    tauriConf: tauri("2026.1221.1"),
+    tauriWindowsConf: windowsConf("26.12.2101"),
+    tauriAndroidConf: androidConf("2026.1221.0", 26122100),
+    tauriIosConf: tauri("2026.1221.0"),
+  };
   // The numberings are independent: all three tags are fine on this commit.
-  assert.deepEqual(versionProblems(parseTag("v0.60.0"), files), []);
-  assert.deepEqual(versionProblems(parseTag("desktop-v0.57.4"), files), []);
-  assert.deepEqual(versionProblems(parseTag("mobile-v0.57.2"), files), []);
+  assert.deepEqual(versionProblems(parseTag("v2026.1222.0"), files), []);
+  assert.deepEqual(versionProblems(parseTag("desktop-v2026.1221.1"), files), []);
+  assert.deepEqual(versionProblems(parseTag("mobile-v2026.1221.0"), files), []);
 
-  const [hub] = versionProblems(parseTag("v0.57.2"), files);
+  const [hub] = versionProblems(parseTag("v2026.1221.0"), files);
   assert.equal(hub.file, "Cargo.toml");
-  assert.match(hub.message, /is 0\.60\.0; the tag v0\.57\.2 needs 0\.57\.2/);
-  const [desktop] = versionProblems(parseTag("desktop-v0.57.2"), files);
-  assert.equal(desktop.file, "packages/desktop/src-tauri/tauri.conf.json");
-  assert.match(desktop.message, /is 0\.57\.4; the tag desktop-v0\.57\.2 needs 0\.57\.2/);
-  assert.equal(versionProblems(parseTag("desktop-v0.57.4"), { ...files, tauriConf: "{" }).length, 1);
+  assert.match(hub.message, /is 2026\.1222\.0; the tag v2026\.1221\.0 needs 2026\.1221\.0/);
+  const desktop = versionProblems(parseTag("desktop-v2026.1221.0"), files);
+  assert.deepEqual(desktop.map((p) => p.file), ["packages/desktop/src-tauri/tauri.conf.json", "packages/desktop/src-tauri/tauri.windows.conf.json"]);
+  assert.match(desktop[0].message, /is 2026\.1221\.1; the tag desktop-v2026\.1221\.0 needs 2026\.1221\.0/);
+  assert.match(desktop[1].message, /wix\.version is 26\.12\.2101; 2026\.1221\.0 needs 26\.12\.2100/);
+  assert.equal(versionProblems(parseTag("desktop-v2026.1221.1"), { ...files, tauriConf: "{" }).length, 1);
+  // Without its MSI version a date version cannot build for Windows.
+  assert.match(versionProblems(parseTag("desktop-v2026.1221.1"), { ...files, tauriWindowsConf: "" })[0].message, /wix\.version is null/);
 
-  // Android and iOS must both say the mobile version.
+  // Android and iOS must both say the mobile version, and Android its code.
   assert.deepEqual(
-    versionProblems(parseTag("mobile-v0.57.4"), files).map((p) => p.file),
-    ["packages/desktop/src-tauri/tauri.android.conf.json", "packages/desktop/src-tauri/tauri.ios.conf.json"],
+    versionProblems(parseTag("mobile-v2026.1222.0"), files).map((p) => p.file),
+    ["packages/desktop/src-tauri/tauri.android.conf.json", "packages/desktop/src-tauri/tauri.ios.conf.json", "packages/desktop/src-tauri/tauri.android.conf.json"],
   );
-  const iosBehind = versionProblems(parseTag("mobile-v0.57.2"), { ...files, tauriIosConf: tauri("0.57.1") });
+  const iosBehind = versionProblems(parseTag("mobile-v2026.1221.0"), { ...files, tauriIosConf: tauri("0.57.1") });
   assert.deepEqual(iosBehind.map((p) => p.file), ["packages/desktop/src-tauri/tauri.ios.conf.json"]);
-  assert.equal(versionProblems(parseTag("mobile-v0.57.2"), { ...files, tauriAndroidConf: JSON.stringify({ productName: "Offdesk" }) }).length, 1);
+  const codeWrong = versionProblems(parseTag("mobile-v2026.1221.0"), { ...files, tauriAndroidConf: androidConf("2026.1221.0", 2027221000) });
+  assert.deepEqual(codeWrong.map((p) => p.message), ["bundle.android.versionCode is 2027221000; 2026.1221.0 needs 26122100"]);
+});
+
+test("a new release of any line must be a date version", () => {
+  const files = { cargoToml: cargo("0.57.0"), tauriConf: tauri("0.57.2"), tauriAndroidConf: tauri("0.57.2"), tauriIosConf: tauri("0.57.2") };
+  for (const tag of ["v0.57.0", "desktop-v0.57.2", "mobile-v0.57.2"]) {
+    const [problem, ...rest] = versionProblems(parseTag(tag), files);
+    assert.match(problem.message, /is not a date version \(YYYY\.MMDD\.N/, tag);
+    assert.match(problem.message, /next-version (hub|desktop|mobile)/, tag);
+    assert.deepEqual(rest, [], tag);
+  }
+});
+
+test("a date version is YYYY.MMDD.N in Beijing time, and sorts by date", () => {
+  assert.equal(dateVersion({ year: 2026, month: 12, day: 21 }, 0), "2026.1221.0");
+  // No leading zero: 5 January is 105.
+  assert.equal(dateVersion({ year: 2027, month: 1, day: 5 }, 2), "2027.105.2");
+  assert.deepEqual(parseDateVersion("2026.1221.0"), { year: 2026, month: 12, day: 21, n: 0 });
+  assert.deepEqual(parseDateVersion("2027.105.12"), { year: 2027, month: 1, day: 5, n: 12 });
+  for (const bad of ["0.57.1", "2026.0105.0", "2026.1301.0", "2026.1232.0", "2026.230.0", "2027.229.0", "2026.1221.100", "2026.1221", "2025.1221.0", "v2026.1221.0", "2026.1221.0-rc.1"]) {
+    assert.equal(parseDateVersion(bad), null, bad);
+  }
+  assert.deepEqual(parseDateVersion("2028.229.0"), { year: 2028, month: 2, day: 29, n: 0 });
+
+  // Semver order is date order, above every 0.x release, across days and years.
+  const ordered = ["0.56.7", "0.57.1", "2026.1221.0", "2026.1221.1", "2026.1221.10", "2026.1222.0", "2026.1231.5", "2027.105.0", "2027.1001.0"];
+  for (let i = 1; i < ordered.length; i++) {
+    assert.ok(newestPublished("hub", [{ tag_name: `v${ordered[i - 1]}` }, { tag_name: `v${ordered[i]}` }]) === ordered[i], ordered[i]);
+    assert.equal(orderProblem(parseTag(`v${ordered[i]}`), [{ tag_name: `v${ordered[i - 1]}` }]), null, ordered[i]);
+    assert.match(orderProblem(parseTag(`v${ordered[i - 1]}`), [{ tag_name: `v${ordered[i]}` }]), /not above/, ordered[i]);
+  }
+
+  // Beijing is UTC+8: 16:30 UTC on 21 December is already the 22nd.
+  assert.deepEqual(releaseDay(new Date("2026-12-21T15:59:59Z")), { year: 2026, month: 12, day: 21 });
+  assert.deepEqual(releaseDay(new Date("2026-12-21T16:00:00Z")), { year: 2026, month: 12, day: 22 });
+  assert.deepEqual(releaseDay(new Date("2026-12-31T16:00:00Z")), { year: 2027, month: 1, day: 1 });
+});
+
+test("the platforms that cannot take a date version get one derived from it, in the same order", () => {
+  assert.equal(androidVersionCode("2026.1221.0"), 26122100);
+  assert.equal(androidVersionCode("2026.1221.7"), 26122107);
+  assert.equal(androidVersionCode("2027.105.0"), 27010500);
+  assert.equal(androidVersionCode("0.57.1"), null);
+  // Above 0.57.1's code (Tauri's 0*1000000 + 57*1000 + 1), below Android's limit.
+  assert.ok(androidVersionCode("2026.1221.0") > 57001);
+  assert.ok(androidVersionCode("2099.1231.99") <= 2_100_000_000);
+  assert.equal(msiVersion("2026.1221.0"), "26.12.2100");
+  assert.equal(msiVersion("2027.105.3"), "27.1.503");
+  assert.equal(msiVersion("0.57.1"), null);
+  const msiOrder = (a, b) => {
+    const [x, y] = [a, b].map((v) => msiVersion(v).split(".").map(Number));
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return 0;
+  };
+  const days = ["2026.1221.0", "2026.1221.1", "2026.1222.0", "2026.1231.99", "2027.101.0", "2027.1009.0"];
+  for (let i = 1; i < days.length; i++) {
+    assert.ok(androidVersionCode(days[i]) > androidVersionCode(days[i - 1]), days[i]);
+    assert.ok(msiOrder(days[i], days[i - 1]) > 0, days[i]);
+  }
+  // An MSI version stops at 255.255.65535, which a date version breaks.
+  for (const v of days) {
+    const [a, b, c] = msiVersion(v).split(".").map(Number);
+    assert.ok(a <= 255 && b <= 255 && c <= 65535, v);
+  }
+});
+
+test("the next version counts the line's own tags of the day", () => {
+  const day = { year: 2026, month: 12, day: 22 };
+  const tags = ["v0.56.7", "shell-v0.57.1", "desktop-v2026.1221.0", "desktop-v2026.1222.0", "desktop-v2026.1222.1", "v2026.1222.4", "mobile-v2026.1221.3"];
+  assert.equal(nextVersion("desktop", tags, day), "2026.1222.2");
+  assert.equal(nextVersion("hub", tags, day), "2026.1222.5");
+  assert.equal(nextVersion("mobile", tags, day), "2026.1222.0");
+  assert.equal(nextVersion("mobile", [], { year: 2027, month: 1, day: 5 }), "2027.105.0");
+  assert.throws(() => nextVersion("shell", tags, day), /not a release line/);
+  const full = Array.from({ length: 100 }, (_, n) => `v2026.1222.${n}`);
+  assert.throws(() => nextVersion("hub", full, day), /N stops at 99/);
+});
+
+test("bump writes the version into the line's files and nothing else", () => {
+  const cargoToml = '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nversion = "0.56.7"\nedition = "2021"\n\n[workspace.dependencies]\nserde = { version = "1" }\n';
+  const tauriConf = '{\n  "productName": "Offdesk",\n  "version": "0.57.1",\n  "plugins": { "updater": { "version": "keep" } }\n}\n';
+  const tauriAndroidConf = `${JSON.stringify({ $schema: "x", productName: "Offdesk", version: "0.57.1", build: { beforeBuildCommand: "" } }, null, 2)}\n`;
+  const tauriIosConf = '{\n  "$schema": "x",\n  "productName": "Offdesk",\n  "version": "0.57.1",\n  "identifier": "dev.offdesk.ios"\n}\n';
+  const files = { cargoToml, tauriConf, tauriAndroidConf, tauriIosConf };
+
+  const [[, cargoOut]] = bumpedFiles("hub", "2026.1221.0", files);
+  assert.equal(cargoOut, cargoToml.replace('version = "0.56.7"', 'version = "2026.1221.0"'));
+
+  const desktop = Object.fromEntries(bumpedFiles("desktop", "2026.1221.0", files));
+  assert.equal(desktop["packages/desktop/src-tauri/tauri.conf.json"], tauriConf.replace('"version": "0.57.1"', '"version": "2026.1221.0"'));
+  assert.equal(JSON.parse(desktop["packages/desktop/src-tauri/tauri.windows.conf.json"]).bundle.windows.wix.version, "26.12.2100");
+
+  const mobile = Object.fromEntries(bumpedFiles("mobile", "2026.1221.0", files));
+  const android = JSON.parse(mobile["packages/desktop/src-tauri/tauri.android.conf.json"]);
+  assert.equal(android.version, "2026.1221.0");
+  assert.equal(android.bundle.android.versionCode, 26122100);
+  assert.deepEqual(android.build, { beforeBuildCommand: "" });
+  assert.equal(mobile["packages/desktop/src-tauri/tauri.ios.conf.json"], tauriIosConf.replace('"version": "0.57.1"', '"version": "2026.1221.0"'));
+
+  // What bump writes, prepare accepts.
+  const after = {
+    cargoToml: cargoOut,
+    tauriConf: desktop["packages/desktop/src-tauri/tauri.conf.json"],
+    tauriWindowsConf: desktop["packages/desktop/src-tauri/tauri.windows.conf.json"],
+    tauriAndroidConf: mobile["packages/desktop/src-tauri/tauri.android.conf.json"],
+    tauriIosConf: mobile["packages/desktop/src-tauri/tauri.ios.conf.json"],
+  };
+  for (const tag of ["v2026.1221.0", "desktop-v2026.1221.0", "mobile-v2026.1221.0"]) assert.deepEqual(versionProblems(parseTag(tag), after), [], tag);
+  assert.throws(() => bumpedFiles("hub", "0.57.2", files), /not a date version/);
 });
 
 test("the repository's own version files parse, and the phone apps agree on theirs", () => {
@@ -375,46 +503,63 @@ test("the command line checks a commit and a draft the way the workflows call it
   const dir = mkdtempSync(join(tmpdir(), "release-line-"));
   try {
     execFileSync("mkdir", ["-p", join(dir, "packages/desktop/src-tauri"), join(dir, "docs/releases")]);
-    writeFileSync(join(dir, "Cargo.toml"), cargo("0.60.0"));
-    writeFileSync(join(dir, "packages/desktop/src-tauri/tauri.conf.json"), tauri("0.57.0"));
-    writeFileSync(join(dir, "packages/desktop/src-tauri/tauri.android.conf.json"), tauri("0.57.3"));
-    writeFileSync(join(dir, "packages/desktop/src-tauri/tauri.ios.conf.json"), tauri("0.57.3"));
-    writeFileSync(join(dir, "docs/releases/2026-12-21-desktop-0.57.0.md"), "# notes\n");
-    const run = (...args) => execFileSync("node", [SCRIPT, ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_REPOSITORY: repo } });
+    writeFileSync(join(dir, "Cargo.toml"), cargo("2026.1222.0"));
+    writeFileSync(join(dir, "packages/desktop/src-tauri/tauri.conf.json"), '{\n  "productName": "Offdesk",\n  "version": "0.57.1"\n}\n');
+    writeFileSync(join(dir, "packages/desktop/src-tauri/tauri.android.conf.json"), tauri("0.57.1"));
+    writeFileSync(join(dir, "packages/desktop/src-tauri/tauri.ios.conf.json"), '{\n  "productName": "Offdesk",\n  "version": "0.57.1"\n}\n');
+    writeFileSync(join(dir, "docs/releases/2026-12-21-desktop-2026.1221.0.md"), "# notes\n");
+    const env = { ...process.env, GITHUB_REPOSITORY: repo, OFFDESK_TAGS: "desktop-v2026.1221.0\nv2026.1222.0\nshell-v0.57.1\n", OFFDESK_RELEASE_NOW: "2026-12-21T09:00:00Z" };
+    const run = (...args) => execFileSync("node", [SCRIPT, ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
 
-    assert.equal(run("prepare", "v0.60.0"), "line=hub\nversion=0.60.0\nname=Offdesk Hub v0.60.0\n");
-    assert.equal(run("prepare", "desktop-v0.57.0"), "line=desktop\nversion=0.57.0\nname=Offdesk desktop 0.57.0\n");
-    assert.equal(run("prepare", "mobile-v0.57.3"), "line=mobile\nversion=0.57.3\nname=Offdesk mobile 0.57.3\n");
-    assert.throws(() => run("prepare", "v0.57.0"), (error) => /::error file=Cargo\.toml::/.test(error.stderr));
-    assert.throws(() => run("prepare", "mobile-v0.57.0"), (error) => /::error file=packages\/desktop\/src-tauri\/tauri\.android\.conf\.json::/.test(error.stderr));
+    // next-version: today in Beijing, N above the line's tags of today.
+    assert.equal(run("next-version", "desktop"), "2026.1221.1\n");
+    assert.equal(run("next-version", "mobile"), "2026.1221.0\n");
+    assert.equal(run("next-version", "hub"), "2026.1221.0\n");
+    assert.equal(execFileSync("node", [SCRIPT, "next-version", "hub"], { cwd: dir, encoding: "utf8", env: { ...env, OFFDESK_RELEASE_NOW: "2026-12-21T17:00:00Z" } }), "2026.1222.1\n");
+
+    // bump writes the next version, then prepare takes it.
+    assert.match(run("bump", "desktop"), /tauri\.windows\.conf\.json: 2026\.1221\.1[\s\S]*desktop-v2026\.1221\.1/);
+    assert.match(run("bump", "mobile", "2026.1221.0"), /tauri\.ios\.conf\.json: 2026\.1221\.0/);
+    assert.equal(run("prepare", "v2026.1222.0"), "line=hub\nversion=2026.1222.0\nname=Offdesk Hub v2026.1222.0\n");
+    assert.equal(run("prepare", "desktop-v2026.1221.1"), "line=desktop\nversion=2026.1221.1\nname=Offdesk desktop 2026.1221.1\n");
+    assert.equal(run("prepare", "mobile-v2026.1221.0"), "line=mobile\nversion=2026.1221.0\nname=Offdesk mobile 2026.1221.0\n");
+    assert.equal(run("android-version-code", "2026.1221.0"), "26122100\n");
+    assert.equal(run("android-version-code", "0.1.0"), "");
+    assert.throws(() => run("prepare", "v2026.1221.0"), (error) => /::error file=Cargo\.toml::/.test(error.stderr));
+    assert.throws(() => run("prepare", "mobile-v2026.1221.1"), (error) => /::error file=packages\/desktop\/src-tauri\/tauri\.android\.conf\.json::/.test(error.stderr));
+    assert.throws(() => run("prepare", "desktop-v0.57.2"), (error) => /not a date version/.test(error.stderr));
     assert.throws(() => run("prepare", "app-v0.57.0"), (error) => /not a vX\.Y\.Z \(Hub\), desktop-vX\.Y\.Z or mobile-vX\.Y\.Z/.test(error.stderr));
     assert.throws(() => run("prepare", "shell-v0.57.2"), (error) => /shell-vX\.Y\.Z is retired/.test(error.stderr));
-    assert.match(run("notes", "desktop-v0.57.0"), /What changed: \[docs\/releases\/2026-12-21-desktop-0\.57\.0\.md\]/);
-    assert.doesNotMatch(run("notes", "mobile-v0.57.3"), /What changed/);
+    assert.throws(() => run("bump", "shell"), (error) => /not a release line/.test(error.stderr));
+    assert.match(run("notes", "desktop-v2026.1221.0"), /What changed: \[docs\/releases\/2026-12-21-desktop-2026\.1221\.0\.md\]/);
+    assert.doesNotMatch(run("notes", "mobile-v2026.1221.0"), /What changed/);
 
     writeFileSync(join(dir, "assets.json"), JSON.stringify(desktopAssets().map((name) => ({ name }))));
     writeFileSync(join(dir, "latest.json"), JSON.stringify(manifest("desktop-v0.57.0")));
     run("check-assets", "desktop-v0.57.0", "assets.json", "latest.json");
     assert.throws(() => run("check-assets", "desktop-v0.57.0", "assets.json", "missing.json"), (error) => /no readable latest\.json/.test(error.stderr));
-    writeFileSync(join(dir, "mobile.json"), JSON.stringify(mobileAssets("0.57.3").map((name) => ({ name }))));
-    run("check-assets", "mobile-v0.57.3", "mobile.json");
-    assert.throws(() => run("check-assets", "mobile-v0.57.3", "assets.json"), (error) => /has no offdesk-0\.57\.3-arm64-v8a\.apk/.test(error.stderr));
-    const signed = signedHubRelease("0.60.0");
+    writeFileSync(join(dir, "mobile.json"), JSON.stringify(mobileAssets("2026.1221.0").map((name) => ({ name }))));
+    run("check-assets", "mobile-v2026.1221.0", "mobile.json");
+    assert.throws(() => run("check-assets", "mobile-v2026.1221.0", "assets.json"), (error) => /has no offdesk-2026\.1221\.0-arm64-v8a\.apk/.test(error.stderr));
+    const signed = signedHubRelease("2026.1222.0");
     writeFileSync(join(dir, "binaries.json"), JSON.stringify(signed.assets));
     writeFileSync(join(dir, "hub.json"), JSON.stringify([...signed.assets, { name: HUB_MANIFEST, size: signed.text.length }]));
     writeFileSync(join(dir, HUB_MANIFEST), signed.text);
     const withKey = (key, ...args) =>
       execFileSync("node", [SCRIPT, ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_REPOSITORY: repo, OFFDESK_RELEASE_PUBLIC_KEY: key } });
-    assert.match(withKey(signed.key, "check-manifest", "v0.60.0", "binaries.json", HUB_MANIFEST), /every binary's size and SHA-256 match/);
-    assert.match(withKey(signed.key, "check-assets", "v0.60.0", "hub.json", HUB_MANIFEST), /offdesk-binaries\.json: signed/);
-    assert.throws(() => withKey(signed.key, "check-assets", "v0.60.0", "hub.json"), (error) => /no readable offdesk-binaries\.json/.test(error.stderr));
-    assert.throws(() => withKey(signedHubRelease().key, "check-assets", "v0.60.0", "hub.json", HUB_MANIFEST), (error) => /not signed by the release key/.test(error.stderr));
+    assert.match(withKey(signed.key, "check-manifest", "v2026.1222.0", "binaries.json", HUB_MANIFEST), /every binary's size and SHA-256 match/);
+    assert.match(withKey(signed.key, "check-assets", "v2026.1222.0", "hub.json", HUB_MANIFEST), /offdesk-binaries\.json: signed/);
+    assert.throws(() => withKey(signed.key, "check-assets", "v2026.1222.0", "hub.json"), (error) => /no readable offdesk-binaries\.json/.test(error.stderr));
+    assert.throws(() => withKey(signedHubRelease().key, "check-assets", "v2026.1222.0", "hub.json", HUB_MANIFEST), (error) => /not signed by the release key/.test(error.stderr));
     assert.throws(() => withKey(signed.key, "check-manifest", "desktop-v0.57.0", "assets.json", HUB_MANIFEST), (error) => /for a Hub release/.test(error.stderr));
 
-    writeFileSync(join(dir, "releases.json"), JSON.stringify([{ tag_name: "app-v0.57.3", assets: [] }, { tag_name: "shell-v0.57.1", assets: [] }, { tag_name: "v0.59.0", assets: [] }]));
-    assert.match(run("check-order", "v0.60.0", "releases.json"), /above 0\.59\.0/);
-    assert.match(run("check-order", "desktop-v0.57.2", "releases.json"), /above 0\.57\.1/);
-    assert.throws(() => run("check-order", "mobile-v0.57.3", "releases.json"), (error) => /not above 0\.57\.3/.test(error.stderr));
+    // Today's releases: the 0.x ones and the first date versions above them.
+    writeFileSync(join(dir, "releases.json"), JSON.stringify([{ tag_name: "app-v0.57.1", assets: [] }, { tag_name: "shell-v0.57.1", assets: [] }, { tag_name: "v0.56.7", assets: [] }]));
+    assert.match(run("check-order", "v2026.1222.0", "releases.json"), /above 0\.56\.7/);
+    assert.match(run("check-order", "desktop-v2026.1221.0", "releases.json"), /above 0\.57\.1/);
+    assert.match(run("check-order", "mobile-v2026.1221.0", "releases.json"), /above 0\.57\.1/);
+    writeFileSync(join(dir, "releases.json"), JSON.stringify([{ tag_name: "app-v2026.1221.1", assets: [] }]));
+    assert.throws(() => run("check-order", "mobile-v2026.1221.1", "releases.json"), (error) => /not above 2026\.1221\.1/.test(error.stderr));
 
     assert.equal(run("release-hint", "docs/releasing.md"), "");
     assert.match(run("release-hint", "packages/desktop/src-tauri/src/lib.rs"), /desktop-vX\.Y\.Z[\s\S]*mobile-vX\.Y\.Z/);

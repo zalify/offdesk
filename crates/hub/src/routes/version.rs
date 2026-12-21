@@ -592,6 +592,8 @@ mod tests {
     #[test]
     fn validates_semver_and_legacy_threshold() {
         assert_eq!(validate_semver("v0.49.6").unwrap(), "0.49.6");
+        assert_eq!(validate_semver("v2026.1221.0").unwrap(), "2026.1221.0");
+        assert_eq!(validate_semver("2027.105.12").unwrap(), "2027.105.12");
         assert!(validate_semver("0.49.6;whoami").is_err());
         assert!(!supports_native_upgrade(None));
         assert!(!supports_native_upgrade(Some("0.47.0")));

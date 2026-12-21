@@ -148,19 +148,25 @@ jobs:
           pnpm --filter @offdesk/app build
           node scripts/stamp-build.mjs packages/app/dist "${{ steps.source.outputs.tag || github.ref_name }}"
 
-      # mobile-v0.57.2 builds 0.57.2, the version in tauri.android.conf.json
-      # (and tauri.ios.conf.json) that release-mobile.yml checked the tag
-      # against.
+      # mobile-v2026.1221.0 builds 2026.1221.0 with version code 26122100
+      # (YYMMDDNN), the two tauri.android.conf.json says and release-mobile.yml
+      # checked the tag against. A manual build is 0.1.0 with code 1000, as
+      # before: below every release, so a release always installs over it.
       - name: Set release version from tag
         id: version
         run: |
           tag="${{ steps.source.outputs.tag }}"
           if [ -n "$tag" ]; then
             version="${tag#mobile-v}"
+            code=$(node scripts/release-line.mjs android-version-code "$version")
+            [ -n "$code" ] || { echo "$version is not a date version (YYYY.MMDD.N)" >&2; exit 1; }
           else
             version="0.1.0"
+            code=1000
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Android version $version, version code $code"
 
       - name: Decode release keystore
         working-directory: packages/desktop/src-tauri/gen/android/app
@@ -260,12 +266,14 @@ jobs:
           # by hand does not work: the CLI regenerates that file from the
           # config on every build, which is why every APK so far has reported
           # 0.3.14 whatever it was tagged. --config merges over tauri.conf.json
-          # and tauri.android.conf.json (which already says this version)
-          # before that happens, and the CLI derives versionCode from it
-          # (0.4.0 -> 4000), so upgrades stay monotonic.
+          # and tauri.android.conf.json (which already say both) before that
+          # happens. The version code is given, not derived: from the date
+          # versions on it is YYMMDDNN (26122100), above the 57001 of 0.57.1,
+          # where the CLI's own major*1000000+minor*1000+patch would not keep
+          # the date order. The installed app's updater refuses a lower code.
           cargo tauri android build --apk \
             ${{ steps.abi.outputs.tauri }} \
-            --config "{\"version\": \"${{ steps.version.outputs.version }}\"}"
+            --config "{\"version\": \"${{ steps.version.outputs.version }}\", \"bundle\": {\"android\": {\"versionCode\": ${{ steps.version.outputs.code }}}}}"
 
       - name: Collect APKs
         id: apks

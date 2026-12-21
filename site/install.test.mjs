@@ -139,6 +139,16 @@ test("picks the newest vX.Y.Z release", () => {
   }
 });
 
+test("a date-versioned Hub release (vYYYY.MMDD.N) is newer than every 0.x one", () => {
+  const { result, tempDir } = run({ mirrorTags: ["v0.56.7", "v2026.1221.0", "v2026.1221.1", "v2026.1220.9", "desktop-v2027.105.0"] });
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Installing offdesk v2026\.1221\.1 /);
+  } finally {
+    cleanup(tempDir);
+  }
+});
+
 test("an app release (desktop-v, mobile-v, shell-v, app-v) is never taken for the Hub, however high", () => {
   const { result, tempDir } = run({ mirrorTags: ["desktop-v9.0.0", "mobile-v9.0.0", "shell-v9.0.0", "app-v9.0.0", "v1.2.3", "v1.2.10"] });
   try {

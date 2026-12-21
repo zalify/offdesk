@@ -9,7 +9,8 @@ name: Release mobile
 # Android updater and the iPhone notice read). The version is "version" in
 # packages/desktop/src-tauri/tauri.android.conf.json and tauri.ios.conf.json,
 # which Tauri merges over tauri.conf.json for those builds and which must
-# agree; docs/releasing.md is the process around it. The desktop app is the
+# agree: a date version (YYYY.MMDD.N; `node scripts/release-line.mjs bump
+# mobile`); docs/releasing.md is the process around it. The desktop app is the
 # desktop line (release-desktop.yml), with its own version.
 #
 # Dispatch it with an existing mobile-vX.Y.Z tag to rebuild that tag's draft:
@@ -70,9 +71,10 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           path: tagged
 
-      # The Android and iOS overrides, both: the Android updater compares
-      # this version with the installed app's (and the version code comes
-      # from it), and TestFlight wants it to go up.
+      # The Android and iOS overrides, both, and the Android version code
+      # (YYMMDDNN) beside it: a date version, YYYY.MMDD.N. The Android updater
+      # compares the version and the code with the installed app's, and
+      # TestFlight wants the version to go up.
       - name: Check the tag matches tauri.android.conf.json and tauri.ios.conf.json
         id: check
         working-directory: tagged

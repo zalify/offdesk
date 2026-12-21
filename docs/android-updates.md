@@ -47,10 +47,13 @@ their Hub.
 
 The APKs ship in every `mobile-vX.Y.Z` release ([Releasing](releasing.md))
 under the existing official filename convention (`offdesk-VERSION-arm64-v8a.apk`,
-`-x86_64.apk`, `-universal.apk`), where VERSION is the phone apps' own version
+`-x86_64.apk`, `-universal.apk`), where VERSION is the phone apps' own date version
 (`"version"` in `tauri.android.conf.json`, which Tauri merges over
-`tauri.conf.json` for Android builds), which the Android version code is
-derived from. No Android app released before the lines split (up to 0.57.1)
+`tauri.conf.json` for Android builds; `YYYY.MMDD.N`, see
+[Versions](releasing.md#versions)). The Android version code is
+`bundle.android.versionCode` beside it, `YYMMDDNN` from the same date
+(2026.1221.0 → 26122100), above every earlier release's (0.57.1 was 57001),
+since the updater only installs a higher one. No Android app released before the lines split (up to 0.57.1)
 reads `mobile-v*` releases, so the `Release mobile` workflow also publishes an
 `app-vX.Y.Z` release with copies of the same APKs, which all of them read; it
 is never Latest. Keep it until Android installs are on an app that reads

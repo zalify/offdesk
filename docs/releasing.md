@@ -13,9 +13,9 @@ workflow:
 | GitHub release | `Offdesk Hub vX.Y.Z`, marked **Latest** | `Offdesk desktop X.Y.Z`, never Latest | `Offdesk mobile X.Y.Z`, never Latest |
 | Also moves | the offdesk.dev mirror | `desktop-latest`, the offdesk.dev mirror | `app-vX.Y.Z`, the offdesk.dev mirror |
 
-The numberings are independent: a Hub at 0.60.0, a desktop app at 0.57.4 and
-phone apps at 0.57.2 are normal together, and none is "behind" another. A
-desktop-only fix ships only a desktop release, so phones get no update without
+The versions are independent: a Hub at 2026.1222.0, a desktop app at
+2026.1221.1 and phone apps at 2026.1218.0 are normal together, and none is
+"behind" another. A desktop-only fix ships only a desktop release, so phones get no update without
 a change and TestFlight no extra build; a phone-only fix likewise leaves the
 desktop app alone.
 
@@ -26,15 +26,47 @@ version in `tauri.conf.json` never reaches a phone. The two overrides must
 say the same version; the mobile **prepare** job and
 `scripts/release-line.test.mjs` check it.
 
-Both app lines continue from 0.57.1, the last `shell-vX.Y.Z` release, which
-held the desktop app, Android and iOS together (see [History](#history)): the
-first desktop release is `desktop-v0.57.2`, the first mobile release
-`mobile-v0.57.2`, so every installed app keeps seeing higher numbers.
+## Versions
 
-Interface-only changes need neither: the `Publish Web UI` workflow ships them
-to installed apps over the air (see [Web UI updates](web-ui-updates.md)). A
-Hub release also refreshes the interface built into the Hub, which is what
-browsers get.
+Every line is versioned by its release date in Beijing time (Asia/Shanghai):
+**`YYYY.MMDD.N`**, where N counts that line's releases of the day from 0. The
+month and day are one number with no leading zero, which semver forbids: 21
+December 2026 is `2026.1221.0`, its second release that day `2026.1221.1`, and
+5 January 2027 is `2027.105.0`. Plain semver order is then date order, across
+months and years, and every date version is above the `0.x` versions released
+before (the Hub up to 0.56.7, the apps up to 0.57.1), so every installed Hub,
+node, CLI, desktop app and phone app takes the first one as an update. Tags
+follow: `v2026.1221.0`, `desktop-v2026.1221.0`, `mobile-v2026.1221.0`.
+
+Two platforms cannot take such a version, so they get one derived from the
+date, which keeps the same order:
+
+| Where | Derived | Example (2026.1221.0) | Why |
+|---|---|---|---|
+| Android `versionCode` | `YYMMDDNN` | `26122100` | the installed app's updater and Android refuse a lower code; 0.57.1 was `57001` |
+| Windows Installer ProductVersion (the `.msi`) | `YY.MM.DDNN` | `26.12.2100` | an MSI version's first two numbers stop at 255 |
+
+Everything else (macOS `CFBundleShortVersionString`, the Windows `.exe`, the
+Linux packages, the desktop updater's `latest.json`, iOS
+`CFBundleShortVersionString`, `Cargo.toml`) takes the date version as it is.
+The iOS build number (`CFBundleVersion`) stays the CI run's.
+
+`scripts/release-line.mjs` computes the next version and writes it:
+
+```sh
+node scripts/release-line.mjs next-version desktop   # prints e.g. 2026.1221.1
+node scripts/release-line.mjs bump desktop           # writes it (and the MSI version)
+node scripts/release-line.mjs bump mobile            # Android + iOS + versionCode
+node scripts/release-line.mjs bump hub               # Cargo.toml
+node scripts/release-line.mjs bump mobile 2026.1222.0  # a version of your choosing
+```
+
+`next-version` takes today's date in Beijing and an N one above that line's
+tags of today on `origin` (`git ls-remote --tags origin`; the local tags when
+origin can't be reached). It only sees pushed tags: if a preparation PR for
+the same line is still open, bump past its version by hand. N stops at 99.
+Each line's **prepare** job refuses a tag that is not a date version, or whose
+derived numbers are missing or wrong.
 
 ## Which line a change needs
 
@@ -88,8 +120,8 @@ prepare more than one when they are due together.
 ### Hub line
 
 1. Open a PR that:
-   - sets `[workspace.package] version` in `Cargo.toml` to the new version,
-     above the newest `vX.Y.Z` release;
+   - runs `node scripts/release-line.mjs bump hub`, which sets
+     `[workspace.package] version` in `Cargo.toml` to the next date version;
    - runs `cargo update -w` at the root so `Cargo.lock` matches;
    - adds `docs/releases/<YYYY-MM-DD>-hub-<version>.md` (see
      [Release notes](#release-notes)).
@@ -101,17 +133,16 @@ prepare more than one when they are due together.
 3. Tag the merge commit and push the tag:
 
    ```sh
-   git tag v0.57.0 <merge commit>
-   git push origin v0.57.0
+   git tag v2026.1221.0 <merge commit>
+   git push origin v2026.1221.0
    ```
 
 ### Desktop line
 
 1. Open a PR that:
-   - sets `"version"` in `packages/desktop/src-tauri/tauri.conf.json` to the
-     new desktop version, above every desktop release so far
-     (`desktop-vX.Y.Z`, the retired `shell-vX.Y.Z`, and the `vX.Y.Z` releases
-     up to 0.56.1 that held the apps);
+   - runs `node scripts/release-line.mjs bump desktop`, which sets
+     `"version"` in `packages/desktop/src-tauri/tauri.conf.json` and the MSI
+     version in `tauri.windows.conf.json`;
    - runs `cargo check` in `packages/desktop/src-tauri` so its lockfile picks
      up the current workspace version of `offdesk-secure` (`cargo update -p`
      there would also move other crates);
@@ -122,18 +153,16 @@ prepare more than one when they are due together.
 3. Tag the merge commit and push the tag:
 
    ```sh
-   git tag desktop-v0.57.2 <merge commit>
-   git push origin desktop-v0.57.2
+   git tag desktop-v2026.1221.0 <merge commit>
+   git push origin desktop-v2026.1221.0
    ```
 
 ### Mobile line
 
 1. Open a PR that:
-   - sets `"version"` in both `packages/desktop/src-tauri/tauri.android.conf.json`
-     and `packages/desktop/src-tauri/tauri.ios.conf.json` to the new mobile
-     version, above every phone release so far (`mobile-vX.Y.Z`, its
-     `app-vX.Y.Z` copies, the retired `shell-vX.Y.Z`, and the `vX.Y.Z`
-     releases up to 0.56.1 that held the apps);
+   - runs `node scripts/release-line.mjs bump mobile`, which sets `"version"`
+     in both `packages/desktop/src-tauri/tauri.android.conf.json` and
+     `tauri.ios.conf.json`, and `bundle.android.versionCode` in the first;
    - runs `cargo check` in `packages/desktop/src-tauri`, as for the desktop
      line;
    - adds `docs/releases/<YYYY-MM-DD>-mobile-<version>.md`.
@@ -143,8 +172,8 @@ prepare more than one when they are due together.
 3. Tag the merge commit and push the tag:
 
    ```sh
-   git tag mobile-v0.57.2 <merge commit>
-   git push origin mobile-v0.57.2
+   git tag mobile-v2026.1221.0 <merge commit>
+   git push origin mobile-v2026.1221.0
    ```
 4. Once the **ios** job has uploaded the build, offer it to external testers:
    dispatch `TestFlight Release Distribution` with `release_tag`
@@ -159,7 +188,7 @@ mobile` with `components: android` (below); it checks out main first, so the
 fetch works.
 
 Never move a tag that has been pushed. If a release needs another code change,
-ship the next patch version of that line.
+ship the line's next version (`next-version` gives N+1 the same day).
 
 Each workflow's **prepare** job refuses a tag that does not match its own
 version file, and a version that is not above everything its line has already
@@ -223,7 +252,7 @@ release without `latest.json`, such as a Hub or a mobile one.
 | Job | What it does | Produces |
 |---|---|---|
 | **prepare** | checks the tag against `tauri.android.conf.json` and `tauri.ios.conf.json` and the published phone releases; creates the draft release `mobile-vX.Y.Z` ("Offdesk mobile X.Y.Z"), not Latest | the draft |
-| **android** (`mobile-android.yml`) | builds and signs the APKs with the release key (version code from the version: 0.57.2 → 57002), starts the signed x86_64 APK on an emulator | `offdesk-X.Y.Z-arm64-v8a.apk`, `-x86_64.apk`, `-universal.apk` |
+| **android** (`mobile-android.yml`) | builds and signs the APKs with the release key (version code `YYMMDDNN` from the date version: 2026.1221.0 → 26122100), starts the signed x86_64 APK on an emulator | `offdesk-X.Y.Z-arm64-v8a.apk`, `-x86_64.apk`, `-universal.apk` |
 | **ios** (`mobile-ios.yml`) | builds the iOS app (build number `<run>.<attempt>`), checks it holds the Web UI public key, uploads it to TestFlight for internal testers | `offdesk-X.Y.Z.ipa` |
 | **publish** | checks the three APKs and the `.ipa` are on the draft and no desktop or Hub file is (above all no `latest.json`); publishes it (not Latest) | |
 | **android-compat-release** | publishes `app-vX.Y.Z` with copies of the three APKs (see [below](#the-app-vxyz-copy)) | `app-vX.Y.Z` |
@@ -439,13 +468,13 @@ from a checkout with `gh` signed in and either `npx wrangler@4 login` done or
 
 ```sh
 # A Hub release and the listing:
-node scripts/mirror-release.mjs v0.57.0 --updates
+node scripts/mirror-release.mjs v2026.1221.0 --updates
 
 # A desktop release, the listing and the desktop updater manifest:
-node scripts/mirror-release.mjs desktop-v0.57.2 --updates
+node scripts/mirror-release.mjs desktop-v2026.1221.0 --updates
 
 # A mobile release, its Android copy and the listing:
-node scripts/mirror-release.mjs mobile-v0.57.2 app-v0.57.2 --updates
+node scripts/mirror-release.mjs mobile-v2026.1221.0 app-v2026.1221.0 --updates
 
 # The Web UI channels' bundles:
 node scripts/mirror-release.mjs ui-stable ui-rc
@@ -495,8 +524,9 @@ TestFlight itself still tells testers about new builds. iPhones on apps up to
   every app (desktop, Android, iOS) as `shell-vX.Y.Z` (`release-shell.yml`).
   A desktop-only fix pushed an unchanged update to phones and an extra
   TestFlight build.
-- **From 0.57.2:** the three lines above; the desktop line reuses the
-  `desktop-v` prefix of the releases before 0.23.0, far above them.
+- **From 2026-12-21:** the three lines above, with date versions
+  (`YYYY.MMDD.N`) instead of `0.x`; the desktop line reuses the `desktop-v`
+  prefix of the releases before 0.23.0, far above them.
 
 Those releases stay as they are. Nothing builds the old `app-v*`, `ios-v*` or
 `shell-v*` tags any more (a pushed `shell-v` tag fails with directions, an

@@ -15,10 +15,20 @@
 //                                 tauri.ios.conf.json, which must agree. Never
 //                                 Latest; the app-vX.Y.Z copy follows it.
 //
-// The numberings are independent: a Hub at 0.60.0, a desktop app at 0.57.4
-// and a phone app at 0.57.2 are all current. shell-vX.Y.Z (desktop, Android
-// and iOS in one release, 0.57.0 to 0.57.1) is retired: its releases still
-// count when ordering the desktop and mobile lines, but a new one is refused.
+// Every line is versioned by its release date in Beijing time (Asia/Shanghai):
+// YYYY.MMDD.N, N the line's how-manieth release that day from 0, with the
+// month and day as one number without a leading zero (semver allows none):
+// 21 December 2026 → 2026.1221.0, 5 January 2027 → 2027.105.0. Plain semver
+// order then follows the dates, and every date version is above the 0.x
+// versions released before (Hub up to 0.56.x, apps up to 0.57.1), so every
+// installed updater takes it. The lines still move on their own:
+// v2026.1221.0, desktop-v2026.1221.1 and mobile-v2026.1222.0 can all be
+// current. Where a platform cannot take such a version it gets one derived
+// from the date (androidVersionCode, msiVersion).
+//
+// shell-vX.Y.Z (desktop, Android and iOS in one release, 0.57.0 to 0.57.1) is
+// retired: its releases still count when ordering the desktop and mobile
+// lines, but a new one is refused.
 //
 // Usage (from the repository root):
 //   node scripts/release-line.mjs prepare <tag>
@@ -42,9 +52,18 @@
 //   node scripts/release-line.mjs release-hint <path>...
 //        the changed paths that only reach people through a desktop or a
 //        mobile release
+//   node scripts/release-line.mjs next-version <hub|desktop|mobile>
+//        the line's next version: today's date in Beijing, N one above the
+//        line's tags of today (read with `git ls-remote --tags origin`)
+//   node scripts/release-line.mjs bump <hub|desktop|mobile> [<version>]
+//        writes that version (default: next-version) into the line's version
+//        files, with the Android version code and the MSI version beside it
+//   node scripts/release-line.mjs android-version-code <version>
+//        the Android version code of a date version (nothing for an older one)
 
 import { createPublicKey, verify } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const HUB = "hub";
@@ -84,6 +103,80 @@ function compareVersions(a, b) {
   const pb = b.split(".").map(Number);
   for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
   return 0;
+}
+
+// ── date versions ────────────────────────────────────────────────────
+
+export const RELEASE_TIME_ZONE = "Asia/Shanghai";
+/** How many releases a line can make in a day: N is two digits in the
+ * Android version code and the MSI version. */
+export const MAX_RELEASES_PER_DAY = 100;
+
+/** The calendar day in Beijing at `now`. */
+export function releaseDay(now = new Date()) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: RELEASE_TIME_ZONE, year: "numeric", month: "numeric", day: "numeric" })
+      .formatToParts(now)
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, Number(part.value)]),
+  );
+  return { year: parts.year, month: parts.month, day: parts.day };
+}
+
+/** `{ year: 2026, month: 12, day: 21 }, 0` → `2026.1221.0`. */
+export const dateVersion = ({ year, month, day }, n) => `${year}.${month * 100 + day}.${n}`;
+
+/** The date and N of a date version, or null for anything else (a 0.x
+ * version, a day that does not exist, N past 99). */
+export function parseDateVersion(version) {
+  const match = /^(\d{4})\.([1-9]\d{2,3})\.(\d{1,2})$/.exec(version ?? "");
+  if (!match) return null;
+  const [year, monthDay, n] = match.slice(1).map(Number);
+  const month = Math.floor(monthDay / 100);
+  const day = monthDay % 100;
+  if (year < 2026 || year > 2099 || month < 1 || month > 12 || day < 1) return null;
+  if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
+  return { year, month, day, n };
+}
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
+/** Android's version code for a date version: YYMMDDNN (2026.1221.0 →
+ * 26122100), above every code released before (0.57.1 was 57001) and below
+ * Android's 2100000000 until 2099. Null for an older version, whose code
+ * Tauri derives as before. */
+export function androidVersionCode(version) {
+  const date = parseDateVersion(version);
+  if (!date) return null;
+  return Number(`${date.year % 100}${pad2(date.month)}${pad2(date.day)}${pad2(date.n)}`);
+}
+
+/** The Windows Installer's ProductVersion for a date version: YY.MM.DDNN
+ * (2026.1221.0 → 26.12.2100). An MSI version's first two numbers stop at 255,
+ * so 2026.1221.0 itself is refused; this one keeps the date order and is
+ * above the 0.x versions before it. Null for an older version. */
+export function msiVersion(version) {
+  const date = parseDateVersion(version);
+  if (!date) return null;
+  return `${date.year % 100}.${date.month}.${date.day * 100 + date.n}`;
+}
+
+export const TAG_PREFIX = { hub: "v", desktop: "desktop-v", mobile: "mobile-v" };
+
+/** The line's next version on `day`: N one above the highest of that day's
+ * tags of this line, or 0. Other lines' tags and older versions don't count. */
+export function nextVersion(line, tags, day = releaseDay()) {
+  const prefix = TAG_PREFIX[line];
+  if (!prefix) throw new Error(`'${line}' is not a release line (hub, desktop or mobile)`);
+  let n = 0;
+  for (const tag of tags) {
+    const parsed = parseTag(tag);
+    if (parsed?.line !== line) continue;
+    const date = parseDateVersion(parsed.version);
+    if (date && date.year === day.year && date.month === day.month && date.day === day.day) n = Math.max(n, date.n + 1);
+  }
+  if (n >= MAX_RELEASES_PER_DAY) throw new Error(`${line} has made ${n} releases today; N stops at ${MAX_RELEASES_PER_DAY - 1}`);
+  return dateVersion(day, n);
 }
 
 const has = (release, test) => (release.assets ?? []).some((asset) => test(asset.name ?? ""));
@@ -160,33 +253,101 @@ export function cargoWorkspaceVersion(cargoToml) {
 export const TAURI_CONF = "packages/desktop/src-tauri/tauri.conf.json";
 export const TAURI_ANDROID_CONF = "packages/desktop/src-tauri/tauri.android.conf.json";
 export const TAURI_IOS_CONF = "packages/desktop/src-tauri/tauri.ios.conf.json";
+export const TAURI_WINDOWS_CONF = "packages/desktop/src-tauri/tauri.windows.conf.json";
 
-function jsonVersion(text) {
+function json(text) {
   try {
-    return JSON.parse(text).version ?? null;
+    return JSON.parse(text);
   } catch {
     return null; // Reported as a mismatch.
   }
 }
+const jsonVersion = (text) => json(text)?.version ?? null;
 
-/** Why the tag does not match its line's version file, or [] when it does.
+/** Why the tag does not match its line's version files, or [] when it does.
  * Each line checks its own files only: the others move on their own. The
- * phone apps take their version from the Android and iOS overrides, which
- * Tauri merges over tauri.conf.json for those builds; both must say it. */
-export function versionProblems(release, { cargoToml, tauriConf, tauriAndroidConf, tauriIosConf }) {
-  const need = (file, found) =>
-    found === release.version ? [] : [{ file, message: `version is ${found}; the tag ${release.tag} needs ${release.version}` }];
+ * version must be a date version, and where a platform needs one derived
+ * from it, that must be written beside it: the MSI version in
+ * tauri.windows.conf.json, the Android version code in
+ * tauri.android.conf.json. The phone apps take their version from the
+ * Android and iOS overrides, which Tauri merges over tauri.conf.json for
+ * those builds; both must say it. `bump` writes all of them. */
+export function versionProblems(release, { cargoToml, tauriConf, tauriAndroidConf, tauriIosConf, tauriWindowsConf }) {
+  const v = release.version;
+  const need = (file, found, what = "version") =>
+    found === v ? [] : [{ file, message: `${what} is ${found}; the tag ${release.tag} needs ${v}` }];
+  const files = { [HUB]: "Cargo.toml", [DESKTOP]: TAURI_CONF, [MOBILE]: TAURI_ANDROID_CONF };
+  if (!files[release.line]) return [{ file: TAURI_CONF, message: retiredProblem(release) }];
+  const problems = [];
+  if (!parseDateVersion(v)) {
+    problems.push({
+      file: files[release.line],
+      message: `${v} is not a date version (YYYY.MMDD.N, e.g. 2026.1221.0); get the next one with \`node scripts/release-line.mjs next-version ${release.line}\` (docs/releasing.md)`,
+    });
+  }
   if (release.line === HUB) {
-    const cargo = cargoWorkspaceVersion(cargoToml);
-    return cargo === release.version
-      ? []
-      : [{ file: "Cargo.toml", message: `[workspace.package] version is ${cargo}; the tag ${release.tag} needs ${release.version}` }];
+    problems.push(...need("Cargo.toml", cargoWorkspaceVersion(cargoToml), "[workspace.package] version"));
+  } else if (release.line === DESKTOP) {
+    problems.push(...need(TAURI_CONF, jsonVersion(tauriConf)));
+    const msi = msiVersion(v);
+    const found = json(tauriWindowsConf)?.bundle?.windows?.wix?.version ?? null;
+    if (msi && found !== msi) {
+      problems.push({ file: TAURI_WINDOWS_CONF, message: `bundle.windows.wix.version is ${found}; ${v} needs ${msi}` });
+    }
+  } else {
+    problems.push(...need(TAURI_ANDROID_CONF, jsonVersion(tauriAndroidConf)), ...need(TAURI_IOS_CONF, jsonVersion(tauriIosConf)));
+    const code = androidVersionCode(v);
+    const found = json(tauriAndroidConf)?.bundle?.android?.versionCode ?? null;
+    if (code && found !== code) {
+      problems.push({ file: TAURI_ANDROID_CONF, message: `bundle.android.versionCode is ${found}; ${v} needs ${code}` });
+    }
   }
-  if (release.line === DESKTOP) return need(TAURI_CONF, jsonVersion(tauriConf));
-  if (release.line === MOBILE) {
-    return [...need(TAURI_ANDROID_CONF, jsonVersion(tauriAndroidConf)), ...need(TAURI_IOS_CONF, jsonVersion(tauriIosConf))];
+  return problems;
+}
+
+/** The files `bump` writes for a line and version, as [path, new text]
+ * given the current texts. Only the version (and its derived numbers)
+ * change; the rest of each file stays as it is. */
+export function bumpedFiles(line, version, { cargoToml, tauriConf, tauriAndroidConf, tauriIosConf }) {
+  const date = parseDateVersion(version);
+  if (!date) throw new Error(`${version} is not a date version (YYYY.MMDD.N)`);
+  const setJsonVersion = (text, file) => {
+    const next = text.replace(/^(  "version": )"[^"]*"/m, `$1"${version}"`);
+    if (next === text && jsonVersion(text) !== version) throw new Error(`${file} has no top-level "version" line to set`);
+    return next;
+  };
+  if (line === HUB) {
+    let inside = false;
+    let done = false;
+    const lines = cargoToml.split("\n").map((raw) => {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("[")) inside = trimmed === "[workspace.package]";
+      if (inside && !done && /^version\s*=/.test(trimmed)) {
+        done = true;
+        return raw.replace(/"[^"]*"/, `"${version}"`);
+      }
+      return raw;
+    });
+    if (!done) throw new Error("Cargo.toml has no [workspace.package] version");
+    return [["Cargo.toml", lines.join("\n")]];
   }
-  return [{ file: TAURI_CONF, message: retiredProblem(release) }];
+  if (line === DESKTOP) {
+    const windows = { $schema: "https://schema.tauri.app/config/2", bundle: { windows: { wix: { version: msiVersion(version) } } } };
+    return [
+      [TAURI_CONF, setJsonVersion(tauriConf, TAURI_CONF)],
+      [TAURI_WINDOWS_CONF, `${JSON.stringify(windows, null, 2)}\n`],
+    ];
+  }
+  if (line === MOBILE) {
+    const android = JSON.parse(tauriAndroidConf);
+    android.version = version;
+    android.bundle = { ...android.bundle, android: { ...android.bundle?.android, versionCode: androidVersionCode(version) } };
+    return [
+      [TAURI_ANDROID_CONF, `${JSON.stringify(android, null, 2)}\n`],
+      [TAURI_IOS_CONF, setJsonVersion(tauriIosConf, TAURI_IOS_CONF)],
+    ];
+  }
+  throw new Error(`'${line}' is not a release line (hub, desktop or mobile)`);
 }
 
 export const HUB_PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
@@ -477,15 +638,37 @@ function release(tag) {
 
 const readIf = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
 
+const versionFiles = () => ({
+  cargoToml: readIf("Cargo.toml"),
+  tauriConf: readIf(TAURI_CONF),
+  tauriAndroidConf: readIf(TAURI_ANDROID_CONF),
+  tauriIosConf: readIf(TAURI_IOS_CONF),
+  tauriWindowsConf: readIf(TAURI_WINDOWS_CONF),
+});
+
+/** The repository's release tags: origin's, so a tag someone else pushed
+ * today counts; the local ones when origin cannot be reached. OFFDESK_TAGS
+ * (one per line) stands in for both, for the tests. */
+function releaseTags() {
+  if (process.env.OFFDESK_TAGS !== undefined) return process.env.OFFDESK_TAGS.split("\n").filter(Boolean);
+  try {
+    return execFileSync("git", ["ls-remote", "--tags", "--refs", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+      .split("\n")
+      .map((line) => line.split("refs/tags/")[1])
+      .filter(Boolean);
+  } catch {
+    console.error("warning: could not list origin's tags; counting the local ones (run `git fetch --tags` first)");
+    return execFileSync("git", ["tag", "--list"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  }
+}
+
+/** OFFDESK_RELEASE_NOW (an ISO time) stands in for the clock, for the tests. */
+const now = () => (process.env.OFFDESK_RELEASE_NOW ? new Date(process.env.OFFDESK_RELEASE_NOW) : new Date());
+
 function main([command, ...args]) {
   if (command === "prepare") {
     const r = release(args[0]);
-    const problems = versionProblems(r, {
-      cargoToml: readIf("Cargo.toml"),
-      tauriConf: readIf(TAURI_CONF),
-      tauriAndroidConf: readIf(TAURI_ANDROID_CONF),
-      tauriIosConf: readIf(TAURI_IOS_CONF),
-    });
+    const problems = versionProblems(r, versionFiles());
     for (const { file, message } of problems) console.error(`::error file=${file}::${message}`);
     if (problems.length) return 1;
     console.log(`line=${r.line}\nversion=${r.version}\nname=${releaseName(r)}`);
@@ -541,7 +724,28 @@ function main([command, ...args]) {
     if (hint) process.stdout.write(hint);
     return 0;
   }
-  console.error("Usage: node scripts/release-line.mjs prepare|check-order|notes|check-assets|check-manifest|release-hint …");
+  if (command === "next-version") {
+    console.log(nextVersion(args[0], releaseTags(), releaseDay(now())));
+    return 0;
+  }
+  if (command === "bump") {
+    const [line, given] = args;
+    const version = given ?? nextVersion(line, releaseTags(), releaseDay(now()));
+    for (const [file, text] of bumpedFiles(line, version, versionFiles())) {
+      writeFileSync(file, text);
+      console.log(`${file}: ${version}`);
+    }
+    const tag = `${TAG_PREFIX[line]}${version}`;
+    const lock = line === HUB ? "cargo update -w" : "(cd packages/desktop/src-tauri && cargo check)";
+    console.log(`\nNext: ${lock}; add docs/releases/<YYYY-MM-DD>-${line}-${version}.md; open the PR; after merging, tag the merge commit ${tag}.`);
+    return 0;
+  }
+  if (command === "android-version-code") {
+    const code = androidVersionCode(args[0]);
+    if (code) console.log(code);
+    return 0;
+  }
+  console.error("Usage: node scripts/release-line.mjs prepare|check-order|notes|check-assets|check-manifest|release-hint|next-version|bump|android-version-code …");
   return 2;
 }
 

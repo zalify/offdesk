@@ -17,7 +17,9 @@ name: Mobile (iOS)
 #
 # The Tauri CLI reads the first four itself and signs the archive with them;
 # the upload is xcrun altool with the API key. The tag decides the version:
-# mobile-v0.57.2 builds 0.57.2, which tauri.ios.conf.json also says.
+# mobile-v2026.1221.0 builds 2026.1221.0 (CFBundleShortVersionString), which
+# tauri.ios.conf.json also says; the build number (CFBundleVersion) is the
+# run's, below.
 on:
   workflow_call:
     inputs:

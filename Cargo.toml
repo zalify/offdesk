@@ -4,8 +4,9 @@ exclude = ["packages/desktop/src-tauri"]
 resolver = "2"
 
 # What `offdesk --version`, `offdesk-node --version` and the Hub report: the
-# Hub line's version. Bump it before tagging vX.Y.Z, or the Release workflow
-# refuses the tag. The apps have their own versions: the desktop app's is
+# Hub line's version, a date version from the next release on (YYYY.MMDD.N,
+# `node scripts/release-line.mjs bump hub`). Bump it before tagging vX.Y.Z,
+# or the Release workflow refuses the tag. The apps have their own versions: the desktop app's is
 # "version" in packages/desktop/src-tauri/tauri.conf.json (tagged
 # desktop-vX.Y.Z), the phone apps' is "version" in tauri.android.conf.json and
 # tauri.ios.conf.json there (tagged mobile-vX.Y.Z); see docs/releasing.md.

@@ -330,5 +330,10 @@ mod tests {
         assert!(!is_newer("latest", "0.22.0"));
         assert!(is_newer("0.23.0-rc.10", "0.23.0-rc.9"));
         assert!(!is_newer("0.23.0+abc", "0.23.0"));
+        // Date versions (YYYY.MMDD.N, docs/releasing.md) follow the 0.x ones.
+        assert!(is_newer("2026.1221.0", "0.56.7"));
+        assert!(is_newer("2026.1221.1", "2026.1221.0"));
+        assert!(is_newer("2027.105.0", "2026.1231.9"));
+        assert!(!is_newer("0.99.0", "2026.1221.0"));
     }
 }
