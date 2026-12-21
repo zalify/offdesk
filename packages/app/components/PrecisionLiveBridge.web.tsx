@@ -87,6 +87,7 @@ import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import { putSoul } from "@/lib/botDossierApi";
 import {
   getCachedTaskAiSettings,
+  recordTaskAiError,
   resolveTaskAiTargetMachineId,
   runBackgroundTaskAiEnrich,
 } from "@/lib/taskAiEnrich";
@@ -1359,8 +1360,16 @@ export function PrecisionLiveBridge({
               }
             }),
           );
-        } catch {
-          // proceed with text-only if attachment listing fails
+        } catch (err) {
+          // Without its screenshots the draft would be a guess from the title alone:
+          // say so instead (the 20 s Cloud timeout, when the phone can't reach Cloud).
+          recordTaskAiError(
+            task.id,
+            isZh
+              ? `无法从 Cloud 取回截图：${err instanceof Error ? err.message : String(err)}`
+              : `Could not fetch the screenshots from Cloud: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return;
         }
       }
 
@@ -1430,6 +1439,7 @@ export function PrecisionLiveBridge({
       effectiveActiveThread?.cwd,
       hubBots,
       hubTodos,
+      isZh,
       locale,
       primaryMachine,
       recentCwds,

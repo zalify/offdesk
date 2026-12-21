@@ -2,6 +2,9 @@
 
 import * as React from "react";
 import { cn } from "@/lib/cn";
+import { useOdkUiStore, type OdkActionState } from "@/lib/odkUiStore";
+import { Button, type ButtonProps } from "./controls";
+import { Spinner } from "./surfaces";
 
 export interface NavRowProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -301,3 +304,82 @@ export const NoticeBanner = React.forwardRef<HTMLDivElement, NoticeBannerProps>(
   ),
 );
 NoticeBanner.displayName = "OdkNoticeBanner";
+
+export interface NoticeBannerActionProps
+  extends Omit<ButtonProps, "onClick" | "children"> {
+  /**
+   * Where the tap is recorded in the Zustand UI store (`actionStates`): name the action
+   * and its subject, e.g. "task-ai:retry-save:<taskId>". Views showing the same key
+   * show the same state.
+   */
+  actionKey: string;
+  onAction: () => unknown;
+  /** 11px icon shown before the label (replaced by a spinner while it runs). */
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+  /** The label while it runs, e.g. "重试中…". */
+  runningLabel?: React.ReactNode;
+  /**
+   * Stay disabled once it has run fine (default): the banner is about to go away or
+   * change, and a second tap would only repeat it.
+   */
+  disableWhenDone?: boolean;
+}
+
+/**
+ * A button in a `NoticeBanner`'s `actions`. A tap is recorded in the Zustand UI store
+ * (`runTrackedAction`): while it runs the button shows a spinner and ignores more taps,
+ * and the state outlives the banner re-rendering.
+ */
+export function NoticeBannerAction({
+  actionKey,
+  onAction,
+  ...props
+}: NoticeBannerActionProps) {
+  const status = useOdkUiStore((s) => s.actionStates[actionKey]?.status);
+  const runTrackedAction = useOdkUiStore((s) => s.runTrackedAction);
+  return (
+    <NoticeBannerActionButton
+      status={status ?? "idle"}
+      onClick={() => void runTrackedAction(actionKey, onAction)}
+      {...props}
+    />
+  );
+}
+
+export interface NoticeBannerActionButtonProps
+  extends Omit<NoticeBannerActionProps, "actionKey" | "onAction"> {
+  status: OdkActionState["status"] | "idle";
+  onClick: () => void;
+}
+
+/** What `NoticeBannerAction` shows for a given state (no store; for tests and previews). */
+export function NoticeBannerActionButton({
+  status,
+  onClick,
+  icon,
+  children,
+  runningLabel,
+  disableWhenDone = true,
+  variant = "outline",
+  size = "xs",
+  disabled,
+  ...props
+}: NoticeBannerActionButtonProps) {
+  const running = status === "running";
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      size={size}
+      data-action-state={status}
+      aria-busy={running || undefined}
+      disabled={disabled || running || (disableWhenDone && status === "done")}
+      onClick={onClick}
+      {...props}
+    >
+      {running ? <Spinner className="size-3" /> : icon}
+      <span>{running && runningLabel ? runningLabel : children}</span>
+    </Button>
+  );
+}

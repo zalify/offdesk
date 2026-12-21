@@ -15,6 +15,7 @@ import {
 } from "@/lib/taskAiEnrich";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bell,
   BellOff,
@@ -99,6 +100,8 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  NoticeBanner,
+  NoticeBannerAction,
   SearchInput,
   SegmentedControl,
   SegmentedControlItem,
@@ -2064,119 +2067,143 @@ export function CloudMultiListView({
             )}
 
             {enrichingTaskMap[task.id] ? (
-              <div className="flex items-center gap-2 rounded-lg border border-brand/25 bg-brand/5 px-3 py-2 text-xs text-brand">
-                <Loader2 size={13} className="shrink-0 animate-spin" />
-                <span className="min-w-0 flex-1">
-                  {enrichingTaskMap[task.id].phase === "uploading"
+              <NoticeBanner
+                data-testid="task-ai-progress-banner"
+                tone="brand"
+                icon={<Loader2 size={13} className="animate-spin text-brand" />}
+                title={
+                  enrichingTaskMap[task.id].phase === "uploading"
                     ? isZh
-                      ? "正在上传截图到本机与任务附件…"
-                      : "Uploading screenshots to machine and task…"
+                      ? "正在上传截图到本机…"
+                      : "Uploading screenshots to the machine…"
                     : enrichingTaskMap[task.id].phase === "saving"
                       ? isZh
-                        ? "本机 AI 已生成结构化内容，正在写回任务…"
-                        : "Saving structured draft back to task…"
+                        ? "本机 AI 已写好，正在保存到任务…"
+                        : "Saving the AI draft to the task…"
                       : enrichingTaskMap[task.id].hasImages
                         ? isZh
-                          ? "本机 PM AI 正在分析截图与上下文，完成后自动写回标题与描述…"
-                          : "Local PM AI is analyzing screenshots and context…"
+                          ? "本机 PM AI 正在分析截图，完成后自动写回标题与描述…"
+                          : "Local PM AI is analyzing the screenshots…"
                         : isZh
-                          ? "本机 PM AI 正在整理需求与上下文，完成后自动写回标题与描述…"
-                          : "Local PM AI is drafting title and description from your notes…"}
-                </span>
-              </div>
+                          ? "本机 PM AI 正在整理需求，完成后自动写回标题与描述…"
+                          : "Local PM AI is drafting the title and description…"
+                }
+              />
             ) : aiRewriteMap[task.id] ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand/20 bg-brand/5 px-3 py-2 text-xs">
-                <div className="flex min-w-0 items-center gap-1.5 text-foreground">
-                  <Sparkles size={13} className="shrink-0 text-brand" />
-                  <span className="truncate">
-                    {isZh
-                      ? `已由本机 AI${aiRewriteMap[task.id].engine ? ` (${aiRewriteMap[task.id].engine})` : ""} 自动完善标题与描述`
-                      : `Auto-enriched by local AI${aiRewriteMap[task.id].engine ? ` (${aiRewriteMap[task.id].engine})` : ""}`}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {canEdit && onUpdateLocalTask ? (
+              <NoticeBanner
+                data-testid="task-ai-rewrite-banner"
+                tone="brand"
+                icon={<Sparkles size={13} className="text-brand" />}
+                title={
+                  isZh
+                    ? `已由本机 AI${aiRewriteMap[task.id].engine ? ` (${aiRewriteMap[task.id].engine})` : ""} 完善标题与描述`
+                    : `Enriched by local AI${aiRewriteMap[task.id].engine ? ` (${aiRewriteMap[task.id].engine})` : ""}`
+                }
+                actions={
+                  <>
+                    {canEdit && onUpdateLocalTask ? (
+                      <NoticeBannerAction
+                        actionKey={`task-ai:undo:${task.id}:${aiRewriteMap[task.id].at}`}
+                        icon={<RotateCcw size={11} />}
+                        runningLabel={isZh ? "撤回中…" : "Undoing…"}
+                        onAction={async () => {
+                          const rec = aiRewriteMap[task.id];
+                          if (!rec) return;
+                          setEditTitle(rec.originalTitle);
+                          setEditNotes(rec.originalNotes);
+                          await onUpdateLocalTask(task.id, {
+                            title: rec.originalTitle,
+                            notes: rec.originalNotes,
+                          });
+                          clearTaskAiRewrite(task.id);
+                        }}
+                      >
+                        {isZh ? "撤回改写" : "Undo"}
+                      </NoticeBannerAction>
+                    ) : null}
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                       size="xs"
-                      onClick={async () => {
-                        const rec = aiRewriteMap[task.id];
-                        if (!rec) return;
-                        setEditTitle(rec.originalTitle);
-                        setEditNotes(rec.originalNotes);
-                        clearTaskAiRewrite(task.id);
-                        await onUpdateLocalTask(task.id, {
-                          title: rec.originalTitle,
-                          notes: rec.originalNotes,
-                        });
-                      }}
+                      onClick={() => clearTaskAiRewrite(task.id)}
                     >
-                      <RotateCcw size={11} />
-                      <span>{isZh ? "撤回改写" : "Undo"}</span>
+                      {isZh ? "知道了" : "Dismiss"}
                     </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={isZh ? "忽略提示" : "Dismiss"}
-                    onClick={() => clearTaskAiRewrite(task.id)}
-                  >
-                    <X size={12} />
-                  </Button>
-                </div>
-              </div>
+                  </>
+                }
+              />
             ) : aiErrorMap[task.id] ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs">
-                <div className="min-w-0 flex-1 text-danger">
-                  {isZh
-                    ? `本机 PM AI 分析失败：${aiErrorMap[task.id].message}`
-                    : `Local PM AI failed: ${aiErrorMap[task.id].message}`}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {onRetryTaskAiEnrich ? (
+              <NoticeBanner
+                data-testid="task-ai-error-banner"
+                tone="danger"
+                icon={<AlertTriangle size={13} className="text-danger" />}
+                title={
+                  aiErrorMap[task.id].kind === "save"
+                    ? isZh
+                      ? `本机 PM AI 已写好「${aiErrorMap[task.id].draftTitle ?? ""}」，但没能保存到任务`
+                      : `Local PM AI wrote “${aiErrorMap[task.id].draftTitle ?? ""}” but couldn't save it`
+                    : isZh
+                      ? "本机 PM AI 分析失败"
+                      : "Local PM AI failed"
+                }
+                description={aiErrorMap[task.id].message}
+                actions={
+                  <>
+                    {aiErrorMap[task.id].retrySave ? (
+                      <NoticeBannerAction
+                        actionKey={`task-ai:retry-save:${task.id}:${aiErrorMap[task.id].at}`}
+                        icon={<RotateCcw size={11} />}
+                        runningLabel={isZh ? "保存中…" : "Saving…"}
+                        onAction={() => aiErrorMap[task.id].retrySave?.()}
+                      >
+                        {isZh ? "重试保存" : "Retry save"}
+                      </NoticeBannerAction>
+                    ) : onRetryTaskAiEnrich ? (
+                      <NoticeBannerAction
+                        actionKey={`task-ai:retry:${task.id}:${aiErrorMap[task.id].at}`}
+                        icon={<RotateCcw size={11} />}
+                        runningLabel={isZh ? "重试中…" : "Retrying…"}
+                        onAction={() => onRetryTaskAiEnrich(task)}
+                      >
+                        {isZh ? "重试 AI 分析" : "Retry AI"}
+                      </NoticeBannerAction>
+                    ) : null}
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                       size="xs"
-                      onClick={() => void onRetryTaskAiEnrich(task)}
+                      onClick={() => clearTaskAiError(task.id)}
                     >
-                      <RotateCcw size={11} />
-                      <span>{isZh ? "重试 AI 分析" : "Retry AI"}</span>
+                      {isZh ? "忽略" : "Dismiss"}
                     </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={isZh ? "忽略错误" : "Dismiss"}
-                    onClick={() => clearTaskAiError(task.id)}
-                  >
-                    <X size={12} />
-                  </Button>
-                </div>
-              </div>
+                  </>
+                }
+              />
             ) : isPlaceholderAiTitle(task.title) && onRetryTaskAiEnrich ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-                <div className="flex min-w-0 flex-1 items-center gap-1.5 text-amber-700 dark:text-amber-300">
-                  <Sparkles size={13} className="shrink-0" />
-                  <span>
-                    {isZh
-                      ? "上次本机 AI 分析未完成（可能因切后台或超时中断）"
-                      : "Previous local AI analysis did not finish"}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void onRetryTaskAiEnrich(task)}
-                >
-                  <Sparkles size={11} />
-                  <span>{isZh ? "重新 AI 分析" : "Analyze now"}</span>
-                </Button>
-              </div>
+              <NoticeBanner
+                data-testid="task-ai-unfinished-banner"
+                tone="neutral"
+                icon={<Sparkles size={13} className="text-foreground-muted" />}
+                title={
+                  isZh
+                    ? "上次本机 AI 分析没有完成"
+                    : "The last local AI analysis didn't finish"
+                }
+                description={
+                  isZh ? "可能是切到后台或网络中断了。" : "The app may have gone to the background or lost its connection."
+                }
+                actions={
+                  <NoticeBannerAction
+                    actionKey={`task-ai:analyze:${task.id}`}
+                    disableWhenDone={false}
+                    icon={<Sparkles size={11} />}
+                    runningLabel={isZh ? "分析中…" : "Analyzing…"}
+                    onAction={() => onRetryTaskAiEnrich(task)}
+                  >
+                    {isZh ? "重新 AI 分析" : "Analyze now"}
+                  </NoticeBannerAction>
+                }
+              />
             ) : null}
 
             {/* Flat 2-column Property Rows (Offdesk Cloud / Lark style) */}

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   deriveFallbackTitleFromNotes,
   isPlaceholderAiTitle,
+  isRetryableWriteError,
+  writeWithRetry,
   resolveNewTaskDraftPlan,
   resolveTaskAiTargetMachineId,
 } from "./taskAiEnrich";
@@ -136,5 +138,75 @@ describe("resolveTaskAiTargetMachineId", () => {
       ],
     });
     expect(target).toBe("other-5e6");
+  });
+});
+
+describe("isRetryableWriteError", () => {
+  it("retries requests that never got an answer or met a brief server outage", () => {
+    expect(
+      isRetryableWriteError(
+        Object.assign(new Error("Cloud request failed (…): Request timed out after 20s"), {
+          isNetworkError: true,
+          status: 0,
+        }),
+      ),
+    ).toBe(true);
+    expect(isRetryableWriteError(new TypeError("Failed to fetch"))).toBe(true);
+    expect(isRetryableWriteError(Object.assign(new Error("Bad gateway"), { status: 502 }))).toBe(true);
+    expect(isRetryableWriteError(Object.assign(new Error("Slow down"), { status: 429 }))).toBe(true);
+  });
+
+  it("does not retry a refusal", () => {
+    expect(isRetryableWriteError(Object.assign(new Error("Task not found"), { status: 404 }))).toBe(false);
+    expect(isRetryableWriteError(Object.assign(new Error("Conflict"), { status: 409 }))).toBe(false);
+    expect(isRetryableWriteError(Object.assign(new Error("Forbidden"), { status: 403 }))).toBe(false);
+    expect(isRetryableWriteError(null)).toBe(false);
+  });
+});
+
+describe("writeWithRetry", () => {
+  const timeout = () =>
+    Object.assign(new Error("Request timed out after 20s"), { isNetworkError: true });
+
+  it("keeps sending the write through timeouts until it lands", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    await writeWithRetry(
+      async () => {
+        calls += 1;
+        if (calls < 3) throw timeout();
+      },
+      { delaysMs: [10, 20, 30], sleep: async (ms) => void waits.push(ms) },
+    );
+    expect(calls).toBe(3);
+    expect(waits).toEqual([10, 20]);
+  });
+
+  it("gives up after the last delay with the last error", async () => {
+    let calls = 0;
+    await expect(
+      writeWithRetry(
+        async () => {
+          calls += 1;
+          throw timeout();
+        },
+        { delaysMs: [1, 1], sleep: async () => {} },
+      ),
+    ).rejects.toThrow("timed out");
+    expect(calls).toBe(3);
+  });
+
+  it("stops at once on an error that won't go away", async () => {
+    let calls = 0;
+    await expect(
+      writeWithRetry(
+        async () => {
+          calls += 1;
+          throw Object.assign(new Error("Task not found"), { status: 404 });
+        },
+        { delaysMs: [1, 1], sleep: async () => {} },
+      ),
+    ).rejects.toThrow("Task not found");
+    expect(calls).toBe(1);
   });
 });
