@@ -73,6 +73,7 @@ import {
 } from "@/lib/mobileFormFactor";
 import {
   formatThreadActivityAge,
+  resolveStableActiveThread,
   resolveThreadAgent,
   SIDEBAR_THREAD_SORT_STORAGE_KEY,
   sortThreadsByMode,
@@ -515,18 +516,28 @@ export function PrecisionMobileShell({
         : null,
     [agents, selectedAgentId],
   );
+  const lastResolvedActiveThreadRef = useRef<LocalAgentTaskRecord | null>(null);
   const activeThread = useMemo(() => {
-    if (sortedThreads.length === 0) return null;
-    if (activeThreadId) {
-      const found = sortedThreads.find(
-        (r) => r.id === activeThreadId || r.ref === activeThreadId,
-      );
-      if (found) return found;
+    const scopeThreads =
+      activeNav === "bots" && botChatOpen && selectedAgentRecord
+        ? collectAgentThreads(selectedAgentRecord, sortedThreads)
+        : undefined;
+    const resolved = resolveStableActiveThread({
+      threads: sortedThreads,
+      activeThreadId,
+      lastResolvedThread: lastResolvedActiveThreadRef.current,
+      scopeThreads,
+    });
+    if (
+      resolved &&
+      activeThreadId &&
+      (resolved.id === activeThreadId || resolved.ref === activeThreadId)
+    ) {
+      lastResolvedActiveThreadRef.current = resolved;
+    } else if (!activeThreadId) {
+      lastResolvedActiveThreadRef.current = resolved;
     }
-    if (activeNav === "bots" && botChatOpen && selectedAgentRecord) {
-      return collectAgentThreads(selectedAgentRecord, sortedThreads)[0] ?? null;
-    }
-    return sortedThreads[0] ?? null;
+    return resolved;
   }, [activeNav, activeThreadId, botChatOpen, selectedAgentRecord, sortedThreads]);
 
   const threadOrigins = useMemo(

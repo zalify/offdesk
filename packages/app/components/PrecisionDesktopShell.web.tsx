@@ -314,6 +314,7 @@ export function formatRelayStatusLabel(
 import {
   groupThreadsByProject,
   resolveActiveThread,
+  resolveStableActiveThread,
   resolveThreadAgent,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
   sortActiveThreads,
@@ -783,21 +784,53 @@ export function PrecisionDesktopShell({
     [agents, selectedAgentId],
   );
 
+  const lastResolvedActiveThreadRef = useRef<LocalAgentTaskRecord | null>(null);
   const activeThread = useMemo(() => {
-    if (activeNav === "bots" && agentViewMode === "thread" && selectedAgentRecord) {
-      return resolveScopedActiveThread(
-        sortedThreads,
-        activeThreadId,
-        selectedAgentRecord,
-      );
+    const scopeThreads =
+      activeNav === "bots" && agentViewMode === "thread" && selectedAgentRecord
+        ? collectAgentThreads(selectedAgentRecord, sortedThreads)
+        : undefined;
+    const resolved = resolveStableActiveThread({
+      threads: sortedThreads,
+      activeThreadId,
+      lastResolvedThread: lastResolvedActiveThreadRef.current,
+      scopeThreads,
+    });
+    if (
+      resolved &&
+      activeThreadId &&
+      (resolved.id === activeThreadId || resolved.ref === activeThreadId)
+    ) {
+      lastResolvedActiveThreadRef.current = resolved;
+    } else if (!activeThreadId) {
+      lastResolvedActiveThreadRef.current = resolved;
     }
-    return resolveActiveThread(sortedThreads, activeThreadId);
+    return resolved;
   }, [
     activeNav,
     activeThreadId,
     agentViewMode,
     selectedAgentRecord,
     sortedThreads,
+  ]);
+
+  // Keep selectedAgentId aligned with the owner of an explicitly opened thread
+  // when in agent thread view so breadcrumb and scoped fallback never diverge.
+  useEffect(() => {
+    if (activeNav !== "bots" || agentViewMode !== "thread" || !activeThread) {
+      return;
+    }
+    const owner = agentByTerminalId.get(activeThread.id);
+    if (owner && owner.id !== selectedAgentId) {
+      setSelectedAgentId(owner.id);
+    }
+  }, [
+    activeNav,
+    activeThread,
+    agentByTerminalId,
+    agentViewMode,
+    selectedAgentId,
+    setSelectedAgentId,
   ]);
 
   const activeAgent = useMemo(
@@ -918,6 +951,10 @@ export function PrecisionDesktopShell({
 
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
+      const owner = agentByTerminalId.get(record.id);
+      if (owner) {
+        setSelectedAgentId(owner.id);
+      }
       if (controlledThreadId === undefined || controlledNav === undefined) {
         setInternalState((prev) => selectPrecisionThread(prev, record.id));
       }
@@ -926,7 +963,14 @@ export function PrecisionDesktopShell({
       }
       onSelectThread?.(record);
     },
-    [controlledNav, controlledThreadId, onSelectNav, onSelectThread],
+    [
+      agentByTerminalId,
+      controlledNav,
+      controlledThreadId,
+      onSelectNav,
+      onSelectThread,
+      setSelectedAgentId,
+    ],
   );
 
   const handleOpenThreadById = useCallback(

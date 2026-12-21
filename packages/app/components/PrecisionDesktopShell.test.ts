@@ -13,6 +13,7 @@ import {
   sortThreadsByMode,
   resolveThreadAgent,
 } from "@/lib/precisionThreadGrouping";
+import { resolveStableActiveThread } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
@@ -825,5 +826,31 @@ describe("resolveScopedActiveThread", () => {
     expect(html).toContain('data-testid="precision-agents-list"');
     expect(html).toContain('data-testid="direct-ws-bot-alex"');
     expect(html).not.toContain('data-testid="agents-workbench-roster"');
+  });
+
+  it("resolveStableActiveThread holds lastResolvedThread instead of jumping to threads[0] on transient absence", () => {
+    // User is viewing alexThread; a transient sync frame drops alexThread from threads
+    const held = resolveStableActiveThread({
+      threads: [webmuxThread],
+      activeThreadId: alexThread.id,
+      lastResolvedThread: alexThread,
+    });
+    expect(held?.id).toBe(alexThread.id);
+
+    // Once user explicitly switches to webmuxThread, it switches immediately
+    const switched = resolveStableActiveThread({
+      threads: [webmuxThread, alexThread],
+      activeThreadId: webmuxThread.id,
+      lastResolvedThread: alexThread,
+    });
+    expect(switched?.id).toBe(webmuxThread.id);
+
+    // If activeThreadId is cleared (e.g. after deleting the thread), falls back to threads[0]
+    const fallback = resolveStableActiveThread({
+      threads: [webmuxThread],
+      activeThreadId: null,
+      lastResolvedThread: alexThread,
+    });
+    expect(fallback?.id).toBe(webmuxThread.id);
   });
 });
