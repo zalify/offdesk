@@ -1,4 +1,4 @@
-# offdesk.dev
+# offdesk.so
 
 The public website and illustrated setup guides. Astro with interactive Coss UI (`@astrojs/react` + `@base-ui/react`) islands, built to static assets.
 
@@ -9,7 +9,7 @@ pnpm build    # -> site/dist
 ```
 
 `site/public/` is copied to the root of the output, so `public/install` is
-served at `https://offdesk.dev/install` and `public/media/hero.gif` at
+served at `https://offdesk.so/install` and `public/media/hero.gif` at
 `/media/hero.gif`.
 
 The Mac setup guide is at `/docs/mac` (English) and `/zh/docs/mac` (Chinese).

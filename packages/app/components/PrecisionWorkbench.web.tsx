@@ -1158,7 +1158,7 @@ export function PrecisionWorkbench({
                         ? `新版本 v${modelUsage.hubVersion.latest} 已发布。当前 Hub v${modelUsage.hubVersion.hub} 低于 v0.49.6，暂不支持远程一键升级；请在 Hub 宿主机直接升级 ODK.app 或运行 `
                         : `v${modelUsage.hubVersion.latest} is available. Hub v${modelUsage.hubVersion.hub} (< v0.49.6) cannot self-upgrade remotely — update ODK.app on the Hub host or run `}
                       <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                        curl -fsSL https://offdesk.dev/install | sh
+                        curl -fsSL https://offdesk.so/install | sh
                       </code>
                       {isZh ? "，升级后即可远程一键升级所有节点。" : "."}
                     </div>

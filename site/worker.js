@@ -1,4 +1,5 @@
-// offdesk.dev on Workers: the static site from ./dist, plus a few dynamic
+// offdesk.so (and the older offdesk.dev, which installed apps still ask for
+// updates) on Workers: the static site from ./dist, plus a few dynamic
 // paths that follow the newest release carrying a file. The desktop app is
 // released as `desktop-vX.Y.Z`, the phone apps as `mobile-vX.Y.Z` and the Hub
 // alone as `vX.Y.Z`, each with its own numbering (docs/releasing.md); 0.57.0
@@ -294,6 +295,19 @@ async function updates(request, env, path) {
 
 const DEFAULT_APP_ORIGIN = "https://app.offdesk.so";
 
+const PUBLIC_HOST = "offdesk.so";
+const LEGACY_HOST = "offdesk.dev";
+const KEPT_ON_LEGACY_HOST = /^\/(?:install|apk(?:\/[a-z0-9_-]+)?|mac|windows|linux|desktop)\/?$/;
+
+/** The mirrored listing links files on offdesk.dev, which the Android app
+ * requires. Someone who asked offdesk.so for /mac gets the same file from
+ * offdesk.so, so the address they see stays the one they used. */
+export function onThisHost(target, url) {
+  const legacy = `https://${LEGACY_HOST}/download/`;
+  if (url.hostname !== PUBLIC_HOST || !target.startsWith(legacy)) return target;
+  return `https://${PUBLIC_HOST}/download/${target.slice(legacy.length)}`;
+}
+
 const APP_REDIRECT_EXACT = new Set([
   "/download",
   "/download/android",
@@ -439,6 +453,13 @@ export default {
       return new Response("Not found.\n", { status: 404 });
     }
 
+    // offdesk.so is the public address. offdesk.dev keeps serving everything
+    // above (installed apps and installers ask it for updates and files) and
+    // /install, /apk and the desktop links below; its pages move to offdesk.so.
+    if (url.hostname === LEGACY_HOST && !KEPT_ON_LEGACY_HOST.test(url.pathname)) {
+      return Response.redirect(`https://${PUBLIC_HOST}${url.pathname}${url.search}`, 301);
+    }
+
     const apk = /^\/apk(?:\/([a-z0-9_-]+))?\/?$/.exec(url.pathname);
     if (apk) {
       const abi = apk[1] ?? "arm64-v8a";
@@ -446,14 +467,14 @@ export default {
         return new Response("Unknown APK flavour. Try /apk, /apk/universal, /apk/x86_64 or /apk/release.\n", { status: 404 });
       }
       const listing = await releases(env);
-      return Response.redirect((listing && apkTarget(listing, abi)) ?? fallback, 302);
+      return Response.redirect(onThisHost((listing && apkTarget(listing, abi)) ?? fallback, url), 302);
     }
 
     const desktop = /^\/(mac|windows|linux|desktop)\/?$/.exec(url.pathname);
     if (desktop) {
       const flavour = desktop[1] === "desktop" ? "release" : desktop[1];
       const listing = await releases(env);
-      return Response.redirect((listing && desktopTarget(listing, flavour)) ?? fallback, 302);
+      return Response.redirect(onThisHost((listing && desktopTarget(listing, flavour)) ?? fallback, url), 302);
     }
 
     return env.ASSETS.fetch(request);

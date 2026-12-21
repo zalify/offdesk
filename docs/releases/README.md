@@ -52,7 +52,7 @@ it needs a newer one.
 - **After publishing**: the `Release desktop` workflow publishes
   `desktop-vX.Y.Z`, `desktop-latest` follows it and the offdesk.dev mirror
   syncs; a desktop app on the previous version offers the update, and
-  https://offdesk.dev/mac serves the new DMG.
+  https://offdesk.so/mac serves the new DMG.
 ```
 
 ### Mobile line

@@ -360,7 +360,7 @@ test("the draft's title and description say which line it is", () => {
   assert.equal(releaseName(mobileRelease), "Offdesk mobile 0.57.0");
 
   const hub = releaseNotes(parseTag("v0.57.0"), { doc: "docs/releases/2026-12-21-hub-0.57.0.md" });
-  assert.match(hub, /curl -fsSL https:\/\/offdesk\.dev\/install \| sh/);
+  assert.match(hub, /curl -fsSL https:\/\/offdesk\.so\/install \| sh/);
   assert.match(hub, /desktop-vX\.Y\.Z.*mobile-vX\.Y\.Z/);
   assert.doesNotMatch(hub, /\.apk|\.dmg|\.ipa/);
   assert.match(hub, /\(https:\/\/github\.com\/zalify\/offdesk\/blob\/v0\.57\.0\/docs\/releases\/2026-12-21-hub-0\.57\.0\.md\)/);

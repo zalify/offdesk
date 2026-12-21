@@ -17,7 +17,7 @@ use crate::CliError;
 
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const INSTALL: &str = "curl -fsSL https://offdesk.dev/install | sh -s --";
+const INSTALL: &str = "curl -fsSL https://offdesk.so/install | sh -s --";
 const NOTICE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The notice runs after a command finished; it never holds the exit up longer.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(2);

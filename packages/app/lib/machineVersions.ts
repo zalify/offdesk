@@ -10,7 +10,7 @@ import { savedHubs, secureConnectionStatus } from "./secureTransport";
 import { getServerUrl } from "./serverUrl";
 import { isTauri } from "./platform";
 
-export const NODE_UPDATE_COMMAND = "curl -fsSL https://offdesk.dev/install | sh -s -- --node-only";
+export const NODE_UPDATE_COMMAND = "curl -fsSL https://offdesk.so/install | sh -s -- --node-only";
 
 export interface SheetVersions {
   hub: HubVersionInfo;

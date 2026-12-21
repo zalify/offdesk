@@ -74,20 +74,20 @@ Questions, setups that did not work, things you want it to do:
 
 | | | |
 |---|---|---|
-| **macOS** | [offdesk.dev/mac](https://offdesk.dev/mac) | One dmg for Apple silicon and Intel, signed and notarized. Can be the hub. |
-| **Windows** | [offdesk.dev/windows](https://offdesk.dev/windows) | x64 `.msi`. A client. |
-| **Linux** | [offdesk.dev/linux](https://offdesk.dev/linux) | x64 `.AppImage`; `.deb` and `.rpm` on [the release page](https://offdesk.dev/desktop). A client. |
+| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | One dmg for Apple silicon and Intel, signed and notarized. Can be the hub. |
+| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | x64 `.msi`. A client. |
+| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | x64 `.AppImage`; `.deb` and `.rpm` on [the release page](https://offdesk.so/desktop). A client. |
 | **iPhone / iPad** | [Join TestFlight](https://testflight.apple.com/join/rV4ktaGv) | Use the App for encrypted pairing; a browser can use the Hub sign-in link. |
-| **Android** | [offdesk.dev/apk](https://offdesk.dev/apk) | `arm64-v8a`; [`/apk/universal`](https://offdesk.dev/apk/universal) if unsure. |
-| **Hub, node, CLI** | `curl -fsSL https://offdesk.dev/install \| sh` | Linux and macOS, x64 and arm64. For a NAS, a VPS, anything without a screen. |
+| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`; [`/apk/universal`](https://offdesk.so/apk/universal) if unsure. |
+| **Hub, node, CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux and macOS, x64 and arm64. For a NAS, a VPS, anything without a screen. |
 
 Every link follows the newest release of that kind. Windows is a desktop client;
 Linux can also host a Hub with tmux installed separately.
 
 ## Documentation
 
-- [macOS installation and phone pairing](https://offdesk.dev/docs/mac)
-  ([中文图文指南](https://offdesk.dev/zh/docs/mac))
+- [macOS installation and phone pairing](https://offdesk.so/docs/mac)
+  ([中文图文指南](https://offdesk.so/zh/docs/mac))
 - [LAN setup](docs/setup-lan.md) and [public access with HTTPS, OAuth, or Tailscale](docs/setup-public.md)
 - [End-to-end encrypted App connections](docs/encrypted-connections.md) and
   [optional remote access through Offdesk (offdesk.so)](docs/managed-connections.md)
@@ -104,14 +104,14 @@ Linux can also host a Hub with tmux installed separately.
 
 ## Install
 
-Start with the illustrated Mac setup guide: [English](https://offdesk.dev/docs/mac) ·
-[简体中文](https://offdesk.dev/zh/docs/mac). It includes real App screenshots,
+Start with the illustrated Mac setup guide: [English](https://offdesk.so/docs/mac) ·
+[简体中文](https://offdesk.so/zh/docs/mac). It includes real App screenshots,
 phone pairing, first-terminal steps, and the scope of our clean-account testing.
 
 On the machine that stays on — a Mac, a NAS — which is usually also the first
 machine you want to reach.
 
-**On a Mac:** download the app from [offdesk.dev/mac](https://offdesk.dev/mac)
+**On a Mac:** download the app from [offdesk.so/mac](https://offdesk.so/mac)
 (signed and notarized, one dmg for Apple silicon and Intel). Open it and it
 asks one question: which machine is this? Choose **The one that stays on** and
 it installs the hub, the node and tmux as services that run at login and
@@ -123,7 +123,7 @@ somewhere else, like the phone.
 **On a NAS, a VPS, or anything without a screen:**
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh
+curl -fsSL https://offdesk.so/install | sh
 ```
 
 That one line installs the three binaries — the **hub**, the **offdesk-node**
@@ -267,7 +267,7 @@ in the machine switcher (a fresh hub with no machine yet lands on that page
 by itself). It shows one line, with a token filled in:
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
 ```
 
 Paste it into a terminal on the new machine. It installs the agent alone,
@@ -345,7 +345,7 @@ Three packaged clients also ship:
   phone can stand in the way of a hub on the LAN, and the app names them when
   they do: Local Network, and on phones sold in China, Wireless Data. Built
   from `v*` tags and released together with the hub.
-- **Android** — an APK from [offdesk.dev/apk](https://offdesk.dev/apk), which always
+- **Android** — an APK from [offdesk.so/apk](https://offdesk.so/apk), which always
   points at the newest app build (`/apk/universal` for the universal one);
   take `arm64-v8a` on a modern phone, `universal` if unsure. Sideload it; it
   provides in-app update checks, clipboard and encrypted pairing. On first
@@ -353,9 +353,9 @@ Three packaged clients also ship:
   the Phone button, or `offdesk-hub link` — and is signed in; one APK works
   with any hub, nothing about a hub is compiled into it. The address can also
   be typed, and the sign-in link pasted.
-- **Desktop** — macOS ([offdesk.dev/mac](https://offdesk.dev/mac), signed
-  and notarized), Windows ([/windows](https://offdesk.dev/windows)) and Linux
-  ([/linux](https://offdesk.dev/linux)), with an auto-updater. tmux-style tabs,
+- **Desktop** — macOS ([offdesk.so/mac](https://offdesk.so/mac), signed
+  and notarized), Windows ([/windows](https://offdesk.so/windows)) and Linux
+  ([/linux](https://offdesk.so/linux)), with an auto-updater. tmux-style tabs,
   pane headers that show who opened a terminal, and a status line that shows
   a terminal waiting on you. On a Mac it can be the hub — see
   [Install](#install); on Windows and Linux it is a client, and asks for the
@@ -655,7 +655,7 @@ across a reboot.
 creates a local user and a sign-in link. Optional remote access through the hosted
 Offdesk (offdesk.so) uses a separate sign-in.
 
-**Does my traffic go through offdesk.dev?** Direct LAN connections go to your
+**Does my traffic go through offdesk.so?** Direct LAN connections go to your
 Hub. Optional remote access through Offdesk (offdesk.so) routes encrypted App
 traffic through a managed address under `*.relay.offdesk.cloud`. A self-managed tunnel uses its provider.
 [Encrypted pairing](docs/encrypted-connections.md) protects terminal content
