@@ -115,11 +115,11 @@ iPhone, Android 휴대폰, 데스크톱 앱에서 사용할 수 있습니다. Of
 
 **Mac:** [offdesk.dev/mac](https://offdesk.dev/mac)에서 앱을 내려받습니다
 (서명 및 공증 완료, Apple silicon과 Intel 공용 dmg 하나). 앱을 열면 질문을
-하나 합니다. 이 머신은 어떤 머신인가요? **The one that stays on**을 고르면
+하나 합니다. 이 머신은 어떤 머신인가요? **Hub**을 고르면
 Hub, node, tmux를 로그인 시 실행되고 멈추면 다시 시작되는 서비스로 설치하고,
 이 머신을 등록한 뒤, 휴대폰으로 스캔할 코드를 보여 줍니다. 앱은 메뉴 막대에
 남고, 휴대폰용 코드, Hub 주소, **Add a machine**이 그곳에 있습니다.
-**Just connecting**을 고르면 휴대폰처럼 다른 곳에 있는 Hub의 클라이언트가
+**Client**을 고르면 휴대폰처럼 다른 곳에 있는 Hub의 클라이언트가
 됩니다.
 
 **NAS, VPS 등 화면 없는 머신:**

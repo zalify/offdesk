@@ -130,12 +130,11 @@ ist meist auch der erste Rechner, den du erreichen willst.
 
 **Auf einem Mac:** Lade die App von [offdesk.dev/mac](https://offdesk.dev/mac)
 herunter (signiert und notarisiert, ein dmg für Apple Silicon und Intel). Beim
-Öffnen stellt sie eine einzige Frage: Welcher Rechner ist das? Wählst du **The
-one that stays on**, installiert sie Hub, node und tmux als Dienste, die beim
+Öffnen stellt sie eine einzige Frage: Welcher Rechner ist das? Wählst du **Hub**, installiert sie Hub, node und tmux als Dienste, die beim
 Login starten und neu starten, falls sie beendet werden, registriert diesen
 Rechner und zeigt den Code, den dein Smartphone scannt. Die App bleibt in der
 Menüleiste; dort findest du den Code fürs Smartphone, die Hub-Adresse und
-**Add a machine**. Wählst du **Just connecting**, ist sie – wie das Smartphone
+**Add a machine**. Wählst du **Client**, ist sie – wie das Smartphone
 – ein Client eines Hubs, der woanders läuft.
 
 **Auf einem NAS, einem VPS oder allem ohne Bildschirm:**

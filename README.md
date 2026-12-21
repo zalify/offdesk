@@ -113,11 +113,11 @@ machine you want to reach.
 
 **On a Mac:** download the app from [offdesk.dev/mac](https://offdesk.dev/mac)
 (signed and notarized, one dmg for Apple silicon and Intel). Open it and it
-asks one question: which machine is this? Choose **The one that stays on** and
+asks one question: is this Mac a Hub or a Client? Choose **Hub** and
 it installs the hub, the node and tmux as services that run at login and
 restart if they stop, registers this machine, and shows the code your phone
 scans. The app stays in the menu bar, where the phone code, the hub address and
-**Add a machine** live. Choose **Just connecting** and it is a client of a hub
+**Add a machine** live. Choose **Client** and it is a client of a hub
 somewhere else, like the phone.
 
 **On a NAS, a VPS, or anything without a screen:**

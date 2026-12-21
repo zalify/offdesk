@@ -689,7 +689,7 @@ export default function LoginScreen({
         <Wordmark size={16} />
         <div className="flex flex-col gap-1.5">
           <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
-            Your terminal stays home.
+            Your agents, wherever you are.
           </h1>
           <p className="m-0 text-sm leading-relaxed text-muted-foreground">
             Point this at the code your Hub shows: on the Mac’s screen, or in
@@ -784,7 +784,7 @@ export default function LoginScreen({
             <CardFrame>
               <CardPanel className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <span className="min-w-[200px] flex-1 text-xs text-muted-foreground">
-                  Want to reach this Mac from your phone instead?
+                  Want agents to run on this Mac instead?
                 </span>
                 <Button
                   variant="outline"
@@ -793,7 +793,7 @@ export default function LoginScreen({
                   disabled={connecting}
                   data-testid="login-become-hub"
                 >
-                  Set up a Hub on this Mac
+                  Make this Mac the Hub
                 </Button>
               </CardPanel>
             </CardFrame>
@@ -801,11 +801,15 @@ export default function LoginScreen({
 
           <div className="flex flex-col gap-1.5">
             <div>
-              <Badge variant="secondary">Connect to another Hub</Badge>
+              <Badge variant="secondary">Client</Badge>
             </div>
             <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
-              Point it at your Hub
+              Connect to your Hub
             </h1>
+            <p className="m-0 text-sm leading-relaxed text-muted-foreground">
+              Your agents run on the Hub. This Mac shows them and lets you
+              steer them; nothing runs in the background here.
+            </p>
           </div>
 
           <CardFrame>
@@ -1017,7 +1021,7 @@ export default function LoginScreen({
       <Wordmark size={16} />
       <div className="flex flex-col gap-1.5">
         <h1 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
-          Your terminal stays home.
+          Your agents, wherever you are.
         </h1>
         {providers === null ? (
           <p className="m-0 text-sm text-muted-foreground">

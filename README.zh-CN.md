@@ -79,7 +79,7 @@ App 安装后的名字是 **Offdesk Dev**，本文简称 Offdesk。命令行工�
 
 装在那台一直开着的机器上——一台 Mac 或一台 NAS——它通常也是你最先想访问的那台。
 
-**在 Mac 上：** 从 [offdesk.dev/mac](https://offdesk.dev/mac) 下载 App（已签名并公证，一个 dmg 同时支持 Apple 芯片和 Intel）。打开后它只问一个问题：这是哪台机器？选 **The one that stays on**，它会把 Hub、node 和 tmux 安装为登录时启动、意外退出后自动重启的服务，注册本机，并显示供手机扫描的二维码。App 常驻在菜单栏，手机二维码、Hub 地址和 **Add a machine** 都在那里。选 **Just connecting**，它就和手机一样，作为别处某个 Hub 的客户端。
+**在 Mac 上：** 从 [offdesk.dev/mac](https://offdesk.dev/mac) 下载 App（已签名并公证，一个 dmg 同时支持 Apple 芯片和 Intel）。打开后它只问一个问题：这是哪台机器？选 **Hub**，它会把 Hub、node 和 tmux 安装为登录时启动、意外退出后自动重启的服务，注册本机，并显示供手机扫描的二维码。App 常驻在菜单栏，手机二维码、Hub 地址和 **Add a machine** 都在那里。选 **Client**，它就和手机一样，作为别处某个 Hub 的客户端。
 
 **在 NAS、VPS 或任何没有屏幕的机器上：**
 

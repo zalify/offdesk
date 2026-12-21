@@ -129,12 +129,11 @@ normalmente es también la primera a la que quieres acceder.
 
 **En un Mac:** descarga la app desde [offdesk.dev/mac](https://offdesk.dev/mac)
 (firmada y notarizada, un solo dmg para Apple silicon e Intel). Al abrirla te
-hace una sola pregunta: ¿qué máquina es esta? Elige **The one that stays on**
+hace una sola pregunta: ¿qué máquina es esta? Elige **Hub**
 y la app instala el hub, el node y tmux como servicios que arrancan al iniciar
 sesión y se reinician si se detienen, registra esta máquina y muestra el
 código que escanea tu móvil. La app queda en la barra de menús, donde están el
-código para el móvil, la dirección del hub y **Add a machine**. Elige **Just
-connecting** y será un cliente de un hub que está en otra parte, como el
+código para el móvil, la dirección del hub y **Add a machine**. Elige **Client** y será un cliente de un hub que está en otra parte, como el
 móvil.
 
 **En un NAS, un VPS o cualquier equipo sin pantalla:**
