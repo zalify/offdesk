@@ -30,6 +30,7 @@
     "allow-set-desktop-role",
     "allow-hub-status",
     "allow-hub-link",
+    "allow-hub-port-check",
     "allow-hub-install",
     "allow-hub-uninstall",
     "allow-secure-hubs",

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod acl_coverage;
 #[cfg(desktop)]
 mod app_update;
 #[cfg(desktop)]

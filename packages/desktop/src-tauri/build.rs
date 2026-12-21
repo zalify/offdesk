@@ -14,7 +14,9 @@ fn main() {
     // plugin commands. Without this, any page loaded in the WebView could
     // call them — including a hub, which could then repoint the app at
     // another hub without the user typing an address. With it, each command
-    // reaches only the origins a capability names.
+    // reaches only the origins a capability names. Every command in
+    // lib.rs's generate_handler! lists belongs here, and is granted in
+    // capabilities/ (src/acl_coverage.rs checks both).
     let app_manifest = tauri_build::AppManifest::new().commands(&[
         "ui_status",
         "ui_check",
@@ -25,6 +27,13 @@ fn main() {
         "app_update_status",
         "bundled_services",
         "start_oauth_listener",
+        "desktop_role",
+        "set_desktop_role",
+        "hub_status",
+        "hub_link",
+        "hub_port_check",
+        "hub_install",
+        "hub_uninstall",
         "mcp_login_relay",
         "hub_pair",
         "cloud_action",

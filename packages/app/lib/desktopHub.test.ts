@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { baseUrlFor, codeFromLink, hubAddressOptions, hubIsReady, portOf, tokenFromLink } from "./desktopHub";
+import {
+  baseUrlFor, codeFromLink, firstRunError, hubAddressOptions, hubIsReady, isRefusedByShell, portOf, shellRefusalDetails,
+  tokenFromLink,
+} from "./desktopHub";
 
 describe("phone addresses", () => {
   it("retains HTTPS and the tunnel port when switching back from LAN", () => {
@@ -71,5 +74,33 @@ describe("a ready hub", () => {
     expect(hubIsReady(status)).toBe(true);
     expect(hubIsReady({ ...status, listening: false })).toBe(false);
     expect(hubIsReady({ ...status, node_installed: false })).toBe(false);
+  });
+});
+
+describe("a call the shell refuses", () => {
+  it("is told apart from a command that ran and failed", () => {
+    expect(isRefusedByShell("Command set_desktop_role not allowed by ACL")).toBe(true);
+    expect(isRefusedByShell(new Error('set_desktop_role not allowed on window "x", webview "x", URL: local'))).toBe(true);
+    expect(isRefusedByShell("failed to write desktop.json: Permission denied")).toBe(false);
+    expect(isRefusedByShell("`root` is not a role; hub or client")).toBe(false);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the refusal, the page, the UI version and the WebView", () => {
+    vi.stubGlobal("window", { location: { protocol: "tauri:", host: "localhost" }, __OFFDESK_UI_VERSION__: "stable-1" });
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15" });
+    expect(shellRefusalDetails("Command set_desktop_role not allowed by ACL")).toBe(
+      "Command set_desktop_role not allowed by ACL · page tauri://localhost · UI stable-1 · Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15",
+    );
+  });
+
+  it("tells the first-run screen what still works instead of a bare error", () => {
+    const refused = firstRunError("Command set_desktop_role not allowed by ACL");
+    expect(refused.title).toMatch(/couldn’t set up this Mac/);
+    expect(refused.help).toMatch(/Connect to a Hub still works/);
+    expect(refused.details).toContain("set_desktop_role");
+
+    expect(firstRunError("disk full")).toEqual({ title: "disk full" });
   });
 });

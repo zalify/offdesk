@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-port-check"
+description = "Enables the hub_port_check command without any pre-configured scope."
+commands.allow = ["hub_port_check"]
+
+[[permission]]
+identifier = "deny-hub-port-check"
+description = "Denies the hub_port_check command without any pre-configured scope."
+commands.deny = ["hub_port_check"]

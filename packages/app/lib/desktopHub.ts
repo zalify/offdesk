@@ -67,6 +67,53 @@ export const hubInstall = (baseUrl?: string, port?: number) => invoke<HubLink>("
 export const hubPortCheck = () => invoke<HubPortCheck | undefined>("hub_port_check").then((check) => check ?? null, () => null);
 export const hubUninstall = () => invoke<void>("hub_uninstall");
 
+/**
+ * The shell turned the call away before running it: "Command x not allowed by
+ * ACL" from a release build, "x not allowed on window …" from a debug one. Its
+ * permissions don't cover this page, so the page's other calls to the shell
+ * are refused the same way.
+ */
+export function isRefusedByShell(error: unknown): boolean {
+  return /not allowed (by ACL|on window)/.test(String(error));
+}
+
+/**
+ * One line to send us when the shell refuses a call: the refusal, where this
+ * page was loaded from, the Web UI version and the WebView's user agent.
+ * Nothing about the person or their machine's contents.
+ */
+export function shellRefusalDetails(error: unknown): string {
+  const page = typeof window === "undefined" ? "unknown" : `${window.location.protocol}//${window.location.host}`;
+  const ui = typeof window === "undefined"
+    ? "unknown"
+    : (window as Window & { __OFFDESK_UI_VERSION__?: string }).__OFFDESK_UI_VERSION__ ?? "bundled";
+  const agent = typeof navigator === "undefined" ? null : navigator.userAgent;
+  return [String(error), `page ${page}`, `UI ${ui}`, agent].filter(Boolean).join(" · ");
+}
+
+export interface FirstRunError {
+  title: string;
+  help?: string;
+  /** One line for a bug report, when the shell refused the call. */
+  details?: string;
+}
+
+/**
+ * What the first-run question shows when an answer fails. A refusal by the
+ * shell isn't something to retry: say what still works and give the line to
+ * send us.
+ */
+export function firstRunError(error: unknown): FirstRunError {
+  if (!isRefusedByShell(error)) return { title: String(error) };
+  return {
+    title: "Offdesk couldn’t set up this Mac: the app refused the request.",
+    help:
+      "If you opened Offdesk from the disk image, drag it into Applications and open it from there. " +
+      "Connect to a Hub still works. If this keeps happening, copy the details below and send them to us.",
+    details: shellRefusalDetails(error),
+  };
+}
+
 /** Modern shells verify the registered node is live, not just a listening port. */
 export function hubIsReady(status: HubStatus): boolean {
   const setup = status.setup;
