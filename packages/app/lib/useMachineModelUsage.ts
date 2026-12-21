@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { odkQueryKeys } from "./queryClient";
 import type {
   HubVersionInfo,
   InstalledAgent,
@@ -24,7 +25,7 @@ import {
 } from "./upgradeProgressEvents";
 
 export const MACHINES_USAGE_QUERY_KEY = ["offdesk", "machines-model-usage"] as const;
-export const HUB_VERSION_QUERY_KEY = ["offdesk", "hub-version"] as const;
+export const HUB_VERSION_QUERY_KEY = odkQueryKeys.hubVersion();
 /** Remote one-click Hub/Node upgrade routes were introduced in Hub v0.49.6. */
 export const REMOTE_UPGRADE_MIN_HUB_VERSION = "0.49.6";
 export const HUB_REMOTE_UPGRADE_UNSUPPORTED = "HUB_REMOTE_UPGRADE_UNSUPPORTED";

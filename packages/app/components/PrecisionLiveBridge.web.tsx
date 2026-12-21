@@ -89,6 +89,7 @@ import {
   getCachedTaskAiSettings,
   recordTaskAiError,
   resolveTaskAiTargetMachineId,
+  mergeTaskAiDraftFields,
   runBackgroundTaskAiEnrich,
 } from "@/lib/taskAiEnrich";
 import {
@@ -1093,6 +1094,7 @@ export function PrecisionLiveBridge({
       const attachments = input.attachments ?? [];
       const isCloud = cloudWorkspace.status === "connected";
       let createdTaskId: string | null = null;
+      let createdVersion: number | null = null;
       let resolvedTeamId: string | null = null;
 
       if (isCloud) {
@@ -1120,6 +1122,7 @@ export function PrecisionLiveBridge({
           teamId: resolvedTeamId,
         });
         createdTaskId = created.id;
+        createdVersion = created.version ?? null;
       } else {
         const created = await createTodo({
           title: input.title,
@@ -1189,13 +1192,28 @@ export function PrecisionLiveBridge({
                 await cloudWorkspace.uploadAttachment(taskIdForClosure, file);
               }
             : undefined,
+          cloudWriteBack: isCloud
+            ? {
+                baseVersion: createdVersion,
+                baseTags,
+                baseStartDate,
+                baseDueDate,
+                getAccess: async () =>
+                  (await cloudWorkspace.getHandOffAccess?.()) ?? null,
+                onSaved: () => cloudWorkspace.refresh({ silent: true }),
+              }
+            : undefined,
           onApplyEnriched: async (draft, mergedDescription) => {
-            const mergedTags = Array.from(
-              new Set([...baseTags, ...(draft.tags ?? [])]),
-            ).slice(0, 6);
-            const nextStartDate = baseStartDate ?? draft.start_date ?? null;
-            const nextDueDate = baseDueDate ?? draft.due_date ?? null;
-            const nextRecurrence = draft.recurrence?.trim() || null;
+            const {
+              tags: mergedTags,
+              startDate: nextStartDate,
+              dueDate: nextDueDate,
+              recurrence: nextRecurrence,
+            } = mergeTaskAiDraftFields(draft, {
+              tags: baseTags,
+              startDate: baseStartDate,
+              dueDate: baseDueDate,
+            });
             if (isCloud) {
               await cloudWorkspace.updateTask(taskIdForClosure, {
                 title: draft.title,
@@ -1401,13 +1419,28 @@ export function PrecisionLiveBridge({
         locale,
         // Attachments are already on the Cloud task; only upload to machine /tmp.
         onUploadTaskAttachment: undefined,
+        cloudWriteBack: isCloud
+          ? {
+              baseVersion: task.version ?? null,
+              baseTags,
+              baseStartDate,
+              baseDueDate,
+              getAccess: async () =>
+                (await cloudWorkspace.getHandOffAccess?.()) ?? null,
+              onSaved: () => cloudWorkspace.refresh({ silent: true }),
+            }
+          : undefined,
         onApplyEnriched: async (draft, mergedDescription) => {
-          const mergedTags = Array.from(
-            new Set([...baseTags, ...(draft.tags ?? [])]),
-          ).slice(0, 6);
-          const nextStartDate = baseStartDate ?? draft.start_date ?? null;
-          const nextDueDate = baseDueDate ?? draft.due_date ?? null;
-          const nextRecurrence = draft.recurrence?.trim() || null;
+          const {
+            tags: mergedTags,
+            startDate: nextStartDate,
+            dueDate: nextDueDate,
+            recurrence: nextRecurrence,
+          } = mergeTaskAiDraftFields(draft, {
+            tags: baseTags,
+            startDate: baseStartDate,
+            dueDate: baseDueDate,
+          });
           if (isCloud) {
             await cloudWorkspace.updateTask(task.id, {
               title: draft.title,

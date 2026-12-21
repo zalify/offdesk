@@ -34,7 +34,13 @@ pub struct HubVersion {
     /// releases on their own, and this is how the last update went.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<crate::managed_update::ManagedStatus>,
+    /// What this hub can do that older hubs can't, for the app to pick a path by
+    /// (`task-ai-cloud-write-back`: it saves local AI task drafts to Cloud itself).
+    pub capabilities: &'static [&'static str],
 }
+
+/// See `HubVersion::capabilities`.
+pub const CAPABILITIES: &[&str] = &[crate::task_ai_writeback::CAPABILITY];
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct MachineVersion {
@@ -68,6 +74,7 @@ fn hub_version(latest: Option<String>) -> HubVersion {
         latest,
         update_available,
         managed: crate::managed_update::status(),
+        capabilities: CAPABILITIES,
     }
 }
 

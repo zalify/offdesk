@@ -23,6 +23,8 @@ export const odkQueryKeys = {
   transcript: (machineId: string, terminalId: string) =>
     ["odk", "transcript", machineId, terminalId] as const,
   hubBootstrap: () => ["odk", "hub", "bootstrap"] as const,
+  /** GET /api/version: the hub's version and `capabilities`. */
+  hubVersion: () => ["offdesk", "hub-version"] as const,
   hubTodos: () => ["odk", "hub", "todos"] as const,
   hubDrafts: () => ["odk", "hub", "drafts"] as const,
   hubBots: () => ["odk", "hub", "bots"] as const,
