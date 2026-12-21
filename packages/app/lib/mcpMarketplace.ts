@@ -1,7 +1,7 @@
 // The MCP catalog: hosted MCP servers from the official MCP Registry, picked in
-// scripts/mcp-marketplace/curated.json and written to mcpMarketplace.json by
-// scripts/mcp-marketplace/sync.mjs (docs/mcp-marketplace.md). Shipped with the app,
-// so search works offline and on any Hub.
+// scripts/mcp-marketplace/curated.json, plus Zalify's own servers (builtin), written to
+// mcpMarketplace.json by scripts/mcp-marketplace/sync.mjs (docs/mcp-marketplace.md).
+// Shipped with the app, icons included, so it works offline and on any Hub.
 
 import catalogJson from "./mcpMarketplace.json";
 import type { McpAgentServers, McpServerSpec } from "./mcpServersApi";
@@ -14,6 +14,7 @@ export type McpCatalogCategory =
   | "cloud"
   | "design"
   | "media"
+  | "marketing"
   | "commerce"
   | "web";
 
@@ -35,7 +36,10 @@ export interface McpCatalogHeader {
 export interface McpCatalogEntry {
   /** The name it is added under (`github`). */
   key: string;
+  /** Empty for Zalify's own servers, which aren't in the registry. */
   registryName: string;
+  /** Made by Zalify (Zalify, Mogiu): shown first, under its own heading. */
+  builtin?: boolean;
   version?: string;
   title: string;
   description: string;
@@ -67,6 +71,7 @@ export const MCP_CATALOG_CATEGORIES: readonly McpCatalogCategory[] = [
   "cloud",
   "design",
   "media",
+  "marketing",
   "commerce",
   "web",
 ];
@@ -79,9 +84,46 @@ const CATEGORY_LABEL: Record<McpCatalogCategory, { zh: string; en: string }> = {
   cloud: { zh: "云服务", en: "Cloud" },
   design: { zh: "设计", en: "Design" },
   media: { zh: "音视频", en: "Media" },
-  commerce: { zh: "支付营销", en: "Business" },
+  marketing: { zh: "营销", en: "Marketing" },
+  commerce: { zh: "支付金融", en: "Payments" },
   web: { zh: "搜索抓取", en: "Web" },
 };
+
+// Icons sit next to the code (scripts/mcp-marketplace/sync.mjs fetches them), so Vite
+// fingerprints them and the app never asks a third party for a logo.
+const ICON_URLS = import.meta.glob<string>("../assets/mcp-icons/*.{png,svg}", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+const ICON_BY_KEY: Record<string, string> = Object.fromEntries(
+  Object.entries(ICON_URLS).map(([file, url]) => [
+    file.replace(/^.*\//, "").replace(/\.(png|svg)$/, ""),
+    url,
+  ]),
+);
+
+/** The entry's logo, bundled with the app; undefined if it has none. */
+export function mcpCatalogIcon(key: string): string | undefined {
+  return ICON_BY_KEY[key];
+}
+
+/** Zalify's own servers, first on the catalog page. */
+export const MCP_CATALOG_BUILTIN: readonly McpCatalogEntry[] = MCP_CATALOG.servers.filter(
+  (e) => e.builtin,
+);
+
+/** How many entries each category holds. */
+export function mcpCatalogCounts(
+  entries: readonly McpCatalogEntry[] = MCP_CATALOG.servers,
+): Record<McpCatalogCategory, number> {
+  const counts = Object.fromEntries(MCP_CATALOG_CATEGORIES.map((c) => [c, 0])) as Record<
+    McpCatalogCategory,
+    number
+  >;
+  for (const e of entries) counts[e.category] += 1;
+  return counts;
+}
 
 export function mcpCatalogCategoryLabel(category: McpCatalogCategory, isZh: boolean): string {
   return CATEGORY_LABEL[category][isZh ? "zh" : "en"];

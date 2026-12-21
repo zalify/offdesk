@@ -489,6 +489,12 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
         const aDialog = a.el.closest("[role='dialog']");
         const bDialog = b.el.closest("[role='dialog']");
         if (aDialog !== bDialog) continue;
+        // The phone dock floats over a scroller that has its end spacer (useDockInset's
+        // data-dock-pad): what passes under it scrolls clear, by design.
+        const dockSel = "[data-testid='precision-mobile-dock']";
+        const aDock = a.el.closest(dockSel);
+        const bDock = b.el.closest(dockSel);
+        if (aDock !== bDock && (aDock ? b.el : a.el).closest("[data-dock-pad]")) continue;
         const ox = Math.min(a.vr.right, b.vr.right) - Math.max(a.vr.left, b.vr.left);
         const oy = Math.min(a.vr.bottom, b.vr.bottom) - Math.max(a.vr.top, b.vr.top);
         if (ox > 6 && oy > 6) {
@@ -623,9 +629,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
       await page.keyboard.press("Escape");
       await page.waitForTimeout(300);
-      // Adding from the catalog: chips that scroll, rows with an added server and a search
+      // 添加 opens the catalog page: Zalify's servers first, a grid of cards per category
       await page.locator('[data-testid="precision-mcp-add"]').first().click();
       await expect(page.locator('[data-testid="precision-mcp-catalog"]')).toBeVisible();
+      await expect(page.locator('[data-testid="precision-mcp-catalog-section-zalify"]')).toBeVisible();
+      await expect(page.locator('[data-testid="precision-mcp-catalog-zalify"] img')).toBeVisible();
       // Codex has Linear already: the row offers Claude Code only
       await expect(page.locator('[data-testid="precision-mcp-catalog-add-linear"]')).toContainText("Claude Code");
       await page.waitForTimeout(300);
@@ -633,6 +641,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-catalog.png") });
       }
+      // A long page: it scrolls under the floating dock and its end clears it
+      await expect(page.locator('[data-dock-pad] [data-testid="precision-mcp-catalog"]')).toHaveCount(1);
       await page.locator('[data-testid="precision-mcp-catalog-search"]').first().fill("数据库");
       await expect(page.locator('[data-testid="precision-mcp-catalog-supabase"]')).toBeVisible();
       await expect(page.locator('[data-testid="precision-mcp-catalog-github"]')).toHaveCount(0);
@@ -640,8 +650,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-catalog-search.png") });
       }
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(300);
+      await page.locator('[data-testid="precision-mcp-catalog-back"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-add"]')).toBeVisible();
       await page.locator('[data-testid="computer-section-files"]').first().click();
       await page.waitForTimeout(300);
     }
@@ -769,15 +779,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings-mcp.png") });
       }
       await page.locator('[data-testid="precision-mcp-add"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-catalog"]')).toBeVisible();
       await page.waitForTimeout(400);
-      allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-add")));
+      allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-catalog")));
       if (process.env.LAYOUT_SHOTS) {
-        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings-mcp-add.png") });
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-settings-mcp-catalog.png"), fullPage: true });
       }
-      await page.locator('[data-testid="precision-mcp-add-mode-custom"]').first().click();
+      await page.locator('[data-testid="precision-mcp-catalog-category-marketing"]').first().click();
+      await expect(page.locator('[data-testid="precision-mcp-catalog-mogiu"]')).toBeVisible();
+      await expect(page.locator('[data-testid="precision-mcp-catalog-github"]')).toHaveCount(0);
+      allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-catalog-marketing")));
+      await page.locator('[data-testid="precision-mcp-catalog-custom"]').first().click();
       await expect(page.locator('[data-testid="precision-mcp-name"]')).toBeVisible();
       allFindings.push(...(await auditLayout(page, "foldable/settings-mcp-add-custom")));
       await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      await page.locator('[data-testid="precision-mcp-catalog-back"]').first().click();
       await page.waitForTimeout(300);
     }
 

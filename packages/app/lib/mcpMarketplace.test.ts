@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   MCP_CATALOG,
+  MCP_CATALOG_BUILTIN,
   MCP_CATALOG_CATEGORIES,
   mcpCatalogAddedTo,
+  mcpCatalogCounts,
+  mcpCatalogIcon,
   mcpCatalogHeaderTemplate,
   mcpCatalogNeedsKey,
   mcpCatalogSpec,
@@ -42,10 +45,41 @@ describe("the shipped catalog", () => {
   it("has no duplicate names or addresses", () => {
     const keys = MCP_CATALOG.servers.map((s) => s.key.toLowerCase());
     const urls = MCP_CATALOG.servers.map((s) => s.url.replace(/\/+$/, "").toLowerCase());
-    const registry = MCP_CATALOG.servers.map((s) => s.registryName);
+    const registry = MCP_CATALOG.servers.filter((s) => !s.builtin).map((s) => s.registryName);
     expect(new Set(keys).size).toBe(keys.length);
     expect(new Set(urls).size).toBe(urls.length);
     expect(new Set(registry).size).toBe(registry.length);
+  });
+});
+
+describe("icons and Zalify's own servers", () => {
+  it("ships an icon for every entry", () => {
+    const missing = MCP_CATALOG.servers.filter((s) => !mcpCatalogIcon(s.key)).map((s) => s.key);
+    expect(missing).toEqual([]);
+  });
+
+  it("builds in Zalify and Mogiu, signed in with OAuth", () => {
+    expect(MCP_CATALOG_BUILTIN.map((s) => s.key)).toEqual(["zalify", "mogiu"]);
+    expect(entry("zalify").url).toBe("https://app.zalify.com/api/mcp");
+    expect(entry("mogiu").url).toBe("https://api.mogiu.com/api/v1/business/mcp");
+    for (const s of MCP_CATALOG_BUILTIN) {
+      expect(s.auth).toBe("oauth");
+      expect(s.registryName).toBe("");
+    }
+  });
+
+  it("finds them by what they do", () => {
+    expect(searchMcpCatalog("达人")[0]?.key).toBe("mogiu");
+    expect(searchMcpCatalog("广告").map((s) => s.key)).toContain("zalify");
+    expect(searchMcpCatalog("", "marketing").map((s) => s.key)).toEqual(
+      expect.arrayContaining(["zalify", "mogiu", "ahrefs"]),
+    );
+  });
+
+  it("counts every entry once", () => {
+    const counts = mcpCatalogCounts();
+    expect(Object.values(counts).reduce((a, b) => a + b, 0)).toBe(MCP_CATALOG.servers.length);
+    expect(MCP_CATALOG_CATEGORIES.every((c) => counts[c] > 0)).toBe(true);
   });
 });
 
