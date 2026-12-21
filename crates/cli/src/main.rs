@@ -2,6 +2,7 @@ mod agents;
 mod attach;
 mod client;
 mod cloud;
+mod cloud_checklist;
 mod commands;
 mod config;
 mod keys;
@@ -23,6 +24,9 @@ pub enum CliError {
     Network(String),
     #[error("{0}")]
     Protocol(String),
+    /// Offdesk Cloud refused a write made from an older version (409).
+    #[error("{0}")]
+    Conflict(String),
     #[error("wait timed out")]
     WaitTimeout,
     /// An agent browser command was refused because a person is controlling
