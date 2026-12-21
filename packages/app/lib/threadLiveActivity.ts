@@ -429,6 +429,7 @@ export function buildThreadLiveActivityMap({
       nowMs - lastMsgAt < 90_000;
     const hasRecentUserTurn =
       lastMsg?.role === "user" &&
+      !lastMsg.id.startsWith("optimistic-send-") &&
       lastMsgAt > 0 &&
       nowMs - lastMsgAt < 90_000;
 

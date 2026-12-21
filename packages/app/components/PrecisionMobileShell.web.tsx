@@ -1841,7 +1841,9 @@ export function PrecisionMobileShell({
               renderAgentWorkspace={renderAgentWorkspace}
               onSelectAgent={(agent) => {
                 setSelectedAgentId(agent.id);
-                onSelectAgent?.(agent);
+                if (!renderAgentWorkspace) {
+                  onSelectAgent?.(agent);
+                }
               }}
               onOpenThread={(record) => {
                 onSelectThread(record);
@@ -1850,23 +1852,26 @@ export function PrecisionMobileShell({
               }}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
-                onSelectAgent?.(agent);
                 if (renderAgentWorkspace) {
                   setAgentWorkspaceOpen(true);
                   setBotChatOpen(false);
                 } else {
+                  onSelectAgent?.(agent);
                   setBotChatOpen(true);
                 }
               }}
               onOpenAgentChat={(agent) => {
                 setSelectedAgentId(agent.id);
-                onSelectAgent?.(agent);
                 const matched = sortedThreads.find(
                   (t) =>
                     t.id === agent.terminalId ||
                     agent.sessionIds?.includes(t.id),
                 );
-                if (matched) onSelectThread(matched);
+                if (matched) {
+                  onSelectThread(matched);
+                } else {
+                  onSelectAgent?.(agent);
+                }
                 setAgentWorkspaceOpen(false);
                 setBotChatOpen(true);
               }}
@@ -2346,23 +2351,26 @@ export function PrecisionMobileShell({
               cloudTeamMembers={cloudTeamMembers}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
-                onSelectAgent?.(agent);
                 if (renderAgentWorkspace) {
                   setAgentWorkspaceOpen(true);
                   setBotChatOpen(false);
                 } else {
+                  onSelectAgent?.(agent);
                   setBotChatOpen(true);
                 }
               }}
               onOpenAgentChat={(agent) => {
                 setSelectedAgentId(agent.id);
-                onSelectAgent?.(agent);
                 const matched = sortedThreads.find(
                   (t) =>
                     t.id === agent.terminalId ||
                     agent.sessionIds?.includes(t.id),
                 );
-                if (matched) onSelectThread(matched);
+                if (matched) {
+                  onSelectThread(matched);
+                } else {
+                  onSelectAgent?.(agent);
+                }
                 setAgentWorkspaceOpen(false);
                 setBotChatOpen(true);
               }}

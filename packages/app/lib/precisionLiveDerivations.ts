@@ -322,6 +322,7 @@ export function deriveActiveTaskDocData(params: {
 export function deriveAgentMembers(
   hubBots: readonly TerminalBot[],
   agentRuns?: BrowserStateSnapshot["agent_runs"],
+  liveTerminals?: BrowserStateSnapshot["terminals"],
 ): PrecisionAgentMember[] {
   const activeRunStatusByTerminal = new Map<string, string>();
   for (const run of agentRuns ?? []) {
@@ -334,6 +335,14 @@ export function deriveAgentMembers(
       activeRunStatusByTerminal.set(run.terminal_id, run.status);
     }
   }
+  const liveTerminalIds =
+    liveTerminals !== undefined
+      ? new Set(
+          liveTerminals
+            .filter((t) => t.reachable !== false)
+            .map((t) => t.id),
+        )
+      : null;
   return hubBots
     .filter((b) => !b.archived_at)
     .map((bot) => {
@@ -385,14 +394,26 @@ export function deriveAgentMembers(
           if (bot.terminal_id) sessionStatuses[bot.terminal_id] = "working";
         }
       }
-      const status: PrecisionAgentMember["status"] =
-        anyWaiting
-          ? "waiting"
-          : anyWorking || bot.run_status === "working" || bot.run_status === "starting"
-            ? "working"
-            : bot.reachable === false && sessionIds.length <= 1
-              ? "offline"
-              : "idle";
+      const sleepState = bot.sleep_state ?? "active";
+      const hasAnyLiveSession = liveTerminalIds
+        ? sessionIds.some((tid) => liveTerminalIds.has(tid))
+        : bot.reachable !== false;
+      const status: PrecisionAgentMember["status"] = anyWaiting
+        ? "waiting"
+        : anyWorking ||
+            bot.run_status === "working" ||
+            bot.run_status === "starting" ||
+            sleepState === "waking"
+          ? "working"
+          : bot.machine_online === false
+            ? "offline"
+            : sleepState === "hibernated" || sleepState === "hibernating"
+              ? "idle"
+              : sleepState === "wake_failed"
+                ? "offline"
+                : bot.reachable !== false || hasAnyLiveSession
+                  ? "idle"
+                  : "offline";
       return {
         id: bot.id,
         terminalId: bot.terminal_id,
@@ -403,6 +424,8 @@ export function deriveAgentMembers(
         engine: bot.engine,
         isManager: Boolean(bot.is_manager),
         keepAwake: Boolean(bot.keep_awake),
+        sleepState,
+        machineOnline: bot.machine_online,
         status,
         unread: Boolean(bot.unread),
         cwd: bot.cwd,
@@ -457,6 +480,8 @@ function agentMemberEqual(
     a.engine === b.engine &&
     a.isManager === b.isManager &&
     a.keepAwake === b.keepAwake &&
+    a.sleepState === b.sleepState &&
+    a.machineOnline === b.machineOnline &&
     a.status === b.status &&
     a.unread === b.unread &&
     a.cwd === b.cwd &&

@@ -435,6 +435,62 @@ export function buildLiveItemsFromSnapshot(params: {
     });
   }
 
+  // Keep non-archived Bots in the thread list when their primary terminal is
+  // hibernated/waking/wake_failed (or while their machine is temporarily offline),
+  // so `taskRefStore.reconcile` never evicts an open sleeping Bot chat.
+  // Do NOT resurrect an active Bot whose primary terminal was destroyed on an
+  // online machine (`sleep_state === "active" && reachable === false && machine_online !== false`).
+  for (const bot of bots ?? []) {
+    if (bot.archived_at || !bot.terminal_id) continue;
+    const existing = mergedById.get(bot.terminal_id);
+    if (existing) {
+      if (existing.agentKind === "terminal" && bot.engine) {
+        existing.agentKind = bot.engine;
+      }
+      continue;
+    }
+    const isSleeping =
+      Boolean(bot.sleep_state) && bot.sleep_state !== "active";
+    const isMachineOffline = bot.machine_online === false;
+    if (!isSleeping && !isMachineOffline) {
+      continue;
+    }
+    const prev = existingById?.get(bot.terminal_id);
+    const derivedBinding =
+      parseCloudTaskRefBinding(
+        taskRefByTerminalId.get(bot.terminal_id),
+        bot.terminal_id,
+      ) ?? prev?.cloudBinding;
+    const inferredEngine =
+      bot.engine ||
+      runAgentByTerminalId.get(bot.terminal_id) ||
+      (prev?.agentKind && prev.agentKind !== "terminal"
+        ? prev.agentKind
+        : "terminal");
+    mergedById.set(bot.terminal_id, {
+      id: bot.terminal_id,
+      title:
+        customTitleById.get(bot.terminal_id) ||
+        runLabelByTerminalId.get(bot.terminal_id) ||
+        bot.name ||
+        bot.cwd ||
+        "Bot",
+      cwd: bot.cwd || "~",
+      machineId: bot.machine_id,
+      agentKind: inferredEngine,
+      status: bot.sleep_state === "waking" ? "in-progress" : "not-started",
+      createdAt: bot.created_at ?? 0,
+      spaceId:
+        bot.space_id ??
+        termSpaceById.get(bot.terminal_id) ??
+        prev?.spaceId ??
+        null,
+      groupId:
+        termGroupById.get(bot.terminal_id) ?? prev?.groupId ?? null,
+      ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
+    });
+  }
+
   const liveItems = Array.from(mergedById.values());
   // Deterministic chronological order so first-time Hub assignment & fallback match across all devices
   liveItems.sort((a, b) => {
@@ -773,10 +829,14 @@ export function usePrecisionHubState({
         const existingById = new Map(
           taskRefStore.list().map((r) => [r.id, r]),
         );
+        const effectiveBots =
+          bots ??
+          odkQueryClient.getQueryData<TerminalBot[]>(odkQueryKeys.hubBots()) ??
+          null;
         const { liveItems, lastActivityByTerminalId } =
           buildLiveItemsFromSnapshot({
             snapshot,
-            bots,
+            bots: effectiveBots,
             existingById,
           });
 
@@ -803,19 +863,30 @@ export function usePrecisionHubState({
           const reconciled: LocalAgentTaskRecord[] = [];
           for (const item of liveItems) {
             const hubRec = refBySession.get(item.id);
-            if (!hubRec || !isOdkRef(hubRec.local_ref)) continue;
-            const createdAt = hubRec.created_at || item.createdAt || nowMs;
+            const fallbackExisting = existingById.get(item.id);
+            const resolvedRef =
+              hubRec && isOdkRef(hubRec.local_ref)
+                ? hubRec.local_ref
+                : fallbackExisting && isOdkRef(fallbackExisting.ref)
+                  ? fallbackExisting.ref
+                  : null;
+            if (!resolvedRef) continue;
+            const createdAt =
+              hubRec?.created_at ||
+              fallbackExisting?.createdAt ||
+              item.createdAt ||
+              nowMs;
             const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
             const freshestActivity =
               liveActivity > 0
                 ? liveActivity
                 : Math.max(
-                    existingById.get(item.id)?.updatedAt ?? 0,
-                    hubRec.updated_at ?? 0,
+                    fallbackExisting?.updatedAt ?? 0,
+                    hubRec?.updated_at ?? 0,
                     createdAt,
                   );
             const resolvedCloudBinding =
-              hubRec.promoted_cloud_ref && hubRec.promoted_list_id
+              hubRec?.promoted_cloud_ref && hubRec?.promoted_list_id
                 ? {
                     cloudRef: hubRec.promoted_cloud_ref,
                     listKey: hubRec.promoted_list_id,
@@ -824,8 +895,8 @@ export function usePrecisionHubState({
                 : item.cloudBinding;
             reconciled.push({
               id: item.id,
-              ref: hubRec.local_ref,
-              title: item.title || hubRec.title,
+              ref: resolvedRef,
+              title: item.title || hubRec?.title || fallbackExisting?.title || "",
               cwd: item.cwd,
               machineId: item.machineId,
               agentKind: item.agentKind,
@@ -1049,17 +1120,39 @@ export function usePrecisionHubState({
 
   const selectAgent = useCallback(
     (agent: PrecisionAgentMember) => {
-      if (!taskRefStore.getBySessionId(agent.terminalId)) {
+      // Prefer an already-tracked thread belonging to this agent (primary or 1:N session)
+      // instead of fabricating a temporary local record that gets wiped on next Hub sync.
+      const existingPrimary = agent.terminalId
+        ? taskRefStore.getBySessionId(agent.terminalId)
+        : undefined;
+      if (existingPrimary) {
+        setActiveThreadId(existingPrimary.id);
+        return;
+      }
+      for (const sid of agent.sessionIds ?? []) {
+        const existingSub = taskRefStore.getBySessionId(sid);
+        if (existingSub) {
+          setActiveThreadId(existingSub.id);
+          return;
+        }
+      }
+      // Only allocate a record for an absent primary terminal when the Bot is
+      // sleeping/waking or its machine is temporarily offline — never for a
+      // genuinely destroyed terminal on an online machine.
+      const isSleepingOrOfflineMachine =
+        (Boolean(agent.sleepState) && agent.sleepState !== "active") ||
+        agent.machineOnline === false;
+      if (agent.terminalId && (isSleepingOrOfflineMachine || agent.status !== "offline")) {
         taskRefStore.allocate({
           sessionId: agent.terminalId,
           title: agent.name,
           cwd: agent.cwd || "~",
           machineId: agent.machineId,
-          agentKind: "terminal",
+          agentKind: agent.engine || "terminal",
           status: agent.status === "working" ? "in-progress" : "not-started",
         });
+        setActiveThreadId(agent.terminalId);
       }
-      setActiveThreadId(agent.terminalId);
     },
     [setActiveThreadId, taskRefStore],
   );
@@ -1393,7 +1486,6 @@ export function usePrecisionHubState({
         task_ref: options?.taskRef ?? null,
         created_at: Date.now(),
       };
-      recordLocalAgentSession(agent.id, link);
       setHubBots((prev) =>
         prev.map((b) =>
           b.id === agent.id
@@ -1407,18 +1499,18 @@ export function usePrecisionHubState({
             : b,
         ),
       );
-      void attachBotSession(agent.id, {
-        terminal_id: term.id,
-        task_ref: options?.taskRef ?? null,
-      })
-        .then((updated) => {
-          setHubBots((prev) =>
-            prev.map((b) => (b.id === updated.id ? updated : b)),
-          );
-        })
-        .catch(() => {
-          // Older Hub without /sessions route falls back to local agentSessionsStore
+      try {
+        const updated = await attachBotSession(agent.id, {
+          terminal_id: term.id,
+          task_ref: options?.taskRef ?? null,
         });
+        setHubBots((prev) =>
+          prev.map((b) => (b.id === updated.id ? updated : b)),
+        );
+      } catch {
+        // Older Hub without /sessions route falls back to local agentSessionsStore
+        recordLocalAgentSession(agent.id, link);
+      }
 
       const record =
         taskRefStore.getBySessionId(term.id) ??
@@ -1476,7 +1568,6 @@ export function usePrecisionHubState({
         created_at: Date.now(),
       };
       removeLocalAgentSession(thread.id);
-      recordLocalAgentSession(agent.id, link);
       setHubBots((prev) =>
         prev.map((b) => {
           const withoutThread = (b.sessions ?? []).filter(
@@ -1505,6 +1596,7 @@ export function usePrecisionHubState({
         );
       } catch {
         // Older Hub without /sessions route falls back to local agentSessionsStore
+        recordLocalAgentSession(agent.id, link);
       }
 
       if (options?.injectContext !== false && options?.onSendPrompt) {

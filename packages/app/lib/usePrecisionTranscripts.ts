@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type {
+  BotSleepState,
   BrowserStateSnapshot,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
@@ -12,6 +13,7 @@ import {
   requestControl,
   terminalWsUrl,
 } from "@/lib/api";
+import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { openSocket } from "@/lib/secureTransport";
 import {
   enqueueTerminalPrompt,
@@ -119,11 +121,357 @@ export function resolveTranscriptRefetchInterval({
   return 4_000;
 }
 
+export type SteerErrorKind = "control_conflict" | "busy" | "fatal";
+
+function extractErrorStatus(err: unknown): number | null {
+  if (err && typeof err === "object" && "status" in err) {
+    const n = Number((err as { status?: unknown }).status);
+    if (Number.isFinite(n) && n >= 100 && n < 600) return n;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const match = msg.match(/^\s*(\d{3})\s*:/);
+  if (match) {
+    const n = Number(match[1]);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/**
+ * Classify a `steerTerminalPrompt` error so control-lease 409 conflicts are
+ * retried after acquiring control (and NEVER misclassified as "busy" to enqueue
+ * in an infinite loop).
+ */
+export function classifySteerError(err: unknown): SteerErrorKind {
+  const status = extractErrorStatus(err);
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (/take control/i.test(msg)) {
+    return "control_conflict";
+  }
+  if (status === 429) {
+    return "busy";
+  }
+  if (status === 409) {
+    return /\b(busy|running|queued)\b/i.test(msg) ? "busy" : "control_conflict";
+  }
+  if (/\b(busy|running|queued)\b/i.test(msg)) {
+    return "busy";
+  }
+  return "fatal";
+}
+
+/**
+ * Format a failed send error into a concise, actionable message for the composer
+ * error strip.
+ */
+export function formatSendErrorMessage(err: unknown, isZh: boolean): string {
+  const status = extractErrorStatus(err);
+  const raw = (err instanceof Error ? err.message : String(err ?? "")).trim();
+  const body = raw.replace(/^\d{3}\s*:\s*/, "").trim();
+
+  if (status === 404 || /terminal(?: or queue item)? not found/i.test(body)) {
+    return isZh
+      ? "当前终端已关闭或不可用，消息未发出（请刷新或新建对话）"
+      : "This terminal is no longer running — message not sent. Refresh or start a new chat.";
+  }
+  if (status === 503 || /machine is offline|offline/i.test(body)) {
+    return isZh
+      ? "电脑当前离线，消息未发出，请等电脑重新上线后重试"
+      : "Computer is offline — message not sent. Retry once it reconnects.";
+  }
+  if (status === 409 || /take control/i.test(body)) {
+    return isZh
+      ? "当前设备未持有控制权，消息未发出，请重试"
+      : "This device doesn't hold control of the computer — please retry.";
+  }
+  if (status === 413 || /20,000 characters/i.test(body)) {
+    return isZh
+      ? "消息超过 20,000 字上限，请改用附件发送"
+      : "Message exceeds 20,000 characters — attach it as a file instead.";
+  }
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(body)) {
+    return isZh
+      ? "网络连接中断，消息未发出，请检查网络后重试"
+      : "Network connection interrupted — message not sent. Please retry.";
+  }
+  return body || (isZh ? "发送失败，请重试" : "Failed to send message");
+}
+
+export interface ShouldAutoDrainInput {
+  hasActiveThread: boolean;
+  busy: boolean;
+  queuedCount: number;
+  paused: boolean;
+  botSleepState?: BotSleepState | null;
+}
+
+/**
+ * Guard for client-side queue auto-drain: never pop and re-steer prompts while
+ * the queue is paused or while a Bot is hibernated / hibernating / waking / wake_failed
+ * (the Hub flushes queued prompts on `TerminalPromptReady`).
+ */
+export function shouldAutoDrainPromptQueue({
+  hasActiveThread,
+  busy,
+  queuedCount,
+  paused,
+  botSleepState,
+}: ShouldAutoDrainInput): boolean {
+  if (!hasActiveThread || busy || queuedCount <= 0 || paused) return false;
+  if (botSleepState && botSleepState !== "active") return false;
+  return true;
+}
+
+export interface ComputeThreadAgentActivityInput {
+  thread: LocalAgentTaskRecord | null;
+  transcriptsByThread: Readonly<Record<string, readonly TerminalTranscriptMessage[]>>;
+  backgroundTailByThread: Readonly<Record<string, readonly TerminalTranscriptMessage[]>>;
+  pendingTurnSinceByThread: Readonly<Record<string, number>>;
+  sendingByThread: Readonly<Record<string, boolean>>;
+  sendErrorByThread: Readonly<Record<string, string | null>>;
+  unconfirmedTextByThread: Readonly<Record<string, string>>;
+  stoppingByThread: Readonly<Record<string, boolean>>;
+  interruptedAtByThread: Readonly<Record<string, number>>;
+  answeredQuestions: Readonly<Record<string, string>>;
+  hubSnapshot: BrowserStateSnapshot | null;
+  botSleepState?: BotSleepState | null;
+  isZh: boolean;
+  nowMs?: number;
+}
+
+/**
+ * Pure, testable activity resolver shared by ChatPane and Composer.
+ * Preserves `sendError` and `canRetrySend` across idle/agent/tool/user return
+ * paths so send failures are never silently swallowed.
+ */
+export function computeThreadAgentActivity({
+  thread,
+  transcriptsByThread,
+  backgroundTailByThread,
+  pendingTurnSinceByThread,
+  sendingByThread,
+  sendErrorByThread,
+  unconfirmedTextByThread,
+  stoppingByThread,
+  interruptedAtByThread,
+  answeredQuestions,
+  hubSnapshot,
+  botSleepState = null,
+  isZh,
+  nowMs = Date.now(),
+}: ComputeThreadAgentActivityInput): ChatAgentActivity {
+  if (!thread) return { busy: false, phase: "idle", startedAtMs: null };
+  const msgs = transcriptsByThread[thread.id] ?? [];
+  const lastMsg = msgs[msgs.length - 1];
+  const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
+  const isSending = Boolean(sendingByThread[thread.id]);
+  const sendError = sendErrorByThread[thread.id] ?? null;
+  const canRetrySend = Boolean(unconfirmedTextByThread[thread.id]);
+  const isStopping = Boolean(stoppingByThread[thread.id]);
+  const interruptedAt = interruptedAtByThread[thread.id] ?? null;
+
+  if (isSending) {
+    return {
+      busy: true,
+      phase: "thinking",
+      startedAtMs: null,
+      sending: true,
+      sendError: null,
+    };
+  }
+
+  if (isStopping) {
+    return {
+      busy: true,
+      phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+      startedAtMs: pendingSince ?? lastMsg?.at_ms ?? null,
+      stopping: true,
+      sendError,
+      canRetrySend,
+    };
+  }
+
+  if (botSleepState === "waking") {
+    return {
+      busy: true,
+      phase: "thinking",
+      waking: true,
+      startedAtMs: null,
+      detail: isZh ? "正在唤醒智能体…" : "Waking agent…",
+      sendError,
+      canRetrySend,
+    };
+  }
+
+  const lastMsgAt = typeof lastMsg?.at_ms === "number" ? lastMsg.at_ms : 0;
+  const recentlyInterrupted =
+    interruptedAt !== null &&
+    (pendingSince === null || pendingSince < interruptedAt) &&
+    !(lastMsg?.role === "agent" && lastMsgAt >= interruptedAt - 1000);
+
+  if (recentlyInterrupted) {
+    return {
+      busy: false,
+      phase: "idle",
+      startedAtMs: null,
+      interruptedAtMs: interruptedAt,
+      sendError,
+      canRetrySend,
+    };
+  }
+
+  const hasOpenWaitingRequest = Boolean(
+    hubSnapshot?.agent_runs?.some(
+      (run) =>
+        run.terminal_id === thread.id &&
+        !run.ended_at_ms &&
+        Boolean(run.request) &&
+        !run.request?.answer_sent_at_ms,
+    ) ||
+      hubSnapshot?.terminals?.some(
+        (term) =>
+          term.id === thread.id &&
+          (term.attention === "confirmation" ||
+            term.attention === "folder_trust"),
+      ),
+  );
+  const waitingOnUnansweredQuestion =
+    lastMsg?.role === "tool" &&
+    (lastMsg.questions?.length ?? 0) > 0 &&
+    !lastMsg.questions!.every((_, idx) =>
+      Boolean(answeredQuestions[`${lastMsg.id}:${idx}`]),
+    );
+
+  if (hasOpenWaitingRequest || waitingOnUnansweredQuestion) {
+    return {
+      busy: false,
+      phase: "idle",
+      startedAtMs: null,
+      sendError,
+      canRetrySend,
+    };
+  }
+
+  if (pendingSince !== null) {
+    const lastAgentAfterSend =
+      lastMsg?.role === "agent" &&
+      typeof lastMsg.at_ms === "number" &&
+      lastMsg.at_ms >= pendingSince - 1000;
+    if (!lastAgentAfterSend && nowMs - pendingSince < 180_000) {
+      // Wait until the user's own message (or a newer tool call) has actually
+      // appeared in the transcript before switching from "Sending…" to
+      // "Thinking…", so "Thinking…" never appears above/before the user bubble.
+      const userBubbleLanded =
+        lastMsg !== undefined &&
+        lastMsg.role !== "agent" &&
+        (typeof lastMsg.at_ms !== "number" ||
+          lastMsg.at_ms >= pendingSince - 2000);
+      if (!userBubbleLanded && nowMs - pendingSince < 6_000) {
+        return {
+          busy: true,
+          phase: "thinking",
+          sending: true,
+          startedAtMs: null,
+          sendError,
+          canRetrySend,
+        };
+      }
+      return {
+        busy: true,
+        phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+        startedAtMs: pendingSince,
+        sendError,
+        canRetrySend,
+      };
+    }
+  }
+
+  // Unify with the single-source-of-truth live activity model so Sidebar
+  // and ChatPane always agree on working status and live tool/progress detail.
+  const liveMap = buildThreadLiveActivityMap({
+    threads: [thread],
+    hubSnapshot,
+    transcriptsByThread,
+    backgroundTailByThread,
+    pendingTurnSinceByThread,
+    sendingByThread,
+    interruptedAtByThread,
+    isZh,
+    nowMs,
+  });
+  const live = liveMap.get(thread.id);
+  if (live?.state === "working") {
+    return {
+      busy: true,
+      phase: live.isTooling ? "tooling" : "thinking",
+      startedAtMs: live.startedAtMs ?? pendingSince ?? lastMsg?.at_ms ?? null,
+      detail: live.summary,
+      sendError,
+      canRetrySend,
+    };
+  }
+
+  if (lastMsg?.role === "agent") {
+    return {
+      busy: false,
+      phase: "idle",
+      startedAtMs: null,
+      sendError,
+      canRetrySend,
+    };
+  }
+
+  if (lastMsg && lastMsg.role === "tool" && !lastMsg.questions?.length) {
+    const ageMs = lastMsg.at_ms ? nowMs - lastMsg.at_ms : 0;
+    if (ageMs < 60_000) {
+      return {
+        busy: true,
+        phase: "tooling",
+        startedAtMs: lastMsg.at_ms ?? null,
+        sendError,
+        canRetrySend,
+      };
+    }
+  }
+
+  if (
+    lastMsg &&
+    lastMsg.role === "user" &&
+    !lastMsg.id.startsWith("optimistic-send-")
+  ) {
+    const ageMs = lastMsg.at_ms ? nowMs - lastMsg.at_ms : 0;
+    if (ageMs < 60_000) {
+      return {
+        busy: true,
+        phase: "thinking",
+        startedAtMs: lastMsg.at_ms ?? null,
+        sendError,
+        canRetrySend,
+      };
+    }
+  }
+
+  // A brand-new conversation with zero messages and no pending user turn
+  // is idle and ready for the first message — never show "thinking" or
+  // queue the user's first prompt just because the CLI process is booting.
+  return {
+    busy: false,
+    phase: "idle",
+    startedAtMs: null,
+    sendError,
+    canRetrySend,
+  };
+}
+
 export interface UsePrecisionTranscriptsOptions {
   activeThread: LocalAgentTaskRecord | null;
   hubSnapshot: BrowserStateSnapshot | null;
+  hubBots?: readonly TerminalBot[];
+  isZh?: boolean;
   onHubSnapshot: (snap: BrowserStateSnapshot) => void;
   onFallbackSend: (thread: LocalAgentTaskRecord, text: string) => void;
+  /** Called when a send wakes a hibernated Bot so Hub bot state refreshes promptly. */
+  onWakeTriggered?: () => void;
   /** Sends a JSON frame over the active `/ws/events` socket (returns true if sent). */
   sendHubWsMessage?: (payload: Record<string, unknown>) => boolean;
   /** Incremented each time `/ws/events` opens/reconnects so we re-subscribe with latest cursor. */
@@ -138,8 +486,11 @@ export interface UsePrecisionTranscriptsOptions {
 export function usePrecisionTranscripts({
   activeThread,
   hubSnapshot,
+  hubBots = [],
+  isZh = false,
   onHubSnapshot,
   onFallbackSend,
+  onWakeTriggered,
   sendHubWsMessage,
   wsOpenGen = 0,
 }: UsePrecisionTranscriptsOptions) {
@@ -182,6 +533,9 @@ export function usePrecisionTranscripts({
   const [queuedByThread, setQueuedByThread] = useState<
     Record<string, QueuedPromptInfo[]>
   >({});
+  const [queuePausedByThread, setQueuePausedByThread] = useState<
+    Record<string, boolean>
+  >({});
   const [pendingTurnSinceByThread, setPendingTurnSinceByThread] = useState<
     Record<string, number>
   >(() => {
@@ -215,6 +569,14 @@ export function usePrecisionTranscripts({
   const transcriptTailRef = useRef<Record<string, string>>({});
   const transcriptsByThreadRef = useRef(transcriptsByThread);
   transcriptsByThreadRef.current = transcriptsByThread;
+  const queuedByThreadRef = useRef(queuedByThread);
+  queuedByThreadRef.current = queuedByThread;
+  const hubBotsRef = useRef(hubBots);
+  hubBotsRef.current = hubBots;
+  const isZhRef = useRef(isZh);
+  isZhRef.current = isZh;
+  const onWakeTriggeredRef = useRef(onWakeTriggered);
+  onWakeTriggeredRef.current = onWakeTriggered;
   const unconfirmedTimersRef = useRef<Record<string, number>>({});
   useEffect(() => {
     return () => {
@@ -270,6 +632,12 @@ export function usePrecisionTranscripts({
           setSendErrorByThread((errPrev) =>
             errPrev[terminalId] ? { ...errPrev, [terminalId]: null } : errPrev,
           );
+          setUnconfirmedTextByThread((prev) => {
+            if (!(terminalId in prev)) return prev;
+            const next = { ...prev };
+            delete next[terminalId];
+            return next;
+          });
         }
         if (last && last.role === "agent") {
           setPendingTurnSinceByThread((p) => {
@@ -370,6 +738,12 @@ export function usePrecisionTranscripts({
               setSendErrorByThread((errPrev) =>
                 errPrev[thread.id] ? { ...errPrev, [thread.id]: null } : errPrev,
               );
+              setUnconfirmedTextByThread((prev) => {
+                if (!(thread.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[thread.id];
+                return next;
+              });
             }
             if (last && last.role === "agent") {
               setPendingTurnSinceByThread((p) => {
@@ -463,6 +837,11 @@ export function usePrecisionTranscripts({
         }
 
         if (queueSnap) {
+          setQueuePausedByThread((prev) =>
+            Boolean(prev[thread.id]) === Boolean(queueSnap.paused)
+              ? prev
+              : { ...prev, [thread.id]: Boolean(queueSnap.paused) },
+          );
           const pendingItems = (queueSnap.items ?? []).filter(
             (item) => item.status === "queued",
           );
@@ -502,7 +881,10 @@ export function usePrecisionTranscripts({
     activeThread?.machineId ||
     (activeThread?.id
       ? (hubSnapshot?.terminals?.find((t) => t.id === activeThread.id)
-          ?.machine_id ?? "")
+          ?.machine_id ??
+        hubBots.find((b) => !b.archived_at && b.terminal_id === activeThread.id)
+          ?.machine_id ??
+        "")
       : "");
 
   // Subscribe to live WS `transcript_delta` push on `/ws/events` with SSE-style `after` cursor.
@@ -700,182 +1082,33 @@ export function usePrecisionTranscripts({
 
   const resolveThreadAgentActivity = useCallback(
     (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
-      if (!thread) return { busy: false, phase: "idle", startedAtMs: null };
-      const msgs = transcriptsByThread[thread.id] ?? [];
-      const lastMsg = msgs[msgs.length - 1];
-      const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
-      const isSending = Boolean(sendingByThread[thread.id]);
-      const sendError = sendErrorByThread[thread.id] ?? null;
-      const canRetrySend = Boolean(unconfirmedTextByThread[thread.id]);
-      const isStopping = Boolean(stoppingByThread[thread.id]);
-      const interruptedAt = interruptedAtByThread[thread.id] ?? null;
-
-      if (isSending) {
-        return {
-          busy: true,
-          phase: "thinking",
-          startedAtMs: null,
-          sending: true,
-          sendError: null,
-        };
-      }
-
-      if (isStopping) {
-        return {
-          busy: true,
-          phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
-          startedAtMs: pendingSince ?? lastMsg?.at_ms ?? null,
-          stopping: true,
-          sendError,
-        };
-      }
-
-      const lastMsgAt = typeof lastMsg?.at_ms === "number" ? lastMsg.at_ms : 0;
-      const recentlyInterrupted =
-        interruptedAt !== null &&
-        (pendingSince === null || pendingSince < interruptedAt) &&
-        !(lastMsg?.role === "agent" && lastMsgAt >= interruptedAt - 1000);
-
-      if (recentlyInterrupted) {
-        return {
-          busy: false,
-          phase: "idle",
-          startedAtMs: null,
-          interruptedAtMs: interruptedAt,
-          sendError,
-          canRetrySend,
-        };
-      }
-
-      const hasOpenWaitingRequest = Boolean(
-        hubSnapshot?.agent_runs?.some(
-          (run) =>
-            run.terminal_id === thread.id &&
-            !run.ended_at_ms &&
-            Boolean(run.request) &&
-            !run.request?.answer_sent_at_ms,
-        ) ||
-          hubSnapshot?.terminals?.some(
-            (term) =>
-              term.id === thread.id &&
-              (term.attention === "confirmation" ||
-                term.attention === "folder_trust"),
-          ),
-      );
-      const waitingOnUnansweredQuestion =
-        lastMsg?.role === "tool" &&
-        (lastMsg.questions?.length ?? 0) > 0 &&
-        !lastMsg.questions!.every((_, idx) =>
-          Boolean(answeredQuestions[`${lastMsg.id}:${idx}`]),
-        );
-
-      if (hasOpenWaitingRequest || waitingOnUnansweredQuestion) {
-        return {
-          busy: false,
-          phase: "idle",
-          startedAtMs: null,
-          sendError,
-          canRetrySend,
-        };
-      }
-
-      if (pendingSince !== null) {
-        const lastAgentAfterSend =
-          lastMsg?.role === "agent" &&
-          typeof lastMsg.at_ms === "number" &&
-          lastMsg.at_ms >= pendingSince - 1000;
-        if (!lastAgentAfterSend && Date.now() - pendingSince < 180_000) {
-          // Wait until the user's own message (or a newer tool call) has actually
-          // appeared in the transcript before switching from "Sending…" to
-          // "Thinking…", so "Thinking…" never appears above/before the user bubble.
-          const userBubbleLanded =
-            lastMsg !== undefined &&
-            lastMsg.role !== "agent" &&
-            (typeof lastMsg.at_ms !== "number" ||
-              lastMsg.at_ms >= pendingSince - 2000);
-          if (!userBubbleLanded && Date.now() - pendingSince < 6_000) {
-            return {
-              busy: true,
-              phase: "thinking",
-              sending: true,
-              startedAtMs: null,
-              sendError,
-            };
-          }
-          return {
-            busy: true,
-            phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
-            startedAtMs: pendingSince,
-            sendError,
-          };
-        }
-      }
-
-      // Unify with the single-source-of-truth live activity model so Sidebar
-      // and ChatPane always agree on working status and live tool/progress detail.
-      const liveMap = buildThreadLiveActivityMap({
-        threads: [thread],
-        hubSnapshot,
+      const botSleepState = thread
+        ? (hubBots.find((b) => !b.archived_at && b.terminal_id === thread.id)
+            ?.sleep_state ?? null)
+        : null;
+      return computeThreadAgentActivity({
+        thread,
         transcriptsByThread,
         backgroundTailByThread,
         pendingTurnSinceByThread,
         sendingByThread,
+        sendErrorByThread,
+        unconfirmedTextByThread,
+        stoppingByThread,
         interruptedAtByThread,
-        isZh: true,
+        answeredQuestions,
+        hubSnapshot,
+        botSleepState,
+        isZh,
       });
-      const live = liveMap.get(thread.id);
-      if (live?.state === "working") {
-        return {
-          busy: true,
-          phase: live.isTooling ? "tooling" : "thinking",
-          startedAtMs: live.startedAtMs ?? pendingSince ?? lastMsg?.at_ms ?? null,
-          detail: live.summary,
-          sendError,
-        };
-      }
-
-      if (lastMsg?.role === "agent") {
-        return { busy: false, phase: "idle", startedAtMs: null };
-      }
-
-      if (lastMsg && lastMsg.role === "tool" && !lastMsg.questions?.length) {
-        const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
-        if (ageMs < 60_000) {
-          return {
-            busy: true,
-            phase: "tooling",
-            startedAtMs: lastMsg.at_ms ?? null,
-          };
-        }
-      }
-
-      if (lastMsg && lastMsg.role === "user") {
-        const ageMs = lastMsg.at_ms ? Date.now() - lastMsg.at_ms : 0;
-        if (ageMs < 60_000) {
-          return {
-            busy: true,
-            phase: "thinking",
-            startedAtMs: lastMsg.at_ms ?? null,
-          };
-        }
-      }
-
-      // A brand-new conversation with zero messages and no pending user turn
-      // is idle and ready for the first message — never show "thinking" or
-      // queue the user's first prompt just because the CLI process is booting.
-      return {
-        busy: false,
-        phase: "idle",
-        startedAtMs: null,
-        sendError,
-        canRetrySend,
-      };
     },
     [
       answeredQuestions,
       backgroundTailByThread,
+      hubBots,
       hubSnapshot,
       interruptedAtByThread,
+      isZh,
       pendingTurnSinceByThread,
       sendErrorByThread,
       sendingByThread,
@@ -916,12 +1149,28 @@ export function usePrecisionTranscripts({
         activity.busy &&
         !activity.sending &&
         !opts?.forceSteer &&
-        (hasAnyMessages || pendingTurnSinceByThread[targetThread.id] != null);
+        (hasAnyMessages ||
+          Boolean(activity.waking) ||
+          pendingTurnSinceByThread[targetThread.id] != null);
+
+      const matchingBot = hubBotsRef.current.find(
+        (b) => !b.archived_at && b.terminal_id === targetThread.id,
+      );
+      const resolvedMachineId =
+        targetThread.machineId ||
+        hubSnapshotRef.current?.terminals?.find((t) => t.id === targetThread.id)
+          ?.machine_id ||
+        matchingBot?.machine_id ||
+        "";
 
       setSendingByThread((prev) => ({ ...prev, [targetThread.id]: true }));
       try {
         if (shouldQueue) {
           const snap = await enqueueTerminalPrompt(targetThread.id, text);
+          setQueuePausedByThread((prev) => ({
+            ...prev,
+            [targetThread.id]: Boolean(snap?.paused),
+          }));
           setQueuedByThread((prev) => ({
             ...prev,
             [targetThread.id]: (snap.items ?? []).filter(
@@ -931,24 +1180,41 @@ export function usePrecisionTranscripts({
           return true;
         }
 
-        if (targetThread.machineId) {
+        const deviceId = getDeviceId();
+        if (resolvedMachineId) {
           try {
-            await requestControl(targetThread.machineId, getDeviceId());
+            await requestControl(resolvedMachineId, deviceId);
           } catch {
             // Best-effort
           }
         }
+        const prevQueuedIds = new Set(
+          (queuedByThreadRef.current[targetThread.id] ?? []).map((i) => i.id),
+        );
+        let steerSnap: Awaited<ReturnType<typeof steerTerminalPrompt>> | null =
+          null;
         try {
-          await steerTerminalPrompt(targetThread.id, text, getDeviceId());
+          steerSnap = await steerTerminalPrompt(targetThread.id, text, deviceId);
           recordLastTranscriptMessageAt(targetThread.id, Date.now());
         } catch (err) {
-          // Only fall back to enqueueing when the server explicitly says the
-          // terminal is busy (409/429) — never blindly re-enqueue after a network
-          // timeout/route switch where the prompt may already have been delivered.
-          const msg = err instanceof Error ? err.message : String(err);
-          const isExplicitBusy = /\b(409|429|busy|running|queued)\b/i.test(msg);
-          if (isExplicitBusy) {
+          const kind = classifySteerError(err);
+          if (kind === "control_conflict" && resolvedMachineId) {
+            // Control lease may have been held by another device or dropped on reconnect;
+            // explicitly re-acquire control and retry steer once — NEVER enqueue a 409
+            // control conflict as "busy".
+            await requestControl(resolvedMachineId, deviceId);
+            steerSnap = await steerTerminalPrompt(
+              targetThread.id,
+              text,
+              deviceId,
+            );
+            recordLastTranscriptMessageAt(targetThread.id, Date.now());
+          } else if (kind === "busy") {
             const snap = await enqueueTerminalPrompt(targetThread.id, text);
+            setQueuePausedByThread((prev) => ({
+              ...prev,
+              [targetThread.id]: Boolean(snap?.paused),
+            }));
             setQueuedByThread((prev) => ({
               ...prev,
               [targetThread.id]: (snap.items ?? []).filter(
@@ -956,8 +1222,32 @@ export function usePrecisionTranscripts({
               ),
             }));
             return true;
+          } else {
+            throw err;
           }
-          throw err;
+        }
+
+        if (steerSnap) {
+          setQueuePausedByThread((prev) => ({
+            ...prev,
+            [targetThread.id]: Boolean(steerSnap?.paused),
+          }));
+          const nextQueued = (steerSnap.items ?? []).filter(
+            (item) => item.status === "queued",
+          );
+          const queuedForWake = nextQueued.some(
+            (item) => !prevQueuedIds.has(item.id),
+          );
+          if (queuedForWake) {
+            // Hub queued the prompt and triggered WakeTerminal for a hibernated/waking Bot.
+            // Show it in the queue strip instead of arming a premature 15s unconfirmed error.
+            setQueuedByThread((prev) => ({
+              ...prev,
+              [targetThread.id]: nextQueued,
+            }));
+            onWakeTriggeredRef.current?.();
+            return true;
+          }
         }
 
         const sentAt = Date.now();
@@ -1030,8 +1320,9 @@ export function usePrecisionTranscripts({
             }));
             setSendErrorByThread((prev) => ({
               ...prev,
-              [targetThread.id]:
-                "消息可能未被终端接收（终端长时间空闲、刚重连或停留在交互弹窗），可点击重试或打开终端查看。",
+              [targetThread.id]: isZhRef.current
+                ? "消息可能未被终端接收（终端长时间空闲、刚重连或停留在交互弹窗），可点击重试或打开终端查看。"
+                : "Message may not have reached the terminal (idle, reconnected, or waiting at a prompt). Click Retry or open Terminal.",
             }));
           }
         }, 15_000);
@@ -1049,10 +1340,9 @@ export function usePrecisionTranscripts({
         }, 1900);
         return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
         setSendErrorByThread((prev) => ({
           ...prev,
-          [targetThread.id]: msg || "Failed to send message",
+          [targetThread.id]: formatSendErrorMessage(err, isZhRef.current),
         }));
         return false;
       } finally {
@@ -1077,9 +1367,25 @@ export function usePrecisionTranscripts({
   const activeQueued = activeThread
     ? (queuedByThread[activeThread.id] ?? [])
     : [];
+  const activeQueuePaused = activeThread
+    ? Boolean(queuePausedByThread[activeThread.id])
+    : false;
+  const activeBotSleepState = activeThread
+    ? (hubBots.find((b) => !b.archived_at && b.terminal_id === activeThread.id)
+        ?.sleep_state ?? null)
+    : null;
 
   useEffect(() => {
-    if (!activeThread || activeAgentActivity.busy || activeQueued.length === 0) {
+    if (
+      !shouldAutoDrainPromptQueue({
+        hasActiveThread: Boolean(activeThread),
+        busy: activeAgentActivity.busy,
+        queuedCount: activeQueued.length,
+        paused: activeQueuePaused,
+        botSleepState: activeBotSleepState,
+      }) ||
+      !activeThread
+    ) {
       return;
     }
     const head = activeQueued[0];
@@ -1122,6 +1428,10 @@ export function usePrecisionTranscripts({
         // Re-enqueue so a transient Hub/relay failure during auto-drain never silently drops the message.
         try {
           const snap = await enqueueTerminalPrompt(activeThread.id, head.body);
+          setQueuePausedByThread((prev) => ({
+            ...prev,
+            [activeThread.id]: Boolean(snap?.paused),
+          }));
           setQueuedByThread((prev) => ({
             ...prev,
             [activeThread.id]: (snap.items ?? []).filter(
@@ -1135,6 +1445,8 @@ export function usePrecisionTranscripts({
     })();
   }, [
     activeAgentActivity.busy,
+    activeBotSleepState,
+    activeQueuePaused,
     activeQueued,
     activeThread,
     sendPromptToLiveTerminal,

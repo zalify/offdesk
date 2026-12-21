@@ -937,7 +937,10 @@ fn list_sessions_by_bot(
         "SELECT s.bot_id, s.terminal_id, s.task_ref, s.created_at
          FROM terminal_bot_sessions s
          INNER JOIN terminal_bots b ON b.id = s.bot_id
-         WHERE b.user_id = ?1 AND b.archived_at IS NULL
+         LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
+         WHERE b.user_id = ?1
+           AND b.archived_at IS NULL
+           AND (ts.id IS NULL OR ts.destroyed_at IS NULL)
          ORDER BY s.created_at DESC",
     )?;
     let mut map: HashMap<String, Vec<BotSessionLink>> = HashMap::new();
@@ -1251,15 +1254,24 @@ pub fn bot_views(
         let unread = preview
             .map(|p| super::bot_previews::is_unread(&p.role, p.at_ms, seen.get(&bot.id).copied()))
             .unwrap_or(false);
-        let (title, cwd, reachable, machine_id) = match live.get(&bot.terminal_id) {
-            Some(t) => (Some(t.title.clone()), Some(t.cwd.clone()), t.reachable, t.machine_id.clone()),
+        let (title, cwd, reachable, machine_id, primary_destroyed) = match live.get(&bot.terminal_id) {
+            Some(t) => (
+                Some(t.title.clone()),
+                Some(t.cwd.clone()),
+                t.reachable,
+                t.machine_id.clone(),
+                false,
+            ),
             None => {
                 let row = super::terminal_sessions::find_by_id(conn, &bot.terminal_id)?;
+                let destroyed = row.as_ref().is_some_and(|r| r.destroyed_at.is_some())
+                    && bot.sleep_state == BotSleepState::Active;
                 (
                     row.as_ref().map(|r| r.custom_title.clone().unwrap_or_else(|| r.title.clone())),
                     row.as_ref().map(|r| r.cwd.clone()),
                     false,
                     row.as_ref().map(|r| r.machine_id.clone()).unwrap_or_default(),
+                    destroyed,
                 )
             }
         };
@@ -1297,6 +1309,7 @@ pub fn bot_views(
         };
         let mut sessions = sessions_by_bot.remove(&bot.id).unwrap_or_default();
         if !bot.terminal_id.is_empty()
+            && !primary_destroyed
             && !sessions.iter().any(|s| s.terminal_id == bot.terminal_id)
         {
             sessions.push(BotSessionLink {
@@ -2052,5 +2065,61 @@ pub(crate) mod tests {
         assert!(json["idle_ttl_minutes"].is_null());
         assert!(json.get("resume_json").is_none(), "resume_json must stay internal");
         assert_eq!(json["agent_session_ref"], "sess-1");
+    }
+
+    #[test]
+    fn bot_views_excludes_destroyed_subsessions_and_destroyed_primary_while_keeping_hibernated() {
+        let conn = test_conn();
+        for t in ["t-prim", "t-sub-live", "t-sub-dead", "t-dead-prim"] {
+            add_terminal(&conn, t, "m1");
+        }
+        let sleeper = adopt_in(&conn, "t-prim", "Sleeper", None, false).unwrap();
+        attach_session(&conn, "u1", &sleeper.id, "t-sub-live", None).unwrap();
+        attach_session(&conn, "u1", &sleeper.id, "t-sub-dead", None).unwrap();
+        terminal_sessions::mark_destroyed(&conn, "t-sub-dead").unwrap();
+        terminal_sessions::mark_hibernated(&conn, "t-prim", 1_700_000_000_000, "/tmp", 120, 36).unwrap();
+        mark_hibernated(
+            &conn,
+            &sleeper.id,
+            1_700_000_000_000,
+            r#"{"agent":"antigravity","argv":[],"cwd":"/tmp","cols":120,"rows":36,"bot":true,"manager":false}"#,
+            Some("conv-1"),
+            Some("antigravity"),
+        )
+        .unwrap();
+
+        let dead = adopt_in(&conn, "t-dead-prim", "DeadPrimary", None, false).unwrap();
+        terminal_sessions::mark_destroyed(&conn, "t-dead-prim").unwrap();
+
+        let mut live = HashMap::new();
+        live.insert(
+            "t-sub-live".to_string(),
+            LiveTerminal {
+                title: "agy".into(),
+                cwd: "/tmp".into(),
+                reachable: true,
+                machine_id: "m1".into(),
+            },
+        );
+
+        let sleeper_view = view_of(&conn, &sleeper.id, &live, &["m1"]);
+        let sleeper_ids: Vec<&str> = sleeper_view
+            .sessions
+            .iter()
+            .map(|s| s.terminal_id.as_str())
+            .collect();
+        assert!(sleeper_ids.contains(&"t-sub-live"), "live sub-session kept");
+        assert!(sleeper_ids.contains(&"t-prim"), "hibernated primary kept");
+        assert!(
+            !sleeper_ids.contains(&"t-sub-dead"),
+            "destroyed sub-session must be filtered out: {sleeper_ids:?}"
+        );
+
+        let dead_view = view_of(&conn, &dead.id, &live, &["m1"]);
+        assert!(
+            dead_view.sessions.is_empty(),
+            "destroyed active primary terminal must not appear in sessions: {:?}",
+            dead_view.sessions
+        );
     }
 }

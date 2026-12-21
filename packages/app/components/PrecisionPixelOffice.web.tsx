@@ -455,11 +455,9 @@ export function PrecisionPixelOffice({
           activeCount += 1;
         }
       }
-      const totalSessions = Math.max(
-        matched.length,
-        agent.sessionIds?.length ?? 0,
-        agent.terminalId ? 1 : 0,
-      );
+      // Match PrecisionAgentWorkspace's exact chat count (rendered threads) so the
+      // roster badge and right-hand workspace header never disagree.
+      const totalSessions = matched.length;
       map.set(agent.id, {
         threads: matched,
         activeCount,
@@ -965,7 +963,15 @@ export function PrecisionPixelOffice({
                 const latestSummary = latestTitleDistinct
                   ? rawLatestTitle
                   : agent.role?.trim() ||
-                    (isZh ? "在线待命，随时派活" : "Ready for assignment");
+                    ((agent.sleepState === "hibernated" ||
+                      agent.sleepState === "hibernating") &&
+                    agent.machineOnline !== false
+                      ? isZh
+                        ? "休眠待命，发消息自动唤醒"
+                        : "Sleeping · wakes on message"
+                      : isZh
+                        ? "在线待命，随时派活"
+                        : "Ready for assignment");
                 const showLatestRef = Boolean(
                   latestTaskRef &&
                     !latestSummary
@@ -1057,6 +1063,17 @@ export function PrecisionPixelOffice({
                             <span className="text-[11px] text-foreground-muted">
                               {isZh ? "离线" : "Offline"}
                             </span>
+                          ) : agent.sleepState === "waking" ? (
+                            <span className="text-[11px] text-foreground-muted">
+                              {isZh ? "唤醒中" : "Waking"}
+                            </span>
+                          ) : (agent.sleepState === "hibernated" ||
+                              agent.sleepState === "hibernating") &&
+                            agent.machineOnline !== false &&
+                            agent.status === "idle" ? (
+                            <span className="text-[11px] text-foreground-muted">
+                              {isZh ? "休眠" : "Sleeping"}
+                            </span>
                           ) : activityAge ? (
                             <span className="font-mono text-[11px] tabular-nums text-foreground-muted">
                               {activityAge}
@@ -1104,9 +1121,9 @@ export function PrecisionPixelOffice({
                         ) : null}
                         <span className="shrink-0">
                           {isZh
-                            ? `${meta?.totalSessions ?? 1} 对话`
-                            : `${meta?.totalSessions ?? 1} ${
-                                (meta?.totalSessions ?? 1) === 1
+                            ? `${meta?.totalSessions ?? 0} 对话`
+                            : `${meta?.totalSessions ?? 0} ${
+                                (meta?.totalSessions ?? 0) === 1
                                   ? "chat"
                                   : "chats"
                               }`}

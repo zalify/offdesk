@@ -17,6 +17,7 @@ import {
 import type {
   AgentRunInfo,
   AgentRunRequest,
+  BotSleepState,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
@@ -291,6 +292,8 @@ export interface PrecisionChatPaneProps {
   displayRef: string;
   /** Optional Bot display name when chatting with a pinned Bot (e.g. "销售"). */
   activeBotName?: string | null;
+  /** Optional Bot hibernation lifecycle state when chatting with a pinned Bot. */
+  botSleepState?: BotSleepState | null;
   transcriptMessages: readonly TerminalTranscriptMessage[];
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
@@ -302,11 +305,17 @@ export interface PrecisionChatPaneProps {
   onInterrupt?: () => void;
   composerValue: string;
   onComposerChange: (next: string) => void;
-  onSend: (finalText: string) => void;
+  onSend: (finalText: string) => Promise<boolean> | boolean | void;
   onRetrySend?: () => void;
-  onSwitchModel?: (modelId: string, command: string) => void;
-  onSwitchEffort?: (effortId: string, command: string) => void;
-  onRunSlashCommand?: (command: string) => void;
+  onSwitchModel?: (
+    modelId: string,
+    command: string,
+  ) => Promise<boolean> | boolean | void;
+  onSwitchEffort?: (
+    effortId: string,
+    command: string,
+  ) => Promise<boolean> | boolean | void;
+  onRunSlashCommand?: (command: string) => Promise<boolean> | boolean | void;
   onSubmitQuestions: (
     messageId: string,
     questions: readonly TerminalTranscriptQuestion[],
@@ -368,6 +377,7 @@ export function PrecisionChatPane({
   activeThread,
   displayRef,
   activeBotName,
+  botSleepState = null,
   transcriptMessages,
   fallbackMessages,
   isLoadingTranscript,
@@ -514,7 +524,7 @@ export function PrecisionChatPane({
     (finalText: string) => {
       forceScrollBottomRef.current = true;
       scrollToBottom();
-      onSend(finalText);
+      return onSend(finalText);
     },
     [onSend, scrollToBottom],
   );
@@ -1534,6 +1544,7 @@ export function PrecisionChatPane({
               })
             : "terminal"
         }
+        botSleepState={botSleepState}
         sessionUsage={sessionUsage}
         agentActivity={agentActivity}
         queuedPrompts={queuedPrompts}

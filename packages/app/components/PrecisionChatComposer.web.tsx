@@ -23,6 +23,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import type { BotSleepState } from "@offdesk/shared";
 import {
   uploadAbort,
   uploadBegin,
@@ -97,6 +98,8 @@ export interface ChatAgentActivity {
   startedAtMs?: number | null;
   /** True while a prompt is actively being sent to the Hub (awaiting server ACK). */
   sending?: boolean;
+  /** True while a hibernated Bot is waking up on demand before accepting prompts. */
+  waking?: boolean;
   /** Error message from the most recent failed send attempt on this thread. */
   sendError?: string | null;
   /** True when the last unconfirmed send can be retried in one click. */
@@ -121,6 +124,8 @@ export interface PrecisionChatComposerProps {
   displayRef: string;
   isZh: boolean;
   agentBrand?: ConversationAgentBrand;
+  /** Bot hibernation lifecycle state when chatting with a Bot. */
+  botSleepState?: BotSleepState | null;
   sessionUsage?: SessionUsageSummary | null;
   agentActivity?: ChatAgentActivity;
   queuedPrompts: readonly ChatQueuedPrompt[];
@@ -129,11 +134,17 @@ export interface PrecisionChatComposerProps {
   onInterrupt?: () => void;
   composerValue: string;
   onComposerChange: (next: string) => void;
-  onSend: (finalText: string) => void;
+  onSend: (finalText: string) => Promise<boolean> | boolean | void;
   onRetrySend?: () => void;
-  onSwitchModel?: (modelId: string, command: string) => void;
-  onSwitchEffort?: (effortId: string, command: string) => void;
-  onRunSlashCommand?: (command: string) => void;
+  onSwitchModel?: (
+    modelId: string,
+    command: string,
+  ) => Promise<boolean> | boolean | void;
+  onSwitchEffort?: (
+    effortId: string,
+    command: string,
+  ) => Promise<boolean> | boolean | void;
+  onRunSlashCommand?: (command: string) => Promise<boolean> | boolean | void;
   /** Available AI Agents for `@agent` mention autocomplete & direct leading-`@` dispatch. */
   agents?: readonly PrecisionAgentMember[];
   /** Current thread's own Agent ID (if any), so `@self` sends normally in the current thread. */
@@ -221,6 +232,7 @@ export function PrecisionChatComposer({
   displayRef,
   isZh,
   agentBrand = "terminal",
+  botSleepState = null,
   sessionUsage,
   agentActivity,
   queuedPrompts,
@@ -346,15 +358,15 @@ export function PrecisionChatComposer({
   const handleSelectModel = useCallback(
     (modelId: string) => {
       if (!engineSpec) return;
-      const next = writeThreadComposerPrefs(threadKey, { model: modelId });
-      setEnginePrefs(next);
-      setPendingModel(modelId);
       const command = engineSpec.formatModelCommand(modelId);
       const label =
         engineSpec.models.find((m) => m.id === modelId)?.shortLabel ||
         formatShortModelLabel(modelId) ||
         modelId;
       if (agentActivity?.busy) {
+        const next = writeThreadComposerPrefs(threadKey, { model: modelId });
+        setEnginePrefs(next);
+        setPendingModel(modelId);
         setQueuedSwitch((prev) => ({ ...prev, model: { id: modelId, command } }));
         onAttachNoticeChange(
           isZh
@@ -364,15 +376,23 @@ export function PrecisionChatComposer({
         window.setTimeout(() => onAttachNoticeChange(null), 2600);
         return;
       }
-      onAttachNoticeChange(
-        isZh ? `已发送切换模型：${label}` : `Switching model: ${label}`,
-      );
-      window.setTimeout(() => onAttachNoticeChange(null), 2200);
-      if (onSwitchModel) {
-        onSwitchModel(modelId, command);
-      } else {
-        onSend(command);
-      }
+      setPendingModel(modelId);
+      onAttachNoticeChange(null);
+      void Promise.resolve(
+        onSwitchModel ? onSwitchModel(modelId, command) : onSend(command),
+      ).then((res) => {
+        if (res === false) {
+          setPendingModel(null);
+          onAttachNoticeChange(null);
+          return;
+        }
+        const next = writeThreadComposerPrefs(threadKey, { model: modelId });
+        setEnginePrefs(next);
+        onAttachNoticeChange(
+          isZh ? `已发送切换模型：${label}` : `Switching model: ${label}`,
+        );
+        window.setTimeout(() => onAttachNoticeChange(null), 2200);
+      });
     },
     [
       agentActivity?.busy,
@@ -388,13 +408,13 @@ export function PrecisionChatComposer({
   const handleSelectEffort = useCallback(
     (effortId: string) => {
       if (!engineSpec) return;
-      const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
-      setEnginePrefs(next);
-      setPendingEffort(effortId);
       const command = engineSpec.formatEffortCommand(effortId);
       const label =
         engineSpec.efforts.find((e) => e.id === effortId)?.label || effortId;
       if (agentActivity?.busy) {
+        const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
+        setEnginePrefs(next);
+        setPendingEffort(effortId);
         setQueuedSwitch((prev) => ({
           ...prev,
           effort: { id: effortId, command },
@@ -407,15 +427,23 @@ export function PrecisionChatComposer({
         window.setTimeout(() => onAttachNoticeChange(null), 2600);
         return;
       }
-      onAttachNoticeChange(
-        isZh ? `已发送思考强度：${label}` : `Setting effort: ${label}`,
-      );
-      window.setTimeout(() => onAttachNoticeChange(null), 2200);
-      if (onSwitchEffort) {
-        onSwitchEffort(effortId, command);
-      } else {
-        onSend(command);
-      }
+      setPendingEffort(effortId);
+      onAttachNoticeChange(null);
+      void Promise.resolve(
+        onSwitchEffort ? onSwitchEffort(effortId, command) : onSend(command),
+      ).then((res) => {
+        if (res === false) {
+          setPendingEffort(null);
+          onAttachNoticeChange(null);
+          return;
+        }
+        const next = writeThreadComposerPrefs(threadKey, { effort: effortId });
+        setEnginePrefs(next);
+        onAttachNoticeChange(
+          isZh ? `已发送思考强度：${label}` : `Setting effort: ${label}`,
+        );
+        window.setTimeout(() => onAttachNoticeChange(null), 2200);
+      });
     },
     [
       agentActivity?.busy,
@@ -863,13 +891,24 @@ export function PrecisionChatComposer({
       isZh,
     );
     if (!finalText) return;
-    for (const att of attachments) {
-      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
-      uploadMapRef.current.delete(att.id);
-    }
-    updateAttachmentsForThread(threadKey, []);
+    const submittedAttachmentIds = new Set(attachments.map((att) => att.id));
     onAttachNoticeChange(null);
-    onSend(finalText);
+    void Promise.resolve(onSend(finalText)).then((res) => {
+      if (res === false) return;
+      if (submittedAttachmentIds.size === 0) return;
+      updateAttachmentsForThread(threadKey, (prev) => {
+        const remaining: StagedChatAttachment[] = [];
+        for (const att of prev) {
+          if (submittedAttachmentIds.has(att.id)) {
+            if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+            uploadMapRef.current.delete(att.id);
+          } else {
+            remaining.push(att);
+          }
+        }
+        return remaining;
+      });
+    });
   }, [
     attachments,
     canSend,
@@ -994,21 +1033,46 @@ export function PrecisionChatComposer({
 
   const targetLabel = displayRef?.trim() || "";
 
-  const composerPlaceholder = agentActivity?.busy
-    ? targetLabel
-      ? isZh
-        ? `排队发送给 ${targetLabel}…`
-        : `Queue message for ${targetLabel}…`
-      : isZh
-        ? "排队发送消息…"
-        : "Queue message…"
-    : targetLabel
-      ? isZh
-        ? `给 ${targetLabel} 发消息…`
-        : `Message ${targetLabel}…`
-      : isZh
-        ? "输入消息…"
-        : "Type a message…";
+  const composerPlaceholder =
+    botSleepState === "waking" || agentActivity?.waking
+      ? targetLabel
+        ? isZh
+          ? `正在唤醒 ${targetLabel}，消息将自动排队发送…`
+          : `Waking ${targetLabel} — messages will send once ready…`
+        : isZh
+          ? "正在唤醒智能体，消息将自动排队发送…"
+          : "Waking agent — messages will send once ready…"
+      : botSleepState === "hibernated" || botSleepState === "hibernating"
+        ? targetLabel
+          ? isZh
+            ? `给 ${targetLabel} 发消息（将自动唤醒）…`
+            : `Message ${targetLabel} (auto-wakes)…`
+          : isZh
+            ? "输入消息（将自动唤醒）…"
+            : "Type a message (auto-wakes)…"
+        : botSleepState === "wake_failed"
+          ? targetLabel
+            ? isZh
+              ? `上次唤醒 ${targetLabel} 失败，发消息将重新唤醒…`
+              : `Previous wake failed — messaging ${targetLabel} will retry…`
+            : isZh
+              ? "上次唤醒失败，发消息将重新唤醒…"
+              : "Previous wake failed — sending will retry wake…"
+          : agentActivity?.busy
+            ? targetLabel
+              ? isZh
+                ? `排队发送给 ${targetLabel}…`
+                : `Queue message for ${targetLabel}…`
+              : isZh
+                ? "排队发送消息…"
+                : "Queue message…"
+            : targetLabel
+              ? isZh
+                ? `给 ${targetLabel} 发消息…`
+                : `Message ${targetLabel}…`
+              : isZh
+                ? "输入消息…"
+                : "Type a message…";
 
   return (
     <>
@@ -1030,9 +1094,16 @@ export function PrecisionChatComposer({
                     aria-hidden="true"
                   />
                   <span>
-                    {isZh
-                      ? `队列中 (${queuedPrompts.length}) · 当前步骤完成后自动发送`
-                      : `Queued (${queuedPrompts.length}) · will send automatically`}
+                    {agentActivity?.waking ||
+                    botSleepState === "waking" ||
+                    botSleepState === "hibernated" ||
+                    botSleepState === "hibernating"
+                      ? isZh
+                        ? `队列中 (${queuedPrompts.length}) · 唤醒完成后自动发送`
+                        : `Queued (${queuedPrompts.length}) · will send once awake`
+                      : isZh
+                        ? `队列中 (${queuedPrompts.length}) · 当前步骤完成后自动发送`
+                        : `Queued (${queuedPrompts.length}) · will send automatically`}
                   </span>
                 </span>
               </div>
@@ -1045,7 +1116,11 @@ export function PrecisionChatComposer({
                     {item.body}
                   </span>
                   <div className="inline-flex shrink-0 items-center gap-1">
-                    {onSteerQueuedPrompt ? (
+                    {onSteerQueuedPrompt &&
+                    !agentActivity?.waking &&
+                    botSleepState !== "waking" &&
+                    botSleepState !== "hibernated" &&
+                    botSleepState !== "hibernating" ? (
                       <Button
                         variant="outline"
                         size="xs"
@@ -1521,7 +1596,7 @@ export function PrecisionChatComposer({
                     onRunSlashCommand={handleSlashCommand}
                   />
                 ) : null}
-                {agentActivity?.busy && onInterrupt ? (
+                {agentActivity?.busy && !agentActivity?.waking && onInterrupt ? (
                   <Button
                     variant="outline"
                     size={canSend ? "icon-sm" : "sm"}
@@ -1555,7 +1630,7 @@ export function PrecisionChatComposer({
                     ) : null}
                   </Button>
                 ) : null}
-                {!(agentActivity?.busy && !isSending && onInterrupt && !canSend) ? (
+                {!(agentActivity?.busy && !agentActivity?.waking && !isSending && onInterrupt && !canSend) ? (
                   <Button
                     variant="default"
                     size="icon-sm"

@@ -70,7 +70,7 @@ async fn get_queue(
 ) -> Result<Json<TerminalQueueSnapshot>, Response> {
     if state
         .manager
-        .find_user_terminal(&auth_user.user_id, &terminal_id)
+        .find_user_prompt_target(&auth_user.user_id, &terminal_id)
         .await
         .is_none()
     {
@@ -102,32 +102,12 @@ async fn enqueue_prompt(
         )
             .into_response());
     }
-    let Some(terminal) = state
-        .manager
-        .find_user_terminal(&auth_user.user_id, &terminal_id)
-        .await
-    else {
-        return Err((StatusCode::NOT_FOUND, "Terminal not found").into_response());
-    };
-    let conn = state
-        .db
-        .get()
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
-    db_queue::enqueue(
-        &conn,
-        &auth_user.user_id,
-        &terminal.machine_id,
-        &terminal_id,
-        body,
-    )
-    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
-    let snapshot = db_queue::get_snapshot(&conn, &auth_user.user_id, &terminal_id)
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
-    drop(conn);
     state
         .manager
-        .broadcast_prompt_queue(&auth_user.user_id, &terminal_id);
-    Ok(Json(snapshot))
+        .enqueue_terminal_prompt(&auth_user.user_id, &terminal_id, body)
+        .await
+        .map(Json)
+        .map_err(map_answer_error)
 }
 
 async fn remove_prompt(
@@ -137,7 +117,7 @@ async fn remove_prompt(
 ) -> Result<Json<TerminalQueueSnapshot>, Response> {
     if state
         .manager
-        .find_user_terminal(&auth_user.user_id, &terminal_id)
+        .find_user_prompt_target(&auth_user.user_id, &terminal_id)
         .await
         .is_none()
     {
@@ -169,7 +149,7 @@ async fn reorder_queue(
 ) -> Result<Json<TerminalQueueSnapshot>, Response> {
     if state
         .manager
-        .find_user_terminal(&auth_user.user_id, &terminal_id)
+        .find_user_prompt_target(&auth_user.user_id, &terminal_id)
         .await
         .is_none()
     {
@@ -268,7 +248,7 @@ async fn discard_queue(
 ) -> Result<Json<TerminalQueueSnapshot>, Response> {
     if state
         .manager
-        .find_user_terminal(&auth_user.user_id, &terminal_id)
+        .find_user_prompt_target(&auth_user.user_id, &terminal_id)
         .await
         .is_none()
     {
@@ -738,6 +718,391 @@ mod tests {
                 AgentKey::PauseMs(70),
                 AgentKey::Enter,
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn steer_and_queue_wake_hibernated_bot_and_flush_on_prompt_ready() {
+        use offdesk_protocol::{BotSleepState, TERMINAL_HIBERNATE_CAPABILITY};
+
+        let (state, token_a, token_b) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-a".into(),
+                    name: "machine-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.to_string(),
+                    offdesk_protocol::AGENT_PASTE_CAPABILITY.to_string(),
+                    TERMINAL_HIBERNATE_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+
+        // Create a hibernated Bot (terminal is NOT in live `conn.terminals`).
+        let bot_id = {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-hib",
+                "machine-a",
+                "agy",
+                "/work/site",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-hib",
+                    name: "Wowei",
+                    role: None,
+                    handle: Some("wowei"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(
+                &conn,
+                "term-hib",
+                crate::db::now_ms(),
+                "/work/site",
+                120,
+                36,
+            )
+            .unwrap();
+            crate::db::terminal_bots::mark_hibernated(
+                &conn,
+                &bot.id,
+                crate::db::now_ms(),
+                r#"{"agent":"antigravity","argv":["agy","--conversation","c1"],"cwd":"/work/site","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                Some("c1"),
+                Some("antigravity"),
+            )
+            .unwrap();
+            // Even a stale pause on the queue must not block an explicit wake-on-send.
+            db_queue::set_paused(&conn, "user-a", "term-hib", true, Some("Old pause")).unwrap();
+            bot.id
+        };
+
+        // Cross-user isolation still holds for hibernated Bots.
+        let (status, _) = call(
+            &state,
+            &token_b,
+            "POST",
+            "/api/terminals/term-hib/queue/steer",
+            Some(serde_json::json!({ "body": "hijack", "device_id": "cli-test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Steer on a hibernated Bot must queue the prompt, unpause, and send WakeTerminal!
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-hib/queue/steer",
+            Some(serde_json::json!({
+                "body": "wowei 现在是什么情况了",
+                "device_id": "cli-test"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "unexpected steer response: {body}");
+        let snap: TerminalQueueSnapshot = serde_json::from_str(&body).unwrap();
+        assert!(!snap.paused);
+        assert_eq!(snap.items.len(), 1);
+        assert_eq!(snap.items[0].body, "wowei 现在是什么情况了");
+
+        let wake_request_id = match rx.try_recv().expect("expected WakeTerminal") {
+            HubToMachine::WakeTerminal {
+                request_id,
+                terminal_id,
+                ..
+            } => {
+                assert_eq!(terminal_id, "term-hib");
+                request_id
+            }
+            other => panic!("expected WakeTerminal, got {other:?}"),
+        };
+
+        // Simulate node sending TerminalWoke (inserts into live conn.terminals) BEFORE prompt is ready.
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalWoke {
+                    request_id: wake_request_id,
+                    terminal_id: "term-hib".into(),
+                },
+            )
+            .await;
+
+        // A second steer while still `waking` MUST queue instead of typing into the booting shell!
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-hib/queue/steer",
+            Some(serde_json::json!({
+                "body": "顺便发下最新状态",
+                "device_id": "cli-test"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "unexpected waking steer response: {body}");
+        let snap2: TerminalQueueSnapshot = serde_json::from_str(&body).unwrap();
+        assert_eq!(snap2.items.len(), 2);
+        assert!(
+            rx.try_recv().is_err(),
+            "must NOT send SendAgentKeys before TerminalPromptReady"
+        );
+
+        // Queue GET / DELETE also work while waking.
+        let (status, body) = call(&state, &token_a, "GET", "/api/terminals/term-hib/queue", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let listed: TerminalQueueSnapshot = serde_json::from_str(&body).unwrap();
+        assert_eq!(listed.items.len(), 2);
+        let second_id = listed.items[1].id.clone();
+        let (status, _) = call(
+            &state,
+            &token_a,
+            "DELETE",
+            &format!("/api/terminals/term-hib/queue/{second_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Once TerminalPromptReady arrives, Hub transitions Bot to Active AND dispatches the queued prompt!
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: "term-hib".into(),
+                },
+            )
+            .await;
+
+        let Some(HubToMachine::SendAgentKeys { terminal_id, keys }) = rx.recv().await else {
+            panic!("expected SendAgentKeys flushed on TerminalPromptReady");
+        };
+        assert_eq!(terminal_id, "term-hib");
+        assert_eq!(
+            keys,
+            vec![
+                AgentKey::Text("wowei 现在是什么情况了".into()),
+                AgentKey::Enter
+            ]
+        );
+        let conn = state.db.get().unwrap();
+        let refreshed = crate::db::terminal_bots::find_bot_by_id(&conn, &bot_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refreshed.sleep_state, BotSleepState::Active);
+    }
+
+    #[tokio::test]
+    async fn steer_to_hibernated_bot_on_offline_machine_returns_503_not_404_or_409() {
+        let (state, token_a, _) = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-off",
+                "machine-a",
+                "agy",
+                "/work",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-off",
+                    name: "OfflineBot",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(
+                &conn,
+                "term-off",
+                crate::db::now_ms(),
+                "/work",
+                120,
+                36,
+            )
+            .unwrap();
+            crate::db::terminal_bots::mark_hibernated(
+                &conn,
+                &bot.id,
+                crate::db::now_ms(),
+                r#"{"agent":"antigravity","argv":[],"cwd":"/work","cols":120,"rows":36,"bot":true,"manager":false}"#,
+                None,
+                Some("antigravity"),
+            )
+            .unwrap();
+        }
+
+        // Machine-a is NOT connected -> must return 503 Unavailable, NOT 404 or 409!
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-off/queue/steer",
+            Some(serde_json::json!({ "body": "hello", "device_id": "browser-dev" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "got body: {body}");
+    }
+
+    #[tokio::test]
+    async fn steer_while_hibernating_queues_and_wakes_immediately_after_hibernated() {
+        use offdesk_protocol::{BotSleepState, RunAgent, TERMINAL_HIBERNATE_CAPABILITY};
+
+        let (state, token_a, _) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-a".into(),
+                    name: "machine-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.to_string(),
+                    TERMINAL_HIBERNATE_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-sleep",
+                "machine-a",
+                "agy",
+                "/work",
+                120,
+                36,
+            )
+            .unwrap();
+            let bot = crate::db::terminal_bots::adopt_terminal(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::AdoptRequest {
+                    terminal_id: "term-sleep",
+                    name: "Sleeper",
+                    role: None,
+                    handle: None,
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            crate::db::terminal_bots::compare_and_set_sleep_state(
+                &conn,
+                &bot.id,
+                &[BotSleepState::Active],
+                BotSleepState::Hibernating,
+                None,
+            )
+            .unwrap();
+        }
+
+        // User sends while Bot is in mid-hibernation -> queues cleanly without failing.
+        let (status, body) = call(
+            &state,
+            &token_a,
+            "POST",
+            "/api/terminals/term-sleep/queue/steer",
+            Some(serde_json::json!({ "body": "别睡了，看下状态", "device_id": "cli-test" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "got body: {body}");
+        let snap: TerminalQueueSnapshot = serde_json::from_str(&body).unwrap();
+        assert_eq!(snap.items.len(), 1);
+        assert!(rx.try_recv().is_err(), "no premature WakeTerminal while still hibernating");
+
+        // Node finishes hibernation -> Hub immediately wakes the Bot because a prompt is queued!
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalHibernated {
+                    request_id: "hib-1".into(),
+                    terminal_id: "term-sleep".into(),
+                    resume_argv: vec!["agy".into()],
+                    agent: Some(RunAgent::Antigravity),
+                    session_id: Some("sess-1".into()),
+                    cwd: "/work".into(),
+                    cols: 120,
+                    rows: 36,
+                    freed_bytes: 1024,
+                },
+            )
+            .await;
+
+        let wake_req_id = match rx.try_recv().expect("expected auto WakeTerminal after hibernation")
+        {
+            HubToMachine::WakeTerminal {
+                request_id,
+                terminal_id,
+                ..
+            } => {
+                assert_eq!(terminal_id, "term-sleep");
+                request_id
+            }
+            other => panic!("expected WakeTerminal, got {other:?}"),
+        };
+
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalWoke {
+                    request_id: wake_req_id,
+                    terminal_id: "term-sleep".into(),
+                },
+            )
+            .await;
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: "term-sleep".into(),
+                },
+            )
+            .await;
+
+        let Some(HubToMachine::SendAgentKeys { terminal_id, keys }) = rx.recv().await else {
+            panic!("expected SendAgentKeys flushed on TerminalPromptReady");
+        };
+        assert_eq!(terminal_id, "term-sleep");
+        assert_eq!(
+            keys,
+            vec![AgentKey::Text("别睡了，看下状态".into()), AgentKey::Enter]
         );
     }
 }

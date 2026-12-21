@@ -1,9 +1,30 @@
 use offdesk_protocol::{
-    AgentKey, BrowserEvent, HubToMachine, TerminalAttention, TerminalInfo, TerminalQueueSnapshot,
+    AgentKey, BotSleepState, BrowserEvent, HubToMachine, TerminalAttention, TerminalInfo,
+    TerminalQueueSnapshot,
 };
 
-use crate::db::{agent_runs, prompt_queue as db_queue};
-use crate::machine_manager::{control_action_allowed, AnswerError, MachineManager};
+use crate::db::{agent_runs, prompt_queue as db_queue, terminal_bots};
+use crate::machine_manager::{control_action_allowed, AnswerError, MachineManager, WakeError};
+
+/// Resolved target for per-terminal prompt queue operations.
+pub(crate) enum PromptTarget {
+    /// Live terminal ready to accept `SendAgentKeys`.
+    Live { machine_id: String },
+    /// Non-archived Bot whose terminal is hibernated, hibernating, waking, or wake_failed.
+    SleepingBot {
+        bot_id: String,
+        machine_id: String,
+        sleep_state: BotSleepState,
+    },
+}
+
+impl PromptTarget {
+    pub(crate) fn machine_id(&self) -> &str {
+        match self {
+            Self::Live { machine_id } | Self::SleepingBot { machine_id, .. } => machine_id,
+        }
+    }
+}
 
 /// Sanitize a queued prompt body for `AgentKey::Text`: collapse newlines/tabs into
 /// spaces and drop other control characters so `AgentKey::is_allowed` always holds.
@@ -82,6 +103,126 @@ impl MachineManager {
             .await
             .into_iter()
             .find(|t| t.id == terminal_id)
+    }
+
+    /// Resolve a user's terminal for prompt-queue operations, including non-archived
+    /// Bots that are currently hibernated, hibernating, waking, or wake_failed.
+    pub(crate) async fn find_user_prompt_target(
+        &self,
+        user_id: &str,
+        terminal_id: &str,
+    ) -> Option<PromptTarget> {
+        if let Ok(conn) = self.db.get() {
+            if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id) {
+                if bot.user_id == user_id
+                    && bot.terminal_id == terminal_id
+                    && bot.sleep_state != BotSleepState::Active
+                {
+                    return Some(PromptTarget::SleepingBot {
+                        bot_id: bot.id,
+                        machine_id: bot.machine_id,
+                        sleep_state: bot.sleep_state,
+                    });
+                }
+            }
+        }
+        self.find_user_terminal(user_id, terminal_id)
+            .await
+            .map(|t| PromptTarget::Live {
+                machine_id: t.machine_id,
+            })
+    }
+
+    /// Enqueue a prompt onto a terminal (or sleeping Bot) and wake the Bot if it is
+    /// currently hibernated or previously failed to wake.
+    pub async fn enqueue_terminal_prompt(
+        &self,
+        user_id: &str,
+        terminal_id: &str,
+        body: &str,
+    ) -> Result<TerminalQueueSnapshot, AnswerError> {
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return Err(AnswerError::BadRequest("Prompt body cannot be empty"));
+        }
+        if prompt_too_long(trimmed) {
+            return Err(AnswerError::BadRequest(
+                "The message is longer than 20,000 characters: send it as a file",
+            ));
+        }
+        let target = self
+            .find_user_prompt_target(user_id, terminal_id)
+            .await
+            .ok_or(AnswerError::NotFound)?;
+
+        let machine_id = target.machine_id().to_string();
+        if let PromptTarget::SleepingBot {
+            ref bot_id,
+            sleep_state,
+            ..
+        } = target
+        {
+            if !self.user_can_access_machine(user_id, &machine_id).await {
+                return Err(AnswerError::Unavailable("The machine is offline"));
+            }
+            if matches!(
+                sleep_state,
+                BotSleepState::Hibernated | BotSleepState::WakeFailed
+            ) {
+                match self.ensure_bot_awake(bot_id).await {
+                    Ok(_) => {}
+                    Err(WakeError::MachineOffline(_)) => {
+                        return Err(AnswerError::Unavailable("The machine is offline"));
+                    }
+                    Err(WakeError::Unsupported(_)) => {
+                        return Err(AnswerError::Unavailable(
+                            "Machine does not support terminal wake",
+                        ));
+                    }
+                    Err(WakeError::Conflict(_)) => {
+                        // Transitioning through Hibernating; on_terminal_hibernated will wake it.
+                    }
+                    Err(WakeError::NotFound) => return Err(AnswerError::NotFound),
+                    Err(WakeError::Internal(_)) => return Err(AnswerError::Internal),
+                }
+            }
+        }
+
+        let snapshot = {
+            let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+            db_queue::enqueue(&conn, user_id, &machine_id, terminal_id, trimmed)
+                .map_err(|_| AnswerError::Internal)?;
+            if matches!(target, PromptTarget::SleepingBot { .. }) {
+                let _ = db_queue::set_paused(&conn, user_id, terminal_id, false, None);
+            }
+            db_queue::get_snapshot(&conn, user_id, terminal_id)
+                .map_err(|_| AnswerError::Internal)?
+        };
+        self.broadcast_prompt_queue(user_id, terminal_id);
+
+        if let PromptTarget::SleepingBot { ref bot_id, .. } = target {
+            let latest_state = self
+                .db
+                .get()
+                .ok()
+                .and_then(|c| terminal_bots::find_bot_by_id(&c, bot_id).ok().flatten())
+                .map(|b| b.sleep_state);
+            match latest_state {
+                Some(BotSleepState::Active) => {
+                    self.try_dispatch_next_queued_prompt(user_id, &machine_id, terminal_id)
+                        .await;
+                    let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                    return db_queue::get_snapshot(&conn, user_id, terminal_id)
+                        .map_err(|_| AnswerError::Internal);
+                }
+                Some(BotSleepState::Hibernated | BotSleepState::WakeFailed) => {
+                    let _ = self.ensure_bot_awake(bot_id).await;
+                }
+                _ => {}
+            }
+        }
+
+        Ok(snapshot)
     }
 
     pub fn broadcast_prompt_queue(&self, user_id: &str, terminal_id: &str) {
@@ -197,6 +338,9 @@ impl MachineManager {
     }
 
     /// Inject a steering prompt immediately into the terminal without mutating the queue.
+    /// When `terminal_id` belongs to a hibernated, hibernating, waking, or wake_failed Bot,
+    /// queues the prompt (clearing any stale pause) and wakes the Bot so the message is
+    /// dispatched automatically once `TerminalPromptReady` arrives.
     pub async fn steer_terminal_prompt(
         &self,
         user_id: &str,
@@ -212,25 +356,112 @@ impl MachineManager {
                 "The message is longer than 20,000 characters: send it as a file",
             ));
         }
-        let terminal = self
-            .find_user_terminal(user_id, terminal_id)
+        let target = self
+            .find_user_prompt_target(user_id, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
+        let device = device_id.filter(|d| !d.is_empty());
+
+        let live_machine_id = match target {
+            PromptTarget::Live { machine_id } => {
+                if !self.user_can_access_machine(user_id, &machine_id).await {
+                    return Err(AnswerError::Unavailable("The machine is offline"));
+                }
+                if !control_action_allowed(
+                    self.get_controller(user_id, &machine_id).as_deref(),
+                    device,
+                ) {
+                    return Err(AnswerError::Conflict("Take control of the machine first"));
+                }
+                machine_id
+            }
+            PromptTarget::SleepingBot {
+                bot_id,
+                machine_id,
+                sleep_state,
+            } => {
+                if !self.user_can_access_machine(user_id, &machine_id).await {
+                    return Err(AnswerError::Unavailable("The machine is offline"));
+                }
+                if !control_action_allowed(
+                    self.get_controller(user_id, &machine_id).as_deref(),
+                    device,
+                ) {
+                    return Err(AnswerError::Conflict("Take control of the machine first"));
+                }
+
+                let mut became_active = false;
+                if matches!(
+                    sleep_state,
+                    BotSleepState::Hibernated | BotSleepState::WakeFailed
+                ) {
+                    match self.ensure_bot_awake(&bot_id).await {
+                        Ok(BotSleepState::Active) => {
+                            became_active = true;
+                        }
+                        Ok(_) => {}
+                        Err(WakeError::MachineOffline(_)) => {
+                            return Err(AnswerError::Unavailable("The machine is offline"));
+                        }
+                        Err(WakeError::Unsupported(_)) => {
+                            return Err(AnswerError::Unavailable(
+                                "Machine does not support terminal wake",
+                            ));
+                        }
+                        Err(WakeError::Conflict(_)) => {
+                            // Bot is transitioning through Hibernating; queue now and wake once hibernated.
+                        }
+                        Err(WakeError::NotFound) => return Err(AnswerError::NotFound),
+                        Err(WakeError::Internal(_)) => return Err(AnswerError::Internal),
+                    }
+                }
+
+                if became_active {
+                    machine_id
+                } else {
+                    let snapshot = {
+                        let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                        db_queue::enqueue(&conn, user_id, &machine_id, terminal_id, body.trim())
+                            .map_err(|_| AnswerError::Internal)?;
+                        let _ = db_queue::set_paused(&conn, user_id, terminal_id, false, None);
+                        db_queue::get_snapshot(&conn, user_id, terminal_id)
+                            .map_err(|_| AnswerError::Internal)?
+                    };
+                    self.broadcast_prompt_queue(user_id, terminal_id);
+
+                    // Guard against races where the Bot finished waking or hibernating concurrently.
+                    let latest_state = self
+                        .db
+                        .get()
+                        .ok()
+                        .and_then(|c| terminal_bots::find_bot_by_id(&c, &bot_id).ok().flatten())
+                        .map(|b| b.sleep_state);
+                    match latest_state {
+                        Some(BotSleepState::Active) => {
+                            self.try_dispatch_next_queued_prompt(user_id, &machine_id, terminal_id)
+                                .await;
+                            let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
+                            return db_queue::get_snapshot(&conn, user_id, terminal_id)
+                                .map_err(|_| AnswerError::Internal);
+                        }
+                        Some(BotSleepState::Hibernated | BotSleepState::WakeFailed) => {
+                            let _ = self.ensure_bot_awake(&bot_id).await;
+                        }
+                        _ => {}
+                    }
+                    return Ok(snapshot);
+                }
+            }
+        };
+
         let keys = self
-            .prompt_keys_for(&terminal.machine_id, body)
+            .prompt_keys_for(&live_machine_id, body)
             .await
             .ok_or(AnswerError::BadRequest("Prompt body cannot be empty"))?;
-        let device = device_id.filter(|d| !d.is_empty());
-        if !control_action_allowed(
-            self.get_controller(user_id, &terminal.machine_id).as_deref(),
-            device,
-        ) {
-            return Err(AnswerError::Conflict("Take control of the machine first"));
-        }
         self.send_to_machine(
-            &terminal.machine_id,
+            &live_machine_id,
             HubToMachine::SendAgentKeys {
-                terminal_id: terminal.id.clone(),
+                terminal_id: terminal_id.to_string(),
                 keys,
             },
         )

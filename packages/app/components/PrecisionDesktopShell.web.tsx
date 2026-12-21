@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
 import type {
+  BotSleepState,
   LocalAgentTaskRecord,
   LocalAgentTaskStatus,
   SpaceInfo,
@@ -76,6 +77,10 @@ export interface PrecisionAgentMember {
   engine?: string | null;
   isManager?: boolean;
   keepAwake?: boolean;
+  /** Bot hibernation lifecycle state (`active` | `hibernating` | `hibernated` | `waking` | `wake_failed`). */
+  sleepState?: BotSleepState;
+  /** Whether the Bot's host machine is currently connected to the Hub. */
+  machineOnline?: boolean;
   status: "working" | "waiting" | "idle" | "offline";
   unread?: boolean;
   cwd?: string | null;
@@ -1106,7 +1111,9 @@ export function PrecisionDesktopShell({
             onOpenThread={handleOpenAgentThread}
             onSelectAgent={(agent) => {
               setSelectedAgentId(agent.id);
-              onSelectAgent?.(agent);
+              if (!renderAgentWorkspace) {
+                onSelectAgent?.(agent);
+              }
             }}
             onOpenAgentWorkspace={handleSelectAgentClick}
             onOpenAgentChat={(agent) => {

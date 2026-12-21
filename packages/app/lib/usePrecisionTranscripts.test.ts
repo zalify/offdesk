@@ -1,0 +1,253 @@
+import { describe, expect, it } from "vitest";
+import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { ApiError } from "@/lib/api";
+import {
+  classifySteerError,
+  computeThreadAgentActivity,
+  formatSendErrorMessage,
+  shouldAutoDrainPromptQueue,
+} from "./usePrecisionTranscripts";
+
+const NOW = 1_700_000_000_000;
+
+function makeThread(id = "term-1"): LocalAgentTaskRecord {
+  return {
+    id,
+    ref: "ODK-1",
+    title: "Wowei",
+    cwd: "/work/site",
+    machineId: "mac-1",
+    agentKind: "antigravity",
+    status: "in-progress",
+    createdAt: NOW - 3_600_000,
+    updatedAt: NOW - 300_000,
+  };
+}
+
+describe("computeThreadAgentActivity", () => {
+  it("preserves sendError and canRetrySend when the last transcript message is from the agent", () => {
+    const thread = makeThread();
+    const activity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {
+        [thread.id]: [
+          {
+            id: "m-agent-1",
+            role: "agent",
+            text: "已派 Builder 修复上述 6 项。",
+            at_ms: NOW - 10 * 60_000,
+          },
+        ],
+      },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {
+        [thread.id]: "Computer is offline — message not sent. Retry once it reconnects.",
+      },
+      unconfirmedTextByThread: {
+        [thread.id]: "wowei 现在是什么情况了",
+      },
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      isZh: false,
+      nowMs: NOW,
+    });
+
+    expect(activity.busy).toBe(false);
+    expect(activity.sendError).toBe(
+      "Computer is offline — message not sent. Retry once it reconnects.",
+    );
+    expect(activity.canRetrySend).toBe(true);
+  });
+
+  it("immediately exits busy and surfaces Retry when the 15s unconfirmed-send watchdog fires", () => {
+    const thread = makeThread();
+    const activity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {
+        [thread.id]: [
+          {
+            id: "m-agent-1",
+            role: "agent",
+            text: "Previous reply",
+            at_ms: NOW - 600_000,
+          },
+          {
+            id: "optimistic-send-1",
+            role: "user",
+            text: "wowei 现在是什么情况了",
+            at_ms: NOW - 15_500,
+          },
+        ],
+      },
+      backgroundTailByThread: {},
+      // Watchdog cleared pendingTurnSinceByThread at 15s and populated error + unconfirmed text:
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {
+        [thread.id]: "Message may not have reached the terminal.",
+      },
+      unconfirmedTextByThread: {
+        [thread.id]: "wowei 现在是什么情况了",
+      },
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      isZh: false,
+      nowMs: NOW,
+    });
+
+    expect(activity.busy).toBe(false);
+    expect(activity.sendError).toBe("Message may not have reached the terminal.");
+    expect(activity.canRetrySend).toBe(true);
+  });
+
+  it("preserves sendError during recent tool and user turns", () => {
+    const thread = makeThread();
+    const withTool = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {
+        [thread.id]: [
+          {
+            id: "m-tool-1",
+            role: "tool",
+            tool_name: "run_command",
+            text: "cargo test",
+            at_ms: NOW - 5_000,
+          },
+        ],
+      },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: { [thread.id]: "Send failed" },
+      unconfirmedTextByThread: { [thread.id]: "retry me" },
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(withTool.sendError).toBe("Send failed");
+    expect(withTool.canRetrySend).toBe(true);
+  });
+
+  it("reports waking state while a hibernated Bot is booting up", () => {
+    const thread = makeThread();
+    const activity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {
+        [thread.id]: [
+          {
+            id: "m-agent-1",
+            role: "agent",
+            text: "Earlier reply",
+            at_ms: NOW - 3_600_000,
+          },
+        ],
+      },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: {},
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      botSleepState: "waking",
+      isZh: false,
+      nowMs: NOW,
+    });
+
+    expect(activity.busy).toBe(true);
+    expect(activity.waking).toBe(true);
+    expect(activity.detail).toBe("Waking agent…");
+  });
+});
+
+describe("classifySteerError", () => {
+  it("classifies 409 Take control conflicts as control_conflict (never busy)", () => {
+    expect(
+      classifySteerError(new ApiError(409, "Take control of the machine first")),
+    ).toBe("control_conflict");
+    expect(classifySteerError(new Error("409: Take control of the machine first"))).toBe(
+      "control_conflict",
+    );
+    expect(classifySteerError(new ApiError(409, "Conflict"))).toBe("control_conflict");
+  });
+
+  it("classifies 429 or explicit busy errors as busy and 404/503 as fatal", () => {
+    expect(classifySteerError(new ApiError(429, "Too many requests"))).toBe("busy");
+    expect(classifySteerError(new ApiError(409, "Terminal is busy"))).toBe("busy");
+    expect(classifySteerError(new ApiError(404, "Terminal or queue item not found"))).toBe(
+      "fatal",
+    );
+    expect(classifySteerError(new ApiError(503, "The machine is offline"))).toBe("fatal");
+    expect(classifySteerError(new TypeError("Failed to fetch"))).toBe("fatal");
+  });
+});
+
+describe("shouldAutoDrainPromptQueue", () => {
+  it("blocks client auto-drain when paused or when the Bot is hibernated/waking/hibernating/wake_failed", () => {
+    expect(
+      shouldAutoDrainPromptQueue({
+        hasActiveThread: true,
+        busy: false,
+        queuedCount: 1,
+        paused: false,
+        botSleepState: "active",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoDrainPromptQueue({
+        hasActiveThread: true,
+        busy: false,
+        queuedCount: 1,
+        paused: true,
+        botSleepState: "active",
+      }),
+    ).toBe(false);
+    for (const sleepState of [
+      "hibernated",
+      "hibernating",
+      "waking",
+      "wake_failed",
+    ] as const) {
+      expect(
+        shouldAutoDrainPromptQueue({
+          hasActiveThread: true,
+          busy: false,
+          queuedCount: 1,
+          paused: false,
+          botSleepState: sleepState,
+        }),
+      ).toBe(false);
+    }
+  });
+});
+
+describe("formatSendErrorMessage", () => {
+  it("formats 404, 503, 409, 413, and network errors cleanly in English and Chinese", () => {
+    expect(
+      formatSendErrorMessage(new ApiError(404, "Terminal or queue item not found"), false),
+    ).toContain("no longer running");
+    expect(
+      formatSendErrorMessage(new ApiError(404, "Terminal or queue item not found"), true),
+    ).toContain("已关闭");
+    expect(
+      formatSendErrorMessage(new ApiError(503, "The machine is offline"), false),
+    ).toContain("offline");
+    expect(
+      formatSendErrorMessage(new ApiError(409, "Take control of the machine first"), true),
+    ).toContain("控制权");
+    expect(formatSendErrorMessage(new TypeError("Failed to fetch"), false)).toContain(
+      "Network connection interrupted",
+    );
+  });
+});

@@ -493,4 +493,33 @@ describe("buildThreadLiveActivityMap", () => {
       summary: "等你回复问题",
     });
   });
+
+  it("does not spin working on an unconfirmed optimistic-send message after pendingTurnSince is cleared", () => {
+    const map = buildThreadLiveActivityMap({
+      threads: [makeThread("t-unconfirmed", "Wowei", now - 16_000)],
+      hubSnapshot: {
+        snapshot_seq: 5,
+        machines: [],
+        terminals: [],
+        machine_stats: [],
+        control_leases: [],
+        agent_runs: [],
+      },
+      transcriptsByThread: {
+        "t-unconfirmed": [
+          {
+            id: "optimistic-send-1",
+            role: "user",
+            text: "wowei 现在是什么情况了",
+            at_ms: now - 16_000,
+          },
+        ],
+      },
+      pendingTurnSinceByThread: {},
+      isZh: false,
+      nowMs: now,
+    });
+
+    expect(map.has("t-unconfirmed")).toBe(false);
+  });
 });

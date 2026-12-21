@@ -11,6 +11,7 @@ import React, {
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
   AgentRunInfo,
+  BrowserStateSnapshot,
   CloudTaskItem,
   CloudTaskStatus,
   LocalAgentTaskRecord,
@@ -51,6 +52,7 @@ import {
   startSideChat,
   switchBotRuntime,
   switchTerminalRuntime,
+  type TerminalBot,
 } from "@/lib/terminalBotsApi";
 import {
   PrecisionThreadRuntimeSwitchDialog,
@@ -235,6 +237,35 @@ export interface PrecisionLiveBridgeProps {
 const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
 const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
 const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
+
+export function isTerminalBackedThread(
+  thread: Pick<LocalAgentTaskRecord, "id" | "agentKind">,
+  hubSnapshot:
+    | {
+        terminals?: BrowserStateSnapshot["terminals"];
+        agent_sessions?: BrowserStateSnapshot["agent_sessions"];
+      }
+    | null,
+  hubBots: readonly Pick<TerminalBot, "terminal_id" | "archived_at" | "sessions">[],
+): boolean {
+  const isAgentSession = Boolean(
+    hubSnapshot?.agent_sessions?.some((s) => s.id === thread.id),
+  );
+  if (isAgentSession) return false;
+  if (thread.agentKind === "terminal") return true;
+  if (hubSnapshot?.terminals?.some((t) => t.id === thread.id)) return true;
+  if (
+    hubBots.some(
+      (b) =>
+        !b.archived_at &&
+        (b.terminal_id === thread.id ||
+          Boolean(b.sessions?.some((s) => s.terminal_id === thread.id))),
+    )
+  ) {
+    return true;
+  }
+  return Boolean(hubSnapshot);
+}
 
 export function PrecisionLiveBridge({
   taskRefStore = localTaskRefStore,
@@ -482,9 +513,14 @@ export function PrecisionLiveBridge({
   } = usePrecisionTranscripts({
     activeThread: effectiveActiveThread,
     hubSnapshot,
+    hubBots,
+    isZh,
     onHubSnapshot: setHubSnapshot,
     onFallbackSend: (thread, text) => {
       void hubChat.sendMessage(thread, text);
+    },
+    onWakeTriggered: () => {
+      void syncFromRealHub();
     },
     sendHubWsMessage: hubChat.sendWsMessage,
     wsOpenGen: hubChat.wsOpenGen,
@@ -838,14 +874,18 @@ export function PrecisionLiveBridge({
 
   const prevAgentMembersRef = useRef<PrecisionAgentMember[]>([]);
   const agentMembers = useMemo(() => {
-    const derived = deriveAgentMembers(hubBots, hubSnapshot?.agent_runs);
+    const derived = deriveAgentMembers(
+      hubBots,
+      hubSnapshot?.agent_runs,
+      hubSnapshot?.terminals,
+    );
     const stabilized = stabilizeAgentMembers(
       prevAgentMembersRef.current,
       derived,
     );
     prevAgentMembersRef.current = stabilized;
     return stabilized;
-  }, [hubBots, hubSnapshot?.agent_runs]);
+  }, [hubBots, hubSnapshot?.agent_runs, hubSnapshot?.terminals]);
 
   const recentCwds = useMemo(
     () =>
@@ -1538,10 +1578,13 @@ export function PrecisionLiveBridge({
   );
 
   const handleSendMessage = useCallback(
-    (thread: LocalAgentTaskRecord | null, overrideText?: string) => {
+    async (
+      thread: LocalAgentTaskRecord | null,
+      overrideText?: string,
+    ): Promise<boolean> => {
       const threadKey = thread?.id ?? activeDraftKey;
       const text = (overrideText ?? composerDraftsByThread[threadKey] ?? "").trim();
-      if (!text) return;
+      if (!text) return false;
 
       const targetThread =
         thread ??
@@ -1568,19 +1611,16 @@ export function PrecisionLiveBridge({
         }
       }
 
-      const isLiveTerminal =
-        targetThread.agentKind === "terminal" ||
-        Boolean(hubSnapshot?.terminals?.some((t) => t.id === targetThread.id));
-      if (isLiveTerminal) {
-        void sendPromptToLiveTerminal(targetThread, text).then((ok) => {
-          if (ok) {
-            setComposerValueForThread(threadKey, "");
-          }
-        });
-      } else {
-        setComposerValueForThread(threadKey, "");
-        void hubChat.sendMessage(targetThread, text);
+      if (isTerminalBackedThread(targetThread, hubSnapshot, hubBots)) {
+        const ok = await sendPromptToLiveTerminal(targetThread, text);
+        if (ok) {
+          setComposerValueForThread(threadKey, "");
+        }
+        return ok;
       }
+      setComposerValueForThread(threadKey, "");
+      const res = await hubChat.sendMessage(targetThread, text);
+      return Boolean(res.delivered);
     },
     [
       activeDraftKey,
@@ -1588,8 +1628,9 @@ export function PrecisionLiveBridge({
       composerDraftsByThread,
       handleCreateSession,
       handleRenameThread,
+      hubBots,
       hubChat,
-      hubSnapshot?.terminals,
+      hubSnapshot,
       primaryMachine?.id,
       relayStatus.machineName,
       sendPromptToLiveTerminal,
@@ -1600,19 +1641,19 @@ export function PrecisionLiveBridge({
   // Send model/effort switches and slash commands directly without clearing
   // whatever the user has already typed in the composer draft or mutating thread title.
   const handleRunControlCommand = useCallback(
-    (thread: LocalAgentTaskRecord | null, command: string) => {
+    async (
+      thread: LocalAgentTaskRecord | null,
+      command: string,
+    ): Promise<boolean> => {
       const trimmed = command.trim();
-      if (!thread || !trimmed) return;
-      const isLiveTerminal =
-        thread.agentKind === "terminal" ||
-        Boolean(hubSnapshot?.terminals?.some((t) => t.id === thread.id));
-      if (isLiveTerminal) {
-        void sendPromptToLiveTerminal(thread, trimmed);
-      } else {
-        void hubChat.sendMessage(thread, trimmed);
+      if (!thread || !trimmed) return false;
+      if (isTerminalBackedThread(thread, hubSnapshot, hubBots)) {
+        return sendPromptToLiveTerminal(thread, trimmed);
       }
+      const res = await hubChat.sendMessage(thread, trimmed);
+      return Boolean(res.delivered);
     },
-    [hubChat, hubSnapshot?.terminals, sendPromptToLiveTerminal],
+    [hubBots, hubChat, hubSnapshot, sendPromptToLiveTerminal],
   );
 
   const handleSendCanvasInstruction = useCallback(
@@ -2450,6 +2491,7 @@ export function PrecisionLiveBridge({
                     : "")
                 }
                 activeBotName={activeAgent?.name ?? null}
+                botSleepState={activeAgent?.sleepState ?? null}
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}

@@ -442,6 +442,80 @@ describe("buildLiveItemsFromSnapshot", () => {
       expect(lastActivityByTerminalId.get(id)).toBe(twoDaysAgo);
     }
   });
+
+  it("retains hibernated and waking Bots in liveItems even when their terminal is absent from snapshot.terminals", () => {
+    const { liveItems } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        agent_sessions: [],
+        workspace_groups: [],
+        terminals: [],
+        agent_runs: [],
+      },
+      bots: [
+        {
+          id: "bot-hib",
+          space_id: "space-site",
+          terminal_id: "term-hib",
+          machine_id: "mac-1",
+          name: "Wowei",
+          handle: "wowei",
+          role: "Builder coordinator",
+          engine: "antigravity",
+          cwd: "/work/site",
+          sleep_state: "hibernated",
+          hibernated_at: 1_700_000_000_000,
+          reachable: false,
+          machine_online: true,
+          created_at: 1_699_000_000_000,
+          updated_at: 1_699_500_000_000,
+          last_at: 1_699_500_000_000,
+        },
+        {
+          id: "bot-archived",
+          space_id: null,
+          terminal_id: "term-arch",
+          machine_id: "mac-1",
+          name: "Archived",
+          handle: "arch",
+          role: "",
+          engine: "claude",
+          cwd: "/work/old",
+          archived_at: 1_700_000_000_100,
+          sleep_state: "hibernated",
+          reachable: false,
+          machine_online: true,
+          created_at: 1_699_000_000_000,
+          updated_at: 1_700_000_000_100,
+        },
+        {
+          id: "bot-dead-active",
+          space_id: null,
+          terminal_id: "term-dead",
+          machine_id: "mac-1",
+          name: "DeadPrimary",
+          handle: "dead",
+          role: "",
+          engine: "antigravity",
+          cwd: "/work/dead",
+          sleep_state: "active",
+          reachable: false,
+          machine_online: true,
+          created_at: 1_699_000_000_000,
+          updated_at: 1_700_000_000_200,
+        },
+      ],
+    });
+
+    expect(liveItems.map((item) => item.id)).toEqual(["term-hib"]);
+    expect(liveItems[0]).toMatchObject({
+      id: "term-hib",
+      title: "Wowei",
+      cwd: "/work/site",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      spaceId: "space-site",
+    });
+  });
 });
 
 describe("recordLastTranscriptMessageAt", () => {

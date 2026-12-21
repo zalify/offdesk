@@ -1847,6 +1847,16 @@ impl MachineManager {
         self.end_terminal_runs_cleanly(target_user_id.clone(), &terminal_id);
 
         if let Some(bot) = bot_updated {
+            let bot_id = bot.id.clone();
+            let user_id = bot.user_id.clone();
+            let has_queued_prompts = self
+                .db
+                .get()
+                .ok()
+                .and_then(|db| {
+                    crate::db::prompt_queue::list_queued(&db, &user_id, &terminal_id).ok()
+                })
+                .is_some_and(|items| !items.is_empty());
             self.emit_bot_sleep_state(
                 bot.user_id,
                 bot.id,
@@ -1855,6 +1865,11 @@ impl MachineManager {
                 BotSleepState::Hibernated,
                 Some(now),
             );
+            // If the user submitted a prompt while the Bot was in the middle of
+            // hibernating, immediately wake it back up so the prompt isn't stranded.
+            if has_queued_prompts {
+                let _ = self.ensure_bot_awake(&bot_id).await;
+            }
         }
 
         self.resolve_hibernate_waiter(&request_id, Ok(()));
@@ -1888,14 +1903,17 @@ impl MachineManager {
             });
 
         if let Some(bot) = bot {
+            let user_id = bot.user_id.clone();
             self.emit_bot_sleep_state(
                 bot.user_id,
                 bot.id,
                 machine_id.to_string(),
-                terminal_id,
+                terminal_id.clone(),
                 BotSleepState::Active,
                 None,
             );
+            self.try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
+                .await;
         }
 
         self.resolve_hibernate_waiter(&request_id, Err(reason));
@@ -2170,6 +2188,7 @@ impl MachineManager {
         }
 
         if let Some(bot) = bot {
+            let user_id = bot.user_id.clone();
             self.emit_bot_sleep_state(
                 bot.user_id,
                 bot.id,
@@ -2178,9 +2197,18 @@ impl MachineManager {
                 BotSleepState::Active,
                 None,
             );
-            self.deliver_bot_messages_for_terminal(&terminal_id).await;
-            self.deliver_bot_asks_for_terminal(&terminal_id).await;
-            self.deliver_dossier_notices_for_terminal(&terminal_id).await;
+            let mut delivered = self.deliver_bot_messages_for_terminal(&terminal_id).await > 0;
+            if !delivered {
+                delivered = self.deliver_bot_asks_for_terminal(&terminal_id).await > 0;
+            }
+            if !delivered {
+                delivered = self
+                    .try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
+                    .await;
+            }
+            if !delivered {
+                self.deliver_dossier_notices_for_terminal(&terminal_id).await;
+            }
         }
     }
 

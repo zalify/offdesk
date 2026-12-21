@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { SpaceInfo } from "@offdesk/shared";
+import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import { I18nProvider } from "@/lib/i18n";
 import { mergeTranscriptMessages } from "@/lib/terminalTranscriptApi";
 import {
@@ -196,6 +196,64 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     expect(html).toContain('data-testid="agent-workspace-archive-btn"');
     expect(html).toContain("🚀");
     setAgentAvatarPref("bot-odk", null);
+  });
+
+  it("aligns roster chat count with rendered threads and displays Sleeping badge for hibernated bots", () => {
+    const sleepingAgent: PrecisionAgentMember = {
+      id: "bot-webmux",
+      terminalId: "term-webmux-primary",
+      machineId: "mac-1",
+      name: "webmux 开发",
+      handle: "webmux",
+      role: "核心研发",
+      status: "idle",
+      sleepState: "hibernated",
+      machineOnline: true,
+      spaceId: "space-odk",
+      sessionIds: ["term-webmux-primary", "term-stale-ghost"],
+    };
+    const renderedThreads: LocalAgentTaskRecord[] = [
+      {
+        id: "term-webmux-primary",
+        ref: "ODK-12",
+        title: "New chat",
+        cwd: "/srv/webmux",
+        machineId: "mac-1",
+        agentKind: "claude",
+        status: "not-started",
+        createdAt: 1_000,
+        updatedAt: 2_000,
+      },
+    ];
+
+    const officeHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionPixelOffice, {
+          agents: [sleepingAgent],
+          spaces: SPACES,
+          threads: renderedThreads,
+          renderAgentWorkspace: ({ agent }) =>
+            createElement(PrecisionAgentWorkspace, {
+              agent,
+              threads: renderedThreads,
+              onOpenThread: () => {},
+              onStartNewSession: () => {},
+            }),
+          onOpenAgentWorkspace: () => {},
+          onOpenAgentChat: () => {},
+        }),
+      }),
+    );
+
+    // Roster count must strictly match rendered threads (1 chat), NOT sessionIds.length (2 chats)
+    expect(officeHtml).toContain("1 chat");
+    expect(officeHtml).not.toContain("2 chats");
+    // Hibernated bot on online machine shows Sleeping (not Offline) in both roster & workspace card
+    expect(officeHtml).toContain("Sleeping");
+    expect(officeHtml).toContain(
+      'data-testid="agent-session-sleeping-term-webmux-primary"',
+    );
   });
 });
 
