@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ArrowLeftRight, GitBranch, MessageSquare, PanelRight, Pencil, Pin, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { ArrowLeftRight, GitBranch, MessageSquare, PanelRight, Pencil, Pin, RotateCw, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { canBranch } from "@/lib/threadForks";
@@ -40,6 +42,10 @@ export interface PrecisionLiveChatHeaderProps {
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher (without changing Agent default). */
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** 重载对话: restart the agent on the same session so its MCP servers load again (OFF-197). */
+  onReloadThread?: (record: LocalAgentTaskRecord) => void;
+  /** Whether 重载对话 shows for a conversation, and why it's disabled. */
+  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   /** 支线对话: branch this conversation into a side chat nested under it. */
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
   /** Whether the active conversation is pinned to the top quick-switch bar. */
@@ -80,6 +86,8 @@ export function PrecisionLiveChatHeader({
   onRenameThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onReloadThread,
+  reloadAvailabilityFor,
   onBranchThread,
   isPinned = false,
   onTogglePinThread,
@@ -88,6 +96,11 @@ export function PrecisionLiveChatHeader({
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
+  const reloadRunning = useOdkUiStore((s) =>
+    activeThread
+      ? s.actionStates[chatReloadActionKey(activeThread.id)]?.status === "running"
+      : false,
+  );
   const isZh = locale === "zh-CN";
   const tauriDesktop = isTauri() && !isTauriMobile();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -401,6 +414,39 @@ export function PrecisionLiveChatHeader({
                 </span>
               </Button>
             ) : null}
+
+            {(() => {
+              if (!activeThread || !onReloadThread || !reloadAvailabilityFor) return null;
+              const reload = reloadAvailabilityFor(activeThread);
+              if (!reload.shown) return null;
+              const label = isZh ? "重载对话" : "Reload chat";
+              return (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="precision-header-reload-btn"
+                  aria-label={label}
+                  disabled={reloadRunning || Boolean(reload.disabledReason)}
+                  onClick={() => onReloadThread(activeThread)}
+                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                  title={
+                    reload.disabledReason ??
+                    (isZh
+                      ? "重启 Agent 并接上这个对话，重新连接 MCP，历史不丢"
+                      : "Restart the agent on this chat to reconnect its MCP servers; history stays")
+                  }
+                >
+                  <RotateCw
+                    size={13}
+                    strokeWidth={1.8}
+                    className={reloadRunning ? "animate-spin" : undefined}
+                  />
+                  <span className="hidden @4xl/chathead:inline">
+                    {reloadRunning ? (isZh ? "重载中…" : "Reloading…") : label}
+                  </span>
+                </Button>
+              );
+            })()}
 
             {activeAgent ? (
               <Button

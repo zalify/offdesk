@@ -90,6 +90,7 @@ import {
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import type { ChatReloadAvailability } from "@/lib/chatReload";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to Offdesk Cloud (or a self-hosted server). */
@@ -163,6 +164,9 @@ export interface PrecisionWorkbenchProps {
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher. */
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** 重载对话: restart the agent on the same session (OFF-197). */
+  onReloadThread?: (record: LocalAgentTaskRecord) => void;
+  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
   /** Called when an AI Member's name/role/keepAwake/isManager is updated. */
@@ -374,6 +378,8 @@ export function PrecisionWorkbench({
   onUnnestThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onReloadThread,
+  reloadAvailabilityFor,
   onArchiveAgent,
   onAgentUpdated,
   onSwitchAgentRuntime,
@@ -1438,6 +1444,8 @@ export function PrecisionWorkbench({
           onUnnestThread={onUnnestThread}
           onHandoffThread={onHandoffThread}
           onSwitchThreadRuntime={onSwitchThreadRuntime}
+          onReloadThread={onReloadThread}
+          reloadAvailabilityFor={reloadAvailabilityFor}
           onDeleteThread={onDeleteThread}
           relay={resolvedRelay}
           onRelayClick={onRelayClick}
