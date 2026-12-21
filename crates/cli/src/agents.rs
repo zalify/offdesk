@@ -1434,4 +1434,12 @@ mod tests {
         }
         assert!(!skill.to_lowercase().contains("owner"), "the person is the user, never the owner");
     }
+
+    #[test]
+    fn the_skill_instructs_agy_auto_swarm_for_parallel_work() {
+        let skill = render_skill("1.0.0");
+        assert!(skill.contains("Auto-Swarm for complex parallel tasks"));
+        assert!(skill.contains("use `swarm` automatically"));
+        assert!(skill.contains("When NOT to start a swarm"));
+    }
 }
