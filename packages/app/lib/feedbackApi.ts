@@ -96,6 +96,7 @@ export function feedbackErrorMessage(error: unknown, isZh: boolean): string {
   const code = error instanceof FeedbackError ? error.code : "unknown";
   const status = error instanceof FeedbackError ? error.status : 0;
   if (code === "network") return isZh ? "网络不通，没发出去。检查网络后重试。" : "Couldn't reach Offdesk Cloud. Check the network and retry.";
+  if (code === "feedback_in_progress" || status === 409) return isZh ? "上一次提交还在处理，稍等几秒再点重试。" : "Still filing your last try. Retry in a few seconds.";
   if (code === "rate_limited" || status === 429) return isZh ? "提交太频繁了，过几分钟再试。" : "Too many reports just now. Try again in a few minutes.";
   if (code === "screenshot_too_large" || status === 413) return isZh ? "截图太大了（每张最多 6 MB），换一张再试。" : "A screenshot is too large (6 MB max).";
   if (code === "unsupported_screenshot_type" || status === 415) return isZh ? "截图只支持 PNG、JPEG、WebP。" : "Screenshots must be PNG, JPEG or WebP.";

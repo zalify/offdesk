@@ -55,5 +55,6 @@ describe("submitFeedback", () => {
       token: null,
     }).catch((e) => e);
     expect(feedbackErrorMessage(offline, true)).toContain("网络");
+    expect(feedbackErrorMessage(new FeedbackError("feedback_in_progress", 409), true)).toContain("还在处理");
   });
 });
