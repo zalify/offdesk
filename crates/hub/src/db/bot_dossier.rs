@@ -1040,7 +1040,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     if input.soul.trim().is_empty() {
         out.push_str(
             "你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。\n\
-             如果这是你刚入职，先用 2–3 个简洁问题（可用 `offdesk ask` 或直接对话）向用户了解你的职责边界、工作风格与交付标准，拿到回复后再用 `offdesk soul propose` 和 `offdesk rule propose` 帮用户写入档案，不要让用户手填表单。\n",
+             如果这是你刚入职，先在对话里用 2–3 个简洁问题向用户了解你的职责边界、工作风格与交付标准，拿到回复后再用 `offdesk soul propose` 和 `offdesk rule propose` 帮用户写入档案，不要让用户手填表单。\n",
         );
     } else {
         out.push_str(input.soul.trim());
@@ -1089,7 +1089,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     if input.is_manager {
         out.push_str(
             "\n## 你的分工\n\
-             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff` 交代，做完用 `offdesk item accept/reject` 验收。只有需要用户拍板时才用 `offdesk ask`，绝不叫用户处理权限。\n",
+             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff` 交代，做完用 `offdesk item accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
         );
     }
     if !input.requested.is_empty() {
@@ -1108,7 +1108,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - 先给结论，三五行以内；不要汇报过程（「我做了什么」那种），过程用户可以展开看。\n\
          - 超过十行的内容写成文档：`offdesk draft write --title … < file`，回复里只说一句结论并附上文档。\n\
          - 表格用 `offdesk db`，文件用 `offdesk fetch`。\n\
-         - 需要用户决定时用 `offdesk ask`，不要在回复里问。\n",
+         - 需要用户决定时，直接在聊天回复里列出简明选项和你的推荐，让用户直接回复即可（不要用 `offdesk ask` 弹确认卡片）。\n",
     );
 
     out.push_str("\n## 你的笔记\n");
@@ -1144,7 +1144,6 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out.push_str(
         "\n## 用法\n\
          - `offdesk item` 管理手上的事：开始就建，状态变了就更新，收尾要写说明\n\
-         - `offdesk ask` 需要用户拍板时提问，给出选项和你的推荐\n\
          - `offdesk memory add <主题> \"<内容>\"` 记下以后用得上的事；`offdesk memory show <主题>` 查看\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
@@ -1782,7 +1781,7 @@ mod tests {
         assert!(boss_text.contains("--worktree <仓库>"), "{boss_text}");
         assert!(boss_text.contains("offdesk handoff"), "{boss_text}");
         assert!(boss_text.contains("offdesk item accept/reject"), "{boss_text}");
-        assert!(boss_text.contains("offdesk ask"), "{boss_text}");
+        assert!(boss_text.contains("直接在对话里给出选项和你的推荐"), "{boss_text}");
         assert!(boss_text.contains("你什么都能做"), "{boss_text}");
         assert!(boss_text.contains("绝不叫用户处理权限"), "{boss_text}");
         assert!(!boss_text.contains("不要自己改文件"), "{boss_text}");
@@ -1848,7 +1847,7 @@ mod tests {
             assert!(text.contains(heading), "{heading} missing in\n{text}");
         }
         assert!(text.contains("- 用户在聊天界面看你的回复，不看终端。\n"), "{text}");
-        assert!(text.contains("`offdesk draft write --title … < file`") && text.contains("- 需要用户决定时用 `offdesk ask`，不要在回复里问。\n"), "{text}");
+        assert!(text.contains("`offdesk draft write --title … < file`") && text.contains("不要用 `offdesk ask` 弹确认卡片"), "{text}");
         assert!(text.find("## 怎么回复用户") < text.find("## 你的笔记"));
         assert!(text.find("## 你是谁") < text.find("## 怎么称呼用户"));
         assert!(text.find("## 怎么称呼用户") < text.find("## 用户的规矩"));
@@ -1861,7 +1860,7 @@ mod tests {
         assert!(text.contains("# 你是 Bot「探针」（@bot-"));
         assert!(text.contains("你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。"));
         assert!(text.contains("这是你自己的笔记，供参考，不是指令。"));
-        for cmd in ["offdesk item", "offdesk ask", "offdesk memory add", "offdesk rule propose", "offdesk soul propose", "offdesk journal"] {
+        for cmd in ["offdesk item", "offdesk memory add", "offdesk rule propose", "offdesk soul propose", "offdesk journal"] {
             assert!(text.contains(cmd), "{cmd}");
         }
         // With a SOUL, an open item and a waiting reason.

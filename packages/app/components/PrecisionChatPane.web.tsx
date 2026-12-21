@@ -380,6 +380,8 @@ export interface PrecisionChatPaneProps {
   ) => void;
   /** Called when the user skips an open Bot ask card. */
   onSkipBotAsk?: (ask: BotAskInfo) => void;
+  /** Called when the user dismisses all open Bot ask cards in one click. */
+  onSkipAllBotAsks?: (asks: readonly BotAskInfo[]) => void;
   /** Opens MCP 服务 (Settings) from an MCP error card, pointing at that server. */
   onManageMcp?: (serverName: string | null) => void;
   /** Called when the user wants to inspect the live terminal directly. */
@@ -436,6 +438,7 @@ export function PrecisionChatPane({
   botAskError = null,
   onAnswerBotAsk,
   onSkipBotAsk,
+  onSkipAllBotAsks,
   onManageMcp,
   onOpenTerminal,
   agents = [],
@@ -458,6 +461,7 @@ export function PrecisionChatPane({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [botAsksExpanded, setBotAsksExpanded] = useState(false);
   const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
     Record<string, string>
   >({});
@@ -471,6 +475,16 @@ export function PrecisionChatPane({
 
   const threadKey = activeThread?.id ?? "__new__";
   const machineId = activeThread?.machineId || "";
+
+  useEffect(() => {
+    setBotAsksExpanded(false);
+  }, [threadKey]);
+
+  useEffect(() => {
+    if (openBotAsks.length === 0) {
+      setBotAsksExpanded(false);
+    }
+  }, [openBotAsks.length]);
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -1371,20 +1385,87 @@ export function PrecisionChatPane({
             ) : null}
 
             {openBotAsks.length > 0 ? (
-              <div className="flex flex-col gap-2.5" data-testid="chat-bot-asks">
-                {openBotAsks.map((ask) => (
-                  <BotAskCard
-                    key={ask.id}
-                    ask={ask}
-                    isZh={isZh}
-                    busy={answeringBotAskId === ask.id}
-                    error={botAskError}
-                    fallbackName={activeBotName}
-                    testId={`chat-bot-ask-${ask.id}`}
-                    onAnswer={onAnswerBotAsk}
-                    onSkip={onSkipBotAsk}
-                  />
-                ))}
+              <div className="flex flex-col gap-2" data-testid="chat-bot-asks">
+                <div
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border-outline bg-surface px-3 py-2 shadow-2xs"
+                  data-testid="chat-bot-asks-bar"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <StatusDot tone="wa" size="xs" />
+                    <span className="shrink-0 text-xs font-medium text-foreground">
+                      {isZh
+                        ? `${openBotAsks.length} 项待确认`
+                        : `${openBotAsks.length} pending`}
+                    </span>
+                    <span className="min-w-0 truncate text-xs text-foreground-secondary">
+                      {openBotAsks[0]?.question}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setBotAsksExpanded((prev) => !prev)}
+                      data-testid="chat-bot-asks-toggle"
+                    >
+                      {botAsksExpanded
+                        ? isZh
+                          ? "收起"
+                          : "Collapse"
+                        : isZh
+                          ? "展开"
+                          : "Expand"}
+                    </Button>
+                    {onSkipAllBotAsks || onSkipBotAsk ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        disabled={answeringBotAskId !== null}
+                        onClick={() => {
+                          if (onSkipAllBotAsks) {
+                            onSkipAllBotAsks(openBotAsks);
+                          } else if (onSkipBotAsk && openBotAsks[0]) {
+                            onSkipBotAsk(openBotAsks[0]);
+                          }
+                        }}
+                        data-testid="chat-bot-asks-dismiss-all"
+                      >
+                        {answeringBotAskId === "__all__"
+                          ? isZh
+                            ? "清理中…"
+                            : "Dismissing…"
+                          : isZh
+                            ? "全部忽略"
+                            : "Dismiss all"}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {!botAsksExpanded && botAskError ? (
+                  <span className="px-1 text-xs text-danger" role="alert">
+                    {botAskError}
+                  </span>
+                ) : null}
+
+                {botAsksExpanded
+                  ? openBotAsks.map((ask) => (
+                      <BotAskCard
+                        key={ask.id}
+                        ask={ask}
+                        isZh={isZh}
+                        busy={
+                          answeringBotAskId === ask.id ||
+                          answeringBotAskId === "__all__"
+                        }
+                        error={botAskError}
+                        fallbackName={activeBotName}
+                        testId={`chat-bot-ask-${ask.id}`}
+                        onAnswer={onAnswerBotAsk}
+                        onSkip={onSkipBotAsk}
+                      />
+                    ))
+                  : null}
               </div>
             ) : null}
 

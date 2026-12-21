@@ -1763,6 +1763,50 @@ export function PrecisionLiveBridge({
     [isZh, setHubBotAsks, syncFromRealHub],
   );
 
+  const handleSkipAllBotAsks = useCallback(
+    async (asks: readonly BotAskInfo[]) => {
+      if (asks.length === 0) return;
+      setAnsweringBotAskId("__all__");
+      setBotAskError(null);
+      try {
+        const results = await Promise.allSettled(
+          asks.map((ask) => skipBotAsk(ask.id)),
+        );
+        const dismissedIds = new Set<string>();
+        let firstError: unknown = null;
+        results.forEach((result, index) => {
+          const ask = asks[index];
+          if (!ask) return;
+          if (result.status === "fulfilled") {
+            dismissedIds.add(ask.id);
+          } else if (isBotAskAlreadyClosedError(result.reason)) {
+            dismissedIds.add(ask.id);
+          } else if (!firstError) {
+            firstError = result.reason;
+          }
+        });
+        if (dismissedIds.size > 0) {
+          setHubBotAsks((prev) =>
+            prev.filter((item) => !dismissedIds.has(item.id)),
+          );
+        }
+        if (firstError) {
+          setBotAskError(
+            firstError instanceof Error
+              ? firstError.message
+              : isZh
+                ? "批量忽略失败，请重试"
+                : "Failed to dismiss asks",
+          );
+        }
+        void syncFromRealHub();
+      } finally {
+        setAnsweringBotAskId(null);
+      }
+    },
+    [isZh, setHubBotAsks, syncFromRealHub],
+  );
+
   const waitingRunsMap = useMemo(
     () => waitingRunsByTerminal(hubSnapshot?.agent_runs ?? []),
     [hubSnapshot?.agent_runs],
@@ -2613,6 +2657,9 @@ export function PrecisionLiveBridge({
                 }}
                 onSkipBotAsk={(ask) => {
                   void handleSkipBotAsk(ask);
+                }}
+                onSkipAllBotAsks={(asks) => {
+                  void handleSkipAllBotAsks(asks);
                 }}
                 onManageMcp={(serverName) => {
                   useOdkUiStore.getState().openMcpServers({

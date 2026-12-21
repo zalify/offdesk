@@ -146,11 +146,11 @@ export function PrecisionAgentDossierPanel({
       const prompt =
         kind === "soul"
           ? isZh
-            ? "请用 2–3 个简洁问题（可用 offdesk ask 或直接对话）引导我完善你的人设（SOUL），拿到我的回答后用 `offdesk soul propose` 写入档案。"
-            : "Please guide me with 2–3 concise questions (via chat or offdesk ask) to refine your Soul, then update your dossier with `offdesk soul propose`."
+            ? "请在对话里用 2–3 个简洁问题引导我完善你的人设（SOUL），拿到我的回答后用 `offdesk soul propose` 写入档案。"
+            : "Please guide me in chat with 2–3 concise questions to refine your Soul, then update your dossier with `offdesk soul propose`."
           : isZh
-            ? "请通过对话或 offdesk ask 引导我补充你的长期工作规则（例如交付格式、边界与偏好），确认后用 `offdesk rule propose` 写入档案。"
-            : "Please guide me via chat or offdesk ask to add your standing rules (format, boundaries, preferences), then save them with `offdesk rule propose`.";
+            ? "请在对话里引导我补充你的长期工作规则（例如交付格式、边界与偏好），确认后用 `offdesk rule propose` 写入档案。"
+            : "Please guide me in chat to add your standing rules (format, boundaries, preferences), then save them with `offdesk rule propose`.";
       if (onPromptBot) {
         onPromptBot(prompt);
       } else {

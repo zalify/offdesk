@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import {
   extractClickableFilePath,
@@ -5,6 +8,7 @@ import {
   parseFileHrefMachineId,
 } from "@/lib/precisionChatMarkdown";
 import {
+  PrecisionChatPane,
   bottomWaitingRequest,
   cleanToolDisplayText,
   composeMessageWithAttachments,
@@ -394,5 +398,97 @@ describe("PrecisionChatPane helpers", () => {
       [{ id: "200:0", role: "tool", tool_name: "Read", text: "report.md", at_ms: 3000 }],
     );
     expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+  });
+
+  it("collapses legacy openBotAsks into a compact 1-line bar by default with 1-click dismiss all", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+        activeThread: {
+          id: "term-1",
+          ref: "ODK-85",
+          title: "顶流咖啡馆",
+          machineId: "m-1",
+          cwd: "/tmp",
+          agentKind: "antigravity",
+          status: "in-progress",
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+        displayRef: "ODK-85",
+        transcriptMessages: [
+          { id: "1", role: "agent", text: "已发送邮件。" },
+        ],
+        fallbackMessages: [],
+        isLoadingTranscript: false,
+        composerValue: "",
+        onComposerChange: () => {},
+        onSend: () => {},
+        onSubmitQuestions: () => {},
+        answeredQuestions: {},
+        openBotAsks: [
+          {
+            id: "ask-1",
+            user_id: "u1",
+            space_id: null,
+            bot_id: "bot-1",
+            bot_name: "顶流咖啡馆",
+            terminal_id: "term-1",
+            item_id: null,
+            item_number: null,
+            question: "草稿已写入，请拍板外发方案：",
+            options: [{ id: "1", label: "直接发" }],
+            recommended: "1",
+            allow_free_text: true,
+            status: "open",
+            answer_option_id: null,
+            answer_text: null,
+            answered_by_device: null,
+            answered_at: null,
+            delivery_status: null,
+            delivered_at: null,
+            created_at: 1000,
+          },
+          {
+            id: "ask-2",
+            user_id: "u1",
+            space_id: null,
+            bot_id: "bot-1",
+            bot_name: "顶流咖啡馆",
+            terminal_id: "term-1",
+            item_id: null,
+            item_number: null,
+            question: "左胸植绒工艺怎么处理？",
+            options: [{ id: "1", label: "先发" }],
+            recommended: "1",
+            allow_free_text: true,
+            status: "open",
+            answer_option_id: null,
+            answer_text: null,
+            answered_by_device: null,
+            answered_at: null,
+            delivery_status: null,
+            delivered_at: null,
+            created_at: 2000,
+          },
+        ],
+        onSkipBotAsk: () => {},
+        onSkipAllBotAsks: () => {},
+      }),
+      ),
+    );
+
+    expect(html).toContain('data-testid="chat-bot-asks-bar"');
+    expect(html).toContain('data-testid="chat-bot-asks-toggle"');
+    expect(html).toContain('data-testid="chat-bot-asks-dismiss-all"');
+    expect(html).toContain("草稿已写入，请拍板外发方案：");
+    // Full decision cards must stay collapsed by default
+    expect(html).not.toContain('data-testid="chat-bot-ask-ask-1"');
+    expect(html).not.toContain('data-testid="chat-bot-ask-ask-2"');
   });
 });
