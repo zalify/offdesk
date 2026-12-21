@@ -137,4 +137,50 @@ describe("Agent Manager badges", () => {
     expect(html).toContain("pixel-office-manager-badge-bot-mgr");
     expect(html).not.toContain("pixel-office-manager-badge-bot-worker");
   });
+
+  it("renders inline rename button on each Agent chat card when onRenameThread is provided", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(PrecisionAgentWorkspace, {
+          agent: {
+            ...WORKER_AGENT,
+            terminalId: "term-1",
+            sessionIds: ["term-1", "term-2"],
+          },
+          agents: [WORKER_AGENT],
+          threads: [
+            {
+              id: "term-1",
+              ref: "ODK-22",
+              title: "自动回复 · New chat",
+              cwd: "/home/chareice",
+              machineId: "m-1",
+              agentKind: "antigravity",
+              status: "in-progress",
+              createdAt: 1000,
+              updatedAt: 2000,
+            },
+            {
+              id: "term-2",
+              ref: "ODK-39",
+              title: "自动回复 · New chat",
+              cwd: "/home/chareice",
+              machineId: "m-1",
+              agentKind: "antigravity",
+              status: "done",
+              createdAt: 500,
+              updatedAt: 1500,
+            },
+          ],
+          onOpenThread: () => {},
+          onRenameThread: () => {},
+          onStartNewSession: () => {},
+        }),
+      ),
+    );
+    expect(html).toContain('data-testid="agent-session-rename-term-1"');
+    expect(html).toContain('data-testid="agent-session-rename-term-2"');
+  });
 });
