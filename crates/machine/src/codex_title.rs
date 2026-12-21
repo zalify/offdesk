@@ -3,11 +3,14 @@ use crate::pty::PaneInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Process {
     pub(crate) pid: u32,
     pub(crate) parent: Option<u32>,
     pub(crate) name: String,
+    pub(crate) cmd: Vec<String>,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) start_time: u64,
 }
 
 /// A single snapshot shared by polling and the attach OSC path. Replacing
@@ -71,7 +74,8 @@ pub(crate) fn snapshot_processes() -> Vec<Process> {
         true,
         sysinfo::ProcessRefreshKind::nothing()
             .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+            .with_exe(sysinfo::UpdateKind::OnlyIfNotSet)
+            .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
     );
     system
         .processes()
@@ -80,6 +84,13 @@ pub(crate) fn snapshot_processes() -> Vec<Process> {
             pid: p.pid().as_u32(),
             parent: p.parent().map(|pid| pid.as_u32()),
             name: normalized_process_name(p),
+            cmd: p
+                .cmd()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            cwd: p.cwd().map(Path::to_path_buf),
+            start_time: p.start_time(),
         })
         .collect()
 }
@@ -132,8 +143,10 @@ fn resolve_with(
 }
 
 /// Resolve the (home, thread uuid, rollout path) of a pane that runs exactly
-/// one codex process holding exactly one open rollout. Callers keep their own
-/// pane filter; this only looks at the process tree and the open files.
+/// one codex process. Supports both legacy standalone Codex (which holds its
+/// rollout JSONL file descriptor directly) and newer Codex (`0.177+`) managed
+/// `codex app-server` daemon mode (where the shared daemon holds the rollout
+/// FDs and `state_*.sqlite` maps open non-subagent threads back to the pane).
 fn rollout_for_pane(
     pane: &PaneInfo,
     processes: &[Process],
@@ -144,6 +157,12 @@ fn rollout_for_pane(
     let [pid] = codex_pids.as_slice() else {
         return None;
     };
+    let codex_proc = processes.iter().find(|p| p.pid == *pid)?;
+    if is_codex_app_server(codex_proc) {
+        return None;
+    }
+
+    // Tier 1: Direct rollout FD held by the codex process itself (standalone mode).
     let mut rollouts: Vec<_> = open_files(*pid)
         .into_iter()
         .filter_map(|path| {
@@ -152,24 +171,556 @@ fn rollout_for_pane(
         .collect();
     rollouts.sort();
     rollouts.dedup();
-    // Parallel/resumed threads can briefly overlap. Never guess a winner.
-    let [(path, home, thread)] = rollouts.as_slice() else {
+    if rollouts.len() == 1 {
+        let (path, home, thread) = &rollouts[0];
+        return Some((home.clone(), thread.clone(), path.clone()));
+    }
+    if rollouts.len() > 1 {
+        // Parallel/resumed threads can briefly overlap. Never guess a winner.
         return None;
-    };
-    Some((home.clone(), thread.clone(), path.clone()))
+    }
+
+    // Tier 2: Managed `codex app-server` daemon holds the rollout FDs on behalf
+    // of connected TUI clients.
+    resolve_via_app_server(pane, codex_proc, processes, &open_files)
 }
 
-/// The codex thread uuid for one pane, when exactly one codex process with
-/// exactly one open rollout exists under the pane root. Used to resume the
-/// thread after a machine reboot; never touches the title path.
+fn is_codex_app_server(p: &Process) -> bool {
+    p.name == "codex"
+        && p.cmd.iter().any(|arg| arg == "app-server")
+        && !p.cmd.iter().any(|arg| arg == "pid-update-loop")
+}
+
+fn is_codex_tui_client(p: &Process) -> bool {
+    p.name == "codex"
+        && !p.cmd.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "app-server"
+                    | "exec-server"
+                    | "sandbox"
+                    | "mcp"
+                    | "pid-update-loop"
+                    | "completion"
+                    | "doctor"
+                    | "login"
+                    | "logout"
+            )
+        })
+}
+
+fn normalize_cwd(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() && raw.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn resume_uuid_from_cmd(cmd: &[String]) -> Option<String> {
+    let mut saw_resume = false;
+    for arg in cmd {
+        if arg == "resume" {
+            saw_resume = true;
+            continue;
+        }
+        if !saw_resume || arg.starts_with('-') {
+            continue;
+        }
+        if uuid::Uuid::parse_str(arg).is_ok() {
+            return Some(arg.to_lowercase());
+        }
+        // Only the positional session id after `resume` is the thread id.
+        break;
+    }
+    None
+}
+
+fn extract_pane_title_hint(pane_title: Option<&str>, target_cwd: Option<&str>) -> Option<String> {
+    let raw = pane_title?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    // Strip leading braille/spinner glyphs and whitespace.
+    let stripped = raw
+        .trim_start_matches(|c: char| {
+            c.is_whitespace()
+                || ('\u{2800}'..='\u{28ff}').contains(&c)
+                || matches!(c, '✳' | '✦' | '✱' | '✴' | '✻' | '✽' | '●' | '○' | '•' | '·')
+        })
+        .trim();
+    if stripped.is_empty() {
+        return None;
+    }
+    // Codex TUI formats OSC title as `"<session name> | <folder>"`.
+    let (candidate, had_separator) = match stripped.split_once(" | ") {
+        Some((left, _)) => (left.trim(), true),
+        None => (stripped, false),
+    };
+    if candidate.is_empty() || candidate.eq_ignore_ascii_case("codex") {
+        return None;
+    }
+    if !had_separator {
+        if let Some(cwd_base) = target_cwd
+            .and_then(|c| Path::new(c).file_name())
+            .and_then(|n| n.to_str())
+        {
+            if candidate.eq_ignore_ascii_case(cwd_base) {
+                return None;
+            }
+        }
+    }
+    Some(candidate.to_string())
+}
+
+#[derive(Clone)]
+struct ThreadCandidate {
+    home: PathBuf,
+    id: String,
+    rollout_path: PathBuf,
+    cwd: Option<String>,
+    created_at: Option<i64>,
+    name: Option<String>,
+    title: Option<String>,
+    is_subagent: bool,
+    archived: bool,
+}
+
+fn latest_state_db(home: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(home)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let version: u32 = name
+                .to_str()?
+                .strip_prefix("state_")?
+                .strip_suffix(".sqlite")?
+                .parse()
+                .ok()?;
+            Some((version, entry.path()))
+        })
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, path)| path)
+}
+
+fn open_state_db_ro(home: &Path) -> Option<rusqlite::Connection> {
+    let db = latest_state_db(home)?;
+    let conn = rusqlite::Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+    Some(conn)
+}
+
+fn is_subagent_source(source: Option<&str>, thread_source: Option<&str>) -> bool {
+    if thread_source.is_some_and(|s| s.eq_ignore_ascii_case("subagent")) {
+        return true;
+    }
+    source.is_some_and(|s| s.contains("\"subagent\"") || s.eq_ignore_ascii_case("subagent"))
+}
+
+fn read_thread_meta_from_db(
+    conn: &rusqlite::Connection,
+    home: &Path,
+    thread_id: &str,
+    rollout_path: &Path,
+) -> Option<ThreadCandidate> {
+    let rollout_str = rollout_path.to_str()?;
+    let row = conn
+        .prepare(
+            "SELECT cwd, created_at, name, title, source, thread_source, archived \
+             FROM threads WHERE id = ?1 AND rollout_path = ?2",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(rusqlite::params![thread_id, rollout_str], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                ))
+            })
+        })
+        .or_else(|_| {
+            conn.prepare(
+                "SELECT cwd, created_at, title, source FROM threads WHERE id = ?1 AND rollout_path = ?2",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row(rusqlite::params![thread_id, rollout_str], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        None,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        None,
+                        Some(0),
+                    ))
+                })
+            })
+        })
+        .ok()?;
+
+    let (cwd, created_at, name, title, source, thread_source, archived) = row;
+    Some(ThreadCandidate {
+        home: home.to_path_buf(),
+        id: thread_id.to_string(),
+        rollout_path: rollout_path.to_path_buf(),
+        cwd: cwd.map(|c| normalize_cwd(Path::new(&c))),
+        created_at,
+        name: name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        title: title
+            .as_deref()
+            .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
+            .map(|l| l.trim().to_string()),
+        is_subagent: is_subagent_source(source.as_deref(), thread_source.as_deref()),
+        archived: archived.unwrap_or(0) != 0,
+    })
+}
+
+fn read_thread_meta_from_rollout_head(
+    home: &Path,
+    thread_id: &str,
+    rollout_path: &Path,
+) -> Option<ThreadCandidate> {
+    use std::io::Read;
+    let file = std::fs::File::open(rollout_path).ok()?;
+    let mut buf = Vec::new();
+    file.take(32 * 1024).read_to_end(&mut buf).ok()?;
+    let first_line = buf.split(|&b| b == b'\n').next()?;
+    let value: serde_json::Value = serde_json::from_slice(first_line).ok()?;
+    if value.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
+        return None;
+    }
+    let payload = value.get("payload")?;
+    let cwd = payload
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(|c| normalize_cwd(Path::new(c)));
+    let created_at = payload
+        .get("timestamp")
+        .or_else(|| value.get("timestamp"))
+        .and_then(|v| v.as_str())
+        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+        .map(|dt| dt.timestamp());
+    let thread_source = payload.get("thread_source").and_then(|v| v.as_str());
+    let source = payload.get("source").map(|v| match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    Some(ThreadCandidate {
+        home: home.to_path_buf(),
+        id: thread_id.to_string(),
+        rollout_path: rollout_path.to_path_buf(),
+        cwd,
+        created_at,
+        name: None,
+        title: None,
+        is_subagent: is_subagent_source(source.as_deref(), thread_source),
+        archived: false,
+    })
+}
+
+fn title_matches_candidate(hint: &str, c: &ThreadCandidate) -> bool {
+    if let Some(name) = c.name.as_deref() {
+        if name == hint {
+            return true;
+        }
+    }
+    if let Some(title) = c.title.as_deref() {
+        if title == hint || (hint.chars().count() >= 6 && title.starts_with(hint)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn pick_unique_candidate(
+    candidates: &[ThreadCandidate],
+    title_hint: Option<&str>,
+    resume_uuid: Option<&str>,
+    proc_start_time: u64,
+    allow_unique_in_cwd: bool,
+) -> Option<(PathBuf, String, PathBuf)> {
+    if candidates.is_empty() {
+        return None;
+    }
+    // 1. Exact OSC title match (tracks `/new`, `/resume`, and renames dynamically).
+    if let Some(hint) = title_hint {
+        let matched: Vec<_> = candidates
+            .iter()
+            .filter(|c| title_matches_candidate(hint, c))
+            .collect();
+        if let [only] = matched.as_slice() {
+            return Some((only.home.clone(), only.id.clone(), only.rollout_path.clone()));
+        }
+    }
+    // 2. Explicit `codex resume <uuid>` in process cmdline.
+    if let Some(uuid) = resume_uuid {
+        let matched: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.id.eq_ignore_ascii_case(uuid))
+            .collect();
+        if let [only] = matched.as_slice() {
+            return Some((only.home.clone(), only.id.clone(), only.rollout_path.clone()));
+        }
+    }
+    // 3. Unique open non-subagent thread in this cwd when only one Codex TUI runs here.
+    if allow_unique_in_cwd {
+        if let [only] = candidates {
+            return Some((only.home.clone(), only.id.clone(), only.rollout_path.clone()));
+        }
+    }
+    // 4. Process start time matches thread creation time within 20 seconds.
+    if proc_start_time > 0 {
+        let start = proc_start_time as i64;
+        let matched: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.created_at.is_some_and(|ts| (ts - start).abs() <= 20))
+            .collect();
+        if let [only] = matched.as_slice() {
+            return Some((only.home.clone(), only.id.clone(), only.rollout_path.clone()));
+        }
+    }
+    None
+}
+
+fn codex_home_from_daemon_file(path: &Path) -> Option<PathBuf> {
+    if let Some((home, _)) = rollout_identity(path) {
+        return Some(home);
+    }
+    let name = path.file_name()?.to_str()?;
+    let is_codex_db = (name.starts_with("state_") && name.ends_with(".sqlite"))
+        || (name.starts_with("logs_") && name.ends_with(".sqlite"));
+    is_codex_db
+        .then(|| path.parent().map(Path::to_path_buf))
+        .flatten()
+}
+
+fn query_db_fallback_candidates(
+    home: &Path,
+    target_cwd: Option<&str>,
+    resume_uuid: Option<&str>,
+    title_hint: Option<&str>,
+    proc_start_time: u64,
+) -> Option<(PathBuf, String, PathBuf)> {
+    let conn = open_state_db_ro(home)?;
+    // Try explicit resume UUID first (works even if cwd symlink differs).
+    if let Some(uuid) = resume_uuid {
+        if let Ok(path_str) = conn.query_row(
+            "SELECT rollout_path FROM threads WHERE id = ?1 AND COALESCE(archived, 0) = 0",
+            [uuid],
+            |r| r.get::<_, String>(0),
+        ) {
+            let path = PathBuf::from(path_str);
+            if path.is_file() {
+                return Some((home.to_path_buf(), uuid.to_string(), path));
+            }
+        }
+    }
+    let cwd = target_cwd?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, rollout_path, cwd, created_at, name, title, source, thread_source, archived \
+             FROM threads WHERE cwd = ?1 AND COALESCE(archived, 0) = 0 \
+             ORDER BY updated_at DESC LIMIT 64",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map([cwd], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
+            ))
+        })
+        .ok()?;
+    let mut candidates = Vec::new();
+    for row in rows.flatten() {
+        let (id, rollout_str, row_cwd, created_at, name, title, source, thread_source, archived) =
+            row;
+        let path = PathBuf::from(&rollout_str);
+        if !path.is_file() {
+            continue;
+        }
+        let c = ThreadCandidate {
+            home: home.to_path_buf(),
+            id,
+            rollout_path: path,
+            cwd: row_cwd.map(|c| normalize_cwd(Path::new(&c))),
+            created_at,
+            name: name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            title: title
+                .as_deref()
+                .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
+                .map(|l| l.trim().to_string()),
+            is_subagent: is_subagent_source(source.as_deref(), thread_source.as_deref()),
+            archived: archived.unwrap_or(0) != 0,
+        };
+        if !c.is_subagent && !c.archived {
+            candidates.push(c);
+        }
+    }
+    // For unloaded DB rows, never blindly pick a single historical thread by cwd
+    // alone — require a strong match (title, resume uuid, or process start time).
+    pick_unique_candidate(&candidates, title_hint, resume_uuid, proc_start_time, false)
+}
+
+fn resolve_via_app_server(
+    pane: &PaneInfo,
+    codex_proc: &Process,
+    processes: &[Process],
+    open_files: &impl Fn(u32) -> Vec<PathBuf>,
+) -> Option<(PathBuf, String, PathBuf)> {
+    let daemon_pids: Vec<u32> = processes
+        .iter()
+        .filter(|p| p.pid != codex_proc.pid && is_codex_app_server(p))
+        .map(|p| p.pid)
+        .collect();
+    if daemon_pids.is_empty() {
+        return None;
+    }
+
+    let mut daemon_rollouts = Vec::new();
+    let mut daemon_homes = Vec::new();
+    for daemon_pid in daemon_pids {
+        for path in open_files(daemon_pid) {
+            if let Some(home) = codex_home_from_daemon_file(&path) {
+                if !daemon_homes.contains(&home) {
+                    daemon_homes.push(home);
+                }
+            }
+            if let Some((home, thread)) = rollout_identity(&path) {
+                daemon_rollouts.push((path, home, thread));
+            }
+        }
+    }
+    daemon_rollouts.sort();
+    daemon_rollouts.dedup();
+
+    let target_cwd = codex_proc
+        .cwd
+        .as_deref()
+        .or_else(|| pane.cwd.as_deref().map(Path::new))
+        .map(normalize_cwd);
+    let title_hint = extract_pane_title_hint(pane.title.as_deref(), target_cwd.as_deref());
+    let resume_uuid = resume_uuid_from_cmd(&codex_proc.cmd);
+
+    let mut db_cache: HashMap<PathBuf, Option<rusqlite::Connection>> = HashMap::new();
+    let mut candidates = Vec::new();
+    for (path, home, thread) in &daemon_rollouts {
+        let conn = db_cache
+            .entry(home.clone())
+            .or_insert_with(|| open_state_db_ro(home));
+        let meta = conn
+            .as_ref()
+            .and_then(|c| read_thread_meta_from_db(c, home, thread, path))
+            .or_else(|| read_thread_meta_from_rollout_head(home, thread, path));
+        let Some(candidate) = meta else {
+            continue;
+        };
+        if candidate.is_subagent || candidate.archived {
+            continue;
+        }
+        if let Some(want_cwd) = target_cwd.as_deref() {
+            if candidate.cwd.as_deref() != Some(want_cwd) {
+                continue;
+            }
+        }
+        candidates.push(candidate);
+    }
+
+    let peer_tuis_in_cwd = match target_cwd.as_deref() {
+        Some(want_cwd) => processes
+            .iter()
+            .filter(|p| {
+                is_codex_tui_client(p)
+                    && p.cwd
+                        .as_deref()
+                        .map(normalize_cwd)
+                        .as_deref()
+                        == Some(want_cwd)
+            })
+            .count(),
+        None => processes.iter().filter(|p| is_codex_tui_client(p)).count(),
+    };
+
+    if let Some(found) = pick_unique_candidate(
+        &candidates,
+        title_hint.as_deref(),
+        resume_uuid.as_deref(),
+        codex_proc.start_time,
+        peer_tuis_in_cwd <= 1,
+    ) {
+        return Some(found);
+    }
+
+    // Tier 3: Daemon is running, but the thread's rollout FD isn't currently held
+    // open by app-server (e.g. unloaded after idle timeout or freshly resumed).
+    if candidates.is_empty() {
+        for home in daemon_homes {
+            if let Some(found) = query_db_fallback_candidates(
+                &home,
+                target_cwd.as_deref(),
+                resume_uuid.as_deref(),
+                title_hint.as_deref(),
+                codex_proc.start_time,
+            ) {
+                return Some(found);
+            }
+        }
+    }
+
+    None
+}
+
+/// The codex thread uuid for one pane, when exactly one codex process resolves
+/// to one unambiguous rollout under the pane root. Used to resume the thread
+/// after a machine reboot; never touches the title path.
 pub(crate) fn thread_id_for_pane(pane: &PaneInfo, processes: &[Process]) -> Option<String> {
     rollout_for_pane(pane, processes, open_files).map(|(_, thread, _)| thread)
 }
 
-/// The rollout the one codex process under `pane_pid` holds open: its conversation.
-pub(crate) fn rollout_path_for_pane_pid(pane_pid: u32, processes: &[Process]) -> Option<PathBuf> {
+/// Variant of `thread_id_for_pane` parameterized by `open_files`, used by
+/// `local_sessions::open_sessions` to classify Offdesk-owned managed-daemon
+/// Codex threads cleanly (including in unit tests).
+pub(crate) fn thread_id_for_pane_pid_with(
+    pane_pid: u32,
+    processes: &[Process],
+    open_files: &impl Fn(u32) -> Vec<PathBuf>,
+) -> Option<String> {
     let pane = PaneInfo {
         pid: Some(pane_pid),
+        ..PaneInfo::default()
+    };
+    rollout_for_pane(&pane, processes, open_files).map(|(_, thread, _)| thread)
+}
+
+/// The rollout the codex process under `pane_pid` is conversing in, with an
+/// optional pane OSC title hint to disambiguate multiple managed-daemon Codex
+/// TUIs sharing one working folder.
+pub(crate) fn rollout_path_for_pane_with_hint(
+    pane_pid: u32,
+    pane_title: Option<&str>,
+    processes: &[Process],
+) -> Option<PathBuf> {
+    let pane = PaneInfo {
+        pid: Some(pane_pid),
+        title: pane_title.map(ToOwned::to_owned),
         ..PaneInfo::default()
     };
     rollout_for_pane(&pane, processes, open_files).map(|(_, _, path)| path)
@@ -310,6 +861,7 @@ mod tests {
             pid,
             parent: Some(parent),
             name: name.into(),
+            ..Default::default()
         }
     }
 
@@ -470,5 +1022,299 @@ mod tests {
             resolve_with(&panes, &processes, open_files)["a"],
             "fd matched session"
         );
+    }
+
+    struct ManagedFixture(PathBuf);
+    impl ManagedFixture {
+        fn new() -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("offdesk-codex-managed-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Connection::open(dir.join("state_5.sqlite"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TABLE threads (\
+                        id TEXT PRIMARY KEY, \
+                        rollout_path TEXT, \
+                        cwd TEXT, \
+                        created_at INTEGER, \
+                        updated_at INTEGER, \
+                        name TEXT, \
+                        title TEXT, \
+                        source TEXT, \
+                        thread_source TEXT, \
+                        archived INTEGER DEFAULT 0\
+                    );",
+                )
+                .unwrap();
+            Self(dir)
+        }
+
+        fn insert_thread(
+            &self,
+            cwd: &str,
+            created_at: i64,
+            name: Option<&str>,
+            title: &str,
+            source: &str,
+            thread_source: &str,
+        ) -> (String, PathBuf) {
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = self.0.join(format!(
+                "sessions/2026/12/21/rollout-2026-12-21T10-00-00-{id}.jsonl"
+            ));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            Connection::open(self.0.join("state_5.sqlite"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO threads (id, rollout_path, cwd, created_at, updated_at, name, title, source, thread_source, archived) \
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, 0)",
+                    rusqlite::params![
+                        id,
+                        path.to_str().unwrap(),
+                        cwd,
+                        created_at,
+                        name,
+                        title,
+                        source,
+                        thread_source
+                    ],
+                )
+                .unwrap();
+            (id, path)
+        }
+    }
+    impl Drop for ManagedFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn app_server_proc(pid: u32) -> Process {
+        Process {
+            pid,
+            parent: Some(1),
+            name: "codex".into(),
+            cmd: vec![
+                "codex".into(),
+                "app-server".into(),
+                "--listen".into(),
+                "unix://".into(),
+                "--managed-daemon".into(),
+            ],
+            cwd: None,
+            start_time: 1_797_000_000,
+        }
+    }
+
+    #[test]
+    fn resolves_managed_app_server_rollout_ignoring_subagents() {
+        let f = ManagedFixture::new();
+        let (user_id, user_path) = f.insert_thread(
+            "/home/u/projects/site-machine",
+            1_797_161_302,
+            Some("按最新主线检查站点状态"),
+            "first prompt",
+            "vscode",
+            "user",
+        );
+        let (_, sub1) = f.insert_thread(
+            "/home/u/projects/site-machine",
+            1_797_692_474,
+            None,
+            "",
+            r#"{"subagent":{"thread_spawn":{"parent_thread_id":"x"}}}"#,
+            "subagent",
+        );
+        let (_, other_dir) = f.insert_thread(
+            "/home/u/projects/other",
+            1_797_161_400,
+            Some("other"),
+            "other prompt",
+            "vscode",
+            "user",
+        );
+
+        let p = PaneInfo {
+            pid: Some(10),
+            title: Some("按最新主线检查站点状态 | site-machine".into()),
+            cwd: Some("/home/u/projects/site-machine".into()),
+            current_command: Some("codex".into()),
+            activity_ms: None,
+        };
+        let processes = vec![
+            process(10, 1, "fish"),
+            Process {
+                pid: 11,
+                parent: Some(10),
+                name: "codex".into(),
+                cmd: vec!["codex".into(), "--yolo".into()],
+                cwd: Some(PathBuf::from("/home/u/projects/site-machine")),
+                start_time: 1_797_161_300,
+            },
+            app_server_proc(200),
+        ];
+        // TUI pid 11 holds NO rollout FDs; app-server pid 200 holds all of them.
+        let files = |pid: u32| {
+            if pid == 200 {
+                vec![user_path.clone(), sub1.clone(), other_dir.clone()]
+            } else {
+                vec![]
+            }
+        };
+
+        let (_, resolved_id, resolved_path) = rollout_for_pane(&p, &processes, files).unwrap();
+        assert_eq!(resolved_id, user_id);
+        assert_eq!(resolved_path, user_path);
+    }
+
+    #[test]
+    fn disambiguates_two_managed_codex_tuis_in_same_cwd_by_title_resume_or_start_time() {
+        let f = ManagedFixture::new();
+        let (id_a, path_a) = f.insert_thread(
+            "/same/project",
+            1_797_100_000,
+            Some("任务A"),
+            "prompt A",
+            "vscode",
+            "user",
+        );
+        let (id_b, path_b) = f.insert_thread(
+            "/same/project",
+            1_797_200_000,
+            Some("任务B"),
+            "prompt B",
+            "vscode",
+            "user",
+        );
+
+        let tui_a = Process {
+            pid: 11,
+            parent: Some(10),
+            name: "codex".into(),
+            cmd: vec!["codex".into(), "--yolo".into()],
+            cwd: Some(PathBuf::from("/same/project")),
+            start_time: 1_797_100_002,
+        };
+        let tui_b = Process {
+            pid: 21,
+            parent: Some(20),
+            name: "codex".into(),
+            cmd: vec!["codex".into(), "resume".into(), id_b.clone()],
+            cwd: Some(PathBuf::from("/same/project")),
+            start_time: 1_797_300_000, // resumed much later than created_at
+        };
+        let processes = vec![
+            process(10, 1, "fish"),
+            tui_a,
+            process(20, 1, "fish"),
+            tui_b,
+            app_server_proc(200),
+        ];
+        let files = |pid: u32| {
+            if pid == 200 {
+                vec![path_a.clone(), path_b.clone()]
+            } else {
+                vec![]
+            }
+        };
+
+        // Pane A has no title hint -> disambiguated by start_time within 20s of created_at.
+        let pane_a = PaneInfo {
+            pid: Some(10),
+            title: None,
+            cwd: Some("/same/project".into()),
+            current_command: Some("codex".into()),
+            activity_ms: None,
+        };
+        assert_eq!(
+            rollout_for_pane(&pane_a, &processes, files).unwrap().1,
+            id_a
+        );
+
+        // Pane B was resumed -> disambiguated by `resume <uuid>` in cmdline.
+        let pane_b = PaneInfo {
+            pid: Some(20),
+            title: None,
+            cwd: Some("/same/project".into()),
+            current_command: Some("codex".into()),
+            activity_ms: None,
+        };
+        assert_eq!(
+            rollout_for_pane(&pane_b, &processes, files).unwrap().1,
+            id_b
+        );
+
+        // Even with identical start_time and no resume arg, OSC title disambiguates cleanly.
+        let mut same_time_procs = processes.clone();
+        same_time_procs[1].start_time = 1_797_500_000;
+        same_time_procs[3].cmd = vec!["codex".into(), "--yolo".into()];
+        let titled_b = PaneInfo {
+            pid: Some(20),
+            title: Some("⠋ 任务B | project".into()),
+            cwd: Some("/same/project".into()),
+            current_command: Some("codex".into()),
+            activity_ms: None,
+        };
+        assert_eq!(
+            rollout_for_pane(&titled_b, &same_time_procs, files)
+                .unwrap()
+                .1,
+            id_b
+        );
+
+        // Truly ambiguous (same cwd, no title, no resume arg, no start_time match): fail closed.
+        let untitled_b = PaneInfo {
+            pid: Some(20),
+            title: Some("project".into()),
+            cwd: Some("/same/project".into()),
+            current_command: Some("codex".into()),
+            activity_ms: None,
+        };
+        assert!(rollout_for_pane(&untitled_b, &same_time_procs, files).is_none());
+    }
+
+    #[test]
+    fn falls_back_to_state_db_when_app_server_unloaded_idle_rollout_fd() {
+        let f = ManagedFixture::new();
+        let (id, path) = f.insert_thread(
+            "/home/u/site",
+            1_797_161_302,
+            Some("问卷"),
+            "hello",
+            "vscode",
+            "user",
+        );
+        let p = PaneInfo {
+            pid: Some(10),
+            title: Some("问卷 | site".into()),
+            cwd: Some("/home/u/site".into()),
+            current_command: Some("codex".into()),
+            activity_ms: None,
+        };
+        let processes = vec![
+            process(10, 1, "fish"),
+            Process {
+                pid: 11,
+                parent: Some(10),
+                name: "codex".into(),
+                cmd: vec!["codex".into(), "--yolo".into()],
+                cwd: Some(PathBuf::from("/home/u/site")),
+                start_time: 1_797_161_301,
+            },
+            app_server_proc(200),
+        ];
+        // app-server holds state_5.sqlite open, but no rollout FD right now.
+        let files = |pid: u32| {
+            if pid == 200 {
+                vec![f.0.join("state_5.sqlite")]
+            } else {
+                vec![]
+            }
+        };
+        let (_, resolved_id, resolved_path) = rollout_for_pane(&p, &processes, files).unwrap();
+        assert_eq!(resolved_id, id);
+        assert_eq!(resolved_path, path);
     }
 }

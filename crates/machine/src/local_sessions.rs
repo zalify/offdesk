@@ -213,12 +213,20 @@ fn open_sessions(
             merge(&mut open, id, owner(pid));
         }
     }
-    // Codex: the rollout each process holds open
+    // Codex: the rollout each process holds open, plus managed `codex app-server`
+    // daemon rollouts matched back to each Offdesk pane.
     for process in processes.iter().filter(|p| p.name == "codex") {
         for path in open_files(process.pid) {
             if let Some(id) = codex_session_id_from_name(&path) {
                 merge(&mut open, id, owner(process.pid));
             }
+        }
+    }
+    for &pane_pid in pane_pids {
+        if let Some(id) =
+            crate::codex_title::thread_id_for_pane_pid_with(pane_pid, processes, &open_files)
+        {
+            merge(&mut open, id, Owner::Offdesk);
         }
     }
     open
@@ -512,6 +520,7 @@ mod tests {
             pid,
             parent,
             name: name.to_string(),
+            ..Default::default()
         }
     }
 

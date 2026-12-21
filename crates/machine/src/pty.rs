@@ -692,10 +692,11 @@ impl PtyManager {
         HashMap<String, Option<offdesk_protocol::RunAgent>>,
         HashMap<String, i64>,
     ) {
-        let processes = if panes
-            .values()
-            .any(|pane| crate::agent_detect::needs_processes(pane.current_command.as_deref()))
-        {
+        let processes = if panes.values().any(|pane| {
+            crate::agent_detect::needs_processes(pane.current_command.as_deref())
+                || crate::agent_detect::agent_for_pane(pane.current_command.as_deref(), None, &[])
+                    .is_some()
+        }) {
             crate::codex_title::snapshot_processes()
         } else {
             Vec::new()
@@ -716,7 +717,10 @@ impl PtyManager {
                 )
             ) {
                 if let Some(pid) = pane.and_then(|p| p.pid) {
-                    if let Some((_, path)) = crate::agent_transcript::locate(pid, &processes) {
+                    let title_hint = pane.and_then(|p| p.title.as_deref());
+                    if let Some((_, path)) =
+                        crate::agent_transcript::locate_with_hint(pid, title_hint, &processes)
+                    {
                         if let Some(mtime_ms) = std::fs::metadata(&path)
                             .ok()
                             .and_then(|m| m.modified().ok())
@@ -971,9 +975,16 @@ impl PtyManager {
         let pane_pid = self
             .live_pane_pid(id)
             .ok_or_else(|| "这个终端里没有正在运行的 Agent".to_string())?;
+        let title_hint = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.title.clone());
         let processes = crate::codex_title::snapshot_processes();
-        let (format, path) = crate::agent_transcript::locate(pane_pid, &processes)
-            .ok_or_else(|| "这个终端里没有正在运行的 Agent 会话".to_string())?;
+        let (format, path) =
+            crate::agent_transcript::locate_with_hint(pane_pid, title_hint.as_deref(), &processes)
+                .ok_or_else(|| "这个终端里没有正在运行的 Agent 会话".to_string())?;
         let (kind, name) = match format {
             Format::Claude => (AgentKind::Claude, "claude"),
             Format::Codex => (AgentKind::Codex, "codex"),
@@ -983,6 +994,7 @@ impl PtyManager {
             id.to_string(),
             PaneInfo {
                 pid: Some(pane_pid),
+                title: title_hint,
                 ..Default::default()
             },
         )]);
@@ -1141,8 +1153,14 @@ impl PtyManager {
             }
         };
         let pane_pid = pane_pid?;
+        let title_hint = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.title.clone());
         let processes = crate::codex_title::snapshot_processes();
-        crate::agent_transcript::locate(pane_pid, &processes)
+        crate::agent_transcript::locate_with_hint(pane_pid, title_hint.as_deref(), &processes)
     }
 
     pub fn agent_transcript(
@@ -1181,8 +1199,18 @@ impl PtyManager {
             }
         };
         if let Some(pane_pid) = pane_pid {
+            let title_hint = self
+                .sessions
+                .lock()
+                .unwrap()
+                .get(id)
+                .map(|s| s.title.clone());
             let processes = crate::codex_title::snapshot_processes();
-            let Some((format, path)) = crate::agent_transcript::locate(pane_pid, &processes) else {
+            let Some((format, path)) = crate::agent_transcript::locate_with_hint(
+                pane_pid,
+                title_hint.as_deref(),
+                &processes,
+            ) else {
                 return Ok(None);
             };
             return crate::agent_transcript::read_with_usage(format, &path, after, limit)
@@ -1778,7 +1806,13 @@ impl PtyManager {
 
         // Locate transcript file (if any) for mtime silence + active history check.
         let transcript_path = shell_pid
-            .and_then(|pid| crate::agent_transcript::locate(pid, &processes))
+            .and_then(|pid| {
+                crate::agent_transcript::locate_with_hint(
+                    pid,
+                    Some(stored_info.title.as_str()),
+                    &processes,
+                )
+            })
             .map(|(_, path)| path);
         let (transcript_mtime_ms, has_active_transcript_history) = match &transcript_path {
             Some(path) => {

@@ -58,6 +58,7 @@ mod tests {
             pid,
             parent,
             name: name.to_string(),
+            ..Default::default()
         }
     }
 

@@ -980,6 +980,7 @@ mod tests {
             pid,
             parent,
             name: name.into(),
+            ..Default::default()
         }
     }
 
