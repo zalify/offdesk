@@ -1,3 +1,4 @@
+pub mod checklist;
 pub mod composer;
 use bytes::Bytes;
 pub use composer::{ComposerAttachment, ComposerMessage, ComposerReceipt, ComposerStatus};
@@ -2220,6 +2221,9 @@ pub enum AgentReportKind {
     Note,
     /// It stopped and needs help.
     Blocked,
+    /// It finished items of its task's checklist: the text is the items, one per line,
+    /// each a number from the list or words from the item (OFF-193).
+    Check,
     /// It says the work is finished.
     Finished,
     #[serde(other)]
@@ -2231,6 +2235,7 @@ impl AgentReportKind {
         match self {
             AgentReportKind::Note => "note",
             AgentReportKind::Blocked => "blocked",
+            AgentReportKind::Check => "check",
             AgentReportKind::Finished => "finished",
             AgentReportKind::Other => "other",
         }
@@ -2240,6 +2245,7 @@ impl AgentReportKind {
         match name {
             "note" => AgentReportKind::Note,
             "blocked" => AgentReportKind::Blocked,
+            "check" => AgentReportKind::Check,
             "finished" => AgentReportKind::Finished,
             _ => AgentReportKind::Other,
         }

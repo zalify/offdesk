@@ -130,10 +130,9 @@ offdesk run note "Root cause found; running full test suite"
 offdesk run blocked "Need confirmation on database migration strategy"
 offdesk run done "Fixed drag selection and published OTA" --link https://...
 ```
-When you were handed an Offdesk Cloud task (`$OFFDESK_EXTERNAL_REF`, e.g. `OFF-193`), the run is linked to it: the task goes in progress on its own, notes become its comments and `run done` moves it to review. Tick its checklist (`- [ ]` lines in its description) as you finish each item; only those boxes change:
+When you were handed a task (`$OFFDESK_EXTERNAL_REF` is set: an Offdesk Cloud ref like `OFF-193`, or `todo:<id>` for a local task), the run is linked to it: the task goes in progress on its own, `run done` moves it to review, and on Cloud your notes become its comments. Tick its checklist (`- [ ]` lines in its description, numbered in order from 1) as you finish each item; only those boxes change:
 ```bash
-offdesk cloud check "$OFFDESK_EXTERNAL_REF"            # list the items, numbered
-offdesk cloud check "$OFFDESK_EXTERNAL_REF" 2 "页面刷新"   # tick by number or by words from the item
+offdesk run check 2 "页面刷新"   # by number, or by words from the item
 ```
 
 ### 8. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`

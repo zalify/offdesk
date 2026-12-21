@@ -505,6 +505,8 @@ export function buildThreadLiveActivityMap({
         !summary &&
         run?.report?.text &&
         run.report.kind !== "finished" &&
+        // `check` carries checklist item numbers, not words for a person
+        run.report.kind !== "check" &&
         nowMs - run.report.at_ms < 600_000
       ) {
         summary = cleanSingleLine(run.report.text);
