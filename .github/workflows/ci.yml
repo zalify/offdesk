@@ -112,6 +112,29 @@ jobs:
       - name: Smoke test (hub, node, a task handed to claude)
         run: python e2e/windows-smoke.py target/debug
 
+      # A person's account isn't an administrator, the runner's is: register
+      # the same kind of logon task as a standard user
+      - name: A standard user can register the logon task
+        shell: pwsh
+        run: |
+          $password = 'Od-' + [Guid]::NewGuid().ToString('N').Substring(0, 16) + '!a1'
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name offdeskuser -Password $secure -PasswordNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Users -Member offdeskuser
+          Set-Service seclogon -StartupType Manual; Start-Service seclogon
+          $out = Join-Path $env:RUNNER_TEMP 'probe-result.txt'
+          New-Item -ItemType File -Force $out | Out-Null
+          icacls $out /grant 'offdeskuser:(M)' | Out-Null
+          $script = Join-Path $env:RUNNER_TEMP 'windows-task-as-user.ps1'
+          Copy-Item e2e/windows-task-as-user.ps1 $script
+          icacls $script /grant 'offdeskuser:(RX)' | Out-Null
+          $credential = New-Object System.Management.Automation.PSCredential('offdeskuser', $secure)
+          Start-Process powershell -Credential $credential -LoadUserProfile -Wait -WorkingDirectory $env:RUNNER_TEMP `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-Out', $out
+          $result = Get-Content $out -Raw
+          "as a standard user: $result"
+          if ($result.Trim() -ne 'ok') { throw "a standard user can't register the logon task: $result" }
+
       # The one-line install, against a local copy of a release: the binaries
       # land in %LOCALAPPDATA%\offdesk\bin, the hub and node become logon tasks,
       # the hub answers and this machine is registered with it.

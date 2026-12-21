@@ -370,7 +370,9 @@ mod tests {
             _ => None,
         };
         let spec = spec_from_words(&words(&["env", "A=1", "claude", "-p", "hi"])).unwrap();
-        let node_path = std::env::join_paths(["", "relative", "/abs/dir"]).unwrap();
+        let elsewhere = dir.join("elsewhere");
+        let node_path =
+            std::env::join_paths([Path::new(""), Path::new("relative"), &elsewhere]).unwrap();
         let spec = resolve_program(spec, locate, Some(&node_path)).unwrap();
         let script = npm.join("node_modules").join("c").join("cli.js");
         assert_eq!(
@@ -383,10 +385,7 @@ mod tests {
             ]
         );
         // The node's, the wrapper's and the CLI's folders; never a relative one
-        assert_eq!(
-            spec.path,
-            vec![bin.clone(), npm.clone(), PathBuf::from("/abs/dir")]
-        );
+        assert_eq!(spec.path, vec![bin.clone(), npm.clone(), elsewhere.clone()]);
         let missing = spec_from_words(&words(&["codex"])).unwrap();
         assert!(resolve_program(missing, locate, None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
