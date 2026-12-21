@@ -628,6 +628,7 @@ export function PrecisionWorkbench({
         initialTab={initialTab}
         machineName={resolvedRelay.machineName}
         onOpenThread={onOpenThread}
+        onRenameThread={onRenameThread}
         onStartNewSession={async (targetAgent, opts) => {
           if (onStartAgentSession) {
             const created = await onStartAgentSession(targetAgent, opts);

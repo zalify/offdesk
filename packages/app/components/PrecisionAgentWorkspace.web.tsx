@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowUpRight,
+  Check,
   CheckSquare,
   Crown,
   FileText,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   User,
+  X,
 } from "lucide-react";
 import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
 import type { DraftInfo } from "@/lib/api";
@@ -62,6 +64,8 @@ export interface PrecisionAgentWorkspaceProps {
   initialTab?: AgentWorkspaceTab;
   /** Open one of this Agent's conversations. */
   onOpenThread: (record: LocalAgentTaskRecord) => void;
+  /** Rename one of this Agent's conversations inline from the Chats tab. */
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Spawn a brand-new independent conversation under this Agent. */
   onStartNewSession: (
     agent: PrecisionAgentMember,
@@ -140,6 +144,7 @@ export function PrecisionAgentWorkspace({
   spaces = [],
   initialTab = "sessions",
   onOpenThread,
+  onRenameThread,
   onStartNewSession,
   onAssignTask,
   onAgentUpdated,
@@ -153,6 +158,28 @@ export function PrecisionAgentWorkspace({
   const isZh = locale === "zh-CN";
   const [activeTab, setActiveTab] = useState<AgentWorkspaceTab>(initialTab);
   const [quickPrompt, setQuickPrompt] = useState("");
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  const startRenamingThread = (rec: LocalAgentTaskRecord) => {
+    if (!onRenameThread) return;
+    setRenamingThreadId(rec.id);
+    setRenameDraft(cleanConversationTitle(rec.title) || rec.ref);
+  };
+
+  const cancelThreadRename = () => {
+    setRenamingThreadId(null);
+    setRenameDraft("");
+  };
+
+  const commitThreadRename = (rec: LocalAgentTaskRecord) => {
+    const next = renameDraft.trim();
+    const current = cleanConversationTitle(rec.title) || rec.ref;
+    setRenamingThreadId(null);
+    if (onRenameThread && next && next !== current) {
+      onRenameThread(rec, next);
+    }
+  };
   const [launching, setLaunching] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -525,59 +552,128 @@ export function PrecisionAgentWorkspace({
                       const isWakingPrimary =
                         rec.id === agent.terminalId &&
                         agent.sleepState === "waking";
+                      const isRenaming = renamingThreadId === rec.id;
                       return (
-                        <UnstyledAction
+                        <CardPanel
                           key={rec.id}
-                          onClick={() => onOpenThread(rec)}
-                          className="block w-full text-left"
+                          className="flex flex-row items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-surface-hover/50"
                           data-testid={`agent-session-card-${rec.id}`}
                         >
-                          <CardPanel className="flex flex-row items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/50">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <StatusDot
-                                  tone={isWaiting ? "wa" : "online"}
-                                />
-                                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-foreground">
-                                  {cleanConversationTitle(rec.title) || rec.ref}
-                                </span>
-                                {isWakingPrimary ? (
-                                  <Badge
-                                    variant="info"
-                                    size="sm"
-                                    data-testid={`agent-session-waking-${rec.id}`}
-                                  >
-                                    {isZh ? "唤醒中" : "Waking"}
-                                  </Badge>
-                                ) : null}
-                                {isWaiting ? (
-                                  <Badge variant="warning" size="sm">
-                                    {isZh ? "等待决策" : "Needs decision"}
-                                  </Badge>
-                                ) : null}
-                              </div>
-                              <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
-                                {taskRef ? (
-                                  <>
-                                    <span className="shrink-0 font-medium text-foreground-secondary">
-                                      {taskRef}
-                                    </span>
-                                    <span aria-hidden="true" className="opacity-50">
-                                      ·
-                                    </span>
-                                  </>
-                                ) : null}
-                                <span className="truncate">
-                                  {shortenCwd(rec.cwd)}
-                                </span>
-                              </div>
+                          {isRenaming ? (
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <StatusDot tone={isWaiting ? "wa" : "online"} />
+                              <Input
+                                size="sm"
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (isImeComposingEvent(e)) return;
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    commitThreadRename(rec);
+                                  } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    cancelThreadRename();
+                                  }
+                                }}
+                                autoFocus
+                                className="min-w-0 flex-1"
+                                placeholder={isZh ? "输入会话名称…" : "Chat title…"}
+                                data-testid={`agent-session-rename-input-${rec.id}`}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="icon-xs"
+                                onClick={() => commitThreadRename(rec)}
+                                title={isZh ? "保存名称" : "Save title"}
+                                aria-label={isZh ? "保存名称" : "Save title"}
+                                data-testid={`agent-session-rename-save-${rec.id}`}
+                              >
+                                <Check size={13} />
+                              </IconButton>
+                              <IconButton
+                                variant="ghost"
+                                size="icon-xs"
+                                onClick={cancelThreadRename}
+                                title={isZh ? "取消" : "Cancel"}
+                                aria-label={isZh ? "取消" : "Cancel"}
+                              >
+                                <X size={13} />
+                              </IconButton>
                             </div>
-                            <ArrowUpRight
-                              size={15}
-                              className="shrink-0 text-foreground-muted"
-                            />
-                          </CardPanel>
-                        </UnstyledAction>
+                          ) : (
+                            <>
+                              <UnstyledAction
+                                onClick={() => onOpenThread(rec)}
+                                className="block min-w-0 flex-1 text-left"
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <StatusDot
+                                    tone={isWaiting ? "wa" : "online"}
+                                  />
+                                  <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-foreground">
+                                    {cleanConversationTitle(rec.title) || rec.ref}
+                                  </span>
+                                  {isWakingPrimary ? (
+                                    <Badge
+                                      variant="info"
+                                      size="sm"
+                                      data-testid={`agent-session-waking-${rec.id}`}
+                                    >
+                                      {isZh ? "唤醒中" : "Waking"}
+                                    </Badge>
+                                  ) : null}
+                                  {isWaiting ? (
+                                    <Badge variant="warning" size="sm">
+                                      {isZh ? "等待决策" : "Needs decision"}
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                                <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
+                                  {taskRef ? (
+                                    <>
+                                      <span className="shrink-0 font-medium text-foreground-secondary">
+                                        {taskRef}
+                                      </span>
+                                      <span aria-hidden="true" className="opacity-50">
+                                        ·
+                                      </span>
+                                    </>
+                                  ) : null}
+                                  <span className="truncate">
+                                    {shortenCwd(rec.cwd)}
+                                  </span>
+                                </div>
+                              </UnstyledAction>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {onRenameThread ? (
+                                  <IconButton
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    onClick={() => startRenamingThread(rec)}
+                                    title={isZh ? "重命名会话" : "Rename chat"}
+                                    aria-label={isZh ? "重命名会话" : "Rename chat"}
+                                    data-testid={`agent-session-rename-${rec.id}`}
+                                  >
+                                    <Pencil size={13} />
+                                  </IconButton>
+                                ) : null}
+                                <IconButton
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  onClick={() => onOpenThread(rec)}
+                                  title={isZh ? "打开会话" : "Open chat"}
+                                  aria-label={isZh ? "打开会话" : "Open chat"}
+                                >
+                                  <ArrowUpRight
+                                    size={15}
+                                    className="text-foreground-muted"
+                                  />
+                                </IconButton>
+                              </div>
+                            </>
+                          )}
+                        </CardPanel>
                       );
                     })}
                   </div>
@@ -621,51 +717,120 @@ export function PrecisionAgentWorkspace({
                           agent.machineOnline !== false &&
                           (agent.sleepState === "hibernated" ||
                             agent.sleepState === "hibernating");
+                        const isRenaming = renamingThreadId === rec.id;
                         return (
-                          <UnstyledAction
+                          <CardPanel
                             key={rec.id}
-                            onClick={() => onOpenThread(rec)}
-                            className="block w-full text-left"
+                            className="flex flex-row items-center justify-between gap-2 px-4 py-3 transition-colors hover:bg-surface-hover/50"
                             data-testid={`agent-session-card-${rec.id}`}
                           >
-                            <CardPanel className="flex flex-row items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover/50">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <StatusDot tone="idle" />
-                                  <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-foreground">
-                                    {cleanConversationTitle(rec.title) || rec.ref}
-                                  </span>
-                                  {isSleepingPrimary ? (
-                                    <Badge
-                                      variant="secondary"
-                                      size="sm"
-                                      data-testid={`agent-session-sleeping-${rec.id}`}
-                                    >
-                                      {isZh ? "休眠" : "Sleeping"}
-                                    </Badge>
-                                  ) : null}
-                                  {taskRef ? (
-                                    <Badge variant="outline" size="sm">
-                                      {taskRef}
-                                    </Badge>
-                                  ) : null}
-                                </div>
-                                <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
-                                  <span>{rec.ref}</span>
-                                  <span aria-hidden="true" className="opacity-50">
-                                    ·
-                                  </span>
-                                  <span className="truncate">
-                                    {shortenCwd(rec.cwd)}
-                                  </span>
-                                </div>
+                            {isRenaming ? (
+                              <div className="flex min-w-0 flex-1 items-center gap-2">
+                                <StatusDot tone="idle" />
+                                <Input
+                                  size="sm"
+                                  value={renameDraft}
+                                  onChange={(e) => setRenameDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (isImeComposingEvent(e)) return;
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      commitThreadRename(rec);
+                                    } else if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      cancelThreadRename();
+                                    }
+                                  }}
+                                  autoFocus
+                                  className="min-w-0 flex-1"
+                                  placeholder={isZh ? "输入会话名称…" : "Chat title…"}
+                                  data-testid={`agent-session-rename-input-${rec.id}`}
+                                />
+                                <IconButton
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  onClick={() => commitThreadRename(rec)}
+                                  title={isZh ? "保存名称" : "Save title"}
+                                  aria-label={isZh ? "保存名称" : "Save title"}
+                                  data-testid={`agent-session-rename-save-${rec.id}`}
+                                >
+                                  <Check size={13} />
+                                </IconButton>
+                                <IconButton
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  onClick={cancelThreadRename}
+                                  title={isZh ? "取消" : "Cancel"}
+                                  aria-label={isZh ? "取消" : "Cancel"}
+                                >
+                                  <X size={13} />
+                                </IconButton>
                               </div>
-                              <ArrowUpRight
-                                size={15}
-                                className="shrink-0 text-foreground-muted"
-                              />
-                            </CardPanel>
-                          </UnstyledAction>
+                            ) : (
+                              <>
+                                <UnstyledAction
+                                  onClick={() => onOpenThread(rec)}
+                                  className="block min-w-0 flex-1 text-left"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <StatusDot tone="idle" />
+                                    <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-foreground">
+                                      {cleanConversationTitle(rec.title) || rec.ref}
+                                    </span>
+                                    {isSleepingPrimary ? (
+                                      <Badge
+                                        variant="secondary"
+                                        size="sm"
+                                        data-testid={`agent-session-sleeping-${rec.id}`}
+                                      >
+                                        {isZh ? "休眠" : "Sleeping"}
+                                      </Badge>
+                                    ) : null}
+                                    {taskRef ? (
+                                      <Badge variant="outline" size="sm">
+                                        {taskRef}
+                                      </Badge>
+                                    ) : null}
+                                  </div>
+                                  <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-foreground-muted">
+                                    <span>{rec.ref}</span>
+                                    <span aria-hidden="true" className="opacity-50">
+                                      ·
+                                    </span>
+                                    <span className="truncate">
+                                      {shortenCwd(rec.cwd)}
+                                    </span>
+                                  </div>
+                                </UnstyledAction>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {onRenameThread ? (
+                                    <IconButton
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      onClick={() => startRenamingThread(rec)}
+                                      title={isZh ? "重命名会话" : "Rename chat"}
+                                      aria-label={isZh ? "重命名会话" : "Rename chat"}
+                                      data-testid={`agent-session-rename-${rec.id}`}
+                                    >
+                                      <Pencil size={13} />
+                                    </IconButton>
+                                  ) : null}
+                                  <IconButton
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    onClick={() => onOpenThread(rec)}
+                                    title={isZh ? "打开会话" : "Open chat"}
+                                    aria-label={isZh ? "打开会话" : "Open chat"}
+                                  >
+                                    <ArrowUpRight
+                                      size={15}
+                                      className="text-foreground-muted"
+                                    />
+                                  </IconButton>
+                                </div>
+                              </>
+                            )}
+                          </CardPanel>
                         );
                       })}
                     </div>
