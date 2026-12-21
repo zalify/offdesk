@@ -83,6 +83,33 @@ pub fn delete_user_setting(conn: &Connection, user_id: &str, key: &str) -> rusql
     Ok(())
 }
 
+/// The per-user setting holding what agents call the person (OFF-185).
+pub const PREFERRED_NAME_KEY: &str = "preferred_name";
+/// Longest preferred name, in characters.
+pub const MAX_PREFERRED_NAME: usize = 32;
+
+/// A preferred name as stored: trimmed, on one line, at most `MAX_PREFERRED_NAME`
+/// characters. Empty means "not set".
+pub fn clean_preferred_name(raw: &str) -> Result<String, String> {
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().any(char::is_control) {
+        return Err("the name can't contain control characters".into());
+    }
+    if name.chars().count() > MAX_PREFERRED_NAME {
+        return Err(format!(
+            "the name is longer than {MAX_PREFERRED_NAME} characters"
+        ));
+    }
+    Ok(name)
+}
+
+/// What agents call this person, if they set it. Only the person's own setting counts.
+pub fn preferred_name(conn: &Connection, user_id: &str) -> rusqlite::Result<Option<String>> {
+    Ok(get_user_setting(conn, user_id, PREFERRED_NAME_KEY)?
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty()))
+}
+
 pub fn get_all_effective_settings(
     conn: &Connection,
     user_id: &str,
@@ -125,5 +152,29 @@ mod tests {
             get_effective_setting(&conn, "user-b", "default_startup_command").unwrap(),
             Some("global".to_string())
         );
+    }
+
+    #[test]
+    fn preferred_names_are_one_trimmed_line() {
+        assert_eq!(clean_preferred_name("  Ryan \n Zou ").unwrap(), "Ryan Zou");
+        assert_eq!(clean_preferred_name("   ").unwrap(), "");
+        assert!(clean_preferred_name(&"名".repeat(MAX_PREFERRED_NAME + 1)).is_err());
+        assert_eq!(
+            clean_preferred_name(&"名".repeat(MAX_PREFERRED_NAME))
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_PREFERRED_NAME
+        );
+
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        for id in ["u", "other"] {
+            crate::db::users::create_user(&conn, id, "test", id, id, None, "user").unwrap();
+        }
+        assert_eq!(preferred_name(&conn, "u").unwrap(), None);
+        set_user_setting(&conn, "u", PREFERRED_NAME_KEY, "Ryan").unwrap();
+        assert_eq!(preferred_name(&conn, "u").unwrap().as_deref(), Some("Ryan"));
+        assert_eq!(preferred_name(&conn, "other").unwrap(), None);
     }
 }

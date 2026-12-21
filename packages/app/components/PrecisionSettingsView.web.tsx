@@ -60,6 +60,7 @@ import {
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
+import { PreferredNameSettingsCard } from "./PrecisionPreferredName.web";
 import { distinctOrgs, showsOrgLayer } from "@/lib/orgLayer";
 import {
   settingsSectionForCloudPath,
@@ -85,6 +86,8 @@ export interface PrecisionSettingsViewProps {
   headerDetail?: ReactNode;
   /** The Hub's computers, for MCP 服务. */
   machines?: readonly FilesMachineOption[];
+  /** With a Hub: 账户 starts with what agents call the person (kept in the Hub). */
+  preferredName?: { suggestion: string };
 }
 
 const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
@@ -120,6 +123,7 @@ export function PrecisionSettingsView({
   onLinkLocalSpace,
   headerDetail,
   machines,
+  preferredName,
 }: PrecisionSettingsViewProps) {
   const section = useOdkUiStore((s) => s.settingsSection);
   const setSection = useOdkUiStore((s) => s.setSettingsSection);
@@ -234,12 +238,25 @@ export function PrecisionSettingsView({
         : "Sign in to Offdesk Cloud"
       : SECTION_LABELS[key][isZh ? 0 : 1];
 
+  const preferredNameCard = preferredName ? (
+    <PreferredNameSettingsCard isZh={isZh} suggestion={preferredName.suggestion} />
+  ) : null;
+
   const renderPage = (key: SettingsSection): ReactNode => {
     if (key === "device") return deviceContent;
     if (key === "mcp-servers") {
       return <PrecisionMcpServersView isZh={isZh} machines={machines ?? []} />;
     }
-    if (key === "account" && !signedIn) return cloudConnectPanel;
+    if (key === "account" && !signedIn) {
+      return preferredNameCard ? (
+        <div className="flex flex-col gap-5">
+          {preferredNameCard}
+          {cloudConnectPanel}
+        </div>
+      ) : (
+        cloudConnectPanel
+      );
+    }
     if (key === "space-invites") {
       return (
         <div className="flex flex-col gap-3" data-testid="precision-settings-space-invites">
@@ -337,6 +354,7 @@ export function PrecisionSettingsView({
       case "account":
         return (
           <div className="flex flex-col gap-5">
+            {preferredNameCard}
             <CloudWebAccountView
               client={client}
               me={me}

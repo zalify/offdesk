@@ -196,6 +196,9 @@ import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
 import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
 import { PrecisionNewTaskDialog } from "./PrecisionNewTaskDialog.web";
+import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
+import { useAuth } from "@/lib/auth";
+import { defaultPreferredName } from "@/lib/preferredName";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
@@ -360,6 +363,11 @@ export function PrecisionLiveBridge({
   );
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
+  const { user: hubUser } = useAuth();
+  const preferredNameSuggestion = defaultPreferredName(
+    cloudWorkspace.me?.name,
+    hubUser?.displayName,
+  );
   const autoSyncInFlightRef = useRef(false);
   const autoSyncedIdsRef = useRef<Set<string>>(new Set());
   // Draft id -> the title and text last pushed to its Cloud copy this session, so an
@@ -2830,6 +2838,7 @@ export function PrecisionLiveBridge({
       <PrecisionWorkbench
         cloudSignedIn={cloudSignedIn}
         hubConnected={hubConnected}
+        preferredNameSuggestion={preferredNameSuggestion}
         taskRefStore={taskRefStore}
         threads={records}
         activeThreadId={activeThreadId}
@@ -2991,6 +3000,12 @@ export function PrecisionLiveBridge({
           });
         }}
         onPromoteNewAgent={openAdoptThread}
+      />
+
+      <PreferredNameFirstRunDialog
+        isZh={isZh}
+        enabled={hubConnected}
+        suggestion={preferredNameSuggestion}
       />
 
       <PrecisionThreadRuntimeSwitchDialog

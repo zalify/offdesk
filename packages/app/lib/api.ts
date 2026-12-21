@@ -1464,6 +1464,16 @@ export const getSettings = () =>
 export const updateSettings = (settings: Record<string, string>) =>
   request<{ settings: Record<string, string> }>("PUT", "/api/settings", { settings });
 
+// Getting started: what was done and dismissed, per person, on every device.
+export interface HubOnboarding {
+  done: { phone: boolean; session: boolean; machine: boolean; remote: boolean };
+  hidden: boolean;
+  tips_seen: string[];
+}
+export const getOnboarding = () => request<HubOnboarding>("GET", "/api/onboarding");
+export const markOnboardingTipSeen = (tip: string) =>
+  request<HubOnboarding>("PATCH", "/api/onboarding", { tip_seen: tip });
+
 export interface TaskAiDraftBotHint {
   id: string;
   name: string;

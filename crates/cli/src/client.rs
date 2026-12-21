@@ -122,6 +122,18 @@ impl HubClient {
         parse_json(response).await
     }
 
+    /// What the person asked agents to call them (`preferred_name` in their hub
+    /// settings); empty when they haven't set one.
+    pub async fn preferred_name(&self) -> Result<String, CliError> {
+        #[derive(Deserialize)]
+        struct Settings {
+            #[serde(default)]
+            settings: std::collections::HashMap<String, String>,
+        }
+        let found: Settings = self.get("/settings").await?;
+        Ok(found.settings.get("preferred_name").map(|v| v.trim().to_string()).unwrap_or_default())
+    }
+
     pub async fn list_drafts_query(
         &self,
         query: &crate::commands::draft::ListDraftsQuery,

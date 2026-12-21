@@ -243,7 +243,10 @@ fn terminal_id_env() -> Option<String> {
 /// `offdesk hook <agent> <event> [args]`: never fails, never prints. For Codex's
 /// `notify`, the last argument is Codex's JSON and any before it are the person's own
 /// notify program, which then runs with that JSON as Codex would have run it.
-pub fn hook(agent: &str, event: &str, args: &[String]) {
+///
+/// `preferred_name` is what the person asked agents to call them, read from the hub for
+/// SessionStart: None when the hub wasn't asked or didn't answer, `Some("")` when unset.
+pub fn hook(agent: &str, event: &str, args: &[String], preferred_name: Option<&str>) {
     let run_agent = match agent {
         "claude" => RunAgent::Claude,
         "codex" => RunAgent::Codex,
@@ -285,10 +288,8 @@ pub fn hook(agent: &str, event: &str, args: &[String]) {
     if let Some(signal) = signal {
         let _ = report(Some(run_agent), "hooks", signal);
     }
-    let in_odk_terminal = std::env::var_os("OFFDESK_TERMINAL_ID").is_some()
-        || std::env::var_os("OFFDESK_SESSION").is_some();
-    if event == "SessionStart" && in_odk_terminal {
-        const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
+    if event == "SessionStart" && in_odk_terminal() {
+        let context = odk_session_context(preferred_name);
         match run_agent {
             RunAgent::Claude => {
                 println!(
@@ -296,7 +297,7 @@ pub fn hook(agent: &str, event: &str, args: &[String]) {
                     serde_json::json!({
                         "hookSpecificOutput": {
                             "hookEventName": "SessionStart",
-                            "additionalContext": ODK_TASK_HINT,
+                            "additionalContext": context,
                         }
                     })
                 );
@@ -306,7 +307,7 @@ pub fn hook(agent: &str, event: &str, args: &[String]) {
                 println!(
                     "{}",
                     serde_json::json!({
-                        "additionalContext": ODK_TASK_HINT,
+                        "additionalContext": context,
                     })
                 );
                 return;
@@ -317,6 +318,32 @@ pub fn hook(agent: &str, event: &str, args: &[String]) {
     if run_agent == RunAgent::Antigravity {
         // Antigravity hooks must return a JSON object on stdout.
         println!("{{}}");
+    }
+}
+
+/// Whether this process runs in a terminal Offdesk opened.
+pub fn in_odk_terminal() -> bool {
+    std::env::var_os("OFFDESK_TERMINAL_ID").is_some() || std::env::var_os("OFFDESK_SESSION").is_some()
+}
+
+/// Agents whose SessionStart hook adds Offdesk's context.
+pub fn adds_session_context(agent: &str) -> bool {
+    matches!(agent, "claude" | "antigravity" | "agy")
+}
+
+const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
+
+/// The context a SessionStart hook adds in an Offdesk terminal: the task hint, then how to
+/// address the person when the hub said (`Some("")`: they haven't set a name).
+pub fn odk_session_context(preferred_name: Option<&str>) -> String {
+    match preferred_name.map(str::trim) {
+        None => ODK_TASK_HINT.to_string(),
+        Some("") => format!(
+            "{ODK_TASK_HINT} Address the user as \"you\" (称呼用户为「你」); they haven't set a preferred name in Offdesk."
+        ),
+        Some(name) => format!(
+            "{ODK_TASK_HINT} Address the user as \"{name}\" (称呼用户「{name}」), the name they set in Offdesk's settings."
+        ),
     }
 }
 
@@ -935,6 +962,19 @@ pub fn skill_uninstall(force: bool) -> Result<(), CliError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_context_says_how_to_address_the_user() {
+        assert_eq!(odk_session_context(None), ODK_TASK_HINT);
+        let unset = odk_session_context(Some("  "));
+        assert!(unset.starts_with(ODK_TASK_HINT) && unset.contains("称呼用户为「你」"), "{unset}");
+        let named = odk_session_context(Some("Ryan"));
+        assert!(named.starts_with(ODK_TASK_HINT), "{named}");
+        assert!(named.contains("Address the user as \"Ryan\"") && named.contains("称呼用户「Ryan」"), "{named}");
+        for text in [unset, named] {
+            assert!(!text.contains("主人") && !text.to_lowercase().contains("master"), "{text}");
+        }
+    }
 
     /// Regression: Offdesk's native terminals have no tmux, so a hook that needed `$TMUX_PANE`
     /// reported nothing there (every Bot's `run_reporting` stayed false). It names its
