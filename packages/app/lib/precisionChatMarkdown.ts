@@ -182,8 +182,140 @@ export function extractClickableFilePath(rawToken: string): string | null {
   return null;
 }
 
+/**
+ * Roots under which an extensionless absolute path in a code span is taken
+ * for a directory (`/Users/me/out/batch5`). System roots such as `/usr` and
+ * `/bin` are left out: their extensionless leaves are usually programs.
+ */
+const EXTENSIONLESS_DIR_ROOTS = new Set([
+  "users",
+  "home",
+  "private",
+  "tmp",
+  "var",
+  "volumes",
+  "workspace",
+  "workspaces",
+  "mnt",
+  "opt",
+  "srv",
+  "root",
+  "etc",
+]);
+
+/**
+ * Validate whether a token is a local directory path worth linking, returned
+ * with a trailing `/` (the marker the click handler reads to open the file
+ * browser rather than the file preview). Accepted:
+ * - a path ending in `/` with 3+ segments (`/Users/me/out/`), or 2+ under a
+ *   known root (`/tmp/build/`); inside a code span 2+ segments (or a known
+ *   root alone, `` `/tmp/` ``) is enough;
+ * - `~/…/` with a trailing slash;
+ * - inside a code span only: an extensionless absolute path with 3+ segments
+ *   under a user/data root (`` `/Users/me/out/batch5` ``).
+ * REST-like routes (`/api/…`, `/v1/…`) are never linked.
+ */
+export function extractClickableDirPath(
+  rawToken: string,
+  opts: { inCode?: boolean } = {},
+): string | null {
+  const trimmed = rawToken.trim();
+  if (!trimmed || trimmed.length > 512 || /[\s\r\n<>"]/.test(trimmed)) {
+    return null;
+  }
+  if (/^https?:\/\/|^mailto:|^odk(?:-item)?:\/\//i.test(trimmed)) {
+    return null;
+  }
+  let p = trimmed;
+  if (p.toLowerCase().startsWith("file://")) {
+    const parsed = parseFileHrefPath(p);
+    if (!parsed || !parsed.endsWith("/")) return null;
+    p = parsed;
+  }
+  if (p.startsWith("~/")) {
+    const rest = p.slice(2).split("/").filter(Boolean);
+    if (rest.length === 0 || !p.endsWith("/")) return null;
+    return p;
+  }
+  if (!p.startsWith("/") || p.startsWith("//")) return null;
+  const segments = p.split("/").filter(Boolean);
+  if (segments.length === 0) return null;
+  const firstSeg = segments[0].toLowerCase();
+  if (firstSeg === "api" || firstSeg === "v1" || firstSeg === "v2") return null;
+  const knownRoot = KNOWN_ABSOLUTE_ROOT_PREFIXES.has(firstSeg);
+
+  if (p.endsWith("/")) {
+    if (segments.length >= 3) return p;
+    if (segments.length >= 2 && (knownRoot || opts.inCode)) return p;
+    if (opts.inCode && knownRoot) return p;
+    return null;
+  }
+
+  if (!opts.inCode || segments.length < 3) return null;
+  if (!EXTENSIONLESS_DIR_ROOTS.has(firstSeg)) return null;
+  const lastSeg = segments[segments.length - 1];
+  if (lastSeg.includes(".") || lastSeg.includes(":") || lastSeg.includes("#")) {
+    return null;
+  }
+  if (KNOWN_EXTENSIONLESS_FILENAMES.has(lastSeg.toLowerCase())) return null;
+  return `${p}/`;
+}
+
+const IMAGE_FILE_EXT_RE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|svg|avif)$/i;
+const VIDEO_FILE_EXT_RE = /\.(mp4|mov|m4v|webm|ogv)$/i;
+
+/** Whether a local file path is an image or a video the chat shows inline. */
+export function localFileMediaKind(path: string): "image" | "video" | null {
+  if (IMAGE_FILE_EXT_RE.test(path)) return "image";
+  if (VIDEO_FILE_EXT_RE.test(path)) return "video";
+  return null;
+}
+
+/**
+ * Extensions a bare file name in a code span may carry to be resolved against
+ * the directory the message named before it. A fixed list keeps domains
+ * (`example.com`), versions (`1.2`) and calls (`foo.bar`) out.
+ */
+const BARE_FILENAME_EXTS = new Set(
+  (
+    "png jpg jpeg gif webp heic heif bmp svg avif ico tif tiff " +
+    "mp4 mov m4v webm mkv avi ogv mp3 wav m4a aac flac ogg " +
+    "pdf doc docx xls xlsx ppt pptx key pages numbers csv tsv txt md markdown rtf epub " +
+    "json jsonl ndjson yaml yml toml xml html htm css scss log sql db sqlite parquet ipynb " +
+    "js mjs cjs ts tsx jsx py rb go rs java kt swift c h cc cpp hpp cs php sh zsh bash lua dart vue svelte " +
+    "zip tar gz tgz bz2 xz 7z rar dmg pkg apk ipa ttf otf woff woff2 psd sketch fig"
+  ).split(" "),
+);
+
+const BARE_FILENAME_RE =
+  /^[A-Za-z0-9_\u3400-\u9fff][A-Za-z0-9_.@+\-\u3400-\u9fff]*\.([A-Za-z][A-Za-z0-9]{0,9})$/;
+
+/** A bare file name (`snowoutfit-phone.jpg`) with no directory part, or null. */
+export function extractBareFileName(rawToken: string): string | null {
+  const trimmed = rawToken.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  const m = BARE_FILENAME_RE.exec(trimmed);
+  if (!m) return null;
+  if (!BARE_FILENAME_EXTS.has(m[1].toLowerCase())) return null;
+  return trimmed;
+}
+
+function fileAnchorOpen(
+  filePath: string,
+  opts: { machineId?: string | null } = {},
+): string {
+  const href = encodeFileHref(filePath);
+  const media = filePath.endsWith("/") ? null : localFileMediaKind(filePath);
+  return (
+    `<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}"` +
+    (media ? ` data-file-media="${media}"` : "") +
+    (opts.machineId ? ` data-machine-id="${escapeHtml(opts.machineId)}"` : "") +
+    ">"
+  );
+}
+
 const BARE_FILE_PATH_IN_TEXT_RE =
-  /(^|[\s([（【「，。、；：,:;'"`])((?:file:\/\/\/[^\s<>'"&)\]】），。、；：,]+|~\/[A-Za-z0-9._~/@+-]+|\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)+)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
+  /(^|[\s([（【「，。、；：,:;'"`])((?:file:\/\/\/[^\s<>'"&)\]】），。、；：,]+|~\/[A-Za-z0-9._~/@+-]+|\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)+\/?)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?)/g;
 
 function trimTrailingPathPunctuation(token: string): {
   core: string;
@@ -205,6 +337,31 @@ function trimTrailingPathPunctuation(token: string): {
   return { core, trail };
 }
 
+function htmlAttr(tag: string, name: string): string | null {
+  const m = new RegExp(`\\s${name}="([^"]*)"`, "i").exec(tag);
+  return m ? decodeBasicHtmlEntities(m[1]) : null;
+}
+
+/** A local path an `<img src>` names (`/abs.png`, `~/a.png`, `file://<machine>/abs.png`). */
+function localImageSrc(src: string): { path: string; machineId: string | null } | null {
+  const trimmed = src.trim();
+  if (trimmed.toLowerCase().startsWith("file://")) {
+    const path = parseFileHrefPath(trimmed);
+    return path ? { path, machineId: parseFileHrefMachineId(trimmed) } : null;
+  }
+  if (!(trimmed.startsWith("/") || trimmed.startsWith("~/")) || trimmed.startsWith("//")) {
+    return null;
+  }
+  let path = trimmed;
+  try {
+    path = decodeURIComponent(trimmed);
+  } catch {
+    // keep as written
+  }
+  if (/[<>"]/.test(path) || !/\.[A-Za-z0-9]{1,12}$/.test(path)) return null;
+  return { path, machineId: null };
+}
+
 /**
  * Post-process rendered Markdown HTML to turn recognizable file paths in:
  * 1. Single-line fenced code blocks (`<pre><code>/private/tmp/...</code></pre>`)
@@ -212,18 +369,75 @@ function trimTrailingPathPunctuation(token: string): {
  * 3. Plain prose text (`file:///...`, `~/...`, `/Users/...`, `/private/tmp/...`)
  * into clickable `<a href="file://..." class="odk-file-link">` anchors that open
  * directly in the right-side file inspector panel.
+ *
+ * Directory paths (`/Users/me/out/batch5/`) become links whose `data-file-path`
+ * ends in `/`, which open the file browser there. After a directory, a bare
+ * file name in a code span (`` `phone.jpg` ``) is read as a file in it.
+ * Images and videos carry `data-file-media`, and a local `<img src>` (which
+ * the browser can't load) becomes such a link; the chat shows them as
+ * thumbnails (`extractLocalMediaRefs`).
  */
 export function linkifyFilePathsInHtml(html: string): string {
   if (!html || (!html.includes("/") && !html.includes("file://"))) return html;
   const parts = html.split(
     /(<a\b[\s\S]*?<\/a>|<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>|<[^>]+>)/gi,
   );
+  // The directory the message last named: bare file names resolve against it.
+  let currentDir: string | null = null;
+
+  const resolveToken = (
+    decoded: string,
+    inCode: boolean,
+  ): { path: string; machineId: string | null } | null => {
+    const machineId = decoded.toLowerCase().startsWith("file://")
+      ? parseFileHrefMachineId(decoded)
+      : null;
+    const filePath = extractClickableFilePath(decoded);
+    if (filePath) return { path: filePath, machineId };
+    const dirPath = extractClickableDirPath(decoded, { inCode });
+    if (dirPath) {
+      currentDir = dirPath;
+      return { path: dirPath, machineId };
+    }
+    if (inCode && currentDir) {
+      const name = extractBareFileName(decoded);
+      if (name) return { path: `${currentDir}${name}`, machineId: null };
+    }
+    return null;
+  };
+
   return parts
     .map((part, idx) => {
       if (idx % 2 === 1) {
         const lower = part.toLowerCase();
         // Never nest inside existing anchors
-        if (lower.startsWith("<a")) return part;
+        if (lower.startsWith("<a")) {
+          const openTag = /^<a\b[^>]*>/i.exec(part)?.[0] ?? "";
+          const href = htmlAttr(openTag, "href") ?? "";
+          if (!href.toLowerCase().startsWith("file://")) return part;
+          const path = parseFileHrefPath(href);
+          if (!path) return part;
+          if (path.endsWith("/")) {
+            currentDir = path;
+            return part;
+          }
+          const media = localFileMediaKind(path);
+          if (!media || /\sdata-file-path=/i.test(openTag)) return part;
+          const machineId = parseFileHrefMachineId(href);
+          const extra =
+            ` data-file-path="${escapeHtml(path)}" data-file-media="${media}"` +
+            (machineId ? ` data-machine-id="${escapeHtml(machineId)}"` : "");
+          return `${openTag.slice(0, -1)}${extra}>${part.slice(openTag.length)}`;
+        }
+
+        // A local image the browser can't load: a link the chat shows as a thumbnail
+        if (lower.startsWith("<img")) {
+          const local = localImageSrc(htmlAttr(part, "src") ?? "");
+          if (!local) return part;
+          const alt = htmlAttr(part, "alt")?.trim();
+          const label = alt || local.path.split("/").pop() || local.path;
+          return `${fileAnchorOpen(local.path, { machineId: local.machineId })}${escapeHtml(label)}</a>`;
+        }
 
         // Single-line fenced code block containing only a file path
         if (lower.startsWith("<pre")) {
@@ -234,10 +448,9 @@ export function linkifyFilePathsInHtml(html: string): string {
           if (!m) return part;
           const decoded = decodeBasicHtmlEntities(m[2]).trim();
           if (!decoded || decoded.includes("\n")) return part;
-          const filePath = extractClickableFilePath(decoded);
-          if (!filePath) return part;
-          const href = encodeFileHref(filePath);
-          return `${m[1]}<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}">${escapeHtml(decoded)}</a>${m[3]}`;
+          const target = resolveToken(decoded, true);
+          if (!target) return part;
+          return `${m[1]}${fileAnchorOpen(target.path, target)}${escapeHtml(decoded)}</a>${m[3]}`;
         }
 
         // Inline code span containing only a file path
@@ -246,10 +459,9 @@ export function linkifyFilePathsInHtml(html: string): string {
           if (!m) return part;
           const decoded = decodeBasicHtmlEntities(m[2]).trim();
           if (!decoded || decoded.includes("\n")) return part;
-          const filePath = extractClickableFilePath(decoded);
-          if (!filePath) return part;
-          const href = encodeFileHref(filePath);
-          return `<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}">${part}</a>`;
+          const target = resolveToken(decoded, true);
+          if (!target) return part;
+          return `${fileAnchorOpen(target.path, target)}${part}</a>`;
         }
 
         // Other HTML tags: leave untouched
@@ -275,14 +487,39 @@ export function linkifyFilePathsInHtml(html: string): string {
             return fullMatch;
           }
           const { core, trail } = trimTrailingPathPunctuation(rawToken);
-          const filePath = extractClickableFilePath(decodeBasicHtmlEntities(core));
-          if (!filePath) return fullMatch;
-          const href = encodeFileHref(filePath);
-          return `${lead}<a href="${escapeHtml(href)}" class="odk-file-link" data-file-path="${escapeHtml(filePath)}">${core}</a>${trail}`;
+          const target = resolveToken(decodeBasicHtmlEntities(core), false);
+          if (!target) return fullMatch;
+          return `${lead}${fileAnchorOpen(target.path, target)}${core}</a>${trail}`;
         },
       );
     })
     .join("");
+}
+
+export interface LocalMediaRef {
+  path: string;
+  kind: "image" | "video";
+  /** The machine a `file://<machine>/…` link named, else null (the chat's). */
+  machineId: string | null;
+}
+
+/** The local images and videos a rendered message links, in order, once each. */
+export function extractLocalMediaRefs(html: string): LocalMediaRef[] {
+  if (!html.includes("data-file-media")) return [];
+  const out: LocalMediaRef[] = [];
+  const seen = new Set<string>();
+  for (const m of html.matchAll(/<a\b[^>]*\sdata-file-media="(image|video)"[^>]*>/gi)) {
+    const tag = m[0];
+    const path = htmlAttr(tag, "data-file-path");
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    out.push({
+      path,
+      kind: m[1].toLowerCase() as "image" | "video",
+      machineId: htmlAttr(tag, "data-machine-id"),
+    });
+  }
+  return out;
 }
 
 /**

@@ -1948,7 +1948,8 @@ enum AgentsAction {
 #[derive(Subcommand)]
 enum SkillAction {
     /// Install (or update) the built-in `offdesk` skill into ~/.agents/skills/offdesk
-    /// and link it into ~/.claude/skills and ~/.codex/skills
+    /// and link it into ~/.claude/skills, ~/.codex/skills, ~/.gemini/skills and
+    /// ~/.gemini/config/skills (Antigravity CLI), for the agents that are installed
     Install {
         /// Print the skill markdown to stdout instead of writing files
         #[arg(long)]

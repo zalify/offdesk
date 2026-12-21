@@ -266,7 +266,13 @@ export interface PrecisionWorkbenchProps {
   /** Optional live remote file trees keyed by machine id. */
   filesTreesByMachine?: Record<string, PrecisionFileNode[]>;
   /** Optional focused remote file to preview directly in the Files stage (e.g. clicked from chat). */
-  focusedFileTarget?: { machineId: string; path: string; cwd?: string } | null;
+  focusedFileTarget?: {
+    machineId: string;
+    path: string;
+    cwd?: string;
+    kind?: "file" | "dir";
+    seq?: number;
+  } | null;
   /** Called when the user returns from the single-file preview to the folder tree. */
   onClearFocusedFile?: () => void;
   /** Optional focused Hub work-item number (e.g. `9` from clicking `#9` in chat). */
@@ -786,7 +792,22 @@ export function PrecisionWorkbench({
           )}
         />
       ) : hubConnected ? (
-        opts.surface === "stage" && focusedFileTarget ? (
+        opts.surface === "stage" && focusedFileTarget?.kind === "dir" ? (
+          <PrecisionFilesView
+            key={`focused-dir:${focusedFileTarget.machineId}:${focusedFileTarget.path}:${focusedFileTarget.seq ?? 0}`}
+            mode={formFactor === "phone" ? "mobile" : "inline"}
+            liveMode={Boolean(filesMachines && filesMachines.length > 0)}
+            machines={filesMachines}
+            initialMachineId={focusedFileTarget.machineId}
+            initialRootPath={focusedFileTarget.path}
+            pinnedFolders={filesPinnedFolders}
+            treesByMachine={filesTreesByMachine}
+            onReferenceInChat={onReferenceFileInChat}
+            onStartAgentHere={(dirPath, machineId) =>
+              onStartAgentInFolder?.(machineId, dirPath)
+            }
+          />
+        ) : opts.surface === "stage" && focusedFileTarget ? (
           <PrecisionRemoteFilePreview
             machineId={focusedFileTarget.machineId}
             path={focusedFileTarget.path}
