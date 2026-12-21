@@ -28,6 +28,13 @@ describe("PrecisionTerminalSlot (OFF-194)", () => {
     expect(SLOT).toContain("terminalRef.current?.fitToWindow()");
   });
 
+  it("takes control before fitting, since the Hub drops resizes from non-controllers", () => {
+    const control = SLOT.indexOf("await requestControl(machineId, getDeviceId())");
+    const fit = SLOT.indexOf("terminalRef.current?.fitToWindow()");
+    expect(control).toBeGreaterThan(-1);
+    expect(fit).toBeGreaterThan(control);
+  });
+
   it("repaints from a fresh attach when the size already matches", () => {
     const start = TERMINAL.indexOf("fitToWindow: () => {");
     expect(start).toBeGreaterThan(-1);
