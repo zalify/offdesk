@@ -12,9 +12,16 @@
 //! ```
 //!
 //! and `offdesk-node launch` reads that file (environment, then argv, with
-//! the private files' text read in), finds the program on PATH (with
-//! PATHEXT), runs an npm wrapper's script with `node` directly, and waits for
-//! it in the terminal, passing on its exit code.
+//! the private files' text read in), runs the program and waits for it in the
+//! terminal, passing on its exit code.
+//!
+//! The node finds the program when it writes the file, where it found the
+//! agent: a ConPTY terminal starts with the PATH in the registry (portable-pty
+//! rebuilds it), which may not have the agent's folder. An npm wrapper
+//! (`claude.cmd`) is written as `node.exe <its script>`, so the arguments
+//! never pass through cmd.exe. The node's PATH, the CLI's folder and the
+//! agent's are added to the end of the agent's PATH, so its hooks find
+//! `offdesk`.
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +48,9 @@ pub enum Arg {
 pub struct LaunchSpec {
     pub env: Vec<(String, Arg)>,
     pub argv: Vec<Arg>,
+    /// Folders added to the end of the agent's PATH.
+    #[serde(default)]
+    pub path: Vec<PathBuf>,
 }
 
 /// One word of a startup line back to its argument: a file marker, a
@@ -50,7 +60,16 @@ fn word_arg(word: &str) -> Arg {
         return Arg::File(PathBuf::from(path));
     }
     if word.len() >= 2 && word.starts_with('\'') && word.ends_with('\'') {
-        return Arg::Text(word[1..word.len() - 1].replace("''", "'"));
+        // Undo powershell_quote: every doubled quote character is one
+        let mut text = String::new();
+        let mut chars = word[1..word.len() - 1].chars().peekable();
+        while let Some(c) = chars.next() {
+            text.push(c);
+            if crate::revive::is_powershell_single_quote(c) && chars.peek() == Some(&c) {
+                chars.next();
+            }
+        }
+        return Arg::Text(text);
     }
     Arg::Text(word.to_string())
 }
@@ -81,13 +100,109 @@ pub fn spec_from_words(words: &[String]) -> Result<LaunchSpec, String> {
     if argv.is_empty() {
         return Err("The agent's command is empty".into());
     }
-    Ok(LaunchSpec { env, argv })
+    Ok(LaunchSpec {
+        env,
+        argv,
+        path: Vec::new(),
+    })
+}
+
+fn is_batch(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// What runs `program` (an absolute path): itself, or for an npm wrapper,
+/// node and the wrapper's script. `node` finds node.exe when it isn't beside
+/// the wrapper.
+fn program_argv(program: &Path, node: impl FnOnce() -> Option<PathBuf>) -> Vec<PathBuf> {
+    if is_batch(program) {
+        let script = std::fs::read_to_string(program)
+            .ok()
+            .and_then(|text| npm_shim_script(program, &text));
+        if let Some(script) = script {
+            let beside = program.with_file_name("node.exe");
+            let node = if beside.is_file() {
+                Some(beside)
+            } else {
+                node()
+            };
+            if let Some(node) = node {
+                return vec![node, script];
+            }
+        }
+    }
+    vec![program.to_path_buf()]
+}
+
+/// A command that runs an agent's binary headless: on Windows an npm
+/// wrapper (`claude.cmd`) becomes `node <its script>`, as Rust can't pass a
+/// multi-line argument through a batch file. The binary itself elsewhere.
+pub fn agent_command(binary: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let binary = Path::new(binary.as_ref());
+    if cfg!(windows) && binary.is_absolute() {
+        let runs = program_argv(binary, || crate::agent_start::locate("node"));
+        let mut command = tokio::process::Command::new(&runs[0]);
+        command.args(&runs[1..]);
+        return command;
+    }
+    tokio::process::Command::new(binary)
+}
+
+/// The spec with its program found where the node finds it (`locate`).
+pub fn resolve_program(
+    mut spec: LaunchSpec,
+    locate: impl Fn(&str) -> Option<PathBuf>,
+    node_path: Option<&std::ffi::OsStr>,
+) -> Result<LaunchSpec, String> {
+    let Some(Arg::Text(program)) = spec.argv.first().cloned() else {
+        return Ok(spec);
+    };
+    let found = if Path::new(&program).is_absolute() {
+        PathBuf::from(&program)
+    } else {
+        locate(&program).ok_or_else(|| format!("{program} is not installed on this machine"))?
+    };
+    let runs = program_argv(&found, || locate("node"));
+    // node's folder (for an npm wrapper), the agent's and the CLI's
+    let mut path: Vec<PathBuf> = [
+        Some(runs[0].clone()),
+        Some(found.clone()),
+        locate("offdesk"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|p| p.parent().map(Path::to_path_buf))
+    .collect();
+    path.extend(
+        node_path
+            .map(|p| std::env::split_paths(p).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+    let mut seen = Vec::new();
+    path.retain(|dir| {
+        let keep = dir.is_absolute() && !seen.contains(dir);
+        seen.push(dir.clone());
+        keep
+    });
+    spec.argv.splice(
+        0..1,
+        runs.into_iter()
+            .map(|p| Arg::Text(p.to_string_lossy().into_owned())),
+    );
+    spec.path = path;
+    Ok(spec)
 }
 
 /// Writes `<terminal>.launch.json` and returns the line that runs it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn launch_line(dir: &Path, terminal_id: &str, words: &[String]) -> Result<String, String> {
-    let spec = spec_from_words(words)?;
+    let spec = resolve_program(
+        spec_from_words(words)?,
+        crate::agent_start::locate,
+        std::env::var_os("PATH").as_deref(),
+    )?;
     let path = dir.join(format!("{terminal_id}.launch.json"));
     let json = serde_json::to_vec(&spec).map_err(|e| e.to_string())?;
     std::fs::write(&path, json).map_err(|e| format!("Could not save the agent's files: {e}"))?;
@@ -131,30 +246,37 @@ pub fn find_program(
             .map(|ext| dir.join(format!("{program}{ext}")))
             .find(|p| p.is_file())
     };
+    // A path: that file, with the first extension that exists
     if given.components().count() > 1 {
-        return candidates(given.parent()?)
-            .map(|_| given.to_path_buf())
-            .or_else(|| {
-                extensions
-                    .iter()
-                    .map(|ext| PathBuf::from(format!("{program}{ext}")))
-                    .find(|p| p.is_file())
-            });
+        return extensions
+            .iter()
+            .map(|ext| PathBuf::from(format!("{program}{ext}")))
+            .find(|p| p.is_file());
     }
-    std::env::split_paths(path?).find_map(|dir| candidates(&dir))
+    // Only absolute folders: an empty or relative entry would be the project folder
+    std::env::split_paths(path?)
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| candidates(&dir))
 }
 
 /// The script an npm `.cmd` wrapper runs with node: its last
 /// `"%dp0%\…\x.js"` (or `%~dp0`) path, made absolute.
 pub fn npm_shim_script(cmd: &Path, text: &str) -> Option<PathBuf> {
     let dir = cmd.parent()?;
-    text.lines().rev().find_map(|line| {
-        let start = line
-            .find("\"%dp0%\\")
-            .map(|i| i + "\"%dp0%\\".len())
-            .or_else(|| line.find("\"%~dp0\\").map(|i| i + "\"%~dp0\\".len()))?;
-        let end = start + line[start..].find('"')?;
-        let rel = &line[start..end];
+    // Every quoted %dp0% path, the last script first (a line may also name node.exe)
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        for marker in ["\"%dp0%\\", "\"%~dp0\\"] {
+            let mut rest = line;
+            while let Some(i) = rest.find(marker) {
+                rest = &rest[i + marker.len()..];
+                let Some(end) = rest.find('"') else { break };
+                paths.push(rest[..end].to_string());
+                rest = &rest[end..];
+            }
+        }
+    }
+    paths.into_iter().rev().find_map(|rel| {
         let lower = rel.to_ascii_lowercase();
         (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs"))
             .then(|| dir.join(rel.replace('\\', std::path::MAIN_SEPARATOR_STR)))
@@ -183,40 +305,32 @@ fn launch(file: &Path) -> Result<i32, String> {
         .iter()
         .map(resolve)
         .collect::<Result<Vec<_>, _>>()?;
+    if argv.is_empty() {
+        return Err("the launch file names no program".into());
+    }
     let program = argv.remove(0);
-    let path = std::env::var_os("PATH");
-    let pathext = std::env::var("PATHEXT").ok();
-    let found = find_program(&program, path.as_deref(), pathext.as_deref())
-        .ok_or_else(|| format!("{program} is not installed (not found on PATH)"))?;
-    let is_batch = found
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    let mut command = if is_batch {
-        // An npm wrapper: run its script with node, so the arguments never pass through cmd.exe
-        let shim = std::fs::read_to_string(&found).ok();
-        match shim
-            .as_deref()
-            .and_then(|text| npm_shim_script(&found, text))
-        {
-            Some(script) => {
-                let beside = found.with_file_name("node.exe");
-                let node = if beside.is_file() {
-                    beside
-                } else {
-                    find_program("node", path.as_deref(), pathext.as_deref())
-                        .unwrap_or_else(|| "node".into())
-                };
-                let mut command = std::process::Command::new(node);
-                command.arg(script);
-                command
-            }
-            None => std::process::Command::new(&found),
+    let mut path: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for dir in &spec.path {
+        if !path.contains(dir) {
+            path.push(dir.clone());
         }
+    }
+    let path = std::env::join_paths(&path).map_err(|e| format!("bad PATH: {e}"))?;
+    let found = if Path::new(&program).is_absolute() {
+        PathBuf::from(&program)
     } else {
-        std::process::Command::new(&found)
+        let pathext = std::env::var("PATHEXT").ok();
+        find_program(&program, Some(&path), pathext.as_deref())
+            .ok_or_else(|| format!("{program} is not installed (not found on PATH)"))?
     };
-    command.args(&argv);
+    let runs = program_argv(&found, || {
+        let pathext = std::env::var("PATHEXT").ok();
+        find_program("node", Some(&path), pathext.as_deref())
+    });
+    let mut command = std::process::Command::new(&runs[0]);
+    command.args(&runs[1..]).args(&argv).env("PATH", &path);
     for (name, value) in &spec.env {
         command.env(name, resolve(value)?);
     }
@@ -232,6 +346,50 @@ mod tests {
 
     fn words(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_program_is_found_where_the_node_found_it() {
+        let dir = std::env::temp_dir().join(format!("offdesk-launch-{}", std::process::id()));
+        let npm = dir.join("npm");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&npm).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = npm.join("claude.cmd");
+        std::fs::write(
+            &wrapper,
+            "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\c\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        let node = bin.join("node.exe");
+        let cli = bin.join("offdesk.exe");
+        let locate = |name: &str| match name {
+            "claude" => Some(wrapper.clone()),
+            "node" => Some(node.clone()),
+            "offdesk" => Some(cli.clone()),
+            _ => None,
+        };
+        let spec = spec_from_words(&words(&["env", "A=1", "claude", "-p", "hi"])).unwrap();
+        let node_path = std::env::join_paths(["", "relative", "/abs/dir"]).unwrap();
+        let spec = resolve_program(spec, locate, Some(&node_path)).unwrap();
+        let script = npm.join("node_modules").join("c").join("cli.js");
+        assert_eq!(
+            spec.argv,
+            vec![
+                Arg::Text(node.to_string_lossy().into_owned()),
+                Arg::Text(script.to_string_lossy().into_owned()),
+                Arg::Text("-p".into()),
+                Arg::Text("hi".into()),
+            ]
+        );
+        // The node's, the wrapper's and the CLI's folders; never a relative one
+        assert_eq!(
+            spec.path,
+            vec![bin.clone(), npm.clone(), PathBuf::from("/abs/dir")]
+        );
+        let missing = spec_from_words(&words(&["codex"])).unwrap();
+        assert!(resolve_program(missing, locate, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -284,6 +442,11 @@ mod tests {
             "{script:?}"
         );
         assert_eq!(npm_shim_script(cmd, "@echo off\r\nfoo.exe %*\r\n"), None);
+        // node.exe and the script on one line
+        let one_line = "\"%dp0%\\node.exe\"  \"%dp0%\\node_modules\\x\\cli.js\" %*\r\n";
+        assert!(npm_shim_script(cmd, one_line)
+            .unwrap()
+            .ends_with(Path::new("node_modules").join("x").join("cli.js")));
     }
 
     #[test]
@@ -297,6 +460,12 @@ mod tests {
             Some(dir.join("codex.cmd"))
         );
         assert_eq!(find_program("claude", Some(&path), Some(".EXE;.CMD")), None);
+        // A path without its extension: the file that has one
+        let given = dir.join("codex").to_string_lossy().into_owned();
+        assert_eq!(
+            find_program(&given, None, Some(".EXE;.CMD")),
+            Some(dir.join("codex.cmd"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

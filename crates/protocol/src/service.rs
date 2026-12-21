@@ -643,7 +643,7 @@ pub fn render_windows_task(spec: &ServiceSpec, user: &str, home_dir: &str, exe_p
     </Principal>
   </Principals>
   <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
@@ -768,10 +768,14 @@ pub fn restart_later(names: &[&str]) {
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let mut script = String::from("timeout /t 2 /nobreak >nul");
-    for name in names {
+    // `timeout` refuses redirected input and returns at once; ping waits.
+    // `/Run` restarts a running task itself (StopExisting), so nothing here
+    // has to outlive the task that started it: the caller's own task, named
+    // first, is run last.
+    let mut script = String::from("ping -n 3 127.0.0.1 >nul");
+    for name in names.iter().rev() {
         script.push_str(&format!(
-            " & schtasks /End /TN \"Offdesk\\{name}\" >nul 2>&1 & schtasks /Run /TN \"Offdesk\\{name}\" >nul 2>&1"
+            " & schtasks /Run /TN \"Offdesk\\{name}\" >nul 2>&1"
         ));
     }
     let spawn = |flags: u32| {
@@ -899,7 +903,7 @@ mod platform {
         if !schtasks(&["/Query", "/TN", &name])?.status.success() {
             return Err(not_installed(spec));
         }
-        let _ = schtasks(&["/End", "/TN", &name]);
+        // StopExisting: /Run ends the running instance first
         schtasks_ok(&["/Run", "/TN", &name])
     }
 
@@ -914,16 +918,24 @@ mod platform {
         register(spec, file, new)
     }
 
-    /// `schtasks /Query /FO CSV /NH`: `"\Offdesk\offdesk-hub","N/A","Running"`.
-    /// The status is localized, but "Running" is the only one this needs and
-    /// the English word is what an English Windows prints; anything else is
-    /// read as not running.
+    /// The task's state from Task Scheduler (`Get-ScheduledTask`: an enum,
+    /// named in English on every Windows; schtasks prints it translated).
     pub fn running(spec: &ServiceSpec) -> Option<bool> {
-        let out = schtasks(&["/Query", "/TN", &task_name(spec), "/FO", "CSV", "/NH"]).ok()?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = format!(
+            "(Get-ScheduledTask -TaskPath '\\Offdesk\\' -TaskName '{}' -ErrorAction Stop).State.ToString()",
+            spec.name.replace('\'', "''")
+        );
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }
-        Some(String::from_utf8_lossy(&out.stdout).contains("\"Running\""))
+        Some(String::from_utf8_lossy(&out.stdout).trim() == "Running")
     }
 
     pub fn is_active(spec: &ServiceSpec) -> Option<String> {

@@ -575,10 +575,115 @@ fn interface_addresses() -> Vec<(String, Ipv4Addr)> {
     found
 }
 
-/// Windows: the address the default route leaves from. Connecting a UDP
-/// socket sends nothing; it only has the OS pick the outgoing interface.
-#[cfg(not(unix))]
+/// Windows: the IPv4 addresses of the Ethernet and Wi-Fi adapters that are
+/// up and have a gateway: a real LAN. VPN tunnels, TUN proxies (Clash's
+/// 198.18.0.1), Hyper-V and other virtual switches are left out by type, by
+/// having no gateway, or by name. When none qualify, the address the default
+/// route leaves from.
+#[cfg(windows)]
 fn interface_addresses() -> Vec<(String, Ipv4Addr)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST,
+        GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_ETHERNET_CSMACD,
+        IF_TYPE_IEEE80211, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    fn wide(text: *const u16) -> String {
+        if text.is_null() {
+            return String::new();
+        }
+        // SAFETY: a NUL-terminated string the adapter list owns
+        unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+        }
+    }
+
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buffer: Vec<u64> = Vec::new();
+    let mut result = 0;
+    for _ in 0..3 {
+        buffer = vec![0u64; (size as usize).div_ceil(8)];
+        // SAFETY: the buffer is `size` bytes, 8-aligned as the list needs
+        result = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null(),
+                buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &mut size,
+            )
+        };
+        const ERROR_BUFFER_OVERFLOW: u32 = 111;
+        if result != ERROR_BUFFER_OVERFLOW {
+            break;
+        }
+    }
+    let mut found = Vec::new();
+    if result == 0 {
+        let mut adapter = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        // SAFETY: a linked list in `buffer`, which outlives the walk
+        unsafe {
+            while !adapter.is_null() {
+                let entry = &*adapter;
+                adapter = entry.Next;
+                let kind = match entry.IfType {
+                    IF_TYPE_ETHERNET_CSMACD => "ethernet",
+                    IF_TYPE_IEEE80211 => "wifi",
+                    _ => continue,
+                };
+                let description = wide(entry.Description).to_ascii_lowercase();
+                let name = wide(entry.FriendlyName).to_ascii_lowercase();
+                let virtual_adapter = [
+                    "virtual", "hyper-v", "vmware", "virtualbox", "tap-", "wintun", "wireguard",
+                    "tailscale", "zerotier", "vethernet", "loopback", "bluetooth",
+                ]
+                .iter()
+                .any(|word| description.contains(word) || name.contains(word));
+                if entry.OperStatus != IfOperStatusUp
+                    || entry.FirstGatewayAddress.is_null()
+                    || virtual_adapter
+                {
+                    continue;
+                }
+                let mut unicast = entry.FirstUnicastAddress;
+                while !unicast.is_null() {
+                    let address = &*unicast;
+                    unicast = address.Next;
+                    let sockaddr = address.Address.lpSockaddr;
+                    if sockaddr.is_null() || (*sockaddr).sa_family != AF_INET {
+                        continue;
+                    }
+                    let ipv4 = &*sockaddr.cast::<SOCKADDR_IN>();
+                    let ip = Ipv4Addr::from(u32::from_be(ipv4.sin_addr.S_un.S_addr));
+                    if !ip.is_loopback() && !ip.is_link_local() && !is_benchmark_range(ip) {
+                        found.push((kind.to_string(), ip));
+                    }
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        found = default_route_address();
+    }
+    found
+}
+
+#[cfg(not(any(unix, windows)))]
+fn interface_addresses() -> Vec<(String, Ipv4Addr)> {
+    default_route_address()
+}
+
+/// The address the default route leaves from. Connecting a UDP socket sends
+/// nothing; it only has the OS pick the outgoing interface.
+#[cfg(not(unix))]
+fn default_route_address() -> Vec<(String, Ipv4Addr)> {
     let local = std::net::UdpSocket::bind("0.0.0.0:0")
         .and_then(|socket| socket.connect("192.0.2.1:9").map(|()| socket))
         .and_then(|socket| socket.local_addr());
@@ -617,9 +722,8 @@ pub fn open_in_browser(url: &str) {
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {
-        // `start` is a cmd builtin; the empty title keeps a quoted URL from
-        // being taken for one
-        ("cmd", &["/d", "/c", "start", ""])
+        // The shell's URL handler, without cmd.exe (it would read `&` in the URL)
+        ("rundll32.exe", &["url.dll,FileProtocolHandler"])
     } else {
         ("xdg-open", &[])
     };

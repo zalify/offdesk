@@ -987,7 +987,86 @@ mod unix_impl {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Windows has no foreground process group: the newest process under the
+    /// shell, followed down (through `offdesk-node launch` and npm's `node
+    /// <script>`) to the last one, named without `.exe`; the shell when it
+    /// runs nothing. One process listing serves the calls of half a second.
+    #[cfg(windows)]
+    fn read_foreground_command(shell_pid: u32) -> Option<String> {
+        use std::time::Instant;
+        type Listing = Vec<(u32, Option<u32>, u64, String)>;
+        static CACHE: Mutex<Option<(Instant, Arc<Listing>)>> = Mutex::new(None);
+        let listing = {
+            let mut cache = CACHE.lock().ok()?;
+            match cache.as_ref() {
+                Some((at, listing)) if at.elapsed() < Duration::from_millis(500) => listing.clone(),
+                _ => {
+                    let mut system = sysinfo::System::new();
+                    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                    let listing: Arc<Listing> = Arc::new(
+                        system
+                            .processes()
+                            .iter()
+                            .map(|(pid, p)| {
+                                (
+                                    pid.as_u32(),
+                                    p.parent().map(|pp| pp.as_u32()),
+                                    p.start_time(),
+                                    p.name().to_string_lossy().into_owned(),
+                                )
+                            })
+                            .collect(),
+                    );
+                    *cache = Some((Instant::now(), listing.clone()));
+                    listing
+                }
+            }
+        };
+        foreground_in(&listing, shell_pid)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn foreground_in(
+        listing: &[(u32, Option<u32>, u64, String)],
+        shell_pid: u32,
+    ) -> Option<String> {
+        let bare = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+        };
+        let newest_child = |of: u32| {
+            listing
+                .iter()
+                .filter(|(pid, parent, _, name)| {
+                    *parent == Some(of) && *pid != of && bare(name) != "conhost"
+                })
+                .max_by_key(|(_, _, started, _)| *started)
+        };
+        let mut name = bare(&listing.iter().find(|(p, ..)| *p == shell_pid)?.3);
+        let mut current = shell_pid;
+        // Through the launcher and wrappers only: an agent's own children
+        // (tools, MCP servers) are not the foreground
+        for _ in 0..8 {
+            let Some((pid, _, _, child)) = newest_child(current) else {
+                break;
+            };
+            name = bare(child);
+            current = *pid;
+            let wrapper = match name.as_str() {
+                "offdesk-node" | "cmd" => true,
+                // npm's codex starts its native binary under node
+                "node" => newest_child(current)
+                    .is_some_and(|(.., grandchild)| matches!(bare(grandchild).as_str(), "codex" | "claude")),
+                _ => false,
+            };
+            if !wrapper {
+                break;
+            }
+        }
+        (!name.is_empty()).then_some(name)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn read_foreground_command(_shell_pid: u32) -> Option<String> {
         None
     }
@@ -2674,6 +2753,31 @@ mod unix_impl {
         use std::sync::atomic::AtomicUsize;
 
         static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+        #[test]
+        fn windows_foreground_follows_launchers_not_tools() {
+            let p = |pid: u32, parent: u32, started: u64, name: &str| (pid, Some(parent), started, name.to_string());
+            let mut listing = vec![
+                (10, Some(1), 1, "pwsh.exe".to_string()),
+                p(11, 10, 1, "conhost.exe"),
+            ];
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("pwsh"));
+            // offdesk-node launch -> node <claude's cli.js> -> its MCP server
+            listing.push(p(12, 10, 2, "offdesk-node.exe"));
+            listing.push(p(13, 12, 3, "node.exe"));
+            listing.push(p(14, 13, 4, "node.exe"));
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("node"));
+            // claude.exe's own tool is not the foreground
+            listing.retain(|(pid, ..)| *pid < 13);
+            listing.push(p(13, 12, 3, "claude.exe"));
+            listing.push(p(14, 13, 4, "bash.exe"));
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("claude"));
+            // npm's codex: node -> codex.exe
+            listing.retain(|(pid, ..)| *pid < 13);
+            listing.push(p(13, 12, 3, "node.exe"));
+            listing.push(p(14, 13, 4, "codex.exe"));
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("codex"));
+        }
 
         fn start_test_daemon() -> PathBuf {
             let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);

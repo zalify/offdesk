@@ -2482,8 +2482,9 @@ fn link(no_open: bool, configured_url: Option<&str>) -> Result<(), CliError> {
         let mut opener = if cfg!(target_os = "macos") {
             std::process::Command::new("open")
         } else if cfg!(windows) {
-            let mut start = std::process::Command::new("cmd");
-            start.args(["/d", "/c", "start", ""]);
+            // The shell's URL handler, without cmd.exe (it would read `&` in the URL)
+            let mut start = std::process::Command::new("rundll32.exe");
+            start.arg("url.dll,FileProtocolHandler");
             start
         } else {
             std::process::Command::new("xdg-open")

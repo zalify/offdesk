@@ -708,8 +708,23 @@ pub fn powershell_quote(token: &str) -> String {
     if bare {
         token.to_string()
     } else {
-        format!("'{}'", token.replace('\'', "''"))
+        // PowerShell ends a single-quoted string at any of these; doubled, each is itself
+        let mut quoted = String::with_capacity(token.len() + 2);
+        quoted.push('\'');
+        for c in token.chars() {
+            if is_powershell_single_quote(c) {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
     }
+}
+
+/// ' and the typographic single quotes PowerShell also takes for one.
+pub fn is_powershell_single_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
 }
 
 /// Join a sanitized argv into one command line; None if any token is
@@ -982,6 +997,13 @@ mod tests {
         assert_eq!(powershell_quote("a,b"), "'a,b'");
         assert_eq!(powershell_quote("$x"), "'$x'");
         assert_eq!(powershell_quote(""), "''");
+        assert_eq!(powershell_quote("O\u{2019}Brien"), "'O\u{2019}\u{2019}Brien'");
+        // and back, through the launch file's parser
+        let word = powershell_quote("a\u{2018}b'c\u{201B}");
+        assert_eq!(
+            crate::agent_launch::spec_from_words(&["x".into(), word]).unwrap().argv[1],
+            crate::agent_launch::Arg::Text("a\u{2018}b'c\u{201B}".into())
+        );
     }
 
     #[cfg(not(windows))]

@@ -7,17 +7,19 @@
 # are signed in, comes back after a crash, and this machine is registered with
 # it. No administrator rights are needed.
 #
-# Windows 10 1809 or later (or Windows 11), x64 or arm64.
+# Windows 10 1809 or later or Windows 11 on x64; Windows 11 on Arm (it runs
+# the x64 build).
 #
 # Options are environment variables, since `irm … | iex` passes no arguments:
 #   $env:OFFDESK_ONLY = "hub" | "node" | "cli"   one part only
 #   $env:OFFDESK_VERSION = "v2026.1222.0"        a specific release
 #   $env:OFFDESK_INSTALL_DIR = "D:\tools\offdesk" somewhere else
 #   $env:OFFDESK_NO_SERVICE = "1"                 binaries only; start nothing
-#   $env:OFFDESK_HUB_URL = "https://…"; $env:OFFDESK_TOKEN = "…"
+#   $env:OFFDESK_JOIN_URL = "https://…"; $env:OFFDESK_JOIN_TOKEN = "…"
 #                                                 join a hub: install the agent,
 #                                                 register this machine, keep
 #                                                 the agent running
+# (OFFDESK_TOKEN is the CLI's own API token: the installer leaves it alone.)
 # Downloaded and run as a file, the same options are parameters:
 #   .\install.ps1 -Only node -HubUrl https://… -Token …
 
@@ -25,8 +27,8 @@ param(
     [string]$Only = $env:OFFDESK_ONLY,
     [string]$Version = $env:OFFDESK_VERSION,
     [string]$InstallDir = $env:OFFDESK_INSTALL_DIR,
-    [string]$HubUrl = $env:OFFDESK_HUB_URL,
-    [string]$Token = $env:OFFDESK_TOKEN,
+    [string]$HubUrl = $env:OFFDESK_JOIN_URL,
+    [string]$Token = $env:OFFDESK_JOIN_TOKEN,
     [switch]$NoService = [bool]$env:OFFDESK_NO_SERVICE
 )
 
@@ -56,8 +58,11 @@ function Get-Target {
     if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
     switch ($arch) {
         'AMD64' { return 'windows-x64' }
-        # Windows on Arm runs the x64 build
-        'ARM64' { return 'windows-x64' }
+        # Windows 11 on Arm runs the x64 build; Windows 10 on Arm can't
+        'ARM64' {
+            if ($build -lt 22000) { Die "offdesk on Arm needs Windows 11 (Windows 10 on Arm can't run x64 programs)." }
+            return 'windows-x64'
+        }
         default { Die "offdesk has no Windows build for $arch." }
     }
 }
@@ -96,13 +101,17 @@ function Get-Binary([string]$Name, [string]$Target, [string]$Dest) {
 }
 
 # A running .exe can't be overwritten or deleted on Windows, but it can be
-# renamed: the old one moves aside to <name>.old (deleted next time, or by the
-# new binary once nothing runs it) and the new one takes its place.
+# renamed: the old one moves aside to <name>.old (deleted next time once
+# nothing runs it; a copy still running keeps its own <name>.old-<n>).
 function Install-Binary([string]$Source, [string]$Dest) {
-    $old = "$Dest.old"
-    if (Test-Path $old) { Remove-Item $old -Force -ErrorAction SilentlyContinue }
+    Get-ChildItem -Path "$Dest.old*" -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
     if (Test-Path $Dest) {
-        try { Remove-Item $Dest -Force } catch { Move-Item $Dest $old -Force }
+        try { Remove-Item $Dest -Force } catch {
+            $old = "$Dest.old"
+            if (Test-Path $old) { $old = "$Dest.old-$([DateTime]::UtcNow.Ticks)" }
+            Move-Item $Dest $old -Force
+        }
     }
     Move-Item $Source $Dest -Force
 }
@@ -118,16 +127,23 @@ function Add-ToUserPath([string]$Dir) {
     if (($env:Path -split ';') -notcontains $Dir) { $env:Path = "$Dir;$env:Path" }
 }
 
-function Test-Task([string]$Name) {
-    & schtasks.exe /Query /TN "Offdesk\$Name" *> $null
+# Through cmd's own redirection: Windows PowerShell 5.1 with
+# ErrorActionPreference Stop turns a native program's stderr into an error
+function Invoke-Schtasks([string]$Arguments) {
+    & cmd.exe /d /c "schtasks.exe $Arguments >nul 2>&1"
     return $LASTEXITCODE -eq 0
 }
 
+function Test-Task([string]$Name) {
+    return (Invoke-Schtasks "/Query /TN `"Offdesk\$Name`"")
+}
+
+# The tasks replace a running instance when run (StopExisting)
 function Restart-Task([string]$Name) {
     if (Test-Task $Name) {
-        & schtasks.exe /End /TN "Offdesk\$Name" *> $null
-        & schtasks.exe /Run /TN "Offdesk\$Name" *> $null
-        Say "Restarted $Name on the new version."
+        if (Invoke-Schtasks "/Run /TN `"Offdesk\$Name`"") {
+            Say "Restarted $Name on the new version."
+        }
     }
 }
 
@@ -142,7 +158,7 @@ switch ($Only) {
     default { Die "OFFDESK_ONLY must be hub, node or cli, not '$Only'" }
 }
 if ($HubUrl -or $Token) {
-    if (-not ($HubUrl -and $Token)) { Die "joining a hub needs both OFFDESK_HUB_URL and OFFDESK_TOKEN" }
+    if (-not ($HubUrl -and $Token)) { Die "joining a hub needs both OFFDESK_JOIN_URL and OFFDESK_JOIN_TOKEN" }
     $wantHub = $false; $wantNode = $true
 }
 if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA 'offdesk\bin' }
@@ -172,6 +188,10 @@ try {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 Add-ToUserPath $InstallDir
+if ($NoService) {
+    Say "Installed; nothing started (OFFDESK_NO_SERVICE)."
+    return
+}
 
 $hubExe = Join-Path $InstallDir 'offdesk-hub.exe'
 $nodeExe = Join-Path $InstallDir 'offdesk-node.exe'
@@ -191,7 +211,7 @@ if ($HubUrl) {
     }
     Say "This machine is connected. It shows up on the hub now, and the agent starts"
     Say "when you sign in to Windows from here on."
-} elseif ($wantHub -and -not $NoService) {
+} elseif ($wantHub) {
     # Installs the logon task, starts the hub, registers this machine's agent
     # with it and prints the sign-in link and QR code
     Say "Starting the hub and registering this machine with it."

@@ -521,10 +521,11 @@ impl PtyManager {
         while started.elapsed() < timeout {
             let screen = crate::pty_daemon::capture_screen(id).unwrap_or_default();
             let text = screen.trim().to_string();
-            // A prompt that has stopped changing for half a second
+            // PowerShell's prompt (`PS C:\…>`), still for half a second; any
+            // other screen (a custom prompt) once still for two seconds
             if !text.is_empty() && text == last {
                 steady += 1;
-                if (steady >= 2 && text.ends_with('>')) || steady >= 4 {
+                if (steady >= 2 && text.ends_with('>')) || steady >= 8 {
                     return;
                 }
             } else {

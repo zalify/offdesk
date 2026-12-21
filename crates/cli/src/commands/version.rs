@@ -302,12 +302,12 @@ mod tests {
 
     #[test]
     fn update_prints_one_step_per_part_that_is_behind() {
-        let nodes = [node("a", "mini", Some("999.0.0"), false), node("b", "macbook-pro", None, true)];
-        let plan = update_plan(Some(&hub("0.22.0", Some("999.0.0"), true)), Some(&nodes), Some("999.0.0")).join("\n");
+        let nodes = [node("a", "mini", Some("9999.0.0"), false), node("b", "macbook-pro", None, true)];
+        let plan = update_plan(Some(&hub("0.22.0", Some("9999.0.0"), true)), Some(&nodes), Some("9999.0.0")).join("\n");
         assert!(plan.starts_with("Nothing is changed"), "{plan}");
         assert!(plan.contains("--cli-only"), "{plan}");
-        assert!(plan.contains("hub 0.22.0 → 999.0.0"), "{plan}");
-        assert!(plan.contains("node macbook-pro <0.23 → 999.0.0"), "{plan}");
+        assert!(plan.contains("hub 0.22.0 → 9999.0.0"), "{plan}");
+        assert!(plan.contains("node macbook-pro <0.23 → 9999.0.0"), "{plan}");
         assert!(!plan.contains("node mini"), "{plan}");
     }
 
@@ -322,8 +322,8 @@ mod tests {
     fn the_notice_is_quiet_when_nothing_is_behind() {
         assert_eq!(notice_line(&hub(CLI_VERSION, Some(CLI_VERSION), false)), None);
         assert_eq!(notice_line(&hub(CLI_VERSION, None, false)), None);
-        let line = notice_line(&hub("0.21.4", Some("999.0.0"), true)).unwrap();
-        assert!(line.starts_with("offdesk 999.0.0 is out"), "{line}");
+        let line = notice_line(&hub("0.21.4", Some("9999.0.0"), true)).unwrap();
+        assert!(line.starts_with("offdesk 9999.0.0 is out"), "{line}");
         assert!(line.ends_with("the hub is 0.21.4 too"), "{line}");
     }
 

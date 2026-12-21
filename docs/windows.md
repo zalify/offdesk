@@ -28,14 +28,14 @@ Options are environment variables, set before the line:
 | `$env:OFFDESK_VERSION = "v2026.1222.0"` | a specific Hub release |
 | `$env:OFFDESK_INSTALL_DIR = "D:\tools\offdesk"` | somewhere else |
 | `$env:OFFDESK_NO_SERVICE = "1"` | the binaries only; start nothing |
-| `$env:OFFDESK_HUB_URL = "…"; $env:OFFDESK_TOKEN = "…"` | join a hub elsewhere: install the node, register this PC, keep the node running |
+| `$env:OFFDESK_JOIN_URL = "…"; $env:OFFDESK_JOIN_TOKEN = "…"` | join a hub elsewhere: install the node, register this PC, keep the node running |
 
 Downloaded and run as a file, the same options are parameters:
 `.\install.ps1 -Only node -HubUrl https://… -Token …`.
 
 The first time the hub listens on the network, Windows Defender Firewall asks
-whether to allow it on private networks. Allow it for phones on the same LAN;
-the encrypted pairing through Offdesk Cloud works either way.
+whether to allow it on private networks. Allow it, or phones on the same LAN
+can't reach the hub.
 
 ## Update
 
@@ -69,6 +69,14 @@ native installer and `codex.cmd` from npm are both found), in
 
 ## Not yet on Windows
 
+- Offdesk Cloud's managed connection (reaching the hub from outside the LAN
+  without a tunnel of your own) is macOS and Linux only for now; a Windows hub
+  is reached on the LAN or through your own tunnel or VPN.
+- One Offdesk per PC: the tasks are named `\Offdesk\offdesk-hub` and
+  `\Offdesk\offdesk-node` for the whole machine, so a second Windows account
+  on the same PC can't install its own.
+- An agent's whole command line (prompt included) has to fit Windows' limit
+  of 32,767 characters; a longer prompt than that doesn't start.
 - The desktop app on Windows is still a client only: it does not bundle the
   hub and node as it does on macOS. Use the PowerShell line for a hub.
 - Codex's `notify` hook is not passed when a Codex terminal is woken from

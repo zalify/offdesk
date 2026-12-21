@@ -123,11 +123,15 @@ jobs:
           foreach ($name in 'offdesk', 'offdesk-node', 'offdesk-hub') {
             Copy-Item "target/debug/$name.exe" (Join-Path $release "$name-windows-x64.exe")
           }
-          $server = Start-Process python -ArgumentList '-m', 'http.server', '4380', '--directory', (Join-Path $env:RUNNER_TEMP 'release/..') -PassThru -WindowStyle Hidden
+          # Only the release folder, only on loopback ($RUNNER_TEMP holds checkout's credentials)
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '4380', '--bind', '127.0.0.1', '--directory', (Join-Path $env:RUNNER_TEMP 'release') -PassThru -WindowStyle Hidden
           Start-Sleep 2
-          $env:OFFDESK_DOWNLOAD_BASE = 'http://127.0.0.1:4380/release'
+          $env:OFFDESK_DOWNLOAD_BASE = 'http://127.0.0.1:4380'
           $env:OFFDESK_VERSION = 'v0.0.1'
-          ./site/public/install.ps1
+          try {
+          # Windows PowerShell 5.1, the one every Windows has
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./site/public/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'install.ps1 failed' }
           $bin = Join-Path $env:LOCALAPPDATA 'offdesk\bin'
           & (Join-Path $bin 'offdesk.exe') --version
           schtasks /Query /TN 'Offdesk\offdesk-hub'
@@ -140,7 +144,9 @@ jobs:
           if (-not $up) { throw 'the hub did not answer on 127.0.0.1:4317' }
           schtasks /Query /TN 'Offdesk\offdesk-node'
           if ($LASTEXITCODE -ne 0) { throw 'the node task is not registered' }
-          Stop-Process $server
+          } finally {
+            Stop-Process $server -ErrorAction SilentlyContinue
+          }
 
   native-check:
     needs: changes

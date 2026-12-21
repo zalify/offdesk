@@ -326,7 +326,7 @@ impl HeadlessActor {
     }
 
     fn build_command(&self, prompt: &str) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(&self.binary);
+        let mut cmd = crate::agent_launch::agent_command(&self.binary);
         cmd.current_dir(&self.cwd)
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_ENTRYPOINT")

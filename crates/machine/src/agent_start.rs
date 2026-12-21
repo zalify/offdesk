@@ -329,9 +329,8 @@ fn known_tools() -> Tools {
     TOOLS.lock().unwrap().clone().unwrap_or_default()
 }
 
-fn find_tools() -> Tools {
-    let mut found = shell_lookup();
-    // The service's own PATH and the usual install places, for what the shell missed
+/// The service's own PATH and the usual install places.
+pub(crate) fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
@@ -351,6 +350,36 @@ fn find_tools() -> Tools {
             dirs.push(local.join("offdesk").join("bin"));
         }
     }
+    dirs
+}
+
+/// Where `name` (offdesk, claude, codex, agy, node) is: where the last probe
+/// found it, else the first of `search_dirs` that has it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn locate(name: &str) -> Option<PathBuf> {
+    let tools = known_tools();
+    let known = match name {
+        "offdesk" => tools.cli.clone(),
+        "claude" | "codex" | "agy" => tools
+            .agents
+            .iter()
+            .find(|(agent, _, _)| {
+                name == match agent {
+                    RunAgent::Claude => "claude",
+                    RunAgent::Antigravity => "agy",
+                    _ => "codex",
+                }
+            })
+            .map(|(_, path, _)| path.clone()),
+        _ => None,
+    };
+    known.or_else(|| find_in(name, &search_dirs()))
+}
+
+fn find_tools() -> Tools {
+    let mut found = shell_lookup();
+    // The service's own PATH and the usual install places, for what the shell missed
+    let dirs = search_dirs();
     for name in ["offdesk", "claude", "codex", "agy"] {
         if found.iter().any(|(n, _)| n == name) {
             continue;

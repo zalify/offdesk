@@ -1989,6 +1989,8 @@ async fn handle_hub_message(
                         let tid_write = terminal_id.clone();
                         let cmd_with_cr = format!("{cmd}\r");
                         let _ = tokio::task::spawn_blocking(move || {
+                            #[cfg(windows)]
+                            pty_write.wait_for_shell_prompt(&tid_write, Duration::from_secs(30));
                             if let Err(err) =
                                 pty_write.write_to_terminal(&tid_write, cmd_with_cr.as_bytes())
                             {
