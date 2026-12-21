@@ -156,11 +156,17 @@ export interface OdkActionState {
 /** The desktop main column: the live terminal, or the chat built from its transcript. */
 export type ThreadMainView = "terminal" | "chat";
 
+/**
+ * A plain shell (New Terminal, no agent) is always its terminal. An agent
+ * conversation shows its chat unless switched to the terminal.
+ */
 export function resolveThreadMainView(
   views: Readonly<Record<string, ThreadMainView>>,
-  threadId: string | null | undefined,
+  thread: { id: string; agentKind?: string | null } | null | undefined,
 ): ThreadMainView {
-  return (threadId ? views[threadId] : undefined) ?? "terminal";
+  if (!thread) return "chat";
+  if (thread.agentKind === "terminal") return "terminal";
+  return views[thread.id] ?? "chat";
 }
 
 export interface OdkUiState {
@@ -171,9 +177,8 @@ export interface OdkUiState {
   stageMaximized: boolean;
   selectedAgentId: string | null;
   /**
-   * What the desktop main column shows for each conversation. Missing means the
-   * terminal (OFF-194: the terminal is the main view, chat is one click away).
-   * Kept in memory only: the default is the terminal, so nothing is lost on reload.
+   * What the desktop main column shows for each agent conversation, when switched
+   * from the default chat (OFF-194). Kept in memory only.
    */
   threadMainViews: Record<string, ThreadMainView>;
   /** Terminals just created here: fit them to their pane once they first paint. */
@@ -377,7 +382,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
 
   setThreadMainView: (threadId, view) =>
     set((state) =>
-      resolveThreadMainView(state.threadMainViews, threadId) === view
+      (state.threadMainViews[threadId] ?? "chat") === view
         ? state
         : { threadMainViews: { ...state.threadMainViews, [threadId]: view } },
     ),

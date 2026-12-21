@@ -37,17 +37,21 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
     expect(useOdkUiStore.getState().phoneDockHiders).toBe(0);
   });
 
-  it("shows the terminal as each conversation's main view until it is switched (OFF-194)", () => {
+  it("opens agent conversations as chat and plain shells as their terminal (OFF-194)", () => {
     const store = useOdkUiStore.getState();
-    expect(resolveThreadMainView(store.threadMainViews, "t1")).toBe("terminal");
-    expect(resolveThreadMainView(store.threadMainViews, null)).toBe("terminal");
-    store.setThreadMainView("t1", "chat");
+    const agent1 = { id: "t1", agentKind: "claude" };
+    const agent2 = { id: "t2", agentKind: "codex" };
+    const shell = { id: "s1", agentKind: "terminal" };
+    expect(resolveThreadMainView(store.threadMainViews, agent1)).toBe("chat");
+    expect(resolveThreadMainView(store.threadMainViews, shell)).toBe("terminal");
+    expect(resolveThreadMainView(store.threadMainViews, null)).toBe("chat");
+    store.setThreadMainView("t1", "terminal");
     const views = useOdkUiStore.getState().threadMainViews;
-    expect(resolveThreadMainView(views, "t1")).toBe("chat");
+    expect(resolveThreadMainView(views, agent1)).toBe("terminal");
     // Each conversation keeps its own view
-    expect(resolveThreadMainView(views, "t2")).toBe("terminal");
+    expect(resolveThreadMainView(views, agent2)).toBe("chat");
     // Setting the current value again changes nothing
-    store.setThreadMainView("t2", "terminal");
+    store.setThreadMainView("t2", "chat");
     expect(useOdkUiStore.getState().threadMainViews).toBe(views);
   });
 

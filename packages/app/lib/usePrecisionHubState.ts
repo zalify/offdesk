@@ -1705,10 +1705,8 @@ export function usePrecisionHubState({
             }
           : prev,
       );
-      const ui = useOdkUiStore.getState();
-      ui.setThreadMainView(term.id, "terminal");
       // A new shell starts at the Hub default size; size it to its pane once painted
-      ui.requestFitOnOpen(term.id);
+      useOdkUiStore.getState().requestFitOnOpen(term.id);
       setActiveThreadId(term.id);
     },
     [protectSessionRecord, setActiveThreadId, setHubSnapshot, taskRefStore],

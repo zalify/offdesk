@@ -50,9 +50,10 @@ export interface PrecisionLiveChatHeaderProps {
   derivedChip?: React.ReactNode;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
-   * When set, the header shows a 终端 / 对话 switch instead of the open-terminal button.
+   * When set, the header shows a 终端 / 对话 switch instead of the open-terminal button;
+   * a plain shell ("terminal-only") has no chat, so it shows neither.
    */
-  mainView?: "terminal" | "chat";
+  mainView?: "terminal" | "chat" | "terminal-only";
   onSelectMainView?: (view: "terminal" | "chat") => void;
 }
 
@@ -435,7 +436,7 @@ export function PrecisionLiveChatHeader({
               </Button>
             ) : null}
 
-            {activeThread && mainView && onSelectMainView ? (
+            {mainView === "terminal-only" ? null : activeThread && mainView && onSelectMainView ? (
               <SegmentedControl
                 size="sm"
                 aria-label={isZh ? "主区域显示" : "Main view"}

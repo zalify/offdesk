@@ -2603,7 +2603,7 @@ export function PrecisionLiveBridge({
     (thread: LocalAgentTaskRecord | null) =>
       isDesktopFormFactor &&
       threadHasTerminal(thread) &&
-      resolveThreadMainView(threadMainViews, thread?.id) === "terminal",
+      resolveThreadMainView(threadMainViews, thread) === "terminal",
     [isDesktopFormFactor, threadHasTerminal, threadMainViews],
   );
 
@@ -2732,9 +2732,11 @@ export function PrecisionLiveBridge({
             derivedChip={derivedChip}
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
-                ? showTerminalMain
-                  ? "terminal"
-                  : "chat"
+                ? activeThread?.agentKind === "terminal"
+                  ? "terminal-only"
+                  : showTerminalMain
+                    ? "terminal"
+                    : "chat"
                 : undefined
             }
             onSelectMainView={(view) => {
