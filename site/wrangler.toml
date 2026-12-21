@@ -5,7 +5,6 @@
 # answers a few paths itself: /apk, /mac and friends, which redirect to the
 # newest build (GitHub's /releases/latest is whichever release was newest,
 # usually the hub's), and the release mirror under /updates and /download.
-# Paths that match a static file never reach the script.
 #
 # `wrangler deploy` creates the Worker on first run, so nothing has to be
 # created in the dashboard beforehand. The R2 bucket below does have to
@@ -18,6 +17,9 @@ compatibility_date = "2026-09-01"
 [assets]
 directory = "./dist"
 binding = "ASSETS"
+# Every request reaches worker.js first, so offdesk.dev's pages (static
+# files too) can redirect to offdesk.so; everything else ends in ASSETS.
+run_worker_first = true
 
 # Release files and update metadata copied from GitHub, so that places where
 # github.com is unreliable (mainland China) can still update. See the mirror
