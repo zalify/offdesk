@@ -171,6 +171,9 @@ export function PrecisionAgentWorkspace({
   ): "working" | "waiting" | "idle" => {
     const live = agent.sessionStatuses?.[rec.id];
     if (live) return live;
+    if (rec.id === agent.terminalId && agent.sleepState === "waking") {
+      return "working";
+    }
     if (rec.status === "in-review") return "waiting";
     return "idle";
   };
@@ -304,7 +307,10 @@ export function PrecisionAgentWorkspace({
                       ? "wa"
                       : agent.status === "offline"
                         ? "offline"
-                        : "ok"
+                        : agent.sleepState === "hibernated" ||
+                            agent.sleepState === "hibernating"
+                          ? "idle"
+                          : "ok"
                 }
                 className="mr-1"
               />
@@ -516,6 +522,9 @@ export function PrecisionAgentWorkspace({
                       const taskRef = agent.sessionTaskRefs?.[rec.id];
                       const liveStatus = resolveLiveStatus(rec);
                       const isWaiting = liveStatus === "waiting";
+                      const isWakingPrimary =
+                        rec.id === agent.terminalId &&
+                        agent.sleepState === "waking";
                       return (
                         <UnstyledAction
                           key={rec.id}
@@ -532,6 +541,15 @@ export function PrecisionAgentWorkspace({
                                 <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-foreground">
                                   {cleanConversationTitle(rec.title) || rec.ref}
                                 </span>
+                                {isWakingPrimary ? (
+                                  <Badge
+                                    variant="info"
+                                    size="sm"
+                                    data-testid={`agent-session-waking-${rec.id}`}
+                                  >
+                                    {isZh ? "唤醒中" : "Waking"}
+                                  </Badge>
+                                ) : null}
                                 {isWaiting ? (
                                   <Badge variant="warning" size="sm">
                                     {isZh ? "等待决策" : "Needs decision"}
@@ -598,6 +616,11 @@ export function PrecisionAgentWorkspace({
                     <div className="flex flex-col gap-1">
                       {historyThreads.map((rec) => {
                         const taskRef = agent.sessionTaskRefs?.[rec.id];
+                        const isSleepingPrimary =
+                          rec.id === agent.terminalId &&
+                          agent.machineOnline !== false &&
+                          (agent.sleepState === "hibernated" ||
+                            agent.sleepState === "hibernating");
                         return (
                           <UnstyledAction
                             key={rec.id}
@@ -612,6 +635,15 @@ export function PrecisionAgentWorkspace({
                                   <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-foreground">
                                     {cleanConversationTitle(rec.title) || rec.ref}
                                   </span>
+                                  {isSleepingPrimary ? (
+                                    <Badge
+                                      variant="secondary"
+                                      size="sm"
+                                      data-testid={`agent-session-sleeping-${rec.id}`}
+                                    >
+                                      {isZh ? "休眠" : "Sleeping"}
+                                    </Badge>
+                                  ) : null}
                                   {taskRef ? (
                                     <Badge variant="outline" size="sm">
                                       {taskRef}

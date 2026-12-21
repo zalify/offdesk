@@ -66,11 +66,21 @@ export function mergeAgentSessionLinks(
   hubSessions?: readonly BotSessionLink[],
 ): BotSessionLink[] {
   const byTerminal = new Map<string, BotSessionLink>();
-  for (const link of hubSessions ?? []) {
-    if (link.terminal_id) {
-      byTerminal.set(link.terminal_id, link);
+  if (Array.isArray(hubSessions)) {
+    // Hub authoritatively owns 1:N session membership (and excludes destroyed
+    // terminals). Do not merge stale localStorage entries or resurrect a
+    // destroyed primary terminal on top of the Hub's list.
+    for (const link of hubSessions) {
+      if (link.terminal_id) {
+        byTerminal.set(link.terminal_id, link);
+      }
     }
+    return Array.from(byTerminal.values()).sort(
+      (a, b) => (b.created_at || 0) - (a.created_at || 0),
+    );
   }
+
+  // Legacy Hub fallback (no `bot.sessions` field): use localStorage + primary terminal.
   for (const link of getLocalAgentSessions(botId)) {
     if (link.terminal_id && !byTerminal.has(link.terminal_id)) {
       byTerminal.set(link.terminal_id, link);

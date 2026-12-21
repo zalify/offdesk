@@ -15,6 +15,7 @@ import {
 import {
   bindCloudTaskToLocalSession,
   createLocalSessionRecord,
+  isTerminalBackedThread,
   promoteLocalSessionToCloud,
   resolveRelayStatus,
   seedDefaultLocalSessions,
@@ -186,5 +187,55 @@ describe("public brand SVG assets (Direction C2 Floating O)", () => {
     expect(svg).toContain(MARK_DESK_BAR);
     expect(svg).toContain(MARK_FLOATING_O);
     expect(svg).toContain("Offdesk");
+  });
+});
+
+describe("isTerminalBackedThread", () => {
+  it("routes hibernated Bots (absent from live terminals) to terminal prompt queue instead of legacy agent-sessions", () => {
+    const emptySnapshot = { terminals: [], agent_sessions: [] };
+    const hibernatedBot = {
+      terminal_id: "term-hib-agy",
+      archived_at: null,
+      sessions: [],
+    };
+    expect(
+      isTerminalBackedThread(
+        { id: "term-hib-agy", agentKind: "antigravity" },
+        emptySnapshot,
+        [hibernatedBot],
+      ),
+    ).toBe(true);
+    expect(
+      isTerminalBackedThread(
+        { id: "term-hib-agy", agentKind: "antigravity" },
+        null,
+        [hibernatedBot],
+      ),
+    ).toBe(true);
+  });
+
+  it("still routes explicit legacy agent_sessions to hubChat.sendMessage", () => {
+    expect(
+      isTerminalBackedThread(
+        { id: "legacy-acp-1", agentKind: "claude" },
+        {
+          terminals: [],
+          agent_sessions: [
+            {
+              id: "legacy-acp-1",
+              machine_id: "m1",
+              agent_kind: "claude",
+              cwd: "/repo",
+              title: "ACP",
+              status: "idle",
+              auto_run: true,
+              last_event_seq: 1,
+              created_at_ms: 1_000,
+            },
+          ],
+        },
+        [],
+      ),
+    ).toBe(false);
   });
 });

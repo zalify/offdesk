@@ -611,6 +611,12 @@ impl MachineManager {
                 let bot = crate::db::terminal_bots::find_bot_for_terminal(&db, user_id, terminal_id)
                     .ok()
                     .flatten()?;
+                // Only the Bot's primary terminal owns `bot.agent_session_ref` and `bot.sleep_state`;
+                // parallel sub-sessions in `terminal_bot_sessions` must NEVER inherit the primary
+                // session's transcript when their own terminal is offline/gone.
+                if bot.terminal_id != terminal_id {
+                    return None;
+                }
                 let session_hibernated = crate::db::terminal_sessions::is_hibernated(&db, terminal_id)
                     .unwrap_or(false);
                 if !session_hibernated
