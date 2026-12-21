@@ -184,6 +184,30 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("forbids hand-rolled tinted banners (text beside actions squeezes on phones)", () => {
+    const violations: string[] = [];
+    // A tinted, bordered box laid out as `justify-between` (text left, buttons right) is a
+    // banner: on a phone its text collapses into a narrow column. Use <NoticeBanner>, whose
+    // actions wrap onto their own row, with <NoticeBannerAction> buttons.
+    const className = /className=["'`]([^"'`]*)["'`]/g;
+    const tinted = /\bbg-(?:danger|brand|success|warning|destructive|amber-\d+)\//;
+    for (const file of ALL_GUARDED_FILES) {
+      const src: string = fs.readFileSync(file.fullPath, "utf8");
+      for (const m of src.matchAll(className)) {
+        const cls = m[1];
+        if (
+          /\bjustify-between\b/.test(cls) &&
+          /\brounded-(?:md|lg|xl)\b/.test(cls) &&
+          /\bborder\b/.test(cls) &&
+          tinted.test(cls)
+        ) {
+          violations.push(`${file.label}: "${cls}"`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("forbids legacy Primitives imports across all web components and routes", () => {
     const violations: string[] = [];
     const legacyPrimitivesImport = /Primitives\.(web|css)/;

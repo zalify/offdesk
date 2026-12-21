@@ -80,6 +80,17 @@ export type OdkStageTab =
   | "files"
   | "terminal";
 
+/**
+ * A tapped banner / inline action: running, or how its last run ended. Kept here (not
+ * in the button's own state) so it survives the banner re-rendering or remounting, and
+ * any view showing the same action (list row, detail panel) shows the same state.
+ */
+export interface OdkActionState {
+  status: "running" | "done" | "failed";
+  at: number;
+  error?: string;
+}
+
 export interface OdkUiState {
   // ── Navigation, Stage & Scope ─────────────────────────────────────────
   activeNav: OdkPrimaryNav;
@@ -111,6 +122,8 @@ export interface OdkUiState {
    * conversation is one of them.
    */
   subtaskGroupsExpanded: Record<string, boolean>;
+  /** Tapped actions by key, e.g. "task-ai:retry-save:<taskId>" (see `runTrackedAction`). */
+  actionStates: Record<string, OdkActionState>;
 
   // ── Global Dialogs & Overlays ─────────────────────────────────────────
   newChatOpen: boolean;
@@ -145,6 +158,12 @@ export interface OdkUiState {
     next: string | ((prev: string) => string),
   ) => void;
   setSubtaskGroupExpanded: (parentId: string, expanded: boolean) => void;
+  /**
+   * Runs a tapped action under `key`: marks it running (a second tap while it runs is
+   * ignored), then done or failed. Its error is kept in the state, not thrown.
+   */
+  runTrackedAction: (key: string, run: () => unknown) => Promise<void>;
+  clearActionState: (key: string) => void;
 
   openNewChatDialog: (opts?: { asAgent?: boolean; cwd?: string | null }) => void;
   closeNewChatDialog: () => void;
@@ -183,6 +202,7 @@ function createInitialDataState() {
     focusedWorkItemNumber: null as number | null,
     composerDraftsByThread: {} as Record<string, string>,
     subtaskGroupsExpanded: {} as Record<string, boolean>,
+    actionStates: {} as Record<string, OdkActionState>,
     newChatOpen: false,
     newChatDefaultAgent: false,
     newChatDefaultCwd: null as string | null,
@@ -203,8 +223,33 @@ function createInitialDataState() {
  *   here so any view or event handler can dispatch cleanly without prop-drilling
  *   or re-rendering unrelated subtrees.
  */
-export const useOdkUiStore = create<OdkUiState>((set) => ({
+export const useOdkUiStore = create<OdkUiState>((set, get) => ({
   ...createInitialDataState(),
+
+  runTrackedAction: async (key, run) => {
+    if (get().actionStates[key]?.status === "running") return;
+    const mark = (next: OdkActionState) =>
+      set((state) => ({ actionStates: { ...state.actionStates, [key]: next } }));
+    mark({ status: "running", at: Date.now() });
+    try {
+      await run();
+      mark({ status: "done", at: Date.now() });
+    } catch (err) {
+      mark({
+        status: "failed",
+        at: Date.now(),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  clearActionState: (key) =>
+    set((state) => {
+      if (!(key in state.actionStates)) return state;
+      const next = { ...state.actionStates };
+      delete next[key];
+      return { actionStates: next };
+    }),
 
   setActiveNav: (nav) =>
     set((state) => (state.activeNav === nav ? state : { activeNav: nav })),
@@ -394,6 +439,7 @@ export const useOdkUiStore = create<OdkUiState>((set) => ({
       focusedTaskTarget: null,
       focusedWorkItemNumber: null,
       composerDraftsByThread: {},
+      actionStates: {},
       newChatOpen: false,
       newChatDefaultAgent: false,
       newChatDefaultCwd: null,

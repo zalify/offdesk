@@ -33,6 +33,8 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  NoticeBanner,
+  NoticeBannerAction,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -686,27 +688,27 @@ export function PrecisionAgentEditDialog({
       </DialogBody>
 
       {error ? (
-        <div
+        <NoticeBanner
           role="alert"
           data-testid="edit-agent-error"
-          className="mx-6 mb-2 flex items-start justify-between gap-2.5 rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-xs text-danger max-sm:mx-4"
-        >
-          <div className="flex min-w-0 items-start gap-2">
-            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-            <span className="break-words leading-relaxed">{error}</span>
-          </div>
-          {canForceRetry && !saving ? (
-            <Button
-              variant="outline"
-              size="xs"
-              className="shrink-0"
-              onClick={() => void handleSave(true)}
-              data-testid="edit-agent-force-switch-btn"
-            >
-              {isZh ? "强制立即切换" : "Force switch"}
-            </Button>
-          ) : null}
-        </div>
+          className="mx-6 mb-2 max-sm:mx-4"
+          tone="danger"
+          icon={<AlertTriangle size={14} className="text-danger" />}
+          title={<span className="break-words">{error}</span>}
+          actions={
+            canForceRetry && !saving ? (
+              <NoticeBannerAction
+                actionKey={`agent-edit:force-switch:${agent.id}`}
+                disableWhenDone={false}
+                runningLabel={isZh ? "切换中…" : "Switching…"}
+                onAction={() => handleSave(true)}
+                data-testid="edit-agent-force-switch-btn"
+              >
+                {isZh ? "强制立即切换" : "Force switch"}
+              </NoticeBannerAction>
+            ) : undefined
+          }
+        />
       ) : null}
 
       <DialogFooter>
@@ -1041,27 +1043,27 @@ export function PrecisionThreadRuntimeSwitchDialog({
       </DialogBody>
 
       {error ? (
-        <div
+        <NoticeBanner
           role="alert"
           data-testid="thread-runtime-switch-error"
-          className="mx-6 mb-2 flex items-start justify-between gap-2.5 rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-xs text-danger max-sm:mx-4"
-        >
-          <div className="flex min-w-0 items-start gap-2">
-            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-            <span className="break-words leading-relaxed">{error}</span>
-          </div>
-          {canForceRetry && !switching ? (
-            <Button
-              variant="outline"
-              size="xs"
-              className="shrink-0"
-              onClick={() => void handleConfirm(true)}
-              data-testid="thread-runtime-force-switch-btn"
-            >
-              {isZh ? "强制立即切换" : "Force switch"}
-            </Button>
-          ) : null}
-        </div>
+          className="mx-6 mb-2 max-sm:mx-4"
+          tone="danger"
+          icon={<AlertTriangle size={14} className="text-danger" />}
+          title={<span className="break-words">{error}</span>}
+          actions={
+            canForceRetry && !switching ? (
+              <NoticeBannerAction
+                actionKey={`thread-runtime:force-switch:${threadId}`}
+                disableWhenDone={false}
+                runningLabel={isZh ? "切换中…" : "Switching…"}
+                onAction={() => handleConfirm(true)}
+                data-testid="thread-runtime-force-switch-btn"
+              >
+                {isZh ? "强制立即切换" : "Force switch"}
+              </NoticeBannerAction>
+            ) : undefined
+          }
+        />
       ) : null}
 
       <DialogFooter>
