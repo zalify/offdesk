@@ -79,7 +79,10 @@ import {
 import { showNotice } from "@/lib/workspaceToast";
 import { CheckCircle2 } from "lucide-react";
 import { Button, NoticeBanner } from "@/components/odk-ui";
-import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
+import {
+  cleanConversationTitle,
+  resolveConversationAgent,
+} from "./PrecisionAgentIcon.web";
 
 import { putSoul } from "@/lib/botDossierApi";
 import {
@@ -558,6 +561,9 @@ export function PrecisionLiveBridge({
     answeredQuestionAt,
     questionErrorByMsgId,
     queuedByThread,
+    canRewindByThread,
+    recallingMessageIdByThread,
+    recallMessage,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,
     retryLastUnconfirmed,
@@ -1781,6 +1787,45 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  // 撤回: restart the agent on its session cut before the message and put the
+  // message's text back in the composer (ahead of anything already typed there).
+  const handleRecallMessage = useCallback(
+    async (
+      thread: LocalAgentTaskRecord | null,
+      message: TerminalTranscriptMessage,
+    ) => {
+      if (!thread) return;
+      const result = await recallMessage(thread, message);
+      if (!result) return;
+      if (!result.ok) {
+        showNotice(result.error, { tone: "error" });
+        return;
+      }
+      const draft = (composerDraftsByThread[thread.id] ?? "").trim();
+      setComposerValueForThread(
+        thread.id,
+        draft ? `${message.text}\n\n${draft}` : message.text,
+      );
+      showNotice(isZh ? "已撤回" : "Recalled");
+    },
+    [composerDraftsByThread, isZh, recallMessage, setComposerValueForThread],
+  );
+
+  // Only Claude Code and Codex sessions can be cut, on nodes that say they can
+  const canRecallIn = useCallback(
+    (thread: LocalAgentTaskRecord | null): boolean => {
+      if (!thread || !canRewindByThread[thread.id]) return false;
+      const agent = resolveConversationAgent({
+        agentKind:
+          hubSnapshot?.agent_runs?.find((r) => r.terminal_id === thread.id)
+            ?.agent || thread.agentKind,
+        title: thread.title,
+      });
+      return agent === "claude" || agent === "codex";
+    },
+    [canRewindByThread, hubSnapshot?.agent_runs],
+  );
+
   // Send model/effort switches and slash commands directly without clearing
   // whatever the user has already typed in the composer draft or mutating thread title.
   const handleRunControlCommand = useCallback(
@@ -2870,6 +2915,17 @@ export function PrecisionLiveBridge({
                     ? () => retryLastUnconfirmed(activeThread)
                     : undefined
                 }
+                onRecallMessage={
+                  canRecallIn(activeThread)
+                    ? (message) =>
+                        void handleRecallMessage(activeThread, message)
+                    : undefined
+                }
+                recallingMessageId={
+                  activeThread
+                    ? (recallingMessageIdByThread[activeThread.id] ?? null)
+                    : null
+                }
                 answeredQuestions={answeredQuestions}
                 answeredQuestionAt={answeredQuestionAt}
                 questionErrorByMsgId={questionErrorByMsgId}
@@ -2969,6 +3025,9 @@ export function PrecisionLiveBridge({
       effectiveMentionSpaceId,
       spaceNameById,
       retryLastUnconfirmed,
+      canRecallIn,
+      handleRecallMessage,
+      recallingMessageIdByThread,
       submitQuestions,
       nudgeQuestionConfirm,
       answerRequestErrorByRun,

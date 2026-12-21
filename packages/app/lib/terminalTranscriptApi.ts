@@ -58,6 +58,8 @@ export interface TerminalSessionViewResponse {
   queued_prompts: QueuedPromptInfo[];
   activity: SessionViewActivity;
   revision_ms: number;
+  /** The person's messages can be recalled (撤回) here; absent on older Hubs. */
+  can_rewind?: boolean;
 }
 
 export interface GetTerminalTranscriptOptions {
