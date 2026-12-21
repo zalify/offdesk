@@ -1,0 +1,255 @@
+name: Release mobile
+
+# The mobile line. Pushing a mobile-vX.Y.Z tag builds the phone apps from
+# that commit — the Android APKs and the iOS app, which also goes to
+# TestFlight — into one draft release. Once both are there it publishes it
+# (never as Latest: that is the Hub line's), copies the APKs to app-vX.Y.Z for
+# Android apps that do not read mobile-v releases (every Android app up to
+# 0.57.x), and copies both to offdesk.dev (/apk and the release listing the
+# Android updater and the iPhone notice read). The version is "version" in
+# packages/desktop/src-tauri/tauri.android.conf.json and tauri.ios.conf.json,
+# which Tauri merges over tauri.conf.json for those builds and which must
+# agree: a date version (YYYY.MMDD.N; `node scripts/release-line.mjs bump
+# mobile`); docs/releasing.md is the process around it. The desktop app is the
+# desktop line (release-desktop.yml), with its own version.
+#
+# Dispatch it with an existing mobile-vX.Y.Z tag to rebuild that tag's draft:
+# both, or one platform whose build failed (the other keeps the assets
+# already on the draft). A tag whose release is already published is refused.
+
+on:
+  push:
+    tags:
+      - "mobile-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing mobile-vX.Y.Z tag whose draft release to build"
+        required: true
+        type: string
+      components:
+        description: "What to build; the rest keep the assets already on the draft"
+        type: choice
+        options: [all, android, ios]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare the draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - name: Read the tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^mobile-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$tag' is not a mobile-vX.Y.Z release tag (the desktop app is desktop-vX.Y.Z, release-desktop.yml; the Hub is vX.Y.Z, release.yml)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # The workflow's own commit for the script, the tag's beside it for the
+      # version files and release notes. Fails when the tag does not exist.
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: tagged
+
+      # The Android and iOS overrides, both, and the Android version code
+      # (YYMMDDNN) beside it: a date version, YYYY.MMDD.N. The Android updater
+      # compares the version and the code with the installed app's, and
+      # TestFlight wants the version to go up.
+      - name: Check the tag matches tauri.android.conf.json and tauri.ios.conf.json
+        id: check
+        working-directory: tagged
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          out=$(node ../scripts/release-line.mjs prepare "$TAG")
+          echo "$out"
+          echo "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Create the draft release if missing
+        id: release
+        working-directory: tagged
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          NAME: ${{ steps.check.outputs.name }}
+        run: |
+          # The listing includes drafts, which /releases/tags/<tag> does not.
+          releases="$RUNNER_TEMP/releases.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases"
+          found=$(jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag) | {id, draft}]' "$releases")
+          case "$(jq length <<<"$found")" in
+            0)
+              # Updaters only ever move up: refuse a version at or below one
+              # this line already published (mobile-v, app-v, the retired
+              # shell-v, and the vX.Y.Z releases that held the apps).
+              node ../scripts/release-line.mjs check-order "$TAG" "$releases"
+              notes="$RUNNER_TEMP/notes.md"
+              node ../scripts/release-line.mjs notes "$TAG" > "$notes"
+              id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+                -f tag_name="$TAG" \
+                -f name="$NAME" \
+                -F body=@"$notes" \
+                -F draft=true \
+                -f make_latest=false \
+                --jq .id)
+              echo "Created the draft release $TAG ($id)."
+              ;;
+            1)
+              if [ "$(jq -r '.[0].draft' <<<"$found")" != true ]; then
+                echo "::error::$TAG is already published. Release a new version instead of rebuilding a published one."
+                exit 1
+              fi
+              id=$(jq -r '.[0].id' <<<"$found")
+              echo "Building into the existing draft release $TAG ($id)."
+              ;;
+            *)
+              echo "::error::More than one release is tagged $TAG; delete the extra drafts first."
+              exit 1
+              ;;
+          esac
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  # The two builds run in parallel, each uploading its assets into the draft.
+  android:
+    name: Android
+    needs: prepare
+    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'android' }}
+    uses: ./.github/workflows/mobile-android.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    permissions:
+      contents: write
+    secrets: inherit
+
+  ios:
+    name: iOS
+    needs: prepare
+    if: ${{ !inputs.components || inputs.components == 'all' || inputs.components == 'ios' }}
+    uses: ./.github/workflows/mobile-ios.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    permissions:
+      contents: write
+    secrets: inherit
+
+  publish:
+    name: Publish the release
+    needs: [prepare, android, ios]
+    # Builds left out of a dispatch are skipped; any that failed or were
+    # cancelled leave the release a draft.
+    if: >-
+      ${{ !cancelled()
+      && needs.prepare.result == 'success'
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # The draft must hold the three APKs and the .ipa before anyone can
+      # download it: a dispatch that rebuilt one platform relies on the other
+      # being there. It must hold no latest.json, so nothing a phone release
+      # does can move the desktop updater.
+      - name: Check both apps are on the draft
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+          node scripts/release-line.mjs check-assets "$TAG" "$RUNNER_TEMP/assets.json"
+
+      # Never Latest: that marker is the Hub line's, which the installer and
+      # GitHub's /releases/latest follow. The apps find this release by its
+      # tag and files (mobile-v, app-vX.Y.Z, offdesk.dev's /apk, …).
+      - name: Publish
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+  # The steps after publishing say when they run: by default a job is skipped
+  # when any job before it was, as the other platform is when one is rebuilt.
+  #
+  # Android apps up to 0.57.x read only shell-vX.Y.Z, app-vX.Y.Z and vX.Y.Z
+  # releases, never mobile-vX.Y.Z (and apps up to 0.56.x only the last two).
+  # So each mobile release gets a copy of its APKs as app-vX.Y.Z, the mobile
+  # version: published, never Latest. Delete this job once Android installs
+  # are on an app that reads mobile-vX.Y.Z (docs/releasing.md says when).
+  android-compat-release:
+    name: Copy the APKs to app-vX.Y.Z for older Android apps
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
+
+      - name: Publish app-v${{ needs.prepare.outputs.version }} with the same APKs
+        run: |
+          compat="app-v$VERSION"
+          dir="$RUNNER_TEMP/apks"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "offdesk-$VERSION-*.apk" --dir "$dir"
+          ls -l "$dir"
+          if gh release view "$compat" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$compat" "$dir"/*.apk --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$compat" "$dir"/*.apk \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$(git rev-parse HEAD)" \
+              --latest=false \
+              --title "Offdesk Android $VERSION (for Android apps up to 0.57)" \
+              --notes "This release exists only so Android apps up to 0.57.x, whose updater does not look for mobile-vX.Y.Z releases, can find this update. The full release is [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)."
+          fi
+
+  # Both releases go to offdesk.dev, then the listing the Android updater,
+  # the iPhone notice, the Hub and the installer read first
+  # (updates/releases.json) is written again with them. Without the
+  # CLOUDFLARE_API_TOKEN secret this warns and skips.
+  mirror:
+    name: Mirror the release to offdesk.dev
+    needs: [prepare, android-compat-release]
+    if: ${{ !cancelled() && needs.android-compat-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Copy the files and write the release listing
+        run: node scripts/mirror-release.mjs "$TAG" "app-v$VERSION" --updates

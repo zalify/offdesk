@@ -266,7 +266,7 @@ fetch_to() {
 }
 
 latest_version() {
-    # Newest vX.Y.Z tag. desktop-v* and app-v* ship the desktop and Android
+    # Newest vX.Y.Z tag. desktop-v*, mobile-v*, shell-v* and app-v* ship the
     # apps and carry no CLI or node binaries, so they are skipped. The
     # mirror's listing has GitHub's shape. With it in hand GitHub's only
     # confirms, quickly, that no newer release is out; without it GitHub's

@@ -15,6 +15,18 @@ describe("version order", () => {
     expect(compareVersions("0.24.0-rc.1", "0.24.0")).toBeLessThan(0);
     expect(compareVersions("0.24.0-rc.2", "0.24.0-rc.10")).toBeLessThan(0);
   });
+  it("puts the date versions (YYYY.MMDD.N) after every 0.x release, in date order", () => {
+    expect(compareVersions("2026.1221.0", "0.57.1")).toBeGreaterThan(0);
+    expect(compareVersions("2026.1221.0", "0.56.7")).toBeGreaterThan(0);
+    expect(compareVersions("2026.1221.1", "2026.1221.0")).toBeGreaterThan(0);
+    expect(compareVersions("2026.1221.10", "2026.1221.9")).toBeGreaterThan(0);
+    expect(compareVersions("2026.1222.0", "2026.1221.9")).toBeGreaterThan(0);
+    expect(compareVersions("2027.105.0", "2026.1231.5")).toBeGreaterThan(0);
+    expect(compareVersions("v2026.1221.0", "2026.1221.0")).toBe(0);
+    // By major.minor alone a date version compares by its day.
+    expect(compareMinor("2026.1221.3", "2026.1221.0")).toBe(0);
+    expect(compareMinor("2026.1221.0", "2026.1222.0")).toBeLessThan(0);
+  });
   it("claims nothing about things that are not versions", () => {
     expect(compareVersions("bundled", "0.23.0")).toBeNull();
     expect(compareMinor("bundled", "0.23.0")).toBeNull();
@@ -33,6 +45,13 @@ describe("plain scan before opening a hub (P01)", () => {
   });
   it("stops at a hub a minor version behind and says which", () => {
     expect(plainScanVerdict({ hub: "0.23.0", expected: "0.24.0" })).toEqual({ kind: "older", hub: "0.23.0", target: "0.24.0" });
+  });
+  it("across the move to date versions: a 2026 hub is never behind a 0.x app, a 0.x hub is behind a 2026 app", () => {
+    expect(plainScanVerdict({ hub: "2026.1221.0", expected: "0.56.7" })).toEqual({ kind: "open" });
+    expect(plainScanVerdict({ hub: "0.56.7", expected: "2026.1221.0" })).toEqual({ kind: "older", hub: "0.56.7", target: "2026.1221.0" });
+    // A second release of the same day is a patch; the day before is behind.
+    expect(plainScanVerdict({ hub: "2026.1221.0", expected: "2026.1221.1" })).toEqual({ kind: "open" });
+    expect(plainScanVerdict({ hub: "2026.1220.0", expected: "2026.1221.0" })).toEqual({ kind: "older", hub: "2026.1220.0", target: "2026.1221.0" });
   });
   it("lets a hub one patch behind through", () => {
     expect(plainScanVerdict({ hub: "0.23.0", expected: "0.23.1" })).toEqual({ kind: "open" });

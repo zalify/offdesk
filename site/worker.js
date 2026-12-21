@@ -1,11 +1,13 @@
 // offdesk.dev on Workers: the static site from ./dist, plus a few dynamic
-// paths that follow the newest release carrying a file. The apps are
-// released as `shell-vX.Y.Z` and the Hub alone as `vX.Y.Z`, each with its
-// own numbering (docs/releasing.md); from 0.23.0 to 0.56.1 one `vX.Y.Z` held
-// every component, and before that the apps had their own `app-v*` and
-// `desktop-v*` releases. `app-vX.Y.Z` is also a copy of a shell release's
-// APKs for older Android apps. So a release only counts when it has the file
-// asked for. Nothing static can follow that, so these resolve at request time.
+// paths that follow the newest release carrying a file. The desktop app is
+// released as `desktop-vX.Y.Z`, the phone apps as `mobile-vX.Y.Z` and the Hub
+// alone as `vX.Y.Z`, each with its own numbering (docs/releasing.md); 0.57.0
+// and 0.57.1 were `shell-vX.Y.Z` (desktop and phones together), from 0.23.0 to
+// 0.56.1 one `vX.Y.Z` held every component, and before that the apps had their
+// own `app-v*` and `desktop-v*` releases. `app-vX.Y.Z` is also a copy of a
+// mobile (or shell) release's APKs for older Android apps. So a release only
+// counts when it has the file asked for. Nothing static can follow that, so
+// these resolve at request time.
 //
 //   /apk            the arm64-v8a build, right for every phone made this decade
 //   /apk/universal  every ABI in one file, for the unsure
@@ -34,7 +36,7 @@
 const REPO = "zalify/offdesk";
 const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download`;
 const GITHUB_API_RELEASES = `https://api.github.com/repos/${REPO}/releases`;
-const APP_TAG = /^(?:app-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
+const APP_TAG = /^(?:app-|mobile-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
 const DESKTOP_TAG = /^(?:desktop-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
 const hasAsset = (release, test) => (release.assets ?? []).some((asset) => test(asset.name ?? ""));
 const isApk = (name) => name.endsWith(".apk");
@@ -48,8 +50,8 @@ const DESKTOP_FILES = {
 
 /** The newest release whose tag matches and that carries a wanted file, in a
  * GitHub releases listing, or null. At the same version the full release
- * (`shell-vX.Y.Z`, or `vX.Y.Z` up to 0.56.1) wins over its APK copy
- * (`app-vX.Y.Z`). */
+ * (`mobile-vX.Y.Z`, `shell-vX.Y.Z`, or `vX.Y.Z` up to 0.56.1) wins over its
+ * APK copy (`app-vX.Y.Z`). */
 function newestRelease(releases, tag, carries) {
   let best = null;
   for (const release of releases) {
