@@ -50,6 +50,15 @@ export interface TaskAiErrorRecord {
   taskId: string;
   message: string;
   at: number;
+  /**
+   * "save": the local AI finished, but writing its draft back to the task failed
+   * (usually the phone could not reach Cloud for a while). The draft is kept in
+   * `retrySave`, so trying again only re-sends it instead of running the AI again.
+   */
+  kind?: "analysis" | "save";
+  /** The title the AI wrote, shown while the draft waits to be saved. */
+  draftTitle?: string;
+  retrySave?: () => Promise<void>;
 }
 
 export function isPlaceholderAiTitle(title: string | null | undefined): boolean {
@@ -192,7 +201,11 @@ interface TaskAiEnrichStoreState {
   setEnriching: (taskId: string, entry: EnrichingTaskEntry | null) => void;
   recordRewrite: (record: TaskAiRewriteRecord) => void;
   clearRewrite: (taskId: string) => void;
-  recordError: (taskId: string, message: string) => void;
+  recordError: (
+    taskId: string,
+    message: string,
+    extra?: Pick<TaskAiErrorRecord, "kind" | "draftTitle" | "retrySave">,
+  ) => void;
   clearError: (taskId: string) => void;
 }
 
@@ -221,11 +234,11 @@ export const useTaskAiEnrichStore = create<TaskAiEnrichStoreState>((set) => ({
       delete next[taskId];
       return { rewriteMap: next };
     }),
-  recordError: (taskId, message) =>
+  recordError: (taskId, message, extra) =>
     set((state) => ({
       errorMap: {
         ...state.errorMap,
-        [taskId]: { taskId, message, at: Date.now() },
+        [taskId]: { taskId, message, at: Date.now(), ...extra },
       },
     })),
   clearError: (taskId) =>
@@ -252,8 +265,12 @@ export function clearTaskAiRewrite(taskId: string): void {
   useTaskAiEnrichStore.getState().clearRewrite(taskId);
 }
 
-export function recordTaskAiError(taskId: string, message: string): void {
-  useTaskAiEnrichStore.getState().recordError(taskId, message);
+export function recordTaskAiError(
+  taskId: string,
+  message: string,
+  extra?: Pick<TaskAiErrorRecord, "kind" | "draftTitle" | "retrySave">,
+): void {
+  useTaskAiEnrichStore.getState().recordError(taskId, message, extra);
 }
 
 export function clearTaskAiError(taskId: string): void {
@@ -348,6 +365,62 @@ export interface RunBackgroundTaskEnrichParams {
   onApplyEnriched: (result: TaskAiDraftOutput, mergedDescription: string) => Promise<void>;
 }
 
+/**
+ * Whether a failed write is worth sending again: the request never got an answer
+ * (timeout, dropped connection) or the server was briefly unavailable. A refusal
+ * (403, 404, 409…) is final.
+ */
+export function isRetryableWriteError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { isNetworkError?: unknown; status?: unknown; name?: unknown; message?: unknown };
+  if (e.isNetworkError === true) return true;
+  if (typeof e.status === "number" && e.status > 0) {
+    return e.status === 408 || e.status === 429 || e.status >= 500;
+  }
+  if (e.name === "TypeError" || e.name === "AbortError") return true;
+  const message = typeof e.message === "string" ? e.message.toLowerCase() : "";
+  return /timed out|timeout|network|failed to fetch|load failed/.test(message);
+}
+
+/**
+ * Waits between write-back attempts. With each try's own 20 s timeout, a write keeps
+ * trying for up to about 2 minutes before the draft is handed to the Retry button.
+ */
+export const TASK_AI_SAVE_RETRY_DELAYS_MS: readonly number[] = [1_500, 4_000, 10_000, 20_000];
+
+/**
+ * Sends `write` until it lands, retrying only errors worth retrying. The write must be
+ * idempotent: the task's fields are set to the draft's values, so sending it twice
+ * leaves the task as sending it once.
+ */
+export async function writeWithRetry(
+  write: () => Promise<void>,
+  options: {
+    delaysMs?: readonly number[];
+    sleep?: (ms: number) => Promise<void>;
+    onRetry?: (attempt: number, err: unknown) => void;
+  } = {},
+): Promise<void> {
+  const delays = options.delaysMs ?? TASK_AI_SAVE_RETRY_DELAYS_MS;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await write();
+      return;
+    } catch (err) {
+      if (attempt >= delays.length || !isRetryableWriteError(err)) throw err;
+      options.onRetry?.(attempt + 1, err);
+      await sleep(delays[attempt]);
+    }
+  }
+}
+
+// Poll often: the answer is ready as soon as the model is, and every poll is a small
+// request to the Hub. A few failed polls in a row (about 8 s) give up.
+const DRAFT_POLL_INTERVAL_MS = 1_000;
+const DRAFT_POLL_MAX_FAILURES = 8;
+
 async function executeDraftWithPolling(
   body: TaskAiDraftRequest,
 ): Promise<TaskAiDraftResponse> {
@@ -366,7 +439,7 @@ async function executeDraftWithPolling(
   const deadline = Date.now() + 72_000;
   let transientFailures = 0;
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 1800));
+    await new Promise((r) => setTimeout(r, DRAFT_POLL_INTERVAL_MS));
     try {
       const poll = await getTaskAiDraftJob(jobId);
       transientFailures = 0;
@@ -378,7 +451,7 @@ async function executeDraftWithPolling(
         return { ok: false, error: "AI draft job expired on Hub" };
       }
       transientFailures += 1;
-      if (transientFailures >= 5) {
+      if (transientFailures >= DRAFT_POLL_MAX_FAILURES) {
         throw err;
       }
     }
@@ -422,37 +495,41 @@ export async function runBackgroundTaskAiEnrich(
   try {
     const uploadedPaths: string[] = [];
 
-    // 1. Upload screenshots to the machine (for local AI Read / -i) AND attach
-    // them to the newly created task in parallel.
-    if (attachments.length > 0) {
-      await Promise.all(
+    // 1. Attach the screenshots to the task in the background: the analysis reads the
+    // copies on the machine, so it never waits on (or hangs with) the Cloud upload.
+    if (attachments.length > 0 && onUploadTaskAttachment) {
+      for (const file of attachments) {
+        void onUploadTaskAttachment(file).catch(() => {});
+      }
+    }
+
+    // 2. Upload the screenshots to the machine, for the local AI to read.
+    if (attachments.length > 0 && machineId) {
+      const saved = await Promise.all(
         attachments.map(async (file) => {
-          if (machineId) {
-            try {
-              const saved = await uploadToDirectory({
-                machineId,
-                destDir: ASSISTANT_UPLOAD_DIR,
-                file,
-                onConflict: "keep_both",
-                api: {
-                  uploadBegin,
-                  uploadChunk,
-                  uploadEnd,
-                  uploadAbort,
-                },
-              });
-              if (saved?.path) {
-                uploadedPaths.push(saved.path);
-              }
-            } catch {
-              // Best-effort machine upload
-            }
-          }
-          if (onUploadTaskAttachment) {
-            await onUploadTaskAttachment(file).catch(() => {});
+          try {
+            const result = await uploadToDirectory({
+              machineId,
+              destDir: ASSISTANT_UPLOAD_DIR,
+              file,
+              onConflict: "keep_both",
+              api: {
+                uploadBegin,
+                uploadChunk,
+                uploadEnd,
+                uploadAbort,
+              },
+            });
+            return result?.path ?? null;
+          } catch {
+            // Best-effort machine upload
+            return null;
           }
         }),
       );
+      for (const path of saved) {
+        if (path) uploadedPaths.push(path);
+      }
     }
 
     setTaskEnrichingState(taskId, {
@@ -515,17 +592,51 @@ export async function runBackgroundTaskAiEnrich(
       finalDescription += `\n\n---\n> **${origLabel}**：${rawNoteCombined.replace(/\n+/g, " ")}`;
     }
 
-    await onApplyEnriched(draft, finalDescription);
-    clearTaskAiError(taskId);
-    recordTaskAiRewrite({
-      taskId,
-      originalTitle,
-      originalNotes,
-      suggestedBotId: draft.suggested_bot_id,
-      suggestedBotReason: draft.suggested_bot_reason,
-      engine: res.engine,
-      at: Date.now(),
-    });
+    const saveDraft = async (): Promise<void> => {
+      await writeWithRetry(() => onApplyEnriched(draft, finalDescription));
+      clearTaskAiError(taskId);
+      recordTaskAiRewrite({
+        taskId,
+        originalTitle,
+        originalNotes,
+        suggestedBotId: draft.suggested_bot_id,
+        suggestedBotReason: draft.suggested_bot_reason,
+        engine: res.engine,
+        at: Date.now(),
+      });
+    };
+    const recordSaveError = (err: unknown) => {
+      recordTaskAiError(
+        taskId,
+        err instanceof Error ? err.message : "Saving the AI draft failed",
+        {
+          kind: "save",
+          draftTitle: draft.title,
+          retrySave: async () => {
+            clearTaskAiError(taskId);
+            setTaskEnrichingState(taskId, {
+              taskId,
+              startedAt: Date.now(),
+              originalTitle,
+              phase: "saving",
+              hasImages,
+            });
+            try {
+              await saveDraft();
+            } catch (retryErr) {
+              recordSaveError(retryErr);
+            } finally {
+              setTaskEnrichingState(taskId, null);
+            }
+          },
+        },
+      );
+    };
+    try {
+      await saveDraft();
+    } catch (err) {
+      recordSaveError(err);
+    }
   } catch (err) {
     recordTaskAiError(
       taskId,

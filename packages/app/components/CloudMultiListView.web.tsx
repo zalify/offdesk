@@ -2130,12 +2130,26 @@ export function CloudMultiListView({
             ) : aiErrorMap[task.id] ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs">
                 <div className="min-w-0 flex-1 text-danger">
-                  {isZh
-                    ? `本机 PM AI 分析失败：${aiErrorMap[task.id].message}`
-                    : `Local PM AI failed: ${aiErrorMap[task.id].message}`}
+                  {aiErrorMap[task.id].kind === "save"
+                    ? isZh
+                      ? `本机 PM AI 已写好「${aiErrorMap[task.id].draftTitle ?? ""}」，但保存到任务失败：${aiErrorMap[task.id].message}`
+                      : `Local PM AI wrote “${aiErrorMap[task.id].draftTitle ?? ""}” but saving it failed: ${aiErrorMap[task.id].message}`
+                    : isZh
+                      ? `本机 PM AI 分析失败：${aiErrorMap[task.id].message}`
+                      : `Local PM AI failed: ${aiErrorMap[task.id].message}`}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {onRetryTaskAiEnrich ? (
+                  {aiErrorMap[task.id].retrySave ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void aiErrorMap[task.id].retrySave?.()}
+                    >
+                      <RotateCcw size={11} />
+                      <span>{isZh ? "重试保存" : "Retry save"}</span>
+                    </Button>
+                  ) : onRetryTaskAiEnrich ? (
                     <Button
                       type="button"
                       variant="outline"
