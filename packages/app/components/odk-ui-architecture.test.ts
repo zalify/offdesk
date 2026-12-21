@@ -147,6 +147,17 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("renders HTML through odk-ui HtmlContent, not an inline dangerouslySetInnerHTML object (React 19 resets the DOM on every render)", () => {
+    const violations: string[] = [];
+    for (const file of ALL_GUARDED_FILES) {
+      const src: string = fs.readFileSync(file.fullPath, "utf8");
+      if (/dangerouslySetInnerHTML=\{\{/.test(src)) {
+        violations.push(file.label);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("forbids bare self-closing <SelectValue /> (Base UI renders raw value/UUID without explicit label)", () => {
     const violations: string[] = [];
     const bareSelectValue = /<SelectValue\b[^>]*\/>/g;

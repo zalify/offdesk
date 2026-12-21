@@ -104,6 +104,7 @@ import {
   SegmentedControlItem,
   Textarea,
   UnstyledAction,
+  HtmlContent,
 } from "@/components/odk-ui";
 
 export type ArtifactsWorkspaceMode = "notes" | "docs" | "tables";
@@ -1222,9 +1223,9 @@ export function PrecisionDocsCanvasWorkspace({
           }}
         />
       ) : (
-        <div
+        <HtmlContent
           className="coss-chat-prose"
-          dangerouslySetInnerHTML={{ __html: previewHtml }}
+          html={previewHtml}
         />
       )}
       {cloudCanvasRefs.map((ref) => (

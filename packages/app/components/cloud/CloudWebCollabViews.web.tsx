@@ -59,6 +59,7 @@ import {
   Spinner,
   Switch,
   Textarea,
+  HtmlContent,
 } from "@/components/odk-ui";
 
 const CONNECT_CODE_RE = /^[A-F0-9]{12}$/;
@@ -533,10 +534,10 @@ export function CloudWebDocDetailView({
                   </div>
                 </form>
               ) : html ? (
-                <div
+                <HtmlContent
                   className={PROSE_CLASS}
                   onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
-                  dangerouslySetInnerHTML={{ __html: html }}
+                  html={html}
                 />
               ) : (
                 <p className="m-0 text-sm text-muted-foreground">
@@ -574,12 +575,10 @@ export function CloudWebDocDetailView({
                           {c.via === "mcp" && <Badge variant="outline" size="sm">MCP</Badge>}
                           <span className="text-[11px] text-muted-foreground">{formatDateTime(c.createdAt, isZh)}</span>
                         </div>
-                        <div
+                        <HtmlContent
                           className={`${PROSE_CLASS} mt-1 text-sm`}
                           onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
-                          dangerouslySetInnerHTML={{
-                            __html: renderSafeMarkdownHtml(c.body),
-                          }}
+                          html={renderSafeMarkdownHtml(c.body)}
                         />
                       </div>
                     </div>
@@ -880,10 +879,10 @@ export function CloudWebTopicDetailView({
             </CardFrameHeader>
             {overviewHtml && (
               <CardPanel className="p-5">
-                <div
+                <HtmlContent
                   className={PROSE_CLASS}
                   onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
-                  dangerouslySetInnerHTML={{ __html: overviewHtml }}
+                  html={overviewHtml}
                 />
               </CardPanel>
             )}

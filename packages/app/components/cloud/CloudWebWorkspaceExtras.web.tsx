@@ -42,6 +42,7 @@ import {
   SegmentedControl,
   SegmentedControlItem,
   Skeleton,
+  HtmlContent,
 } from "@/components/odk-ui";
 
 const PROSE_CLASS =
@@ -232,10 +233,10 @@ export function CloudWebReportsView({
                   </Button>
                   {isOpen && bodyHtml && (
                     <div className="mt-3 border-t border-border pt-3">
-                      <div
+                      <HtmlContent
                         className={PROSE_CLASS}
                         onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
-                        dangerouslySetInnerHTML={{ __html: bodyHtml }}
+                        html={bodyHtml}
                       />
                     </div>
                   )}

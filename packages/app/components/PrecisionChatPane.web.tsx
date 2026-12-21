@@ -67,6 +67,7 @@ import {
   RadioGroup,
   StatusDot,
   UnstyledAction,
+  HtmlContent,
 } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
@@ -288,10 +289,10 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
   const media = useMemo(() => extractLocalMediaRefs(html), [html]);
   const files = React.useContext(ChatFileContext);
   const prose = (
-    <div
+    <HtmlContent
       className={cn("coss-chat-prose", className)}
       onClick={onClick}
-      dangerouslySetInnerHTML={{ __html: html }}
+      html={html}
     />
   );
   if (media.length === 0) return prose;

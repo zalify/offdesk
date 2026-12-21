@@ -43,6 +43,7 @@ import {
   TabsPanel,
   TabsTab,
   Textarea,
+  HtmlContent,
 } from "@/components/odk-ui";
 
 const PROSE_CLASS =
@@ -362,10 +363,10 @@ export function CloudWebDesignSystemDetailView({
 
               <TabsPanel value="guide">
                 {readmeHtml ? (
-                  <div
+                  <HtmlContent
                     className={PROSE_CLASS}
                     onClick={(e) => handleCloudWebMarkdownClick(e, onNavigate)}
-                    dangerouslySetInnerHTML={{ __html: readmeHtml }}
+                    html={readmeHtml}
                   />
                 ) : (
                   <p className="m-0 text-xs text-muted-foreground">{isZh ? "暂无规范文档。" : "No brand book README."}</p>
