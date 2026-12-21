@@ -2813,7 +2813,8 @@ mod unix_impl {
             // Test Composer paste + Enter + ack.
             writer.send_composer(b"echo COMPOSER_OK").unwrap();
             let mut got_ack = false;
-            for _ in 0..30 {
+            // Output frames come first; under a loaded parallel test run there can be many
+            for _ in 0..500 {
                 if let Ok(NativeAttachFrame::ComposerAck(ok)) = reader.read_frame() {
                     assert!(ok);
                     got_ack = true;
@@ -3164,11 +3165,11 @@ mod unix_impl {
             let _ = std::fs::remove_file(&marker);
             let _ = std::fs::remove_file(&detached_pid_file);
 
-            // Spawn a detached (setsid) sleep child that ignores SIGTERM (simulating
+            // Spawn a detached (setsid, through perl: macOS has no `setsid` command) sleep child that ignores SIGTERM (simulating
             // an orphaned MCP server) AND a trap-SIGTERM foreground command (simulating
             // agy flushing SQLite WAL cleanly on SIGTERM).
             let cmd = format!(
-                "setsid sh -c 'trap \"\" TERM; echo $$ > {}; sleep 60' >/dev/null 2>&1 </dev/null &\n\
+                "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'trap \"\" TERM; echo $$ > {}; sleep 60' >/dev/null 2>&1 </dev/null &\n\
                  sh -c 'trap \"echo CLEAN > {}; exit 0\" TERM; echo READY_GRACEFUL; while true; do sleep 1; done'\n",
                 detached_pid_file.display(),
                 marker.display()
@@ -3226,9 +3227,11 @@ mod unix_impl {
             // Simulate an older running pty-daemon that accepts Ping / ListSessions /
             // DestroySession, but immediately drops the socket (EOF) when it sees an
             // unknown `destroy_session_graceful` op.
+            // Short: macOS's per-user temp dir plus a full UUID passes the 104-byte limit of a
+            // unix socket path.
             let sock = std::env::temp_dir().join(format!(
-                "offdesk-legacy-daemon-{}.sock",
-                uuid::Uuid::new_v4()
+                "odk-legacy-{}.sock",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
             ));
             let _ = std::fs::remove_file(&sock);
             let listener = UnixListener::bind(&sock).unwrap();
