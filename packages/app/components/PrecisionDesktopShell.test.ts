@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { I18nProvider, translate } from "@/lib/i18n";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
   createLocalTaskRefStore,
   createMemoryStorage,
@@ -852,5 +853,63 @@ describe("resolveScopedActiveThread", () => {
       lastResolvedThread: alexThread,
     });
     expect(fallback?.id).toBe(webmuxThread.id);
+  });
+
+  it("renders top Pinned Sessions bar only when pinnedThreadIds has matching threads", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-webmux",
+      title: "webmux 开发 · New chat",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-alex",
+      title: "Alex · Audit",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+
+    useOdkUiStore.getState().resetUiStore();
+    const emptyHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          agents: [alexAgent],
+        }),
+      }),
+    );
+    expect(emptyHtml).not.toContain('data-testid="precision-pinned-threads-bar"');
+
+    useOdkUiStore.getState().togglePinThread("term-webmux");
+    useOdkUiStore.getState().togglePinThread("term-alex");
+    expect(useOdkUiStore.getState().pinnedThreadIds).toEqual([
+      "term-webmux",
+      "term-alex",
+    ]);
+    const pinnedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          agents: [alexAgent],
+          pinnedThreadIds: useOdkUiStore.getState().pinnedThreadIds,
+        }),
+      }),
+    );
+    expect(pinnedHtml).toContain('data-testid="precision-pinned-threads-bar"');
+    expect(pinnedHtml).toContain('data-testid="pinned-thread-tab-term-webmux"');
+    expect(pinnedHtml).toContain('data-testid="pinned-thread-tab-term-alex"');
+    expect(pinnedHtml).toContain('data-testid="pinned-thread-unpin-term-alex"');
+    useOdkUiStore.getState().unpinThread("term-webmux");
+    expect(useOdkUiStore.getState().pinnedThreadIds).toEqual(["term-alex"]);
+    useOdkUiStore.getState().resetUiStore();
   });
 });

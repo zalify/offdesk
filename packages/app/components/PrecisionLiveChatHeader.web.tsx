@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ArrowLeftRight, GitBranch, PanelRight, Pencil, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { ArrowLeftRight, GitBranch, PanelRight, Pencil, Pin, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { canBranch } from "@/lib/threadForks";
@@ -40,6 +40,10 @@ export interface PrecisionLiveChatHeaderProps {
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   /** 支线对话: branch this conversation into a side chat nested under it. */
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** Whether the active conversation is pinned to the top quick-switch bar. */
+  isPinned?: boolean;
+  /** Pin or unpin the active conversation on the top quick-switch bar. */
+  onTogglePinThread?: (record: LocalAgentTaskRecord) => void;
   /** `⑂ 派生 N`: the conversations started from this one. */
   derivedChip?: React.ReactNode;
 }
@@ -68,6 +72,8 @@ export function PrecisionLiveChatHeader({
   onHandoffThread,
   onSwitchThreadRuntime,
   onBranchThread,
+  isPinned = false,
+  onTogglePinThread,
   derivedChip,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
@@ -305,6 +311,41 @@ export function PrecisionLiveChatHeader({
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
             {derivedChip}
+
+            {activeThread && onTogglePinThread ? (
+              <IconButton
+                variant={isPinned ? "secondary" : "ghost"}
+                size="icon-sm"
+                data-testid="precision-header-pin-btn"
+                aria-pressed={isPinned}
+                aria-label={
+                  isPinned
+                    ? isZh
+                      ? "取消顶部固定"
+                      : "Unpin from top bar"
+                    : isZh
+                      ? "固定到顶部栏"
+                      : "Pin to top bar"
+                }
+                title={
+                  isPinned
+                    ? isZh
+                      ? "取消顶部固定"
+                      : "Unpin from top bar"
+                    : isZh
+                      ? "固定到顶部栏，随时一键切换"
+                      : "Pin to top bar for quick switching"
+                }
+                onClick={() => onTogglePinThread(activeThread)}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <Pin
+                  size={14}
+                  strokeWidth={1.85}
+                  className={isPinned ? "text-brand" : undefined}
+                />
+              </IconButton>
+            ) : null}
 
             {activeThread && onBranchThread && canBranch(activeThread) ? (
               <Button

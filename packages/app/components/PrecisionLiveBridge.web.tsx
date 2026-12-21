@@ -106,7 +106,12 @@ import {
   registerInAppCloudLinkDispatcher,
   type CloudDeepLinkTarget,
 } from "@/lib/cloudDeepLinks";
-import { useOdkUiStore } from "@/lib/odkUiStore";
+import {
+  parsePinnedThreadsSetting,
+  PINNED_THREADS_SETTING,
+  setPinnedThreadsPersistence,
+  useOdkUiStore,
+} from "@/lib/odkUiStore";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
   CloudApiError,
@@ -298,6 +303,10 @@ export function PrecisionLiveBridge({
   // Client UI state & unified dispatchers live in Zustand (`useOdkUiStore`)
   const activeThreadId = useOdkUiStore((s) => s.activeThreadId);
   const setActiveThreadId = useOdkUiStore((s) => s.setActiveThreadId);
+  const pinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
+  const unpinThread = useOdkUiStore((s) => s.unpinThread);
+  const hydratePinnedThreadIds = useOdkUiStore((s) => s.hydratePinnedThreadIds);
   const newChatOpen = useOdkUiStore((s) => s.newChatOpen);
   const newChatDefaultAgent = useOdkUiStore((s) => s.newChatDefaultAgent);
   const newChatDefaultCwd = useOdkUiStore((s) => s.newChatDefaultCwd);
@@ -779,6 +788,40 @@ export function PrecisionLiveBridge({
     () => workspaceLogos.enrichSpacesWithLogos(rawUnifiedSpaces),
     [rawUnifiedSpaces, workspaceLogos],
   );
+  // Sync pinned top-bar sessions with Hub settings so pins follow the user across devices.
+  useEffect(() => {
+    if (!hubConnected) {
+      setPinnedThreadsPersistence(null);
+      return;
+    }
+    setPinnedThreadsPersistence((ids) => {
+      void updateSettings({
+        [PINNED_THREADS_SETTING]: JSON.stringify(ids),
+      }).catch(() => {});
+    });
+    let cancelled = false;
+    void getSettings()
+      .then((res) => {
+        if (cancelled) return;
+        const raw = res?.settings?.[PINNED_THREADS_SETTING];
+        if (raw !== undefined) {
+          hydratePinnedThreadIds(parsePinnedThreadsSetting(raw));
+        } else {
+          const local = useOdkUiStore.getState().pinnedThreadIds;
+          if (local.length > 0) {
+            void updateSettings({
+              [PINNED_THREADS_SETTING]: JSON.stringify(local),
+            }).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      setPinnedThreadsPersistence(null);
+    };
+  }, [hubConnected, hydratePinnedThreadIds]);
+
   // The org's name: on Cloud when the org is a Cloud org, otherwise in the Hub
   useEffect(() => {
     if (!hubConnected) return;
@@ -991,13 +1034,20 @@ export function PrecisionLiveBridge({
 
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
+      unpinThread(record.id);
       deleteThread(record, {
         activeThreadId,
         fallbackMachineId: primaryMachine?.id,
         clearThreadTranscript,
       });
     },
-    [activeThreadId, clearThreadTranscript, deleteThread, primaryMachine?.id],
+    [
+      activeThreadId,
+      clearThreadTranscript,
+      deleteThread,
+      primaryMachine?.id,
+      unpinThread,
+    ],
   );
 
   const spaceNameById = useMemo(() => {
@@ -2568,6 +2618,10 @@ export function PrecisionLiveBridge({
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
+            isPinned={
+              Boolean(activeThread) && pinnedThreadIds.includes(activeThread!.id)
+            }
+            onTogglePinThread={(record) => togglePinThread(record.id)}
             derivedChip={derivedChip}
             onBranchThread={(record) => {
               void handleBranchThread(record).catch((err) =>

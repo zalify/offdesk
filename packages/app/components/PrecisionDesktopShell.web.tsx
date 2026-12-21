@@ -7,7 +7,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, X } from "lucide-react";
+import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, Pin, X } from "lucide-react";
 import type {
   BotSleepState,
   LocalAgentTaskRecord,
@@ -50,9 +50,11 @@ import {
   Badge,
   Button,
   IconButton,
+  StatusDot,
   Tabs,
   TabsList,
   TabsTab,
+  UnstyledAction,
 } from "@/components/odk-ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
@@ -375,6 +377,8 @@ export interface PrecisionDesktopShellProps {
   /** Controlled active thread id or ODK ref. */
   activeThreadId?: string | null;
   defaultThreadId?: string | null;
+  /** Optional controlled pinned thread IDs (defaults to `useOdkUiStore`). */
+  pinnedThreadIds?: readonly string[];
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a conversation from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
@@ -521,6 +525,7 @@ export function PrecisionDesktopShell({
   defaultStageOpen = false,
   activeThreadId: controlledThreadId,
   defaultThreadId = null,
+  pinnedThreadIds: controlledPinnedThreadIds,
   onSelectThread,
   onDeleteThread,
   onRenameThread,
@@ -696,6 +701,9 @@ export function PrecisionDesktopShell({
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
+  const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const pinnedThreadIds = controlledPinnedThreadIds ?? storePinnedThreadIds;
+  const unpinThread = useOdkUiStore((s) => s.unpinThread);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
   >("workspace");
@@ -748,6 +756,17 @@ export function PrecisionDesktopShell({
     () => sortActiveThreads(providedThreads ?? storeSnapshot),
     [providedThreads, storeSnapshot],
   );
+
+  const pinnedThreads = useMemo(() => {
+    if (pinnedThreadIds.length === 0) return [];
+    const byId = new Map(sortedThreads.map((t) => [t.id, t] as const));
+    const list: LocalAgentTaskRecord[] = [];
+    for (const id of pinnedThreadIds) {
+      const rec = byId.get(id);
+      if (rec) list.push(rec);
+    }
+    return list;
+  }, [pinnedThreadIds, sortedThreads]);
 
   const agentByTerminalId = useMemo(() => {
     const map = new Map<string, PrecisionAgentMember>();
@@ -1091,6 +1110,36 @@ export function PrecisionDesktopShell({
     [agentByTerminalId, controlledThreadId, onSelectThread, setSelectedAgentId],
   );
 
+  const handleOpenPinnedThread = useCallback(
+    (record: LocalAgentTaskRecord) => {
+      const owner = agentByTerminalId.get(record.id);
+      if (owner) {
+        setSelectedAgentId(owner.id);
+        setAgentViewMode("thread");
+        if (controlledNav === undefined) {
+          setInternalState((prev) => ({
+            ...prev,
+            activeNav: "bots",
+            activeThreadId: record.id,
+          }));
+        } else {
+          onSelectNav?.("bots");
+        }
+        onSelectThread?.(record);
+      } else {
+        handleSelectThread(record);
+      }
+    },
+    [
+      agentByTerminalId,
+      controlledNav,
+      handleSelectThread,
+      onSelectNav,
+      onSelectThread,
+      setSelectedAgentId,
+    ],
+  );
+
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       if (onDeleteThread) {
@@ -1247,6 +1296,73 @@ export function PrecisionDesktopShell({
         className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
+        {pinnedThreads.length > 0 ? (
+          <div
+            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/80 bg-surface/90 px-3 py-1.5"
+            data-testid="precision-pinned-threads-bar"
+            style={noDragRegionStyle}
+          >
+            <Pin
+              size={12}
+              strokeWidth={1.9}
+              className="shrink-0 text-foreground-muted"
+              aria-hidden="true"
+            />
+            {pinnedThreads.map((rec) => {
+              const isCurrent =
+                (activeNav === "chat" ||
+                  (activeNav === "bots" && agentViewMode === "thread")) &&
+                activeThread?.id === rec.id;
+              const owner = agentByTerminalId.get(rec.id);
+              const live = threadLiveActivityById?.get(rec.id);
+              const dotTone =
+                live?.state === "waiting"
+                  ? "wa"
+                  : live?.state === "working"
+                    ? "run"
+                    : live?.state === "error"
+                      ? "err"
+                      : "idle";
+              const clean = cleanConversationTitle(rec.title) || rec.ref;
+              const label =
+                owner && !clean.startsWith(owner.name)
+                  ? `${owner.name} · ${clean}`
+                  : clean;
+              return (
+                <div
+                  key={rec.id}
+                  data-testid={`pinned-thread-tab-${rec.id}`}
+                  className={cn(
+                    "group/pin flex max-w-[200px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                    isCurrent
+                      ? "border-brand/40 bg-brand/10 font-medium text-foreground"
+                      : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  <UnstyledAction
+                    onClick={() => handleOpenPinnedThread(rec)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    title={label}
+                  >
+                    <StatusDot tone={dotTone} size="xs" />
+                    <span className="truncate">{label}</span>
+                  </UnstyledAction>
+                  <UnstyledAction
+                    onClick={() => unpinThread(rec.id)}
+                    aria-label={
+                      isZh ? `取消固定 ${label}` : `Unpin ${label}`
+                    }
+                    title={isZh ? "取消固定" : "Unpin"}
+                    data-testid={`pinned-thread-unpin-${rec.id}`}
+                    className="flex size-4 shrink-0 items-center justify-center rounded text-foreground-muted opacity-60 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover/pin:opacity-100"
+                  >
+                    <X size={11} strokeWidth={2} />
+                  </UnstyledAction>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         {activeNav === "bots" &&
         agentViewMode === "office" &&
         scopedAgents.length > 0 &&
