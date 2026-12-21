@@ -44,6 +44,18 @@ pub fn resolve_direct_binary(
 }
 
 pub(crate) fn find_binary(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let pathext = std::env::var("PATHEXT").ok();
+        let path = std::env::var_os("PATH");
+        let npm = dirs::data_dir().map(|appdata| appdata.join("npm"));
+        let local = dirs::home_dir().map(|home| home.join(".local").join("bin"));
+        let extra = std::env::join_paths(npm.into_iter().chain(local)).ok();
+        return crate::agent_launch::find_program(name, path.as_deref(), pathext.as_deref())
+            .or_else(|| crate::agent_launch::find_program(name, extra.as_deref(), pathext.as_deref()))
+            .map(|p| p.to_string_lossy().into_owned());
+    }
+    #[allow(unreachable_code)]
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(name);

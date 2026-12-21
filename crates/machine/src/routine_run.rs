@@ -239,7 +239,8 @@ fn kill_group(pid: Option<u32>) {
     let _ = pid;
 }
 
-#[cfg(test)]
+// POSIX shells, modes and fake binaries throughout
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

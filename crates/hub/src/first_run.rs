@@ -388,14 +388,17 @@ fn node_service_install(node: &Path) -> Result<(), String> {
 fn find_node_binary() -> Option<PathBuf> {
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("offdesk-node")))
+        .and_then(|exe| {
+            exe.parent()
+                .map(|dir| dir.join(offdesk_protocol::release::exe_name("offdesk-node")))
+        })
         .filter(|path| path.is_file());
     if beside.is_some() {
         return beside;
     }
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
-            .map(|dir| dir.join("offdesk-node"))
+            .map(|dir| dir.join(offdesk_protocol::release::exe_name("offdesk-node")))
             .find(|candidate| candidate.is_file())
     })
 }
@@ -572,9 +575,19 @@ fn interface_addresses() -> Vec<(String, Ipv4Addr)> {
     found
 }
 
+/// Windows: the address the default route leaves from. Connecting a UDP
+/// socket sends nothing; it only has the OS pick the outgoing interface.
 #[cfg(not(unix))]
 fn interface_addresses() -> Vec<(String, Ipv4Addr)> {
-    Vec::new()
+    let local = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| socket.connect("192.0.2.1:9").map(|()| socket))
+        .and_then(|socket| socket.local_addr());
+    match local {
+        Ok(std::net::SocketAddr::V4(addr)) if !addr.ip().is_unspecified() => {
+            vec![("lan".to_string(), *addr.ip())]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Whether to open the sign-in link in a browser, which is only right when a
@@ -592,7 +605,7 @@ pub fn should_open_browser(no_open: bool) -> bool {
     if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
         return false;
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         return true;
     }
     std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -603,6 +616,10 @@ pub fn should_open_browser(no_open: bool) -> bool {
 pub fn open_in_browser(url: &str) {
     let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
+    } else if cfg!(windows) {
+        // `start` is a cmd builtin; the empty title keeps a quoted URL from
+        // being taken for one
+        ("cmd", &["/d", "/c", "start", ""])
     } else {
         ("xdg-open", &[])
     };

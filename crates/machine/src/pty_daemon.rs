@@ -17,7 +17,7 @@
 //! - Screen capture (`CaptureScreen`) reads `screen.contents()` from memory in
 //!   microseconds (zero `tmux capture-pane` subprocesses).
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod unix_impl {
     use alacritty_terminal::event::{Event as AlacEvent, EventListener};
     use alacritty_terminal::grid::Dimensions;
@@ -31,8 +31,14 @@ mod unix_impl {
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
     use std::io::{Read, Write};
+    // Windows 10 1803+ has AF_UNIX sockets too: the daemon speaks the same
+    // protocol over a socket file in the user's profile on every platform.
+    #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
+    #[cfg(windows)]
+    use uds_windows::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
@@ -941,7 +947,7 @@ mod unix_impl {
             }
             for pid in survivors {
                 if is_pid_alive(pid) {
-                    send_signal(pid, libc::SIGKILL);
+                    send_signal(pid, Sig::Kill);
                 }
             }
             if let Ok(mut child) = self.child.lock() {
@@ -1617,14 +1623,34 @@ mod unix_impl {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // Detach into its own session so restarting offdesk-node never kills the daemon.
+        #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
                 libc::setsid();
                 Ok(())
             });
         }
+        #[cfg(unix)]
         cmd.spawn()
             .map_err(|e| format!("spawn pty-daemon failed: {}", e))?;
+        // Windows: no console of its own, its own process group, and out of
+        // the job object a scheduled task runs the node in, so stopping or
+        // updating the node never takes the terminals down. A job that
+        // forbids breaking away refuses the spawn: retry inside it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+            cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+            if cmd.spawn().is_err() {
+                cmd.creation_flags(flags);
+                cmd.spawn()
+                    .map_err(|e| format!("spawn pty-daemon failed: {}", e))?;
+            }
+        }
 
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(50));
@@ -1931,16 +1957,51 @@ mod unix_impl {
         }
     }
 
-    fn send_signal(pid: u32, sig: libc::c_int) {
+    /// The two signals the daemon sends. Windows has no SIGTERM for console
+    /// programs: closing the pseudo console (dropping the master) already
+    /// sends them CTRL_CLOSE_EVENT, so `Term` is a no-op there and `Kill`
+    /// terminates the process.
+    #[derive(Clone, Copy)]
+    enum Sig {
+        Term,
+        Kill,
+    }
+
+    #[cfg(unix)]
+    impl Sig {
+        fn raw(self) -> libc::c_int {
+            match self {
+                Sig::Term => libc::SIGTERM,
+                Sig::Kill => libc::SIGKILL,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn send_signal(pid: u32, sig: Sig) {
         if pid <= 1 {
             return;
         }
         unsafe {
-            libc::kill(pid as libc::pid_t, sig);
+            libc::kill(pid as libc::pid_t, sig.raw());
         }
     }
 
-    fn send_pgid_signal(pgid: u32, sig: libc::c_int) {
+    #[cfg(windows)]
+    fn send_signal(pid: u32, sig: Sig) {
+        if pid <= 4 || matches!(sig, Sig::Term) || pid == std::process::id() {
+            return;
+        }
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[target]), true);
+        if let Some(process) = system.process(target) {
+            process.kill();
+        }
+    }
+
+    #[cfg(unix)]
+    fn send_pgid_signal(pgid: u32, sig: Sig) {
         if pgid <= 1 {
             return;
         }
@@ -1949,9 +2010,13 @@ mod unix_impl {
             return;
         }
         unsafe {
-            libc::kill(-(pgid as libc::pid_t), sig);
+            libc::kill(-(pgid as libc::pid_t), sig.raw());
         }
     }
+
+    /// Windows has no process groups to signal; the per-pid pass covers it.
+    #[cfg(windows)]
+    fn send_pgid_signal(_pgid: u32, _sig: Sig) {}
 
     #[cfg(target_os = "linux")]
     fn parse_proc_stat_fields(stat: &str) -> Option<(char, Option<u32>, u32, u64)> {
@@ -2026,12 +2091,23 @@ mod unix_impl {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     fn is_pid_alive(pid: u32) -> bool {
         if pid <= 1 {
             return false;
         }
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    fn is_pid_alive(pid: u32) -> bool {
+        if pid <= 4 {
+            return false;
+        }
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[target]), true);
+        system.process(target).is_some()
     }
 
     #[cfg(target_os = "linux")]
@@ -2224,12 +2300,12 @@ mod unix_impl {
     fn send_graceful_sigterm(shell_pid: Option<u32>, pids: &[u32]) {
         if let Some(spid) = shell_pid {
             if let Some(tpgid) = read_tpgid(spid) {
-                send_pgid_signal(tpgid, libc::SIGTERM);
+                send_pgid_signal(tpgid, Sig::Term);
             }
-            send_pgid_signal(spid, libc::SIGTERM);
+            send_pgid_signal(spid, Sig::Term);
         }
         for &pid in pids {
-            send_signal(pid, libc::SIGTERM);
+            send_signal(pid, Sig::Term);
         }
     }
 
@@ -2263,7 +2339,7 @@ mod unix_impl {
         }
         for pid in survivors {
             if is_pid_alive(pid) {
-                send_signal(pid, libc::SIGKILL);
+                send_signal(pid, Sig::Kill);
             }
         }
     }
@@ -2559,6 +2635,13 @@ mod unix_impl {
     }
 
     /// OS clock ticks per second (`USER_HZ`, typically 100 on Linux).
+    #[cfg(windows)]
+    pub fn cpu_ticks_per_second() -> u64 {
+        100
+    }
+
+    /// OS clock ticks per second (`USER_HZ`, typically 100 on Linux).
+    #[cfg(unix)]
     pub fn cpu_ticks_per_second() -> u64 {
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         if hz > 0 {
@@ -3487,10 +3570,10 @@ SwapPss:           10000 kB
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use unix_impl::*;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub mod non_unix_stub {
     use std::path::{Path, PathBuf};
 
@@ -3582,5 +3665,5 @@ pub mod non_unix_stub {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub use non_unix_stub::*;

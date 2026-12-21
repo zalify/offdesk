@@ -1,5 +1,5 @@
 //! Running an offdesk binary as a user service — a systemd user unit on Linux,
-//! a launchd agent on macOS.
+//! a launchd agent on macOS, a logon task in Task Scheduler on Windows.
 //!
 //! The agent has always had this; the hub needed it too, and there is nothing
 //! node-specific in "write a unit, enable it, start it". Each binary says who
@@ -155,6 +155,14 @@ fn unit_program_span(unit: &str) -> Option<(usize, usize, String)> {
 /// (arguments, environment, logs) as it was. None when it doesn't run `from`.
 pub fn replace_program(text: &str, from: &Path, to: &Path, macos: bool) -> Option<String> {
     let to = to.to_string_lossy();
+    if text.contains("<Task ") {
+        if task_program(text)? != from {
+            return None;
+        }
+        let start = text.find("<Command>")? + "<Command>".len();
+        let end = start + text[start..].find("</Command>")?;
+        return Some(format!("{}{}{}", &text[..start], xml_text(&to), &text[end..]));
+    }
     if macos {
         if plist_program(text)? != from {
             return None;
@@ -182,12 +190,28 @@ pub fn replace_program(text: &str, from: &Path, to: &Path, macos: bool) -> Optio
 
 /// The program an installed service runs, read from its service file.
 pub fn installed_program(spec: &ServiceSpec, home_dir: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(service_file_path(spec, &home_dir.to_string_lossy())).ok()?;
-    if cfg!(target_os = "macos") {
+    let text = read_service_file(Path::new(&service_file_path(spec, &home_dir.to_string_lossy())))?;
+    if cfg!(target_os = "windows") {
+        task_program(&text)
+    } else if cfg!(target_os = "macos") {
         plist_program(&text)
     } else {
         unit_program(&text)
     }
+}
+
+/// A service file's text: UTF-8, or UTF-16 with a byte order mark (the
+/// Windows task definitions `schtasks` reads).
+pub fn read_service_file(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if let Some(utf16) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = utf16
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Just enough of a spec to name an installed service: restart it, read its
@@ -557,9 +581,362 @@ mod platform {
     }
 }
 
+// ── Windows (Task Scheduler) ──────────────────────────────────────
+
+/// One argument quoted for `CommandLineToArgvW`: backslashes are literal
+/// unless they come before a quote.
+#[cfg(any(target_os = "windows", test))]
+pub fn windows_argument(value: &str) -> String {
+    if !value.is_empty() && !value.contains([' ', '\t', '"']) {
+        return value.to_string();
+    }
+    let mut quoted = String::from('"');
+    let mut backslashes = 0;
+    for c in value.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.push_str(&"\\".repeat(backslashes));
+                quoted.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.push_str(&"\\".repeat(backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
+/// The Task Scheduler definition: starts at logon and restarts after a
+/// failure, as `RunAtLoad`/`KeepAlive` and `Restart=always` do. No time limit,
+/// no battery rules, one instance.
+#[cfg(any(target_os = "windows", test))]
+pub fn render_windows_task(spec: &ServiceSpec, user: &str, home_dir: &str, exe_path: &str) -> String {
+    let args = spec
+        .args
+        .iter()
+        .map(|a| windows_argument(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{description}</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>{args}</Arguments>
+      <WorkingDirectory>{home_dir}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        description = xml_text(&spec.description),
+        user = xml_text(user),
+        exe = xml_text(exe_path),
+        args = xml_text(&args),
+        home_dir = xml_text(home_dir),
+    )
+}
+
+/// The program a Windows task definition runs.
+pub fn task_program(task: &str) -> Option<PathBuf> {
+    let start = task.find("<Command>")? + "<Command>".len();
+    let end = start + task[start..].find("</Command>")?;
+    Some(PathBuf::from(
+        task[start..end]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    ))
+}
+
+/// Where a Windows service writes its log: `%LOCALAPPDATA%\offdesk\logs`.
+pub fn windows_log_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("offdesk")
+        .join("logs")
+}
+
+/// A Windows binary started by its logon task gets a console of its own,
+/// which would sit open on the desktop. When this process is the only one on
+/// its console (no terminal started it) and writes to it, hide the console
+/// window and send stdout and stderr to
+/// `%LOCALAPPDATA%\offdesk\logs\<name>.log`. The console stays, hidden, so
+/// the programs this one starts share it instead of each opening a window.
+/// Run from a terminal, or with its output piped, nothing changes. Call it
+/// first thing in `main`.
+#[cfg(windows)]
+pub fn detach_service_console(name: &str) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetConsoleProcessList, GetConsoleWindow, GetStdHandle, SetStdHandle,
+        STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    let mut pids = [0u32; 4];
+    let mut mode = 0u32;
+    // SAFETY: plain Win32 queries; the buffer and out-pointer are valid.
+    let (attached, to_console) = unsafe {
+        (
+            GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32),
+            GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mut mode) != 0,
+        )
+    };
+    if attached != 1 || !to_console {
+        return;
+    }
+    let dir = windows_log_dir();
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(format!("{name}.log"));
+    // Keep one previous log, like a rotated launchd log
+    if fs::metadata(&path).is_ok_and(|m| m.len() > 20 * 1024 * 1024) {
+        let _ = fs::rename(&path, dir.join(format!("{name}.1.log")));
+    }
+    // SAFETY: hides this process's own console window.
+    unsafe {
+        let window = GetConsoleWindow();
+        if !window.is_null() {
+            ShowWindow(window, SW_HIDE);
+        }
+    }
+    let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(&path) else {
+        return;
+    };
+    let Ok(err) = file.try_clone() else {
+        return;
+    };
+    // SAFETY: the handles are leaked on purpose and live as long as the process.
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, file.into_raw_handle() as _);
+        SetStdHandle(STD_ERROR_HANDLE, err.into_raw_handle() as _);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn detach_service_console(_name: &str) {}
+
+/// Restarts the logon tasks `names` (`offdesk-hub`, `offdesk-node` …) two
+/// seconds from now, from a process outside this one: a task can't restart
+/// itself, since ending it ends whatever it started. The caller exits or is
+/// ended meanwhile.
+#[cfg(windows)]
+pub fn restart_later(names: &[&str]) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let mut script = String::from("timeout /t 2 /nobreak >nul");
+    for name in names {
+        script.push_str(&format!(
+            " & schtasks /End /TN \"Offdesk\\{name}\" >nul 2>&1 & schtasks /Run /TN \"Offdesk\\{name}\" >nul 2>&1"
+        ));
+    }
+    let spawn = |flags: u32| {
+        Command::new("cmd.exe")
+            .arg("/d")
+            .arg("/c")
+            .raw_arg(&script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(flags)
+            .spawn()
+    };
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    if spawn(flags | CREATE_BREAKAWAY_FROM_JOB).is_err() {
+        let _ = spawn(flags);
+    }
+}
+
+/// What every offdesk binary does first on Windows: give `HOME` a value
+/// (Windows has `USERPROFILE`; much of the code, and the agents it starts,
+/// read `HOME`), and, when `service` names it, detach from a console of its
+/// own ([`detach_service_console`]). Nothing on other platforms.
+pub fn platform_init(service: Option<&str>) {
+    #[cfg(windows)]
+    {
+        if std::env::var_os("HOME").is_none_or(|home| home.is_empty()) {
+            if let Some(home) = dirs::home_dir() {
+                std::env::set_var("HOME", home);
+            }
+        }
+        if let Some(name) = service {
+            detach_service_console(name);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = service;
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::*;
+
+    fn task_name(spec: &ServiceSpec) -> String {
+        format!("Offdesk\\{}", spec.name)
+    }
+
+    fn user() -> String {
+        match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+            (Ok(domain), Ok(name)) if !domain.is_empty() => format!("{domain}\\{name}"),
+            (_, Ok(name)) => name,
+            _ => String::new(),
+        }
+    }
+
+    fn task_path(spec: &ServiceSpec, _home_dir: &str) -> PathBuf {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from(_home_dir).join("AppData").join("Local"))
+            .join("offdesk")
+            .join("services")
+            .join(format!("{}.xml", spec.name))
+    }
+
+    pub fn service_file_path(spec: &ServiceSpec, home_dir: &str) -> String {
+        task_path(spec, home_dir).to_string_lossy().to_string()
+    }
+
+    fn schtasks(args: &[&str]) -> Result<std::process::Output, String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("schtasks")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("failed to run schtasks: {e}"))
+    }
+
+    fn schtasks_ok(args: &[&str]) -> Result<(), String> {
+        let out = schtasks(args)?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "schtasks {} failed: {}",
+                args.first().copied().unwrap_or_default(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+
+    fn register(spec: &ServiceSpec, file: &Path, task: &str) -> Result<(), String> {
+        let dir = file
+            .parent()
+            .ok_or_else(|| "cannot determine the services directory".to_string())?;
+        fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+        // schtasks reads the declared UTF-16 only with a byte order mark
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(task.encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(file, bytes).map_err(|e| format!("failed to write the task: {e}"))?;
+        let name = task_name(spec);
+        let _ = schtasks(&["/End", "/TN", &name]);
+        schtasks_ok(&["/Create", "/TN", &name, "/XML", &file.to_string_lossy(), "/F"])?;
+        schtasks_ok(&["/Run", "/TN", &name])
+    }
+
+    pub fn install(spec: &ServiceSpec) -> Result<(), String> {
+        let home_dir = home()?;
+        let task = render_windows_task(spec, &user(), &home_dir, &current_exe()?);
+        register(spec, &task_path(spec, &home_dir), &task)
+    }
+
+    pub fn uninstall(spec: &ServiceSpec) -> Result<(), String> {
+        let name = task_name(spec);
+        let _ = schtasks(&["/End", "/TN", &name]);
+        let _ = schtasks(&["/Delete", "/TN", &name, "/F"]);
+        let file = task_path(spec, &home()?);
+        if file.exists() {
+            fs::remove_file(&file).map_err(|e| format!("failed to remove the task: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn restart(spec: &ServiceSpec) -> Result<(), String> {
+        let name = task_name(spec);
+        if !schtasks(&["/Query", "/TN", &name])?.status.success() {
+            return Err(not_installed(spec));
+        }
+        let _ = schtasks(&["/End", "/TN", &name]);
+        schtasks_ok(&["/Run", "/TN", &name])
+    }
+
+    pub fn status(spec: &ServiceSpec) {
+        match schtasks(&["/Query", "/TN", &task_name(spec), "/V", "/FO", "LIST"]) {
+            Ok(out) if out.status.success() => print!("{}", String::from_utf8_lossy(&out.stdout)),
+            _ => eprintln!("{}", not_installed(spec)),
+        }
+    }
+
+    pub fn reload(spec: &ServiceSpec, file: &Path, _old: &str, new: &str) -> Result<(), String> {
+        register(spec, file, new)
+    }
+
+    /// `schtasks /Query /FO CSV /NH`: `"\Offdesk\offdesk-hub","N/A","Running"`.
+    /// The status is localized, but "Running" is the only one this needs and
+    /// the English word is what an English Windows prints; anything else is
+    /// read as not running.
+    pub fn running(spec: &ServiceSpec) -> Option<bool> {
+        let out = schtasks(&["/Query", "/TN", &task_name(spec), "/FO", "CSV", "/NH"]).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).contains("\"Running\""))
+    }
+
+    pub fn is_active(spec: &ServiceSpec) -> Option<String> {
+        let out = schtasks(&["/Query", "/TN", &task_name(spec)]).ok()?;
+        out.status.success().then(|| {
+            if running(spec) == Some(true) { "active" } else { "inactive" }.to_string()
+        })
+    }
+}
+
 // ── Anything else ─────────────────────────────────────────────────
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod platform {
     use super::*;
 
@@ -626,7 +1003,7 @@ pub fn repoint(
     to: &Path,
 ) -> Result<bool, String> {
     let file = PathBuf::from(service_file_path(spec, &home_dir.to_string_lossy()));
-    let Ok(old) = fs::read_to_string(&file) else {
+    let Some(old) = read_service_file(&file) else {
         return Ok(false);
     };
     let Some(new) = replace_program(&old, from, to, cfg!(target_os = "macos")) else {

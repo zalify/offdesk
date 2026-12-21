@@ -18,6 +18,19 @@ use crate::CliError;
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const INSTALL: &str = "curl -fsSL https://offdesk.so/install | sh -s --";
+
+/// The install line for one part (`cli`, `hub`, `node`): the shell script on
+/// macOS and Linux, the PowerShell one on Windows. Where the part runs on
+/// another machine, both, since this one can't tell what that machine is.
+fn install_line(part: &str, here: bool) -> String {
+    let sh = format!("{INSTALL} --{part}-only");
+    let ps = format!("$env:OFFDESK_ONLY=\"{part}\"; irm https://offdesk.so/install.ps1 | iex");
+    match (here, cfg!(windows)) {
+        (true, true) => ps,
+        (true, false) => sh,
+        (false, _) => format!("{sh}\n  on Windows (PowerShell): {ps}"),
+    }
+}
 const NOTICE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The notice runs after a command finished; it never holds the exit up longer.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -122,7 +135,8 @@ fn update_plan(hub: Option<&HubVersion>, nodes: Option<&[MachineVersion]>, lates
             None => format!(
                 "The hub is older than 0.23 and can't say what's newest. Update it first:\n  \
                  on a Mac running Offdesk Dev: menu bar › restart to update\n  \
-                 anywhere else: {INSTALL} --hub-only"
+                 anywhere else: {}",
+                install_line("hub", false)
             ),
         });
         return lines;
@@ -131,15 +145,19 @@ fn update_plan(hub: Option<&HubVersion>, nodes: Option<&[MachineVersion]>, lates
     let mut current = true;
     if let Some(latest) = cli_behind(Some(latest)) {
         current = false;
-        lines.push(format!("cli {CLI_VERSION} → {latest}, on this machine:\n  {INSTALL} --cli-only"));
+        lines.push(format!(
+            "cli {CLI_VERSION} → {latest}, on this machine:\n  {}",
+            install_line("cli", true)
+        ));
     }
     if let Some(hub) = hub.filter(|hub| hub.update_available) {
         current = false;
         lines.push(format!(
             "hub {} → {latest}, on the hub's machine:\n  \
              with Offdesk Dev: menu bar › restart to update (the hub comes with the app)\n  \
-             without it: {INSTALL} --hub-only",
-            hub.hub
+             without it: {}",
+            hub.hub,
+            install_line("hub", false)
         ));
     }
     for node in nodes.unwrap_or_default().iter().filter(|node| node.update_available) {
@@ -148,8 +166,9 @@ fn update_plan(hub: Option<&HubVersion>, nodes: Option<&[MachineVersion]>, lates
         lines.push(format!(
             "node {} {from} → {latest}, on that machine:\n  \
              with Offdesk Dev: open it and restart to update\n  \
-             without it: {INSTALL} --node-only",
-            node.name
+             without it: {}",
+            node.name,
+            install_line("node", false)
         ));
     }
     if current {

@@ -13,6 +13,7 @@ pub mod managed;
 pub mod orchestration;
 pub mod preview;
 pub mod prompt_queue;
+pub mod release;
 pub mod semver;
 pub mod service;
 pub mod task_ref;

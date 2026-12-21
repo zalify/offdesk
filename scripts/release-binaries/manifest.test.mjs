@@ -12,7 +12,9 @@ function release() {
     for (const target of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]) {
       fs.writeFileSync(path.join(dir, `${name}-${target}`), `${name} ${target}`);
     }
+    fs.writeFileSync(path.join(dir, `${name}-windows-x64.exe`), `${name} windows-x64`);
   }
+  fs.writeFileSync(path.join(dir, "Offdesk.Dev_0.57.0_x64-setup.exe"), "the desktop installer");
   fs.writeFileSync(path.join(dir, "Offdesk_universal.app.tar.gz"), "not a binary");
   return dir;
 }
@@ -25,7 +27,8 @@ test("signs the hash and size of every binary, for that release only", () => {
   const payload = JSON.parse(envelope.payload);
   assert.equal(payload.format, 1);
   assert.equal(payload.version, "0.57.0");
-  assert.equal(Object.keys(payload.assets).length, 12);
+  assert.equal(Object.keys(payload.assets).length, 15);
+  assert.equal(payload.assets["Offdesk.Dev_0.57.0_x64-setup.exe"], undefined);
   assert.equal(payload.assets["Offdesk_universal.app.tar.gz"], undefined);
   const bytes = fs.readFileSync(path.join(dir, "offdesk-hub-darwin-arm64"));
   assert.deepEqual(payload.assets["offdesk-hub-darwin-arm64"], { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length });

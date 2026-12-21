@@ -158,7 +158,7 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
           mkdir -p "$RUNNER_TEMP/bin"
-          jq -r '.[] | select(.name | test("^offdesk(-hub|-node)?-(darwin|linux)-(arm64|x64)$")) | "\(.id) \(.name)"' "$RUNNER_TEMP/assets.json" \
+          jq -r '.[] | select(.name | test("^offdesk(-hub|-node)?-((darwin|linux)-(arm64|x64)|windows-x64[.]exe)$")) | "\(.id) \(.name)"' "$RUNNER_TEMP/assets.json" \
             | while read -r id name; do
                 gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/bin/$name"
               done

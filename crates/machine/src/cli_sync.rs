@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::self_upgrade::{download_release_asset, extract_cli_semver, platform_target};
+use crate::self_upgrade::{download_release_asset, extract_cli_semver};
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -54,7 +54,7 @@ async fn sync(cli: &Path, node_version: &str) -> Result<Option<String>, String> 
         return Ok(None);
     }
 
-    let asset = format!("offdesk-{}", platform_target()?);
+    let asset = offdesk_protocol::release::asset("offdesk")?;
     let client = reqwest::Client::builder()
         .timeout(DOWNLOAD_TIMEOUT)
         .user_agent(concat!("offdesk-node/", env!("CARGO_PKG_VERSION")))
@@ -73,6 +73,7 @@ async fn sync(cli: &Path, node_version: &str) -> Result<Option<String>, String> 
     tokio::fs::write(&tmp, &bytes)
         .await
         .map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if let Err(e) =
@@ -88,7 +89,7 @@ async fn sync(cli: &Path, node_version: &str) -> Result<Option<String>, String> 
             "downloaded {asset} does not report v{node_version}"
         ));
     }
-    if let Err(e) = tokio::fs::rename(&tmp, cli).await {
+    if let Err(e) = offdesk_protocol::release::replace_binary(&tmp, cli) {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(format!("failed to replace {}: {e}", cli.display()));
     }
@@ -145,7 +146,8 @@ fn is_older(a: &str, b: &str) -> bool {
     matches!((parse(a), parse(b)), (Some(a), Some(b)) if a < b)
 }
 
-#[cfg(test)]
+// POSIX shells, modes and fake binaries throughout
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -172,16 +172,21 @@ pub fn tmux_socket() -> &'static str {
     tmux_naming().0
 }
 
-/// Whether this node should use the experimental pure-Rust persistent
-/// `pty-daemon` backend instead of `tmux` (`OFFDESK_PTY_BACKEND=native`).
+/// Whether this node uses the pure-Rust persistent `pty-daemon` backend
+/// instead of `tmux`: opt-in on Unix (`OFFDESK_PTY_BACKEND=native`), and
+/// always on Windows, which has no tmux (the daemon drives ConPTY there).
 pub fn use_native_pty_backend() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
     #[cfg(unix)]
     {
         std::env::var("OFFDESK_PTY_BACKEND")
             .map(|v| v.trim().eq_ignore_ascii_case("native"))
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
@@ -334,7 +339,7 @@ impl PtyManager {
         let resolved_cwd = resolve_cwd(cwd);
         let shell = detect_login_shell();
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             ensure_utf8_locale();
             let mut env = Vec::new();
@@ -486,13 +491,13 @@ impl PtyManager {
             .map_err(|e| format!("Lock poisoned: {}", e))?
             .remove(id);
         if removed.is_some() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let _ = crate::pty_daemon::destroy_session_graceful(id, 3_000);
             } else {
                 tmux_kill_session(id);
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             tmux_kill_session(id);
             self.resume_commands.lock().unwrap().remove(id);
             self.persist();
@@ -510,7 +515,7 @@ impl PtyManager {
     /// replay startup_command after terminal creation. Goes through
     /// `tmux send-keys`, so we don't need a long-lived PTY here.
     pub fn write_to_terminal(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             return crate::pty_daemon::write_input(id, data);
         }
@@ -561,7 +566,7 @@ impl PtyManager {
             return (false, None);
         }
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let cmd = crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -625,7 +630,7 @@ impl PtyManager {
                     }
                 }
                 let read = if crate::terminal_attention::supports_command(command) {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     let captured: Option<String> = if use_native_pty_backend() {
                         crate::pty_daemon::capture_screen(&id)
                     } else {
@@ -645,7 +650,7 @@ impl PtyManager {
                             .filter(|o| o.status.success())
                             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                     };
-                    #[cfg(not(unix))]
+                    #[cfg(not(any(unix, windows)))]
                     let captured: Option<String> = {
                         let target = format!("{}:0.0", tmux_session_name(&id));
                         tmux_cmd()
@@ -749,7 +754,7 @@ impl PtyManager {
         if !offdesk_protocol::validate_agent_keys(keys) {
             return Err("keys not allowed".to_string());
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let mut after_text = 0u64;
             for key in keys {
@@ -903,7 +908,7 @@ impl PtyManager {
     /// file (`agent_transcript.rs`): None when no agent there has one.
     /// The root process of each of this node's terminals (their agents are runs).
     pub fn pane_pids(&self) -> Vec<u32> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             return crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -941,7 +946,7 @@ impl PtyManager {
 
     /// The root process of a live terminal's pane.
     fn live_pane_pid(&self, id: &str) -> Option<u32> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             return crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -1140,14 +1145,14 @@ impl PtyManager {
         id: &str,
     ) -> Option<(crate::agent_transcript::Format, PathBuf)> {
         let pane_pid: Option<u32> = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let sessions = crate::pty_daemon::list_sessions();
                 sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
             } else {
                 self.tmux_pane_pid(id).ok()
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 self.tmux_pane_pid(id).ok()
             }
@@ -1186,14 +1191,14 @@ impl PtyManager {
         String,
     > {
         let pane_pid: Option<u32> = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let sessions = crate::pty_daemon::list_sessions();
                 sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
             } else {
                 self.tmux_pane_pid(id).ok()
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 self.tmux_pane_pid(id).ok()
             }
@@ -1308,7 +1313,7 @@ impl PtyManager {
     }
 
     pub fn list_terminals(&self) -> Vec<SessionInfo> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let live_sizes: HashMap<String, (u16, u16)> = crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -1334,7 +1339,7 @@ impl PtyManager {
     /// sees rich OSC titles the per-attach scanner can't. One subprocess per
     /// call; a tmux failure (server down) yields an empty map, never a panic.
     pub fn pane_infos(&self) -> HashMap<String, PaneInfo> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let mut panes = if use_native_pty_backend() {
             let host = current_hostname();
             crate::pty_daemon::list_sessions()
@@ -1378,7 +1383,7 @@ impl PtyManager {
                 _ => HashMap::new(),
             }
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let mut panes = {
             let output = tmux_cmd()
                 .args([
@@ -1899,7 +1904,7 @@ impl PtyManager {
         self.persist();
 
         // Graceful process-tree teardown (SIGTERM -> 3s wait -> SIGKILL stragglers).
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             if let Err(err) = crate::pty_daemon::destroy_session_graceful(id, 3_000) {
                 tracing::warn!("graceful destroy for hibernated terminal {id}: {err}");
@@ -1908,7 +1913,7 @@ impl PtyManager {
             crate::pty_daemon::graceful_teardown_process_tree(shell_pid, id, 3_000, None);
             tmux_kill_session(id);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         tmux_kill_session(id);
 
         Ok(HibernateOutcome {
@@ -1938,7 +1943,7 @@ impl PtyManager {
         ),
         String,
     > {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let sessions = crate::pty_daemon::try_list_sessions()
                 .map_err(|e| format!("pty_daemon_error: {e}"))?;
@@ -2133,7 +2138,7 @@ impl PtyManager {
             return None;
         }
         let (shell_pid, current_command, screen) = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let snap = crate::pty_daemon::try_list_sessions()
                     .ok()?
@@ -2156,7 +2161,7 @@ impl PtyManager {
                     .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
                 (pane.pid, pane.current_command.clone(), screen)
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 let panes = self.pane_infos();
                 let pane = panes.get(id)?;
@@ -2910,6 +2915,9 @@ fn utf8_locale(current: Option<&str>) -> String {
 /// reach a server that is already running. Fails harmlessly when no server
 /// is up yet; the one `new-session` starts inherits `set_term_env`'s LANG.
 fn ensure_utf8_locale() {
+    #[cfg(windows)]
+    return;
+    #[allow(unreachable_code)]
     let lang = utf8_locale(std::env::var("LANG").ok().as_deref());
     let _ = tmux_cmd()
         .args(["-L", tmux_socket(), "set-environment", "-g", "LANG", &lang])
@@ -3217,7 +3225,7 @@ fn persisted_terminal_ids_from(path: &std::path::Path) -> Option<std::collection
 /// missing sessions (like `SessionWatcher`) MUST use this so a transient RPC
 /// timeout or OOM stall never looks like "every terminal died".
 pub fn try_tmux_list_sessions() -> Result<Vec<String>, String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         return crate::pty_daemon::try_list_sessions().map(|sessions| {
             sessions
@@ -3350,7 +3358,7 @@ fn tmux_paste_text(target: &str, text: &str) -> Result<(), String> {
 /// Type one command line into a tmux session and press Enter. Literal
 /// send-keys (-l) so the text is never interpreted as key names.
 fn send_keys_line(id: &str, line: &str) {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         let mut payload = Vec::with_capacity(line.len() + 1);
         payload.extend_from_slice(line.as_bytes());
@@ -3475,7 +3483,7 @@ pub fn refresh_tmux_client_by_pid(pid: u32) {
 }
 
 pub fn tmux_resize_window(session_id: &str, cols: u16, rows: u16) {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         let _ = crate::pty_daemon::resize_session(session_id, cols, rows);
         return;
@@ -3501,7 +3509,7 @@ pub fn tmux_resize_window(session_id: &str, cols: u16, rows: u16) {
 /// it, and with `window-size manual` the window keeps the last size any
 /// controller set, however many clients attach since.
 pub fn tmux_window_size(session_id: &str) -> Option<(u16, u16)> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         return crate::pty_daemon::list_sessions()
             .into_iter()
@@ -3531,7 +3539,39 @@ pub fn tmux_window_size(session_id: &str) -> Option<(u16, u16)> {
     (cols > 0 && rows > 0).then_some((cols, rows))
 }
 
+#[cfg(windows)]
 fn detect_login_shell() -> String {
+    windows_shell()
+}
+
+/// The shell a Windows terminal opens: `OFFDESK_SHELL` when set, else
+/// PowerShell 7 (`pwsh.exe`) when it is installed, else Windows PowerShell,
+/// which every Windows 10/11 has.
+#[cfg(windows)]
+pub(crate) fn windows_shell() -> String {
+    if let Some(shell) = std::env::var("OFFDESK_SHELL").ok().filter(|s| !s.trim().is_empty()) {
+        return shell;
+    }
+    let on_path = |exe: &str| {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(exe))
+                .find(|candidate| candidate.is_file())
+        })
+    };
+    if let Some(pwsh) = on_path("pwsh.exe") {
+        return pwsh.to_string_lossy().into_owned();
+    }
+    on_path("powershell.exe")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "powershell.exe".to_string())
+}
+
+#[cfg(not(windows))]
+fn detect_login_shell() -> String {
+    if let Some(shell) = std::env::var("OFFDESK_SHELL").ok().filter(|s| !s.trim().is_empty()) {
+        return shell;
+    }
     let user = std::env::var("USER").unwrap_or_default();
     if !user.is_empty() {
         if let Some(shell) = detect_shell_for_user(&user) {
@@ -3543,6 +3583,7 @@ fn detect_login_shell() -> String {
 
 /// Query the system user database for the login shell.
 /// Uses `dscl` on macOS, `getent` on Linux.
+#[cfg(not(windows))]
 fn detect_shell_for_user(user: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
@@ -3575,7 +3616,14 @@ fn is_shell_name(cmd: &str) -> bool {
     matches!(
         cmd,
         "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "nushell"
-    )
+    ) || {
+        // Windows reports the image name (`pwsh.exe`), any case
+        let lower = cmd.to_ascii_lowercase();
+        matches!(
+            lower.strip_suffix(".exe").unwrap_or(&lower),
+            "pwsh" | "powershell" | "cmd" | "bash" | "nu"
+        ) && lower.ends_with(".exe")
+    }
 }
 
 /// Directory to recreate a revived session in: the persisted cwd when it

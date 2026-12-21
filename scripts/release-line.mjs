@@ -350,13 +350,15 @@ export function bumpedFiles(line, version, { cargoToml, tauriConf, tauriAndroidC
   throw new Error(`'${line}' is not a release line (hub, desktop or mobile)`);
 }
 
-export const HUB_PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
+export const HUB_PLATFORMS = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "windows-x64"];
 export const HUB_BINARIES = ["offdesk", "offdesk-node", "offdesk-hub"];
 /** The signed SHA-256 and size of every binary of a Hub release
  * (scripts/release-binaries/manifest.mjs), which the Hub checks its own
  * updates against. */
 export const HUB_MANIFEST = "offdesk-binaries.json";
-export const hubBinaryNames = () => HUB_BINARIES.flatMap((binary) => HUB_PLATFORMS.map((platform) => `${binary}-${platform}`));
+/** `offdesk-node-linux-x64`, `offdesk-node-windows-x64.exe` (crates/protocol/src/release.rs). */
+export const hubAssetName = (binary, platform) => `${binary}-${platform}${platform.startsWith("windows-") ? ".exe" : ""}`;
+export const hubBinaryNames = () => HUB_BINARIES.flatMap((binary) => HUB_PLATFORMS.map((platform) => hubAssetName(binary, platform)));
 /** What tauri-action uploads, by the end of the name (the names carry the
  * product name and version, which tauri-action spells per platform). */
 export const DESKTOP_SUFFIXES = [
@@ -514,6 +516,7 @@ export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = 
       "| Component | Assets |",
       "|---|---|",
       "| Hub, node and CLI — Linux and macOS, x64 and arm64 | `offdesk-<os>-<arch>`, `offdesk-node-<os>-<arch>`, `offdesk-hub-<os>-<arch>` (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`) |",
+      "| Hub, node and CLI — Windows 10 1809+ / 11, x64 (arm64 runs it too) | `offdesk-windows-x64.exe`, `offdesk-node-windows-x64.exe`, `offdesk-hub-windows-x64.exe` |",
       "| Signed SHA-256 and size of every binary, which the Hub checks its own updates against | `offdesk-binaries.json` |",
       "",
       "The macOS binaries are signed with the Developer ID and notarized.",
@@ -522,6 +525,12 @@ export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = 
       "",
       "```sh",
       "curl -fsSL https://offdesk.so/install | sh",
+      "```",
+      "",
+      "On Windows, in PowerShell:",
+      "",
+      "```powershell",
+      "irm https://offdesk.so/install.ps1 | iex",
       "```",
     ];
   } else if (release.line === DESKTOP) {

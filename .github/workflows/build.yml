@@ -1,6 +1,7 @@
 name: Build & Release
 
-# The CLI, the node agent and the hub, for Linux and macOS on x64 and arm64.
+# The CLI, the node agent and the hub, for Linux and macOS on x64 and arm64
+# and for Windows on x64 (`<name>-windows-x64.exe`; Windows on arm64 runs it).
 # release.yml (the Hub line) calls this for every vX.Y.Z release and the
 # binaries go into that release; dispatched by hand it builds them as run
 # artifacts only. The macOS ones are Developer ID signed and notarized
@@ -38,10 +39,18 @@ jobs:
             os: macos-latest
             platform: darwin-arm64
             use-cross: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            platform: windows-x64
+            use-cross: false
+            exe: .exe
 
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - uses: actions/checkout@v6
@@ -73,7 +82,7 @@ jobs:
       - name: Name the binaries for the release
         run: |
           for name in offdesk offdesk-node offdesk-hub; do
-            cp "target/${{ matrix.target }}/release/$name" "$name-${{ matrix.platform }}"
+            cp "target/${{ matrix.target }}/release/$name${{ matrix.exe }}" "$name-${{ matrix.platform }}${{ matrix.exe }}"
           done
 
       # Developer ID signature (identifiers dev.offdesk.cli / .node / .hub,
@@ -104,9 +113,9 @@ jobs:
         if: inputs.tag
         run: |
           gh release upload "$TAG" \
-            offdesk-${{ matrix.platform }} \
-            offdesk-node-${{ matrix.platform }} \
-            offdesk-hub-${{ matrix.platform }} \
+            offdesk-${{ matrix.platform }}${{ matrix.exe }} \
+            offdesk-node-${{ matrix.platform }}${{ matrix.exe }} \
+            offdesk-hub-${{ matrix.platform }}${{ matrix.exe }} \
             --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -117,6 +126,6 @@ jobs:
         with:
           name: offdesk-${{ matrix.platform }}
           path: |
-            offdesk-${{ matrix.platform }}
-            offdesk-node-${{ matrix.platform }}
-            offdesk-hub-${{ matrix.platform }}
+            offdesk-${{ matrix.platform }}${{ matrix.exe }}
+            offdesk-node-${{ matrix.platform }}${{ matrix.exe }}
+            offdesk-hub-${{ matrix.platform }}${{ matrix.exe }}

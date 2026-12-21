@@ -201,13 +201,7 @@ struct BinaryManifest {
 }
 
 pub fn platform_target() -> Result<&'static str, String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok("darwin-arm64"),
-        ("macos", "x86_64") => Ok("darwin-x64"),
-        ("linux", "aarch64") => Ok("linux-arm64"),
-        ("linux", "x86_64") => Ok("linux-x64"),
-        (os, arch) => Err(format!("no release binaries for {os}/{arch}")),
-    }
+    offdesk_protocol::release::target()
 }
 
 /// `offdesk-binaries.json`: `{payload, signature}`, the payload
@@ -493,7 +487,7 @@ async fn stage_and_swap(
         "checking the release binaries against their hashes"
     );
     for name in BINARIES {
-        let asset = format!("{name}-{target}");
+        let asset = offdesk_protocol::release::asset_for(name, target);
         let want = expected
             .get(&asset)
             .ok_or_else(|| format!("v{version} has no {asset}"))?;

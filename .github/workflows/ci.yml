@@ -70,6 +70,78 @@ jobs:
       - run: cargo check --workspace
       - run: cargo test -p offdesk-secure -p offdesk-hub -p offdesk-protocol -p offdesk-machine
 
+  # The hub, node and CLI built and run natively on Windows (no WSL): unit tests
+  # for the Windows paths, both PowerShell versions parse the installer, and
+  # e2e/windows-smoke.py hands a task to a fake npm-installed claude through the
+  # hub, the pty-daemon on ConPTY and the agent socket.
+  windows-check:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    name: Windows Hub
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-hub
+
+      - name: Build offdesk, offdesk-node and offdesk-hub
+        run: cargo build -p offdesk-hub -p offdesk-machine -p offdesk-cli
+
+      - name: Unit tests for the Windows paths
+        run: |
+          cargo test -p offdesk-protocol -- release:: service:: keep_awake::
+          cargo test -p offdesk-machine -- agent_launch:: revive::tests::powershell revive::tests::shell_quote
+
+      - name: The installer parses in Windows PowerShell 5.1 and PowerShell 7
+        shell: pwsh
+        run: |
+          $check = '$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("site/public/install.ps1", [ref]$null, [ref]$errors) | Out-Null; if ($errors) { $errors; exit 1 }'
+          powershell -NoProfile -Command $check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          pwsh -NoProfile -Command $check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Smoke test (hub, node, a task handed to claude)
+        run: python e2e/windows-smoke.py target/debug
+
+      # The one-line install, against a local copy of a release: the binaries
+      # land in %LOCALAPPDATA%\offdesk\bin, the hub and node become logon tasks,
+      # the hub answers and this machine is registered with it.
+      - name: Install with install.ps1 and start the hub as a logon task
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP 'release/v0.0.1'
+          New-Item -ItemType Directory -Force $release | Out-Null
+          foreach ($name in 'offdesk', 'offdesk-node', 'offdesk-hub') {
+            Copy-Item "target/debug/$name.exe" (Join-Path $release "$name-windows-x64.exe")
+          }
+          $server = Start-Process python -ArgumentList '-m', 'http.server', '4380', '--directory', (Join-Path $env:RUNNER_TEMP 'release/..') -PassThru -WindowStyle Hidden
+          Start-Sleep 2
+          $env:OFFDESK_DOWNLOAD_BASE = 'http://127.0.0.1:4380/release'
+          $env:OFFDESK_VERSION = 'v0.0.1'
+          ./site/public/install.ps1
+          $bin = Join-Path $env:LOCALAPPDATA 'offdesk\bin'
+          & (Join-Path $bin 'offdesk.exe') --version
+          schtasks /Query /TN 'Offdesk\offdesk-hub'
+          if ($LASTEXITCODE -ne 0) { throw 'the hub task is not registered' }
+          $up = $false
+          foreach ($i in 1..60) {
+            try { Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck http://127.0.0.1:4317/api/version -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep 1 }
+          }
+          Get-ChildItem (Join-Path $env:LOCALAPPDATA 'offdesk\logs') -ErrorAction SilentlyContinue | ForEach-Object { "----- $($_.Name)"; Get-Content $_.FullName -Tail 40 }
+          if (-not $up) { throw 'the hub did not answer on 127.0.0.1:4317' }
+          schtasks /Query /TN 'Offdesk\offdesk-node'
+          if ($LASTEXITCODE -ne 0) { throw 'the node task is not registered' }
+          Stop-Process $server
+
   native-check:
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
@@ -272,7 +344,7 @@ jobs:
   ci-result:
     name: CI Result
     if: always()
-    needs: [changes, site-check, rust-check, native-check, frontend-build, e2e-binaries, e2e, android-check]
+    needs: [changes, site-check, rust-check, windows-check, native-check, frontend-build, e2e-binaries, e2e, android-check]
     runs-on: ubuntu-latest
     steps:
       - name: Require every applicable check to pass
@@ -287,7 +359,7 @@ jobs:
           }
           const expected = {
             'site-check': jobs.changes.outputs.site === 'true',
-            ...Object.fromEntries(['rust-check', 'native-check', 'frontend-build', 'e2e-binaries', 'e2e']
+            ...Object.fromEntries(['rust-check', 'windows-check', 'native-check', 'frontend-build', 'e2e-binaries', 'e2e']
               .map(name => [name, jobs.changes.outputs.runtime === 'true'])),
             'android-check': jobs.changes.outputs.android === 'true',
           };

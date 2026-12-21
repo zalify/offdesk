@@ -409,6 +409,7 @@ fn env_opt(key: &str) -> Option<String> {
 }
 
 fn main() {
+    offdesk_protocol::service::platform_init(Some("offdesk-hub"));
     tracing_subscriber::fmt::init();
 
     promote_legacy_env();

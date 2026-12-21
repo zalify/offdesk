@@ -341,15 +341,21 @@ fn find_tools() -> Tools {
         }
     }
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    // Windows: npm's global wrappers, and where the installer puts offdesk
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = dirs::data_dir() {
+            dirs.push(appdata.join("npm"));
+        }
+        if let Some(local) = dirs::data_local_dir() {
+            dirs.push(local.join("offdesk").join("bin"));
+        }
+    }
     for name in ["offdesk", "claude", "codex", "agy"] {
         if found.iter().any(|(n, _)| n == name) {
             continue;
         }
-        if let Some(path) = dirs
-            .iter()
-            .map(|dir| dir.join(name))
-            .find(|p| is_executable(p))
-        {
+        if let Some(path) = find_in(name, &dirs) {
             found.push((name.to_string(), path));
         }
     }
@@ -379,9 +385,26 @@ fn find_tools() -> Tools {
     }
 }
 
+/// `name` in the first of `dirs` that has it: as is on Unix, with each
+/// PATHEXT extension (`claude.exe`, `codex.cmd`) on Windows.
+fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if cfg!(windows) {
+        let joined = std::env::join_paths(dirs.iter().filter(|dir| !dir.as_os_str().is_empty())).ok()?;
+        let pathext = std::env::var("PATHEXT").ok();
+        return crate::agent_launch::find_program(name, Some(&joined), pathext.as_deref());
+    }
+    dirs.iter().map(|dir| dir.join(name)).find(|p| is_executable(p))
+}
+
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// `command -v` in the person's interactive login shell, where their PATH is set up.
@@ -512,7 +535,7 @@ fn startup_command_in(
         let path = dir.join(name);
         write_private_file(&path, text.as_bytes())
             .map_err(|e| format!("Could not save the agent's files: {e}"))?;
-        Ok(format!("\"$(cat {})\"", quote(&path.to_string_lossy())?))
+        file_arg(&path, &quote)
     };
 
     let mut words = vec![
@@ -647,7 +670,24 @@ fn startup_command_in(
         }
         words.push(file_word(format!("{terminal_id}.prompt"), prompt)?);
     }
+    #[cfg(windows)]
+    return crate::agent_launch::launch_line(dir, terminal_id, &words);
+    #[cfg(not(windows))]
     Ok(words.join(" "))
+}
+
+/// One argument that is a private file's text. In a POSIX shell the line reads
+/// it: `"$(cat '<path>')"`. On Windows the line runs `offdesk-node launch`,
+/// which reads it ([`crate::agent_launch`]); the word only marks the file.
+fn file_arg(
+    path: &Path,
+    quote: impl Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    if cfg!(windows) {
+        let _ = &quote;
+        return Ok(crate::agent_launch::file_marker(path));
+    }
+    Ok(format!("\"$(cat {})\"", quote(&path.to_string_lossy())?))
 }
 
 /// The file tools a shared Bot always has, confined to its folder by `--restricted`;
@@ -729,7 +769,7 @@ fn shared_claude_args(
     if let Some(brief) = sandbox.instructions.as_deref().filter(|b| !b.trim().is_empty()) {
         let path = save(format!("{terminal_id}.brief"), brief)?;
         words.push("--append-system-prompt".into());
-        words.push(format!("\"$(cat {})\"", quote(&path.to_string_lossy())?));
+        words.push(file_arg(&path, &quote)?);
     }
     let cli = hooks.cli.map(|cli| cli.to_string_lossy().into_owned());
     let settings = shared_claude_settings(cli.as_deref(), sandbox, hooks.home.as_deref());
@@ -965,6 +1005,10 @@ fn ensure_codex_notify_word_in(
     let path = dir.join(format!("{terminal_id}.notify"));
     write_private_file(&path, format!("notify={notify}").as_bytes())
         .map_err(|e| format!("Could not save the agent's files: {e}"))?;
+    // A typed resume line can't read a file in PowerShell: Codex wakes without it there
+    if cfg!(windows) {
+        return Ok(None);
+    }
     let quoted = shell_quote_token(&path.to_string_lossy())
         .ok_or_else(|| "The Offdesk config path can't be quoted for the shell".to_string())?;
     Ok(Some(format!("\"$(cat {quoted})\"")))
@@ -1187,20 +1231,26 @@ fn codex_notify(cli: &str, config: Option<&Path>) -> Option<String> {
 }
 
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
+/// Owner-only on Unix; on Windows the file inherits the user profile's ACL.
 fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -1256,7 +1306,8 @@ fn remove_old_files_preserving(
     }
 }
 
-#[cfg(test)]
+// POSIX shells, modes and fake binaries throughout
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

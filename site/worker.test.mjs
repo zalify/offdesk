@@ -548,6 +548,10 @@ test("offdesk.dev's pages move to offdesk.so; its installer, downloads and updat
     assert.equal(res.headers.get("location"), `https://offdesk.so${path}`, path);
   }
   assert.equal(await (await get("/install", env)).text(), "static");
+  const ps1 = await get("/install.ps1", env);
+  assert.equal(ps1.status, 200);
+  assert.equal(ps1.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await ps1.text(), "static");
   for (const path of ["/mac", "/windows", "/linux", "/desktop", "/apk", "/apk/universal"]) {
     assert.equal((await get(path, env)).status, 302, path);
   }
