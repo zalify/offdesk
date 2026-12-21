@@ -137,7 +137,7 @@ test("the worker redirects /apk and leaves every other path to the static assets
     const mac = await worker.fetch(new Request("https://offdesk.dev/mac"), env);
     assert.equal(mac.status, 302);
     assert.match(mac.headers.get("location"), /_universal\.dmg$/);
-    const site = await worker.fetch(new Request("https://offdesk.dev/"), env);
+    const site = await worker.fetch(new Request("https://offdesk.so/"), env);
     assert.equal(await site.text(), "static");
   } finally {
     globalThis.fetch = realFetch;
@@ -154,7 +154,7 @@ test("the translated pages, the sitemap and robots.txt are static files, not red
       "/zh/docs/mac/", "/zh/docs/mac", "/de/tunnel/", "/es/docs/mac/",
       "/sitemap.xml", "/robots.txt",
     ]) {
-      const response = await worker.fetch(new Request(`https://offdesk.dev${path}`), env);
+      const response = await worker.fetch(new Request(`https://offdesk.so${path}`), env);
       assert.equal(response.status, 200, path);
       assert.equal(await response.text(), `static ${path}`, path);
     }
@@ -431,6 +431,11 @@ test("/apk and /mac follow the mirror's listing, so they link to offdesk.dev onc
     assert.equal(apk.headers.get("location"), "https://offdesk.dev/download/v0.24.0/offdesk-0.24.0-arm64-v8a.apk");
     const mac = await get("/mac", env);
     assert.equal(mac.headers.get("location"), "https://offdesk.dev/download/v0.24.0/Offdesk.DEV_0.24.0_universal.dmg");
+    // Asked on offdesk.so, the same files come from offdesk.so.
+    const so = await worker.fetch(new Request("https://offdesk.so/mac"), env);
+    assert.equal(so.headers.get("location"), "https://offdesk.so/download/v0.24.0/Offdesk.DEV_0.24.0_universal.dmg");
+    const soApk = await worker.fetch(new Request("https://offdesk.so/apk"), env);
+    assert.equal(soApk.headers.get("location"), "https://offdesk.so/download/v0.24.0/offdesk-0.24.0-arm64-v8a.apk");
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -533,4 +538,18 @@ test("offdesk.so canonicalizes www, proxies /api/* & /.well-known/*, and redirec
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("offdesk.dev's pages move to offdesk.so; its installer, downloads and update files stay", async () => {
+  const env = { ...assets(), RELEASES: bucket({ "updates/releases.json": JSON.stringify(releases) }) };
+  for (const path of ["/", "/zh/", "/zh/docs/mac", "/features?ref=x", "/sitemap.xml"]) {
+    const res = await get(path, env);
+    assert.equal(res.status, 301, path);
+    assert.equal(res.headers.get("location"), `https://offdesk.so${path}`, path);
+  }
+  assert.equal(await (await get("/install", env)).text(), "static");
+  for (const path of ["/mac", "/windows", "/linux", "/desktop", "/apk", "/apk/universal"]) {
+    assert.equal((await get(path, env)).status, 302, path);
+  }
+  assert.equal((await get("/updates/releases.json", env)).status, 200);
 });

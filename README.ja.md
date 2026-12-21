@@ -21,7 +21,7 @@
 
 # Offdesk Dev — tmux と AI コーディングエージェントのためのセルフホスト型リモートターミナル
 
-> この文書は [英語版 README](README.md) の翻訳です。内容が食い違う場合は英語版が正となります。日本語のウェブサイト: [offdesk.dev/ja](https://offdesk.dev/ja/)
+> この文書は [英語版 README](README.md) の翻訳です。内容が食い違う場合は英語版が正となります。日本語のウェブサイト: [offdesk.so/ja](https://offdesk.so/ja/)
 
 **ひとつのターミナルを、あなたとエージェントで共有する。** エージェントは `offdesk` CLI でターミナルを開き、入力し、出力を読み取ります。あなたは同じターミナルをスマートフォンから見守り、エージェントに助けが必要なときはキーボードを引き継げます。
 
@@ -47,18 +47,18 @@
 
 | | | |
 |---|---|---|
-| **macOS** | [offdesk.dev/mac](https://offdesk.dev/mac) | Apple シリコンと Intel 共通の dmg ひとつ。署名・公証済み。Hub にもなれます。 |
-| **Windows** | [offdesk.dev/windows](https://offdesk.dev/windows) | x64 `.msi`。クライアントです。 |
-| **Linux** | [offdesk.dev/linux](https://offdesk.dev/linux) | x64 `.AppImage`。`.deb` と `.rpm` は[リリースページ](https://offdesk.dev/desktop)にあります。クライアントです。 |
+| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | Apple シリコンと Intel 共通の dmg ひとつ。署名・公証済み。Hub にもなれます。 |
+| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | x64 `.msi`。クライアントです。 |
+| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | x64 `.AppImage`。`.deb` と `.rpm` は[リリースページ](https://offdesk.so/desktop)にあります。クライアントです。 |
 | **iPhone / iPad** | [TestFlight に参加](https://testflight.apple.com/join/rV4ktaGv) | 暗号化ペアリングには App を使います。ブラウザでは Hub のサインインリンクを使えます。 |
-| **Android** | [offdesk.dev/apk](https://offdesk.dev/apk) | `arm64-v8a`。迷ったら [`/apk/universal`](https://offdesk.dev/apk/universal)。 |
-| **Hub、node、CLI** | `curl -fsSL https://offdesk.dev/install \| sh` | Linux と macOS、x64 と arm64。NAS、VPS など画面のないマシン向けです。 |
+| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`。迷ったら [`/apk/universal`](https://offdesk.so/apk/universal)。 |
+| **Hub、node、CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux と macOS、x64 と arm64。NAS、VPS など画面のないマシン向けです。 |
 
 どのリンクも、それぞれの種類の最新リリースを指します。Windows はデスクトップクライアントです。Linux では、tmux を別途インストールすれば Hub も動かせます。
 
 ## ドキュメント
 
-- [macOS のインストールとスマートフォンのペアリング](https://offdesk.dev/ja/docs/mac)
+- [macOS のインストールとスマートフォンのペアリング](https://offdesk.so/ja/docs/mac)
 - [LAN でのセットアップ](docs/setup-lan.md)と、[HTTPS、OAuth、Tailscale による外部からのアクセス](docs/setup-public.md)
 - [App のエンドツーエンド暗号化接続](docs/encrypted-connections.md)と[Offdesk（offdesk.so）によるオプションのリモートアクセス](docs/managed-connections.md)
 - [localhost の Web プレビュー](docs/web-previews.md): 専用のプレビュードメインと HTTPS の受け口を使う、オプトインの転送機能です。ターミナルの E2EE とは別系統です
@@ -72,18 +72,18 @@
 ## インストール
 
 まずは図解付きの Mac セットアップガイドから:
-[日本語](https://offdesk.dev/ja/docs/mac) · [English](https://offdesk.dev/docs/mac) ·
-[简体中文](https://offdesk.dev/zh/docs/mac)。実際の App のスクリーンショット、スマートフォンのペアリング、最初のターミナルを開くまでの手順、そしてクリーンなアカウントで行ったテストの範囲を載せています。
+[日本語](https://offdesk.so/ja/docs/mac) · [English](https://offdesk.so/docs/mac) ·
+[简体中文](https://offdesk.so/zh/docs/mac)。実際の App のスクリーンショット、スマートフォンのペアリング、最初のターミナルを開くまでの手順、そしてクリーンなアカウントで行ったテストの範囲を載せています。
 
 インストール先は、起動したままにしておくマシン（Mac や NAS）です。たいていは、最初にアクセスしたいマシンでもあります。
 
-**Mac の場合:** [offdesk.dev/mac](https://offdesk.dev/mac) からアプリをダウンロードします（署名・公証済み、Apple シリコンと Intel 共通の dmg ひとつ）。開くと、質問はひとつだけ。「これはどのマシンですか?」です。**The one that stays on**
+**Mac の場合:** [offdesk.so/mac](https://offdesk.so/mac) からアプリをダウンロードします（署名・公証済み、Apple シリコンと Intel 共通の dmg ひとつ）。開くと、質問はひとつだけ。「これはどのマシンですか?」です。**The one that stays on**
 を選ぶと、Hub、node、tmux を、ログイン時に起動し停止しても再起動するサービスとしてインストールし、このマシンを登録して、スマートフォンで読み取るコードを表示します。アプリはメニューバーに常駐し、そこからスマートフォン用のコード、Hub のアドレス、**Add a machine** にアクセスできます。**Just connecting** を選ぶと、スマートフォンと同じように、別の場所にある Hub のクライアントになります。
 
 **NAS、VPS など画面のないマシンの場合:**
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh
+curl -fsSL https://offdesk.so/install | sh
 ```
 
 この 1 行で、3 つのバイナリ（**hub**、**offdesk-node** エージェント、**CLI**）を `~/.local/bin` にインストールします（Linux / macOS、x64 / arm64）。続けて Hub をログイン時に起動し停止しても再起動するサービスとして立ち上げ、このマシンを登録し、サインイン用のリンクを表示します。
@@ -170,7 +170,7 @@ Hub は、クライアントと登録済みノードの間でターミナルの�
 Hub が動くマシンは、インストール時に登録されます。ほかにアクセスしたいマシンがあれば、ブラウザで Hub を開き、マシンスイッチャーで **Add a machine** を選びます（マシンがまだない新しい Hub では、自動的にそのページが開きます）。トークンが埋め込まれた 1 行が表示されます。
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
 ```
 
 これを新しいマシンのターミナルに貼り付けます。エージェントだけをインストールし、マシンをあなたの Hub に登録し、エージェントをサービスとして動かし続けます（Linux では systemd のユーザーサービス、macOS では launchd エージェント）。tmux は必須です。エージェントは起動時に tmux の有無を確認し、なければ終了します。
@@ -207,9 +207,9 @@ macOS では、到達可能な状態を保つため、動作中のノードは�
 
 - **iPhone / iPad** — [公開 TestFlight ベータ](https://testflight.apple.com/join/rV4ktaGv)に参加してください。App で **Scan QR Code** を開き、Hub の暗号化ペアリングコードを読み取ります。暗号化接続では App 自身の署名済みインターフェースを使います。インターフェースはデスクトップ版や Android 版と同じくネット経由で更新され（0.9.2 以降）、App 本体は TestFlight で更新します。ひとつのビルドでどの Hub
   にも接続できます。LAN 上の Hub への接続を妨げうる設定がスマートフォンに 2 つあり、該当する場合はアプリがその名前を表示します。ローカルネットワークと、中国で販売された端末ではワイヤレスデータです。`v*` タグからビルドされ、Hub と一緒に公開されます。
-- **Android** — [offdesk.dev/apk](https://offdesk.dev/apk) から APK を入手します。このリンクは常に最新のアプリビルドを指します（ユニバーサル版は `/apk/universal`）。最近の端末なら `arm64-v8a`、迷ったら `universal` を選んでください。サイドロードして使います。アプリ内の更新チェック、クリップボード、暗号化ペアリングに対応しています。初回起動時に Hub が表示するコード（インストール時のターミナル、Phone ボタンの中、または `offdesk-hub link`）を読み取ると、サインインが完了します。ひとつの APK でどの Hub にも接続でき、Hub に関する情報は何も組み込まれていません。アドレスを手入力したり、サインインリンクを貼り付けたりすることもできます。
-- **デスクトップ** — macOS（[offdesk.dev/mac](https://offdesk.dev/mac)、署名・公証済み）、Windows（[/windows](https://offdesk.dev/windows)）、Linux
-  （[/linux](https://offdesk.dev/linux)）。自動アップデート付きです。tmux 風のタブ、誰がターミナルを開いたかを示すペインヘッダー、あなたを待っているターミナルを示すステータスラインを備えています。Mac では Hub にもなれます（[インストール](#インストール)を参照）。Windows と Linux ではクライアントとして動き、Hub のリンクを尋ねます。`v*` タグからビルドされ、Hub と一緒に公開されます。
+- **Android** — [offdesk.so/apk](https://offdesk.so/apk) から APK を入手します。このリンクは常に最新のアプリビルドを指します（ユニバーサル版は `/apk/universal`）。最近の端末なら `arm64-v8a`、迷ったら `universal` を選んでください。サイドロードして使います。アプリ内の更新チェック、クリップボード、暗号化ペアリングに対応しています。初回起動時に Hub が表示するコード（インストール時のターミナル、Phone ボタンの中、または `offdesk-hub link`）を読み取ると、サインインが完了します。ひとつの APK でどの Hub にも接続でき、Hub に関する情報は何も組み込まれていません。アドレスを手入力したり、サインインリンクを貼り付けたりすることもできます。
+- **デスクトップ** — macOS（[offdesk.so/mac](https://offdesk.so/mac)、署名・公証済み）、Windows（[/windows](https://offdesk.so/windows)）、Linux
+  （[/linux](https://offdesk.so/linux)）。自動アップデート付きです。tmux 風のタブ、誰がターミナルを開いたかを示すペインヘッダー、あなたを待っているターミナルを示すステータスラインを備えています。Mac では Hub にもなれます（[インストール](#インストール)を参照）。Windows と Linux ではクライアントとして動き、Hub のリンクを尋ねます。`v*` タグからビルドされ、Hub と一緒に公開されます。
 
 いずれも自分でビルドする場合は [docs/building.md](docs/building.md) を参照してください。
 
@@ -351,7 +351,7 @@ Hub が表示するサインインリンクは、持っている人なら誰で�
 
 **アカウントは必要ですか?** セルフホストにベンダーのアカウントは不要です。インストール時にローカルユーザーとサインインリンクが作成されます。ホスト型の Offdesk（offdesk.so）によるオプションのリモートアクセスは、別のサインインを使います。
 
-**通信は offdesk.dev を経由しますか?** LAN での直接接続は、あなたの Hub に向かいます。Offdesk（offdesk.so）によるオプションのリモートアクセスは、App の暗号化された通信を `*.relay.offdesk.cloud`
+**通信は offdesk.so を経由しますか?** LAN での直接接続は、あなたの Hub に向かいます。Offdesk（offdesk.so）によるオプションのリモートアクセスは、App の暗号化された通信を `*.relay.offdesk.cloud`
 配下のマネージドなアドレス経由でルーティングします。自分で管理するトンネルを使う場合は、そのプロバイダーを経由します。[暗号化ペアリング](docs/encrypted-connections.md)は App と Hub の間のターミナルの内容を保護します。通常のブラウザ用サインインリンクは別のモードです。
 
 **Claude Code 専用ですか?** これはターミナルです。Claude Code、Codex、OpenCode、1 時間かかるビルド、vim。tmux で動くものは何でもここで動き、Offdesk はそれが何かを知りませんし、気にもしません。

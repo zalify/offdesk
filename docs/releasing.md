@@ -419,6 +419,13 @@ automatic rollback, see [Deploying the Hub with rollback](hub-deploy.md).
 
 ## The offdesk.dev mirror
 
+> offdesk.so serves the same Worker, so every path below works on both
+> domains. Public links (READMEs, the website, the install command, Cloud's
+> download page) use offdesk.so; installed apps, Hubs and older installers
+> still ask offdesk.dev, and the Android updater accepts only offdesk.dev
+> links in the listing, so the mirror keeps writing offdesk.dev links and the
+> domain must stay up. offdesk.dev's own pages redirect to offdesk.so.
+
 github.com, api.github.com and GitHub's download host are unreliable from
 mainland China without a proxy; offdesk.dev is not. So every release of both
 lines is also copied into the R2 bucket `offdesk-dev-releases`, which the

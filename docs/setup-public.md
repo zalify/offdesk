@@ -125,7 +125,7 @@ docker exec caddy caddy reload --config /etc/caddy/Caddyfile
 On each machine you want to reach — tmux required:
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url wss://offdesk.example.com/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url wss://offdesk.example.com/ws/machine --token <token>
 ```
 
 The installer puts `offdesk-node` in `~/.local/bin`. To build it instead:
@@ -216,7 +216,7 @@ curl -sf -o /dev/null -w "%{http_code}\n" https://offdesk.example.com/
 Exactly as in the VPS path, with the tunnel hostname:
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url wss://offdesk.example.com/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url wss://offdesk.example.com/ws/machine --token <token>
 ```
 
 A machine on the same LAN as the hub still goes out to Cloudflare and back. If
@@ -269,7 +269,7 @@ the public internet, which is the thing this section avoids.
 Machines register with the tailnet URL:
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url wss://<machine>.<tailnet>.ts.net/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url wss://<machine>.<tailnet>.ts.net/ws/machine --token <token>
 ```
 
 Your phone needs the Tailscale app and needs to be on the tailnet. That is the

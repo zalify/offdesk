@@ -521,7 +521,7 @@ export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = 
       "Install or update the Hub, node and CLI:",
       "",
       "```sh",
-      "curl -fsSL https://offdesk.dev/install | sh",
+      "curl -fsSL https://offdesk.so/install | sh",
       "```",
     ];
   } else if (release.line === DESKTOP) {
@@ -535,7 +535,7 @@ export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = 
       `| Linux | \`Offdesk.Dev_${v}_amd64.AppImage\`, \`Offdesk.Dev_${v}_amd64.deb\`, \`Offdesk.Dev-${v}-1.x86_64.rpm\` |`,
       "| Desktop updater | `latest.json` and the `.sig` beside each updater bundle |",
       "",
-      "Download: https://offdesk.dev/mac · https://offdesk.dev/windows · https://offdesk.dev/linux",
+      "Download: https://offdesk.so/mac · https://offdesk.so/windows · https://offdesk.so/linux",
     ];
   } else {
     lines = [
@@ -546,7 +546,7 @@ export function releaseNotes(release, { doc = null, repo = "zalify/offdesk" } = 
       `| Android | \`offdesk-${v}-arm64-v8a.apk\` (modern phones), \`offdesk-${v}-x86_64.apk\`, \`offdesk-${v}-universal.apk\` (any phone, larger) |`,
       `| iOS | \`offdesk-${v}.ipa\` — install from TestFlight; the .ipa is the same build, for the record |`,
       "",
-      `Download: https://offdesk.dev/apk. Android apps up to 0.57.x find this update through its copy, \`app-v${v}\`.`,
+      `Download: https://offdesk.so/apk. Android apps up to 0.57.x find this update through its copy, \`app-v${v}\`.`,
     ];
   }
   if (doc) lines.push("", `What changed: [${doc}](https://github.com/${repo}/blob/${release.tag}/${doc})`);

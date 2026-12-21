@@ -1,10 +1,10 @@
-// Tests for the script served at https://offdesk.dev/install.
+// Tests for the script served at https://offdesk.so/install.
 //
 // It lives outside `public/` on purpose: everything in there is published
 // verbatim, and a test file is not part of the site.
 //
 // The script is driven with a fake `curl` on PATH, so nothing here touches
-// the network, offdesk.dev's mirror or the real GitHub API.
+// the network, offdesk.so's mirror or the real GitHub API.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +22,7 @@ function writeExecutable(path, contents) {
 
 // `apiStatus` is what the fake curl reports for the releases API, and
 // `assets` is the set of release files that exist. Between them they cover
-// every way the installer can fail. `mirror` is offdesk.dev: "up" serves the
+// every way the installer can fail. `mirror` is offdesk.so: "up" serves the
 // listing and the files, "down" answers nothing, "no-files" serves the
 // listing only, "empty" serves a listing with no release in it, and
 // `mirrorTags` are the releases its listing names. Every URL the installer
@@ -66,7 +66,7 @@ exit 1
 eval "url=\\\${$#}"
 printf '%s\\n' "$url" >> '${log}'
 case "$url" in
-  https://offdesk.dev/*)
+  https://offdesk.so/*)
     case '${mirror}' in
       down) exit 7 ;;
       no-files) case "$url" in */download/*) exit 22 ;; esac ;;
@@ -98,7 +98,7 @@ fi
 # fetch: curl -fsSL <api>
 if [ "$1" = "-fsSL" ]; then
   case "$url" in
-    https://offdesk.dev/*) printf '%s' '${JSON.stringify(mirrorTags.map((tag_name) => ({ tag_name })))}'; exit 0 ;;
+    https://offdesk.so/*) printf '%s' '${JSON.stringify(mirrorTags.map((tag_name) => ({ tag_name })))}'; exit 0 ;;
   esac
   [ "${apiStatus}" = "200" ] || exit 22
   printf '%s' '[{"tag_name":"desktop-v0.3.14"},{"tag_name":"v1.2.3"},{"tag_name":"v1.2.10"}]'
@@ -297,12 +297,12 @@ test("a release without this platform's binary points at building from source", 
   }
 });
 
-test("the release list and the files come from offdesk.dev; GitHub only confirms the version", () => {
+test("the release list and the files come from offdesk.so; GitHub only confirms the version", () => {
   const { result, prefix, tempDir, calls } = run();
   try {
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(calls[0], "https://offdesk.dev/updates/releases.json");
-    assert.ok(calls.includes("https://offdesk.dev/download/v1.2.10/offdesk-darwin-arm64"), calls.join("\n"));
+    assert.equal(calls[0], "https://offdesk.so/updates/releases.json");
+    assert.ok(calls.includes("https://offdesk.so/download/v1.2.10/offdesk-darwin-arm64"), calls.join("\n"));
     assert.deepEqual(calls.filter((url) => url.includes("github.com")), ["https://api.github.com/repos/zalify/offdesk/releases"]);
     assert.equal(readFileSync(join(prefix, "offdesk"), "utf8"), "binary:offdesk-darwin-arm64");
   } finally {
@@ -310,7 +310,7 @@ test("the release list and the files come from offdesk.dev; GitHub only confirms
   }
 });
 
-test("with offdesk.dev unreachable everything comes from GitHub as before", () => {
+test("with offdesk.so unreachable everything comes from GitHub as before", () => {
   const { result, prefix, tempDir, calls } = run({ mirror: "down" });
   try {
     assert.equal(result.status, 0, result.stderr);
@@ -323,7 +323,7 @@ test("with offdesk.dev unreachable everything comes from GitHub as before", () =
   }
 });
 
-test("a file offdesk.dev cannot serve is fetched from GitHub", () => {
+test("a file offdesk.so cannot serve is fetched from GitHub", () => {
   const { result, prefix, tempDir, calls } = run({ mirror: "no-files" });
   try {
     assert.equal(result.status, 0, result.stderr);
@@ -345,7 +345,7 @@ test("an empty mirror listing is not \"no release\": GitHub is asked", () => {
   }
 });
 
-test("a rate-limited GitHub does not matter while offdesk.dev answers", () => {
+test("a rate-limited GitHub does not matter while offdesk.so answers", () => {
   const { result, tempDir } = run({ apiStatus: 403 });
   try {
     assert.equal(result.status, 0, result.stderr);
@@ -360,8 +360,8 @@ test("a release the mirror has not caught up with is still found on GitHub", () 
   try {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Installing offdesk v1\.2\.10/);
-    // offdesk.dev is asked for the file anyway: it redirects to GitHub for what it lacks.
-    assert.ok(calls.includes("https://offdesk.dev/download/v1.2.10/offdesk-darwin-arm64"));
+    // offdesk.so is asked for the file anyway: it redirects to GitHub for what it lacks.
+    assert.ok(calls.includes("https://offdesk.so/download/v1.2.10/offdesk-darwin-arm64"));
     assert.ok(existsSync(join(prefix, "offdesk")));
   } finally {
     cleanup(tempDir);
