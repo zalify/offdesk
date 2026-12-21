@@ -16,6 +16,7 @@ import {
   setSharedQueryData,
 } from "@/lib/queryClient";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import { markTerminalThread } from "@/lib/terminalThreads";
 import { setAgentAvatarPref } from "@/lib/agentAvatarPrefs";
 import {
   assignLocalTaskRef,
@@ -1707,6 +1708,8 @@ export function usePrecisionHubState({
       );
       // A new shell starts at the Hub default size; size it to its pane once painted
       useOdkUiStore.getState().requestFitOnOpen(term.id);
+      // It opens as its terminal, on every device (the mark shows at once)
+      void markTerminalThread(term.id).catch(() => {});
       setActiveThreadId(term.id);
     },
     [protectSessionRecord, setActiveThreadId, setHubSnapshot, taskRefStore],

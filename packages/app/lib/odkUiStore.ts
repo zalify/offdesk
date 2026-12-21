@@ -157,16 +157,17 @@ export interface OdkActionState {
 export type ThreadMainView = "terminal" | "chat";
 
 /**
- * A plain shell (New Terminal, no agent) is always its terminal. An agent
+ * A conversation made with New Terminal is always its terminal. Every other
  * conversation shows its chat unless switched to the terminal.
  */
 export function resolveThreadMainView(
   views: Readonly<Record<string, ThreadMainView>>,
-  thread: { id: string; agentKind?: string | null } | null | undefined,
+  threadId: string | null | undefined,
+  madeWithNewTerminal: boolean,
 ): ThreadMainView {
-  if (!thread) return "chat";
-  if (thread.agentKind === "terminal") return "terminal";
-  return views[thread.id] ?? "chat";
+  if (!threadId) return "chat";
+  if (madeWithNewTerminal) return "terminal";
+  return views[threadId] ?? "chat";
 }
 
 export interface OdkUiState {

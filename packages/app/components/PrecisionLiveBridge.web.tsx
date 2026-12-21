@@ -111,6 +111,7 @@ import {
   useOdkUiStore,
 } from "@/lib/odkUiStore";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
+import { useTerminalThreadIds } from "@/lib/terminalThreads";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
   CloudApiError,
@@ -2599,12 +2600,17 @@ export function PrecisionLiveBridge({
       ),
     [hubSnapshot?.terminals, primaryMachine?.id],
   );
+  const terminalThreadIds = useTerminalThreadIds(hubConnected);
   const mainShowsTerminal = useCallback(
     (thread: LocalAgentTaskRecord | null) =>
       isDesktopFormFactor &&
       threadHasTerminal(thread) &&
-      resolveThreadMainView(threadMainViews, thread) === "terminal",
-    [isDesktopFormFactor, threadHasTerminal, threadMainViews],
+      resolveThreadMainView(
+        threadMainViews,
+        thread?.id,
+        Boolean(thread && terminalThreadIds.has(thread.id)),
+      ) === "terminal",
+    [isDesktopFormFactor, terminalThreadIds, threadHasTerminal, threadMainViews],
   );
 
   // The stage's Terminal tab: when the main column already shows this terminal, a
@@ -2732,7 +2738,7 @@ export function PrecisionLiveBridge({
             derivedChip={derivedChip}
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
-                ? activeThread?.agentKind === "terminal"
+                ? activeThread && terminalThreadIds.has(activeThread.id)
                   ? "terminal-only"
                   : showTerminalMain
                     ? "terminal"
@@ -2963,6 +2969,7 @@ export function PrecisionLiveBridge({
     },
     [
       isDesktopFormFactor,
+      terminalThreadIds,
       mainShowsTerminal,
       renderTerminal,
       setThreadMainView,
