@@ -491,4 +491,50 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).not.toContain('data-testid="chat-bot-ask-ask-1"');
     expect(html).not.toContain('data-testid="chat-bot-ask-ask-2"');
   });
+
+  it("renders inline image thumbnails for user message image attachments and chips for non-image files", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-1",
+            ref: "ODK-85",
+            title: "webmux 开发",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "antigravity",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          displayRef: "ODK-85",
+          transcriptMessages: [
+            {
+              id: "u1",
+              role: "user",
+              text: "看看截图和文档 [Attached image: /tmp/odk-shot.png] [Attached file: /tmp/odk-spec.pdf]",
+            },
+          ],
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+
+    expect(html).toContain('data-testid="chat-file-media-strip"');
+    expect(html).toContain('data-testid="chat-file-media-thumb"');
+    expect(html).toContain("odk-shot.png");
+    expect(html).toContain('data-testid="precision-sent-attachment"');
+    expect(html).toContain("spec.pdf");
+  });
 });

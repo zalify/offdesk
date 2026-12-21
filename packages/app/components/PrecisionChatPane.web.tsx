@@ -830,34 +830,60 @@ export function PrecisionChatPane({
                 const { text: cleanText, paths } = extractAllAttachments(
                   msg.text,
                 );
+                const userImageMedia = machineId
+                  ? paths
+                      .filter((p) => isImageAttachmentPath(p))
+                      .map((path) => ({
+                        kind: "image" as const,
+                        path,
+                        machineId,
+                      }))
+                  : [];
+                const chipPaths = machineId
+                  ? paths.filter((p) => !isImageAttachmentPath(p))
+                  : paths;
                 const parsedAskDelivery = cleanText
                   ? parseBotAskDeliveryMessage(cleanText)
                   : null;
                 return (
                   <div key={msg.id} className="flex flex-col items-end gap-1">
-                    {paths.length > 0 ? (
+                    {userImageMedia.length > 0 ? (
+                      <div className="mb-1 flex max-w-[min(82%,600px)] justify-end">
+                        <ChatFileMediaStrip
+                          items={userImageMedia}
+                          machineId={machineId}
+                          cwd={activeThread?.cwd}
+                          isZh={isZh}
+                          align="end"
+                        />
+                      </div>
+                    ) : null}
+                    {chipPaths.length > 0 ? (
                       <div className="mb-1 flex flex-wrap justify-end gap-1.5">
-                        {paths.map((p, index) => (
-                          <UnstyledAction
-                            key={p}
-                            className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary hover:bg-surface-hover hover:text-foreground"
-                            title={p}
-                            aria-label={
-                              isZh
-                                ? `查看附件 ${sentAttachmentName(p)}`
-                                : `View attachment ${sentAttachmentName(p)}`
-                            }
-                            data-testid="precision-sent-attachment"
-                            onClick={() => setSentPreview({ paths, index })}
-                          >
-                            {isImageAttachmentPath(p) ? (
-                              <ImageIcon size={12} strokeWidth={1.8} />
-                            ) : (
-                              <Paperclip size={12} strokeWidth={1.8} />
-                            )}
-                            <span className="truncate">{sentAttachmentName(p)}</span>
-                          </UnstyledAction>
-                        ))}
+                        {chipPaths.map((p) => {
+                          const index = paths.indexOf(p);
+                          return (
+                            <UnstyledAction
+                              key={p}
+                              className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary hover:bg-surface-hover hover:text-foreground"
+                              title={p}
+                              aria-label={
+                                isZh
+                                  ? `查看附件 ${sentAttachmentName(p)}`
+                                  : `View attachment ${sentAttachmentName(p)}`
+                              }
+                              data-testid="precision-sent-attachment"
+                              onClick={() => setSentPreview({ paths, index })}
+                            >
+                              {isImageAttachmentPath(p) ? (
+                                <ImageIcon size={12} strokeWidth={1.8} />
+                              ) : (
+                                <Paperclip size={12} strokeWidth={1.8} />
+                              )}
+                              <span className="truncate">{sentAttachmentName(p)}</span>
+                            </UnstyledAction>
+                          );
+                        })}
                       </div>
                     ) : null}
                     {parsedAskDelivery ? (

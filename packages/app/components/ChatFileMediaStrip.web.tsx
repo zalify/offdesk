@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ImageOff, Play } from "lucide-react";
 import { UnstyledAction } from "@/components/odk-ui";
+import { cn } from "@/lib/cn";
 import { readFile, RemoteFileError } from "@/lib/api";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
 import {
@@ -102,12 +103,14 @@ export function ChatFileMediaStrip({
   machineId,
   cwd,
   isZh,
+  align = "start",
 }: {
   items: readonly LocalMediaRef[];
   /** The conversation's machine, for paths whose link didn't name one. */
   machineId: string;
   cwd?: string;
   isZh: boolean;
+  align?: "start" | "end";
 }) {
   ensureBlobRevoke();
   const [openIndex, setOpenIndex] = useState<number | null>(null);
@@ -143,7 +146,13 @@ export function ChatFileMediaStrip({
   );
   if (resolved.length === 0) return null;
   return (
-    <div className="flex max-w-full flex-wrap gap-2" data-testid="chat-file-media-strip">
+    <div
+      className={cn(
+        "flex max-w-full flex-wrap gap-2",
+        align === "end" && "justify-end",
+      )}
+      data-testid="chat-file-media-strip"
+    >
       {resolved.map((r, index) => (
         <MediaThumb
           key={r.item.path}
