@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   buildAgentSessionInitialPrompt,
   buildAgentTakeoverPrompt,
   buildLiveItemsFromSnapshot,
+  mergeProtectedBotSessions,
+  mergeProtectedThreadsIntoReconciled,
   recordLastTranscriptMessageAt,
   subscribeLastTranscriptMessageAt,
+  type ProtectedSessionEntry,
 } from "./usePrecisionHubState";
 
 describe("buildAgentSessionInitialPrompt", () => {
@@ -530,5 +534,113 @@ describe("recordLastTranscriptMessageAt", () => {
     recordLastTranscriptMessageAt("off177", 3_000);
     stop();
     expect(seen).toEqual([2_000, 3_000]);
+  });
+});
+
+describe("session stability guards (prevent sync wipes and bounce-backs)", () => {
+  const existingOld: LocalAgentTaskRecord = {
+    id: "term-old",
+    ref: "ODK-1",
+    title: "Old chat",
+    cwd: "/work",
+    machineId: "mac-1",
+    agentKind: "antigravity",
+    status: "in-progress",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+  };
+  const createdNew: LocalAgentTaskRecord = {
+    id: "term-new",
+    ref: "ODK-2",
+    title: "New chat",
+    cwd: "/work",
+    machineId: "mac-1",
+    agentKind: "antigravity",
+    status: "in-progress",
+    createdAt: 3_000,
+    updatedAt: 3_000,
+  };
+
+  it("preserves newly created protected sessions when a behind Hub snapshot omits them", () => {
+    const protectedEntries = new Map<string, ProtectedSessionEntry>([
+      [
+        createdNew.id,
+        {
+          record: createdNew,
+          botId: "bot-1",
+          link: { terminal_id: createdNew.id, task_ref: null, created_at: 3_000 },
+          expiresAt: 10_000,
+        },
+      ],
+    ]);
+
+    const merged = mergeProtectedThreadsIntoReconciled({
+      reconciled: [existingOld],
+      protectedEntries,
+      existingById: new Map([
+        [existingOld.id, existingOld],
+        [createdNew.id, createdNew],
+      ]),
+      activeThreadId: createdNew.id,
+      nowMs: 5_000,
+    });
+    expect(merged.map((r) => r.id)).toEqual(["term-old", "term-new"]);
+
+    // Once expired, a stale protected entry is no longer injected
+    const expired = mergeProtectedThreadsIntoReconciled({
+      reconciled: [existingOld],
+      protectedEntries,
+      existingById: new Map([[existingOld.id, existingOld]]),
+      activeThreadId: createdNew.id,
+      nowMs: 12_000,
+    });
+    expect(expired.map((r) => r.id)).toEqual(["term-old"]);
+  });
+
+  it("preserves activeThreadId when a reconnect produces a transiently empty snapshot", () => {
+    const merged = mergeProtectedThreadsIntoReconciled({
+      reconciled: [],
+      protectedEntries: new Map(),
+      existingById: new Map([[existingOld.id, existingOld]]),
+      activeThreadId: existingOld.id,
+      transientEmptySnapshot: true,
+      nowMs: 5_000,
+    });
+    expect(merged.map((r) => r.id)).toEqual(["term-old"]);
+  });
+
+  it("preserves newly attached bot session links when listTerminalBots lags behind", () => {
+    const bot = {
+      id: "bot-1",
+      user_id: "u1",
+      space_id: null,
+      terminal_id: "term-old",
+      machine_id: "mac-1",
+      name: "自动回复",
+      handle: "auto-reply",
+      role: "",
+      cwd: "/home/chareice",
+      engine: "antigravity",
+      keep_awake: false,
+      is_manager: false,
+      archived_at: null,
+      created_at: 1_000,
+      updated_at: 1_000,
+      sessions: [],
+    };
+    const protectedEntries = new Map<string, ProtectedSessionEntry>([
+      [
+        createdNew.id,
+        {
+          record: createdNew,
+          botId: "bot-1",
+          link: { terminal_id: createdNew.id, task_ref: null, created_at: 3_000 },
+          expiresAt: 10_000,
+        },
+      ],
+    ]);
+
+    const mergedBots = mergeProtectedBotSessions([bot], protectedEntries, 5_000);
+    expect(mergedBots[0]?.sessions?.map((s) => s.terminal_id)).toEqual(["term-new"]);
   });
 });

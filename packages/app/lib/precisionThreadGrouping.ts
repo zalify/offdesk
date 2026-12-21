@@ -174,6 +174,45 @@ export function resolveActiveThread(
 }
 
 /**
+ * Stable active-thread resolution that refuses to ping-pong to `threads[0]` when
+ * an explicitly selected `activeThreadId` is momentarily absent from `threads`
+ * (e.g. during a Hub reconnect, wake, or optimistic `+ New` sync frame).
+ *
+ * Resolution priority:
+ * 1. Exact match in `threads` by `id` or `ref`.
+ * 2. If `activeThreadId` is non-null and matches `lastResolvedThread`, hold
+ *    `lastResolvedThread` rather than hijacking the view to another session.
+ * 3. If `scopeThreads` is provided (Agent-scoped view), fall back only within
+ *    `scopeThreads` (never to another Agent's thread).
+ * 4. Otherwise fall back to `threads[0] ?? null`.
+ */
+export function resolveStableActiveThread(params: {
+  threads: readonly LocalAgentTaskRecord[];
+  activeThreadId: string | null | undefined;
+  lastResolvedThread?: LocalAgentTaskRecord | null;
+  scopeThreads?: readonly LocalAgentTaskRecord[] | null;
+}): LocalAgentTaskRecord | null {
+  const { threads, activeThreadId, lastResolvedThread, scopeThreads } = params;
+  if (activeThreadId) {
+    const exact = threads.find(
+      (rec) => rec.id === activeThreadId || rec.ref === activeThreadId,
+    );
+    if (exact) return exact;
+    if (
+      lastResolvedThread &&
+      (lastResolvedThread.id === activeThreadId ||
+        lastResolvedThread.ref === activeThreadId)
+    ) {
+      return lastResolvedThread;
+    }
+  }
+  if (scopeThreads !== undefined && scopeThreads !== null) {
+    return scopeThreads[0] ?? null;
+  }
+  return threads[0] ?? null;
+}
+
+/**
  * Compact relative age label for a conversation row ("刚刚"/"now", "5m", "3h", "2d").
  * Matches the legacy terminal sidebar's `activityAge` bucketing.
  */

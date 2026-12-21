@@ -158,6 +158,10 @@ import {
   stabilizeAgentMembers,
 } from "@/lib/precisionLiveDerivations";
 import {
+  resolveStableActiveThread,
+  sortActiveThreads,
+} from "@/lib/precisionThreadGrouping";
+import {
   bindCloudTaskToLocalSession,
   createLocalSessionRecord,
   promoteLocalSessionToCloud,
@@ -335,6 +339,7 @@ export function PrecisionLiveBridge({
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
+    protectSessionRecord,
     renameThread,
     deleteThread,
     selectAgent,
@@ -349,8 +354,19 @@ export function PrecisionLiveBridge({
     taskRefStore,
     seedIfEmpty,
     isZh,
+    activeThreadId,
     setActiveThreadId,
   });
+
+  // Pin activeThreadId once threads load so background reorders of sortedThreads[0]
+  // can never hijack an unpinned chat pane.
+  useEffect(() => {
+    if (activeThreadId !== null || records.length === 0) return;
+    const first = resolveEffectiveActiveThread(records, null);
+    if (first) {
+      setActiveThreadId(first.id);
+    }
+  }, [activeThreadId, records, setActiveThreadId]);
 
   const {
     composerDraftsByThread,
@@ -359,10 +375,27 @@ export function PrecisionLiveBridge({
     appendFileReference: handleReferenceFileInChat,
   } = usePrecisionComposerDrafts(activeThreadId);
 
-  const effectiveActiveThread = useMemo(
-    () => resolveEffectiveActiveThread(records, activeThreadId),
-    [activeThreadId, records],
+  const lastResolvedEffectiveThreadRef = useRef<LocalAgentTaskRecord | null>(
+    null,
   );
+  const effectiveActiveThread = useMemo(() => {
+    const sorted = sortActiveThreads(records);
+    const resolved = resolveStableActiveThread({
+      threads: sorted,
+      activeThreadId,
+      lastResolvedThread: lastResolvedEffectiveThreadRef.current,
+    });
+    if (
+      resolved &&
+      activeThreadId &&
+      (resolved.id === activeThreadId || resolved.ref === activeThreadId)
+    ) {
+      lastResolvedEffectiveThreadRef.current = resolved;
+    } else if (!activeThreadId) {
+      lastResolvedEffectiveThreadRef.current = resolved;
+    }
+    return resolved;
+  }, [activeThreadId, records]);
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const { user: hubUser } = useAuth();
@@ -910,10 +943,11 @@ export function PrecisionLiveBridge({
   const handleCreateSession = useCallback(
     (input?: CreateLocalSessionInput) => {
       const created = createLocalSessionRecord(taskRefStore, input);
+      protectSessionRecord(created);
       setActiveThreadId(created.id);
       return created;
     },
-    [taskRefStore],
+    [protectSessionRecord, setActiveThreadId, taskRefStore],
   );
 
   const autoTitledRef = useRef<Map<string, string>>(new Map());
@@ -2173,7 +2207,8 @@ export function PrecisionLiveBridge({
         });
         const term = started.terminal;
         const run = started.run;
-        if (!taskRefStore.getBySessionId(term.id)) {
+        const switchRecord =
+          taskRefStore.getBySessionId(term.id) ??
           taskRefStore.allocate({
             sessionId: term.id,
             title: nextTitle,
@@ -2182,7 +2217,7 @@ export function PrecisionLiveBridge({
             agentKind: options.agent,
             status: "in-progress",
           });
-        }
+        protectSessionRecord(switchRecord);
         setHubSnapshot((prev) =>
           prev
             ? {
@@ -2349,7 +2384,8 @@ export function PrecisionLiveBridge({
 
       const term = started.terminal;
       const run = started.run;
-      if (!taskRefStore.getBySessionId(term.id)) {
+      const branchRecord =
+        taskRefStore.getBySessionId(term.id) ??
         taskRefStore.allocate({
           sessionId: term.id,
           title: label,
@@ -2358,7 +2394,7 @@ export function PrecisionLiveBridge({
           agentKind: agent,
           status: "in-progress",
         });
-      }
+      protectSessionRecord(branchRecord);
       setHubSnapshot((prev) =>
         prev
           ? {
@@ -2490,7 +2526,17 @@ export function PrecisionLiveBridge({
         ? (records.find((r) => r.id === activeOrigin.parentId) ?? null)
         : null;
       const derivedCount = activeThread ? derivedThreadCount(activeThread.id, threadOrigins) : 0;
-      const openRelatedThread = (record: LocalAgentTaskRecord) => setActiveThreadId(record.id);
+      const openRelatedThread = (record: LocalAgentTaskRecord) => {
+        const owner = agentMembers.find(
+          (a) =>
+            a.terminalId === record.id ||
+            Boolean(a.sessionIds?.includes(record.id)),
+        );
+        if (owner) {
+          useOdkUiStore.getState().setSelectedAgentId(owner.id);
+        }
+        setActiveThreadId(record.id);
+      };
       const derivedChip =
         activeThread && derivedCount > 0 ? (
           <DerivedThreadsChip

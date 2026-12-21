@@ -654,8 +654,16 @@ export function PrecisionWorkbench({
         onAssignTask={
           onAssignTaskToBot
             ? async (task, targetAgent) => {
-                await onAssignTaskToBot(task, targetAgent);
-                onEnterThreadMode();
+                const createdId = await onAssignTaskToBot(task, targetAgent);
+                const created = createdId
+                  ? (threads ?? []).find((t) => t.id === createdId) ??
+                    taskRefStore?.getBySessionId(createdId)
+                  : undefined;
+                if (created) {
+                  onOpenThread(created);
+                } else {
+                  onEnterThreadMode();
+                }
               }
             : undefined
         }
