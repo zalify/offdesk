@@ -227,10 +227,11 @@ function extractDynamicRunTitle(
   term: TerminalInfo | undefined,
   thread: LocalAgentTaskRecord,
 ): string {
-  // Claude Code titles its terminal with a topic for the whole session, not what it is
-  // doing now, and a session split off another keeps that one's topic: a reply to
-  // "rename this conversation" showed "Offdesk 升格为智能体" from its parent.
-  if (run?.agent === "claude") return "";
+  // Claude Code titles its terminal with a session topic, and Antigravity (`agy`)
+  // titles its terminal with a directory shorthand (e.g. `a ~/p/site-machine`) —
+  // neither represents what the agent is actively doing right now.
+  const effectiveAgent = run?.agent ?? thread.agentKind;
+  if (effectiveAgent === "claude" || effectiveAgent === "antigravity") return "";
   const candidates = [run?.title, term?.title];
   const threadTitleNorm = stripLeadingSpinnerGlyphs(
     cleanSingleLine(thread.title),
@@ -245,6 +246,8 @@ function extractDynamicRunTitle(
     if (lower === threadTitleNorm) continue;
     if (cwdBase && lower === cwdBase) continue;
     if (cleaned.startsWith("/") || cleaned.startsWith("~/")) continue;
+    // Reject shell/TUI titles embedding shortened or absolute paths (e.g. `a ~/p/site-machine`)
+    if (/(?:^|\s)~\/|(?:^|\s)\/[a-zA-Z0-9._-]/.test(cleaned)) continue;
     // Never surface raw PTY launch commands, env vars, UUIDs, or CLI flags
     if (RAW_CLI_LAUNCH_RE.test(cleaned) || UUID_RE.test(cleaned)) continue;
     if (/^[a-z0-9._-]+@[a-z0-9._-]+:/i.test(cleaned)) continue;

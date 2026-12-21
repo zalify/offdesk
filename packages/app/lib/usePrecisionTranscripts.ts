@@ -26,6 +26,7 @@ import {
 import {
   getTerminalSessionView,
   getTerminalTranscript,
+  matchesOptimisticUserPrompt,
   mergeTranscriptMessages,
   typedPromptShape,
   type TerminalTranscriptMessage,
@@ -1763,11 +1764,6 @@ export function usePrecisionTranscripts({
         text: trimmed,
         at_ms: now,
       };
-      persistOptimisticTurn(threadId, {
-        id: optimisticMsg.id,
-        text: trimmed,
-        at_ms: now,
-      });
       transcriptLoadedRef.current.add(threadId);
       setTranscriptLoadedByThread((prev) =>
         prev[threadId] ? prev : { ...prev, [threadId]: true },
@@ -1779,11 +1775,16 @@ export function usePrecisionTranscripts({
           existing.some(
             (m) =>
               m.role === "user" &&
-              (m.text.trim() === trimmed || m.text.trim().startsWith(trimmed)),
+              matchesOptimisticUserPrompt(m.text, trimmed),
           )
         ) {
           return prev;
         }
+        persistOptimisticTurn(threadId, {
+          id: optimisticMsg.id,
+          text: trimmed,
+          at_ms: now,
+        });
         return {
           ...prev,
           [threadId]: [...existing, optimisticMsg],

@@ -50,10 +50,11 @@ import {
 } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
 import { cn } from "@/lib/cn";
-import type {
-  TerminalPlanStep,
-  TerminalTranscriptMessage,
-  TerminalTranscriptQuestion,
+import {
+  parseBotAskDeliveryMessage,
+  type TerminalPlanStep,
+  type TerminalTranscriptMessage,
+  type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
 import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
@@ -820,6 +821,9 @@ export function PrecisionChatPane({
                 const { text: cleanText, paths } = extractAllAttachments(
                   msg.text,
                 );
+                const parsedAskDelivery = cleanText
+                  ? parseBotAskDeliveryMessage(cleanText)
+                  : null;
                 return (
                   <div key={msg.id} className="flex flex-col items-end gap-1">
                     {paths.length > 0 ? (
@@ -847,7 +851,29 @@ export function PrecisionChatPane({
                         ))}
                       </div>
                     ) : null}
-                    {cleanText ? (
+                    {parsedAskDelivery ? (
+                      <div
+                        className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground"
+                        data-testid="precision-bot-ask-reply-bubble"
+                      >
+                        <div className="border-l-2 border-brand/50 pl-2 text-xs text-foreground-muted">
+                          {parsedAskDelivery.kind === "skipped"
+                            ? isZh
+                              ? `已跳过：${parsedAskDelivery.question}`
+                              : `Skipped: ${parsedAskDelivery.question}`
+                            : isZh
+                              ? `已答复：${parsedAskDelivery.question}`
+                              : `Replied: ${parsedAskDelivery.question}`}
+                        </div>
+                        {parsedAskDelivery.answer ? (
+                          <MarkdownBubble
+                            text={parsedAskDelivery.answer}
+                            onClick={handleProseClick}
+                            className="!w-auto !leading-[1.55]"
+                          />
+                        ) : null}
+                      </div>
+                    ) : cleanText ? (
                       <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
                         <MarkdownBubble
                           text={cleanText}

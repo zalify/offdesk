@@ -780,8 +780,10 @@ export function usePrecisionHubState({
     },
     [],
   );
+  const botAskMutationSeqRef = useRef(0);
   const setHubBotAsks = useCallback(
     (next: BotAskInfo[] | ((prev: BotAskInfo[]) => BotAskInfo[])) => {
+      botAskMutationSeqRef.current += 1;
       setSharedQueryData<BotAskInfo[]>(
         odkQueryKeys.hubBotAsks(),
         next,
@@ -807,10 +809,17 @@ export function usePrecisionHubState({
 
   // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
   const syncInFlightRef = useRef(false);
+  const syncPendingRef = useRef(false);
   const retryTimerRef = useRef<number | null>(null);
   const syncFromRealHub = useCallback(async () => {
-    if (syncInFlightRef.current) return;
+    if (syncInFlightRef.current) {
+      // Never drop a sync requested during an in-flight fetch (e.g. right after
+      // answering/skipping a bot ask or receiving `bot_ask_updated` over WS).
+      syncPendingRef.current = true;
+      return;
+    }
     syncInFlightRef.current = true;
+    const botAskSeqAtStart = botAskMutationSeqRef.current;
     try {
       const [snapshot, todos, drafts, bots, hubRefs, spaces, botAsks] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
@@ -960,7 +969,18 @@ export function usePrecisionHubState({
         );
       }
       if (botAsks !== null && Array.isArray(botAsks)) {
-        setHubBotAsks(botAsks.filter((a) => a.status === "open"));
+        // Only apply fetched botAsks if no optimistic answer/skip mutated them
+        // after this sync started; otherwise let the queued follow-up sync apply
+        // the authoritative post-mutation list so answered cards never resurrect.
+        if (botAskMutationSeqRef.current === botAskSeqAtStart) {
+          setSharedQueryData<BotAskInfo[]>(
+            odkQueryKeys.hubBotAsks(),
+            botAsks.filter((a) => a.status === "open"),
+            EMPTY_BOT_ASKS,
+          );
+        } else {
+          syncPendingRef.current = true;
+        }
       }
       // If any core Hub query failed transiently (e.g. during WLAN/Relay switch
       // or app resume before encrypted transport finishes re-handshaking), retry
@@ -979,6 +999,10 @@ export function usePrecisionHubState({
       // Non-fatal: Hub may be offline or not configured yet
     } finally {
       syncInFlightRef.current = false;
+      if (syncPendingRef.current) {
+        syncPendingRef.current = false;
+        void syncFromRealHub();
+      }
     }
   }, [taskRefStore]);
 

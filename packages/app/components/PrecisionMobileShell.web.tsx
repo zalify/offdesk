@@ -122,7 +122,10 @@ import {
   cleanConversationTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
-import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
+import {
+  PrecisionPixelOffice,
+  collectAgentThreads,
+} from "./PrecisionPixelOffice.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import {
   WorkspaceLogoPicker,
@@ -500,6 +503,13 @@ export function PrecisionMobileShell({
     () => sortThreadsByMode(scopedThreads, threadSortMode),
     [scopedThreads, threadSortMode],
   );
+  const selectedAgentRecord = useMemo(
+    () =>
+      selectedAgentId
+        ? (agents.find((a) => a.id === selectedAgentId) ?? null)
+        : null,
+    [agents, selectedAgentId],
+  );
   const activeThread = useMemo(() => {
     if (sortedThreads.length === 0) return null;
     if (activeThreadId) {
@@ -508,8 +518,11 @@ export function PrecisionMobileShell({
       );
       if (found) return found;
     }
+    if (activeNav === "bots" && botChatOpen && selectedAgentRecord) {
+      return collectAgentThreads(selectedAgentRecord, sortedThreads)[0] ?? null;
+    }
     return sortedThreads[0] ?? null;
-  }, [activeThreadId, sortedThreads]);
+  }, [activeNav, activeThreadId, botChatOpen, selectedAgentRecord, sortedThreads]);
 
   const threadOrigins = useMemo(
     () => resolveThreadOrigins(sortedThreads, threadForks ?? EMPTY_THREAD_FORKS),
@@ -1846,7 +1859,13 @@ export function PrecisionMobileShell({
                 }
               }}
               onOpenThread={(record) => {
+                const owner = agentByTerminalId.get(record.id);
+                if (owner) setSelectedAgentId(owner.id);
                 onSelectThread(record);
+                setAgentWorkspaceOpen(false);
+                setBotChatOpen(true);
+              }}
+              onEnterThreadMode={() => {
                 setAgentWorkspaceOpen(false);
                 setBotChatOpen(true);
               }}
@@ -1927,31 +1946,53 @@ export function PrecisionMobileShell({
                     : "min-w-0 flex-1",
                 )}
               >
-                {activeNav === "bots" &&
-                botChatOpen &&
-                workspaceAgent &&
-                renderAgentWorkspace ? (
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setBotChatOpen(false)}
-                      className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
-                    >
-                      <ChevronLeft size={14} />
-                      <span>{workspaceAgent.name}</span>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => setBotChatOpen(false)}
-                    >
-                      {isZh
-                        ? `全部对话 (${workspaceAgent.sessionIds?.length ?? 1})`
-                        : `All chats (${workspaceAgent.sessionIds?.length ?? 1})`}
-                    </Button>
-                  </div>
-                ) : null}
+                {(() => {
+                  const breadcrumbAgent =
+                    (activeThread && agentByTerminalId.get(activeThread.id)) ??
+                    workspaceAgent;
+                  if (
+                    !(
+                      activeNav === "bots" &&
+                      botChatOpen &&
+                      breadcrumbAgent &&
+                      renderAgentWorkspace
+                    )
+                  ) {
+                    return null;
+                  }
+                  const chatCount = collectAgentThreads(
+                    breadcrumbAgent,
+                    sortedThreads,
+                  ).length;
+                  return (
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setSelectedAgentId(breadcrumbAgent.id);
+                          setBotChatOpen(false);
+                        }}
+                        className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
+                      >
+                        <ChevronLeft size={14} />
+                        <span>{breadcrumbAgent.name}</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          setSelectedAgentId(breadcrumbAgent.id);
+                          setBotChatOpen(false);
+                        }}
+                      >
+                        {isZh
+                          ? `全部对话 (${chatCount})`
+                          : `All chats (${chatCount})`}
+                      </Button>
+                    </div>
+                  );
+                })()}
                 {renderChat?.({
                   activeThread,
                   activeStageTab,

@@ -21,7 +21,9 @@ import {
 } from "./PrecisionChatPane.web";
 import type { AgentRunRequest } from "@offdesk/shared";
 import {
+  matchesOptimisticUserPrompt,
   mergeTranscriptMessages,
+  parseBotAskDeliveryMessage,
   type TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
 
@@ -359,5 +361,38 @@ describe("PrecisionChatPane helpers", () => {
         expect(bottomWaitingRequest(hubQuestion, blocks)).toBeNull();
       }
     });
+  });
+
+  it("parses Hub [Offdesk] bot-ask delivery wrappers and prunes stale optimistic ask replies", () => {
+    const answer = "立刻只读拆解这 6 家 12/18 暴涨的潮牌黑马";
+    const delivered = `[Offdesk] 用户回答了你的问题「下一步怎么走？」：${answer}`;
+    expect(parseBotAskDeliveryMessage(delivered)).toEqual({
+      kind: "answered",
+      question: "下一步怎么走？",
+      answer,
+    });
+    expect(
+      parseBotAskDeliveryMessage(
+        "[Offdesk] 用户跳过了你的问题「下一步怎么走？」，请自行判断或换个问法。",
+      ),
+    ).toEqual({
+      kind: "skipped",
+      question: "下一步怎么走？",
+    });
+    expect(parseBotAskDeliveryMessage("普通用户消息")).toBeNull();
+
+    // Matches confirmed delivery regardless of prefix/suffix wrapping
+    expect(matchesOptimisticUserPrompt(delivered, answer)).toBe(true);
+
+    // Even if an optimistic bubble landed AFTER the confirmed delivery and the
+    // next poll only brings an agent/tool message, mergeTranscriptMessages prunes it.
+    const merged = mergeTranscriptMessages(
+      [
+        { id: "100:0", role: "user", text: delivered, at_ms: 1000 },
+        { id: "optimistic-assign-2000", role: "user", text: answer, at_ms: 2000 },
+      ],
+      [{ id: "200:0", role: "tool", tool_name: "Read", text: "report.md", at_ms: 3000 }],
+    );
+    expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0"]);
   });
 });

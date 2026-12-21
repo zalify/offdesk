@@ -213,6 +213,64 @@ export function typedPromptShape(text: string): string {
   return Array.from(text.replace(/\s+/g, " ").trim()).slice(0, 2000).join("");
 }
 
+export interface ParsedBotAskDelivery {
+  kind: "answered" | "skipped";
+  question: string;
+  answer?: string;
+}
+
+const BOT_ASK_ANSWERED_RE =
+  /^\[Offdesk\]\s*用户回答了你的问题「([\s\S]+?)」：([\s\S]*)$/;
+const BOT_ASK_SKIPPED_RE =
+  /^\[Offdesk\]\s*用户跳过了你的问题「([\s\S]+?)」，请自行判断或换个问法。?$/;
+
+/**
+ * Detect Hub's internal `[Offdesk] 用户回答了你的问题「...」：...` (or skipped)
+ * terminal delivery wrapper so the chat UI can render a clean reply bubble
+ * instead of exposing the raw machine prefix.
+ */
+export function parseBotAskDeliveryMessage(
+  text: string,
+): ParsedBotAskDelivery | null {
+  const trimmed = text.trim();
+  const answered = BOT_ASK_ANSWERED_RE.exec(trimmed);
+  if (answered) {
+    return {
+      kind: "answered",
+      question: answered[1].trim(),
+      answer: answered[2].trim(),
+    };
+  }
+  const skipped = BOT_ASK_SKIPPED_RE.exec(trimmed);
+  if (skipped) {
+    return {
+      kind: "skipped",
+      question: skipped[1].trim(),
+    };
+  }
+  return null;
+}
+
+/**
+ * Whether a confirmed user transcript message matches an optimistic user bubble
+ * (handling exact matches, Bot dossier suffixes, and Hub `[Offdesk]` ask-answer
+ * prefixes).
+ */
+export function matchesOptimisticUserPrompt(
+  confirmedText: string,
+  optimisticText: string,
+): boolean {
+  const inc = typedPromptShape(confirmedText);
+  const opt = typedPromptShape(optimisticText);
+  if (!inc || !opt) return false;
+  return (
+    inc === opt ||
+    inc.startsWith(opt) ||
+    inc.endsWith(opt) ||
+    (opt.length >= 6 && inc.includes(opt))
+  );
+}
+
 export function mergeTranscriptMessages(
   existing: TerminalTranscriptMessage[],
   incoming: TerminalTranscriptMessage[],
@@ -238,28 +296,24 @@ export function mergeTranscriptMessages(
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
   }
 
-  // Drop optimistic placeholders that have now been confirmed by a real
-  // incoming user message with the same text (or containing the optimistic
-  // prompt when Hub appends a Bot dossier block or a prior PTY buffer was
-  // prepended before Enter submitted).
-  // Compared in the shape the Hub types them: one line (newlines and tabs to spaces),
-  // at most 2000 characters. A multi-line message otherwise never matched its own line.
-  const incomingUserTexts = incoming
-    .filter((m) => m.role === "user")
-    .map((m) => typedPromptShape(m.text))
-    .filter(Boolean);
+  // Drop optimistic placeholders that have now been confirmed by ANY real
+  // user message (either already in `existing` or newly arriving in `incoming`)
+  // with the same text (or containing the optimistic prompt when Hub appends a
+  // Bot dossier block or prepends `[Offdesk] 用户回答了你的问题「...」：`).
+  const confirmedUserTexts = [
+    ...existing
+      .filter((m) => !m.id.startsWith("optimistic-") && m.role === "user")
+      .map((m) => m.text),
+    ...incoming
+      .filter((m) => !m.id.startsWith("optimistic-") && m.role === "user")
+      .map((m) => m.text),
+  ];
   const prunedExisting =
-    incomingUserTexts.length > 0
+    confirmedUserTexts.length > 0
       ? existing.filter((m) => {
           if (!m.id.startsWith("optimistic-") || m.role !== "user") return true;
-          const optText = typedPromptShape(m.text);
-          if (!optText) return true;
-          return !incomingUserTexts.some(
-            (inc) =>
-              inc === optText ||
-              inc.startsWith(optText) ||
-              inc.endsWith(optText) ||
-              (optText.length >= 6 && inc.includes(optText)),
+          return !confirmedUserTexts.some((inc) =>
+            matchesOptimisticUserPrompt(inc, m.text),
           );
         })
       : existing;

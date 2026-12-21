@@ -1683,20 +1683,23 @@ export function PrecisionLiveBridge({
     ) => {
       setAnsweringBotAskId(ask.id);
       setBotAskError(null);
+      const replyLabel =
+        answer.text?.trim() ||
+        (answer.option_id
+          ? (ask.options.find((o) => o.id === answer.option_id)?.label ??
+            answer.option_id)
+          : "");
+      const targetThreadId =
+        effectiveActiveThread?.id || ask.terminal_id || "";
       try {
         await answerBotAsk(ask.id, answer);
-        const replyLabel =
-          answer.text?.trim() ||
-          (answer.option_id
-            ? (ask.options.find((o) => o.id === answer.option_id)?.label ??
-              answer.option_id)
-            : "");
-        const targetThreadId =
-          effectiveActiveThread?.id || ask.terminal_id || "";
+        // Remove the answered ask immediately (bumps botAskMutationSeqRef so any
+        // in-flight stale sync cannot resurrect the card) and seed an optimistic
+        // bubble only if the confirmed delivery hasn't already landed.
+        setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
         if (targetThreadId && replyLabel) {
           seedOptimisticTurn(targetThreadId, replyLabel);
         }
-        setHubBotAsks((prev) => prev.filter((item) => item.id !== ask.id));
         void syncFromRealHub();
       } catch (err) {
         if (isBotAskAlreadyClosedError(err)) {

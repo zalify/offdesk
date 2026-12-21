@@ -38,7 +38,10 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
-import { PrecisionPixelOffice } from "./PrecisionPixelOffice.web";
+import {
+  PrecisionPixelOffice,
+  collectAgentThreads,
+} from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
 import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
@@ -327,6 +330,30 @@ export {
   type ThreadProjectGroup,
   type ThreadWorktreeBucket,
 };
+
+/**
+ * Resolve the active thread when viewing a specific Agent's thread view:
+ * if `activeThreadId` is transiently absent from `threads` (e.g. while a newly
+ * started or waking session is syncing), only fall back to a thread owned by
+ * `scopeAgent` — never hijack the view with another Agent's top thread.
+ */
+export function resolveScopedActiveThread(
+  threads: readonly LocalAgentTaskRecord[],
+  activeThreadId: string | null | undefined,
+  scopeAgent: PrecisionAgentMember | null | undefined,
+): LocalAgentTaskRecord | null {
+  if (threads.length === 0) return null;
+  if (activeThreadId) {
+    const exact = threads.find(
+      (t) => t.id === activeThreadId || t.ref === activeThreadId,
+    );
+    if (exact) return exact;
+  }
+  if (scopeAgent) {
+    return collectAgentThreads(scopeAgent, threads)[0] ?? null;
+  }
+  return threads[0] ?? null;
+}
 
 export interface PrecisionDesktopShellProps {
   /** Controlled active nav item; omit for uncontrolled internal state. */
@@ -666,7 +693,7 @@ export function PrecisionDesktopShell({
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
-  >("office");
+  >("workspace");
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     ORG_OVERVIEW_SCOPE_ID,
   );
@@ -744,10 +771,30 @@ export function PrecisionDesktopShell({
     [activeOfficeSpaceId, agents, sortedThreads, unifiedSpaces],
   );
 
-  const activeThread = useMemo(
-    () => resolveActiveThread(sortedThreads, activeThreadId),
-    [sortedThreads, activeThreadId],
+  const selectedAgentRecord = useMemo(
+    () =>
+      selectedAgentId
+        ? (agents.find((a) => a.id === selectedAgentId) ?? null)
+        : null,
+    [agents, selectedAgentId],
   );
+
+  const activeThread = useMemo(() => {
+    if (activeNav === "bots" && agentViewMode === "thread" && selectedAgentRecord) {
+      return resolveScopedActiveThread(
+        sortedThreads,
+        activeThreadId,
+        selectedAgentRecord,
+      );
+    }
+    return resolveActiveThread(sortedThreads, activeThreadId);
+  }, [
+    activeNav,
+    activeThreadId,
+    agentViewMode,
+    selectedAgentRecord,
+    sortedThreads,
+  ]);
 
   const activeAgent = useMemo(
     () =>
@@ -756,12 +803,27 @@ export function PrecisionDesktopShell({
   );
 
   const workspaceAgent = useMemo(() => {
-    if (selectedAgentId) {
-      const found = agents.find((a) => a.id === selectedAgentId);
-      if (found) return found;
-    }
+    if (selectedAgentRecord) return selectedAgentRecord;
     return activeAgent ?? agents[0] ?? null;
-  }, [activeAgent, agents, selectedAgentId]);
+  }, [activeAgent, agents, selectedAgentRecord]);
+
+  // In thread view, the breadcrumb must always name the actual owner of
+  // `activeThread` so a stale `selectedAgentId` never renders `← Agent A / Agent B's chat`.
+  const threadBreadcrumbAgent = useMemo(() => {
+    if (activeThread) {
+      const owner = agentByTerminalId.get(activeThread.id);
+      if (owner) return owner;
+    }
+    return workspaceAgent;
+  }, [activeThread, agentByTerminalId, workspaceAgent]);
+
+  const threadBreadcrumbChatCount = useMemo(
+    () =>
+      threadBreadcrumbAgent
+        ? collectAgentThreads(threadBreadcrumbAgent, sortedThreads).length
+        : 0,
+    [sortedThreads, threadBreadcrumbAgent],
+  );
 
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
@@ -781,11 +843,21 @@ export function PrecisionDesktopShell({
         if (target) {
           setSelectedAgentId(target.id);
           setAgentWorkspaceInitialTab("sessions");
+          setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+        } else {
+          setAgentViewMode("office");
         }
-        setAgentViewMode("office");
       }
     },
-    [activeAgent, agents, controlledNav, onSelectNav, selectedAgentId],
+    [
+      activeAgent,
+      agents,
+      controlledNav,
+      onSelectNav,
+      renderAgentWorkspace,
+      selectedAgentId,
+      setSelectedAgentId,
+    ],
   );
 
   useEffect(() => {
@@ -882,8 +954,21 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
-      setAgentViewMode(renderAgentWorkspace ? "office" : "thread");
-      if (!renderAgentWorkspace) {
+      const matched = collectAgentThreads(agent, sortedThreads)[0] ?? null;
+      if (matched) {
+        setAgentViewMode("thread");
+        if (controlledThreadId === undefined) {
+          setInternalState((prev) => ({
+            ...prev,
+            activeNav: "bots",
+            activeThreadId: matched.id,
+          }));
+        }
+        onSelectThread?.(matched);
+      } else if (renderAgentWorkspace) {
+        setAgentViewMode("workspace");
+      } else {
+        setAgentViewMode("thread");
         if (onSelectAgent) {
           onSelectAgent(agent);
         } else if (controlledThreadId === undefined) {
@@ -899,7 +984,16 @@ export function PrecisionDesktopShell({
       }
       onSelectNav?.("bots");
     },
-    [controlledNav, controlledThreadId, onSelectAgent, onSelectNav, renderAgentWorkspace],
+    [
+      controlledNav,
+      controlledThreadId,
+      onSelectAgent,
+      onSelectNav,
+      onSelectThread,
+      renderAgentWorkspace,
+      setSelectedAgentId,
+      sortedThreads,
+    ],
   );
 
   const handleOpenAgentProfile = useCallback(
@@ -907,7 +1001,7 @@ export function PrecisionDesktopShell({
       setSelectedAgentId(agent.id);
       if (renderAgentWorkspace) {
         setAgentWorkspaceInitialTab("dossier");
-        setAgentViewMode("office");
+        setAgentViewMode("workspace");
         if (controlledNav === undefined) {
           setInternalState((prev) => selectPrecisionNav(prev, "bots"));
         }
@@ -923,11 +1017,16 @@ export function PrecisionDesktopShell({
       handleSelectStageTab,
       onSelectNav,
       renderAgentWorkspace,
+      setSelectedAgentId,
     ],
   );
 
   const handleOpenAgentThread = useCallback(
     (record: LocalAgentTaskRecord) => {
+      const owner = agentByTerminalId.get(record.id);
+      if (owner) {
+        setSelectedAgentId(owner.id);
+      }
       setAgentViewMode("thread");
       if (controlledThreadId === undefined) {
         setInternalState((prev) => ({
@@ -938,7 +1037,7 @@ export function PrecisionDesktopShell({
       }
       onSelectThread?.(record);
     },
-    [controlledThreadId, onSelectThread],
+    [agentByTerminalId, controlledThreadId, onSelectThread, setSelectedAgentId],
   );
 
   const handleDeleteThread = useCallback(
@@ -1090,7 +1189,7 @@ export function PrecisionDesktopShell({
         className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
-        {activeNav === "bots" && agentViewMode === "office" ? (
+        {activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
           <PrecisionPixelOffice
             agents={agents}
             spaces={spaces}
@@ -1109,13 +1208,18 @@ export function PrecisionDesktopShell({
             workspaceInitialTab={agentWorkspaceInitialTab}
             renderAgentWorkspace={renderAgentWorkspace}
             onOpenThread={handleOpenAgentThread}
+            onEnterThreadMode={() => setAgentViewMode("thread")}
             onSelectAgent={(agent) => {
               setSelectedAgentId(agent.id);
               if (!renderAgentWorkspace) {
                 onSelectAgent?.(agent);
               }
             }}
-            onOpenAgentWorkspace={handleSelectAgentClick}
+            onOpenAgentWorkspace={(agent) => {
+              setSelectedAgentId(agent.id);
+              setAgentWorkspaceInitialTab("sessions");
+              setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+            }}
             onOpenAgentChat={(agent) => {
               setSelectedAgentId(agent.id);
               const matched = sortedThreads.find(
@@ -1168,7 +1272,7 @@ export function PrecisionDesktopShell({
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
             >
-              {activeNav === "bots" && workspaceAgent && renderAgentWorkspace ? (
+              {activeNav === "bots" && threadBreadcrumbAgent && renderAgentWorkspace ? (
                 <div
                   className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/80 px-3.5 py-2"
                   data-testid="agent-thread-breadcrumb"
@@ -1177,11 +1281,15 @@ export function PrecisionDesktopShell({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setAgentViewMode("office")}
+                      onClick={() => {
+                        setSelectedAgentId(threadBreadcrumbAgent.id);
+                        setAgentWorkspaceInitialTab("sessions");
+                        setAgentViewMode("workspace");
+                      }}
                       className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
                     >
                       <ArrowLeft size={13} />
-                      <span>{workspaceAgent.name}</span>
+                      <span>{threadBreadcrumbAgent.name}</span>
                     </Button>
                     <span className="text-foreground-muted">/</span>
                     <span className="truncate font-medium text-foreground">
@@ -1193,21 +1301,25 @@ export function PrecisionDesktopShell({
                           : "Conversation"}
                     </span>
                     {activeThread &&
-                    workspaceAgent.sessionTaskRefs?.[activeThread.id] ? (
+                    threadBreadcrumbAgent.sessionTaskRefs?.[activeThread.id] ? (
                       <Badge variant="info" size="sm" className="shrink-0">
-                        {workspaceAgent.sessionTaskRefs[activeThread.id]}
+                        {threadBreadcrumbAgent.sessionTaskRefs[activeThread.id]}
                       </Badge>
                     ) : null}
                   </div>
                   <Button
                     variant="outline"
                     size="xs"
-                    onClick={() => setAgentViewMode("office")}
+                    onClick={() => {
+                      setSelectedAgentId(threadBreadcrumbAgent.id);
+                      setAgentWorkspaceInitialTab("sessions");
+                      setAgentViewMode("workspace");
+                    }}
                     className="shrink-0"
                   >
                     {isZh
-                      ? `全部对话 (${workspaceAgent.sessionIds?.length ?? 1})`
-                      : `All chats (${workspaceAgent.sessionIds?.length ?? 1})`}
+                      ? `全部对话 (${threadBreadcrumbChatCount})`
+                      : `All chats (${threadBreadcrumbChatCount})`}
                   </Button>
                 </div>
               ) : null}
