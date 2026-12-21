@@ -571,4 +571,52 @@ describe("buildThreadLiveActivityMap", () => {
     });
     expect(map.get("t-agy-dir")?.summary).not.toContain("~/p/site-machine");
   });
+
+  it("does not spin multi-day stale unhooked Codex working run when terminal has recent PTY activity or Bot was just created", () => {
+    const eightDaysAgo = now - 706_327 * 1000;
+    const map = buildThreadLiveActivityMap({
+      threads: [
+        {
+          ...makeThread("t-codex-stale", "问卷机器人", now - 2_000),
+          agentKind: "codex",
+        },
+      ],
+      hubSnapshot: {
+        snapshot_seq: 7,
+        machines: [],
+        terminals: [
+          {
+            id: "t-codex-stale",
+            machine_id: "mac-1",
+            title: "按最新主线检查站点状态 | site-machine",
+            cwd: "/home/u/projects/site-machine",
+            cols: 86,
+            rows: 48,
+            reachable: true,
+            last_activity_ms: now - 1_000,
+          },
+        ],
+        machine_stats: [],
+        control_leases: [],
+        agent_runs: [
+          {
+            id: "r-codex-stale",
+            machine_id: "mac-1",
+            terminal_id: "t-codex-stale",
+            agent: "codex",
+            cwd: "/home/u/projects/site-machine",
+            title: "按最新主线检查站点状态 | site-machine",
+            status: "working",
+            started_at_ms: eightDaysAgo,
+            updated_at_ms: eightDaysAgo,
+          },
+        ],
+      },
+      transcriptsByThread: {},
+      isZh: false,
+      nowMs: now,
+    });
+
+    expect(map.has("t-codex-stale")).toBe(false);
+  });
 });

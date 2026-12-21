@@ -35,11 +35,23 @@ pub enum Format {
 
 /// The session file of the agent running in the pane whose root process is `pane_pid`.
 pub fn locate(pane_pid: u32, processes: &[Process]) -> Option<(Format, PathBuf)> {
+    locate_with_hint(pane_pid, None, processes)
+}
+
+/// Like `locate`, with an optional terminal OSC title hint to disambiguate
+/// multiple managed-daemon Codex TUIs sharing one working directory.
+pub fn locate_with_hint(
+    pane_pid: u32,
+    pane_title: Option<&str>,
+    processes: &[Process],
+) -> Option<(Format, PathBuf)> {
     if let [pid] = find_named_descendants(processes, pane_pid, "claude").as_slice() {
         let session = claude_session_id(*pid)?;
         return claude_transcript(&session).map(|path| (Format::Claude, path));
     }
-    if let Some(path) = crate::codex_title::rollout_path_for_pane_pid(pane_pid, processes) {
+    if let Some(path) =
+        crate::codex_title::rollout_path_for_pane_with_hint(pane_pid, pane_title, processes)
+    {
         return Some((Format::Codex, path));
     }
     if let [pid] = find_named_descendants(processes, pane_pid, "agy").as_slice() {
