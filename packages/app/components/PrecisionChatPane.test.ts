@@ -537,4 +537,57 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).toContain('data-testid="precision-sent-attachment"');
     expect(html).toContain("spec.pdf");
   });
+
+  it("shows files an agent reply names as inline links, without thumbnails (OFF-195)", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const dir = "/Users/me/out/brand/";
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-1",
+            ref: "ODK-85",
+            title: "品牌素材",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "claude",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          displayRef: "ODK-85",
+          transcriptMessages: [
+            {
+              id: "a1",
+              role: "agent",
+              text: `都放在 \`${dir}\`：\`01-zalify.gif\`、\`adsbuddy-lockup-dark.svg\`、\`zalify-christmas-sale-2026.html\`，截图 ![首页](/Users/me/out/home.png)`,
+            },
+          ],
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+
+    expect(html).not.toContain('data-testid="chat-file-media-strip"');
+    expect(html).not.toContain('data-testid="chat-file-media-thumb"');
+    for (const name of [
+      "01-zalify.gif",
+      "adsbuddy-lockup-dark.svg",
+      "zalify-christmas-sale-2026.html",
+    ]) {
+      expect(html).toContain(`data-file-path="${dir}${name}"`);
+      expect(html).toContain(`<code>${name}</code></a>`);
+    }
+    expect(html).toContain('data-file-path="/Users/me/out/home.png" data-file-media="image">首页</a>');
+  });
 });

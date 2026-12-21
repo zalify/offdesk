@@ -28,7 +28,6 @@ import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { useI18n } from "@/lib/i18n";
 import { ChatFileMediaStrip } from "./ChatFileMediaStrip.web";
 import {
-  extractLocalMediaRefs,
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
   parseFileHrefMachineId,
@@ -268,13 +267,6 @@ function formatClock(ms?: number): string {
   });
 }
 
-/** The conversation's machine and folder, for reading the files a message names. */
-const ChatFileContext = React.createContext<{
-  machineId: string;
-  cwd?: string;
-  isZh: boolean;
-}>({ machineId: "", isZh: false });
-
 const MarkdownBubble = React.memo(function MarkdownBubble({
   text,
   onClick,
@@ -284,30 +276,18 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   className?: string;
 }) {
+  // Files a message names render as inline links (`odk-file-link`) that open
+  // in the file panel; no thumbnails under the text (OFF-195).
   const html = useMemo(
     () => renderSafeMarkdownHtml(text, { linkifyFilePaths: true }),
     [text],
   );
-  const media = useMemo(() => extractLocalMediaRefs(html), [html]);
-  const files = React.useContext(ChatFileContext);
-  const prose = (
+  return (
     <HtmlContent
       className={cn("coss-chat-prose", className)}
       onClick={onClick}
       html={html}
     />
-  );
-  if (media.length === 0) return prose;
-  return (
-    <>
-      {prose}
-      <ChatFileMediaStrip
-        items={media}
-        machineId={files.machineId}
-        cwd={files.cwd}
-        isZh={files.isZh}
-      />
-    </>
   );
 });
 
@@ -610,10 +590,6 @@ export function PrecisionChatPane({
     [isZh, machineId],
   );
   activeThreadCwdRef.current = activeThread?.cwd;
-  const chatFileContext = useMemo(
-    () => ({ machineId, cwd: activeThread?.cwd, isZh }),
-    [machineId, activeThread?.cwd, isZh],
-  );
 
   const handleSubmitQuestionsStable = useCallback(
     (
@@ -1137,7 +1113,7 @@ export function PrecisionChatPane({
   );
 
   return (
-    <ChatFileContext.Provider value={chatFileContext}>
+    <>
     <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {showStepsOrRecap ? (
@@ -1587,6 +1563,6 @@ export function PrecisionChatPane({
         />
       ) : null}
     </div>
-    </ChatFileContext.Provider>
+    </>
   );
 }

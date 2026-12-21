@@ -374,8 +374,8 @@ function localImageSrc(src: string): { path: string; machineId: string | null } 
  * ends in `/`, which open the file browser there. After a directory, a bare
  * file name in a code span (`` `phone.jpg` ``) is read as a file in it.
  * Images and videos carry `data-file-media`, and a local `<img src>` (which
- * the browser can't load) becomes such a link; the chat shows them as
- * thumbnails (`extractLocalMediaRefs`).
+ * the browser can't load) becomes such a link: the chat shows every file as a
+ * plain link, never a thumbnail (OFF-195).
  */
 export function linkifyFilePathsInHtml(html: string): string {
   if (!html || (!html.includes("/") && !html.includes("file://"))) return html;
@@ -501,25 +501,6 @@ export interface LocalMediaRef {
   kind: "image" | "video";
   /** The machine a `file://<machine>/…` link named, else null (the chat's). */
   machineId: string | null;
-}
-
-/** The local images and videos a rendered message links, in order, once each. */
-export function extractLocalMediaRefs(html: string): LocalMediaRef[] {
-  if (!html.includes("data-file-media")) return [];
-  const out: LocalMediaRef[] = [];
-  const seen = new Set<string>();
-  for (const m of html.matchAll(/<a\b[^>]*\sdata-file-media="(image|video)"[^>]*>/gi)) {
-    const tag = m[0];
-    const path = htmlAttr(tag, "data-file-path");
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    out.push({
-      path,
-      kind: m[1].toLowerCase() as "image" | "video",
-      machineId: htmlAttr(tag, "data-machine-id"),
-    });
-  }
-  return out;
 }
 
 /**
