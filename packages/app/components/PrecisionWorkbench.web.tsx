@@ -1462,6 +1462,7 @@ export function PrecisionWorkbench({
       <PrecisionDesktopShell
         taskRefStore={taskRefStore}
         threads={threads}
+        paletteTasks={cloudTasks}
         activeThreadId={activeThreadId}
         onSelectThread={onSelectThread}
         onDeleteThread={onDeleteThread}

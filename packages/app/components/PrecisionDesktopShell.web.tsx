@@ -10,6 +10,7 @@ import React, {
 import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, Pin, X } from "lucide-react";
 import type {
   BotSleepState,
+  CloudTaskItem,
   LocalAgentTaskRecord,
   LocalAgentTaskStatus,
   SpaceInfo,
@@ -233,6 +234,11 @@ export function matchPrecisionGlobalShortcut(
 
   const key = event.key.toLowerCase();
   if (key === "k") return "command-palette";
+  // ⌘F / Ctrl+F searches too; Ctrl+F stays the terminal's (forward a character)
+  if (key === "f") {
+    if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
+    return "command-palette";
+  }
   if (key === "n") {
     if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
     return "new-chat";
@@ -360,6 +366,8 @@ export function resolveScopedActiveThread(
 }
 
 export interface PrecisionDesktopShellProps {
+  /** Synced Cloud tasks of every list, for the ⌘K / ⌘F search palette. */
+  paletteTasks?: readonly CloudTaskItem[];
   /** Controlled active nav item; omit for uncontrolled internal state. */
   activeNav?: PrecisionPrimaryView;
   defaultNav?: PrecisionPrimaryView;
@@ -577,6 +585,7 @@ export function PrecisionDesktopShell({
   accent = DEFAULT_ACCENT_PRESET,
   onSelectAccent,
   onOpenCommandPalette,
+  paletteTasks,
   renderChat,
   renderCanvas,
   renderTaskDoc,
@@ -924,6 +933,8 @@ export function PrecisionDesktopShell({
       const action = matchPrecisionGlobalShortcut(e);
       if (!action) return;
       if (action === "command-palette") {
+        // An editor with its own find (⌘F) already took the key
+        if (e.defaultPrevented) return;
         e.preventDefault();
         if (onOpenCommandPalette) {
           onOpenCommandPalette();
@@ -1757,6 +1768,7 @@ export function PrecisionDesktopShell({
         onClose={() => setPaletteOpen(false)}
         agents={agents}
         threads={sortedThreads}
+        tasks={paletteTasks}
         onSelectAgent={handleSelectAgentClick}
         onSelectThread={handleSelectThread}
         onNewChat={() => onNewChat?.()}

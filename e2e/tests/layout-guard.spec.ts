@@ -793,6 +793,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     };
     await shot("desktop-flat-list");
 
+    // ⌘F opens search: a ref finds the task, words find chats beyond the latest 20
+    await page.keyboard.press("Meta+f");
+    const palette = page.locator('[data-testid="precision-command-palette"]');
+    await expect(palette).toBeVisible();
+    await page.keyboard.type("off 159");
+    await expect(palette.getByText("OFF-159").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    await shot("desktop-search-ref");
+    allFindings.push(...(await auditLayout(page, "desktop/search-ref")));
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Tailscale");
+    await expect(palette.getByText("路由器单测补充", { exact: false }).first()).toBeVisible();
+    await shot("desktop-search-words");
+    await page.keyboard.press("Escape");
+    await expect(palette).toHaveCount(0);
+
     // Three subtasks fold into one row; open it, then open one of them (its origin bar shows)
     const subtaskGroup = page.locator('[data-testid="precision-subtask-group-term-2"]').first();
     await expect(subtaskGroup).toBeVisible();
