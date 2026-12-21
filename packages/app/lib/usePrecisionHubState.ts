@@ -725,6 +725,7 @@ export function usePrecisionHubState({
   const hubSpaces = hubSpacesQuery.data ?? EMPTY_SPACES;
   const hubBotAsks = hubBotAsksQuery.data ?? EMPTY_BOT_ASKS;
 
+  const sessionMutationSeqRef = useRef(0);
   const setHubSnapshot = useCallback(
     (
       next:
@@ -732,6 +733,7 @@ export function usePrecisionHubState({
         | null
         | ((prev: BrowserStateSnapshot | null) => BrowserStateSnapshot | null),
     ) => {
+      sessionMutationSeqRef.current += 1;
       setSharedQueryData<BrowserStateSnapshot | null>(
         odkQueryKeys.hubBootstrap(),
         next,
@@ -762,6 +764,7 @@ export function usePrecisionHubState({
   );
   const setHubBots = useCallback(
     (next: TerminalBot[] | ((prev: TerminalBot[]) => TerminalBot[])) => {
+      sessionMutationSeqRef.current += 1;
       setSharedQueryData<TerminalBot[]>(
         odkQueryKeys.hubBots(),
         next,
@@ -820,6 +823,7 @@ export function usePrecisionHubState({
     }
     syncInFlightRef.current = true;
     const botAskSeqAtStart = botAskMutationSeqRef.current;
+    const sessionSeqAtStart = sessionMutationSeqRef.current;
     try {
       const [snapshot, todos, drafts, bots, hubRefs, spaces, botAsks] = await Promise.all([
         getBootstrap(getDeviceId()).catch(() => null),
@@ -833,8 +837,23 @@ export function usePrecisionHubState({
         listOpenBotAsks().catch(() => null as BotAskInfo[] | null),
       ]);
 
-      if (snapshot) {
-        setHubSnapshot(snapshot);
+      const sessionStateMutatedInFlight =
+        sessionMutationSeqRef.current !== sessionSeqAtStart;
+      if (sessionStateMutatedInFlight) {
+        // An optimistic session/bot mutation (e.g. clicking `+ New` to start a
+        // new Agent chat) happened while this sync was in flight. Skip applying
+        // pre-mutation snapshot/bots/reconcile so we never wipe the newly
+        // created thread out of `taskRefStore` and bounce back to a prior chat;
+        // queue a fresh follow-up sync instead.
+        syncPendingRef.current = true;
+      }
+
+      if (snapshot && !sessionStateMutatedInFlight) {
+        setSharedQueryData<BrowserStateSnapshot | null>(
+          odkQueryKeys.hubBootstrap(),
+          snapshot,
+          null,
+        );
         const existingById = new Map(
           taskRefStore.list().map((r) => [r.id, r]),
         );
@@ -960,8 +979,12 @@ export function usePrecisionHubState({
       if (drafts !== null && Array.isArray(drafts)) {
         setHubDrafts(drafts);
       }
-      if (bots !== null && Array.isArray(bots)) {
-        setHubBots(bots.filter((b) => !b.archived_at));
+      if (bots !== null && Array.isArray(bots) && !sessionStateMutatedInFlight) {
+        setSharedQueryData<TerminalBot[]>(
+          odkQueryKeys.hubBots(),
+          bots.filter((b) => !b.archived_at),
+          EMPTY_BOTS,
+        );
       }
       if (spaces !== null && Array.isArray(spaces)) {
         setHubSpaces(
