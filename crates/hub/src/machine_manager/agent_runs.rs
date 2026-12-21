@@ -1356,13 +1356,15 @@ impl MachineManager {
         self.announce_runs(user_id, &db, result, machine_id);
     }
 
-    /// Open runs and those ended in the last day, for the bootstrap snapshot.
+    /// Open runs and those ended in the last day, with the runs they came from, for the
+    /// bootstrap snapshot.
     pub(super) fn runs_for_snapshot(&self, user_id: &str) -> Vec<offdesk_protocol::AgentRunInfo> {
         let Ok(db) = self.db.get() else {
             return Vec::new();
         };
         let since = crate::db::now_ms() - RECENT_RUNS_MS;
         agent_runs::list_for_user(&db, user_id, since, None, SNAPSHOT_RUN_LIMIT)
+            .and_then(|rows| agent_runs::with_ancestors(&db, user_id, rows))
             .and_then(|rows| {
                 rows.iter()
                     .map(|row| agent_runs::to_info(&db, row))

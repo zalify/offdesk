@@ -371,6 +371,7 @@ async fn snapshot(state: &AppState, bridge: &Integration) -> Result<Value, Strin
     let conn = state.db.get().map_err(|e| e.to_string())?;
     let ids: std::collections::HashSet<&str> = machines.iter().map(|m| m.id.as_str()).collect();
     let runs = db::agent_runs::list_for_user(&conn, &bridge.user_id, db::now_ms() - SNAPSHOT_RECENT_MS, None, 200)
+        .and_then(|rows| db::agent_runs::with_ancestors(&conn, &bridge.user_id, rows))
         .map_err(|e| e.to_string())?
         .iter()
         .filter(|row| ids.contains(row.machine_id.as_str()))
