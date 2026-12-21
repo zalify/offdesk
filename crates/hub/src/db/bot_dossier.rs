@@ -174,7 +174,8 @@ fn auto_apply_pending_proposals(conn: &Connection) -> rusqlite::Result<()> {
     // Bump `dossier_version` for non-archived Bots whose SOUL or rules were promoted.
     for bot_id in bumped_bots {
         tx.execute(
-            "UPDATE terminal_bots SET dossier_version = dossier_version + 1 WHERE id = ?1 AND archived_at IS NULL",
+            "UPDATE terminal_bots SET dossier_version = dossier_version + 1, dossier_others_version = dossier_version + 1
+             WHERE id = ?1 AND archived_at IS NULL",
             params![bot_id],
         )?;
     }
@@ -314,17 +315,32 @@ pub(crate) fn clean_field(field: &str, value: &str, multiline: bool, max: usize,
 
 // --- version ---------------------------------------------------------------------------------
 
-/// This Bot's dossier changed: bump its version and make sure a notice is queued.
+/// This Bot's dossier changed by someone other than the Bot (its owner, the team rules, a
+/// tidy run): bump its version, record it as a change the Bot hasn't seen
+/// (`dossier_others_version`), and make sure a notice is queued.
 pub fn bump_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
-    conn.execute("UPDATE terminal_bots SET dossier_version = dossier_version + 1 WHERE id = ?1", params![bot_id])?;
+    conn.execute(
+        "UPDATE terminal_bots SET dossier_version = dossier_version + 1, dossier_others_version = dossier_version + 1
+         WHERE id = ?1",
+        params![bot_id],
+    )?;
     ensure_notice_for(conn, bot_id)
 }
 
-/// Bump a Bot's dossier version without queuing a typed terminal notice (used when the Bot
-/// itself updated its own SOUL or rules, so hooks see the new version without self-echo noise).
-fn bump_bot_version_only(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
+/// The Bot changed its own dossier (memory, rules, SOUL): bump the version only. It already
+/// knows what it wrote, so no terminal notice is queued and `dossier_others_version` stays,
+/// which lets the `--changed` hook skip re-injecting the dossier.
+fn bump_bot_by_itself(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
     conn.execute("UPDATE terminal_bots SET dossier_version = dossier_version + 1 WHERE id = ?1", params![bot_id])?;
     Ok(())
+}
+
+/// Bump for a write by `actor`: by the Bot itself (see `bump_bot_by_itself`) or by anyone else.
+fn bump_for(conn: &Connection, actor: &Actor, bot_id: &str) -> rusqlite::Result<()> {
+    match actor {
+        Actor::Bot(id) if id == bot_id => bump_bot_by_itself(conn, bot_id),
+        _ => bump_bot(conn, bot_id),
+    }
 }
 
 /// Team rules changed: every live Bot of the user gets a new version.
@@ -418,7 +434,7 @@ pub fn propose_soul(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &st
                 updated_at = ?2 WHERE bot_id = ?3",
         params![text, now, bot_id],
     )?;
-    bump_bot_version_only(&tx, bot_id)?;
+    bump_bot_by_itself(&tx, bot_id)?;
     tx.commit()?;
     Ok(soul_of(conn, bot_id)?)
 }
@@ -544,7 +560,7 @@ pub fn propose_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &st
          VALUES (?1, ?2, ?3, ?4, 'active', 'terminal', ?5, ?5)",
         params![id, user_id, bot_id, text, now],
     )?;
-    bump_bot_version_only(&tx, bot_id)?;
+    bump_bot_by_itself(&tx, bot_id)?;
     tx.commit()?;
     find_rule(conn, bot_id, &id)
 }
@@ -575,7 +591,7 @@ pub fn update_rule(
     tx.execute("UPDATE bot_rules SET text = ?1 WHERE id = ?2", params![text, rule_id])?;
     if rule.status == "active" {
         if by_bot {
-            bump_bot_version_only(&tx, bot_id)?;
+            bump_bot_by_itself(&tx, bot_id)?;
         } else {
             bump_bot(&tx, bot_id)?;
         }
@@ -595,7 +611,7 @@ pub fn remove_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str
     let tx = conn.unchecked_transaction()?;
     tx.execute("UPDATE bot_rules SET status = 'removed', decided_at = ?1 WHERE id = ?2", params![now_ms(), rule_id])?;
     if by_bot {
-        bump_bot_version_only(&tx, bot_id)?;
+        bump_bot_by_itself(&tx, bot_id)?;
     } else {
         bump_bot(&tx, bot_id)?;
     }
@@ -719,7 +735,7 @@ pub fn add_memory(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
         params![id, user_id, bot_id, topic, text, now],
     )?;
-    bump_bot(&tx, bot_id)?;
+    bump_for(&tx, actor, bot_id)?;
     tx.commit()?;
     find_memory(conn, bot_id, &id)
 }
@@ -755,7 +771,7 @@ pub fn update_memory(
         "UPDATE bot_memories SET topic = ?1, text = ?2, updated_at = ?3 WHERE id = ?4",
         params![topic, text, now_ms(), memory_id],
     )?;
-    bump_bot(&tx, bot_id)?;
+    bump_for(&tx, actor, bot_id)?;
     tx.commit()?;
     find_memory(conn, bot_id, memory_id)
 }
@@ -770,7 +786,7 @@ pub fn forget_memory(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &s
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute("UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2", params![now_ms(), memory_id])?;
-    bump_bot(&tx, bot_id)?;
+    bump_for(&tx, actor, bot_id)?;
     tx.commit()?;
     find_memory(conn, bot_id, memory_id)
 }
@@ -917,6 +933,9 @@ pub fn list_soul_proposals(conn: &Connection, user_id: &str, scope: SpaceScope<'
 pub struct Dossier {
     pub bot_id: String,
     pub version: i64,
+    /// The newest version made by someone other than the Bot itself. When it is not newer
+    /// than what the Bot was last shown, every change since was the Bot's own.
+    pub others_version: i64,
     pub text: String,
 }
 
@@ -1204,8 +1223,11 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
         rows.collect::<Result<_, _>>()?
     };
     // `bot` may be a stale copy: the version comes from the row.
-    let version: i64 =
-        conn.query_row("SELECT dossier_version FROM terminal_bots WHERE id = ?1", params![bot.id], |r| r.get(0))?;
+    let (version, others_version): (i64, i64) = conn.query_row(
+        "SELECT dossier_version, dossier_others_version FROM terminal_bots WHERE id = ?1",
+        params![bot.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let preferred_name = super::settings::preferred_name(conn, &bot.user_id)?.unwrap_or_default();
     let text = render_dossier(&DossierInput {
         name: &bot.name,
@@ -1221,7 +1243,7 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
         requested: &requested,
         preferred_name: &preferred_name,
     });
-    Ok(Dossier { bot_id: bot.id.clone(), version, text })
+    Ok(Dossier { bot_id: bot.id.clone(), version, others_version, text })
 }
 
 /// Rendered dossier for a Bot, checked against who is asking.
@@ -2016,14 +2038,46 @@ mod tests {
     }
 
     #[test]
+    fn the_bots_own_writes_queue_no_notice_and_leave_others_version() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "A");
+        let others = |conn: &Connection| build_dossier(conn, &get_bot(conn, "u1", &a).unwrap().unwrap()).unwrap();
+        let start = others(&conn);
+        assert_eq!(notice_status(&conn, &a).unwrap(), vec![(1, "pending".to_string())]);
+        let due = due_notices(&conn, now_ms()).unwrap();
+        assert!(claim_notice(&conn, &due[0].id));
+        finish_notice(&conn, &due[0].id, true).unwrap();
+        // The Bot's own memory, rule and SOUL writes: new versions, no notice, others_version stays
+        let m = add_memory(&conn, "u1", &b(&a), &a, "deploy", "用 render").unwrap();
+        update_memory(&conn, "u1", &b(&a), &a, &m.id, None, Some("用 fly.io")).unwrap();
+        let r = propose_rule(&conn, "u1", &b(&a), &a, "先跑测试").unwrap();
+        update_rule(&conn, "u1", &b(&a), &a, &r.id, "先跑全部测试").unwrap();
+        propose_soul(&conn, "u1", &b(&a), &a, "I am careful.").unwrap();
+        forget_memory(&conn, "u1", &b(&a), &a, &m.id).unwrap();
+        let own = others(&conn);
+        assert_eq!(own.version, start.version + 6);
+        assert_eq!(own.others_version, start.others_version);
+        assert_eq!(notice_status(&conn, &a).unwrap(), vec![(1, "delivered".to_string())]);
+        // The owner's write is someone else's change: others_version catches up and a notice is queued
+        add_memory(&conn, "u1", &Actor::Owner, &a, "deploy", "周五不发版").unwrap();
+        let theirs = others(&conn);
+        assert_eq!((theirs.version, theirs.others_version), (own.version + 1, own.version + 1));
+        assert_eq!(notice_status(&conn, &a).unwrap().last().unwrap(), &(theirs.version, "pending".to_string()));
+        // Team rules too
+        set_team_rules(&conn, "u1", &Actor::Owner, "回复用中文").unwrap();
+        let team = others(&conn);
+        assert_eq!(team.others_version, team.version);
+    }
+
+    #[test]
     fn notices_coalesce_once_per_version_and_honor_the_opt_out() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
         // Adoption queued one notice at v1.
         assert_eq!(notice_status(&conn, &a).unwrap(), vec![(1, "pending".to_string())]);
-        // A burst of changes still leaves exactly one pending notice, at the latest version.
+        // A burst of owner changes still leaves exactly one pending notice, at the latest version.
         for i in 0..3 {
-            add_memory(&conn, "u1", &b(&a), &a, "t", &format!("m{i}")).unwrap();
+            add_memory(&conn, "u1", &Actor::Owner, &a, "t", &format!("m{i}")).unwrap();
         }
         assert_eq!(notice_status(&conn, &a).unwrap(), vec![(4, "pending".to_string())]);
         let due = due_notices(&conn, now_ms()).unwrap();
@@ -2036,7 +2090,7 @@ mod tests {
         finish_notice(&conn, &due[0].id, true).unwrap();
         ensure_notice(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap();
         assert_eq!(notice_status(&conn, &a).unwrap().len(), 1, "v4 was already delivered");
-        add_memory(&conn, "u1", &b(&a), &a, "t", "later").unwrap();
+        add_memory(&conn, "u1", &Actor::Owner, &a, "t", "later").unwrap();
         assert_eq!(notice_status(&conn, &a).unwrap(), vec![(4, "delivered".to_string()), (5, "pending".to_string())]);
         // A failed send goes back to pending and is retried, not duplicated.
         let due = due_notices(&conn, now_ms()).unwrap();
@@ -2046,7 +2100,7 @@ mod tests {
         // Opting out cancels what is pending and queues nothing more.
         update_bot(&conn, "u1", &a, &BotPatch { dossier_notices: Some(false), ..Default::default() }).unwrap();
         assert!(due_notices(&conn, now_ms()).unwrap().is_empty());
-        add_memory(&conn, "u1", &b(&a), &a, "t", "quiet").unwrap();
+        add_memory(&conn, "u1", &Actor::Owner, &a, "t", "quiet").unwrap();
         assert_eq!(notice_status(&conn, &a).unwrap().last().unwrap().1, "canceled");
         assert_eq!(notice_status(&conn, &a).unwrap().len(), 2);
         // Opting back in queues the current version.

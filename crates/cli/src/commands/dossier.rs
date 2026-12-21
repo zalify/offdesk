@@ -116,6 +116,10 @@ pub enum SoulAction {
 #[derive(Debug, Clone, Deserialize)]
 struct Dossier {
     version: i64,
+    /// The newest version changed by someone other than this Bot (a hub from before this
+    /// field sends none: every change then counts as someone else's).
+    #[serde(default)]
+    others_version: Option<i64>,
     text: String,
 }
 
@@ -214,28 +218,189 @@ pub fn write_cache(path: &Path, cache: &Cache) -> std::io::Result<()> {
 }
 
 /// What a hook prints for `fetched` (a fresh dossier, or the cached one when the hub
-/// can't be reached), and the cache to store afterwards. `changed` prints only a version
-/// newer than the last one printed, with a line saying so.
+/// can't be reached), and the cache to store afterwards.
+///
+/// Without `changed` (session start, resume, compact) the whole dossier is printed. With
+/// `changed` (every prompt) only a newer version can print anything, and then only:
+/// - nothing, when every change since the version this agent was shown was the Bot's own
+///   (`memory add`, `rule`, `soul`): it knows what it just wrote;
+/// - the changed parts (`dossier_diff`), when someone else changed it;
+/// - the whole dossier when there is no baseline to diff against (nothing printed in this
+///   terminal yet) or the changes are most of it.
 fn decide(fetched: &Dossier, previous: Option<&Cache>, changed: bool) -> (Option<String>, Cache) {
+    let full = Cache { version: fetched.version, text: fetched.text.clone(), printed_version: Some(fetched.version) };
+    if !changed {
+        return (Some(fetched.text.clone()), full);
+    }
     let printed = previous.and_then(|c| c.printed_version);
-    let print = if changed {
-        printed.is_none_or(|p| fetched.version > p)
-    } else {
-        true
-    };
-    let output = print.then(|| {
-        if changed {
-            format!("档案有更新（v{}），以下是最新档案：\n\n{}", fetched.version, fetched.text)
-        } else {
-            fetched.text.clone()
+    if let (Some(p), Some(prev)) = (printed, previous) {
+        if fetched.version == p && prev.version == p {
+            // Nothing new; keep the text current (open items change without a new version,
+            // mostly by the Bot itself)
+            return (None, full);
         }
-    });
-    let cache = Cache {
-        version: fetched.version,
-        text: fetched.text.clone(),
-        printed_version: if print { Some(fetched.version) } else { printed },
+        if fetched.version <= p {
+            // A stale hub: never print, never lower the record
+            return (None, prev.clone());
+        }
+    }
+    // The cache holds the text this agent was shown only when it was printed (or absorbed)
+    // at the version it records; a cache from an older CLI may not.
+    let baseline = previous.filter(|c| c.printed_version == Some(c.version));
+    let Some(baseline) = baseline else {
+        let text = format!("档案有更新（v{}），以下是最新档案：\n\n{}", fetched.version, fetched.text);
+        return (Some(text), full);
     };
-    (output, cache)
+    let others = fetched.others_version.unwrap_or(fetched.version);
+    if others <= baseline.version {
+        // Only the Bot's own writes since: absorb them silently
+        return (None, full);
+    }
+    let output = match dossier_diff(&baseline.text, &fetched.text) {
+        None => None,
+        Some(diff) if diff.chars().count() * 10 >= fetched.text.chars().count() * 7 => Some(format!(
+            "档案有更新（v{}），以下是最新档案：\n\n{}",
+            fetched.version, fetched.text
+        )),
+        Some(diff) => Some(format!(
+            "档案有更新（v{} → v{}），以下只列出有变化的段落（+ 新增，- 删除），其余和之前一样：\n\n{diff}",
+            baseline.version, fetched.version
+        )),
+    };
+    (output, full)
+}
+
+/// One `##` / `###` part of a rendered dossier: its heading line (empty for the title part)
+/// and its entries. A line indented by two spaces continues the entry above it (a
+/// multi-line note), so an entry is compared whole.
+struct Part<'a> {
+    h2: &'a str,
+    h3: &'a str,
+    entries: Vec<String>,
+}
+
+fn dossier_parts(text: &str) -> Vec<Part<'_>> {
+    let mut parts = vec![Part { h2: "", h3: "", entries: Vec::new() }];
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            parts.push(Part { h2: line, h3: "", entries: Vec::new() });
+        } else if line.starts_with("### ") {
+            let h2 = parts.last().map_or("", |p| p.h2);
+            parts.push(Part { h2, h3: line, entries: Vec::new() });
+        } else if line.trim().is_empty() {
+            continue;
+        } else {
+            let part = parts.last_mut().expect("there is always a part");
+            match part.entries.last_mut() {
+                Some(entry) if line.starts_with("  ") => {
+                    entry.push('\n');
+                    entry.push_str(line);
+                }
+                _ => part.entries.push(line.to_string()),
+            }
+        }
+    }
+    parts.retain(|p| !(p.h2.is_empty() && p.entries.is_empty()));
+    parts
+}
+
+/// An entry compared without its list number, so removing rule 1 doesn't show every
+/// later rule as changed.
+fn entry_key(entry: &str) -> &str {
+    let digits = entry.bytes().take_while(u8::is_ascii_digit).count();
+    match entry[digits..].strip_prefix(". ") {
+        Some(rest) if digits > 0 => rest,
+        _ => entry,
+    }
+}
+
+/// What changed between two rendered dossiers, part by part: entries added (`+`) and
+/// removed (`-`), and parts that appeared or went away. None when nothing differs.
+fn dossier_diff(old: &str, new: &str) -> Option<String> {
+    use std::collections::HashMap;
+    let old_parts = dossier_parts(old);
+    let new_parts = dossier_parts(new);
+    let key = |p: &Part<'_>| (p.h2.to_string(), p.h3.to_string());
+    let mut out = String::new();
+    let mut last_h2: Option<String> = None;
+    let mut heading = |out: &mut String, h2: &str, h3: &str| {
+        if last_h2.as_deref() != Some(h2) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            if !h2.is_empty() {
+                out.push_str(h2);
+                out.push('\n');
+            }
+            last_h2 = Some(h2.to_string());
+        }
+        if !h3.is_empty() {
+            out.push_str(h3);
+            out.push('\n');
+        }
+    };
+    let push_entry = |out: &mut String, sign: char, entry: &str| {
+        out.push(sign);
+        out.push(' ');
+        out.push_str(entry);
+        out.push('\n');
+    };
+    for part in &new_parts {
+        let before = old_parts.iter().find(|o| key(o) == key(part));
+        let mut gone: HashMap<&str, usize> = HashMap::new();
+        if let Some(before) = before {
+            for e in &before.entries {
+                *gone.entry(entry_key(e)).or_default() += 1;
+            }
+        }
+        let mut added = Vec::new();
+        for e in &part.entries {
+            match gone.get_mut(entry_key(e)) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => added.push(e.as_str()),
+            }
+        }
+        let removed: Vec<&str> = match before {
+            Some(before) => {
+                let mut left = gone;
+                before
+                    .entries
+                    .iter()
+                    .filter(|e| match left.get_mut(entry_key(e)) {
+                        Some(n) if *n > 0 => {
+                            *n -= 1;
+                            true
+                        }
+                        _ => false,
+                    })
+                    .map(String::as_str)
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        if before.is_none() && part.entries.is_empty() {
+            heading(&mut out, part.h2, part.h3);
+            continue;
+        }
+        if added.is_empty() && removed.is_empty() {
+            continue;
+        }
+        heading(&mut out, part.h2, part.h3);
+        for e in removed {
+            push_entry(&mut out, '-', e);
+        }
+        for e in added {
+            push_entry(&mut out, '+', e);
+        }
+    }
+    for part in &old_parts {
+        if !new_parts.iter().any(|n| key(n) == key(part)) {
+            heading(&mut out, part.h2, part.h3);
+            out.push_str("（这一段已删除）\n");
+        }
+    }
+    let out = out.trim_end().to_string();
+    (!out.is_empty()).then_some(out)
 }
 
 // --- offdesk dossier ----------------------------------------------------------------------
@@ -335,7 +500,7 @@ async fn hook_run(client: Option<&HubClient>, changed: bool) {
         Fetch::NotBot => return,
         // The hub didn't answer: the last dossier it did
         Fetch::Failed => match &previous {
-            Some(cache) => Dossier { version: cache.version, text: cache.text.clone() },
+            Some(cache) => Dossier { version: cache.version, others_version: None, text: cache.text.clone() },
             None => return,
         },
     };
@@ -657,8 +822,14 @@ mod tests {
     }
 
     fn dossier(version: i64, text: &str) -> Dossier {
-        Dossier { version, text: text.into() }
+        Dossier { version, others_version: None, text: text.into() }
     }
+
+    fn dossier_by(version: i64, others_version: i64, text: &str) -> Dossier {
+        Dossier { version, others_version: Some(others_version), text: text.into() }
+    }
+
+    const V3: &str = "# 你是 Bot「a」（@a）\n\n## 用户的规矩\n1. 先跑测试\n2. 不直推 main\n\n## 你的笔记\n这是你自己的笔记。\n### deploy\n- 用 render\n\n## 用法\n- 很长的用法说明\n";
 
     #[test]
     fn cache_paths_take_plain_ids_only() {
@@ -689,7 +860,7 @@ mod tests {
         assert_eq!(out, None);
         assert_eq!(cache.printed_version, Some(3));
         let (out, cache) = decide(&dossier(4, "new"), Some(&seen), true);
-        assert_eq!(out.as_deref(), Some("档案有更新（v4），以下是最新档案：\n\nnew"));
+        assert!(out.is_some());
         assert_eq!(cache, Cache { version: 4, text: "new".into(), printed_version: Some(4) });
         let (out, _) = decide(&dossier(4, "new"), Some(&cache), true);
         assert_eq!(out, None);
@@ -697,9 +868,73 @@ mod tests {
         let (out, kept) = decide(&dossier(2, "stale"), Some(&cache), true);
         assert_eq!(out, None);
         assert_eq!(kept.printed_version, Some(4));
-        // Nothing printed yet in this terminal: the first change check prints
-        let (out, _) = decide(&dossier(1, "first"), None, true);
-        assert!(out.unwrap().starts_with("档案有更新（v1）"));
+    }
+
+    #[test]
+    fn the_first_change_check_without_a_baseline_prints_the_whole_dossier() {
+        // Nothing printed yet in this terminal
+        let (out, cache) = decide(&dossier_by(1, 1, V3), None, true);
+        assert_eq!(out.unwrap(), format!("档案有更新（v1），以下是最新档案：\n\n{V3}"));
+        assert_eq!(cache.printed_version, Some(1));
+        // A cache from an older CLI whose text is newer than what was printed
+        let old = Cache { version: 5, text: "x".into(), printed_version: Some(4) };
+        let (out, _) = decide(&dossier_by(6, 6, V3), Some(&old), true);
+        assert!(out.unwrap().contains("以下是最新档案"));
+    }
+
+    #[test]
+    fn the_bots_own_writes_are_not_printed_again() {
+        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3) };
+        // v4 and v5 are the Bot's own `memory add` / `rule propose`: others_version stays 3
+        let own = V3.replace("- 用 render\n", "- 用 render\n- 先 build 再 deploy\n");
+        let (out, cache) = decide(&dossier_by(5, 3, &own), Some(&seen), true);
+        assert_eq!(out, None);
+        // ...but absorbed, so a later change by someone else is diffed against it
+        assert_eq!(cache, Cache { version: 5, text: own.clone(), printed_version: Some(5) });
+        let theirs = own.replace("2. 不直推 main\n", "2. 不直推 main\n3. 回复先给结论\n");
+        let (out, _) = decide(&dossier_by(6, 6, &theirs), Some(&cache), true);
+        assert_eq!(
+            out.unwrap(),
+            "档案有更新（v5 → v6），以下只列出有变化的段落（+ 新增，- 删除），其余和之前一样：\n\n\
+             ## 用户的规矩\n+ 3. 回复先给结论"
+        );
+    }
+
+    #[test]
+    fn someone_elses_change_prints_only_the_changed_parts() {
+        let seen = Cache { version: 3, text: V3.into(), printed_version: Some(3) };
+        // The owner removed rule 1 (rule 2 is renumbered, not changed) and edited a note
+        let next = V3.replace("1. 先跑测试\n2. 不直推 main\n", "1. 不直推 main\n").replace("- 用 render", "- 用 fly.io");
+        let (out, _) = decide(&dossier_by(4, 4, &next), Some(&seen), true);
+        let out = out.unwrap();
+        assert!(out.starts_with("档案有更新（v3 → v4），以下只列出有变化的段落"), "{out}");
+        assert!(out.ends_with("## 用户的规矩\n- 1. 先跑测试\n\n## 你的笔记\n### deploy\n- - 用 render\n+ - 用 fly.io"), "{out}");
+        assert!(!out.contains("很长的用法说明"), "unchanged parts are left out");
+        // A hub without others_version: every change counts as someone else's, still a diff
+        let (out, _) = decide(&dossier(4, &next), Some(&seen), true);
+        assert!(out.unwrap().contains("以下只列出有变化的段落"));
+        // A new version with the same text prints nothing
+        let (out, cache) = decide(&dossier_by(4, 4, V3), Some(&seen), true);
+        assert_eq!((out, cache.printed_version), (None, Some(4)));
+    }
+
+    #[test]
+    fn a_change_to_most_of_the_dossier_prints_it_whole() {
+        let seen = Cache { version: 3, text: "## a\n- 1\n".into(), printed_version: Some(3) };
+        let (out, _) = decide(&dossier_by(4, 4, "## b\n- 2\n- 3\n"), Some(&seen), true);
+        assert_eq!(out.unwrap(), "档案有更新（v4），以下是最新档案：\n\n## b\n- 2\n- 3\n");
+    }
+
+    #[test]
+    fn the_diff_covers_new_and_removed_parts_and_multi_line_notes() {
+        let old = "# t\n## 你的笔记\n### a\n- one\n  more\n## 别人交给你的活\n- #3 x\n";
+        let new = "# t\n## 你的笔记\n### a\n- one\n  changed\n### b\n- two\n";
+        assert_eq!(
+            dossier_diff(old, new).unwrap(),
+            "## 你的笔记\n### a\n- - one\n  more\n+ - one\n  changed\n### b\n+ - two\n\n\
+             ## 别人交给你的活\n（这一段已删除）"
+        );
+        assert_eq!(dossier_diff(old, old), None);
     }
 
     #[test]

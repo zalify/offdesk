@@ -746,6 +746,19 @@ fn codex_servers() -> McpAgentServers {
     out
 }
 
+/// The names of the MCP servers in the person's Codex config (`[mcp_servers.<name>]`), so a
+/// background run can turn each one off with `-c mcp_servers.<name>.enabled=false`
+/// (a `-c mcp_servers={}` override is merged into the config, not put in its place).
+pub(crate) fn codex_mcp_server_names() -> Vec<String> {
+    let Some(doc) = codex_config_path().and_then(|path| read_codex_doc(&path).ok()) else {
+        return Vec::new();
+    };
+    doc.get("mcp_servers")
+        .and_then(|v| v.as_table_like())
+        .map(|servers| servers.iter().map(|(name, _)| name.to_string()).collect())
+        .unwrap_or_default()
+}
+
 fn read_codex_doc(path: &Path) -> Result<toml_edit::DocumentMut, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,

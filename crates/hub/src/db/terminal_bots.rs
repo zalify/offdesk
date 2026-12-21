@@ -254,6 +254,11 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "terminal_bots", "dossier_version")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_version INTEGER NOT NULL DEFAULT 1", [])?;
     }
+    // The last version changed by someone other than the Bot itself (see
+    // `bot_dossier::bump_bot`). 0 on upgrade: nothing unseen yet.
+    if !super::column_exists(conn, "terminal_bots", "dossier_others_version")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_others_version INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     if !super::column_exists(conn, "terminal_bots", "dossier_notices")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN dossier_notices INTEGER NOT NULL DEFAULT 1", [])?;
     }
