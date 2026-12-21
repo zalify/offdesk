@@ -66,11 +66,34 @@ impl Stopped {
     }
 }
 
-/// Best effort: a reader in another process (a backup) only delays it briefly.
+thread_local! {
+    /// When the checkpoint on this thread stops waiting for other connections.
+    static CHECKPOINT_GIVE_UP_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Busy handler for the checkpoint: keep retrying until `CHECKPOINT_GIVE_UP_AT`. A plain
+/// `busy_timeout` restarts for every lock a TRUNCATE checkpoint waits on (the writer lock,
+/// each reader, the truncate), so one reader held it up for about 2 s: the whole deadline.
+fn checkpoint_busy(_retries: i32) -> bool {
+    let until = CHECKPOINT_GIVE_UP_AT.with(|at| at.get());
+    match until {
+        Some(until) if std::time::Instant::now() < until => {
+            std::thread::sleep(Duration::from_millis(5));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Best effort: a reader in another process (a backup) delays it by at most
+/// `CHECKPOINT_BUSY_TIMEOUT` in all.
 fn checkpoint(database: &str) -> rusqlite::Result<()> {
     let conn = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.busy_timeout(CHECKPOINT_BUSY_TIMEOUT)?;
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    CHECKPOINT_GIVE_UP_AT.with(|at| at.set(Some(std::time::Instant::now() + CHECKPOINT_BUSY_TIMEOUT)));
+    conn.busy_handler(Some(checkpoint_busy))?;
+    let result = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0));
+    CHECKPOINT_GIVE_UP_AT.with(|at| at.set(None));
+    let busy = result?;
     if busy != 0 {
         tracing::warn!("The database was in use; its WAL was not fully checkpointed");
     }
@@ -98,7 +121,8 @@ mod tests {
         writer.execute_batch("INSERT INTO t VALUES (2);").unwrap();
         let started = std::time::Instant::now();
         checkpoint(path).unwrap();
-        assert!(started.elapsed() < DEADLINE);
+        // The busy wait is bounded in total, not per lock, so this stays well inside the deadline
+        assert!(started.elapsed() < CHECKPOINT_BUSY_TIMEOUT * 2, "{:?}", started.elapsed());
         assert!(std::fs::metadata(&wal).unwrap().len() > 0);
 
         reader.execute_batch("COMMIT;").unwrap();
