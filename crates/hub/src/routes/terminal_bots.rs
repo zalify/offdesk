@@ -69,6 +69,21 @@ pub(super) fn actor_from_headers(
         .map_err(bot_err)
 }
 
+/// A Bot touching one of its items from a terminal puts that terminal on the item: what
+/// the agent reports there afterwards (`offdesk run progress`, `offdesk report`) is
+/// written into the item's log. Best effort: a failed link never fails the request.
+pub(super) fn link_terminal_to_item(
+    conn: &rusqlite::Connection,
+    actor: &Actor,
+    headers: &HeaderMap,
+    item: &bot_work_items::WorkItemRow,
+) {
+    let terminal = header_str(headers, TERMINAL_ID_HEADER);
+    if let Err(e) = crate::db::bot_item_progress::link_if_bot(conn, actor, terminal, item, now_ms()) {
+        tracing::warn!("could not link terminal to work item {}: {e}", item.id);
+    }
+}
+
 // --- bots ---------------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -669,6 +684,7 @@ async fn create_item(
         &ItemExtra { kind: body.kind.as_deref(), requested_by: None },
     )
     .map_err(bot_err)?;
+    link_terminal_to_item(&conn, &actor, &headers, &item);
     let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
     Ok((StatusCode::CREATED, Json(view)))
 }
@@ -718,7 +734,7 @@ async fn get_item(
     let item = bot_work_items::find_item(&conn, &auth_user.user_id, &key)
         .map_err(db_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "item not found"))?;
-    let events = bot_work_items::list_events(&conn, &item.id).map_err(db_err)?;
+    let events = bot_work_items::list_events_for_view(&conn, &item).map_err(db_err)?;
     let view = bot_work_items::view_item(&conn, item, now_ms(), stale_days(query.stale_days)).map_err(db_err)?;
     Ok(Json(ItemDetail { item: view, events }))
 }
@@ -747,6 +763,7 @@ async fn patch_item(
         },
     )
     .map_err(bot_err)?;
+    link_terminal_to_item(&conn, &actor, &headers, &item);
     let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
     Ok(Json(view))
 }
@@ -762,6 +779,9 @@ async fn comment_item(
     let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
     let event = bot_work_items::add_comment(&conn, &auth_user.user_id, &actor, &key, &body.text)
         .map_err(bot_err)?;
+    if let Ok(Some(item)) = bot_work_items::find_item(&conn, &auth_user.user_id, &event.item_id) {
+        link_terminal_to_item(&conn, &actor, &headers, &item);
+    }
     Ok((StatusCode::CREATED, Json(event)))
 }
 
@@ -798,7 +818,8 @@ async fn review_item(
             &key,
             &ReviewInput { pr: body.pr.as_deref(), diff: body.diff.as_deref(), note: body.note.as_deref() },
         )
-        .map_err(bot_err)?
+        .map_err(bot_err)
+        .inspect(|item| link_terminal_to_item(&conn, &actor, &headers, item))?
     };
     if let Some(requester) = item.requested_by_bot_id.as_deref() {
         super::bot_messages::kick_delivery(&state, &auth_user.user_id, requester).await;

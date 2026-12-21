@@ -86,6 +86,11 @@ async fn create_ask(
         },
     )
     .map_err(bot_err)?;
+    if let Some(item_id) = ask.item_id.as_deref() {
+        if let Ok(Some(item)) = crate::db::bot_work_items::find_item(&conn, &auth_user.user_id, item_id) {
+            super::terminal_bots::link_terminal_to_item(&conn, &actor, &headers, &item);
+        }
+    }
     announce(&state, &auth_user.user_id, &ask);
     Ok((StatusCode::CREATED, Json(ask)))
 }
@@ -363,7 +368,17 @@ mod tests {
         assert_eq!((ask["recommended"].as_str(), ask["item_number"].as_i64(), ask["status"].as_str()), (Some("1"), Some(1), Some("open")));
         let (_, item) = call(&state, Method::GET, "/api/work-items/1", None, None).await;
         assert_eq!(item["status"], "needs_you");
-        assert_eq!(item["events"].as_array().unwrap().last().unwrap()["kind"], "asked");
+        let asked = item["events"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(asked["kind"], "asked");
+        // The detail carries who asked (by name, not id) and the ask itself, so the app can
+        // show the question and its options and answer it in place.
+        assert_eq!(asked["actor_name"], "A");
+        assert_eq!(asked["ask"]["id"], ask["id"]);
+        assert_eq!(asked["ask"]["question"], "Ship it?");
+        assert_eq!(asked["ask"]["status"], "open");
+        assert_eq!(asked["ask"]["options"].as_array().unwrap().len(), 2);
+        assert_eq!(item["events"][0]["kind"], "made");
+        assert!(item["events"][0].get("ask").is_none());
     }
 
     #[tokio::test]

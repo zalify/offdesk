@@ -72,8 +72,20 @@ pub struct WorkItemEvent {
     pub kind: String,
     pub actor_kind: String,
     pub actor_ref: Option<String>,
+    /// Who it was, for display: the Bot's name (archived Bots included) or the owner's
+    /// display name. `None` when the actor can't be resolved (a deleted Bot) or is the
+    /// system; the apps show a neutral label, never the raw id.
+    pub actor_name: Option<String>,
+    /// The Bot's handle (a stable seed for its avatar color); `None` for people.
+    pub actor_handle: Option<String>,
+    /// The owner's avatar picture, when their account has one.
+    pub actor_avatar_url: Option<String>,
     pub payload: serde_json::Value,
     pub at: i64,
+    /// For an `asked` event: the ask itself (question, options, status, answer), so the
+    /// app can show it and answer it in place. Only filled by `list_events_for_view`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<super::bot_asks::BotAskRow>,
 }
 
 const ITEM_COLUMNS: &str = "id, number, user_id, space_id, bot_id, title, body, done_means, status, \
@@ -244,11 +256,19 @@ pub(crate) fn append_event(
 
 pub fn list_events(conn: &Connection, item_id: &str) -> rusqlite::Result<Vec<WorkItemEvent>> {
     let mut stmt = conn.prepare(
-        "SELECT id, item_id, seq, kind, actor_kind, actor_ref, payload_json, at
-         FROM bot_work_item_events WHERE item_id = ?1 ORDER BY seq ASC",
+        "SELECT e.id, e.item_id, e.seq, e.kind, e.actor_kind, e.actor_ref, e.payload_json, e.at,
+                CASE e.actor_kind WHEN 'bot' THEN b.name WHEN 'owner' THEN u.display_name END,
+                CASE e.actor_kind WHEN 'bot' THEN b.handle END,
+                CASE e.actor_kind WHEN 'owner' THEN u.avatar_url END
+         FROM bot_work_item_events e
+         JOIN bot_work_items i ON i.id = e.item_id
+         LEFT JOIN terminal_bots b ON e.actor_kind = 'bot' AND b.id = e.actor_ref
+         LEFT JOIN users u ON e.actor_kind = 'owner' AND u.id = i.user_id
+         WHERE e.item_id = ?1 ORDER BY e.seq ASC",
     )?;
     let rows = stmt.query_map(params![item_id], |r| {
         let payload: String = r.get(6)?;
+        let non_empty = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         Ok(WorkItemEvent {
             id: r.get(0)?,
             item_id: r.get(1)?,
@@ -256,11 +276,27 @@ pub fn list_events(conn: &Connection, item_id: &str) -> rusqlite::Result<Vec<Wor
             kind: r.get(3)?,
             actor_kind: r.get(4)?,
             actor_ref: r.get(5)?,
+            actor_name: non_empty(r.get(8)?),
+            actor_handle: non_empty(r.get(9)?),
+            actor_avatar_url: non_empty(r.get(10)?),
             payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
             at: r.get(7)?,
+            ask: None,
         })
     })?;
     rows.collect()
+}
+
+/// The events as the item's detail shows them: `list_events` plus, on every `asked`
+/// event, the ask it raised (its options and whether it is still open).
+pub fn list_events_for_view(conn: &Connection, item: &WorkItemRow) -> rusqlite::Result<Vec<WorkItemEvent>> {
+    let mut events = list_events(conn, &item.id)?;
+    for event in events.iter_mut().filter(|e| e.kind == "asked") {
+        if let Some(ask_id) = event.payload.get("ask_id").and_then(|v| v.as_str()) {
+            event.ask = super::bot_asks::find_ask(conn, &item.user_id, ask_id)?;
+        }
+    }
+    Ok(events)
 }
 
 // --- queries -----------------------------------------------------------------------------
@@ -454,6 +490,9 @@ pub(crate) fn insert_item(
         params![id, number, user_id, bot.space_id, bot.id, title, body, done_means, status, now, kind, extra.requested_by],
     )?;
     let mut payload = json!({ "status": status, "title": title });
+    if !body.is_empty() {
+        payload["summary"] = json!(clip(&body, MADE_SUMMARY_CLIP));
+    }
     if let Some(requester) = extra.requested_by {
         payload["requested_by"] = json!(requester);
     }
@@ -648,6 +687,8 @@ pub fn add_comment(
 // --- review flow ---------------------------------------------------------------------------
 
 pub const MAX_PR_URL: usize = 500;
+/// How much of the body a `made` event carries as its summary.
+const MADE_SUMMARY_CLIP: usize = 280;
 pub const MAX_DIFF: usize = 20_000;
 /// How much of a note goes into the line typed to the other Bot (the full text stays in
 /// the item's event log).
@@ -1167,6 +1208,37 @@ mod tests {
         // A no-op patch is not a mutation: no event.
         update_item(&conn, "u1", &actor, "1", &ItemPatch { title: Some("t2"), ..Default::default() }).unwrap();
         assert_eq!(list_events(&conn, &item.id).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn events_carry_the_actor_name_and_made_carries_a_summary() {
+        let conn = test_conn();
+        let a = bot(&conn, "t1", "Alpha");
+        let item = create_item(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            None,
+            &NewItem { title: "圣诞充值包买一送一", body: "活动页 + 充值包配置", done_means: "", status: None },
+        )
+        .unwrap();
+        add_comment(&conn, "u1", &Actor::Owner, "1", "ok").unwrap();
+        let events = list_events(&conn, &item.id).unwrap();
+        assert_eq!(events[0].actor_name.as_deref(), Some("Alpha"));
+        assert_eq!(events[0].actor_handle.as_deref(), Some("alpha"));
+        assert_eq!(events[0].payload["title"], "圣诞充值包买一送一");
+        assert_eq!(events[0].payload["summary"], "活动页 + 充值包配置");
+        // The owner shows as their display name.
+        assert_eq!((events[1].actor_kind.as_str(), events[1].actor_name.as_deref()), ("owner", Some("U1")));
+        assert_eq!(events[1].actor_handle, None);
+
+        // An archived Bot keeps its name; a Bot that is gone entirely resolves to nothing
+        // (the app then shows a neutral label, never the raw id).
+        archive_bot(&conn, "u1", &a).unwrap();
+        assert_eq!(list_events(&conn, &item.id).unwrap()[0].actor_name.as_deref(), Some("Alpha"));
+        conn.execute("UPDATE bot_work_item_events SET actor_ref = 'ad45ab29-gone' WHERE seq = 1", []).unwrap();
+        let events = list_events(&conn, &item.id).unwrap();
+        assert_eq!((events[0].actor_ref.as_deref(), events[0].actor_name.as_deref()), (Some("ad45ab29-gone"), None));
     }
 
     #[test]

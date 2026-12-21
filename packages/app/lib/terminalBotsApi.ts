@@ -13,6 +13,7 @@ import type {
   SideChatState,
 } from "@offdesk/shared";
 import { orchRequest } from "./orchestrationApi";
+import type { BotAskInfo } from "./botAsksApi";
 import { spaceScopeQuery, type SpaceScope } from "./botsModel";
 
 export type { BotSleepState };
@@ -125,8 +126,16 @@ export interface WorkItemEvent {
   kind: string;
   actor_kind: "bot" | "owner" | "system";
   actor_ref?: string | null;
+  /** The Bot's or owner's display name (Hub resolves it); null when unresolvable. Absent on older hubs. */
+  actor_name?: string | null;
+  /** The Bot's handle (avatar color seed). */
+  actor_handle?: string | null;
+  /** The owner's avatar picture. */
+  actor_avatar_url?: string | null;
   payload: Record<string, unknown> | null;
   at: number;
+  /** `asked` events: the ask itself (options, status, answer), to answer in place. */
+  ask?: BotAskInfo | null;
 }
 
 export interface WorkItemDetail extends WorkItem {

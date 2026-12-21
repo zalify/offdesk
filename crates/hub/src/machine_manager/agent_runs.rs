@@ -313,6 +313,11 @@ impl MachineManager {
             }
         );
         let Ok(db) = self.db.get() else { return };
+        // What the agent reported itself also goes into the log of the Bot work item
+        // this terminal is on (deduplicated, merged within a minute).
+        if let Some(uid) = user_id.as_deref() {
+            sync_work_item_progress(&db, uid, terminal_id, &signal);
+        }
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
             let latest = agent_runs::latest_for_terminal(&db, terminal_id)?;
             let (run, opened) = match latest.clone().filter(|run| run.ended_at.is_none()) {
@@ -1490,5 +1495,27 @@ fn begin(
             agent_runs::set_status(db, run_id, AgentRunStatus::Waiting)
         }
         None => agent_runs::set_status(db, run_id, AgentRunStatus::Working),
+    }
+}
+
+/// Copy an agent's own progress report (`offdesk run progress` with a step, or
+/// `offdesk report`) into the log of the Bot work item its terminal is on. Hook signals
+/// (working / idle / waiting) carry no words of the agent's and are left out.
+fn sync_work_item_progress(db: &rusqlite::Connection, user_id: &str, terminal_id: &str, signal: &AgentSignal) {
+    use crate::db::bot_item_progress::{progress_step_text, record_progress, ProgressReport};
+    let (text, link, source) = match signal {
+        AgentSignal::Progress(progress) => (
+            progress_step_text(progress.done, progress.total, progress.current.as_deref()),
+            None,
+            "progress",
+        ),
+        AgentSignal::Report { kind, text, link } if !matches!(kind, AgentReportKind::Other) => {
+            (text.clone(), link.as_deref(), kind.as_str())
+        }
+        _ => return,
+    };
+    let report = ProgressReport { text: &text, link, source };
+    if let Err(e) = record_progress(db, user_id, terminal_id, &report, now_ms()) {
+        tracing::warn!("could not write progress to the work item of terminal {terminal_id}: {e}");
     }
 }

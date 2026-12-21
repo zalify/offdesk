@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowLeft,
@@ -22,6 +23,14 @@ import {
   type WorkItemDetail,
   type WorkItemStatus,
 } from "@/lib/terminalBotsApi";
+import {
+  answerBotAsk,
+  isBotAskAlreadyClosedError,
+  skipBotAsk,
+  type BotAskInfo,
+} from "@/lib/botAsksApi";
+import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
+import { WorkItemActivityFeed } from "./WorkItemActivityFeed.web";
 import {
   Badge,
   Button,
@@ -74,35 +83,9 @@ function formatEventTime(ms: number): string {
   });
 }
 
-function describeEvent(
-  kind: string,
-  payload: Record<string, unknown> | null,
-  isZh: boolean,
-): string {
-  const note =
-    typeof payload?.note === "string"
-      ? payload.note
-      : typeof payload?.text === "string"
-        ? payload.text
-        : "";
-  if (note) return note;
-  switch (kind) {
-    case "created":
-      return isZh ? "创建了任务" : "Created work item";
-    case "accepted":
-      return isZh ? "验收通过" : "Accepted work item";
-    case "rejected":
-      return isZh ? "退回修改" : "Requested changes";
-    case "review":
-      return isZh ? "提交验收" : "Submitted for review";
-    case "status":
-      return isZh
-        ? `状态变更：${String(payload?.to ?? payload?.status ?? "")}`
-        : `Status changed: ${String(payload?.to ?? payload?.status ?? "")}`;
-    default:
-      return kind;
-  }
-}
+/** How often an open item's activity refreshes (the Hub pushes no work-item events). */
+const DETAIL_REFRESH_MS = 15_000;
+const EMPTY_ITEMS: WorkItem[] = [];
 
 export function PrecisionWorkItemDetail({
   itemNumber,
@@ -113,73 +96,84 @@ export function PrecisionWorkItemDetail({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [items, setItems] = useState<WorkItem[]>([]);
-  const [listLoading, setListLoading] = useState(true);
-  const [detail, setDetail] = useState<WorkItemDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [answeringAskId, setAnsweringAskId] = useState<string | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
 
   const [reviewNote, setReviewNote] = useState("");
   const [commentDraft, setCommentDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const loadList = useCallback(async () => {
-    setListLoading(true);
-    setError(null);
-    try {
-      const rows = await listWorkItems({ includeClosed: true });
-      setItems(rows);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "无法加载 Hub 任务列表"
-            : "Failed to load Hub work items",
-      );
-    } finally {
-      setListLoading(false);
-    }
-  }, [isZh]);
-
-  useEffect(() => {
-    void loadList();
-  }, [loadList]);
+  const listQuery = useQuery<WorkItem[], Error>(
+    {
+      queryKey: odkQueryKeys.hubWorkItems(),
+      queryFn: ({ signal }) => listWorkItems({ includeClosed: true }, signal),
+    },
+    odkQueryClient,
+  );
+  const items = listQuery.data ?? EMPTY_ITEMS;
+  const listLoading = listQuery.isPending;
 
   const matchedItem = useMemo(() => {
     if (typeof itemNumber !== "number") return null;
     return items.find((it) => it.number === itemNumber) ?? null;
   }, [itemNumber, items]);
 
-  const loadDetail = useCallback(
-    async (id: string) => {
-      setDetailLoading(true);
-      setError(null);
-      try {
-        const res = await getWorkItem(id);
-        setDetail(res);
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : isZh
-              ? "无法加载任务详情"
-              : "Failed to load work item details",
-        );
-      } finally {
-        setDetailLoading(false);
-      }
+  const detailQuery = useQuery<WorkItemDetail, Error>(
+    {
+      queryKey: odkQueryKeys.hubWorkItem(matchedItem?.id ?? ""),
+      queryFn: ({ signal }) => getWorkItem(matchedItem!.id, signal),
+      enabled: Boolean(matchedItem),
+      refetchInterval: DETAIL_REFRESH_MS,
     },
-    [isZh],
+    odkQueryClient,
   );
+  const detail = matchedItem ? (detailQuery.data ?? null) : null;
+  const detailLoading = detailQuery.isFetching;
+  const queryError = listQuery.error ?? detailQuery.error ?? null;
+  const error =
+    actionError ??
+    (queryError
+      ? queryError.message ||
+        (isZh ? "无法加载 Hub 任务" : "Failed to load Hub work items")
+      : null);
 
-  useEffect(() => {
-    if (!matchedItem) {
-      setDetail(null);
-      return;
+  const loadList = () =>
+    odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItems() });
+  const loadDetail = (id: string) =>
+    odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubWorkItem(id) });
+
+  /** An ask answered or skipped here leaves the chat's open cards too. */
+  const dropOpenAsk = (askId: string) =>
+    setSharedQueryData<BotAskInfo[]>(
+      odkQueryKeys.hubBotAsks(),
+      (prev) => prev.filter((a) => a.id !== askId),
+      [],
+    );
+
+  const handleAsk = async (
+    ask: BotAskInfo,
+    action: "answer" | "skip",
+    payload?: { option_id?: string; text?: string },
+  ) => {
+    if (answeringAskId) return;
+    setAnsweringAskId(ask.id);
+    setAskError(null);
+    try {
+      if (action === "answer") await answerBotAsk(ask.id, payload ?? {});
+      else await skipBotAsk(ask.id);
+      dropOpenAsk(ask.id);
+    } catch (err) {
+      if (isBotAskAlreadyClosedError(err)) {
+        dropOpenAsk(ask.id);
+      } else {
+        setAskError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setAnsweringAskId(null);
+      await Promise.all([loadList(), loadDetail(ask.item_id ?? matchedItem?.id ?? "")]);
     }
-    void loadDetail(matchedItem.id);
-  }, [loadDetail, matchedItem]);
+  };
 
   const handleReviewAction = async (action: "accept" | "reject") => {
     if (!detail || submitting) return;
@@ -200,9 +194,10 @@ export function PrecisionWorkItemDetail({
         await rejectWorkItem(detail.id, note);
       }
       setReviewNote("");
+      setActionError(null);
       await Promise.all([loadList(), loadDetail(detail.id)]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
     }
@@ -214,9 +209,10 @@ export function PrecisionWorkItemDetail({
     try {
       await commentWorkItem(detail.id, commentDraft.trim());
       setCommentDraft("");
+      setActionError(null);
       await loadDetail(detail.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
     }
@@ -419,24 +415,14 @@ export function PrecisionWorkItemDetail({
                         : `Activity (${detail.events.length})`}
                     </span>
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    {detail.events.map((ev) => (
-                      <div
-                        key={ev.id}
-                        className="flex flex-col gap-0.5 rounded-lg bg-background px-3 py-2 text-[12.5px]"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-foreground-muted">
-                          <span className="font-medium text-foreground-secondary">
-                            {ev.actor_ref || ev.actor_kind}
-                          </span>
-                          <span className="font-mono">{formatEventTime(ev.at)}</span>
-                        </div>
-                        <div className="whitespace-pre-wrap leading-relaxed text-foreground">
-                          {describeEvent(ev.kind, ev.payload, isZh)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <WorkItemActivityFeed
+                    events={detail.events}
+                    isZh={isZh}
+                    answeringAskId={answeringAskId}
+                    askError={askError}
+                    onAnswerAsk={(ask, payload) => void handleAsk(ask, "answer", payload)}
+                    onSkipAsk={(ask) => void handleAsk(ask, "skip")}
+                  />
                 </div>
               ) : null}
             </>

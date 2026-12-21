@@ -74,6 +74,7 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
+import { BotAskCard } from "./BotAskCard.web";
 import {
   PrecisionChatComposer,
   type ChatAgentActivity,
@@ -455,12 +456,6 @@ export function PrecisionChatPane({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
-  const [botAskDraftById, setBotAskDraftById] = useState<Record<string, string>>(
-    {},
-  );
-  const [botAskChoiceById, setBotAskChoiceById] = useState<
-    Record<string, string>
-  >({});
   const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
     Record<string, string>
   >({});
@@ -1350,182 +1345,19 @@ export function PrecisionChatPane({
 
             {openBotAsks.length > 0 ? (
               <div className="flex flex-col gap-2.5" data-testid="chat-bot-asks">
-                {openBotAsks.map((ask) => {
-                  const busy = answeringBotAskId === ask.id;
-                  const draft = botAskDraftById[ask.id] ?? "";
-                  const trimmedDraft = draft.trim();
-                  const selectedOptId =
-                    botAskChoiceById[ask.id] ?? ask.recommended ?? "";
-                  const canSubmit =
-                    !busy &&
-                    (Boolean(trimmedDraft) || Boolean(selectedOptId));
-
-                  const handleSubmitBotAsk = () => {
-                    if (!canSubmit || !onAnswerBotAsk) return;
-                    if (trimmedDraft) {
-                      onAnswerBotAsk(ask, { text: trimmedDraft });
-                      setBotAskDraftById((prev) => ({
-                        ...prev,
-                        [ask.id]: "",
-                      }));
-                    } else if (selectedOptId) {
-                      onAnswerBotAsk(ask, { option_id: selectedOptId });
-                    }
-                  };
-
-                  return (
-                    <div
-                      key={ask.id}
-                      className="flex flex-col gap-3 rounded-xl border border-border-outline bg-surface px-3.5 py-3 shadow-2xs"
-                      data-testid={`chat-bot-ask-${ask.id}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <StatusDot tone="wa" size="xs" />
-                          <span className="truncate text-xs font-semibold text-foreground">
-                            {ask.bot_name || activeBotName || (isZh ? "智能体" : "Agent")}
-                          </span>
-                          <Badge variant="warning" size="sm">
-                            {isZh ? "待你拍板" : "Decision needed"}
-                          </Badge>
-                        </div>
-                        {onSkipBotAsk ? (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={busy}
-                            onClick={() => onSkipBotAsk(ask)}
-                          >
-                            {isZh ? "跳过" : "Skip"}
-                          </Button>
-                        ) : null}
-                      </div>
-
-                      <div className="break-words text-[13.5px] font-medium leading-snug text-foreground">
-                        {ask.question}
-                      </div>
-
-                      {ask.options.length > 0 ? (
-                        <RadioGroup
-                          value={trimmedDraft ? "" : selectedOptId}
-                          disabled={busy}
-                          onValueChange={(val) => {
-                            if (busy || typeof val !== "string") return;
-                            setBotAskChoiceById((prev) => ({
-                              ...prev,
-                              [ask.id]: val,
-                            }));
-                            if (draft) {
-                              setBotAskDraftById((prev) => ({
-                                ...prev,
-                                [ask.id]: "",
-                              }));
-                            }
-                          }}
-                          className="flex min-w-0 flex-col gap-1.5"
-                        >
-                          {ask.options.map((opt) => {
-                            const isRec = ask.recommended === opt.id;
-                            const checked =
-                              !trimmedDraft && selectedOptId === opt.id;
-                            return (
-                              <label
-                                key={opt.id}
-                                className={cn(
-                                  "flex w-full min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors",
-                                  busy
-                                    ? "cursor-default opacity-80"
-                                    : "cursor-pointer hover:bg-surface-hover/50",
-                                  checked
-                                    ? "border-brand bg-card ring-1 ring-brand/20"
-                                    : "border-border-outline bg-background/60",
-                                )}
-                              >
-                                <Radio
-                                  value={opt.id}
-                                  disabled={busy}
-                                  className="mt-0.5 shrink-0"
-                                />
-                                <span className="flex min-w-0 flex-1 items-start justify-between gap-2">
-                                  <span className="min-w-0 flex-1 whitespace-normal break-words text-[13px] leading-snug text-foreground">
-                                    {opt.label}
-                                  </span>
-                                  {isRec ? (
-                                    <Badge
-                                      variant="info"
-                                      size="sm"
-                                      className="shrink-0"
-                                    >
-                                      {isZh ? "推荐" : "Recommended"}
-                                    </Badge>
-                                  ) : null}
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </RadioGroup>
-                      ) : null}
-
-                      {onAnswerBotAsk ? (
-                        <div className="flex items-center justify-end gap-2 pt-0.5">
-                          {ask.allow_free_text ? (
-                            <Input
-                              size="sm"
-                              value={draft}
-                              disabled={busy}
-                              onChange={(e) =>
-                                setBotAskDraftById((prev) => ({
-                                  ...prev,
-                                  [ask.id]: e.target.value,
-                                }))
-                              }
-                              onKeyDown={(e) => {
-                                if (isImeComposingEvent(e)) return;
-                                if (
-                                  e.key === "Enter" &&
-                                  !e.shiftKey &&
-                                  trimmedDraft
-                                ) {
-                                  e.preventDefault();
-                                  handleSubmitBotAsk();
-                                }
-                              }}
-                              placeholder={
-                                isZh
-                                  ? "或输入自定义答复…"
-                                  : "Or type a custom answer…"
-                              }
-                              className="min-w-0 flex-1"
-                            />
-                          ) : null}
-                          <Button
-                            variant="default"
-                            size="xs"
-                            disabled={!canSubmit}
-                            onClick={handleSubmitBotAsk}
-                          >
-                            <Send size={11} />
-                            <span>
-                              {trimmedDraft
-                                ? isZh
-                                  ? "发送"
-                                  : "Reply"
-                                : isZh
-                                  ? "确认选择"
-                                  : "Submit"}
-                            </span>
-                          </Button>
-                        </div>
-                      ) : null}
-
-                      {botAskError ? (
-                        <span className="text-xs text-danger" role="alert">
-                          {botAskError}
-                        </span>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                {openBotAsks.map((ask) => (
+                  <BotAskCard
+                    key={ask.id}
+                    ask={ask}
+                    isZh={isZh}
+                    busy={answeringBotAskId === ask.id}
+                    error={botAskError}
+                    fallbackName={activeBotName}
+                    testId={`chat-bot-ask-${ask.id}`}
+                    onAnswer={onAnswerBotAsk}
+                    onSkip={onSkipBotAsk}
+                  />
+                ))}
               </div>
             ) : null}
 
