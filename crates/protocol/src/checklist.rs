@@ -1,8 +1,20 @@
-//! The checklist in a Cloud task's description (`- [ ] …` lines), for `offdesk cloud check`
-//! (OFF-193): an agent working on a task ticks the items it finished. Only the box of each
-//! chosen line changes; every other byte of the description stays as it was.
+//! The checklist in a task's Markdown (`- [ ] …` lines, OFF-193): an agent working on a
+//! task ticks the items it finished (`offdesk run check`, `offdesk cloud check`). Only the
+//! box of each chosen line changes; every other byte of the text stays as it was. The Hub
+//! applies it to local todos; Offdesk Cloud has the same rules for its tasks.
 
-use crate::CliError;
+/// An agent run's `external_ref` for a Hub todo (a local task): `todo:<id>`. A local
+/// task's `ODK-n` is only its place in the list, so the todo's id is what links them.
+pub const LOCAL_TODO_REF_PREFIX: &str = "todo:";
+
+/// The Hub todo a run's `external_ref` names, if it names one.
+pub fn local_todo_id(external_ref: &str) -> Option<&str> {
+    external_ref
+        .trim()
+        .strip_prefix(LOCAL_TODO_REF_PREFIX)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
 
 /// One `- [ ]` / `- [x]` line outside code fences.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +89,7 @@ pub fn items(description: &str) -> Vec<ChecklistItem> {
 pub fn pick<'a>(
     all: &'a [ChecklistItem],
     queries: &[String],
-) -> Result<Vec<&'a ChecklistItem>, CliError> {
+) -> Result<Vec<&'a ChecklistItem>, String> {
     let mut picked: Vec<&ChecklistItem> = Vec::new();
     for query in queries {
         let query = query.trim();
@@ -88,10 +100,10 @@ pub fn pick<'a>(
             all.iter()
                 .find(|item| item.number == number)
                 .ok_or_else(|| {
-                    CliError::Usage(format!(
+                    format!(
                         "there is no item {number}; the task has {} checklist item(s)",
                         all.len()
-                    ))
+                    )
                 })?
         } else {
             let needle = query.to_lowercase();
@@ -107,17 +119,14 @@ pub fn pick<'a>(
             match (open.as_slice(), matching.as_slice()) {
                 ([one], _) => *one,
                 ([], [one]) => *one,
-                (_, []) => {
-                    return Err(CliError::Usage(format!(
-                        "no checklist item says '{query}'; run `offdesk cloud check <task>` to list them"
-                    )))
-                }
+                (_, []) => return Err(format!("no checklist item says '{query}'")),
                 _ => {
-                    let numbers: Vec<String> = matching.iter().map(|i| i.number.to_string()).collect();
-                    return Err(CliError::Usage(format!(
+                    let numbers: Vec<String> =
+                        matching.iter().map(|i| i.number.to_string()).collect();
+                    return Err(format!(
                         "'{query}' matches items {}; give the number",
                         numbers.join(", ")
-                    )));
+                    ));
                 }
             }
         };

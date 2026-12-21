@@ -12,10 +12,10 @@ use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cloud_checklist as checklist;
 use crate::commands::{json_pretty, out_line};
 use crate::config::ConfigFile;
 use crate::CliError;
+use offdesk_protocol::checklist;
 
 pub const DEFAULT_URL: &str = "https://app.offdesk.so";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -267,7 +267,7 @@ async fn check(
                     "{task} has no checklist (no `- [ ]` lines)"
                 )));
             }
-            let chosen = checklist::pick(&all, queries)?;
+            let chosen = checklist::pick(&all, queries).map_err(CliError::Usage)?;
             changed = chosen
                 .iter()
                 .filter(|item| item.checked != checked)

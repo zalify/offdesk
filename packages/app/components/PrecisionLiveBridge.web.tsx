@@ -186,7 +186,10 @@ import {
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
 import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
-import { buildTaskHandoffPrompt } from "@/lib/taskHandoffPrompt";
+import {
+  buildTaskHandoffPrompt,
+  localTodoExternalRef,
+} from "@/lib/taskHandoffPrompt";
 import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
@@ -2856,7 +2859,12 @@ export function PrecisionLiveBridge({
   const handleStartAgentSession = useCallback(
     async (
       agent: PrecisionAgentMember,
-      options?: { initialPrompt?: string; title?: string; taskRef?: string },
+      options?: {
+        initialPrompt?: string;
+        title?: string;
+        taskRef?: string;
+        externalRef?: string;
+      },
     ): Promise<LocalAgentTaskRecord> => {
       const record = await startAgentSession(agent, {
         ...options,
@@ -2884,10 +2892,12 @@ export function PrecisionLiveBridge({
       agent: PrecisionAgentMember,
     ): Promise<string | undefined> => {
       const todo = hubTodos.find((item) => item.id === task.id);
-      // A Cloud task is linked to the run by its ref (Cloud moves it to in progress); the
-      // Agent needs its whole description and how to report back and tick its checklist.
+      // The run is linked to its task: a Cloud task by its ref, a local task (Hub todo) by
+      // its id. The Agent reports to the Hub (offdesk run …), which keeps a local task up
+      // with it; Cloud does for its own tasks. It needs the whole task and how to report.
       const cloud =
         !todo && !task.isLocalOnly && cloudWorkspace.status === "connected";
+      const externalRef = todo ? localTodoExternalRef(todo.id) : undefined;
       let description = todo?.notes ?? task.description ?? null;
       if (cloud) {
         // The list only carries the start of the description
@@ -2900,13 +2910,14 @@ export function PrecisionLiveBridge({
         ref: task.ref,
         title: task.title,
         description,
-        cloud,
+        linked: cloud || Boolean(externalRef),
         isZh,
       });
       try {
         const record = await handleStartAgentSession(agent, {
           title: `${task.ref} ${task.title}`,
           taskRef: task.ref,
+          externalRef,
           initialPrompt: prompt,
         });
         return record.id;

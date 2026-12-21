@@ -21,6 +21,7 @@ mod setup_check;
 mod shared_bots;
 mod shutdown;
 mod task_ai_writeback;
+mod todo_runs;
 pub mod db;
 mod machine_manager;
 mod managed_update;

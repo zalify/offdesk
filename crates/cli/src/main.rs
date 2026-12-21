@@ -2,7 +2,6 @@ mod agents;
 mod attach;
 mod client;
 mod cloud;
-mod cloud_checklist;
 mod commands;
 mod config;
 mod keys;
@@ -1923,6 +1922,13 @@ enum RunAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// You finished items of your task's checklist (its `- [ ]` lines): each a number from
+    /// the list or words from the item, e.g. `offdesk run check 2 "页面刷新"`. Only those
+    /// boxes are ticked, on the task this run was handed (local or Offdesk Cloud)
+    Check {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+    },
     /// The work is finished: what changed and how to check it
     Done {
         #[arg(required = true, num_args = 1..)]
@@ -2555,6 +2561,17 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             let (kind, text, link) = match action {
                 RunAction::Note { text } => (offdesk_protocol::AgentReportKind::Note, text, None),
                 RunAction::Blocked { text } => (offdesk_protocol::AgentReportKind::Blocked, text, None),
+                RunAction::Check { items } => {
+                    let items: Vec<String> = items
+                        .iter()
+                        .map(|item| item.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .filter(|item| !item.is_empty())
+                        .collect();
+                    if items.is_empty() {
+                        return Err(CliError::Usage("name the items to tick".to_string()));
+                    }
+                    return agents::run_report(offdesk_protocol::AgentReportKind::Check, &items.join("\n"), None);
+                }
                 RunAction::Done { summary, link } => (offdesk_protocol::AgentReportKind::Finished, summary, link.as_deref()),
             };
             return agents::run_report(kind, &text.join(" "), link);

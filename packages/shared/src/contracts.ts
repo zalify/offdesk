@@ -377,7 +377,7 @@ export interface AgentRunInfo {
   /** From the agent's task list, when its hooks report it. */
   progress?: { done: number; total: number; current?: string }
   /** The latest note, blocked or finished report from the agent itself. */
-  report?: { kind: 'note' | 'blocked' | 'finished' | 'other'; text: string; link?: string; at_ms: number }
+  report?: { kind: 'note' | 'blocked' | 'check' | 'finished' | 'other'; text: string; link?: string; at_ms: number }
   /** The name it was started with (`POST /api/agent-runs`). */
   label?: string
   /** The starter's own reference (an issue, a task). */

@@ -1675,6 +1675,8 @@ export function usePrecisionHubState({
       options?: {
         title?: string;
         taskRef?: string;
+        /** What links the run to its task, when it isn't `taskRef` (`todo:<id>` for a local task). */
+        externalRef?: string;
         initialPrompt?: string;
         fallbackMachineId?: string;
         fallbackCwd?: string;
@@ -1708,7 +1710,9 @@ export function usePrecisionHubState({
           ? `${options.taskRef} · ${agent.name}`
           : `${agent.name} · ${isZh ? "新对话" : "New chat"}`);
       const label = sanitizeAgentStartLabel(rawLabel) ?? agent.name;
-      const externalRef = sanitizeAgentStartLabel(options?.taskRef);
+      const externalRef = sanitizeAgentStartLabel(
+        options?.externalRef ?? options?.taskRef,
+      );
 
       let initialPrompt: string | undefined;
       const userPrompt = options?.initialPrompt?.trim() ?? "";

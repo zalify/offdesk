@@ -442,6 +442,7 @@ offdesk agents hooks install|uninstall [--agent claude|codex] [--print]
                                                 # add (or remove) Claude Code hooks and Codex's notify that report each session's state; your own hooks and notify program stay
 offdesk run note|blocked <text>                 # from an agent in an Offdesk terminal: report progress, or that it needs help
 offdesk run done <summary> [--link <url>]       # ... or that the work is finished; no hub token needed
+offdesk run check <item...>                     # ... or that it finished checklist items of its task (number or words); the Hub ticks a local task, Cloud its own
 offdesk answer <run> --approve | --decline | --option <id> | --text <words>
                                                 # answer an agent run waiting on you; typed into its terminal for you
 offdesk start <machine> --agent claude|codex --cwd <dir> [--prompt <text> | --prompt-file <path>]
@@ -462,7 +463,7 @@ offdesk cloud login [--key odk_...]             # Offdesk Cloud (offdesk.so): sa
 offdesk cloud whoami [--json]                   # who the key acts for, and their teams
 offdesk cloud comments <task> [--json]          # a task's comments, oldest first (OFF-146, or zalify/OFF-146)
 offdesk cloud comment <task> <text...>          # comment on it; @username notifies people; `-` reads the text from stdin
-offdesk cloud check <task> [items...] [--undo]  # tick its checklist (`- [ ]` lines) by number or words; only those boxes change. No items: list them
+offdesk cloud check <task> [items...] [--undo]  # tick a Cloud task's checklist (`- [ ]` lines) by hand, with your Cloud key. No items: list them
 offdesk cloud logout                            # forget the key. `odc ...` is short for `offdesk cloud ...`
 offdesk bridges on|off|rm <bridge>              # off and rm hang up at once
 ```

@@ -1,12 +1,15 @@
 /**
  * The first message an Agent gets when a task is handed to it from the app (OFF-193).
  *
- * The run is started with the task's ref as `external_ref`, so Offdesk Cloud already moves a
- * Cloud task to in progress when the run starts. What the Agent did not get was the task
- * itself (the list only carries the start of its description) or how to report back, so the
- * task's checklist was never ticked and it never went to review. This mirrors Cloud's own
- * `taskPrompt` (offdesk-cloud src/bridge.ts) and adds the checklist command.
+ * The run is linked to the task by its `external_ref`: a Cloud task's ref, or `todo:<id>`
+ * for a local task. The Agent reports only to the Hub (`offdesk run …`); the Hub keeps a
+ * local task up with that itself and Offdesk Cloud does for its tasks (in progress when the
+ * run starts, checklist ticked with `run check`, review with `run done`). This mirrors
+ * Cloud's own `taskPrompt` (offdesk-cloud src/bridge.ts).
  */
+
+/** A run's `external_ref` for a local task (a Hub todo); its ODK-n is only a list position. */
+export const localTodoExternalRef = (todoId: string) => `todo:${todoId}`;
 
 /** About as much of the description as Cloud's own task prompt sends. */
 export const TASK_HANDOFF_DESCRIPTION_MAX_CHARS = 6000;
@@ -16,8 +19,8 @@ export interface TaskHandoffPromptInput {
   title: string;
   /** The task's Markdown body (Cloud description, or a local todo's notes). */
   description?: string | null;
-  /** Only Cloud tasks are linked to the run and can be ticked with `offdesk cloud check`. */
-  cloud: boolean;
+  /** Whether the run is linked to the task (it has an `external_ref`), so reports reach it. */
+  linked: boolean;
   isZh: boolean;
 }
 
@@ -43,7 +46,7 @@ export function buildTaskHandoffPrompt(input: TaskHandoffPromptInput): string {
   const head = isZh
     ? `请处理任务 ${ref}：${title}`
     : `Please work on task ${ref}: ${title}`;
-  if (!input.cloud) {
+  if (!input.linked) {
     return description ? `${head}\n\n${description}` : head;
   }
 
@@ -59,7 +62,7 @@ export function buildTaskHandoffPrompt(input: TaskHandoffPromptInput): string {
         '- 卡住需要帮助：offdesk run blocked "…"',
         ...(checklist
           ? [
-              `- 做完描述里的一条待办：offdesk cloud check ${ref} <序号或条目文字>（只勾选那一条，不改描述其他内容；不带条目列出全部）`,
+              "- 做完描述里的一条待办：offdesk run check <序号或条目文字>（序号按待办在描述里的顺序从 1 数；只勾选那一条，不改描述其他内容）",
             ]
           : []),
         '- 全部做完：offdesk run done "改了什么、怎么验证" --link <PR 链接>（任务转为待审核）',
@@ -70,7 +73,7 @@ export function buildTaskHandoffPrompt(input: TaskHandoffPromptInput): string {
         '- offdesk run blocked "…" when you are stuck and need help',
         ...(checklist
           ? [
-              `- offdesk cloud check ${ref} <number or text> when you finish an item of the task's checklist (ticks only that box; without items it lists them)`,
+              "- offdesk run check <number or text> when you finish an item of the task's checklist (numbered in order from 1; ticks only that box)",
             ]
           : []),
         '- offdesk run done "what changed and how to check it" --link <pull request URL> when the work is finished (the task goes to review)',
