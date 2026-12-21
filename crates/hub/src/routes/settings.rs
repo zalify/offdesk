@@ -53,8 +53,27 @@ async fn update_settings(
         )
     })?;
 
+    let mut settings = req.settings;
+    // What agents call the person: one short line. A change rewrites every Bot's dossier.
+    let mut name_changed = false;
+    if let Some(raw) = settings.get_mut(db::settings::PREFERRED_NAME_KEY) {
+        *raw = db::settings::clean_preferred_name(raw).map_err(|message| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+        })?;
+        let before = db::settings::preferred_name(&conn, &auth_user.user_id).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("DB error: {e}")})),
+            )
+        })?;
+        name_changed = before.unwrap_or_default() != *raw;
+    }
+
     // Upsert each setting; delete if value is empty string
-    for (key, value) in &req.settings {
+    for (key, value) in &settings {
         if value.is_empty() {
             db::settings::delete_user_setting(&conn, &auth_user.user_id, key).map_err(|e| {
                 (
@@ -70,6 +89,15 @@ async fn update_settings(
                 )
             })?;
         }
+    }
+
+    if name_changed {
+        db::bot_dossier::bump_user_bots(&conn, &auth_user.user_id).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("DB error: {e}")})),
+            )
+        })?;
     }
 
     // Return the updated full settings

@@ -39,6 +39,8 @@ export const odkQueryKeys = {
   /** A checked snapshot (`?check=1`): each server's health, for a chat's MCP error card. */
   mcpServersHealth: (machineId: string) => ["odk", "hub", "mcp-health", machineId] as const,
   mcpCardDismissals: () => ["odk", "hub", "mcp-card-dismissals"] as const,
+  preferredName: () => ["odk", "hub", "preferred-name"] as const,
+  onboarding: () => ["odk", "hub", "onboarding"] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,
   /** A machine file read for a chat thumbnail / preview, as a `blob:` URL. */

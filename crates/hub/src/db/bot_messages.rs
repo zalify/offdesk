@@ -790,7 +790,7 @@ mod tests {
         let bad = SendInput { work_kind: Some("weird"), ..handoff("@worker", "third") };
         assert!(matches!(send_message(&conn, "u1", &b(&m), &bad), Err(BotError::Invalid(_))));
         assert_eq!(list_items(&conn, "u1", &ItemFilter { include_closed: true, ..Default::default() }, now_ms(), 3).unwrap().len(), before);
-        // The owner may hand off too: labelled 主人, no requester.
+        // The owner may hand off too: labelled 用户, no requester.
         let owner = send_message(&conn, "u1", &Actor::Owner, &handoff("@worker", "Owner task")).unwrap();
         assert!(delivery_text(&owner).starts_with("[Offdesk] 用户 移交给你 #3：Owner task"));
         assert_eq!(find_item(&conn, "u1", "3").unwrap().unwrap().requested_by_bot_id, None);

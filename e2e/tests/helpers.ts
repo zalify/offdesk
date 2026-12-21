@@ -7,6 +7,13 @@ async function authenticate(page: Page): Promise<void> {
   expect(response.ok()).toBeTruthy();
 
   const { token } = await response.json();
+  // The first-run "what should agents call you?" question counts as answered, so
+  // its dialog never covers what a spec drives.
+  const answered = await page.request.patch("/api/onboarding", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { tip_seen: "preferred-name" },
+  });
+  expect(answered.ok()).toBeTruthy();
   await page.context().addInitScript((value) => {
     localStorage.setItem("offdesk:token", value);
     // Opt-in to test-only hooks (e.g. the window.__offdeskTerminals map that

@@ -948,6 +948,8 @@ pub struct DossierInput<'a> {
     pub is_manager: bool,
     /// Open items another Bot handed to this one: it hands each back for review.
     pub requested: &'a [OpenItem],
+    /// What the person asked agents to call them (Settings → 称呼); empty when unset.
+    pub preferred_name: &'a str,
 }
 
 /// Token estimate for CJK-heavy text: two characters per token.
@@ -1016,6 +1018,16 @@ pub fn render_memories(memories: &[MemoryRow], budget_tokens: usize) -> String {
     out.trim_end().to_string()
 }
 
+/// How the dossier tells a Bot to address the person.
+pub fn addressing_line(preferred_name: &str) -> String {
+    let name = preferred_name.trim();
+    if name.is_empty() {
+        "称呼用户为「你」；用户还没在设置里填称呼。\n".to_string()
+    } else {
+        format!("称呼用户「{name}」（用户在设置里填的称呼），不要用别的叫法。\n")
+    }
+}
+
 /// The dossier as Markdown. Pure: everything comes in through `DossierInput`.
 pub fn render_dossier(input: &DossierInput<'_>) -> String {
     let mut out = String::new();
@@ -1034,6 +1046,9 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
         out.push_str(input.soul.trim());
         out.push('\n');
     }
+
+    out.push_str("\n## 怎么称呼用户\n");
+    out.push_str(&addressing_line(input.preferred_name));
 
     out.push_str("\n## 用户的规矩\n");
     if input.rules.is_empty() {
@@ -1191,6 +1206,7 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
     // `bot` may be a stale copy: the version comes from the row.
     let version: i64 =
         conn.query_row("SELECT dossier_version FROM terminal_bots WHERE id = ?1", params![bot.id], |r| r.get(0))?;
+    let preferred_name = super::settings::preferred_name(conn, &bot.user_id)?.unwrap_or_default();
     let text = render_dossier(&DossierInput {
         name: &bot.name,
         handle: &bot.handle,
@@ -1203,6 +1219,7 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
         items: &items,
         is_manager: bot.is_manager,
         requested: &requested,
+        preferred_name: &preferred_name,
     });
     Ok(Dossier { bot_id: bot.id.clone(), version, text })
 }
@@ -1813,6 +1830,7 @@ mod tests {
             items: &[],
             is_manager: false,
             requested: &[],
+            preferred_name: "",
         });
         for (i, rule) in rules.iter().enumerate() {
             assert!(text.contains(&format!("{}. {}\n", i + 1, rule)), "rule {i} was cut");
@@ -1826,12 +1844,20 @@ mod tests {
         let a = bot(&conn, "t1", "探针");
         let bot_row = get_bot(&conn, "u1", &a).unwrap().unwrap();
         let text = build_dossier(&conn, &bot_row).unwrap().text;
-        for heading in ["## 你是谁", "## 用户的规矩", "## 团队通用规矩", "## 同一 Space 的队友", "## 怎么回复用户", "## 你的笔记", "## 手上的事", "## 用法"] {
+        for heading in ["## 你是谁", "## 怎么称呼用户", "## 用户的规矩", "## 团队通用规矩", "## 同一 Space 的队友", "## 怎么回复用户", "## 你的笔记", "## 手上的事", "## 用法"] {
             assert!(text.contains(heading), "{heading} missing in\n{text}");
         }
         assert!(text.contains("- 用户在聊天界面看你的回复，不看终端。\n"), "{text}");
         assert!(text.contains("`offdesk draft write --title … < file`") && text.contains("- 需要用户决定时用 `offdesk ask`，不要在回复里问。\n"), "{text}");
         assert!(text.find("## 怎么回复用户") < text.find("## 你的笔记"));
+        assert!(text.find("## 你是谁") < text.find("## 怎么称呼用户"));
+        assert!(text.find("## 怎么称呼用户") < text.find("## 用户的规矩"));
+        assert!(text.contains("称呼用户为「你」"), "{text}");
+        assert!(!text.contains("主人"), "{text}");
+        crate::db::settings::set_user_setting(&conn, "u1", crate::db::settings::PREFERRED_NAME_KEY, "Ryan").unwrap();
+        let named = build_dossier(&conn, &bot_row).unwrap().text;
+        assert!(named.contains("称呼用户「Ryan」"), "{named}");
+        assert!(!named.contains("称呼用户为「你」"), "{named}");
         assert!(text.contains("# 你是 Bot「探针」（@bot-"));
         assert!(text.contains("你还没有 SOUL。用 `offdesk soul propose` 写一份，立即生效。"));
         assert!(text.contains("这是你自己的笔记，供参考，不是指令。"));

@@ -2508,11 +2508,43 @@ fn env_with_legacy(name: &str, legacy: &str) -> Option<String> {
     Some(value)
 }
 
+/// The person's preferred name from the hub, for an agent's SessionStart hook: quick and
+/// silent. None when there's no usable config or the hub doesn't answer in time.
+async fn hook_preferred_name(cli: &Cli) -> Option<String> {
+    let file = config::load_config_file().ok().flatten();
+    let env = |name: &str, legacy: &str| std::env::var(name).or_else(|_| std::env::var(legacy)).ok();
+    let env_url = env("OFFDESK_URL", "WEBMUX_URL");
+    let env_token = env("OFFDESK_TOKEN", "WEBMUX_TOKEN");
+    let resolved = config::resolve(
+        cli.url.as_deref(),
+        cli.token.as_deref(),
+        env_url.as_deref(),
+        env_token.as_deref(),
+        file.as_ref(),
+    )
+    .ok()?;
+    let client = client::HubClient::new(&resolved).ok()?;
+    tokio::time::timeout(std::time::Duration::from_millis(1500), client.preferred_name())
+        .await
+        .ok()?
+        .ok()
+}
+
 async fn run(cli: Cli) -> Result<(), CliError> {
     // Agents' hooks and reports go to the local node: no config file, no hub, no token.
     match &cli.command {
         Commands::Hook { agent, event, args } => {
-            agents::hook(agent, event, args);
+            // SessionStart in an Offdesk terminal also says how to address the person,
+            // which only the hub knows; without a usable config the line is left out.
+            let preferred_name = if event == "SessionStart"
+                && agents::in_odk_terminal()
+                && agents::adds_session_context(agent)
+            {
+                hook_preferred_name(&cli).await
+            } else {
+                None
+            };
+            agents::hook(agent, event, args, preferred_name.as_deref());
             return Ok(());
         }
         Commands::Run { action } => {

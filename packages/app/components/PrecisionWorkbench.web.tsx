@@ -96,6 +96,8 @@ export interface PrecisionWorkbenchProps {
   cloudSignedIn?: boolean;
   /** Whether a remote or local Hub node is currently connected. */
   hubConnected?: boolean;
+  /** The suggested preferred name (Cloud account's, else the Hub user's), for Settings. */
+  preferredNameSuggestion?: string;
   /** Optional local task ref store override (defaults to shared `localTaskRefStore`). */
   taskRefStore?: LocalTaskRefStore;
   /** Optional explicit thread records to render in the sidebar and multi-list view. */
@@ -331,6 +333,7 @@ function useViewportSize(): { width: number; height: number } {
 export function PrecisionWorkbench({
   cloudSignedIn = true,
   hubConnected = true,
+  preferredNameSuggestion = "",
   taskRefStore,
   threads,
   activeThreadId,
@@ -1025,6 +1028,9 @@ export function PrecisionWorkbench({
     renderSettings: () => (
       <PrecisionSettingsView
         isZh={isZh}
+        preferredName={
+          hubConnected ? { suggestion: preferredNameSuggestion } : undefined
+        }
         cloudWorkspace={cloudWorkspace}
         activeCloudTeamId={
           unifiedSpaces.find((sp) => sp.id === activeSpaceId)?.cloudListId ?? null
