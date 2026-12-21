@@ -621,8 +621,12 @@ export function PrecisionWorkbench({
         onOpenThread={onOpenThread}
         onStartNewSession={async (targetAgent, opts) => {
           if (onStartAgentSession) {
-            await onStartAgentSession(targetAgent, opts);
-            onEnterThreadMode();
+            const created = await onStartAgentSession(targetAgent, opts);
+            if (created) {
+              onOpenThread(created);
+            } else {
+              onEnterThreadMode();
+            }
           } else {
             onSelectAgent?.(targetAgent);
             onEnterThreadMode();

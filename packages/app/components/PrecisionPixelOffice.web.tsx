@@ -285,6 +285,8 @@ export interface PrecisionPixelOfficeProps {
   }) => React.ReactNode;
   /** Open a specific conversation directly from the embedded Agent Workspace. */
   onOpenThread?: (record: LocalAgentTaskRecord) => void;
+  /** Switch directly into thread view (used after creating a new session without re-resolving stale closures). */
+  onEnterThreadMode?: () => void;
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
   onOpenAgentWorkspace: (agent: PrecisionAgentMember) => void;
   onOpenAgentChat: (agent: PrecisionAgentMember) => void;
@@ -321,6 +323,7 @@ export function PrecisionPixelOffice({
   workspaceInitialTab = "sessions",
   renderAgentWorkspace,
   onOpenThread,
+  onEnterThreadMode,
   onSelectAgent,
   onOpenAgentWorkspace,
   onOpenAgentChat,
@@ -1188,7 +1191,10 @@ export function PrecisionPixelOffice({
                     agent: selectedAgent,
                     initialTab: workspaceInitialTab,
                     onOpenThread: handleWorkspaceOpenThread,
-                    onEnterThreadMode: () => onOpenAgentChat(selectedAgent),
+                    onEnterThreadMode: () =>
+                      onEnterThreadMode
+                        ? onEnterThreadMode()
+                        : onOpenAgentChat(selectedAgent),
                   })}
                 </React.Fragment>
               </div>

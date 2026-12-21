@@ -31,6 +31,7 @@ import {
   isSplitChatLayout,
   matchPrecisionGlobalShortcut,
   resolveActiveThread,
+  resolveScopedActiveThread,
   resolveThreadDotVariant,
   selectPrecisionNav,
   selectPrecisionStageTab,
@@ -749,5 +750,80 @@ describe("resolveThreadAgent", () => {
   it("falls back to the selected Agent only when there is no conversation", () => {
     expect(resolveThreadAgent(null, byTerminal, agents, "bot-coder")).toBe(coder);
     expect(resolveThreadAgent(null, byTerminal, agents, null)).toBeNull();
+  });
+});
+
+describe("resolveScopedActiveThread", () => {
+  const webmuxThread = makeRecord({
+    id: "term-webmux",
+    ref: "ODK-1",
+    title: "webmux 开发 · New chat",
+    updatedAt: 9_000,
+  });
+  const alexThread = makeRecord({
+    id: "term-alex",
+    ref: "ODK-2",
+    title: "Alex · Audit",
+    updatedAt: 5_000,
+  });
+  const alexAgent = {
+    id: "bot-alex",
+    terminalId: "term-alex",
+    machineId: "mac-1",
+    name: "Alex",
+    status: "idle" as const,
+    sessionIds: ["term-alex"],
+  };
+  const alexNoThreadYet = {
+    ...alexAgent,
+    terminalId: "term-alex-pending",
+    sessionIds: ["term-alex-pending"],
+  };
+
+  it("never falls back to another Agent's top thread when the scoped Agent's thread is transiently absent", () => {
+    expect(
+      resolveScopedActiveThread([webmuxThread], "term-alex-pending", alexNoThreadYet),
+    ).toBeNull();
+  });
+
+  it("falls back only to a thread owned by the scoped Agent", () => {
+    expect(
+      resolveScopedActiveThread([webmuxThread, alexThread], "term-alex-new", alexAgent)?.id,
+    ).toBe("term-alex");
+  });
+
+  it("returns exact match when activeThreadId exists", () => {
+    expect(
+      resolveScopedActiveThread([webmuxThread, alexThread], "term-alex", alexAgent)?.id,
+    ).toBe("term-alex");
+  });
+
+  it("renders single-column Agent Workspace on desktop Bots nav without duplicating the sidebar Agents roster", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-alex",
+      title: "Alex · Audit",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          agents: [alexAgent],
+          renderAgentWorkspace: ({ agent }) =>
+            createElement("div", { "data-testid": `direct-ws-${agent.id}` }, agent.name),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-agents-list"');
+    expect(html).toContain('data-testid="direct-ws-bot-alex"');
+    expect(html).not.toContain('data-testid="agents-workbench-roster"');
   });
 });

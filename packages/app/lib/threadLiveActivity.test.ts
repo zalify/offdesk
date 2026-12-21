@@ -522,4 +522,53 @@ describe("buildThreadLiveActivityMap", () => {
 
     expect(map.has("t-unconfirmed")).toBe(false);
   });
+
+  it("never shows Antigravity directory-shorthand terminal title like `a ~/p/site-machine` as working detail", () => {
+    const map = buildThreadLiveActivityMap({
+      threads: [
+        {
+          ...makeThread("t-agy-dir", "AGY 运营", now - 4_000),
+          agentKind: "antigravity",
+        },
+      ],
+      hubSnapshot: {
+        snapshot_seq: 6,
+        machines: [],
+        terminals: [
+          {
+            id: "t-agy-dir",
+            machine_id: "mac-1",
+            title: "a ~/p/site-machine",
+            cwd: "/Users/me/p/site-machine",
+            cols: 120,
+            rows: 40,
+            reachable: true,
+          },
+        ],
+        machine_stats: [],
+        control_leases: [],
+        agent_runs: [
+          {
+            id: "r-agy-dir",
+            machine_id: "mac-1",
+            terminal_id: "t-agy-dir",
+            agent: "antigravity",
+            cwd: "/Users/me/p/site-machine",
+            title: "a ~/p/site-machine",
+            status: "working",
+            started_at_ms: now - 4_000,
+            updated_at_ms: now - 1_000,
+          },
+        ],
+      },
+      isZh: false,
+      nowMs: now,
+    });
+
+    expect(map.get("t-agy-dir")).toMatchObject({
+      state: "working",
+      summary: "Thinking & working…",
+    });
+    expect(map.get("t-agy-dir")?.summary).not.toContain("~/p/site-machine");
+  });
 });

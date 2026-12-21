@@ -333,6 +333,12 @@ pub fn create_ask(
              WHERE item_id = ?1 AND status = 'open' AND question = ?2",
             params![item.id, question],
         )?;
+    } else {
+        tx.execute(
+            "UPDATE bot_asks SET status = 'superseded'
+             WHERE bot_id = ?1 AND item_id IS NULL AND status = 'open' AND question = ?2",
+            params![bot.id, question],
+        )?;
     }
     let open: i64 = tx.query_row(
         "SELECT COUNT(*) FROM bot_asks WHERE bot_id = ?1 AND status = 'open'",
@@ -780,10 +786,14 @@ mod tests {
         assert_eq!(kinds(&conn, &it.id), ["made", "asked", "asked"]);
         assert!(item_has_open_ask(&conn, &it.id).unwrap());
         assert_eq!(open_ask_item_ids(&conn, "u1").unwrap().len(), 1);
-        // A standalone ask touches no item and supersedes nothing.
+        // A standalone ask touches no item and does not supersede an item-scoped ask,
+        // but asking the exact same standalone question twice supersedes the earlier one.
         let alone = ask(&conn, &a, None).unwrap();
         assert!(alone.item_id.is_none());
         assert_eq!(find_ask(&conn, "u1", &second.id).unwrap().unwrap().status, "open");
+        let alone_dup = ask(&conn, &a, None).unwrap();
+        assert_eq!(find_ask(&conn, "u1", &alone.id).unwrap().unwrap().status, "superseded");
+        assert_eq!(alone_dup.status, "open");
         // Answering a superseded ask is a conflict.
         assert!(matches!(
             answer_ask(&conn, "u1", &Actor::Owner, &first.id, &AnswerInput { option_id: Some("1"), text: None }, None),
@@ -795,10 +805,26 @@ mod tests {
     fn open_asks_per_bot_are_capped() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
-        for _ in 0..MAX_OPEN_ASKS_PER_BOT {
-            ask(&conn, &a, None).unwrap();
+        let xs = opts(&["Yes", "No"]);
+        let ask_q = |q: &str| {
+            create_ask(
+                &conn,
+                "u1",
+                &Actor::Bot(a.clone()),
+                &NewAsk {
+                    question: q,
+                    options: &xs,
+                    recommended: Some("Yes"),
+                    allow_free_text: true,
+                    item: None,
+                    terminal: None,
+                },
+            )
+        };
+        for i in 0..MAX_OPEN_ASKS_PER_BOT {
+            ask_q(&format!("Question {i}?")).unwrap();
         }
-        assert!(matches!(ask(&conn, &a, None), Err(BotError::Conflict(_))));
+        assert!(matches!(ask_q("One too many?"), Err(BotError::Conflict(_))));
     }
 
     #[test]
@@ -909,8 +935,21 @@ mod tests {
     fn old_and_interrupted_deliveries_are_given_up_but_stay_visible() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
-        let old = ask(&conn, &a, None).unwrap();
-        let stuck = ask(&conn, &a, None).unwrap();
+        let xs = opts(&["Yes", "No"]);
+        let old = create_ask(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            &NewAsk { question: "Ship old?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+        )
+        .unwrap();
+        let stuck = create_ask(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            &NewAsk { question: "Ship stuck?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+        )
+        .unwrap();
         for q in [&old, &stuck] {
             answer_ask(&conn, "u1", &Actor::Owner, &q.id, &AnswerInput { option_id: Some("1"), text: None }, None).unwrap();
         }
@@ -929,9 +968,23 @@ mod tests {
     fn archiving_a_bot_closes_its_asks() {
         let conn = test_conn();
         let a = bot(&conn, "t1", "A");
-        let open = ask(&conn, &a, None).unwrap();
-        let answered = ask(&conn, &a, None).unwrap();
+        let xs = opts(&["Yes", "No"]);
+        let open = create_ask(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            &NewAsk { question: "Stay open?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+        )
+        .unwrap();
+        let answered = create_ask(
+            &conn,
+            "u1",
+            &Actor::Bot(a.clone()),
+            &NewAsk { question: "Answered first?", options: &xs, recommended: Some("Yes"), allow_free_text: true, item: None, terminal: None },
+        )
+        .unwrap();
         answer_ask(&conn, "u1", &Actor::Owner, &answered.id, &AnswerInput { option_id: Some("1"), text: None }, None).unwrap();
+        assert_eq!(find_ask(&conn, "u1", &open.id).unwrap().unwrap().status, "open");
         archive_bot(&conn, "u1", &a).unwrap();
         assert_eq!(find_ask(&conn, "u1", &open.id).unwrap().unwrap().status, "superseded");
         assert_eq!(find_ask(&conn, "u1", &answered.id).unwrap().unwrap().delivery_status.as_deref(), Some("failed"));
