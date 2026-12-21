@@ -191,6 +191,7 @@ export interface PrecisionMobileShellProps {
   renderAgentWorkspace?: (ctx: {
     agent: PrecisionAgentMember;
     initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+    onBack?: () => void;
     onOpenThread: (record: LocalAgentTaskRecord) => void;
     onEnterThreadMode: () => void;
   }) => ReactNode;
@@ -2089,7 +2090,9 @@ export function PrecisionMobileShell({
   // Tasks and Artifacts each own their own compact 2-row Coss header on phone
   // (mode/list switcher + actions, then search/controls), so omit the redundant
   // outer "☰ 任务 / 产出" top bar.
-  const hidePhoneTopBar = activeNav === "tasks" || activeNav === "docs";
+  // An Agent's page owns its header too (back button, name, profile actions).
+  const hidePhoneTopBar =
+    activeNav === "tasks" || activeNav === "docs" || showingBotsWorkspace;
 
   // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
   // keyboard opens; instead iOS pans the visual viewport, pushing the header
@@ -2364,6 +2367,10 @@ export function PrecisionMobileShell({
         {showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
+            onBack: () => {
+              setBotChatOpen(false);
+              setAgentWorkspaceOpen(false);
+            },
             onOpenThread: (record) => {
               onSelectThread(record);
               setBotChatOpen(true);

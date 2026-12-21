@@ -609,16 +609,25 @@ export function PrecisionWorkbench({
     renderAgentWorkspace: ({
       agent,
       initialTab,
+      layout,
+      selectedThreadId,
+      onBack,
       onOpenThread,
       onEnterThreadMode,
     }: {
       agent: PrecisionAgentMember;
       initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+      layout?: "page" | "column";
+      selectedThreadId?: string | null;
+      onBack?: () => void;
       onOpenThread: (record: LocalAgentTaskRecord) => void;
       onEnterThreadMode: () => void;
     }) => (
       <PrecisionAgentWorkspace
-        key={`${agent.id}:${initialTab ?? "sessions"}`}
+        key={`${agent.id}:${layout ?? "page"}:${initialTab ?? "sessions"}`}
+        layout={layout}
+        selectedThreadId={selectedThreadId}
+        onBack={onBack}
         agent={agent}
         agents={agents}
         threads={threads ?? []}
