@@ -63,6 +63,7 @@ import {
   ThreadOriginLine,
 } from "./PrecisionThreadLineage.web";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
+import { FeedbackEntryButton } from "./PrecisionFeedback.web";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
@@ -860,6 +861,13 @@ export function PrecisionMobileShell({
                 />
               ) : null}
             </IconButton>
+            <FeedbackEntryButton
+              isZh={isZh}
+              size="icon-sm"
+              iconSize={16}
+              hintSide="bottom"
+              onOpened={() => setDrawerOpen(false)}
+            />
             <IconButton
               variant="ghost"
               size="icon-sm"
@@ -1864,29 +1872,37 @@ export function PrecisionMobileShell({
               );
             })}
           </div>
-          <IconButton
-            variant="ghost"
-            size="icon-lg"
-            active={activeNav === "settings"}
-            data-testid="precision-nav-settings"
-            onClick={() => setActiveNav("settings")}
-            aria-label={isZh ? "设置" : "Settings"}
-            title={isZh ? "设置" : "Settings"}
-            className={cn(
-              "h-10 w-10 rounded-xl border",
-              activeNav === "settings"
-                ? "border-border-outline bg-surface text-brand shadow-xs"
-                : "border-transparent text-foreground-muted",
-            )}
-          >
-            <Settings size={17} strokeWidth={1.8} />
-            {settingsAttention ? (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand"
-              />
-            ) : null}
-          </IconButton>
+          <div className="flex flex-col items-center gap-1">
+            <FeedbackEntryButton
+              isZh={isZh}
+              size="icon-lg"
+              iconSize={17}
+              className="h-10 w-10 rounded-xl border border-transparent text-foreground-muted"
+            />
+            <IconButton
+              variant="ghost"
+              size="icon-lg"
+              active={activeNav === "settings"}
+              data-testid="precision-nav-settings"
+              onClick={() => setActiveNav("settings")}
+              aria-label={isZh ? "设置" : "Settings"}
+              title={isZh ? "设置" : "Settings"}
+              className={cn(
+                "h-10 w-10 rounded-xl border",
+                activeNav === "settings"
+                  ? "border-border-outline bg-surface text-brand shadow-xs"
+                  : "border-transparent text-foreground-muted",
+              )}
+            >
+              <Settings size={17} strokeWidth={1.8} />
+              {settingsAttention ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand"
+                />
+              ) : null}
+            </IconButton>
+          </div>
         </aside>
 
         {/* Unified single rounded Frame Card across every nav tab (matches PrecisionDesktopShell) */}

@@ -89,6 +89,7 @@ import {
   Spinner,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
+import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
@@ -1093,6 +1094,7 @@ export function PrecisionWorkbench({
         }
         headerDetail={resolvedRelay.hubHost || resolvedRelay.machineName}
         machines={filesMachines}
+        feedbackConnection={hubConnected ? resolvedRelay.mode : "offline"}
         cloudConnectPanel={<PrecisionCloudConnectPanel workspace={cloudWorkspace} />}
         deviceContent={
           <>
@@ -1411,6 +1413,14 @@ export function PrecisionWorkbench({
     />
   );
 
+  // 问题反馈 (OFF-176): one dialog, opened from the sidebar, ⌘K or an error notice
+  const feedbackDialog = (
+    <PrecisionFeedbackDialog
+      isZh={isZh}
+      connection={hubConnected ? resolvedRelay.mode : "offline"}
+    />
+  );
+
   if (formFactor === "phone" || formFactor === "foldable") {
     return (
       <>
@@ -1459,6 +1469,7 @@ export function PrecisionWorkbench({
           {...sharedSlots}
         />
         {dossierEditDialog}
+        {feedbackDialog}
       </>
     );
   }
@@ -1521,6 +1532,7 @@ export function PrecisionWorkbench({
         {...sharedSlots}
       />
       {dossierEditDialog}
+      {feedbackDialog}
     </>
   );
 }

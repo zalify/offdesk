@@ -24,8 +24,21 @@ export interface WorkspaceMessage {
   dismissOnClick?: boolean;
 }
 
+import { recordFeedbackLog } from "./feedbackLog";
+
 type Listener = (message: WorkspaceMessage) => void;
 type DismissListener = (key?: string) => void;
+
+function reportErrorAction(message: string): NoticeAction {
+  const lang = (typeof document !== "undefined" && document.documentElement.lang) || "zh";
+  const zh = /^zh/i.test(lang);
+  return {
+    label: zh ? "反馈问题" : "Report",
+    run: () => {
+      void import("./feedbackOpen").then((m) => m.openFeedback("error", { errorText: message }));
+    },
+  };
+}
 
 const listeners = new Set<Listener>();
 const dismissListeners = new Set<DismissListener>();
@@ -143,8 +156,13 @@ export function showNotice(
   message: string,
   opts: { id?: string; action?: NoticeAction; timeoutMs?: number; tone?: "info" | "error"; dismissOnClick?: boolean } = {},
 ): void {
-  const timeoutMs = opts.timeoutMs ?? (opts.action ? 10000 : 5000);
   const tone = opts.tone ?? "info";
+  if (tone === "error") {
+    // OFF-176: an error people didn't expect offers 问题反馈, with the error in it
+    recordFeedbackLog("notice", message);
+    if (!opts.action) opts = { ...opts, action: reportErrorAction(message) };
+  }
+  const timeoutMs = opts.timeoutMs ?? (opts.action ? 10000 : 5000);
   const dismissOnClick = opts.dismissOnClick ?? true;
   if (deliver({ kind: "notice", key: opts.id, text: message, tone, action: opts.action, timeoutMs, dismissOnClick })) {
     // If a fallback DOM notice was mounted before WorkspaceStatusLine subscribed, clear it.

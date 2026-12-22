@@ -95,6 +95,7 @@ import {
   ThreadOriginLine,
 } from "./PrecisionThreadLineage.web";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
+import { FeedbackEntryButton } from "./PrecisionFeedback.web";
 import {
   ActionChip,
   Badge,
@@ -1772,6 +1773,12 @@ export function PrecisionSidebar({
               </MenuPopup>
             </Menu>
           ) : null}
+
+          <FeedbackEntryButton
+            isZh={isZh}
+            className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
+            onOpened={() => setAccentMenuOpen(false)}
+          />
 
           <IconButton
             variant="ghost"

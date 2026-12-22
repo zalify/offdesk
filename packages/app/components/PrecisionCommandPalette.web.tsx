@@ -7,6 +7,7 @@ import {
   Plus,
   Settings,
   Shapes,
+  MessageSquareWarning,
 } from "lucide-react";
 import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
@@ -16,6 +17,7 @@ import {
   refFromQuery,
 } from "@/lib/paletteSearch";
 import { useI18n } from "@/lib/i18n";
+import { openFeedback } from "@/lib/feedbackOpen";
 import { useAgentAvatarStore } from "@/lib/agentAvatarPrefs";
 import { formatCompactAgentHandle } from "@/lib/agentHandle";
 import {
@@ -68,7 +70,7 @@ interface PaletteItem {
   searchText: string;
   subtitle?: string;
   badge?: string;
-  icon: "plus" | "chat" | "tasks" | "task" | "docs" | "files" | "settings" | "agent" | "thread";
+  icon: "plus" | "chat" | "tasks" | "task" | "docs" | "files" | "settings" | "feedback" | "agent" | "thread";
   initial?: string;
   agent?: PrecisionAgentMember;
   agentBrand?: ConversationAgentBrand;
@@ -153,6 +155,14 @@ export function PrecisionCommandPalette({
         searchText: "设置 settings preferences theme",
         icon: "settings",
         onSelect: () => onSelectNav("settings"),
+      },
+      {
+        value: "action:feedback",
+        label: isZh ? "问题反馈" : "Report a problem",
+        searchText: "问题反馈 反馈 bug 报错 feedback report problem issue",
+        icon: "feedback",
+        // After the palette has closed, so it isn't in the page capture
+        onSelect: () => void openFeedback("palette"),
       },
     ];
 
@@ -310,6 +320,8 @@ export function PrecisionCommandPalette({
         return <Folder {...iconProps} />;
       case "settings":
         return <Settings {...iconProps} />;
+      case "feedback":
+        return <MessageSquareWarning {...iconProps} />;
       case "thread":
       case "chat":
       default:
