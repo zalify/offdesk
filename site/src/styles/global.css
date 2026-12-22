@@ -4,13 +4,11 @@
 
 /* offdesk.so design tokens.
 
-   Paper, ink and one signal color. The signal is the amber the app uses for
-   "Needs you", and it means the same here: whatever is amber is waiting for a
-   tap (a question, or the page's one main action). Everything else stays
-   neutral, green only says "delivered", and no second accent is added.
+   Paper, ink and one signal color, amber. Amber is you: what you write back in
+   a chat, and the page's one main action. Everything else stays neutral, green
+   only says "delivered", and no second accent is added.
 
-   Text on amber is always --on-signal; amber-toned text on paper is
-   --signal-ink, never --signal itself (too light to read). */
+   Text on amber is always --on-signal; amber itself is too light for text. */
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
@@ -25,9 +23,6 @@
   --border-strong: #cdcdc7;
   --signal: #ffc233;
   --signal-hover: #f5b41c;
-  --signal-ink: #7a4b00;
-  --signal-soft: #fff2cf;
-  --signal-line: #f0cf7e;
   --on-signal: #18181b;
   --success: #0b6e4f;
   --success-soft: #e0f3ea;
@@ -49,9 +44,6 @@
   --border: #2b2b30;
   --border-strong: #404047;
   --signal-hover: #ffd05c;
-  --signal-ink: #ffd268;
-  --signal-soft: #322709;
-  --signal-line: #6b5316;
   --success: #5fd3a6;
   --success-soft: #10301f;
   --danger: #ff8a80;
@@ -74,9 +66,6 @@
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
   --color-signal: var(--signal);
-  --color-signal-ink: var(--signal-ink);
-  --color-signal-soft: var(--signal-soft);
-  --color-signal-line: var(--signal-line);
   --color-on-signal: var(--on-signal);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
@@ -283,10 +272,6 @@
     line-height: 1.4;
     white-space: nowrap;
   }
-  .tag[data-tone="ask"] {
-    background: var(--signal);
-    color: var(--on-signal);
-  }
   .tag[data-tone="done"] {
     background: var(--success-soft);
     color: var(--success);
@@ -364,41 +349,14 @@
     }
   }
 
-  /* A question with options to tap. theme.js sets data-answered on the card
-     and aria-pressed on the option. */
-  .ask {
-    border-color: var(--signal-line);
-    background: var(--signal-soft);
-  }
-  .ask-option {
-    border: 1px solid var(--signal-line);
-    border-radius: 0.5rem;
-    background: var(--card);
-    color: var(--foreground);
-    text-align: left;
-    transition: border-color 140ms ease, background-color 140ms ease;
-  }
-  .ask-option:hover {
-    border-color: var(--foreground);
-  }
-  .ask-option[aria-pressed="true"] {
-    border-color: var(--foreground);
-    background: var(--foreground);
-    color: var(--background);
-  }
-  [data-ask]:not([data-answered]) .when-answered,
-  [data-ask][data-answered] .when-open {
-    display: none;
-  }
-  [data-ask][data-answered] {
-    border-color: var(--border);
-    background: var(--card);
-  }
-  [data-ask][data-answered] .ask-option {
-    border-color: var(--border);
-  }
-  [data-ask][data-answered] .ask-option[aria-pressed="true"] {
-    border-color: var(--foreground);
+  /* What you write back in a chat */
+  .bubble {
+    max-width: 85%;
+    padding: 0.4rem 0.75rem;
+    border-radius: 0.875rem 0.875rem 0.25rem;
+    background: var(--signal);
+    color: var(--on-signal);
+    font-weight: 500;
   }
 
   /* Workflow steps, a vertical tab list */
@@ -447,16 +405,6 @@
   .step[aria-selected="true"] .step-n {
     background: var(--foreground);
     color: var(--background);
-  }
-
-  .phone {
-    border-radius: 1.75rem;
-    background: #141417;
-    padding: 0.375rem;
-    box-shadow: var(--shadow-raised);
-  }
-  .phone img {
-    border-radius: 1.4rem;
   }
 
   .link {

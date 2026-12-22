@@ -13,11 +13,11 @@ const home: HomeCopy = {
     titleBefore: "AI 同事不用坐在电脑前，",
     titleEmph: "你也不用",
     titleAfter: "",
-    lead: "把任务交给 Claude Code、Codex，它们在你自己的电脑上干活。遇到要你拍板的事，手机会收到一张卡片，点一下，它们接着干。",
+    lead: "把任务交给 Claude Code、Codex，它们在你自己的电脑上干活。你在手机上打开对话就能看进度，回一句，它们接着干。",
     proof: [
       {
-        value: "点一下",
-        label: "最多 6 个选项，不用在手机上打字"
+        value: "手机接着聊",
+        label: "和电脑上是同一段对话"
       },
       {
         value: "你的电脑",
@@ -42,24 +42,23 @@ const home: HomeCopy = {
     phoneNote: "已经在电脑上装好了？",
     phoneLink: "安装手机 App",
     stream: {
-      label: "Offdesk 任务卡片示例",
-      hint: "黄色卡片在等你决定，点个选项试试",
+      label: "Offdesk 任务和对话示例",
+      hint: "黄色的是你回的话",
       pause: "暂停滚动",
       play: "继续滚动",
-      needs: "待你处理",
       working: "进行中",
       done: "已交付",
-      answered: "收到，这就继续",
       col1: [
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-24",
           who: "产品搭档",
           title: "发布说明写好了，什么时候发？",
           options: [
-            "周四 9:00",
+            "周四 9:00，我推荐这个",
             "先发内测组"
-          ]
+          ],
+          reply: "周四发"
         },
         {
           kind: "done",
@@ -78,14 +77,15 @@ const home: HomeCopy = {
           pct: 60
         },
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-33",
           who: "工程搭档",
           title: "测试都过了，现在部署吗？",
           options: [
-            "部署",
-            "等我看一眼"
-          ]
+            "现在部署，约 4 分钟",
+            "等你看过改动再部署"
+          ],
+          reply: "部署吧"
         },
         {
           kind: "done",
@@ -106,14 +106,15 @@ const home: HomeCopy = {
           meta: "42 个测试全部通过"
         },
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-27",
           who: "增长分析",
           title: "发布邮件用哪个标题？",
           options: [
-            "导出功能来了",
+            "导出功能来了，我推荐这个",
             "这周更新了 3 处"
-          ]
+          ],
+          reply: "用第 1 个"
         },
         {
           kind: "work",
@@ -132,30 +133,29 @@ const home: HomeCopy = {
           meta: "同事 · 附授权邮件"
         },
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-36",
           who: "产品搭档",
           title: "两个客户都要单点登录，排进下个版本吗？",
           options: [
             "排进去",
-            "先记下来"
-          ]
+            "先记下来，我推荐这个"
+          ],
+          reply: "先记下来"
         }
-      ]
+      ],
+      chat: "对话"
     }
   },
   assign: {
     heading: "把事交代清楚，AI\u00a0只在要你决定时来问",
-    sub: "写清任务和验收标准。AI 自己拆步骤、干完并自查。拿不准的地方带着选项来问你，不会丢一大段话让你自己看。",
+    sub: "把任务和验收标准写清楚，AI 会自己拆步骤、做完再自查。拿不准的地方，它在对话里列出选项和推荐，你回一句就行。",
     briefLabel: "你写的任务",
     criteriaLabel: "验收标准",
     processLabel: "AI 做了什么",
     whyLabel: "为什么来问你",
-    askLabel: "待你处理",
     filesLabel: "交上来的东西",
     checksLabel: "交之前它自己查过",
-    replied: "已回复",
-    undo: "撤销",
     scenarios: [
       {
         id: "launch",
@@ -222,7 +222,9 @@ const home: HomeCopy = {
           "两版首页在手机上都正常",
           "邮件里的链接都能打开",
           "说明一页以内"
-        ]
+        ],
+        reply: "就周四早上，邮件先发我看一眼",
+        after: "好，已定在周四 9:00。邮件草稿放在下面了。"
       },
       {
         id: "bug",
@@ -289,7 +291,9 @@ const home: HomeCopy = {
           "Chrome 和 Firefox 没受影响",
           "新加了 1 个回归测试",
           "没有动其他依赖"
-        ]
+        ],
+        reply: "今晚 11 点吧",
+        after: "好，23:00 部署，部署完在这里告诉你。"
       },
       {
         id: "feedback",
@@ -356,9 +360,14 @@ const home: HomeCopy = {
           "重复反馈只算一次",
           "去掉了用户的联系方式",
           "一页以内"
-        ]
+        ],
+        reply: "先做导出，单点登录写进计划里",
+        after: "好，导出任务建好了，单点登录也记进计划了。"
       }
-    ]
+    ],
+    chatLabel: "对话",
+    recommended: "推荐",
+    you: "你"
   },
   teammates: {
     heading: "AI\u00a0队友和同事\u200b都在一张名单里，分工一眼看清",
@@ -401,7 +410,7 @@ const home: HomeCopy = {
           "launch",
           "product"
         ],
-        status: "ask",
+        status: "work",
         rule: "对外发布前先问我",
         memory: "说明控制在一页，先写结论",
         now: "OFF-24 发布说明"
@@ -456,7 +465,7 @@ const home: HomeCopy = {
           "launch",
           "growth"
         ],
-        status: "ask",
+        status: "review",
         rule: "引用用户原话要去掉联系方式",
         memory: "周报周一早上看",
         now: "OFF-27 邮件标题"
@@ -478,7 +487,7 @@ const home: HomeCopy = {
         kind: "person",
         initial: "林",
         name: "林晓",
-        role: "产品负责人，最后拍板",
+        role: "产品负责人，最后定稿",
         spaces: [
           "launch",
           "product",
@@ -506,7 +515,7 @@ const home: HomeCopy = {
     ]
   },
   workflow: {
-    heading: "派任务、干活、决定、验收，都在 Offdesk 里",
+    heading: "派任务、干活、回一句、看结果，都在 Offdesk 里",
     sub: "电脑留在工位上干活，你带着手机就行。同一个任务在电脑、手机和网页上看到的都一样。",
     steps: [
       {
@@ -514,34 +523,130 @@ const home: HomeCopy = {
         title: "派任务",
         body: "新建任务，@ 一位 AI 队友或同事。也可以丢一张截图，让 AI 帮你写成任务。",
         bar: "夏季发布 · 任务列表",
-        meta: "2 位同事 · 3 位 AI 队友",
-        alt: "Offdesk 任务列表与详情面板：清晰展示人类评论与 AI 发起的待你拍板卡片。"
+        meta: "2 位同事 · 3 位 AI 队友"
       },
       {
         id: "run",
         title: "AI 在你的电脑上干活",
         body: "Mac、Windows、Linux 都能连，Claude Code 和 Codex 就在上面跑，文件不用搬走。",
-        bar: "连接 · 电脑和 AI",
-        meta: "端到端加密",
-        alt: "Offdesk 连接面板：左侧为开放 OAuth 2.1 MCP 接入的 Claude Code、Codex、Claude 与 ChatGPT，右侧为端到端加密在线的个人电脑与 iPhone。"
+        bar: "电脑",
+        meta: "端到端加密"
       },
       {
         id: "decide",
-        title: "你在手机上决定",
-        body: "有事要问你，手机会推送一张卡片。点一个选项，AI 马上接着做。",
-        bar: "手机 · 待你处理",
-        meta: "iPhone 和 Android",
-        alt: "Offdesk iPhone 端真实界面：离开工位时收到的「待你处理」一键拍板卡片。"
+        title: "你在手机上接着聊",
+        body: "打开手机就是同一段对话。它问什么、推荐什么都写在里面，你回一句，它接着干。",
+        bar: "手机 · 对话",
+        meta: "iPhone 和 Android"
       },
       {
         id: "review",
         title: "回来直接看结果",
         body: "文档、画布和文件就摆在对话旁边，不用翻聊天记录找结论。",
-        bar: "夏季发布 · 首页方案",
-        meta: "对话和产出并排",
-        alt: "Offdesk 桌面端真实工作空间：左侧空间与对话列表，中间自然对话与一键决策卡片，右侧同步展开的夏季版发布说明文档。"
+        bar: "夏季发布 · 发布说明",
+        meta: "对话和成果并排"
       }
-    ]
+    ],
+    screens: {
+      sample: "示例",
+      newTask: "新建任务",
+      status: {
+        review: "待验收",
+        work: "进行中",
+        todo: "待开始",
+        done: "已交付"
+      },
+      machines: [
+        {
+          name: "Mac Studio",
+          place: "办公室",
+          runs: [
+            {
+              who: "工程搭档",
+              agent: "Claude Code",
+              doing: "正在跑测试"
+            },
+            {
+              who: "产品搭档",
+              agent: "Codex",
+              doing: "正在写发布说明"
+            }
+          ]
+        },
+        {
+          name: "Linux 服务器",
+          place: "机房",
+          runs: [
+            {
+              who: "代码审查",
+              agent: "Claude Code",
+              doing: "空闲"
+            }
+          ]
+        }
+      ],
+      online: "在线",
+      phoneTitle: "夏季版发布说明",
+      phoneIntro: "发布说明写好了，价格已和定价页核对过。",
+      phoneChat: {
+        title: "什么时候发？",
+        options: ["周四早上 9:00，我推荐这个", "先发给 200 位内测用户"],
+        reply: "就周四早上",
+        after: "好，已定在周四 9:00。",
+      },
+      phoneInput: "发消息…",
+      docTitle: "夏季版发布说明",
+      docMeta: "产品搭档起草 · 3 分钟前更新",
+      docPoints: [
+        "电脑、手机、网页实时同步",
+        "导出 CSV 可以自己选列",
+        "Safari 登录页修好了"
+      ],
+      docAsk: "再短一点，控制在一页内",
+      docReply: "改好了，现在正好一页。",
+      tasks: [
+        {
+          ref: "OFF-24",
+          name: "夏季版发布说明",
+          who: "产品搭档",
+          ai: true,
+          due: "今天 19:00",
+          status: "work"
+        },
+        {
+          ref: "OFF-25",
+          name: "首页两版方案",
+          who: "设计搭档",
+          ai: true,
+          due: "明天 11:00",
+          status: "work"
+        },
+        {
+          ref: "OFF-27",
+          name: "发布邮件",
+          who: "增长分析",
+          ai: true,
+          due: "周四 9:00",
+          status: "review"
+        },
+        {
+          ref: "OFF-28",
+          name: "企业版客户案例授权",
+          who: "陈默",
+          ai: false,
+          due: "周五 14:00",
+          status: "todo"
+        },
+        {
+          ref: "OFF-26",
+          name: "整理 18 份用户访谈",
+          who: "增长分析",
+          ai: true,
+          due: "已完成",
+          status: "done"
+        }
+      ]
+    }
   },
   report: {
     heading: "每天早上 8 点，昨天做完的事都写好了",
@@ -736,7 +841,7 @@ const home: HomeCopy = {
       "把屏幕留给 AI，",
       "把时间还给生活"
     ],
-    lead: "先把一件小事交给它，然后出门走走。需要你的时候，手机会告诉你。",
+    lead: "先把一件小事交给它，然后出门走走。想起来了，打开手机看看它做到哪了。",
     micro: "不用注册账号，Apple 芯片和 Intel 都能装",
     cloudTitle: "想和团队一起用？",
     cloudLead: "Offdesk Cloud 目前凭邀请注册，留下邮箱，有名额就通知你。"

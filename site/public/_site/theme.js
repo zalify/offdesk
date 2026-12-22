@@ -4,8 +4,7 @@
 // 2. Locale switch persistence via cookie (`offdesk-locale`, read by src/i18n.ts)
 // 3. Accessible tabs (`[data-tabs]`) with keyboard navigation
 // 4. Copy-to-clipboard buttons (`[data-copy]`) and mobile menu auto-close
-// 5. The homepage's samples: questions to answer (`[data-ask]`), the card stream's
-//    pause button and the teammate filter
+// 5. The homepage's samples: the card stream's pause button and the teammate filter
 // 6. Phone or computer (`data-device` on <html>), sharing the download link, starting the Mac download
 (function () {
   function readCookie(name) {
@@ -113,27 +112,6 @@
       var group = tabBtn.closest("[data-tabs]");
       var id = tabBtn.getAttribute("data-tab");
       if (group && id) activateTab(group, id);
-      return;
-    }
-
-    // A sample question: tapping an option answers it, tapping it again takes that back.
-    // The hero shows each card twice (its loop), so both copies change.
-    var option = target.closest("[data-ask-option]");
-    if (option) {
-      var ask = option.closest("[data-ask]");
-      var stream = option.closest("[data-stream]");
-      var value = option.getAttribute("data-ask-option");
-      var chosen = option.getAttribute("aria-pressed") !== "true";
-      var copies = stream
-        ? stream.querySelectorAll('[data-ask="' + ask.getAttribute("data-ask") + '"]')
-        : [ask];
-      copies.forEach(function (copy) {
-        copy.toggleAttribute("data-answered", chosen);
-        copy.querySelectorAll("[data-ask-option]").forEach(function (o) {
-          var on = chosen && o.getAttribute("data-ask-option") === value;
-          o.setAttribute("aria-pressed", on ? "true" : "false");
-        });
-      });
       return;
     }
 

@@ -1,20 +1,16 @@
 ---
-// Four steps beside the app's real screens.
+// Four steps beside sample screens: the task list, the computers, the phone's chat,
+// and a chat with the doc it made. Drawn here, so they follow the theme and the width.
 import type { HomeCopy } from "../../strings/home";
-import type { Lang } from "../../strings";
 
 interface Props {
   copy: HomeCopy["workflow"];
-  lang: Lang;
+  /** "You", for the replies */
+  you: string;
 }
-const { copy, lang } = Astro.props;
-const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
-// On a phone each screen is enlarged onto the part the step is about
-const screens: Record<string, { name: string; w: number; h: number; focus: string }> = {
-  assign: { name: "stage-tasks", w: 2480, h: 1440, focus: "36% 0" },
-  run: { name: "connect-mcp-devices", w: 2400, h: 1200, focus: "100% 40%" },
-  review: { name: "hero-desktop", w: 2560, h: 1560, focus: "100% 0" },
-};
+const { copy, you } = Astro.props;
+const s = copy.screens;
+const phoneChat = s.phoneChat;
 ---
 
 <div data-tabs class="mt-8 grid gap-4 lg:grid-cols-[17.5rem_minmax(0,1fr)] lg:gap-5">
@@ -34,72 +30,103 @@ const screens: Record<string, { name: string; w: number; h: number; focus: strin
 
   <div class="min-w-0">
     {
-      copy.steps.map((step, i) => {
-        const screen = screens[step.id];
-        return (
-          <div role="tabpanel" id={`step-${step.id}`} aria-labelledby={`step-tab-${step.id}`} data-panel={step.id} hidden={i !== 0} class="stage">
-            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line px-4 py-3 text-xs sm:px-5">
-              <span class="font-semibold">{step.bar}</span>
-              <span class="text-ink-muted">{step.meta}</span>
-            </div>
-            <div class="screen">
-              {screen ? (
-                <img src={shot(screen.name)} alt={step.alt} width={screen.w} height={screen.h} loading="lazy" decoding="async" style={`object-position:${screen.focus}`} />
-              ) : (
-                <div class="phones">
-                  <div class="phone"><img src={shot("hero-mobile")} alt={step.alt} width="780" height="1560" loading="lazy" decoding="async" /></div>
-                  <div class="phone"><img src={shot("mobile-reading")} alt="" width="780" height="1560" loading="lazy" decoding="async" /></div>
-                </div>
-              )}
-            </div>
+      copy.steps.map((step, i) => (
+        <div role="tabpanel" id={`step-${step.id}`} aria-labelledby={`step-tab-${step.id}`} data-panel={step.id} hidden={i !== 0} class="stage flex-col lg:h-full [&:not([hidden])]:flex">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-3 text-xs sm:px-5">
+            <span class="font-semibold">{step.bar}</span>
+            <span class="tag">{s.sample}</span>
+            <span class="ml-auto text-ink-muted">{step.meta}</span>
           </div>
-        );
-      })
+
+          {step.id === "assign" && (
+            <div class="p-4 sm:p-5">
+              <div class="flex justify-end">
+                <span class="rounded-lg bg-ink px-3 py-1.5 text-xs font-semibold text-on-ink">{s.newTask}</span>
+              </div>
+              <ul class="mt-3 flex flex-col gap-2">
+                {s.tasks.map((task) => (
+                  <li class="flex items-center gap-3 rounded-xl border border-line px-3.5 py-3">
+                    <div class="min-w-0 flex-1">
+                      <p class="text-sm font-semibold leading-snug">{task.name}</p>
+                      <p class="mt-1 text-xs text-ink-muted">
+                        <span class="font-mono">{task.ref}</span> · {task.ai ? `@${task.who}` : task.who} · {task.due}
+                      </p>
+                    </div>
+                    <span class="tag shrink-0" data-tone={task.status}>{s.status[task.status]}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {step.id === "run" && (
+            <div class="grid gap-3 p-4 sm:p-5">
+              {s.machines.map((m) => (
+                <div class="overflow-hidden rounded-xl border border-line">
+                  <div class="flex items-center gap-2.5 border-b border-line bg-subtle px-4 py-3">
+                    <svg class="size-4 shrink-0 text-ink-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="8" rx="1.25" /><path d="M5.5 13.5h5" stroke-linecap="round" /></svg>
+                    <p class="text-sm font-semibold">{m.name} <span class="font-normal text-ink-muted">· {m.place}</span></p>
+                    <span class="tag ml-auto" data-tone="done">{s.online}</span>
+                  </div>
+                  <ul class="divide-y divide-line">
+                    {m.runs.map((r) => (
+                      <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3.5 text-sm">
+                        <span class="font-medium">{r.who}</span>
+                        <span class="font-mono text-xs text-ink-muted">{r.agent}</span>
+                        <span class="ml-auto text-xs text-ink-secondary">{r.doing}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {step.id === "decide" && (
+            <div class="flex flex-1 items-end justify-center bg-subtle px-4 pt-6">
+              <div class="w-full max-w-[19rem] rounded-t-[1.75rem] border border-b-0 border-line-strong bg-panel px-1.5 pt-1.5">
+                <div class="flex min-h-[26rem] flex-col rounded-t-[1.4rem] bg-bg">
+                  <p class="border-b border-line px-4 py-3 text-center text-[0.8125rem] font-semibold">{s.phoneTitle}</p>
+                  <div class="flex flex-1 flex-col gap-3 p-4 text-[0.8125rem] leading-relaxed">
+                    <p>{s.phoneIntro}</p>
+                    <p>{phoneChat.title}</p>
+                    <ol class="flex list-inside list-decimal flex-col gap-1">
+                      {phoneChat.options.map((o) => <li>{o}</li>)}
+                    </ol>
+                    <p class="bubble self-end"><span class="sr-only">{you}: </span>{phoneChat.reply}</p>
+                    <p>{phoneChat.after}</p>
+                  </div>
+                  <p class="m-3 rounded-full border border-line bg-panel px-4 py-2.5 text-[0.8125rem] text-ink-muted" aria-hidden="true">{s.phoneInput}</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step.id === "review" && (
+            <div class="grid flex-1 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)]">
+              <div class="flex flex-col gap-3 border-b border-line p-4 text-sm leading-relaxed sm:p-5 md:border-b-0 md:border-r">
+                <p class="bubble self-end"><span class="sr-only">{you}: </span>{s.docAsk}</p>
+                <p>{s.docReply}</p>
+              </div>
+              <div class="bg-subtle p-4 sm:p-6">
+                <div class="rounded-xl border border-line bg-panel p-5 sm:p-7">
+                  <p class="text-xs text-ink-muted">{s.docMeta}</p>
+                  <h3 class="mt-2 text-xl leading-snug">{s.docTitle}</h3>
+                  <ul class="mt-4 flex list-inside list-disc flex-col gap-2.5 text-sm leading-relaxed text-ink-secondary">
+                    {s.docPoints.map((d) => <li>{d}</li>)}
+                  </ul>
+                  <div class="mt-6 flex flex-col gap-2.5" aria-hidden="true">
+                    {[100, 94, 97, 62].map((w) => <span class="block h-1.5 rounded-full bg-muted" style={`width:${w}%`} />)}
+                  </div>
+                  <div class="mt-6 flex flex-col gap-2.5" aria-hidden="true">
+                    {[96, 100, 48].map((w) => <span class="block h-1.5 rounded-full bg-muted" style={`width:${w}%`} />)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ))
     }
   </div>
 </div>
-
-<style>
-  .screen {
-    aspect-ratio: 1 / 1;
-    overflow: hidden;
-    background: var(--surface-subtle);
-  }
-  .screen > img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .phones {
-    display: flex;
-    justify-content: center;
-    gap: 1rem;
-    height: 100%;
-    padding: 1.25rem 1rem 0;
-  }
-  .phones > .phone {
-    align-self: flex-start;
-    flex: 0 1 17rem;
-    min-width: 0;
-  }
-  .phones img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-  @media (min-width: 48rem) {
-    .screen {
-      aspect-ratio: auto;
-    }
-    .screen > img {
-      height: auto;
-    }
-    .phones {
-      height: 29rem;
-    }
-    .phones {
-      gap: 2rem;
-      padding-top: 1.75rem;
-    }
-  }
-</style>

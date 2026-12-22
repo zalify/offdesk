@@ -7,10 +7,10 @@ const zh: Strings = {
     siteName: "Offdesk",
     homeTitle: "Offdesk：AI 同事不用坐在电脑前，你也不用",
     homeDescription:
-      "把任务派给 Claude Code、Codex 这些 AI，它们在你自己的电脑上干活。需要你决定时，手机上点一下就行。",
+      "把任务派给 Claude Code、Codex 这些 AI，它们在你自己的电脑上干活。你在手机上看进度、回一句话，它们接着干。",
     featuresTitle: "功能总览 — Offdesk",
     featuresDescription:
-      "统一空间、人类与 AI 队友协作、透明 AI 档案、任务/文档/互动画布、待你处理手机一键拍板、开放 MCP 与本地隐私电脑。",
+      "同事和 AI 队友在同一空间协作，能看 AI 档案，任务、文档和画布都在里面。手机上能接着聊，支持开放 MCP，代码和文件留在自己电脑上。",
     macTitle: "在 Mac 上安装 Offdesk",
     macDescription: "下载、拖进「应用程序」、打开：三步装好 Offdesk 桌面端。",
     privacyTitle: "隐私政策 — Offdesk",
@@ -129,17 +129,17 @@ const zh: Strings = {
         items: [
           { title: "任务清单与晨间摘要", body: "随手贴一张截图就能让 AI 起草任务；每天早 8 点自动汇总团队和 AI 的最新进展。" },
           { title: "紧挨对话的文档协作", body: "所见即所得 Markdown 编辑、多人协作版本防覆盖，在手机上同样清爽易读。" },
-          { title: "实时互动画布（Live Canvas）", body: "让 AI 直接产出可点击评审的视觉方案、架构图和页面原型，并排对比快速拍板。" },
+          { title: "实时互动画布（Live Canvas）", body: "让 AI 直接产出可点击评审的视觉方案、架构图和页面原型，并排对比。" },
           { title: "本地与工作区文件预览", body: "无需切换软件，直接在工作区右侧审阅文档、代码、表格与 PDF。" },
         ],
       },
       {
-        id: "needs-you",
-        title: "待你处理与手机端体验",
-        lead: "不在电脑前，也能用最低打扰做出关键决定。",
+        id: "mobile",
+        title: "手机端体验",
+        lead: "不在电脑前，也能接着和 AI 干活。",
         items: [
-          { title: "所有待拍板事项汇聚一处", body: "AI 发起的带选项提问（最多 6 个一键选项）、操作审批、待验收成果与受阻卡点全部集中呈现。" },
-          { title: "原生推送 + 邮件兜底", body: "iPhone（TestFlight）与 Android 推送即时送达；若未及时查看，系统自动发邮件提醒。" },
+          { title: "同一段对话", body: "手机上打开的就是电脑上那段对话。AI 把选项和推荐写在回复里，你回一句，它接着干。" },
+          { title: "推送和邮件", body: "任务交给你、有新评论、有人提到你，或任务快到期时，手机会收到推送，也会发邮件。" },
           { title: "3 秒扫码加密配对", body: "手机扫一下桌面二维码即可建立端到端加密连接，安全省心。" },
         ],
       },
@@ -151,7 +151,7 @@ const zh: Strings = {
         endpoint: "https://app.offdesk.so/api/mcp",
         items: [
           { title: "OAuth 2.1，告别手动填 API Key", body: "点一次登录授权，就能把 Claude Code、Codex、Claude、ChatGPT 或任意 MCP 客户端接入工作空间。" },
-          { title: "完整协作工具集", body: "支持读取与更新任务文档、领任务（start_work）、报进度（post_update）、发起提问（ask_user / wait_for_answer）和提交成果（finish_work）。" },
+          { title: "完整协作工具集", body: "支持读取和更新任务文档、领任务（start_work）、报进度（post_update）、写评论（add_comment）和提交成果（finish_work）。" },
           { title: "本地优先与端到端加密", body: "私有代码库、本地文件夹和内网工具留在你自己电脑上原地运行，不上传第三方服务器。" },
         ],
         clientsTitle: "快速接入",

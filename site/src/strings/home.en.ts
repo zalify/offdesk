@@ -13,11 +13,11 @@ const home: HomeCopy = {
     titleBefore: "Your AI teammates don't sit at a desk. ",
     titleEmph: "Neither should you.",
     titleAfter: "",
-    lead: "Hand work to Claude Code or Codex on your own computer. When they need your call, a card lands on your phone. Tap an option and they keep going.",
+    lead: "Hand work to Claude Code or Codex on your own computer. Open the chat on your phone to see how it's going. Reply, and the agent keeps going.",
     proof: [
       {
-        value: "One tap",
-        label: "Up to 6 options per question. No typing on your phone."
+        value: "Same chat",
+        label: "Pick up on your phone where you left off"
       },
       {
         value: "Your computers",
@@ -42,24 +42,23 @@ const home: HomeCopy = {
     phoneNote: "Already have it on your computer?",
     phoneLink: "Get the phone app",
     stream: {
-      label: "Sample task cards from Offdesk",
-      hint: "Yellow cards are waiting on you. Tap an option to try it.",
+      label: "Sample tasks and chats from Offdesk",
+      hint: "The yellow bubbles are your replies",
       pause: "Pause scrolling",
       play: "Resume scrolling",
-      needs: "Needs you",
       working: "In progress",
       done: "Delivered",
-      answered: "Got it, back to work",
       col1: [
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-24",
           who: "Product PM",
           title: "Release notes are ready. When do they go out?",
           options: [
-            "Thu 9:00 AM",
+            "Thu 9:00 AM. I'd pick this one.",
             "Beta group first"
-          ]
+          ],
+          reply: "Thursday"
         },
         {
           kind: "done",
@@ -78,14 +77,15 @@ const home: HomeCopy = {
           pct: 60
         },
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-33",
           who: "Engineer",
           title: "All tests pass. Deploy now?",
           options: [
-            "Deploy",
-            "Let me look first"
-          ]
+            "Deploy now, about 4 minutes",
+            "Wait until you've seen the change"
+          ],
+          reply: "Go ahead"
         },
         {
           kind: "done",
@@ -106,14 +106,15 @@ const home: HomeCopy = {
           meta: "All 42 tests pass"
         },
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-27",
           who: "Growth analyst",
           title: "Which subject line for the launch email?",
           options: [
-            "Export is here",
-            "3 updates this week"
-          ]
+            "\"Export is here.\" I'd pick this one.",
+            "\"3 updates this week\""
+          ],
+          reply: "The first one"
         },
         {
           kind: "work",
@@ -132,30 +133,29 @@ const home: HomeCopy = {
           meta: "Colleague · email attached"
         },
         {
-          kind: "ask",
+          kind: "chat",
           ref: "OFF-36",
           who: "Product PM",
           title: "Two customers want SSO. Put it in the next release?",
           options: [
             "Add it",
-            "Note it for later"
-          ]
+            "Save it for later. I'd pick this one."
+          ],
+          reply: "Later is fine"
         }
-      ]
+      ],
+      chat: "Chat"
     }
   },
   assign: {
     heading: "Say what you need. AI does the work and only asks when needed.",
-    sub: "Write a short brief and list what done looks like. Your AI teammate plans, does the work, and checks it. When a call is needed, it brings you options.",
+    sub: "Write a short brief and say what done looks like. Your AI teammate does the work and checks it. When it needs a decision, it lists the options and its recommendation in the chat.",
     briefLabel: "Your brief",
     criteriaLabel: "What done looks like",
     processLabel: "What the AI did",
     whyLabel: "Why it's asking you",
-    askLabel: "Needs you",
     filesLabel: "Delivered so far",
     checksLabel: "Checked before handing over",
-    replied: "Answered",
-    undo: "Undo",
     scenarios: [
       {
         id: "launch",
@@ -222,7 +222,9 @@ const home: HomeCopy = {
           "Both homepages work on a phone",
           "All links in the email open",
           "Notes fit on one page"
-        ]
+        ],
+        reply: "Thursday morning. Show me the email first.",
+        after: "Set for Thursday, 9:00 AM. The email draft is below."
       },
       {
         id: "bug",
@@ -289,7 +291,9 @@ const home: HomeCopy = {
           "Chrome and Firefox unaffected",
           "1 new regression test",
           "No other dependencies touched"
-        ]
+        ],
+        reply: "11 tonight",
+        after: "Deploying at 11:00 PM. I'll post here when it's done."
       },
       {
         id: "feedback",
@@ -356,9 +360,14 @@ const home: HomeCopy = {
           "Duplicates counted once",
           "Contact details removed",
           "Fits on one page"
-        ]
+        ],
+        reply: "Export first. Put SSO on the plan.",
+        after: "Created the export task and added SSO to the plan."
       }
-    ]
+    ],
+    chatLabel: "Chat",
+    recommended: "Recommended",
+    you: "You"
   },
   teammates: {
     heading: "AI teammates and colleagues on one roster, each with a clear job",
@@ -401,7 +410,7 @@ const home: HomeCopy = {
           "launch",
           "product"
         ],
-        status: "ask",
+        status: "work",
         rule: "Ask me before anything goes public",
         memory: "One page, conclusion first",
         now: "OFF-24 Release notes"
@@ -456,7 +465,7 @@ const home: HomeCopy = {
           "launch",
           "growth"
         ],
-        status: "ask",
+        status: "review",
         rule: "Strip contact details from quotes",
         memory: "Weekly report is read Monday morning",
         now: "OFF-27 Subject line"
@@ -506,7 +515,7 @@ const home: HomeCopy = {
     ]
   },
   workflow: {
-    heading: "Assign, run, decide, and review in Offdesk",
+    heading: "Assign, run, reply, and review in Offdesk",
     sub: "Your computer stays at the desk and keeps working. You take your phone. Every task looks the same on desktop, phone, and web.",
     steps: [
       {
@@ -514,34 +523,130 @@ const home: HomeCopy = {
         title: "Assign the task",
         body: "Create a task and @mention an AI teammate or colleague. Or drop in a screenshot and let AI write the brief.",
         bar: "Summer launch · Tasks",
-        meta: "2 colleagues · 3 AI teammates",
-        alt: "Offdesk Tasks list and task detail panel with human comments and an inline AI decision card."
+        meta: "2 colleagues · 3 AI teammates"
       },
       {
         id: "run",
         title: "AI works on your computer",
         body: "Connect a Mac, Windows PC, or Linux machine. Claude Code and Codex run right next to your files.",
-        bar: "Connections · computers and AI",
-        meta: "End-to-end encrypted",
-        alt: "Offdesk Connections panel showing OAuth 2.1 MCP clients and end-to-end encrypted personal computers."
+        bar: "Computers",
+        meta: "End-to-end encrypted"
       },
       {
         id: "decide",
-        title: "You decide on your phone",
-        body: "When a question comes up, a card lands on your phone. Tap an option and the AI keeps going.",
-        bar: "Phone · Needs you",
-        meta: "iPhone and Android",
-        alt: "Offdesk on iPhone showing a one-tap Needs You decision card while away from the desk."
+        title: "Reply from your phone",
+        body: "The same chat is on your phone, with the question and the AI's pick. Reply, and the agent keeps going.",
+        bar: "Phone · Chat",
+        meta: "iPhone and Android"
       },
       {
         id: "review",
         title: "Come back to results",
-        body: "Docs, canvases, and files sit beside the chat. No scrollback to dig through.",
-        bar: "Summer launch · Homepage concepts",
-        meta: "Chat and output side by side",
-        alt: "Offdesk desktop workspace showing a launch conversation, an inline decision card, and the synced Summer Launch Brief document."
+        body: "Docs, canvases, and files sit beside the chat. No need to scroll back for them.",
+        bar: "Summer launch · Release notes",
+        meta: "Chat and output side by side"
       }
-    ]
+    ],
+    screens: {
+      sample: "Sample",
+      newTask: "New task",
+      status: {
+        review: "In review",
+        work: "In progress",
+        todo: "To do",
+        done: "Delivered"
+      },
+      machines: [
+        {
+          name: "Mac Studio",
+          place: "Office",
+          runs: [
+            {
+              who: "Engineer",
+              agent: "Claude Code",
+              doing: "Running tests"
+            },
+            {
+              who: "Product PM",
+              agent: "Codex",
+              doing: "Writing release notes"
+            }
+          ]
+        },
+        {
+          name: "Linux server",
+          place: "Server room",
+          runs: [
+            {
+              who: "Code reviewer",
+              agent: "Claude Code",
+              doing: "Idle"
+            }
+          ]
+        }
+      ],
+      online: "Online",
+      phoneTitle: "Summer release notes",
+      phoneIntro: "The release notes are ready. Prices match the pricing page.",
+      phoneChat: {
+        title: "When should we publish?",
+        options: ["Thursday, 9:00 AM. I'd pick this one.", "200 beta users first"],
+        reply: "Thursday morning",
+        after: "Set for Thursday, 9:00 AM.",
+      },
+      phoneInput: "Message…",
+      docTitle: "Summer release notes",
+      docMeta: "Drafted by Product PM · updated 3 min ago",
+      docPoints: [
+        "Desktop, phone, and web stay in sync",
+        "CSV export lets you choose columns",
+        "Safari sign-in is fixed"
+      ],
+      docAsk: "Shorter, please. One page at most.",
+      docReply: "Done. It fits on one page now.",
+      tasks: [
+        {
+          ref: "OFF-24",
+          name: "Summer release notes",
+          who: "Product PM",
+          ai: true,
+          due: "Today 7:00 PM",
+          status: "work"
+        },
+        {
+          ref: "OFF-25",
+          name: "Two homepage options",
+          who: "Designer",
+          ai: true,
+          due: "Tomorrow 11:00 AM",
+          status: "work"
+        },
+        {
+          ref: "OFF-27",
+          name: "Launch email",
+          who: "Growth analyst",
+          ai: true,
+          due: "Thu 9:00 AM",
+          status: "review"
+        },
+        {
+          ref: "OFF-28",
+          name: "Enterprise case study approval",
+          who: "Marcus Chen",
+          ai: false,
+          due: "Fri 2:00 PM",
+          status: "todo"
+        },
+        {
+          ref: "OFF-26",
+          name: "Summarize 18 user interviews",
+          who: "Growth analyst",
+          ai: true,
+          due: "Finished",
+          status: "done"
+        }
+      ]
+    }
   },
   report: {
     heading: "At 8:00 every morning, yesterday is already written up",
@@ -736,7 +841,7 @@ const home: HomeCopy = {
       "Leave the screen to your agents.",
       "Take your time back."
     ],
-    lead: "Hand over one small task, then go for a walk. Your phone will let you know when you're needed.",
+    lead: "Hand off one small task and go for a walk. Check your phone whenever you want to see how it's going.",
     micro: "No account needed. Works on Apple silicon and Intel.",
     cloudTitle: "Want to use it with your team?",
     cloudLead: "Offdesk Cloud is invite-only for now. Leave your email and we'll reach out when a spot opens."

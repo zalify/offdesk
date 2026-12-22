@@ -1,15 +1,17 @@
 // The shape of the homepage's copy. Each language fills it in home.<lang>.ts.
 
 export type Art = "doc" | "canvas" | "check" | "person" | "mail" | "code" | "table";
-export type Status = "ask" | "work" | "done" | "idle";
+export type Status = "review" | "work" | "todo" | "done" | "idle";
 
-/** A task card in the hero's stream: it waits on you, is under way, or is delivered. */
+/** A task card in the hero's stream: a chat with your reply, work under way, or work delivered. */
 export interface StreamCard {
-  kind: "ask" | "work" | "done";
+  kind: "chat" | "work" | "done";
   ref: string;
   who: string;
   title: string;
+  /** A chat: what the AI listed, and what you wrote back */
   options?: string[];
+  reply?: string;
   meta?: string;
   pct?: number;
   art?: Art;
@@ -26,7 +28,10 @@ export interface Scenario {
   who: string;
   time: string;
   question: string;
+  /** The first one is what the AI recommends */
   options: { label: string; note: string }[];
+  reply: string;
+  after: string;
   files: { art: Art; name: string; meta: string }[];
   checks: string[];
 }
@@ -66,10 +71,9 @@ export interface HomeCopy {
       hint: string;
       pause: string;
       play: string;
-      needs: string;
+      chat: string;
       working: string;
       done: string;
-      answered: string;
       col1: StreamCard[];
       col2: StreamCard[];
     };
@@ -81,11 +85,11 @@ export interface HomeCopy {
     criteriaLabel: string;
     processLabel: string;
     whyLabel: string;
-    askLabel: string;
+    chatLabel: string;
+    recommended: string;
+    you: string;
     filesLabel: string;
     checksLabel: string;
-    replied: string;
-    undo: string;
     scenarios: Scenario[];
   };
   teammates: {
@@ -108,7 +112,24 @@ export interface HomeCopy {
   workflow: {
     heading: string;
     sub: string;
-    steps: { id: string; title: string; body: string; bar: string; meta: string; alt: string }[];
+    steps: { id: string; title: string; body: string; bar: string; meta: string }[];
+    screens: {
+      sample: string;
+      newTask: string;
+      status: Record<"review" | "work" | "todo" | "done", string>;
+      tasks: { ref: string; name: string; who: string; ai: boolean; due: string; status: "review" | "work" | "todo" | "done" }[];
+      machines: { name: string; place: string; runs: { who: string; agent: string; doing: string }[] }[];
+      online: string;
+      phoneTitle: string;
+      phoneIntro: string;
+      phoneChat: { title: string; options: string[]; reply: string; after: string };
+      phoneInput: string;
+      docTitle: string;
+      docMeta: string;
+      docPoints: string[];
+      docAsk: string;
+      docReply: string;
+    };
   };
   report: {
     heading: string;

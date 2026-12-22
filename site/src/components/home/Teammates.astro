@@ -3,7 +3,7 @@ import type { HomeCopy, Teammate } from "../../strings/home";
 
 interface Props {
   copy: HomeCopy["teammates"];
-  status: Record<"ask" | "work" | "done", string>;
+  status: HomeCopy["workflow"]["screens"]["status"];
 }
 const { copy, status } = Astro.props;
 // An AI teammate's profile; a colleague's local time and task

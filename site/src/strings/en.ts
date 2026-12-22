@@ -6,10 +6,10 @@ const en = {
     siteName: "Offdesk",
     homeTitle: "Offdesk: Your AI teammates don't sit at a desk. Neither should you.",
     homeDescription:
-      "Hand work to Claude Code, Codex, and other agents on your own computers. When they need a decision, tap an option on your phone.",
+      "Hand work to Claude Code, Codex, and other agents on your own computers. Check progress on your phone. Reply, and they keep going.",
     featuresTitle: "Features — Offdesk",
     featuresDescription:
-      "Spaces, human & AI teammates, transparent AI dossiers, tasks, docs, interactive canvases, Needs You mobile decisions, open MCP, and local-first computers.",
+      "Spaces, colleagues and AI teammates, open AI profiles, tasks, docs and canvases, the same chat on your phone, open MCP, and code that stays on your computers.",
     macTitle: "Install Offdesk on your Mac",
     macDescription: "Download, drag to Applications, open: install the Offdesk desktop app in three steps.",
     privacyTitle: "Privacy policy — Offdesk",
@@ -133,12 +133,12 @@ const en = {
         ],
       },
       {
-        id: "needs-you",
-        title: "Needs You & Off-desk mobile",
-        lead: "High-leverage decisions in your pocket—no constant babysitting.",
+        id: "mobile",
+        title: "On your phone",
+        lead: "Keep working with your AI teammates away from your desk.",
         items: [
-          { title: "One decision inbox", body: "Questions with up to six 1-tap options, approvals, work handed back for review, and blocked runs across all your Spaces." },
-          { title: "Instant push + email fallback", body: "Native push on iPhone (TestFlight) and Android arrives immediately; email catches anything you missed." },
+          { title: "The same chat", body: "The chat on your phone is the same one on your computer. The AI lists the options and its pick in a message. You reply, and it keeps going." },
+          { title: "Push and email", body: "Get push and email alerts when someone assigns you a task, comments, or mentions you, or when a due date is close." },
           { title: "3-second QR pairing", body: "Pair your phone directly to your computer with end-to-end encryption." },
         ],
       },
@@ -150,7 +150,7 @@ const en = {
         endpoint: "https://app.offdesk.so/api/mcp",
         items: [
           { title: "OAuth 2.1, zero API keys", body: "Authorize Claude Code, Codex, Claude app, ChatGPT, or any streamable HTTP MCP client in one click." },
-          { title: "Full agent lifecycle tools", body: "Agents can list/update tasks and docs, claim work (start_work), report progress (post_update), ask structured questions (ask_user / wait_for_answer), and hand back finished deliverables (finish_work)." },
+          { title: "Full agent lifecycle tools", body: "Read and update tasks and docs, claim work (start_work), report progress (post_update), comment (add_comment), and hand over results (finish_work)." },
           { title: "Local-first privacy", body: "Run agents on your own machines at work or home; files stay local and sync securely with end-to-end encryption." },
         ],
         clientsTitle: "Quick connect",

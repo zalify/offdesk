@@ -71,8 +71,8 @@ const most = Math.max(...copy.dueDays.map((d) => d.n));
         <ul class="mt-2 flex flex-col gap-1.5">
           {
             copy.reviewItems.map((r) => (
-              <li class="flex items-baseline gap-2.5 rounded-lg border border-signal-line bg-signal-soft px-3 py-2 text-[0.8125rem]">
-                <span class="font-mono text-xs text-signal-ink">{r.ref}</span>
+              <li class="flex items-baseline gap-2.5 rounded-lg border border-line bg-subtle px-3 py-2 text-[0.8125rem]">
+                <span class="font-mono text-xs text-ink-muted">{r.ref}</span>
                 <span class="font-medium">{r.name}</span>
               </li>
             ))

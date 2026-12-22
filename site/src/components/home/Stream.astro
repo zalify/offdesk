@@ -1,7 +1,6 @@
 ---
-// The hero's stream of task cards. Amber cards take an answer; the copies that
-// make the loop seamless are hidden from the keyboard and screen readers, and
-// theme.js keeps both copies of a card in the same state.
+// The hero's stream of tasks and chats. The copies that make the loop seamless are
+// hidden from screen readers.
 import Art from "./Art.astro";
 import type { HomeCopy } from "../../strings/home";
 
@@ -9,7 +8,7 @@ interface Props {
   copy: HomeCopy["hero"]["stream"];
 }
 const { copy } = Astro.props;
-const tone = { ask: copy.needs, work: copy.working, done: copy.done };
+const tone = { chat: copy.chat, work: copy.working, done: copy.done };
 ---
 
 <div data-stream>
@@ -21,16 +20,12 @@ const tone = { ask: copy.needs, work: copy.working, done: copy.done };
             {[false, true].map((clone) => (
               <div class="flex flex-col gap-3 pb-3 sm:gap-3.5 sm:pb-3.5" aria-hidden={clone ? "true" : undefined}>
                 {cards.map((card) => (
-                  <article
-                    class:list={["card overflow-hidden", card.kind === "ask" && "ask"]}
-                    data-ask={card.kind === "ask" ? card.ref : undefined}
-                  >
+                  <article class="card overflow-hidden">
                     {card.art && <Art kind={card.art} class="h-20 border-b border-line sm:h-24" />}
                     <div class="p-3 sm:p-3.5">
                       <div class="flex flex-wrap items-center justify-between gap-1.5">
                         <span class="font-mono text-xs text-ink-muted">{card.ref}</span>
-                        <span class:list={["tag", card.kind === "ask" && "when-open"]} data-tone={card.kind}>{tone[card.kind]}</span>
-                        {card.kind === "ask" && <span class="tag when-answered">{copy.working}</span>}
+                        <span class="tag" data-tone={card.kind}>{tone[card.kind]}</span>
                       </div>
                       <h3 class="mt-2 text-sm leading-snug sm:text-[0.9375rem]">{card.title}</h3>
                       <p class="mt-1 text-xs text-ink-muted">{card.who}</p>
@@ -41,19 +36,11 @@ const tone = { ask: copy.needs, work: copy.working, done: copy.done };
                         </div>
                       )}
                       {card.options && (
-                        <div class="mt-2.5 flex flex-col gap-1.5">
-                          {card.options.map((option) => (
-                            <button
-                              type="button"
-                              class="ask-option px-2.5 py-2 text-xs font-medium"
-                              data-ask-option={option}
-                              aria-pressed="false"
-                              tabindex={clone ? -1 : undefined}
-                            >
-                              {option}
-                            </button>
-                          ))}
-                          <p class="when-answered text-xs text-ink-muted" role={clone ? undefined : "status"}>{copy.answered}</p>
+                        <div class="mt-2 flex flex-col gap-2 text-xs leading-relaxed text-ink-secondary">
+                          <ol class="flex list-inside list-decimal flex-col gap-0.5">
+                            {card.options.map((option) => <li>{option}</li>)}
+                          </ol>
+                          <p class="bubble self-end">{card.reply}</p>
                         </div>
                       )}
                     </div>

@@ -17,7 +17,6 @@ const { lang } = Astro.props;
 const t = strings(lang);
 const h = t.home;
 const macGuide = localePath(lang, "/download/mac");
-const status = { ask: h.hero.stream.needs, work: h.hero.stream.working, done: h.hero.stream.done };
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
@@ -82,7 +81,7 @@ const status = { ask: h.hero.stream.needs, work: h.hero.stream.working, done: h.
     <div class="wrap">
       <h2 class="title max-w-4xl">{h.teammates.heading}</h2>
       <p class="lead">{h.teammates.sub}</p>
-      <Teammates copy={h.teammates} status={status} />
+      <Teammates copy={h.teammates} status={h.workflow.screens.status} />
     </div>
   </section>
 
@@ -90,7 +89,7 @@ const status = { ask: h.hero.stream.needs, work: h.hero.stream.working, done: h.
     <div class="wrap">
       <h2 class="title max-w-4xl">{h.workflow.heading}</h2>
       <p class="lead">{h.workflow.sub}</p>
-      <Workflow copy={h.workflow} lang={lang} />
+      <Workflow copy={h.workflow} you={h.assign.you} />
     </div>
   </section>
 
