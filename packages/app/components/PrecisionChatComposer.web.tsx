@@ -69,8 +69,8 @@ import {
   MAX_PROMPT_CHARS,
   formatAttachmentSize,
   getPersistedAttachmentsSnapshot,
-  MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
+  MAX_IN_MEMORY_SNAPSHOT_BYTES,
   persistedUploadMap,
   sanitizeAttachFilename,
   subscribePersistedAttachments,
@@ -638,22 +638,20 @@ export function PrecisionChatComposer({
           warning = isZh ? "跳过空文件" : "Skipped empty file";
           continue;
         }
-        if (file.size > MAX_ATTACHMENT_BYTES) {
-          warning = isZh
-            ? "单个附件不能超过 25 MB"
-            : "Attachments must be under 25 MB";
-          continue;
-        }
         const safeName = sanitizeAttachFilename(
           file.name,
           attachments.length + nextItems.length + 1,
         );
         const isImage = (file.type || "").toLowerCase().startsWith("image/");
         const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        // Synchronously kick off reading the file bytes into memory BEFORE
-        // `FileInput.value = ""` or `uploadBegin` network RTT can
-        // invalidate WKWebView's OS file handle.
-        const readPromise = snapshotFileIntoMemory(file, safeName);
+        // Synchronously kick off reading smaller/medium files into memory BEFORE
+        // `FileInput.value = ""` or `uploadBegin` network RTT can invalidate
+        // WKWebView's OS file handle. Larger files (> 100 MB) stream directly in
+        // 2 MiB chunks so huge documents/videos upload without spiking browser RAM.
+        const readPromise =
+          file.size <= MAX_IN_MEMORY_SNAPSHOT_BYTES
+            ? snapshotFileIntoMemory(file, safeName)
+            : Promise.resolve(file);
         uploadMapRef.current.set(id, {
           file,
           abort: new AbortController(),
