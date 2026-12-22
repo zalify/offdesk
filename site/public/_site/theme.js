@@ -178,17 +178,17 @@
     }
   });
 
-  // Inline Offdesk Cloud waitlist form (POST /api/waitlist → Zalify offdesk-cloud workspace)
+  // Email forms: `data-email-form` is where they post (/api/waitlist, /api/download-link)
   document.addEventListener("submit", function (event) {
     var form = event.target;
-    if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-waitlist-form")) return;
+    if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-email-form")) return;
     event.preventDefault();
 
     var emailInput = form.querySelector('input[name="email"]');
     var honeyInput = form.querySelector('input[name="website"]');
-    var submitBtn = form.querySelector("[data-waitlist-submit]");
+    var submitBtn = form.querySelector("[data-email-submit]");
     var wrapper = form.parentElement;
-    var statusEl = wrapper ? wrapper.querySelector("[data-waitlist-status]") : null;
+    var statusEl = wrapper ? wrapper.querySelector("[data-email-status]") : null;
 
     var email = emailInput ? emailInput.value.trim() : "";
     var website = honeyInput ? honeyInput.value : "";
@@ -210,14 +210,14 @@
     }
 
     var defaultLabel =
-      (submitBtn && submitBtn.getAttribute("data-default-label")) || "Join waitlist";
+      (submitBtn && submitBtn.getAttribute("data-default-label")) || "Send";
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = form.getAttribute("data-msg-loading") || "Joining…";
+      submitBtn.textContent = form.getAttribute("data-msg-loading") || "Sending…";
     }
     if (statusEl) statusEl.hidden = true;
 
-    fetch("/api/waitlist", {
+    fetch(form.getAttribute("data-email-form"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: email, lang: lang, website: website }),
@@ -238,7 +238,9 @@
           var msg = result.data.already
             ? form.getAttribute("data-msg-already")
             : form.getAttribute("data-msg-success");
-          showStatus(msg || "You're on the waitlist!", true);
+          showStatus((msg || "Done.").replace("{email}", email), true);
+        } else if (result.status === 429 && form.hasAttribute("data-msg-limit")) {
+          showStatus(form.getAttribute("data-msg-limit"), false);
         } else if (result.status === 400) {
           showStatus(form.getAttribute("data-msg-invalid") || "Please enter a valid email.", false);
         } else {

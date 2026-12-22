@@ -1,5 +1,6 @@
 ---
 import Base from "../../layouts/Base.astro";
+import PhoneDownload from "../PhoneDownload.astro";
 import WaitlistForm from "../WaitlistForm.astro";
 import { localePath, strings, type Lang } from "../../strings";
 
@@ -47,29 +48,10 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
           </p>
         </div>
 
-        <!-- On a phone: a .dmg is no use here, so hand the link to the computer. -->
+        <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
         <div class="on-phone">
           <p class="mt-6 text-base text-ink-muted">{h.hero.phoneLead}</p>
-          <div class="mx-auto mt-5 flex max-w-sm flex-col gap-2.5">
-            <button
-              type="button"
-              data-share={`https://offdesk.so${localePath(lang, "/download/mac")}`}
-              data-share-title={h.hero.shareTitle}
-              data-copied-label={h.hero.copiedCta}
-              class="coss-btn coss-btn-primary !min-h-12 w-full text-base"
-            >
-              {h.hero.sendCta}
-            </button>
-            <button
-              type="button"
-              data-copy={`https://offdesk.so${localePath(lang, "/download/mac")}`}
-              data-copy-label={h.hero.copyCta}
-              data-copied-label={h.hero.copiedCta}
-              class="coss-btn coss-btn-outline !min-h-12 w-full text-base"
-            >
-              {h.hero.copyCta}
-            </button>
-          </div>
+          <PhoneDownload lang={lang} id="hero-link" />
           <p class="mt-4 text-sm text-ink-muted">
             {h.hero.phoneNote}{" "}
             <a href={localePath(lang, "/#download")} class="font-medium text-ink underline underline-offset-4">{h.hero.phoneLink}</a>

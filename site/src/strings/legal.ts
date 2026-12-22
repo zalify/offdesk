@@ -1,7 +1,7 @@
 // The privacy policy and terms (/privacy, /terms). Kept verbatim from offdesk.so.
 export const legal = {
   updatedLabel: "Last updated",
-  updated: "November 1, 2026",
+  updated: "December 22, 2026",
   contactHtml: 'Questions: <a href="mailto:hello@offdesk.so">hello@offdesk.so</a>.',
   privacy: {
     title: "Privacy policy",
@@ -12,6 +12,7 @@ export const legal = {
         items: [
           "Your account: your name and email address, and your profile picture if you sign in with Google. If you sign up with email and a password, we store the password only as a one-way hash.",
           "What you put in Offdesk: tasks, docs, comments, images and other attachments, teams and the people you invite.",
+          "Email addresses you give us on offdesk.so: when you ask for the download link we email it to you and keep your address; when you join the waitlist we keep it to send your invite.",
           "Sessions: when you sign in we keep a session with the IP address and browser or app it came from, so you stay signed in and we can spot misuse.",
           "Connected agents and computers: the agents you authorize (for example Claude Code or Codex over MCP) and the computers you pair, with the access you granted them.",
           "Devices for notifications: if you allow notifications in the mobile apps, a push token for that device.",
@@ -34,7 +35,7 @@ export const legal = {
           "Google Cloud: the relay servers that connect paired computers. Terminal traffic passes through them; we don’t log its contents.",
           "Temporal: running scheduled background work, such as reminders.",
           "Firebase Cloud Messaging (Google) and Apple Push Notification service: delivering push notifications to the mobile apps.",
-          "Zalify: sending email from hello@offdesk.so (sign-in links, invitations, notifications).",
+          "Zalify: sending email from hello@offdesk.so (sign-in links, invitations, notifications, download links), and keeping the addresses given on offdesk.so.",
           "Anthropic, through Vercel’s AI Gateway: when you add a task from the new-task box, what you typed and the screenshots you attached are sent to Claude, with your team members’ names and time zones, so it can write the task’s title, details, assignee and due date.",
           "Google: if you choose Sign in with Google.",
         ],
