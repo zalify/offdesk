@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
+  AgentBrowserInfo,
   AgentRunInfo,
   BrowserStateSnapshot,
   CloudTaskItem,
@@ -84,8 +85,16 @@ import {
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
-import { CheckCircle2 } from "lucide-react";
-import { Button, NoticeBanner } from "@/components/odk-ui";
+import { CheckCircle2, Globe } from "lucide-react";
+import { Button, NoticeBanner, StatusDot } from "@/components/odk-ui";
+import {
+  browserNeedsPerson,
+  findNewHandoffs,
+  pickBrowserToOpen,
+  type BrowserOverlayMode,
+} from "@/lib/agentBrowserOverlay";
+import { upsertAgentBrowser } from "@/lib/bootstrapState";
+import { AgentBrowserOverlay } from "./AgentBrowserOverlay.web";
 import {
   cleanConversationTitle,
   resolveConversationAgent,
@@ -190,7 +199,7 @@ import { useTheme } from "@/lib/theme";
 import {
   usePrecisionHubChat,
 } from "@/lib/usePrecisionHubChat";
-import { HubSeqTracker, routeHubWsEvent } from "@/lib/hubEventRouter";
+import { HubSeqTracker, routeHubWsEvent, unwrapHubWsFrame } from "@/lib/hubEventRouter";
 import {
   promoteTaskToCloudList,
   usePrecisionComposerDrafts,
@@ -538,6 +547,49 @@ export function PrecisionLiveBridge({
   );
   const handleHubWsEvent = useCallback(
     (rawEvent: Record<string, unknown>) => {
+      const unwrapped = unwrapHubWsFrame(rawEvent);
+      if (
+        (unwrapped.eventType === "agent_browser_created" ||
+          unwrapped.eventType === "agent_browser_updated") &&
+        unwrapped.payload.browser &&
+        typeof unwrapped.payload.browser === "object"
+      ) {
+        const nextBrowser = unwrapped.payload.browser as AgentBrowserInfo;
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_browsers: upsertAgentBrowser(
+                  prev.agent_browsers ?? [],
+                  nextBrowser,
+                ),
+              }
+            : prev,
+        );
+      } else if (
+        unwrapped.eventType === "agent_browser_destroyed" &&
+        typeof unwrapped.payload.browser_id === "string"
+      ) {
+        const removedId = unwrapped.payload.browser_id;
+        const removedMachine =
+          typeof unwrapped.payload.machine_id === "string"
+            ? unwrapped.payload.machine_id
+            : null;
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_browsers: (prev.agent_browsers ?? []).filter(
+                  (b) =>
+                    !(
+                      b.id === removedId &&
+                      (!removedMachine || b.machine_id === removedMachine)
+                    ),
+                ),
+              }
+            : prev,
+        );
+      }
       const routed = routeHubWsEvent(rawEvent);
       const seqCheck = hubSeqTrackerRef.current.observe(routed.seq);
       if (seqCheck.gapDetected || seqCheck.resetDetected) {
@@ -554,7 +606,7 @@ export function PrecisionLiveBridge({
         scheduleHubSync(routed.domains.includes("transcript"));
       }
     },
-    [scheduleHubSync],
+    [scheduleHubSync, setHubSnapshot],
   );
   const hubChat = usePrecisionHubChat({
     taskRefStore,
@@ -635,6 +687,102 @@ export function PrecisionLiveBridge({
     () => derivePrimaryMachine(resolvedMachines),
     [resolvedMachines],
   );
+
+  // Live Agent Browser overlay state (shared across Chat, Agents, Tasks, Artifacts & Computer)
+  const allAgentBrowsers = useMemo<AgentBrowserInfo[]>(
+    () => hubSnapshot?.agent_browsers ?? [],
+    [hubSnapshot?.agent_browsers],
+  );
+  const anyBrowserNeedsPerson = useMemo(
+    () => allAgentBrowsers.some(browserNeedsPerson),
+    [allAgentBrowsers],
+  );
+  const [browserOverlayMode, setBrowserOverlayMode] =
+    useState<BrowserOverlayMode>("closed");
+  const [browserOverlayMachineId, setBrowserOverlayMachineId] = useState<
+    string | null
+  >(null);
+  const [selectedBrowserByMachine, setSelectedBrowserByMachine] = useState<
+    Record<string, string | null>
+  >({});
+  const openAgentBrowserOverlay = useCallback(
+    (opts?: {
+      machineId?: string | null;
+      browserId?: string | null;
+      activeTerminalId?: string | null;
+    }) => {
+      const targetMachineId =
+        opts?.machineId &&
+        allAgentBrowsers.some((b) => b.machine_id === opts.machineId)
+          ? opts.machineId
+          : allAgentBrowsers.find(browserNeedsPerson)?.machine_id ??
+            allAgentBrowsers[0]?.machine_id ??
+            opts?.machineId ??
+            primaryMachine?.id ??
+            null;
+      if (!targetMachineId) return;
+      const machineBrowsersList = allAgentBrowsers.filter(
+        (b) => b.machine_id === targetMachineId,
+      );
+      const pickedId =
+        opts?.browserId ??
+        pickBrowserToOpen(
+          machineBrowsersList,
+          selectedBrowserByMachine[targetMachineId] ?? null,
+          opts?.activeTerminalId ?? effectiveActiveThread?.id ?? null,
+        );
+      setBrowserOverlayMachineId(targetMachineId);
+      if (pickedId) {
+        setSelectedBrowserByMachine((prev) => ({
+          ...prev,
+          [targetMachineId]: pickedId,
+        }));
+      }
+      setBrowserOverlayMode("expanded");
+    },
+    [
+      allAgentBrowsers,
+      effectiveActiveThread?.id,
+      primaryMachine?.id,
+      selectedBrowserByMachine,
+    ],
+  );
+
+  // Auto-surface the live browser window when an agent newly requests human handoff (e.g. captcha/login)
+  const prevBrowsersRef = useRef<AgentBrowserInfo[] | null>(null);
+  useEffect(() => {
+    const prev = prevBrowsersRef.current;
+    prevBrowsersRef.current = allAgentBrowsers;
+    if (prev === null) return;
+    const freshHandoffs = findNewHandoffs(prev, allAgentBrowsers);
+    if (freshHandoffs.length === 0) return;
+    const target = freshHandoffs[0];
+    if (!target.machine_id) return;
+    setBrowserOverlayMachineId(target.machine_id);
+    setSelectedBrowserByMachine((map) => ({
+      ...map,
+      [target.machine_id!]: target.id,
+    }));
+    setBrowserOverlayMode("expanded");
+  }, [allAgentBrowsers]);
+
+  const activeBrowserOverlayMachineId =
+    browserOverlayMachineId ??
+    allAgentBrowsers.find(browserNeedsPerson)?.machine_id ??
+    allAgentBrowsers[0]?.machine_id ??
+    primaryMachine?.id ??
+    "";
+  const activeBrowserOverlayMachineName =
+    resolvedMachines.find((m) => m.id === activeBrowserOverlayMachineId)?.name ??
+    activeBrowserOverlayMachineId;
+  const activeOverlayBrowsers = useMemo(
+    () =>
+      allAgentBrowsers.filter(
+        (b) => b.machine_id === activeBrowserOverlayMachineId,
+      ),
+    [activeBrowserOverlayMachineId, allAgentBrowsers],
+  );
+  const browserOverlayDeviceId = getDeviceId() || null;
   const effectiveHubConnected =
     Boolean(hubSnapshot) || hubChat.hubStatus.connected;
 
@@ -2822,6 +2970,21 @@ export function PrecisionLiveBridge({
         ) : null;
 
       const showTerminalMain = !hideHeader && mainShowsTerminal(activeThread);
+      const chatMachineBrowsers =
+        activeThread?.machineId
+          ? allAgentBrowsers.filter((b) => b.machine_id === activeThread.machineId)
+          : allAgentBrowsers;
+      const effectiveChatBrowsers =
+        chatMachineBrowsers.length > 0 ? chatMachineBrowsers : allAgentBrowsers;
+      const activeThreadHandoffBrowser =
+        effectiveChatBrowsers.find(
+          (b) =>
+            browserNeedsPerson(b) &&
+            activeThread &&
+            b.opener_terminal_id === activeThread.id,
+        ) ??
+        effectiveChatBrowsers.find(browserNeedsPerson) ??
+        null;
 
       return (
         <div
@@ -2849,6 +3012,18 @@ export function PrecisionLiveBridge({
             }
             onTogglePinThread={(record) => togglePinThread(record.id)}
             derivedChip={derivedChip}
+            browserCount={effectiveChatBrowsers.length}
+            browserNeedsYou={Boolean(activeThreadHandoffBrowser)}
+            onOpenBrowser={() =>
+              openAgentBrowserOverlay({
+                machineId:
+                  activeThreadHandoffBrowser?.machine_id ??
+                  activeThread?.machineId ??
+                  null,
+                browserId: activeThreadHandoffBrowser?.id ?? null,
+                activeTerminalId: activeThread?.id ?? null,
+              })
+            }
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
                 ? activeThread && terminalThreadIds.has(activeThread.id)
@@ -2886,6 +3061,37 @@ export function PrecisionLiveBridge({
                 onOpenParent={openRelatedThread}
                 trailing={hideHeader ? derivedChip : undefined}
               />
+            ) : null}
+            {activeThreadHandoffBrowser ? (
+              <div className="shrink-0 px-3 pt-3">
+                <NoticeBanner
+                  data-testid="precision-chat-browser-handoff-banner"
+                  tone="danger"
+                  icon={<Globe size={15} className="text-destructive" />}
+                  title={
+                    isZh
+                      ? `智能体浏览器正在等你操作${activeThreadHandoffBrowser.handoff?.reason ? `：${activeThreadHandoffBrowser.handoff.reason}` : ""}`
+                      : `Agent browser needs you${activeThreadHandoffBrowser.handoff?.reason ? `: ${activeThreadHandoffBrowser.handoff.reason}` : ""}`
+                  }
+                  actions={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      data-testid="precision-chat-browser-handoff-open"
+                      onClick={() =>
+                        openAgentBrowserOverlay({
+                          machineId: activeThreadHandoffBrowser.machine_id ?? null,
+                          browserId: activeThreadHandoffBrowser.id,
+                          activeTerminalId: activeThread?.id ?? null,
+                        })
+                      }
+                    >
+                      <Globe size={13} />
+                      <span>{isZh ? "打开实时浏览器" : "Open live browser"}</span>
+                    </Button>
+                  }
+                />
+              </div>
             ) : null}
             {activeThread && sideChatInReview ? (
               <div className="shrink-0 px-3 pt-3">
@@ -3092,6 +3298,8 @@ export function PrecisionLiveBridge({
       );
     },
     [
+      allAgentBrowsers,
+      openAgentBrowserOverlay,
       isDesktopFormFactor,
       terminalThreadIds,
       mainShowsTerminal,
@@ -3490,6 +3698,59 @@ export function PrecisionLiveBridge({
           await handleSwitchThreadRuntime(switchRuntimeThread, options);
         }}
       />
+      {allAgentBrowsers.length > 0 && browserOverlayMode === "closed" ? (
+        <div className="fixed bottom-4 right-4 z-40">
+          <Button
+            variant={anyBrowserNeedsPerson ? "primary" : "outline"}
+            size="sm"
+            data-testid="precision-browser-floating-pill"
+            onClick={() => openAgentBrowserOverlay()}
+            className={cn(
+              "gap-2 rounded-full shadow-lg backdrop-blur",
+              !anyBrowserNeedsPerson && "bg-surface/95",
+            )}
+          >
+            <Globe size={14} strokeWidth={1.9} />
+            <span>
+              {anyBrowserNeedsPerson
+                ? isZh
+                  ? "浏览器等你操作"
+                  : "Browser needs you"
+                : isZh
+                  ? `实时浏览器 (${allAgentBrowsers.length})`
+                  : `Live browser (${allAgentBrowsers.length})`}
+            </span>
+            <StatusDot
+              tone={anyBrowserNeedsPerson ? "err" : "online"}
+              size="xs"
+            />
+          </Button>
+        </div>
+      ) : null}
+
+      {activeBrowserOverlayMachineId ? (
+        <AgentBrowserOverlay
+          mode={browserOverlayMode}
+          machineId={activeBrowserOverlayMachineId}
+          machineName={activeBrowserOverlayMachineName}
+          browsers={activeOverlayBrowsers}
+          selectedId={
+            selectedBrowserByMachine[activeBrowserOverlayMachineId] ?? null
+          }
+          deviceId={browserOverlayDeviceId}
+          terminals={hubSnapshot?.terminals ?? []}
+          activeTerminalId={effectiveActiveThread?.id ?? null}
+          onSelect={(browserId) =>
+            setSelectedBrowserByMachine((prev) => ({
+              ...prev,
+              [activeBrowserOverlayMachineId]: browserId,
+            }))
+          }
+          onClose={() => setBrowserOverlayMode("closed")}
+          onMinimize={() => setBrowserOverlayMode("mini")}
+          onExpand={() => setBrowserOverlayMode("expanded")}
+        />
+      ) : null}
     </>
   );
 }

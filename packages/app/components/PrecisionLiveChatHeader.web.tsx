@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ArrowLeftRight, GitBranch, MessageSquare, PanelRight, Pencil, Pin, RotateCw, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { ArrowLeftRight, GitBranch, Globe, MessageSquare, PanelRight, Pencil, Pin, RotateCw, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
 import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
@@ -54,6 +54,12 @@ export interface PrecisionLiveChatHeaderProps {
   onTogglePinThread?: (record: LocalAgentTaskRecord) => void;
   /** `⑂ 派生 N`: the conversations started from this one. */
   derivedChip?: React.ReactNode;
+  /** Number of live agent browser tabs currently open (triggers quick-open button). */
+  browserCount?: number;
+  /** True when at least one agent browser tab is asking for human help (e.g. captcha/login). */
+  browserNeedsYou?: boolean;
+  /** Opens the floating live Agent Browser window. */
+  onOpenBrowser?: () => void;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
    * When set, the header shows a 终端 / 对话 switch instead of the open-terminal button;
@@ -92,6 +98,9 @@ export function PrecisionLiveChatHeader({
   isPinned = false,
   onTogglePinThread,
   derivedChip,
+  browserCount = 0,
+  browserNeedsYou = false,
+  onOpenBrowser,
   mainView,
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
@@ -334,6 +343,40 @@ export function PrecisionLiveChatHeader({
             className="inline-flex shrink-0 items-center gap-1.5"
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
+            {onOpenBrowser && browserCount > 0 ? (
+              <Button
+                variant={browserNeedsYou ? "primary" : "outline"}
+                size="sm"
+                data-testid="precision-header-browser-btn"
+                aria-label={isZh ? "打开实时浏览器" : "Open live browser"}
+                onClick={onOpenBrowser}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                title={
+                  browserNeedsYou
+                    ? isZh
+                      ? "智能体浏览器正在等你接管操作（如验证码/登录）"
+                      : "An agent browser needs your help"
+                    : isZh
+                      ? `打开实时浏览器（${browserCount} 个标签）`
+                      : `Open live browser (${browserCount})`
+                }
+              >
+                <Globe size={13} strokeWidth={1.85} />
+                <span className="hidden @2xl/chathead:inline">
+                  {browserNeedsYou
+                    ? isZh
+                      ? "浏览器 · 等你操作"
+                      : "Browser · Needs you"
+                    : isZh
+                      ? `浏览器${browserCount > 1 ? ` (${browserCount})` : ""}`
+                      : `Browser${browserCount > 1 ? ` (${browserCount})` : ""}`}
+                </span>
+                {browserNeedsYou ? (
+                  <StatusDot tone="err" size="xs" />
+                ) : null}
+              </Button>
+            ) : null}
+
             {derivedChip}
 
             {activeThread && onTogglePinThread ? (
