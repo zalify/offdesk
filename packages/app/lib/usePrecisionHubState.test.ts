@@ -407,6 +407,94 @@ describe("buildLiveItemsFromSnapshot", () => {
     expect(lastActivityByTerminalId.get("t-active")).toBe(fiveMinAfter);
   });
 
+  // OFF-206: on 2026-12-22 a restart closed every run and opened a new one in each
+  // terminal within the same second, so every conversation showed the same age.
+  describe("after a restart opened a new run in every terminal", () => {
+    const restartMs = 1_797_924_218_000;
+    const nowMs = restartMs + 13 * 60_000;
+    const day = 86_400_000;
+    const ids = ["t1", "t2", "t3", "t4", "t5"];
+    const snapshotWith = (lastMessage?: (i: number) => number) => ({
+      agent_sessions: [],
+      workspace_groups: [],
+      terminals: ids.map((id, i) => ({
+        id,
+        machine_id: "m1",
+        title: id,
+        cwd: "/repo",
+        cols: 80,
+        rows: 24,
+        reachable: true,
+        last_activity_ms: restartMs + i * 100,
+        ...(lastMessage ? { last_message_ms: lastMessage(i) } : null),
+      })),
+      agent_runs: ids.flatMap((id, i) => [
+        {
+          id: `old-${id}`,
+          machine_id: "m1",
+          terminal_id: id,
+          agent: "claude" as const,
+          cwd: "/repo",
+          status: "done" as const,
+          started_at_ms: restartMs - (i + 1) * day,
+          updated_at_ms: restartMs - 23_000,
+          ended_at_ms: restartMs - 23_000,
+        },
+        {
+          id: `new-${id}`,
+          machine_id: "m1",
+          terminal_id: id,
+          agent: "claude" as const,
+          cwd: "/repo",
+          status: "working" as const,
+          started_at_ms: restartMs,
+          updated_at_ms: restartMs,
+        },
+      ]),
+    });
+
+    it("keeps the Hub's stored last message times, and their order", () => {
+      const at = (i: number) => restartMs - (i + 1) * 3_600_000;
+      const { lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+        snapshot: snapshotWith(at),
+        // A message this app just saw is ahead of the Hub's
+        lastTranscriptMessageAtById: new Map([["t5", nowMs - 1_000]]),
+        nowMs,
+      });
+      expect(ids.slice(0, 4).map((id) => lastActivityByTerminalId.get(id))).toEqual(
+        [0, 1, 2, 3].map(at),
+      );
+      expect(lastActivityByTerminalId.get("t5")).toBe(nowMs - 1_000);
+    });
+
+    it("keeps them with too few conversations to look like a restart wave", () => {
+      const at = (i: number) => restartMs - (i + 1) * day;
+      const full = snapshotWith(at);
+      const { lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+        snapshot: {
+          ...full,
+          terminals: full.terminals.slice(0, 2),
+          agent_runs: full.agent_runs.slice(0, 4),
+        },
+        lastTranscriptMessageAtById: new Map(),
+        nowMs: restartMs + 60_000,
+      });
+      expect(lastActivityByTerminalId.get("t1")).toBe(at(0));
+      expect(lastActivityByTerminalId.get("t2")).toBe(at(1));
+    });
+
+    it("doesn't take the new runs' start for activity with an older Hub", () => {
+      const { lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+        snapshot: snapshotWith(),
+        lastTranscriptMessageAtById: new Map(),
+        nowMs,
+      });
+      expect(ids.map((id) => lastActivityByTerminalId.get(id))).toEqual(
+        ids.map((_, i) => restartMs - (i + 1) * day),
+      );
+    });
+  });
+
   it("ignores stale working runs stamped at Hub restart even when their PTY emitted a slightly later last_activity_ms", () => {
     const restartMs = 1_797_527_445_000;
     const oneHourLater = restartMs + 60 * 60_000;
@@ -427,14 +515,14 @@ describe("buildLiveItemsFromSnapshot", () => {
           // Emitted 20s after restart — outside the old 15s bucket!
           last_activity_ms: restartMs + 20_000 + i * 500,
         })),
-        agent_runs: ["w1", "w2", "w3", "w4"].map((id) => ({
+        agent_runs: ["w1", "w2", "w3", "w4"].map((id, i) => ({
           id: `run-${id}`,
           machine_id: "m1",
           terminal_id: id,
           agent: "antigravity" as const,
           cwd: "/repo",
           status: "working" as const,
-          started_at_ms: twoDaysAgo,
+          started_at_ms: twoDaysAgo + i * 3_600_000,
           updated_at_ms: restartMs,
         })),
       },
@@ -442,9 +530,9 @@ describe("buildLiveItemsFromSnapshot", () => {
       nowMs: oneHourLater,
     });
 
-    for (const id of ["w1", "w2", "w3", "w4"]) {
-      expect(lastActivityByTerminalId.get(id)).toBe(twoDaysAgo);
-    }
+    ["w1", "w2", "w3", "w4"].forEach((id, i) => {
+      expect(lastActivityByTerminalId.get(id)).toBe(twoDaysAgo + i * 3_600_000);
+    });
   });
 
   it("retains hibernated and waking Bots in liveItems even when their terminal is absent from snapshot.terminals", () => {

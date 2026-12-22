@@ -254,7 +254,8 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             hibernated_at INTEGER,
             opened_by_kind TEXT,
             opened_by_label TEXT,
-            custom_title TEXT
+            custom_title TEXT,
+            last_message_at INTEGER
         );
 
         CREATE INDEX IF NOT EXISTS idx_terminal_sessions_machine
@@ -527,6 +528,13 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "terminal_sessions", "custom_title")? {
         conn.execute(
             "ALTER TABLE terminal_sessions ADD COLUMN custom_title TEXT",
+            [],
+        )?;
+    }
+
+    if !column_exists(conn, "terminal_sessions", "last_message_at")? {
+        conn.execute(
+            "ALTER TABLE terminal_sessions ADD COLUMN last_message_at INTEGER",
             [],
         )?;
     }

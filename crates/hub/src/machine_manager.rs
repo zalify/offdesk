@@ -529,6 +529,7 @@ impl MachineManager {
                         reachable: false,
                         opened_by,
                         last_activity_ms: None,
+                        last_message_ms: row.last_message_at,
                         custom_title: row.custom_title,
                     });
             }
@@ -1870,6 +1871,7 @@ impl MachineManager {
                     reachable: true,
                     opened_by,
                     last_activity_ms: None,
+                    last_message_ms: None,
                     custom_title: None,
                 };
                 Ok(terminal)
@@ -3158,6 +3160,7 @@ impl MachineManager {
                             reachable: true,
                             opened_by: opened_by.clone(),
                             last_activity_ms: None,
+                            last_message_ms: None,
                             custom_title: None,
                         };
                         conn.terminals.insert(terminal_id.clone(), terminal.clone());
@@ -3330,6 +3333,35 @@ impl MachineManager {
                             terminal.last_activity_ms = Some(at_ms);
                             let terminal = terminal.clone();
                             drop(machines);
+                            self.send_event(user_id, BrowserEvent::TerminalUpdated { terminal });
+                        }
+                    }
+                }
+            }
+            MachineToHub::TerminalLastMessage { terminal_id, at_ms } => {
+                // A machine whose clock runs ahead must not pin a conversation to the top
+                let at_ms = at_ms.min(crate::db::now_ms());
+                let mut machines = self.machines.lock().await;
+                if let Some(conn) = machines.get_mut(machine_id) {
+                    let user_id = conn.user_id.clone();
+                    if let Some(terminal) = conn.terminals.get_mut(&terminal_id) {
+                        if at_ms > terminal.last_message_ms.unwrap_or(0) {
+                            terminal.last_message_ms = Some(at_ms);
+                            let terminal = terminal.clone();
+                            drop(machines);
+                            if let Ok(db) = self.db.get() {
+                                if let Err(error) = crate::db::terminal_sessions::record_last_message(
+                                    &db,
+                                    machine_id,
+                                    &terminal_id,
+                                    at_ms,
+                                ) {
+                                    tracing::warn!(
+                                        terminal_id = %terminal_id,
+                                        "Failed to store the last message time: {error}"
+                                    );
+                                }
+                            }
                             self.send_event(user_id, BrowserEvent::TerminalUpdated { terminal });
                         }
                     }
@@ -3736,6 +3768,7 @@ impl MachineManager {
                             terminal.title_source = persisted_terminal.title_source;
                             terminal.opened_by = persisted_terminal.opened_by.clone();
                             terminal.custom_title = persisted_terminal.custom_title.clone();
+                            terminal.last_message_ms = persisted_terminal.last_message_ms;
                             // Older nodes report stale startup dimensions on reconnect
                             // instead of live PTY sizes; keep the hub's last known size
                             // so subsequent OpenAttach calls don't poison pty-daemon.
@@ -3769,6 +3802,7 @@ impl MachineManager {
                                     terminal.opened_by =
                                         crate::db::terminal_sessions::opener_from_row(&row);
                                     terminal.custom_title = row.custom_title.clone();
+                                    terminal.last_message_ms = row.last_message_at;
                                 }
                                 Ok(None) => {}
                                 Err(e) => tracing::warn!(
@@ -5193,6 +5227,7 @@ mod tests {
             attention: None,
             opened_by: None,
             last_activity_ms: None,
+            last_message_ms: None,
             custom_title: None,
             reachable: true,
         }
@@ -5604,6 +5639,88 @@ mod tests {
             manager.snapshot_for_user("user-a").await.terminals[0].last_activity_ms,
             Some(1_000)
         );
+    }
+
+    /// OFF-206: a restart put the same time on every conversation. The last message time
+    /// is stored, and nothing about reconnecting or its runs being closed and reopened moves it.
+    #[tokio::test]
+    async fn last_message_times_survive_a_hub_restart() {
+        let pool = test_db();
+        {
+            let conn = pool.get().unwrap();
+            conn.execute(
+                "INSERT INTO users (id, provider, provider_id, display_name, role, created_at) VALUES ('user-a', 'test', 'test', 'Test', 'user', 0)",
+                [],
+            ).unwrap();
+            for id in ["machine-a", "machine-b"] {
+                conn.execute(
+                    "INSERT INTO machines (id, user_id, name, machine_secret_hash, status, created_at) VALUES (?1, 'user-a', ?1, 'hash', 'offline', 0)",
+                    [id],
+                ).unwrap();
+            }
+        }
+        let ids = ["t1", "t2", "t3", "t4", "t5"];
+        let existing = || MachineToHub::ExistingTerminals {
+            terminals: ids.iter().map(|id| terminal("machine-a", id)).collect(),
+        };
+        let agent = |id: &str, agent| MachineToHub::TerminalAgent { terminal_id: id.into(), agent };
+        let said = |id: &str, at_ms| MachineToHub::TerminalLastMessage { terminal_id: id.into(), at_ms };
+        async fn times(manager: &MachineManager) -> Vec<(String, Option<i64>)> {
+            let mut times: Vec<_> = manager
+                .snapshot_for_user("user-a")
+                .await
+                .terminals
+                .into_iter()
+                .map(|t| (t.id, t.last_message_ms))
+                .collect();
+            times.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+            times
+        }
+
+        let before = {
+            let manager = MachineManager::new(pool.clone());
+            manager.register_machine(machine("machine-a"), Some("user-a".into())).await;
+            manager.handle_machine_message("machine-a", existing()).await;
+            for (i, id) in ids.iter().enumerate() {
+                manager.handle_machine_message("machine-a", agent(id, Some(offdesk_protocol::RunAgent::Claude))).await;
+                manager.handle_machine_message("machine-a", said(id, 1_000_000 * (i as i64 + 1))).await;
+            }
+            // The tmux outage of 2026-12-22: every agent "left" and came back
+            for id in ids {
+                manager.handle_machine_message("machine-a", agent(id, None)).await;
+            }
+            times(&manager).await
+        };
+        assert_eq!(before.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["t5", "t4", "t3", "t2", "t1"]);
+
+        let manager = MachineManager::new(pool.clone());
+        // Right after the restart, before the machine is back
+        assert_eq!(times(&manager).await, before);
+        manager.register_machine(machine("machine-a"), Some("user-a".into())).await;
+        manager.handle_machine_message("machine-a", existing()).await;
+        for id in ids {
+            manager.handle_machine_message("machine-a", agent(id, Some(offdesk_protocol::RunAgent::Claude))).await;
+        }
+        assert_eq!(times(&manager).await, before);
+        // The machine drops and comes back without a Hub restart
+        manager.register_machine(machine("machine-a"), Some("user-a".into())).await;
+        manager.handle_machine_message("machine-a", existing()).await;
+        assert_eq!(times(&manager).await, before);
+
+        // A new message moves its conversation up; an older one, or another machine, doesn't
+        manager.handle_machine_message("machine-a", said("t1", 9_000_000)).await;
+        manager.handle_machine_message("machine-a", said("t1", 2_000_000)).await;
+        manager.register_machine(machine("machine-b"), Some("user-a".into())).await;
+        manager.handle_machine_message("machine-b", said("t2", 9_500_000)).await;
+        let after = times(&manager).await;
+        assert_eq!(after[0], ("t1".to_string(), Some(9_000_000)));
+        assert_eq!(after[1..], before[..4]);
+        let row = crate::db::terminal_sessions::find_by_id(&pool.get().unwrap(), "t1").unwrap().unwrap();
+        assert_eq!(row.last_message_at, Some(9_000_000));
+
+        // A clock running ahead counts as now
+        manager.handle_machine_message("machine-a", said("t3", i64::MAX)).await;
+        assert!(times(&manager).await[0].1.unwrap() <= crate::db::now_ms());
     }
 
     #[tokio::test]

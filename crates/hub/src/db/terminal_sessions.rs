@@ -223,7 +223,8 @@ pub fn count_active_in_workspace_group(
 }
 
 const SESSION_COLUMNS: &str = "id, machine_id, title, title_source, cwd, workspace_group_id, \
-     cols, rows, created_at, destroyed_at, hibernated_at, opened_by_kind, opened_by_label, custom_title";
+     cols, rows, created_at, destroyed_at, hibernated_at, opened_by_kind, opened_by_label, custom_title, \
+     last_message_at";
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> {
     Ok(TerminalSessionRow {
@@ -241,6 +242,7 @@ fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> 
         opened_by_kind: row.get(11)?,
         opened_by_label: row.get(12)?,
         custom_title: row.get(13)?,
+        last_message_at: row.get(14)?,
     })
 }
 
@@ -303,6 +305,23 @@ pub fn set_custom_title(
          WHERE id = ?2 AND machine_id = ?3 AND destroyed_at IS NULL",
         params![custom_title, id, machine_id],
     )
+}
+
+/// Record when the terminal's agent conversation got its last message. Only moves forward,
+/// and only a message's own time is ever written here: connecting, restarting or resuming
+/// must not touch it (OFF-206). Returns whether the row changed.
+pub fn record_last_message(
+    conn: &Connection,
+    machine_id: &str,
+    id: &str,
+    at_ms: i64,
+) -> rusqlite::Result<bool> {
+    let updated = conn.execute(
+        "UPDATE terminal_sessions SET last_message_at = ?1
+         WHERE id = ?2 AND machine_id = ?3 AND coalesce(last_message_at, 0) < ?1",
+        params![at_ms, id, machine_id],
+    )?;
+    Ok(updated > 0)
 }
 
 /// The opener stored on a row, if any. Unknown kinds (written by a later

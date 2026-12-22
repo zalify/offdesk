@@ -954,6 +954,7 @@ mod tests {
                 attention: waiting.then_some(TerminalAttention::Confirmation),
                 opened_by: None,
                 last_activity_ms,
+                last_message_ms: None,
                 custom_title: None,
                 reachable: true,
             },

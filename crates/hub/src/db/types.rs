@@ -140,4 +140,7 @@ pub struct TerminalSessionRow {
     pub opened_by_kind: Option<String>,
     pub opened_by_label: Option<String>,
     pub custom_title: Option<String>,
+    /// When the agent conversation's last message was written (ms); see
+    /// `terminal_sessions::record_last_message`.
+    pub last_message_at: Option<i64>,
 }

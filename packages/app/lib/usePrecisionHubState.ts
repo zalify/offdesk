@@ -194,6 +194,7 @@ export function buildLiveItemsFromSnapshot(params: {
   const customTitleById = new Map<string, string>();
   const agentRunActivityByTerminalId = new Map<string, number>();
   const ptyActivityByTerminalId = new Map<string, number>();
+  const hubLastMessageByTerminalId = new Map<string, number>();
   const recordMax = (map: Map<string, number>, id: string, ts?: number | null) => {
     if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
       const prev = map.get(id) ?? 0;
@@ -210,6 +211,7 @@ export function buildLiveItemsFromSnapshot(params: {
       if (spId) termSpaceById.set(term.id, spId);
     }
     recordMax(ptyActivityByTerminalId, term.id, term.last_activity_ms);
+    recordMax(hubLastMessageByTerminalId, term.id, term.last_message_ms);
   }
 
   for (const session of sessions) {
@@ -255,6 +257,8 @@ export function buildLiveItemsFromSnapshot(params: {
   const nowMs = params.nowMs ?? Date.now();
   const FRESH_WORKING_WINDOW_MS = 3 * 60_000;
 
+  // Only for conversations without the Hub's own `last_message_ms` (older Hub or node,
+  // plain shells): the stamps below are guesses that restarts can move (OFF-206).
   // Detect Hub-restart / machine-reconnect mass timestamp stamps: when >= 4
   // distinct terminals share `run.updated_at_ms` or `term.last_activity_ms`
   // within a 30-second window, that cluster is a synthetic reconnect wave
@@ -275,6 +279,8 @@ export function buildLiveItemsFromSnapshot(params: {
   for (const run of snapshot.agent_runs ?? []) {
     if (run.terminal_id) {
       recordBucket(run.terminal_id, run.updated_at_ms);
+      // A run opened for every terminal at once is a restart, too
+      recordBucket(run.terminal_id, run.started_at_ms);
     }
   }
   for (const term of terminals) {
@@ -327,10 +333,14 @@ export function buildLiveItemsFromSnapshot(params: {
       if (!isRestartStamp(run.ended_at_ms)) {
         recordMax(agentRunActivityByTerminalId, run.terminal_id, run.ended_at_ms);
       }
-      recordMax(agentRunActivityByTerminalId, run.terminal_id, run.started_at_ms);
+      if (!isRestartStamp(run.started_at_ms)) {
+        recordMax(agentRunActivityByTerminalId, run.terminal_id, run.started_at_ms);
+      }
     }
   }
 
+  // The Hub's stored last message time is the answer when there is one; only a message
+  // this app has already seen can be newer. Otherwise estimate:
   // Prefer real last-message transcript timestamps, Bot last_at & agent_run timestamps over
   // raw PTY last_activity_ms so node/hub restarts, tmux re-attaches, or screen
   // redraws never reset idle conversations to "just now" / "1h". For actively working/streaming
@@ -344,6 +354,7 @@ export function buildLiveItemsFromSnapshot(params: {
   const transcriptMap =
     params.lastTranscriptMessageAtById ?? loadLastTranscriptMsgAtCache();
   const knownIds = new Set<string>([
+    ...hubLastMessageByTerminalId.keys(),
     ...ptyActivityByTerminalId.keys(),
     ...agentRunActivityByTerminalId.keys(),
     ...botLastAtByTerminalId.keys(),
@@ -351,6 +362,11 @@ export function buildLiveItemsFromSnapshot(params: {
   ]);
   for (const id of knownIds) {
     const transcriptTs = transcriptMap.get(id) ?? 0;
+    const hubLastMessageTs = hubLastMessageByTerminalId.get(id) ?? 0;
+    if (hubLastMessageTs > 0) {
+      lastActivityByTerminalId.set(id, Math.max(hubLastMessageTs, transcriptTs));
+      continue;
+    }
     const runTs = agentRunActivityByTerminalId.get(id) ?? 0;
     const rawBotTs = botLastAtByTerminalId.get(id) ?? 0;
     const botTs = isRestartStamp(rawBotTs) ? 0 : rawBotTs;

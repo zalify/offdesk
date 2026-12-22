@@ -283,6 +283,8 @@ pub struct HibernatedSession {
 /// their metadata to disk, and answers metadata queries.
 pub struct PtyManager {
     codex_titles: crate::codex_title::SessionTitles,
+    /// Last message time by transcript, with the mtime it was read at
+    last_messages: Arc<Mutex<HashMap<std::path::PathBuf, (i64, Option<i64>)>>>,
     sessions: Arc<Mutex<HashMap<String, SessionInfo>>>,
     /// Intentionally hibernated terminals, keyed by terminal id.
     hibernated_sessions: Arc<Mutex<HashMap<String, HibernatedSession>>>,
@@ -305,6 +307,7 @@ impl PtyManager {
             }
             return Self {
                 codex_titles: Default::default(),
+                last_messages: Default::default(),
                 sessions: Arc::new(Mutex::new(HashMap::new())),
                 hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
                 resume_commands: Mutex::new(HashMap::new()),
@@ -322,6 +325,7 @@ impl PtyManager {
         ensure_tmux_config();
         Self {
             codex_titles: Default::default(),
+            last_messages: Default::default(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
             resume_commands: Mutex::new(HashMap::new()),
@@ -715,12 +719,15 @@ impl PtyManager {
     /// Detect the coding agent running in each terminal and, when a transcript
     /// file exists on disk (Claude / Codex / Antigravity), read its `mtime` in
     /// epoch milliseconds so `TerminalActivity` reflects the last real message
-    /// rather than tmux restart / reconnect / redraw timestamps.
+    /// rather than tmux restart / reconnect / redraw timestamps. The third map is when
+    /// each transcript's last message was written, for `TerminalLastMessage`; a
+    /// transcript is read again only once its mtime moves.
     pub fn terminal_agents_and_transcript_mtimes(
         &self,
         panes: &HashMap<String, PaneInfo>,
     ) -> (
         HashMap<String, Option<offdesk_protocol::RunAgent>>,
+        HashMap<String, i64>,
         HashMap<String, i64>,
     ) {
         let processes = if panes.values().any(|pane| {
@@ -734,6 +741,9 @@ impl PtyManager {
         };
         let mut agents = HashMap::new();
         let mut transcript_mtimes = HashMap::new();
+        let mut last_messages = HashMap::new();
+        let known = self.last_messages.lock().unwrap().clone();
+        let mut read = HashMap::new();
         for id in self.list_terminal_ids() {
             let pane = panes.get(&id);
             let agent = pane.and_then(|p| {
@@ -749,7 +759,7 @@ impl PtyManager {
             ) {
                 if let Some(pid) = pane.and_then(|p| p.pid) {
                     let title_hint = pane.and_then(|p| p.title.as_deref());
-                    if let Some((_, path)) =
+                    if let Some((format, path)) =
                         crate::agent_transcript::locate_with_hint(pid, title_hint, &processes)
                     {
                         if let Some(mtime_ms) = std::fs::metadata(&path)
@@ -760,13 +770,23 @@ impl PtyManager {
                             .filter(|ms| *ms > 0)
                         {
                             transcript_mtimes.insert(id.clone(), mtime_ms);
+                            let last_message = match known.get(&path) {
+                                Some((at, last)) if *at == mtime_ms => *last,
+                                _ => crate::agent_transcript::last_message_ms(format, &path)
+                                    .unwrap_or_default(),
+                            };
+                            if let Some(at_ms) = last_message {
+                                last_messages.insert(id.clone(), at_ms);
+                            }
+                            read.insert(path, (mtime_ms, last_message));
                         }
                     }
                 }
             }
             agents.insert(id, agent);
         }
-        (agents, transcript_mtimes)
+        *self.last_messages.lock().unwrap() = read;
+        (agents, transcript_mtimes, last_messages)
     }
 
     /// Types an answer into an agent's terminal (agent runs, A3): literal text, an
@@ -1365,10 +1385,17 @@ impl PtyManager {
     /// sees rich OSC titles the per-attach scanner can't. One subprocess per
     /// call; a tmux failure (server down) yields an empty map, never a panic.
     pub fn pane_infos(&self) -> HashMap<String, PaneInfo> {
+        self.try_pane_infos().unwrap_or_default()
+    }
+
+    /// `pane_infos`, telling "couldn't ask" apart from "nothing there". An app update
+    /// replaces the bundled tmux while the node runs: taking that failure for empty panes
+    /// ended every agent's run and opened new ones seconds later (OFF-206).
+    pub fn try_pane_infos(&self) -> Result<HashMap<String, PaneInfo>, String> {
         #[cfg(any(unix, windows))]
         let mut panes = if use_native_pty_backend() {
             let host = current_hostname();
-            crate::pty_daemon::list_sessions()
+            crate::pty_daemon::try_list_sessions()?
                 .into_iter()
                 .map(|s| {
                     let title = if s.title.is_empty() || s.title == host {
@@ -1402,12 +1429,7 @@ impl PtyManager {
                     "#{session_name}\t#{pane_title}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_pid}\t#{window_activity}",
                 ])
                 .output();
-            match output {
-                Ok(out) if out.status.success() => {
-                    parse_pane_info(&String::from_utf8_lossy(&out.stdout), &current_hostname())
-                }
-                _ => HashMap::new(),
-            }
+            panes_from_tmux(output)?
         };
         #[cfg(not(any(unix, windows)))]
         let mut panes = {
@@ -1421,12 +1443,7 @@ impl PtyManager {
                     "#{session_name}\t#{pane_title}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_pid}\t#{window_activity}",
                 ])
                 .output();
-            match output {
-                Ok(out) if out.status.success() => {
-                    parse_pane_info(&String::from_utf8_lossy(&out.stdout), &current_hostname())
-                }
-                _ => HashMap::new(),
-            }
+            panes_from_tmux(output)?
         };
         let titles = crate::codex_title::resolve(&panes);
         for (id, title) in &titles {
@@ -1436,7 +1453,7 @@ impl PtyManager {
         }
         self.codex_titles.replace(titles);
         self.update_revive_snapshots(&panes);
-        panes
+        Ok(panes)
     }
 
     /// Merge live cwd + agent resume snapshots from the pane poll into the
@@ -3148,6 +3165,20 @@ fn pane_terminal(listing: &str, pane_id: &str) -> Option<String> {
     })
 }
 
+/// The panes in a `tmux list-panes` result; an error when tmux couldn't be run or said no.
+fn panes_from_tmux(
+    output: std::io::Result<std::process::Output>,
+) -> Result<HashMap<String, PaneInfo>, String> {
+    let out = output.map_err(|error| format!("could not run tmux list-panes: {error}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "tmux list-panes failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(parse_pane_info(&String::from_utf8_lossy(&out.stdout), &current_hostname()))
+}
+
 fn parse_pane_info(output: &str, hostname: &str) -> HashMap<String, PaneInfo> {
     let mut panes = HashMap::new();
     for line in output.lines() {
@@ -3973,6 +4004,18 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_tmux_that_cannot_answer_is_an_error_not_empty_panes() {
+        // OFF-206: the bundled tmux is gone for a moment while the app replaces itself
+        let gone = std::process::Command::new("/nonexistent/offdesk/tmux").output();
+        assert!(panes_from_tmux(gone).is_err());
+        let refused = std::process::Command::new("sh").args(["-c", "echo no server >&2; exit 1"]).output();
+        assert!(panes_from_tmux(refused).unwrap_err().contains("no server"));
+        let empty = std::process::Command::new("true").output();
+        assert_eq!(panes_from_tmux(empty), Ok(HashMap::new()));
+    }
+
     #[test]
     fn parse_pane_info_reads_the_window_activity_in_ms() {
         let panes = parse_pane_info(
@@ -4581,6 +4624,7 @@ mod tests {
     fn hibernate_terminal_is_idempotent_for_hibernated_and_rejects_unknown() {
         let pty = PtyManager {
             codex_titles: Default::default(),
+            last_messages: Default::default(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
             resume_commands: Mutex::new(HashMap::new()),

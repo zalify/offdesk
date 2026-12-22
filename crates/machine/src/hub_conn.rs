@@ -409,6 +409,7 @@ impl HubConnection {
                 attention: None,
                 opened_by: None,
                 last_activity_ms: None,
+                last_message_ms: None,
                 custom_title: None,
                 reachable: true,
             })
@@ -553,6 +554,8 @@ impl HubConnection {
                 std::collections::HashMap::new();
             let mut last_sent_activity: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
+            let mut last_sent_message: std::collections::HashMap<String, i64> =
+                std::collections::HashMap::new();
             let mut last_screen_cache: std::collections::HashMap<
                 String,
                 (Option<i64>, Option<String>, crate::pty::ScreenRead),
@@ -561,19 +564,23 @@ impl HubConnection {
                 interval.tick().await;
                 let poll_pty = pty_for_titles.clone();
                 let screen_cache_snapshot = last_screen_cache.clone();
-                let (pane_infos, screens, agents, transcript_mtimes) = match tokio::task::spawn_blocking(move || {
-                    let panes = poll_pty.pane_infos();
+                let polled = tokio::task::spawn_blocking(move || {
+                    let panes = poll_pty.try_pane_infos()?;
                     let screens =
                         poll_pty.terminal_screens_incremental(&panes, &screen_cache_snapshot);
-                    let (agents, transcript_mtimes) =
+                    let (agents, transcript_mtimes, last_messages) =
                         poll_pty.terminal_agents_and_transcript_mtimes(&panes);
-                    (panes, screens, agents, transcript_mtimes)
+                    Ok::<_, String>((panes, screens, agents, transcript_mtimes, last_messages))
                 })
                 .await
-                {
-                    Ok(panes) => panes,
+                .map_err(|error| error.to_string())
+                .and_then(|polled| polled);
+                // Report nothing when the panes couldn't be read: "no agent" for every
+                // terminal would end all their runs (OFF-206)
+                let (pane_infos, screens, agents, transcript_mtimes, last_messages) = match polled {
+                    Ok(polled) => polled,
                     Err(error) => {
-                        tracing::warn!("terminal metadata poll failed: {error}");
+                        tracing::warn!("terminal metadata poll failed, reporting nothing: {error}");
                         continue;
                     }
                 };
@@ -586,6 +593,7 @@ impl HubConnection {
                 last_sent_agent.retain(|id, _| terminal_ids.contains(id));
                 agy_status.retain(|id, _| terminal_ids.contains(id));
                 last_sent_activity.retain(|id, _| terminal_ids.contains(id));
+                last_sent_message.retain(|id, _| terminal_ids.contains(id));
                 last_screen_cache.retain(|id, _| terminal_ids.contains(id));
                 for (tid, read) in &screens {
                     let pane = pane_infos.get(tid);
@@ -703,6 +711,23 @@ impl HubConnection {
                             return;
                         }
                         last_sent_activity.insert(terminal_id.clone(), at_ms);
+                    }
+                    if let Some(at_ms) = last_message_to_report(
+                        last_sent_message.get(&terminal_id).copied(),
+                        last_messages.get(&terminal_id).copied(),
+                        now_ms,
+                    ) {
+                        if send_tx_for_titles
+                            .send(OutboundHubMessage::Json(MachineToHub::TerminalLastMessage {
+                                terminal_id: terminal_id.clone(),
+                                at_ms,
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        last_sent_message.insert(terminal_id.clone(), at_ms);
                     }
                     let title_update = match pane_info.and_then(|info| info.title.as_ref()) {
                         Some(title) => Some((title.clone(), TerminalTitleSource::Osc)),
@@ -2261,6 +2286,19 @@ fn activity_to_report(last_sent: Option<i64>, current: Option<i64>) -> Option<i6
     }
 }
 
+/// The last message time to report for a terminal, if any: the first one seen and any new
+/// one, but a conversation in full flow only every `TERMINAL_ACTIVITY_STEP_MS` (the hub
+/// writes each to SQLite). Its final message is reported once that long has passed.
+fn last_message_to_report(last_sent: Option<i64>, current: Option<i64>, now_ms: i64) -> Option<i64> {
+    let current = current?;
+    let step = offdesk_protocol::TERMINAL_ACTIVITY_STEP_MS;
+    match last_sent {
+        Some(last) if current <= last => None,
+        Some(last) if current - last < step && now_ms - current < step => None,
+        _ => Some(current),
+    }
+}
+
 fn prepare_composer(message: &offdesk_protocol::ComposerMessage) -> Result<String, String> {
     use std::io::Write;
     message.validate()?;
@@ -2871,6 +2909,22 @@ mod tests {
         assert_eq!(terminal_activity(last, Some(1_900_000), None, None, 2_000_000), Some(1_900_000));
         assert_eq!(terminal_activity(last, Some(1_200_000), None, Some(1_500_000), 2_000_000), Some(1_500_000));
         assert_eq!(terminal_activity(last, None, None, None, 2_000_000), None);
+    }
+
+    #[test]
+    fn last_messages_are_reported_first_then_in_steps_and_settle() {
+        let now = 2_000_000;
+        assert_eq!(last_message_to_report(None, None, now), None);
+        // After a reconnect: however old, as it is
+        assert_eq!(last_message_to_report(None, Some(5_000), now), Some(5_000));
+        assert_eq!(last_message_to_report(Some(5_000), Some(5_000), now), None);
+        // A new message after a pause shows at once
+        assert_eq!(last_message_to_report(Some(5_000), Some(now), now), Some(now));
+        // Mid-conversation: held back, then sent as the last one once things go quiet
+        assert_eq!(last_message_to_report(Some(now - 10_000), Some(now), now), None);
+        assert_eq!(last_message_to_report(Some(now - 10_000), Some(now), now + 30_000), Some(now));
+        // A rewound conversation doesn't move back
+        assert_eq!(last_message_to_report(Some(now), Some(5_000), now), None);
     }
 
     #[test]
