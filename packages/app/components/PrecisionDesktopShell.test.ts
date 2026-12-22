@@ -870,8 +870,29 @@ describe("resolveScopedActiveThread", () => {
     );
 
     expect(html).toContain('data-testid="precision-agents-list"');
+    expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-testid="direct-ws-bot-alex"');
     expect(html).not.toContain('data-testid="agents-workbench-roster"');
+  });
+
+  it("falls back to Agent Workspace screen on Bots nav when the selected Agent has no threads yet", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          agents: [alexAgent],
+          renderAgentWorkspace: ({ agent }) =>
+            createElement("div", { "data-testid": `direct-ws-${agent.id}` }, agent.name),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="direct-ws-bot-alex"');
+    expect(html).not.toContain('data-testid="precision-chat-split"');
   });
 
   it("resolveStableActiveThread holds lastResolvedThread instead of jumping to threads[0] on transient absence", () => {

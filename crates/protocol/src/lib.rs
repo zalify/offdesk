@@ -13,6 +13,7 @@ pub mod managed;
 pub mod orchestration;
 pub mod preview;
 pub mod prompt_queue;
+pub mod release;
 pub mod semver;
 pub mod service;
 pub mod task_ref;
@@ -1621,10 +1622,32 @@ pub const CLAUDE_HOOK_EVENTS: [&str; 8] = [
 
 /// A path as one shell word: bare when it's only safe characters, else single-quoted.
 pub fn shell_word(path: &str) -> String {
+    if cfg!(windows) {
+        return windows_hook_word(path);
+    }
+    posix_shell_word(path)
+}
+
+fn posix_shell_word(path: &str) -> String {
     if !path.is_empty() && path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
         path.to_string()
     } else {
         format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+/// A Windows path as a hook command's program. Agents run hooks through Git
+/// Bash, cmd.exe or PowerShell: with forward slashes a plain path means the
+/// same to all three; one with a space is double-quoted, which bash and cmd
+/// read (`"C:/Users/Jo Doe/…/offdesk.exe"`).
+fn windows_hook_word(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    if !path.is_empty() && path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:".contains(c)) {
+        path
+    } else if !path.contains(['"', '%', '$', '`', '!']) {
+        format!("\"{path}\"")
+    } else {
+        posix_shell_word(&path)
     }
 }
 
@@ -5540,6 +5563,21 @@ pub fn config_dir() -> std::path::PathBuf {
 #[cfg(test)]
 mod login_command_tests {
     use super::*;
+
+    #[test]
+    fn hook_words_for_windows_shells() {
+        assert_eq!(
+            windows_hook_word(r"C:\Users\a\AppData\Local\offdesk\bin\offdesk.exe"),
+            "C:/Users/a/AppData/Local/offdesk/bin/offdesk.exe"
+        );
+        assert_eq!(
+            windows_hook_word(r"C:\Users\Jo Doe\offdesk.exe"),
+            "\"C:/Users/Jo Doe/offdesk.exe\""
+        );
+        assert!(is_offdesk_claude_hook(&serde_json::json!({
+            "command": format!("{} hook claude Stop", windows_hook_word(r"C:\x\offdesk.exe"))
+        })));
+    }
 
     fn login() -> AgentBrowserCommand {
         AgentBrowserCommand::Login {

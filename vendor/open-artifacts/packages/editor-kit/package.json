@@ -1,0 +1,26 @@
+{
+  "name": "@openartifactsai/editor-kit",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "What every artifact editor shares: collaboration (comments, presence, history), roles and host session, Shell chrome reports, find, recovery stashes, line merge, announcements, chrome primitives and design-system loading.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.ts",
+    "./language": "./src/language.ts",
+    "./video-shrink": "./src/video-shrink/index.ts",
+    "./video-shrink/notice": "./src/VideoShrinkNotice.tsx",
+    "./video-codecs": "./src/video-codecs/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
+    "@openartifactsai/design-system-core": "0.34.0",
+    "@openartifactsai/motion-core": "0.34.0",
+    "@openartifactsai/runtime": "0.34.0",
+    "@openartifactsai/ui": "0.34.0",
+    "clsx": "^2.1.1",
+    "mediabunny": "1.63.0"
+  },
+  "license": "Apache-2.0"
+}

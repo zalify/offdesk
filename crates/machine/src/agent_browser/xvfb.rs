@@ -90,11 +90,17 @@ pub fn find_xvfb() -> Option<PathBuf> {
     find_xvfb_in(std::env::var_os("PATH"))
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// The Xauthority file Xvfb is started with, inside the agent-browser dir.
@@ -136,13 +142,15 @@ fn random_cookie() -> Result<[u8; 16], String> {
 
 fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     file.write_all(content)
 }
 
@@ -244,7 +252,8 @@ impl Xvfb {
     }
 }
 
-#[cfg(test)]
+// POSIX shells, modes and fake binaries throughout
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

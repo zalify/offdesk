@@ -1,0 +1,28 @@
+/* The dots beside a picture, a code block or a panel (BlockDots.tsx), drawn as the table's handle is. */
+.block-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0;
+  background: transparent;
+  cursor: grab;
+  user-select: none;
+  transition: background-color 100ms ease;
+}
+
+.block-dots::after {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 12px;
+  background-image: radial-gradient(var(--table-grip-dots) 0.75px, transparent 0.85px);
+  background-size: 4px 4px;
+}
+
+.block-dots:is(:hover, [data-dragging]) {
+  background: var(--table-handle-hover);
+}

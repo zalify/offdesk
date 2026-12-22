@@ -41,3 +41,7 @@ trash = "5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# AF_UNIX sockets on Windows 10 1803+: the pty-daemon and the agent socket
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"

@@ -80,9 +80,11 @@ Questions, setups that did not work, things you want it to do:
 | **iPhone / iPad** | [Join TestFlight](https://testflight.apple.com/join/rV4ktaGv) | Use the App for encrypted pairing; a browser can use the Hub sign-in link. |
 | **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`; [`/apk/universal`](https://offdesk.so/apk/universal) if unsure. |
 | **Hub, node, CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux and macOS, x64 and arm64. For a NAS, a VPS, anything without a screen. |
+| **Hub, node, CLI on Windows** | `irm https://offdesk.so/install.ps1 \| iex` | Windows 10 1809+ and 11, in PowerShell, no WSL. See [docs/windows.md](docs/windows.md). |
 
-Every link follows the newest release of that kind. Windows is a desktop client;
-Linux can also host a Hub with tmux installed separately.
+Every link follows the newest release of that kind. The Windows and Linux desktop
+apps are clients; a Windows PC hosts a Hub with the PowerShell line above, and
+Linux with the install script (tmux installed separately).
 
 ## Documentation
 
@@ -126,9 +128,16 @@ somewhere else, like the phone.
 curl -fsSL https://offdesk.so/install | sh
 ```
 
+On Windows, in PowerShell ([docs/windows.md](docs/windows.md)):
+
+```powershell
+irm https://offdesk.so/install.ps1 | iex
+```
+
 That one line installs the three binaries — the **hub**, the **offdesk-node**
 agent, and the **CLI** — into `~/.local/bin` for Linux and macOS on x64 and
-arm64, then starts the hub as a service that runs at login and restarts if it
+arm64 (`%LOCALAPPDATA%\offdesk\bin` on Windows, where the services are logon
+tasks in Task Scheduler), then starts the hub as a service that runs at login and restarts if it
 stops, registers this machine with it, and prints a link that signs you in:
 
 ```

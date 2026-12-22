@@ -1657,6 +1657,7 @@ export function eventsWsUrl(deviceId?: string, afterSeq?: number): string {
 
 
 export function getBaseUrl(): string { return _baseUrl; }
+export function getAuthToken(): string | null { return _token; }
 
 // E2EE device management; requests follow the current encrypted/direct transport.
 export interface SecureDevice {

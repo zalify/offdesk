@@ -1,0 +1,12 @@
+{
+  "name": "@openartifactsai/wasm-motion",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Motion pixel work compiled from crates/open-artifacts-motion to WebAssembly (generated/, built by scripts/build-wasm.mjs): GIF quantizing and encoding, MOV (QuickTime Animation) writing, and the flash analysis.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {},
+  "license": "Apache-2.0"
+}

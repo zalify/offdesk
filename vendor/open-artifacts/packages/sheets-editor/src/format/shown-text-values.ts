@@ -1,0 +1,1 @@
+export const MAX_SIGNIFICANT_DIGITS = 15;

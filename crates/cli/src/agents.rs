@@ -7,7 +7,10 @@
 //! exits 0.
 
 use std::io::{IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use uds_windows::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -261,12 +264,19 @@ pub fn hook(agent: &str, event: &str, args: &[String], preferred_name: Option<&s
             let _ = report(Some(run_agent), "hooks", signal);
         }
         if let Some((program, program_args)) = chained.split_first() {
-            use std::os::unix::process::CommandExt;
+            let mut command = std::process::Command::new(program);
+            command.args(program_args).arg(payload);
             // Replaces this process; if it can't run, there's nothing to report
-            let _ = std::process::Command::new(program)
-                .args(program_args)
-                .arg(payload)
-                .exec();
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let _ = command.exec();
+            }
+            // Windows can't replace a process: run it and pass on its exit code
+            #[cfg(not(unix))]
+            if let Ok(status) = command.status() {
+                std::process::exit(status.code().unwrap_or(0));
+            }
         }
         return;
     }
@@ -995,6 +1005,7 @@ mod tests {
     /// Regression: Offdesk's native terminals have no tmux, so a hook that needed `$TMUX_PANE`
     /// reported nothing there (every Bot's `run_reporting` stayed false). It names its
     /// terminal from `$OFFDESK_TERMINAL_ID` instead.
+    #[cfg(unix)]
     #[test]
     fn a_hook_in_a_terminal_without_tmux_reports_its_terminal_id() {
         use std::io::Read;

@@ -22,11 +22,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const BINARY = /^offdesk(-hub|-node)?-(darwin|linux)-(arm64|x64)$/;
+export const BINARY = /^offdesk(-hub|-node)?-(?:(darwin|linux)-(arm64|x64)|windows-x64\.exe)$/;
 /** The binaries the Hub installs; a manifest without them is no use to it. */
-const REQUIRED = ["offdesk-hub", "offdesk-node"].flatMap((name) =>
-  ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"].map((target) => `${name}-${target}`),
-);
+const REQUIRED = ["offdesk-hub", "offdesk-node"].flatMap((name) => [
+  ...["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"].map((target) => `${name}-${target}`),
+  `${name}-windows-x64.exe`,
+]);
 
 export function binaryManifest({ version, directory, privateKey }) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Not a release version: ${version}`);

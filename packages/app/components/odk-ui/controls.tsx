@@ -268,4 +268,32 @@ export function FileInput({
   );
 }
 
+export interface HiddenImeTextareaProps
+  extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  textareaRef?: React.Ref<HTMLTextAreaElement>;
+}
+
+/**
+ * Hidden 1x1 IME/keyboard capture primitive for remote canvas surfaces
+ * (such as the live Agent Browser stream) so screens never emit raw `<textarea>` tags.
+ */
+export function HiddenImeTextarea({
+  textareaRef,
+  className,
+  style,
+  ...props
+}: HiddenImeTextareaProps): React.ReactElement {
+  return (
+    <textarea
+      ref={textareaRef}
+      className={cn(
+        "pointer-events-none absolute left-0 top-0 h-px w-px resize-none overflow-hidden border-0 p-0 opacity-0",
+        className,
+      )}
+      style={style}
+      {...props}
+    />
+  );
+}
+
 export { buttonVariants };

@@ -1,0 +1,24 @@
+{
+  "slug": "slides",
+  "name": "Slides",
+  "title": "Slides (presentation deck)",
+  "description": "Presentation decks as local files: project/deck.json holds the title, slide order, outline, guides and typefaces, and each slide is an HTML file on a 16:9, 4:3, portrait, square, A4, Letter or custom canvas up to 3:1. Slides share project/deck.css or use inline styles, with native editable charts (<x-chart>), structured diagrams, UnicodeMath formulas, merged table cells, polygon clips, code frames (project/scene.js), live artifact embeds and slide audio. Edited in a local page with a slide rail, Canvas overview, Properties/Theme/Animate/Layers panels, rulers and guides, rich speaker notes, resumable imports of PowerPoint decks with reusable layouts and of PDFs as page images, timed builds and 12 transition styles, and a full-screen presenter. Pinch over floating tools to zoom. When another person has the deck open, People here lets viewers follow each other. Download beside Present (and Share > Export) exports PDF, editable PowerPoint with timed builds, HTML with slide ranges and styled transitions, or PNG. Can install a design system.",
+  "summary": "A presentation deck: flexible-ratio slides with charts, diagrams, animations, speaker notes, PowerPoint/PDF import and a presenter.",
+  "artifactTitle": "Untitled deck",
+  "category": "Presentations",
+  "version": "0.1.0",
+  "skill": "SKILL.md",
+  "intents": ["slides", "deck", "presentation", "pitch deck", "talk"],
+  "when": "The person wants a slide deck: a presentation, pitch deck, report or review deck, lecture or training slides, or a talk with speaker notes, as an editable deck they can view, rearrange, retype and present, or wants to change a folder that holds project/deck.json.",
+  "detect": ["project/deck.json"],
+  "media": ["image", "transcript", "video"],
+  "titleFrom": "project/deck.json#/title",
+  "entry": {
+    "start": { "command": "node", "args": ["scripts/cli.mjs", "serve", "--type", "slides"] },
+    "open": true,
+    "share": true,
+    "actions": true
+  },
+  "engines": { "openArtifacts": ">=1" },
+  "openArtifacts": { "style": "project", "projectDir": "project", "store": null, "comments": true, "exports": ["pdf", "pptx", "html", "png"], "uses": ["design-system"] }
+}

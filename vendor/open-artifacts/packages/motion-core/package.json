@@ -1,0 +1,17 @@
+{
+  "name": "@openartifactsai/motion-core",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "The Motion type's model, free of DOM and React: the film store, scenes.json, names and limits, the play/film clock, by-hand records and their source rewriting, palettes, fonts, comment anchors, agent requests, the flash check and the project check.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./film-store": "./src/film-store.ts",
+    "./measure": "./src/measure/index.ts",
+    "./ink": "./src/ink.ts"
+  },
+  "dependencies": {
+    "@openartifactsai/wasm-motion": "0.34.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -57,8 +57,9 @@ App 安装后的名字是 **Offdesk Dev**，本文简称 Offdesk。命令行工�
 | **iPhone / iPad** | [加入 TestFlight](https://testflight.apple.com/join/rV4ktaGv) | 用 App 进行加密配对；浏览器可以使用 Hub 的登录链接。 |
 | **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`；不确定就选 [`/apk/universal`](https://offdesk.so/apk/universal)。 |
 | **Hub、node、CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux 和 macOS，x64 和 arm64。适用于 NAS、VPS 等任何没有屏幕的机器。 |
+| **Windows 上的 Hub、node、CLI** | `irm https://offdesk.so/install.ps1 \| iex` | Windows 10 1809 及以上和 Windows 11，在 PowerShell 里运行，不需要 WSL。见 [docs/windows.md](docs/windows.md)。 |
 
-每个链接都指向该类别的最新版本。Windows 只是桌面客户端；Linux 另行安装 tmux 后也可以运行 Hub。
+每个链接都指向该类别的最新版本。Windows 和 Linux 的桌面端只是客户端；Windows 电脑用上面的 PowerShell 命令运行 Hub，Linux 用安装脚本（另装 tmux）。
 
 ## 文档
 
@@ -87,7 +88,13 @@ App 安装后的名字是 **Offdesk Dev**，本文简称 Offdesk。命令行工�
 curl -fsSL https://offdesk.so/install | sh
 ```
 
-这一行命令会把三个二进制——**hub**、**offdesk-node** agent 和 **CLI**——安装到 `~/.local/bin`（支持 x64 和 arm64 上的 Linux 与 macOS），然后把 Hub 作为登录时启动、退出后自动重启的服务运行起来，把本机注册到 Hub，并打印一个可以直接登录的链接：
+Windows 上在 PowerShell 里运行（详见 [docs/windows.md](docs/windows.md)）：
+
+```powershell
+irm https://offdesk.so/install.ps1 | iex
+```
+
+这一行命令会把三个二进制——**hub**、**offdesk-node** agent 和 **CLI**——安装到 `~/.local/bin`（支持 x64 和 arm64 上的 Linux 与 macOS；Windows 上是 `%LOCALAPPDATA%\offdesk\bin`，服务是任务计划程序里的登录任务），然后把 Hub 作为登录时启动、退出后自动重启的服务运行起来，把本机注册到 Hub，并打印一个可以直接登录的链接：
 
 ```
   offdesk is running at http://192.168.1.10:4317

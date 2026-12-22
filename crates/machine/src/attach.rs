@@ -378,7 +378,7 @@ fn run_attach_task(
     events_tx: mpsc::Sender<AttachEvent>,
     mut command_rx: mpsc::Receiver<AttachCommand>,
 ) {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if crate::pty::use_native_pty_backend() {
         run_native_attach_task(attach_id, session_id, cols, rows, events_tx, command_rx);
         return;
@@ -484,7 +484,7 @@ fn run_attach_task(
     let _ = reader_handle.join();
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn run_native_attach_task(
     _attach_id: String,
     session_id: String,

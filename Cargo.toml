@@ -11,7 +11,7 @@ resolver = "2"
 # desktop-vX.Y.Z), the phone apps' is "version" in tauri.android.conf.json and
 # tauri.ios.conf.json there (tagged mobile-vX.Y.Z); see docs/releasing.md.
 [workspace.package]
-version = "2026.1222.0"
+version = "2026.1222.1"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

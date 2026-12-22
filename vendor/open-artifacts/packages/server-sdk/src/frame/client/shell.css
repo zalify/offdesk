@@ -1,0 +1,52 @@
+:root {
+  color-scheme: light dark;
+  --bg: #faf9f5;
+  --fg: #1f1e1b;
+  --muted: #6b6860;
+  --card: #ffffff;
+  --line: rgba(31, 30, 27, 0.14);
+  --accent: #c96442;
+  --accent-fg: #ffffff;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1f1e1b;
+    --fg: #f0eee6;
+    --muted: #a8a59c;
+    --card: #2a2925;
+    --line: rgba(240, 238, 230, 0.16);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); }
+#stage { position: fixed; inset: 0; }
+#stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: transparent; }
+#stage iframe[data-page-ring] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.problem-card .row { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; align-items: center; }
+.problem-card button {
+  font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px;
+  cursor: pointer;
+}
+.problem-card button:hover { background: rgba(127, 127, 127, 0.12); }
+.problem-card button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.problem-card button.primary:hover { filter: brightness(1.05); }
+.problem-card button:disabled { opacity: 0.5; cursor: default; }
+.problem { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 88%, transparent); }
+.problem[hidden] { display: none; }
+.problem-card { max-width: 440px; margin: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); }
+.problem-card h2 { margin: 0 0 6px; font-size: 17px; }
+.problem-card p { margin: 0 0 12px; color: var(--muted); }
+.note { font-size: 12px; }
+.toast {
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; background: var(--fg); color: var(--bg);
+  padding: 8px 14px; border-radius: 10px; box-shadow: var(--shadow); max-width: calc(100vw - 32px);
+}
+.toast[hidden] { display: none; }
+/* A page's model call waits on the person, and no Shell shows this artifact: where to allow it. */
+.sample-ask {
+  position: fixed; top: 8px; right: 8px; z-index: 35; padding: 3px 10px; border-radius: 999px; font-size: 12px;
+  background: var(--card); color: var(--fg); border: 1px solid var(--line); box-shadow: var(--shadow); text-decoration: none;
+}
+.sample-ask:hover { border-color: var(--accent); color: var(--accent); }

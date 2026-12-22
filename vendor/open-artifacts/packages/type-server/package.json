@@ -1,0 +1,32 @@
+{
+  "name": "@openartifactsai/type-server",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Local type server and command line of the Design, Design System, Slides, Whiteboard, Data, Docs, Sheets and Motion artifact types.",
+  "bin": {
+    "open-artifacts-type-server": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./archive": "./src/archive.ts"
+  },
+  "dependencies": {
+    "@openartifactsai/protocol": "0.34.0",
+    "@openartifactsai/server-sdk": "0.34.0",
+    "@openartifactsai/runtime": "0.34.0",
+    "@openartifactsai/design-core": "0.34.0",
+    "@openartifactsai/design-system-core": "0.34.0",
+    "@openartifactsai/slides-core": "0.34.0",
+    "@openartifactsai/whiteboard-core": "0.34.0",
+    "@openartifactsai/data-core": "0.34.0",
+    "@openartifactsai/docs-core": "0.34.0",
+    "@openartifactsai/sheets-core": "0.34.0",
+    "@openartifactsai/wasm-sheets": "0.34.0",
+    "@openartifactsai/motion-core": "0.34.0",
+    "@openartifactsai/motion-stage": "0.34.0",
+    "acorn": "8.19.0",
+    "pdfjs-dist": "6.4.299"
+  },
+  "license": "Apache-2.0"
+}

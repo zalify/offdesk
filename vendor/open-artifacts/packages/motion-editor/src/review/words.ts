@@ -1,0 +1,22 @@
+import { uiText } from '../i18n/labels.ts';
+export const REVIEW_TOOLS = uiText('Review tools');
+export const COPY_MOMENT_LINK = uiText('Copy link to this moment');
+export const SAVE_FRAME = uiText('Save this frame');
+export const FRAME_SAVED = uiText('Frame saved');
+export const SAVING_FRAME = uiText('Saving this frame\u2026');
+export const FRAME_NOT_SAVED = uiText('Couldn\u2019t save this frame. Try again.');
+export const SHOW_TIMECODE = uiText('Show timecode');
+export const SHOW_SAFE_ZONES = uiText('Show safe zones');
+export const SAFE_ZONES_SOCIAL = uiText('For TikTok, Reels, and Shorts');
+export const SAFE_ZONES_GRID = uiText('The crop of Instagram\u2019s profile grid');
+export const SAFE_ZONES_TV = uiText('Title safe 90%, action safe 93%');
+/** The file a saved frame goes to when the film has no title. */
+export const FRAME_FILE_FALLBACK = 'motion';
+export const loopSpan = (from: string, to: string): string => uiText('Loop {0}\u2013{1}', from, to);
+export const loopingSpan = (from: string, to: string): string => uiText('Looping {0}\u2013{1}', from, to);
+export const stoppedLooping = (from: string, to: string): string => uiText('Stopped looping {0}\u2013{1}', from, to);
+export const WATCH = uiText('Watch');
+export const WATCH_TIP = uiText('Watch without the editing tools');
+export const EDIT = uiText('Edit');
+export const EDITING_TOOLS_HIDDEN = uiText('Editing tools hidden');
+export const EDITING_TOOLS_SHOWN = uiText('Editing tools shown');

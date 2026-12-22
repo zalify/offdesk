@@ -244,9 +244,10 @@ const manifest = (tag, v = "0.57.0") => {
   };
 };
 
-test("a Hub release holds the three binaries for four platforms, their signed manifest, and nothing of the apps", () => {
-  assert.equal(hubAssets().length, 13);
+test("a Hub release holds the three binaries for five platforms, their signed manifest, and nothing of the apps", () => {
+  assert.equal(hubAssets().length, 16);
   assert.ok(hubAssets().includes("offdesk-hub-darwin-arm64"));
+  assert.ok(hubAssets().includes("offdesk-node-windows-x64.exe"));
   assert.ok(hubAssets().includes("offdesk-binaries.json"));
   assert.deepEqual(assetProblems(parseTag("v0.57.0"), hubAssets(), null, repo), []);
 

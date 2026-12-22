@@ -1,0 +1,63 @@
+@import "../chart-frame/frame.css";
+@source "./";
+
+html,
+body,
+#interactive {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+}
+
+#interactive {
+  overflow: auto;
+}
+
+.interactive-root {
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+}
+
+/* Plain controls take the page's type and colors, and show where the caret is. */
+.interactive-root :is(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+
+.interactive-root :is(button, input, select, textarea):focus-visible {
+  outline: none;
+  box-shadow: var(--ui-focus-shadow);
+}
+
+.interactive-root :is(button, input, select, textarea):disabled {
+  opacity: 0.5;
+}
+
+.interactive-root svg {
+  max-width: 100%;
+}
+
+/* A cell the code shows with <Cell>: pressed, the page shows it in the formula bar. */
+.interactive-root .interactive-cell {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  border-radius: 4px;
+  margin: -1px -3px;
+  padding: 1px 3px;
+}
+
+.interactive-root .interactive-cell:hover {
+  background: var(--ui-fill-ghost-hover);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.interactive-root .interactive-cell:focus-visible {
+  outline: 2px solid var(--ui-fill-accent);
+  box-shadow: none;
+}

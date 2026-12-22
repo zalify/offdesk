@@ -196,21 +196,26 @@ pub fn read_cache(path: &Path) -> Option<Cache> {
 /// Writes the cache atomically, readable by this person only.
 pub fn write_cache(path: &Path, cache: &Cache) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = path.parent().ok_or_else(|| std::io::Error::other("no cache directory"))?;
     std::fs::create_dir_all(dir)?;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("dossier"),
         std::process::id()
     ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
     file.write_all(serde_json::to_string(cache).map_err(std::io::Error::other)?.as_bytes())?;
     file.sync_all()?;
     drop(file);
@@ -937,6 +942,7 @@ mod tests {
         assert_eq!(dossier_diff(old, old), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_cache_file_round_trips_and_is_private() {
         use std::os::unix::fs::PermissionsExt;

@@ -41,6 +41,18 @@ offdesk artifact share <id>            # create a live public /s/... link (only 
 - Supports `.html`/`.htm`, `.svg`, and `.mmd`/`.mermaid` (auto-detected or via `--type html|svg|mermaid`); automatically tagged `#artifact`.
 - **One deliverable = one doc.** Every doc is also uploaded to the user's Offdesk docs list, and a push or write under a *new* title makes a *new* doc there. To rename, extend, or turn a note you already wrote into an artifact (e.g. a plan that now gets a wireframe), update the same id: `offdesk artifact push ./plan.html --id <id> --title "Plan & wireframe"` or `offdesk note edit <id> --title "…"`. Never re-create it under a changed title.
 
+### 1b. Rich Editable Open Artifacts (Slides, UI Design, Design System, Whiteboard, Sheets, Data Dashboard, Docs, Motion) → `offdesk artifact oa`
+When the user asks for an editable **slide deck (`slides`)**, **UI design (`design`)**, **design system (`design-system`)**, **whiteboard (`whiteboard`)**, **spreadsheet (`sheets`)**, **data dashboard (`data`)**, **rich document (`docs`)**, **motion animation (`motion`)**, or **interactive page (`page`)**, use Offdesk's built-in Open Artifacts engine:
+```bash
+offdesk artifact oa create --type slides --title "Q3 Pitch Deck" [--dir ./my-deck]
+offdesk artifact oa ls [--type slides]
+offdesk artifact oa pull <oa_id> ./my-deck       # inspect/edit files locally
+offdesk artifact oa push <oa_id> ./my-deck       # live-reloads open editor in Offdesk
+offdesk artifact oa write <oa_id> project/slides/s1.html --file ./s1.html
+offdesk artifact oa comments <oa_id>             # read user comments left on the artifact
+```
+- Always include the returned `odk://open-artifact/<oa_id>` link in your chat reply so Offdesk renders a clickable card that opens the full interactive editor side-by-side in chat.
+
 ### 2. Actionable tasks & follow-ups → `offdesk todo`
 Use `offdesk todo` for personal tasks, reminders, and follow-up action items discovered during work (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, and `!1` high / `!2` med / `!3` low):
 ```bash

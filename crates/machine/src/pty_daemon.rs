@@ -17,7 +17,7 @@
 //! - Screen capture (`CaptureScreen`) reads `screen.contents()` from memory in
 //!   microseconds (zero `tmux capture-pane` subprocesses).
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod unix_impl {
     use alacritty_terminal::event::{Event as AlacEvent, EventListener};
     use alacritty_terminal::grid::Dimensions;
@@ -31,8 +31,14 @@ mod unix_impl {
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
     use std::io::{Read, Write};
+    // Windows 10 1803+ has AF_UNIX sockets too: the daemon speaks the same
+    // protocol over a socket file in the user's profile on every platform.
+    #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
+    #[cfg(windows)]
+    use uds_windows::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering};
@@ -941,7 +947,7 @@ mod unix_impl {
             }
             for pid in survivors {
                 if is_pid_alive(pid) {
-                    send_signal(pid, libc::SIGKILL);
+                    send_signal(pid, Sig::Kill);
                 }
             }
             if let Ok(mut child) = self.child.lock() {
@@ -981,7 +987,86 @@ mod unix_impl {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Windows has no foreground process group: the newest process under the
+    /// shell, followed down (through `offdesk-node launch` and npm's `node
+    /// <script>`) to the last one, named without `.exe`; the shell when it
+    /// runs nothing. One process listing serves the calls of half a second.
+    #[cfg(windows)]
+    fn read_foreground_command(shell_pid: u32) -> Option<String> {
+        use std::time::Instant;
+        type Listing = Vec<(u32, Option<u32>, u64, String)>;
+        static CACHE: Mutex<Option<(Instant, Arc<Listing>)>> = Mutex::new(None);
+        let listing = {
+            let mut cache = CACHE.lock().ok()?;
+            match cache.as_ref() {
+                Some((at, listing)) if at.elapsed() < Duration::from_millis(500) => listing.clone(),
+                _ => {
+                    let mut system = sysinfo::System::new();
+                    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+                    let listing: Arc<Listing> = Arc::new(
+                        system
+                            .processes()
+                            .iter()
+                            .map(|(pid, p)| {
+                                (
+                                    pid.as_u32(),
+                                    p.parent().map(|pp| pp.as_u32()),
+                                    p.start_time(),
+                                    p.name().to_string_lossy().into_owned(),
+                                )
+                            })
+                            .collect(),
+                    );
+                    *cache = Some((Instant::now(), listing.clone()));
+                    listing
+                }
+            }
+        };
+        foreground_in(&listing, shell_pid)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn foreground_in(
+        listing: &[(u32, Option<u32>, u64, String)],
+        shell_pid: u32,
+    ) -> Option<String> {
+        let bare = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+        };
+        let newest_child = |of: u32| {
+            listing
+                .iter()
+                .filter(|(pid, parent, _, name)| {
+                    *parent == Some(of) && *pid != of && bare(name) != "conhost"
+                })
+                .max_by_key(|(_, _, started, _)| *started)
+        };
+        let mut name = bare(&listing.iter().find(|(p, ..)| *p == shell_pid)?.3);
+        let mut current = shell_pid;
+        // Through the launcher and wrappers only: an agent's own children
+        // (tools, MCP servers) are not the foreground
+        for _ in 0..8 {
+            let Some((pid, _, _, child)) = newest_child(current) else {
+                break;
+            };
+            name = bare(child);
+            current = *pid;
+            let wrapper = match name.as_str() {
+                "offdesk-node" | "cmd" => true,
+                // npm's codex starts its native binary under node
+                "node" => newest_child(current)
+                    .is_some_and(|(.., grandchild)| matches!(bare(grandchild).as_str(), "codex" | "claude")),
+                _ => false,
+            };
+            if !wrapper {
+                break;
+            }
+        }
+        (!name.is_empty()).then_some(name)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn read_foreground_command(_shell_pid: u32) -> Option<String> {
         None
     }
@@ -1617,14 +1702,34 @@ mod unix_impl {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // Detach into its own session so restarting offdesk-node never kills the daemon.
+        #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
                 libc::setsid();
                 Ok(())
             });
         }
+        #[cfg(unix)]
         cmd.spawn()
             .map_err(|e| format!("spawn pty-daemon failed: {}", e))?;
+        // Windows: no console of its own, its own process group, and out of
+        // the job object a scheduled task runs the node in, so stopping or
+        // updating the node never takes the terminals down. A job that
+        // forbids breaking away refuses the spawn: retry inside it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+            cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+            if cmd.spawn().is_err() {
+                cmd.creation_flags(flags);
+                cmd.spawn()
+                    .map_err(|e| format!("spawn pty-daemon failed: {}", e))?;
+            }
+        }
 
         for _ in 0..40 {
             std::thread::sleep(Duration::from_millis(50));
@@ -1931,16 +2036,51 @@ mod unix_impl {
         }
     }
 
-    fn send_signal(pid: u32, sig: libc::c_int) {
+    /// The two signals the daemon sends. Windows has no SIGTERM for console
+    /// programs: closing the pseudo console (dropping the master) already
+    /// sends them CTRL_CLOSE_EVENT, so `Term` is a no-op there and `Kill`
+    /// terminates the process.
+    #[derive(Clone, Copy)]
+    enum Sig {
+        Term,
+        Kill,
+    }
+
+    #[cfg(unix)]
+    impl Sig {
+        fn raw(self) -> libc::c_int {
+            match self {
+                Sig::Term => libc::SIGTERM,
+                Sig::Kill => libc::SIGKILL,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn send_signal(pid: u32, sig: Sig) {
         if pid <= 1 {
             return;
         }
         unsafe {
-            libc::kill(pid as libc::pid_t, sig);
+            libc::kill(pid as libc::pid_t, sig.raw());
         }
     }
 
-    fn send_pgid_signal(pgid: u32, sig: libc::c_int) {
+    #[cfg(windows)]
+    fn send_signal(pid: u32, sig: Sig) {
+        if pid <= 4 || matches!(sig, Sig::Term) || pid == std::process::id() {
+            return;
+        }
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[target]), true);
+        if let Some(process) = system.process(target) {
+            process.kill();
+        }
+    }
+
+    #[cfg(unix)]
+    fn send_pgid_signal(pgid: u32, sig: Sig) {
         if pgid <= 1 {
             return;
         }
@@ -1949,9 +2089,13 @@ mod unix_impl {
             return;
         }
         unsafe {
-            libc::kill(-(pgid as libc::pid_t), sig);
+            libc::kill(-(pgid as libc::pid_t), sig.raw());
         }
     }
+
+    /// Windows has no process groups to signal; the per-pid pass covers it.
+    #[cfg(windows)]
+    fn send_pgid_signal(_pgid: u32, _sig: Sig) {}
 
     #[cfg(target_os = "linux")]
     fn parse_proc_stat_fields(stat: &str) -> Option<(char, Option<u32>, u32, u64)> {
@@ -2026,12 +2170,23 @@ mod unix_impl {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     fn is_pid_alive(pid: u32) -> bool {
         if pid <= 1 {
             return false;
         }
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    fn is_pid_alive(pid: u32) -> bool {
+        if pid <= 4 {
+            return false;
+        }
+        let target = sysinfo::Pid::from_u32(pid);
+        let mut system = sysinfo::System::new();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[target]), true);
+        system.process(target).is_some()
     }
 
     #[cfg(target_os = "linux")]
@@ -2224,12 +2379,12 @@ mod unix_impl {
     fn send_graceful_sigterm(shell_pid: Option<u32>, pids: &[u32]) {
         if let Some(spid) = shell_pid {
             if let Some(tpgid) = read_tpgid(spid) {
-                send_pgid_signal(tpgid, libc::SIGTERM);
+                send_pgid_signal(tpgid, Sig::Term);
             }
-            send_pgid_signal(spid, libc::SIGTERM);
+            send_pgid_signal(spid, Sig::Term);
         }
         for &pid in pids {
-            send_signal(pid, libc::SIGTERM);
+            send_signal(pid, Sig::Term);
         }
     }
 
@@ -2263,7 +2418,7 @@ mod unix_impl {
         }
         for pid in survivors {
             if is_pid_alive(pid) {
-                send_signal(pid, libc::SIGKILL);
+                send_signal(pid, Sig::Kill);
             }
         }
     }
@@ -2559,6 +2714,13 @@ mod unix_impl {
     }
 
     /// OS clock ticks per second (`USER_HZ`, typically 100 on Linux).
+    #[cfg(windows)]
+    pub fn cpu_ticks_per_second() -> u64 {
+        100
+    }
+
+    /// OS clock ticks per second (`USER_HZ`, typically 100 on Linux).
+    #[cfg(unix)]
     pub fn cpu_ticks_per_second() -> u64 {
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         if hz > 0 {
@@ -2591,6 +2753,31 @@ mod unix_impl {
         use std::sync::atomic::AtomicUsize;
 
         static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+        #[test]
+        fn windows_foreground_follows_launchers_not_tools() {
+            let p = |pid: u32, parent: u32, started: u64, name: &str| (pid, Some(parent), started, name.to_string());
+            let mut listing = vec![
+                (10, Some(1), 1, "pwsh.exe".to_string()),
+                p(11, 10, 1, "conhost.exe"),
+            ];
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("pwsh"));
+            // offdesk-node launch -> node <claude's cli.js> -> its MCP server
+            listing.push(p(12, 10, 2, "offdesk-node.exe"));
+            listing.push(p(13, 12, 3, "node.exe"));
+            listing.push(p(14, 13, 4, "node.exe"));
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("node"));
+            // claude.exe's own tool is not the foreground
+            listing.retain(|(pid, ..)| *pid < 13);
+            listing.push(p(13, 12, 3, "claude.exe"));
+            listing.push(p(14, 13, 4, "bash.exe"));
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("claude"));
+            // npm's codex: node -> codex.exe
+            listing.retain(|(pid, ..)| *pid < 13);
+            listing.push(p(13, 12, 3, "node.exe"));
+            listing.push(p(14, 13, 4, "codex.exe"));
+            assert_eq!(foreground_in(&listing, 10).as_deref(), Some("codex"));
+        }
 
         fn start_test_daemon() -> PathBuf {
             let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -3487,10 +3674,10 @@ SwapPss:           10000 kB
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use unix_impl::*;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub mod non_unix_stub {
     use std::path::{Path, PathBuf};
 
@@ -3582,5 +3769,5 @@ pub mod non_unix_stub {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub use non_unix_stub::*;

@@ -300,6 +300,37 @@ pub fn ui_ready<R: Runtime>(app: AppHandle<R>, version: String) -> Result<(), St
     inner.ready = true;
     Ok(())
 }
+fn bust_reload_url(current: &tauri::Url, cache_key: &str) -> tauri::Url {
+    let mut next = current.clone();
+    let pairs: Vec<(String, String)> = current
+        .query_pairs()
+        .filter(|(k, _)| k != "_ui_rev")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    {
+        let mut serializer = next.query_pairs_mut();
+        serializer.clear();
+        for (k, v) in pairs {
+            serializer.append_pair(&k, &v);
+        }
+        serializer.append_pair("_ui_rev", cache_key);
+    }
+    next
+}
+
+fn reload_webview_uncached<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    cache_key: &str,
+) -> Result<(), String> {
+    if let Ok(current) = window.url() {
+        let next = bust_reload_url(&current, cache_key);
+        if window.navigate(next).is_ok() {
+            return Ok(());
+        }
+    }
+    window.reload().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn ui_recover<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     let state = app.state::<RuntimeState>().inner().clone();
@@ -318,10 +349,8 @@ pub fn ui_recover<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     if needs_watchdog {
         spawn_boot_watchdog(app.clone(), state, next_generation);
     }
-    app.get_webview_window("main")
-        .ok_or("Missing main window")?
-        .reload()
-        .map_err(|e| e.to_string())
+    let window = app.get_webview_window("main").ok_or("Missing main window")?;
+    reload_webview_uncached(&window, &format!("recover-{next_generation}"))
 }
 
 struct FlagGuard(Arc<AtomicBool>);
@@ -353,56 +382,71 @@ pub async fn ui_apply<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
         return Ok(false);
     };
 
-    state.set_progress(Phase::Applying, Some(pending_version), 0, None);
+    state.set_progress(Phase::Applying, Some(pending_version.clone()), 0, None);
     state.emit_progress(&app);
 
-    let state_for_boot = state.clone();
-    let boot_res: Result<Option<(u64, bool)>, String> =
-        tauri::async_runtime::spawn_blocking(move || {
-            let mut inner = state_for_boot.inner.lock().map_err(|e| e.to_string())?;
-            let Some(store) = inner.store.as_mut() else {
-                return Ok(None);
-            };
-            if store.status().pending_version.is_none() {
-                return Ok(None);
-            }
-            let loaded = store.begin_boot()?;
-            inner.loaded = loaded;
-            inner.ready = false;
-            inner.error = None;
-            inner.phase = Phase::Idle;
-            inner.target_version = None;
-            inner.downloaded_bytes = 0;
-            inner.total_bytes = None;
-            inner.boot_generation = inner.boot_generation.wrapping_add(1);
-            Ok(Some((inner.boot_generation, inner.loaded.is_some())))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+    // Desktop shells restart cleanly instead of hot-reloading WKWebView in place:
+    // WKWebView on macOS can serve a cached `bundled` index.html across `window.reload()`,
+    // causing `ui_ready("bundled")` to mismatch the staged version and trigger a 45s
+    // watchdog rollback that leaves `highest_sequence` pinned to the rolled-back release.
+    // Keeping `pending` intact in `state.json` and calling `app.request_restart()` lets the
+    // new process run `store.begin_boot()` before the WebView exists, with a clean cache.
+    #[cfg(desktop)]
+    {
+        app.request_restart();
+        Ok(true)
+    }
 
-    match boot_res {
-        Ok(Some((boot_generation, needs_watchdog))) => {
-            state.emit_progress(&app);
-            if needs_watchdog {
-                spawn_boot_watchdog(app.clone(), state.clone(), boot_generation);
+    #[cfg(not(desktop))]
+    {
+        let state_for_boot = state.clone();
+        let boot_res: Result<Option<(u64, bool)>, String> =
+            tauri::async_runtime::spawn_blocking(move || {
+                let mut inner = state_for_boot.inner.lock().map_err(|e| e.to_string())?;
+                let Some(store) = inner.store.as_mut() else {
+                    return Ok(None);
+                };
+                if store.status().pending_version.is_none() {
+                    return Ok(None);
+                }
+                let loaded = store.begin_boot()?;
+                inner.loaded = loaded;
+                inner.ready = false;
+                inner.error = None;
+                inner.phase = Phase::Idle;
+                inner.target_version = None;
+                inner.downloaded_bytes = 0;
+                inner.total_bytes = None;
+                inner.boot_generation = inner.boot_generation.wrapping_add(1);
+                Ok(Some((inner.boot_generation, inner.loaded.is_some())))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+        match boot_res {
+            Ok(Some((boot_generation, needs_watchdog))) => {
+                state.emit_progress(&app);
+                if needs_watchdog {
+                    spawn_boot_watchdog(app.clone(), state.clone(), boot_generation);
+                }
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = reload_webview_uncached(&window, &pending_version);
+                }
+                Ok(true)
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.reload();
+            Ok(None) => {
+                state.set_progress(Phase::Idle, None, 0, None);
+                state.emit_progress(&app);
+                Ok(false)
             }
-            Ok(true)
-        }
-        Ok(None) => {
-            state.set_progress(Phase::Idle, None, 0, None);
-            state.emit_progress(&app);
-            Ok(false)
-        }
-        Err(error) => {
-            if let Ok(mut inner) = state.inner.lock() {
-                inner.error = Some(error.clone());
-                inner.phase = Phase::Error;
+            Err(error) => {
+                if let Ok(mut inner) = state.inner.lock() {
+                    inner.error = Some(error.clone());
+                    inner.phase = Phase::Error;
+                }
+                state.emit_progress(&app);
+                Err(error)
             }
-            state.emit_progress(&app);
-            Err(error)
         }
     }
 }
@@ -819,5 +863,20 @@ mod tests {
         inner.boot_generation = 2;
         assert!(!should_rollback_for_generation(&inner, 1));
         assert!(should_rollback_for_generation(&inner, 2));
+    }
+
+    #[test]
+    fn bust_reload_url_replaces_ui_rev_and_preserves_other_parts() {
+        let base = tauri::Url::parse("tauri://localhost/chat?tab=1#top").unwrap();
+        let busted = bust_reload_url(&base, "stable-123-1");
+        assert_eq!(
+            busted.as_str(),
+            "tauri://localhost/chat?tab=1&_ui_rev=stable-123-1#top"
+        );
+        let busted_again = bust_reload_url(&busted, "stable-456-1");
+        assert_eq!(
+            busted_again.as_str(),
+            "tauri://localhost/chat?tab=1&_ui_rev=stable-456-1#top"
+        );
     }
 }

@@ -1,0 +1,24 @@
+{
+  "slug": "design",
+  "name": "Design",
+  "title": "Design (canvas)",
+  "description": "A local canvas of live HTML artboards (screens, components, prototypes) arranged in named sections on pages. On large pages, click a preview to load that artboard first. Turn on Canvas FPS in the zoom menu to check redraws while panning and zooming. Draw and annotate, find and replace labels and text across pages, preview videos or search a running prototype. Format text on the floating toolbar and preview effects in Tweaks. Play a multi-screen prototype with shared state and edit each screen on its own artboard. Zoom and pan while it runs. Pinch over the toolbar to zoom just the canvas, even in comment mode. Area comments follow their location and describe the elements they cover. Can install a design system and use its tokens and components.",
+  "summary": "A canvas of live HTML artboards: screens, pages, components and prototypes.",
+  "artifactTitle": "Untitled design",
+  "category": "Design",
+  "version": "0.1.0",
+  "skill": "SKILL.md",
+  "intents": ["design", "mockup", "prototype", "ui", "landing page"],
+  "when": "The person wants UI screens, a web or landing page design, app mockups, component explorations with props and child content, diagrams, print pieces or a clickable prototype as an editable canvas they can view, rearrange and tweak.",
+  "detect": ["project/canvas.json"],
+  "media": ["image", "transcript"],
+  "titleFrom": "project/canvas.json#/title",
+  "entry": {
+    "start": { "command": "node", "args": ["scripts/cli.mjs", "serve", "--type", "design"] },
+    "open": true,
+    "share": true,
+    "actions": true
+  },
+  "engines": { "openArtifacts": ">=1" },
+  "openArtifacts": { "style": "project", "projectDir": "project", "store": null, "comments": true, "exports": ["png", "jpeg", "pdf", "html"], "uses": ["design-system"] }
+}

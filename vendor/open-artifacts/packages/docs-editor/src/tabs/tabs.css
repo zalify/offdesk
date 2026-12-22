@@ -1,0 +1,68 @@
+/* Keep the page centered in the whole column until the list actually needs some of the left margin. */
+[data-tabs-mode] {
+  padding-top: var(--doc-bar-height);
+}
+[data-tabs-mode="edge"]::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--doc-bar-height) - 1px) 0 auto;
+  height: 1px;
+  background: var(--doc-line);
+}
+[data-tabs-mode] .doc-scroll {
+  margin-left: var(--tabs-inset);
+}
+[data-tabs-mode] .doc-page {
+  max-width: var(--doc-page-width);
+  margin-left: max(0px, (100% - var(--doc-page-width) - var(--tabs-inset)) / 2);
+}
+
+[data-testid="tabs-place-row"] [role="switch"] {
+  width: 36px;
+  height: 20px;
+  &[data-checked] { background-color: var(--doc-accent); }
+  > span { width: 16px; height: 16px; }
+  &[data-checked] > span { translate: 16px; }
+}
+
+[data-tabs-list] {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--doc-fg) 18%, transparent) transparent;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 435;
+  button { cursor: pointer; }
+  [data-tab-name], [data-outline-name] {
+    overflow: hidden;
+    white-space: nowrap;
+    text-align: left;
+    min-width: 0;
+  }
+  [data-tab-menu] {
+    width: 0;
+    overflow: hidden;
+    opacity: 0;
+  }
+  [data-tab-line]:is(:hover, :focus-within, :has([data-popup-open])) [data-tab-menu] {
+    width: 24px;
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  [data-tabs-list] [data-tab-menu] { width: 24px; opacity: 1; }
+}
+[data-tabs-list="menu"] {
+  [data-tab-name], [data-outline-name] { text-overflow: ellipsis; }
+  [data-tab-line]:not(:hover, :focus-within, :has([data-popup-open])) [data-tab-row] { padding-right: 30px; }
+}
+[data-tabs-list]:not([data-tabs-list="menu"]) {
+  &[data-more-above] { --fade-top: 18px; }
+  &[data-more-below] { --fade-bottom: 18px; }
+  mask-image: linear-gradient(to bottom, transparent, black var(--fade-top, 0px), black calc(100% - var(--fade-bottom, 0px)), transparent);
+  [data-tab-name], [data-outline-name] {
+    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent 100%);
+  }
+  [data-tab-line][data-selected], [data-tab-line]:has([data-popup-open]) {
+    background-color: color-mix(in srgb, var(--doc-fg) 10%, transparent);
+  }
+}

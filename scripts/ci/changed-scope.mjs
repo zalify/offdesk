@@ -47,7 +47,7 @@ export function scopeFor(paths, eventName = 'pull_request', versionOnly = []) {
   // The release mirror script shares worker.js's rules, so its tests run with the site's.
   const site = paths.some(p => p.startsWith('site/') || p === '.github/workflows/site.yml' || p === '.github/workflows/ci.yml' || p.startsWith('scripts/ci/') || p.startsWith('scripts/mirror-release'));
   const runtime = paths.some(p => {
-    if (p === 'site/public/install' || p === 'site/install.test.mjs') return true;
+    if (p === 'site/public/install' || p === 'site/public/install.ps1' || p === 'site/install.test.mjs') return true;
     return !(p.startsWith('site/') || p.startsWith('docs/') || /^(README(?:\.[^/]+)?\.md|CHANGELOG(?:\.[^/]+)?\.md|LICENSE|COPYING)$/.test(p) || p === '.github/workflows/site.yml');
   });
   const android = runtime && (eventName !== 'pull_request' || paths.some(p => !versionOnly.includes(p) && needsAndroidCheck(p)));

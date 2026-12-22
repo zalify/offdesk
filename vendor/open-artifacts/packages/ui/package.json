@@ -1,0 +1,25 @@
+{
+  "name": "@openartifactsai/ui",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared editor UI kit: Base UI primitives styled with Tailwind CSS, lucide icons, light and dark themes.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./color": "./src/color.ts",
+    "./drag-cover": "./src/drag-cover.ts",
+    "./key-chord": "./src/key-chord.ts",
+    "./keys": "./src/keys.ts",
+    "./language": "./src/language.ts",
+    "./link-card": "./src/link-card.ts",
+    "./numbers": "./src/numbers.ts",
+    "./number-entry": "./src/number-entry.ts",
+    "./number-limits": "./src/number-limits.ts",
+    "./tab-strip": "./src/tab-strip.tsx",
+    "./text-area": "./src/text-area.ts",
+    "./textarea-arrows": "./src/textarea-arrows.ts",
+    "./styles.css": "./src/styles.css",
+    "./theme.css": "./src/theme.css"
+  },
+  "license": "Apache-2.0"
+}

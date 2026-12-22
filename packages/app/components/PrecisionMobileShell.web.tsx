@@ -1133,7 +1133,13 @@ export function PrecisionMobileShell({
                     onClick={() => {
                       setSelectedAgentId(agent.id);
                       setActiveNav("bots");
-                      if (renderAgentWorkspace) {
+                      const matched =
+                        collectAgentThreads(agent, sortedThreads)[0] ?? null;
+                      if (matched) {
+                        onSelectThread(matched);
+                        setAgentWorkspaceOpen(false);
+                        setBotChatOpen(true);
+                      } else if (renderAgentWorkspace) {
                         setAgentWorkspaceOpen(true);
                         setBotChatOpen(false);
                       } else {
