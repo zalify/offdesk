@@ -316,6 +316,13 @@
     overflow: clip;
     padding-block: 1.5rem;
   }
+  /* The row of result cards: scroll drives it with motion, otherwise you swipe it yourself */
+  .track-frame {
+    overflow-x: auto;
+  }
+  .motion-ok .track-frame {
+    overflow-x: visible;
+  }
   .scene-title {
     font-size: clamp(2rem, 6.4vw, 4.75rem);
     font-weight: 600;
