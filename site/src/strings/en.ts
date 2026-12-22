@@ -3,7 +3,7 @@ import { legal } from "./legal";
 const en = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk: Your AI teammates don't sit at a desk. Neither should you.",
+    homeTitle: "Offdesk: Out of office. Your AI isn't.",
     homeDescription: "Claude Code, Codex, and Antigravity work on your computer while you assign tasks, check progress, and review results from your phone.",
     featuresTitle: "Features — Offdesk",
     featuresDescription: "Everything in Offdesk: tasks, docs, canvases, AI teammates, the phone app, MCP, and apps for every platform.",
@@ -13,7 +13,7 @@ const en = {
     privacyDescription: "What Offdesk stores, why, who processes it, and how to delete your account.",
     termsTitle: "Terms of service — Offdesk",
     termsDescription: "Terms for using Offdesk at offdesk.so and in the Offdesk apps.",
-    ogAlt: "Offdesk: Your AI teammates don't sit at a desk. Neither should you.",
+    ogAlt: "Offdesk: Out of office. Your AI isn't.",
   },
 
   chrome: {
@@ -30,7 +30,7 @@ const en = {
     signIn: "Sign in",
     getApp: "Download",
     footer: {
-      tagline: "Your AI teammates don't sit at a desk. Neither should you.",
+      tagline: "Out of office. Your AI isn't.",
       product: "Product",
       why: "Why Offdesk",
       features: "All features",
@@ -85,9 +85,9 @@ const en = {
 
   home: {
     hero: {
-      titleLine1: "Your AI teammates don't sit at a desk.",
-      titleLine2: "Neither should you.",
-      lead: "Your AI keeps working on your computer while you assign tasks, check progress, and review results from your phone.",
+      titleLine1: "Out of office.",
+      titleLine2: "Your AI isn't.",
+      lead: "Your AI teammates run on your own computer. Assign tasks, check progress, and grab results right from your phone.",
       macCta: "Download for Mac",
       howCta: "Get the phone app",
       macNote: "Open source · Code stays on your computer · No account needed",
@@ -159,7 +159,7 @@ const en = {
         { name: "Android", detail: "APK file", action: "Download", href: "https://offdesk.so/apk" },
         { name: "Web", detail: "app.offdesk.so", action: "Sign in", href: "https://app.offdesk.so/sign-in" },
       ],
-      closingTitle: "Let your computer keep working. Go enjoy your day.",
+      closingTitle: "Alright, I'm out.",
       closingLead: "Install the Mac app, then scan a QR code with your phone.",
       cloudTitle: "Offdesk Cloud for teams",
       cloudLead: "A shared task list, and a summary of yesterday at 8 every morning.",

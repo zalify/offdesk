@@ -8,7 +8,8 @@
   .logo{height:44px;align-self:flex-start}
   h1{margin:0;font-weight:600;font-size:58px;line-height:1.12;letter-spacing:-.035em;max-width:680px}
   h1 span{display:block;color:#52525b}
-  :lang(zh) h1{font-size:56px;letter-spacing:-.015em;white-space:nowrap}
+  :lang(zh) h1{font-size:72px;letter-spacing:-.015em;white-space:nowrap}
+  :lang(zh) h1 span{font-size:34px;font-weight:500;margin-top:14px;letter-spacing:0}
   p{margin:24px 0 0;max-width:600px;font-size:25px;line-height:1.5;color:#52525b}
   .url{font-size:21px;font-weight:500;color:#52525b}
   .phone{position:absolute;right:76px;top:66px;width:322px;border-radius:50px;background:#141417;padding:11px;box-shadow:0 30px 70px -20px #18181b59,0 0 0 1px #18181b1a}
@@ -20,8 +21,8 @@
 </div>
 <script>
   const copy = {
-    en: ["Your AI teammates don't sit at a desk. <span>Neither should you.</span>", "AI works on your computer. You assign tasks and check results from your phone."],
-    zh: ["AI 同事不用坐在电脑前。<span>你也不用。</span>", "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。"],
+    en: ["Out of office. <span>Your AI isn't.</span>", "AI works on your computer. You assign tasks and check results from your phone."],
+    zh: ["工位撤离计划<span>AI 留在电脑前干活，人先撤。</span>", "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。"],
   };
   const lang = new URLSearchParams(location.search).get("lang") ?? "en";
   document.documentElement.lang = lang;

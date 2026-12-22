@@ -4,7 +4,7 @@ import { legal } from "./legal";
 const zh: Strings = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk：AI 同事不用坐在电脑前，你也不用",
+    homeTitle: "Offdesk：工位撤离计划",
     homeDescription: "Claude Code、Codex 和 Antigravity 在你的电脑上干活，你在手机上派任务、看进度、收成果。",
     featuresTitle: "功能总览 — Offdesk",
     featuresDescription: "Offdesk 的任务、文档、画布、AI 助手、手机端、MCP 接入和各平台应用。",
@@ -14,7 +14,7 @@ const zh: Strings = {
     privacyDescription: "Offdesk 保存什么、为什么保存、由谁处理，以及如何删除你的账号。",
     termsTitle: "服务条款 — Offdesk",
     termsDescription: "使用 offdesk.so 与 Offdesk 各端应用的条款。",
-    ogAlt: "Offdesk：AI 同事不用坐在电脑前，你也不用",
+    ogAlt: "Offdesk：工位撤离计划。AI 留在电脑前干活，人先撤。",
   },
 
   chrome: {
@@ -31,7 +31,7 @@ const zh: Strings = {
     signIn: "登录",
     getApp: "下载应用",
     footer: {
-      tagline: "AI 同事不用坐在电脑前，你也不用。",
+      tagline: "工位撤离计划：AI 留在电脑前干活，人先撤。",
       product: "产品",
       why: "为什么做 Offdesk",
       features: "全部功能",
@@ -86,9 +86,9 @@ const zh: Strings = {
 
   home: {
     hero: {
-      titleLine1: "AI 同事不用坐在电脑前。",
-      titleLine2: "你也不用。",
-      lead: "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。",
+      titleLine1: "工位撤离计划",
+      titleLine2: "AI 留在电脑前干活，人先撤。",
+      lead: "几个 AI 在你电脑上干活，你在手机上派任务、看进度、收成果。",
       macCta: "下载 Mac 版",
       howCta: "安装手机 App",
       macNote: "开源 · 代码留在自己电脑上 · 不用注册",
@@ -160,7 +160,7 @@ const zh: Strings = {
         { name: "Android", detail: "APK 安装包", action: "下载", href: "https://offdesk.so/apk" },
         { name: "网页版", detail: "app.offdesk.so", action: "登录", href: "https://app.offdesk.so/sign-in" },
       ],
-      closingTitle: "让电脑继续干活，你去忙自己的。",
+      closingTitle: "溜了溜了，剩下的交给 AI。",
       closingLead: "先装 Mac 版，再用手机扫码连上。",
       cloudTitle: "团队协作，用 Offdesk Cloud",
       cloudLead: "共享任务表，每天早上 8 点收到昨天的总结。",
