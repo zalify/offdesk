@@ -2,10 +2,9 @@
 // Handles:
 // 1. Light/Dark appearance via cookie (`offdesk-theme`) + system preference fallback
 // 2. Locale switch persistence via cookie (`offdesk-locale`, read by src/i18n.ts)
-// 3. Accessible tabs (`[data-tabs]`) with keyboard navigation
+// 3. Accessible Coss UI segmented tabs (`[data-coss-tabs]`) with keyboard navigation
 // 4. Copy-to-clipboard buttons (`[data-copy]`) and mobile menu auto-close
-// 5. The homepage's samples: the card stream's pause button and the teammate filter
-// 6. Phone or computer (`data-device` on <html>), sharing the download link, starting the Mac download
+// 5. Phone or computer (`data-device` on <html>), sharing the download link, starting the Mac download
 (function () {
   function readCookie(name) {
     var parts = document.cookie ? document.cookie.split(";") : [];
@@ -106,37 +105,12 @@
       return;
     }
 
-    // Tabs
-    var tabBtn = target.closest('[data-tabs] [role="tab"]');
+    // Coss UI segmented tabs
+    var tabBtn = target.closest('[data-coss-tabs] [role="tab"]');
     if (tabBtn) {
-      var group = tabBtn.closest("[data-tabs]");
+      var group = tabBtn.closest("[data-coss-tabs]");
       var id = tabBtn.getAttribute("data-tab");
       if (group && id) activateTab(group, id);
-      return;
-    }
-
-    var streamToggle = target.closest("[data-stream-toggle]");
-    if (streamToggle) {
-      var paused = streamToggle.closest("[data-stream]").toggleAttribute("data-paused");
-      streamToggle.setAttribute("aria-label", streamToggle.getAttribute(paused ? "data-play" : "data-pause"));
-      return;
-    }
-
-    var filterBtn = target.closest("[data-filter]");
-    if (filterBtn) {
-      var filters = filterBtn.closest("[data-filter-group]");
-      var wanted = filterBtn.getAttribute("data-filter");
-      var shown = 0;
-      filters.querySelectorAll("[data-filter]").forEach(function (b) {
-        b.setAttribute("aria-pressed", b === filterBtn ? "true" : "false");
-      });
-      filters.querySelectorAll("[data-filter-item]").forEach(function (item) {
-        var match = wanted === "all" || item.getAttribute("data-filter-item").split(" ").indexOf(wanted) >= 0;
-        item.hidden = !match;
-        if (match) shown += 1;
-      });
-      var count = filters.querySelector("[data-filter-count]");
-      if (count) count.textContent = count.getAttribute("data-filter-count").replace("{n}", String(shown));
       return;
     }
 
@@ -181,14 +155,6 @@
     }
   });
 
-  // The header's line shows once the page has moved under it
-  function markScrolled() {
-    var header = document.querySelector("[data-site-header]");
-    if (header) header.toggleAttribute("data-scrolled", window.scrollY > 8);
-  }
-  window.addEventListener("scroll", markScrolled, { passive: true });
-  document.addEventListener("DOMContentLoaded", markScrolled);
-
   document.addEventListener("keydown", function (event) {
     if (event.key === "Escape") {
       var menu = document.querySelector("details[data-mobile-menu][open]");
@@ -200,19 +166,16 @@
     }
     var target = event.target;
     if (!(target instanceof Element)) return;
-    var tabBtn = target.closest('[data-tabs] [role="tab"]');
+    var tabBtn = target.closest('[data-coss-tabs] [role="tab"]');
     if (!tabBtn) return;
-    var forward = event.key === "ArrowRight" || event.key === "ArrowDown";
-    var back = event.key === "ArrowLeft" || event.key === "ArrowUp";
-    if (!forward && !back) return;
-    event.preventDefault();
-    var group = tabBtn.closest("[data-tabs]");
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    var group = tabBtn.closest("[data-coss-tabs]");
     if (!group) return;
     var tabs = Array.prototype.slice.call(group.querySelectorAll('[role="tab"]'));
     var idx = tabs.indexOf(tabBtn);
     if (idx < 0) return;
     var nextIdx =
-      forward
+      event.key === "ArrowRight"
         ? (idx + 1) % tabs.length
         : (idx - 1 + tabs.length) % tabs.length;
     var nextTab = tabs[nextIdx];
@@ -243,7 +206,8 @@
       if (!statusEl) return;
       statusEl.textContent = text;
       statusEl.hidden = false;
-      statusEl.classList.toggle("text-success", !!ok);
+      statusEl.classList.toggle("text-emerald-700", !!ok);
+      statusEl.classList.toggle("dark:text-emerald-400", !!ok);
       statusEl.classList.toggle("text-danger", !ok);
     }
 

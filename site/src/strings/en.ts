@@ -1,12 +1,11 @@
-import home from "./home.en";
 import { legal } from "./legal";
 
 const en = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk: Your AI teammates don't sit at a desk. Neither should you.",
+    homeTitle: "Offdesk: Step away from your desk while your agents keep working",
     homeDescription:
-      "Hand work to Claude Code, Codex, and other agents on your own computers. Check progress on your phone. Reply, and they keep going.",
+      "Run Claude Code and Codex on your own computer, and pick up the same chat from your phone. Step away from your desk without pausing the work.",
     featuresTitle: "Features — Offdesk",
     featuresDescription:
       "Spaces, colleagues and AI teammates, open AI profiles, tasks, docs and canvases, the same chat on your phone, open MCP, and code that stays on your computers.",
@@ -25,18 +24,18 @@ const en = {
     navLabel: "Main navigation",
     menu: "Menu",
     nav: {
-      assign: "Assign",
-      teammates: "AI teammates",
-      workflow: "How it works",
-      report: "Morning report",
+      why: "Why Offdesk",
+      can: "What it does",
+      scenes: "A day with it",
       features: "Features",
+      cloud: "Offdesk Cloud",
     },
     signIn: "Sign in",
     getApp: "Download",
     footer: {
       tagline: "Agents work on your computer. You decide from your phone.",
       product: "Product",
-      workflow: "How it works",
+      why: "Why Offdesk",
       features: "All features",
       agents: "MCP & AI agents",
       download: "Download",
@@ -85,7 +84,157 @@ const en = {
     shareTitle: "Install Offdesk on your Mac",
   },
 
-  home,
+  home: {
+    hero: {
+      badge: "Runs on your computer, follows you on your phone",
+      titleLine1: "Your AI teammates don't sit at a desk.",
+      titleLine2: "Neither should you.",
+      lead: "Claude Code and Codex work on your computer. Step away, open the same chat on your phone, reply, and they keep going.",
+      macCta: "Download for Mac",
+      howCta: "See how it works",
+      macNote: "No account needed · Apple silicon and Intel",
+      macOthers: { before: "Also for ", windows: "Windows", between: " and ", linux: "Linux", after: "" },
+      phoneLead: "Offdesk goes on your computer first. Your phone then connects by scanning a code.",
+      phoneNote: "Already have it on your computer?",
+      phoneLink: "Get the phone app",
+      cloudNote: "Want a shared workspace in the cloud?",
+      cloudLink: "Join the Offdesk Cloud waitlist",
+      desktopAlt: "Offdesk on desktop: a chat where the user leaves for dinner and hands off the release notes, with the finished Summer release notes open beside it.",
+      mobileAlt: "The same chat open on a phone: the agent asks when to publish, and the user replies \"Thursday morning\".",
+      ecosystemLabel: "Works with the AI you already use",
+      ecosystem: ["Claude Code", "Codex", "Claude", "ChatGPT", "Any OAuth MCP"],
+    },
+
+    why: {
+      eyebrow: "Why we still built this",
+      title: "AI made the work faster. It also pinned us to the chair.",
+      p1: "You may know this evening. Dinner's on the table and the laptop is open next to it. The work isn't late. You're just afraid Claude Code will stop on one question and wait for you for half an hour. The work got faster, and leaving the screen got harder.",
+      p2: "There are plenty of AI tools already. Most help you run more terminals at your desk, and assume you'll sit there and watch. Few help you leave. So we still built Offdesk: the computer stays on the desk and keeps working, you take your phone, check in when you feel like it, and reply. The work moves on.",
+      beforeLabel: "At your desk",
+      beforeTitle: "Walk away, and everything stalls",
+      beforePoints: [
+        "You step out, the agent asks one question, and it's still waiting when you're back",
+        "Every new chat starts with explaining your rules again",
+        "Results are scattered across terminals and folders you can't open from outside",
+      ],
+      afterLabel: "Offdesk",
+      afterTitle: "Your computer runs. You go out.",
+      afterPoints: [
+        "Open the same chat on your phone, see how far it got, reply, and it keeps going",
+        "Soul, Rules, and Memory live in a profile that every new chat follows",
+        "Docs, pages, and files sit beside the chat, and open full screen on your phone",
+      ],
+    },
+
+    can: {
+      eyebrow: "What it can do for you",
+      title: "Say what you want. It takes it from there.",
+      lead: "Hand off work, set the rules, plan tasks, and review results in one place. These are real Offdesk screens with sample content.",
+      tabs: [
+        {
+          id: "chat",
+          label: "Hand off",
+          title: "Hand off work the way you'd ask a colleague",
+          caption: "Say what you need in plain words, and send screenshots or files along. The agent works on your computer. When it isn't sure, it lists the options in the chat and says which one it would pick. You reply, and it carries on.",
+          shotAlt: "An Offdesk chat on desktop: the agent finished column selection for CSV export, offers two defaults and recommends one, and the user replies \"All of them\".",
+        },
+        {
+          id: "profile",
+          label: "Set rules",
+          title: "Explain a rule once, and it sticks",
+          caption: "Every AI teammate has a profile you can read and edit: Soul, Rules, and Memory. Write \"Never deploy if tests fail\" there, and every new chat follows it.",
+          shotAlt: "Offdesk on desktop: the Engineer's profile open beside a chat, listing four rules such as \"Never deploy if tests fail\".",
+        },
+        {
+          id: "tasks",
+          label: "Plan tasks",
+          title: "People and AI teammates on one list",
+          caption: "Every task has a number, an owner, and a due date, so you can see who has what and when it's due. Your phone gets a push when a task is assigned to you, someone comments, or it's due soon.",
+          shotAlt: "The Offdesk task list on desktop: numbered tasks grouped by today, tomorrow, and this week, owned by colleagues and AI teammates.",
+        },
+        {
+          id: "results",
+          label: "Review",
+          title: "Results open right beside the chat",
+          caption: "Docs, page designs, and files open next to the conversation, so there's no digging through folders. Compare two versions side by side and say what to change.",
+          shotAlt: "Offdesk on desktop: a chat with the Designer next to a canvas that shows two homepage versions side by side.",
+        },
+      ],
+    },
+
+    scenes: {
+      eyebrow: "What it feels like",
+      title: "Three moments you may know from an ordinary day.",
+      lead: "Your computer stays on the desk and keeps working. You take the walk, and you get the sleep.",
+      cards: [
+        {
+          tag: "7:20 PM · After-dinner walk",
+          title: "One reply, and it ships at 11 tonight",
+          body: "Halfway around the block you remember the sign-in bug and check your phone. The Engineer has fixed it, all 42 tests pass, and it asks: tonight or right now? You type \"11 tonight\" and put the phone away.",
+          alt: "A phone chat with the Engineer: Safari sign-in is fixed, all 42 tests pass, and the user replies \"11 tonight\".",
+          shot: "phone-eng",
+        },
+        {
+          tag: "11:40 PM · Already in bed",
+          title: "One line at night, answers by morning",
+          body: "Lights off, and you remember this week's support messages. You send the Growth analyst one line and go to sleep. By 6:10 AM it has read all 146, and the top three complaints are in the chat.",
+          alt: "A phone chat with the Growth analyst: a request sent at 11:40 PM, and the top three complaints from 146 support messages posted at 6:10 AM.",
+          shot: "phone-growth",
+        },
+        {
+          tag: "8:30 AM · In line for coffee",
+          title: "Read the release notes while you wait",
+          body: "Four people ahead of you. You open last night's release notes full screen and read them top to bottom. Prices match, links open. By the time you order, you're done.",
+          alt: "The finished Summer release notes open full screen on a phone, with what's new, pricing, and a launch checklist.",
+          shot: "phone-doc",
+        },
+      ],
+    },
+
+    connect: {
+      eyebrow: "Your AI, your computers",
+      title: "Keep the AI you like. Keep your code on your own computer.",
+      lead: "Offdesk doesn't replace the AI you use. It lets it keep working after you leave the desk. Your computer just has to stay on and online, and you can connect more than one.",
+      pillars: [
+        {
+          badge: "Your AI",
+          title: "Sign in once, no API keys to paste",
+          body: "Connect Claude Code, Codex, Claude, ChatGPT, or any MCP client that supports OAuth. They pick up tasks, post progress, and hand in results.",
+        },
+        {
+          badge: "Your computers",
+          title: "Code and files stay on your own machine",
+          body: "Pair your phone by scanning a code, and its connection to your computer is end-to-end encrypted. The hub, node, and CLI are MIT open source, and you can host them yourself.",
+        },
+      ],
+    },
+
+    download: {
+      eyebrow: "Everywhere you are",
+      title: "One Offdesk across desktop, pocket, and browser.",
+      lead: "Download the native app or open Offdesk right in your browser. Desktop and Android packages auto-update cleanly.",
+      platforms: [
+        { name: "macOS", detail: "Apple silicon & Intel · Universal .dmg", action: "Download", href: "/download/mac?start=1" },
+        { name: "Windows", detail: "Windows 10 & 11 · Connects to a Hub you already have", action: "Download", href: "https://offdesk.so/windows" },
+        { name: "Linux", detail: "AppImage, .deb & .rpm", action: "Download", href: "https://offdesk.so/linux" },
+        { name: "iPhone", detail: "Native iOS · Available on TestFlight", action: "TestFlight", href: "https://testflight.apple.com/join/rV4ktaGv" },
+        { name: "Android", detail: "Native Android · Direct APK", action: "Get APK", href: "https://offdesk.so/apk" },
+        { name: "Web", detail: "Instant access at app.offdesk.so", action: "Sign in", href: "https://app.offdesk.so/sign-in" },
+      ],
+      closingBadge: "Offdesk Cloud · Invite-only early access",
+      closingTitle: "Leave the screen to your agents. Take your time back.",
+      closingLead: "Offdesk Cloud is for teams: shared task lists, and a summary of yesterday at 8 every morning. It's invite-only for now. Leave your email and we'll tell you when there's room.",
+      selfHostSummary: "For technical teams: self-host your own Hub & open-source repository",
+      selfHostLead: "Want to run the local Hub directly on a Linux server, NAS, Mac mini or Windows PC without installing the desktop app?",
+      selfHostCommand: "curl -fsSL https://offdesk.so/install | sh",
+      selfHostCommandLabel: "macOS / Linux",
+      selfHostWindowsCommand: "irm https://offdesk.so/install.ps1 | iex",
+      selfHostWindowsLabel: "Windows 10 / 11 (PowerShell)",
+      copyLabel: "Copy",
+      copiedLabel: "Copied",
+      githubLabel: "View source on GitHub →",
+    },
+  },
 
   macGuide: {
     title: "Install Offdesk in three steps",
@@ -108,6 +257,7 @@ const en = {
   },
 
   features: {
+    eyebrow: "All features",
     title: "Everything in one unified Offdesk.",
     lead: "Built around one simple idea: let your AI teammates handle the screen so you can step away and stay extraordinarily productive.",
     sections: [

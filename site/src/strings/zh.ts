@@ -1,13 +1,12 @@
 import type { Strings } from "./index";
-import home from "./home.zh";
 import { legal } from "./legal";
 
 const zh: Strings = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk：AI 同事不用坐在电脑前，你也不用",
+    homeTitle: "Offdesk：离开电脑，AI 同事照样干活",
     homeDescription:
-      "把任务派给 Claude Code、Codex 这些 AI，它们在你自己的电脑上干活。你在手机上看进度、回一句话，它们接着干。",
+      "Claude Code 和 Codex 在你自己的电脑上干活，出门用手机打开同一个对话。看看做到哪了，回一句，它们接着干。",
     featuresTitle: "功能总览 — Offdesk",
     featuresDescription:
       "同事和 AI 队友在同一空间协作，能看 AI 档案，任务、文档和画布都在里面。手机上能接着聊，支持开放 MCP，代码和文件留在自己电脑上。",
@@ -26,18 +25,18 @@ const zh: Strings = {
     navLabel: "主导航",
     menu: "菜单",
     nav: {
-      assign: "派任务",
-      teammates: "AI 队友",
-      workflow: "怎么用",
-      report: "早报",
+      why: "为什么做它",
+      can: "能帮你做什么",
+      scenes: "使用场景",
       features: "功能总览",
+      cloud: "Offdesk Cloud",
     },
     signIn: "登录",
     getApp: "下载应用",
     footer: {
       tagline: "AI 在你的电脑上干活，你在手机上做决定。",
       product: "产品",
-      workflow: "怎么用",
+      why: "为什么做它",
       features: "全部功能",
       agents: "MCP 与 AI 接入",
       download: "下载应用",
@@ -86,7 +85,157 @@ const zh: Strings = {
     shareTitle: "在 Mac 上安装 Offdesk",
   },
 
-  home,
+  home: {
+    hero: {
+      badge: "电脑上干活，手机上接着聊",
+      titleLine1: "AI 同事不用坐在电脑前。",
+      titleLine2: "你也不用。",
+      lead: "Claude Code 和 Codex 在你的电脑上干活。你离开工位，用手机打开同一个对话，回一句，它们接着干。",
+      macCta: "下载 Mac 版",
+      howCta: "看它怎么工作",
+      macNote: "不用注册账号 · Apple 芯片和 Intel 通用",
+      macOthers: { before: "也有 ", windows: "Windows", between: " 和 ", linux: "Linux", after: " 版" },
+      phoneLead: "Offdesk 先装在电脑上，手机随后扫码连上。",
+      phoneNote: "已经在电脑上装好了？",
+      phoneLink: "安装手机 App",
+      cloudNote: "团队想用云端空间？",
+      cloudLink: "加入 Offdesk Cloud 候补名单",
+      desktopAlt: "Offdesk 桌面端：左侧是对话，用户去吃饭前交代写完发布说明；右侧打开写好的《夏季版发布说明》。",
+      mobileAlt: "同一个对话在手机上打开：AI 问什么时候发，用户回复「周四早上吧」。",
+      ecosystemLabel: "自由连接你已经在用的 AI",
+      ecosystem: ["Claude Code", "Codex", "Claude", "ChatGPT", "任意 OAuth MCP"],
+    },
+
+    why: {
+      eyebrow: "为什么还要做 Offdesk",
+      title: "AI 让活干得更快，也把人钉在了椅子上。",
+      p1: "你可能也有过这样的晚上：菜都上桌了，笔记本还开在旁边。不是活没干完，是怕 Claude Code 停在某个问题上，干等你半小时。活确实快了，人却越来越不敢离开屏幕。",
+      p2: "AI 工具已经很多了，大多在帮你坐在桌前多开几个终端，默认你会一直盯着。很少有人管你怎么离开这张桌子。所以我们还是做了 Offdesk：电脑留在桌上继续跑，你带着手机走，想起来看一眼，回一句，活接着往下走。",
+      beforeLabel: "守在桌前",
+      beforeTitle: "人走不开，活也停着",
+      beforePoints: [
+        "刚走开，AI 问了一句话，回来才发现它一直停在那儿",
+        "每开一个新对话，都要把规则从头讲一遍",
+        "产出散在十几个终端和文件夹里，在外面想看一眼都难",
+      ],
+      afterLabel: "Offdesk",
+      afterTitle: "电脑继续跑，人可以走",
+      afterPoints: [
+        "手机上打开同一个对话，看清做到哪了，回一句它就接着干",
+        "人设、规则和记忆写进档案，每个新对话都照着来",
+        "文档、网页和文件就在对话旁边，手机上也能全屏看",
+      ],
+    },
+
+    can: {
+      eyebrow: "它能帮你做什么",
+      title: "你说清楚要什么，剩下的它自己往下做。",
+      lead: "交代任务、立规则、排活、看成果，都在一个地方。下面都是 Offdesk 里的真实界面，内容是示例。",
+      tabs: [
+        {
+          id: "chat",
+          label: "交代任务",
+          title: "像跟同事说话一样，把活交出去",
+          caption: "用平常的话说清楚要什么，截图和文件也可以一起发。它在你的电脑上干活，拿不准的事会在对话里列出选项，写明推荐哪个。你回一句，它接着做。",
+          shotAlt: "Offdesk 桌面端的对话：AI 做完 CSV 导出选列，列出两个默认选项并推荐其中一个，用户回复「全部勾上」。",
+        },
+        {
+          id: "profile",
+          label: "立规则",
+          title: "规则讲一遍，以后都照办",
+          caption: "每位 AI 队友都有一份能看也能改的档案：人设、规则和记忆。把「测试没过，不许部署」写进去，以后每个新对话它都照着来。",
+          shotAlt: "Offdesk 桌面端：对话旁边打开工程搭档的档案，列出「测试没过，不许部署」等四条规则。",
+        },
+        {
+          id: "tasks",
+          label: "排任务",
+          title: "人和 AI 的活，排在同一张表里",
+          caption: "每件事都有编号、负责人和截止日期。谁手上有什么，哪天该交，打开就清楚。任务派给你、有人评论或快到期时，会推送到手机。",
+          shotAlt: "Offdesk 桌面端的任务列表：带编号的任务按今天、明天、本周排列，负责人里有同事也有 AI 队友。",
+        },
+        {
+          id: "results",
+          label: "看成果",
+          title: "成果就在对话旁边，边看边改",
+          caption: "文档、网页方案和文件直接在旁边打开，不用去文件夹里翻。两版放在一起比，想改哪里就在对话里说。",
+          shotAlt: "Offdesk 桌面端：与设计搭档的对话旁边是一张画布，并排放着两版首页方案。",
+        },
+      ],
+    },
+
+    scenes: {
+      eyebrow: "用起来是什么样",
+      title: "普通的一天里，三个你可能很熟的时刻。",
+      lead: "电脑留在桌上接着跑，你该散步散步，该睡觉睡觉。",
+      cards: [
+        {
+          tag: "晚上 7:20 · 饭后散步",
+          title: "回一句话，今晚 11 点部署",
+          body: "走着走着想起那个登录 bug，掏出手机看一眼：工程搭档已经修好，42 个测试全过，问你今晚发还是现在发。你回「今晚 11 点吧」，把手机放回兜里。",
+          alt: "手机上与工程搭档的对话：Safari 登录修好，42 个测试全过，用户回复「今晚 11 点吧」。",
+          shot: "phone-eng",
+        },
+        {
+          tag: "晚上 11:40 · 躺下以后",
+          title: "睡前交代一句，早上看结论",
+          body: "关灯前才想起这周的客服消息还没看。你给增长分析发一句话，然后去睡。早上 6 点 10 分，146 条看完了，大家抱怨最多的三件事已经排在对话里。",
+          alt: "手机上与增长分析的对话：晚上 11:40 交代任务，早上 6:10 收到 146 条客服消息的前三名问题。",
+          shot: "phone-growth",
+        },
+        {
+          tag: "早上 8:30 · 排队买咖啡",
+          title: "排队的工夫，把发布说明看完",
+          body: "前面还有四个人，你打开昨晚写好的发布说明，全屏从头读到尾。价格对过了，链接也能打开。轮到你点单时，已经看完了。",
+          alt: "手机上全屏打开的《夏季版发布说明》，包含新功能、价格表和上线前检查。",
+          shot: "phone-doc",
+        },
+      ],
+    },
+
+    connect: {
+      eyebrow: "你的 AI，你的电脑",
+      title: "接着用你顺手的 AI，代码留在自己的电脑上。",
+      lead: "Offdesk 不替换你在用的 AI，它让这些 AI 在你离开电脑以后也能接着干活。电脑保持开机联网就行，可以同时连好几台。",
+      pillars: [
+        {
+          badge: "你的 AI",
+          title: "登录一次就能用，不用粘贴 API Key",
+          body: "Claude Code、Codex、Claude、ChatGPT，或者任何支持 OAuth 的 MCP 客户端都能接进来，领任务、报进度、交成果。",
+        },
+        {
+          badge: "你的电脑",
+          title: "代码和文件存在你自己的电脑上",
+          body: "手机扫码配对后，和电脑之间的连接端到端加密。Hub、节点和命令行工具以 MIT 协议开源，也可以自己部署。",
+        },
+      ],
+    },
+
+    download: {
+      eyebrow: "全平台同步",
+      title: "一个 Offdesk，打通桌面、手机与网页。",
+      lead: "下载原生应用，或在浏览器里直接打开。桌面端与 Android 均支持自动更新，国内镜像高速直连。",
+      platforms: [
+        { name: "macOS", detail: "Apple 芯片与 Intel 通用 .dmg", action: "下载", href: "/download/mac?start=1" },
+        { name: "Windows", detail: "Windows 10 / 11 · 用来连接已有的 Hub", action: "下载", href: "https://offdesk.so/windows" },
+        { name: "Linux", detail: "AppImage、.deb 与 .rpm", action: "下载", href: "https://offdesk.so/linux" },
+        { name: "iPhone", detail: "原生 iOS · TestFlight 现已开放", action: "TestFlight", href: "https://testflight.apple.com/join/rV4ktaGv" },
+        { name: "Android", detail: "原生 Android · APK 直装", action: "下载 APK", href: "https://offdesk.so/apk" },
+        { name: "网页版", detail: "打开 app.offdesk.so 即刻使用", action: "登录", href: "https://app.offdesk.so/sign-in" },
+      ],
+      closingBadge: "Offdesk Cloud · 邀请制内测",
+      closingTitle: "把屏幕留给 AI，把时间还给生活。",
+      closingLead: "Offdesk Cloud 给团队用：任务大家一起看，每天早上 8 点有一份昨天的总结。目前是邀请制，留下邮箱，开放名额时通知你。",
+      selfHostSummary: "给技术团队：自托管 Hub 命令与开源代码仓库",
+      selfHostLead: "想在 Linux 服务器、NAS、无头 Mac mini 或 Windows 电脑上单独部署本地 Hub，而不安装桌面端？一行命令即可启动：",
+      selfHostCommand: "curl -fsSL https://offdesk.so/install | sh",
+      selfHostCommandLabel: "macOS / Linux",
+      selfHostWindowsCommand: "irm https://offdesk.so/install.ps1 | iex",
+      selfHostWindowsLabel: "Windows 10 / 11（PowerShell）",
+      copyLabel: "复制",
+      copiedLabel: "已复制",
+      githubLabel: "前往 GitHub 查看源码 →",
+    },
+  },
 
   macGuide: {
     title: "三步装好 Offdesk",
@@ -109,6 +258,7 @@ const zh: Strings = {
   },
 
   features: {
+    eyebrow: "全部功能",
     title: "一个统一的 Offdesk，装下人、团队与 AI 的全部协作。",
     lead: "围绕一个简单初心打造：让 AI 队友替你守在屏幕前，你去享受真实生活，同时保持超高生产力。",
     sections: [
@@ -118,7 +268,7 @@ const zh: Strings = {
         lead: "在一个共享工作空间里，人与 AI 用同一套清晰的协作语言。",
         items: [
           { title: "按项目清晰分区的 Spaces", body: "把产品发布、客户增长、日常运营分到不同空间，人与 AI 队友、任务和文档自然隔离。" },
-          { title: "透明可调教的 AI 档案", body: "用大白话定义每位 AI 队友的人设（Soul）、规矩（Rules）和长期记忆（Memory），随时可改。" },
+          { title: "透明可调教的 AI 档案", body: "用大白话定义每位 AI 队友的人设（Soul）、规则（Rules）和长期记忆（Memory），随时可改。" },
           { title: "人与 AI 同一份任务列表", body: "带短编号（如 OFF-24），支持 @ 派活、评论附图，并按每位成员所在时区显示截止时间。" },
         ],
       },

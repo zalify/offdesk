@@ -15,11 +15,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 const media = join(root, "docs/media");
-const types = { ".html": "text/html", ".svg": "image/svg+xml", ".png": "image/png" };
+const shots = join(root, "site/public/_site/shots");
+const types = { ".html": "text/html", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
 
 const server = createServer((req, res) => {
   const name = req.url.slice(1).split("?")[0];
-  const file = [join(here, name), join(media, name)].find((f) => existsSync(f));
+  const file = [join(here, name), join(media, name), join(shots, name)].find((f) => existsSync(f));
   if (!file) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
   res.end(readFileSync(file));

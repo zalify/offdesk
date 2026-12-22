@@ -55,8 +55,8 @@ const jsonLd = {
         </>
       )
     }
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f7f5" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f11" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#09090b" />
     <script is:inline src="/_site/theme.js"></script>
     <link rel="icon" type="image/svg+xml" href="/_site/brand/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/_site/brand/favicon-32.png" />
@@ -78,6 +78,12 @@ const jsonLd = {
     <meta name="twitter:image" content={ogImage} />
     <meta name="twitter:image:alt" content={t.meta.ogAlt} />
 
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400..600&family=Inter:wght@400;500;600;700&display=swap"
+    />
     <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
   </head>
   <body class="min-h-dvh bg-bg text-ink antialiased">

@@ -1,78 +1,107 @@
 @import "tailwindcss";
-@import "@fontsource-variable/geist/wght.css";
-@import "@fontsource-variable/geist-mono/wght.css";
 
-/* offdesk.so design tokens.
-
-   Paper, ink and one signal color, amber. Amber is you: what you write back in
-   a chat, and the page's one main action. Everything else stays neutral, green
-   only says "delivered", and no second accent is added.
-
-   Text on amber is always --on-signal; amber itself is too light for text. */
+/* Authentic Coss UI (coss.com/ui) Light & Dark design tokens for offdesk.so.
+   Light is the warm, calm default (matching Notion/Slack clarity and the Offdesk app's
+   Paper theme). Dark activates via .dark or system preference when .light is not set. */
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #f7f7f5;
-  --card: #ffffff;
-  --surface-subtle: #efefec;
-  --muted: #e7e7e3;
+  --background: #ffffff;
   --foreground: #18181b;
-  --secondary-foreground: #45454c;
-  --muted-foreground: #606068;
-  --border: #e2e2dd;
-  --border-strong: #cdcdc7;
-  --signal: #ffc233;
-  --signal-hover: #f5b41c;
-  --on-signal: #18181b;
-  --success: #0b6e4f;
-  --success-soft: #e0f3ea;
-  --danger: #c62828;
-  --band: #18181b;
-  --shadow-card: 0 1px 2px rgb(24 24 20 / 0.05);
-  --shadow-raised: 0 1px 2px rgb(24 24 20 / 0.06), 0 10px 28px -8px rgb(24 24 20 / 0.16);
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: color-mix(in srgb, #18181b 4%, #ffffff);
+  --muted-foreground: #52525b;
+  --subtle-foreground: #71717a;
+  --accent: color-mix(in srgb, #18181b 5%, #ffffff);
+  --accent-foreground: #18181b;
+  --border: color-mix(in srgb, #18181b 9%, #ffffff);
+  --border-strong: color-mix(in srgb, #18181b 16%, #ffffff);
+  --frame-bg: color-mix(in srgb, #18181b 3.5%, #ffffff);
+  --surface-subtle: #fafafa;
+  --success: #059669;
+  --warning: #d97706;
+  --danger: #dc2626;
   color-scheme: light;
 }
 
-.dark {
-  --background: #0f0f11;
-  --card: #18181b;
-  --surface-subtle: #1f1f23;
-  --muted: #29292e;
-  --foreground: #f4f4f2;
-  --secondary-foreground: #c6c6cc;
-  --muted-foreground: #9b9ba4;
-  --border: #2b2b30;
-  --border-strong: #404047;
-  --signal-hover: #ffd05c;
-  --success: #5fd3a6;
-  --success-soft: #10301f;
-  --danger: #ff8a80;
-  --band: #08080a;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4);
-  --shadow-raised: 0 1px 3px rgb(0 0 0 / 0.5), 0 10px 28px -8px rgb(0 0 0 / 0.6);
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --background: #09090b;
+    --foreground: #f4f4f5;
+    --card: #111114;
+    --card-foreground: #f4f4f5;
+    --popover: #141418;
+    --popover-foreground: #f4f4f5;
+    --primary: #f4f4f5;
+    --primary-foreground: #18181b;
+    --secondary: #1c1c21;
+    --secondary-foreground: #f4f4f5;
+    --muted: color-mix(in srgb, #ffffff 5%, #09090b);
+    --muted-foreground: #a1a1aa;
+    --subtle-foreground: #8b8b94;
+    --accent: color-mix(in srgb, #ffffff 7%, #09090b);
+    --accent-foreground: #f4f4f5;
+    --border: color-mix(in srgb, #ffffff 10%, #09090b);
+    --border-strong: color-mix(in srgb, #ffffff 18%, #09090b);
+    --frame-bg: color-mix(in srgb, #ffffff 4%, #09090b);
+    --surface-subtle: #0e0e11;
+    --success: #34d399;
+    --warning: #fbbf24;
+    --danger: #f87171;
+    color-scheme: dark;
+  }
+}
+
+:root.dark {
+  --background: #09090b;
+  --foreground: #f4f4f5;
+  --card: #111114;
+  --card-foreground: #f4f4f5;
+  --popover: #141418;
+  --popover-foreground: #f4f4f5;
+  --primary: #f4f4f5;
+  --primary-foreground: #18181b;
+  --secondary: #1c1c21;
+  --secondary-foreground: #f4f4f5;
+  --muted: color-mix(in srgb, #ffffff 5%, #09090b);
+  --muted-foreground: #a1a1aa;
+  --subtle-foreground: #8b8b94;
+  --accent: color-mix(in srgb, #ffffff 7%, #09090b);
+  --accent-foreground: #f4f4f5;
+  --border: color-mix(in srgb, #ffffff 10%, #09090b);
+  --border-strong: color-mix(in srgb, #ffffff 18%, #09090b);
+  --frame-bg: color-mix(in srgb, #ffffff 4%, #09090b);
+  --surface-subtle: #0e0e11;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
   color-scheme: dark;
 }
 
 @theme inline {
   --color-bg: var(--background);
-  --color-panel: var(--card);
   --color-subtle: var(--surface-subtle);
   --color-muted: var(--muted);
+  --color-panel: var(--card);
   --color-ink: var(--foreground);
-  --color-ink-secondary: var(--secondary-foreground);
   --color-ink-muted: var(--muted-foreground);
-  --color-ink-subtle: var(--muted-foreground);
-  --color-on-ink: var(--background);
+  --color-ink-subtle: var(--subtle-foreground);
+  --color-on-ink: var(--primary-foreground);
   --color-line: var(--border);
   --color-line-strong: var(--border-strong);
-  --color-signal: var(--signal);
-  --color-on-signal: var(--on-signal);
-  --color-success: var(--success);
-  --color-success-soft: var(--success-soft);
+  --color-control: var(--border-strong);
   --color-danger: var(--danger);
-  --color-band: var(--band);
-  --font-sans: "Geist Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
@@ -85,23 +114,19 @@
   }
   body {
     font-family: var(--font-sans);
+    background: var(--background);
+    color: var(--foreground);
     -webkit-font-smoothing: antialiased;
     overflow-x: clip;
   }
-  h1, h2 {
-    font-weight: 750;
+  h1, h2, h3, h4 {
+    font-family: var(--font-sans);
+    font-weight: 600;
     letter-spacing: -0.03em;
     text-wrap: balance;
   }
-  h3 {
-    font-weight: 650;
-    letter-spacing: -0.012em;
-  }
   p {
     text-wrap: pretty;
-  }
-  button {
-    cursor: pointer;
   }
   :focus-visible {
     outline: 2px solid var(--foreground);
@@ -129,319 +154,193 @@
     display: block;
   }
 
-  .wrap {
-    width: 100%;
-    max-width: 72rem;
-    margin-inline: auto;
-    padding-inline: 1rem;
+  /* Signature Coss UI double-bevel Frame + Panel */
+  .coss-frame {
+    border-radius: 1rem;
+    background: var(--frame-bg);
+    padding: 0.375rem;
+    box-shadow: inset 0 0 0 1px var(--border);
   }
-  @media (min-width: 48rem) {
-    .wrap {
-      padding-inline: 2rem;
-    }
+  .coss-frame-lg {
+    border-radius: 1.375rem;
+    background: var(--frame-bg);
+    padding: 0.5rem;
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 24px 64px -24px rgba(24, 24, 27, 0.14),
+      0 4px 16px -4px rgba(24, 24, 27, 0.05);
   }
-
-  .section {
-    border-top: 1px solid var(--border);
-    padding-block: 3.5rem;
-  }
-  @media (min-width: 48rem) {
-    .section {
-      padding-block: 5rem;
-    }
-  }
-
-  .title {
-    font-size: 1.625rem;
-    line-height: 1.18;
-  }
-  .lead {
-    margin-top: 0.75rem;
-    max-width: 46rem;
-    color: var(--secondary-foreground);
-    font-size: 0.9375rem;
-    line-height: 1.65;
-  }
-  @media (min-width: 40rem) {
-    .title {
-      font-size: 2rem;
-    }
-    .lead {
-      font-size: 1rem;
-    }
-  }
-  @media (min-width: 64rem) {
-    .title {
-      font-size: 2.375rem;
-      line-height: 1.14;
-    }
-  }
-
-  .card {
-    border: 1px solid var(--border);
-    border-radius: 0.875rem;
+  .coss-panel {
+    border-radius: 0.75rem;
     background: var(--card);
-    box-shadow: var(--shadow-card);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 1px 2px rgba(24, 24, 27, 0.04);
   }
-  .stage {
-    border: 1px solid var(--border);
-    border-radius: 1.125rem;
+  .coss-panel-lg {
+    border-radius: 0.9375rem;
     background: var(--card);
-    box-shadow: var(--shadow-card);
-    overflow: hidden;
-  }
-  .well {
-    border: 1px solid var(--border);
-    border-radius: 0.625rem;
-    background: var(--surface-subtle);
-  }
-  .label {
-    color: var(--muted-foreground);
-    font-size: 0.75rem;
-    font-weight: 600;
-    line-height: 1.4;
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 1px 3px rgba(24, 24, 27, 0.06);
   }
 
-  .btn {
+  /* Signature Coss UI Buttons */
+  .coss-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    min-height: 2.25rem;
-    padding: 0.25rem 0.875rem;
-    border: 1px solid transparent;
-    border-radius: 0.5rem;
-    font-size: 0.875rem;
-    font-weight: 550;
-    line-height: 1.2;
-    white-space: nowrap;
-    transition: background-color 140ms ease, border-color 140ms ease;
-  }
-  .btn-lg {
-    min-height: 2.875rem;
-    padding-inline: 1.375rem;
+    min-height: 2.5rem;
+    padding: 0 1.125rem;
     border-radius: 0.625rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease, opacity 140ms ease;
+  }
+  .coss-btn-lg {
+    min-height: 2.875rem;
+    padding: 0 1.375rem;
     font-size: 0.9375rem;
+    border-radius: 0.6875rem;
   }
-  .btn-primary {
-    background: var(--signal);
-    color: var(--on-signal);
+  .coss-btn-primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 1px 2px rgba(0, 0, 0, 0.12);
   }
-  .btn-primary:hover {
-    background: var(--signal-hover);
+  .coss-btn-primary:hover {
+    opacity: 0.9;
   }
-  .btn-outline {
-    border-color: var(--border-strong);
+  .coss-btn-primary:active {
+    transform: translateY(0.5px);
+  }
+  .coss-btn-outline {
     background: var(--card);
     color: var(--foreground);
+    box-shadow:
+      inset 0 0 0 1px var(--border-strong),
+      0 1px 2px rgba(0, 0, 0, 0.04);
   }
-  .btn-outline:hover {
-    border-color: var(--foreground);
+  .coss-btn-outline:hover {
+    background: var(--muted);
   }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: default;
+  .coss-btn-ghost {
+    color: var(--muted-foreground);
+  }
+  .coss-btn-ghost:hover {
+    background: var(--muted);
+    color: var(--foreground);
   }
 
-  .icon-btn {
+  /* Coss UI Pill Badge */
+  .coss-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.25rem 0.7rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.25;
+    background: var(--card);
+    color: var(--muted-foreground);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 1px 2px rgba(0, 0, 0, 0.03);
+  }
+
+  /* Coss UI Segmented Tabs */
+  .coss-tabs-list {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: 0.75rem;
+    background: var(--muted);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .coss-tab {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 2.25rem;
-    height: 2.25rem;
+    gap: 0.45rem;
+    padding: 0.5rem 0.95rem;
     border-radius: 0.5rem;
-    color: var(--secondary-foreground);
-    transition: background-color 140ms ease, color 140ms ease;
-  }
-  .icon-btn:hover {
-    background: var(--muted);
-    color: var(--foreground);
-  }
-
-  /* Status: amber waits on you, green is delivered, the rest is neutral */
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    padding: 0.125rem 0.5rem;
-    border-radius: 999px;
-    background: var(--muted);
-    color: var(--secondary-foreground);
-    font-size: 0.75rem;
-    font-weight: 550;
-    line-height: 1.4;
-    white-space: nowrap;
-  }
-  .tag[data-tone="done"] {
-    background: var(--success-soft);
-    color: var(--success);
-  }
-
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.25rem;
-    padding: 0.25rem 0.875rem;
-    border: 1px solid var(--border-strong);
-    border-radius: 999px;
-    background: var(--card);
-    color: var(--foreground);
-    font-size: 0.8125rem;
-    font-weight: 550;
-    white-space: nowrap;
-    transition: background-color 140ms ease, border-color 140ms ease;
-  }
-  .chip:hover {
-    border-color: var(--foreground);
-  }
-  .chip[aria-selected="true"],
-  .chip[aria-pressed="true"] {
-    border-color: var(--foreground);
-    background: var(--foreground);
-    color: var(--background);
-  }
-
-  /* The hero headline's marker line */
-  .marker {
-    background: linear-gradient(var(--signal), var(--signal)) no-repeat 0 94% / 100% 0.13em;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .marker {
-      animation: marker 620ms cubic-bezier(0.16, 1, 0.3, 1) 180ms backwards;
-    }
-  }
-
-  /* Hero: two columns of task cards drifting in opposite directions. Each
-     column holds its cards twice, so half its height is one full loop. */
-  .stream {
-    height: 27rem;
-    overflow: hidden;
-    mask-image: linear-gradient(to bottom, transparent, #000 9%, #000 91%, transparent);
-  }
-  @media (min-width: 40rem) {
-    .stream {
-      height: 32rem;
-    }
-  }
-  @media (min-width: 64rem) {
-    .stream {
-      height: 38rem;
-    }
-  }
-  .stream-col {
-    animation: stream 58s linear infinite;
-  }
-  .stream-col[data-down] {
-    animation-duration: 66s;
-    animation-direction: reverse;
-  }
-  .stream:hover .stream-col,
-  .stream:focus-within .stream-col,
-  [data-stream][data-paused] .stream-col {
-    animation-play-state: paused;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .stream-col {
-      animation: none;
-    }
-    [data-stream-toggle] {
-      display: none;
-    }
-  }
-
-  /* What you write back in a chat */
-  .bubble {
-    max-width: 85%;
-    padding: 0.4rem 0.75rem;
-    border-radius: 0.875rem 0.875rem 0.25rem;
-    background: var(--signal);
-    color: var(--on-signal);
+    font-size: 0.875rem;
     font-weight: 500;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
   }
-
-  /* Workflow steps, a vertical tab list */
-  .step {
-    display: block;
-    width: 100%;
-    padding: 1rem;
-    border: 1px solid var(--border);
-    border-radius: 0.75rem;
-    text-align: left;
-    transition: background-color 140ms ease, border-color 140ms ease;
-  }
-  /* Below the two-column layout only the chosen step explains itself */
-  .step-body {
-    display: none;
-  }
-  .step[aria-selected="true"] .step-body {
-    display: block;
-  }
-  @media (min-width: 64rem) {
-    .step-body {
-      display: block;
-    }
-  }
-  .step:hover {
-    border-color: var(--border-strong);
-  }
-  .step-n {
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-    width: 1.375rem;
-    height: 1.375rem;
-    border-radius: 0.375rem;
-    background: var(--muted);
-    color: var(--secondary-foreground);
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    font-weight: 650;
-  }
-  .step[aria-selected="true"] {
-    border-color: var(--border-strong);
-    background: var(--card);
-    box-shadow: var(--shadow-card);
-  }
-  .step[aria-selected="true"] .step-n {
-    background: var(--foreground);
-    color: var(--background);
-  }
-
-  .link {
+  .coss-tab:hover {
     color: var(--foreground);
-    font-weight: 550;
-    text-decoration: underline;
-    text-decoration-color: var(--border-strong);
-    text-underline-offset: 4px;
   }
-  .link:hover {
-    text-decoration-color: currentColor;
+  .coss-tab[aria-selected="true"] {
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow:
+      inset 0 0 0 1px var(--border),
+      0 1px 3px rgba(0, 0, 0, 0.06);
   }
-  .prose-link a {
+
+  /* Sleek hardware iPhone bezel for real mobile app screenshots */
+  .phone-bezel {
+    border-radius: 2.35rem;
+    background: #141417;
+    padding: 0.5rem;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.14) inset,
+      0 28px 64px -18px rgba(24, 24, 27, 0.32),
+      0 8px 20px -8px rgba(24, 24, 27, 0.18);
+  }
+  .phone-screen {
+    position: relative;
+    overflow: hidden;
+    border-radius: 1.9rem;
+    background: #ffffff;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  }
+
+  .eyebrow {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--subtle-foreground);
+  }
+
+  .prose-link a,
+  a.prose-link {
     text-decoration: underline;
-    text-decoration-color: var(--border-strong);
     text-underline-offset: 3px;
+    text-decoration-color: var(--border-strong);
   }
-  .prose-link a:hover {
-    text-decoration-color: currentColor;
-  }
-}
-
-@keyframes marker {
-  from {
-    background-size: 0 0.13em;
-  }
-}
-@keyframes stream {
-  to {
-    transform: translateY(-50%);
+  .prose-link a:hover,
+  a.prose-link:hover {
+    text-decoration-color: var(--foreground);
   }
 }
 
-/* Chinese: looser tracking, and headings that break at punctuation rather than
-   inside a word (word-break: auto-phrase only knows Japanese) */
-[lang|="zh"] :is(h1, h2, h3) {
-  letter-spacing: -0.01em;
+/* Chinese optical tuning: crisp tracking and balanced line-height */
+[lang|="zh"] :is(h1, h2, h3, h4) {
+  letter-spacing: -0.015em;
+  word-break: auto-phrase;
+}
+/* Break titles at punctuation, never inside a word */
+[lang|="zh"] :is(h2, h3) {
   word-break: keep-all;
   overflow-wrap: anywhere;
+}
+[lang|="zh"] h1 {
+  line-height: 1.16;
+}
+[lang|="zh"] .eyebrow {
+  letter-spacing: 0.06em;
+  text-transform: none;
 }
