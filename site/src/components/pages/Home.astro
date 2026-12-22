@@ -11,6 +11,9 @@ interface Props {
 const { lang } = Astro.props;
 const t = strings(lang);
 const h = t.home;
+// On a phone these tabs show the app's phone screen instead of the desktop one
+const smallShots: Record<string, string> = { chat: "chat-small", tasks: "tasks-small", results: "phone-doc" };
+const [mac, , , iphone, android] = h.download.platforms;
 const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
 ---
 
@@ -24,7 +27,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
           <span>{h.hero.badge}</span>
         </div>
 
-        <h1 class="mt-6 text-[2.25rem] font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
+        <h1 class="mt-6 text-[2rem] lg:-mx-16 font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
           {h.hero.titleLine1}
           <span class="block text-ink-muted">{h.hero.titleLine2}</span>
         </h1>
@@ -39,7 +42,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
             <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">
               {h.hero.macCta}
             </a>
-            <a href={localePath(lang, "/#scenes")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
+            <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
               {h.hero.howCta}
             </a>
           </div>
@@ -64,38 +67,21 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
         </p>
       </div>
 
-      <!-- Real App Hero Stage: Desktop + iPhone Companion Overlay -->
-      <div class="relative mx-auto mt-12 max-w-[1120px] sm:mt-16">
-        <div class="coss-frame-lg">
-          <div class="coss-panel-lg overflow-hidden bg-white">
-            <img
-              src={shot("handoff")}
-              alt={h.hero.desktopAlt}
-              width="2560"
-              height="1600"
-              decoding="async"
-              fetchpriority="high"
-              class="block h-auto w-full"
-            />
-          </div>
-        </div>
-
-        <!-- Real iPhone companion overlapping bottom-right on lg+, cleanly stacked below on mobile -->
-        <div class="mx-auto mt-6 w-[250px] sm:w-[270px] lg:absolute lg:-bottom-10 lg:-right-4 lg:mt-0 lg:w-[238px] xl:w-[258px]">
-          <div class="phone-bezel">
-            <div class="phone-screen">
-              <img
-                src={shot("phone-pm")}
-                alt={h.hero.mobileAlt}
-                width="780"
-                height="1560"
-                decoding="async"
-                class="block h-auto w-full"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
+      <!-- The project on a phone: tasks, chat, tables. A narrow screen swipes through them. -->
+      <ul class="-mx-4 mt-12 flex snap-x snap-mandatory gap-5 overflow-x-auto px-[calc(50%-130px)] pb-4 sm:mx-0 sm:mt-16 sm:justify-center sm:gap-6 sm:overflow-visible sm:px-0 lg:gap-10" tabindex="0" aria-label={h.hero.badge}>
+        {
+          h.hero.shots.map((item, idx) => (
+            <li class:list={["w-[260px] shrink-0 snap-center sm:w-auto sm:max-w-[296px] sm:shrink sm:basis-1/3", idx !== 1 && "sm:pt-12"]}>
+              <div class="phone-bezel">
+                <div class="phone-screen">
+                  <img src={shot(item.name)} alt={item.alt} width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : undefined} class="block h-auto w-full" />
+                </div>
+              </div>
+              <p class="mt-4 text-center text-sm font-medium text-ink-muted">{item.label}</p>
+            </li>
+          ))
+        }
+      </ul>
 
       <!-- Calm Ecosystem Strip -->
       <div class="mt-14 flex flex-col items-center justify-center gap-3 border-t border-line pt-8 text-center sm:mt-20 sm:flex-row sm:gap-6">
@@ -225,8 +211,8 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
                   <!-- On a phone: the app's own phone screen, or the part of the desktop one that matters -->
                   <div class="coss-panel-lg overflow-hidden bg-white">
                     <picture>
-                      {(tab.id === "chat" || tab.id === "tasks") && (
-                        <source media="(max-width: 639px)" srcset={shot(`${tab.id}-small`)} width="780" height="1560" />
+                      {smallShots[tab.id] && (
+                        <source media="(max-width: 639px)" srcset={shot(smallShots[tab.id])} width="780" height="1560" />
                       )}
                       <img
                         src={shot(tab.id)}
@@ -235,7 +221,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
                         height="1600"
                         loading="lazy"
                         decoding="async"
-                        class:list={["block w-full sm:h-auto", tab.id === "chat" || tab.id === "tasks" ? "h-auto" : "h-[26rem] object-cover object-right-top"]}
+                        class:list={["block w-full sm:h-auto", smallShots[tab.id] ? "h-auto" : "h-[26rem] object-cover object-right-top"]}
                       />
                     </picture>
                   </div>
@@ -353,18 +339,33 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
       <!-- Closing Manifesto Card + Waitlist -->
       <div class="mt-16 coss-frame-lg">
         <div class="coss-panel-lg px-6 py-12 text-center sm:px-12 sm:py-16">
-          <div class="coss-badge mx-auto">
-            <span class="size-2 rounded-full bg-amber-500"></span>
-            <span>{h.download.closingBadge}</span>
-          </div>
-          <h2 class="mx-auto mt-4 max-w-2xl text-[1.75rem] font-semibold leading-[1.18] text-ink sm:text-[2.625rem]">
+          <h2 class="mx-auto max-w-2xl text-[1.75rem] font-semibold leading-[1.18] text-ink sm:text-[2.625rem]">
             {h.download.closingTitle}
           </h2>
           <p class="mx-auto mt-4 max-w-xl text-base text-ink-muted sm:text-lg">
             {h.download.closingLead}
           </p>
-          <div class="mt-8">
-            <WaitlistForm lang={lang} id="waitlist" />
+          <div class="on-phone">
+            <PhoneDownload lang={lang} id="closing-link" />
+          </div>
+          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
+            <div class="on-computer">
+              <a href={localePath(lang, mac.href)} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">{h.hero.macCta}</a>
+            </div>
+            <a href={iphone.href} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{iphone.name}</a>
+            <a href={android.href} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{android.name}</a>
+          </div>
+
+          <div class="mx-auto mt-12 max-w-2xl border-t border-line pt-10">
+            <div class="coss-badge mx-auto">
+              <span class="size-2 rounded-full bg-amber-500"></span>
+              <span>{h.download.closingBadge}</span>
+            </div>
+            <h3 class="mt-4 text-lg font-semibold text-ink sm:text-xl">{h.download.cloudTitle}</h3>
+            <p class="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-ink-muted">{h.download.cloudLead}</p>
+            <div class="mt-6">
+              <WaitlistForm lang={lang} id="waitlist" />
+            </div>
           </div>
         </div>
       </div>

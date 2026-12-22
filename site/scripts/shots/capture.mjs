@@ -55,7 +55,22 @@ function answers(d, open, now) {
   const messages = (key) => ((key === open && d.chats[key].msgs) || []).map(([clock, role, text, day = 0], i) => ({ id: `${key}-${i}`, role, text, at_ms: at(clock, day) + (now >= at("23:59") ? 86_400_000 : 0) }));
   const draft = (id, title, content, chat) => ({ id, title, content, status: "active", user_id: "u1", project_group: d.spaces[0], space_id: "sp-0", source_terminal_id: `t-${chat}`, source_machine_id: "m1", pinned: false, archived: false, tags: [], cloud_id: `c-${id}`, cloud_ref: null, cloud_synced_at: sec - 120, created_at: sec - 900, updated_at: sec - 180 });
   const drafts = [draft("d0c00001-doc", d.doc.title, d.doc.content, "pm"), draft("d0c00002-canvas", d.canvasTitle, d.canvas, "design")];
+  // One table: what customers asked for, ranked
+  const names = d.table.columns;
+  const table = {
+    id: "db-1", name: d.table.name, project_group: d.spaces[0], space_id: "sp-0", row_count: d.table.rows.length, created_at: sec - 7200, updated_at: sec - 300,
+    columns: [
+      { id: "n", name: names[0], type: "number" },
+      { id: "s", name: names[1], type: "select", options: d.table.statuses.map((name, i) => ({ name, color: ["green", "blue", "gray"][i] })) },
+      { id: "o", name: names[2], type: "text" },
+    ],
+    views: [{ id: "v-1", name: names[3], type: "table", filters: [], sorts: [] }],
+  };
+  const rows = d.table.rows.map(([title, n, s, o], i) => ({ id: `row-${i}`, database_id: "db-1", title, properties: { n, s: d.table.statuses[s], o }, has_content: false, created_at: sec - 7200 + i, updated_at: sec - 300 }));
   const hub = (p) => {
+    if (p === "/api/draft-databases") return [table];
+    if (p === "/api/draft-databases/db-1") return table;
+    if (p === "/api/draft-databases/db-1/rows/query") return { rows, total: rows.length, offset: 0, limit: 100 };
     const bot = p.match(/^\/api\/terminal-bots\/b-(\w+)\/(\w+)$/);
     if (bot) {
       if (bot[2] === "soul") return { bot_id: `b-${bot[1]}`, text: d.soul, version: 3, proposed_text: null, proposed_at: null, updated_at: sec - 86400 };
@@ -73,7 +88,7 @@ function answers(d, open, now) {
       "/api/version": { version: "2026.1222.2", commit: "site" }, "/api/team-rules": { text: "", updated_at: sec },
     };
     if (p in fixed) return fixed[p];
-    return /\/(todos|bots|asks|bot-asks|usage|models|agents|comments|history|versions|channels|vault|devices|integrations|tokens|shares|agent-sessions|draft-databases|local-task-refs|orchestrations|work-items|mcp-servers)$/.test(p) ? [] : {};
+    return /\/(todos|bots|asks|bot-asks|usage|models|agents|comments|history|versions|channels|vault|devices|integrations|tokens|shares|agent-sessions|local-task-refs|orchestrations|work-items|mcp-servers)$/.test(p) ? [] : {};
   };
   const org = { id: "org-1", name: d.org, slug: "studio", logo: null };
   const teams = d.spaces.map((name, i) => ({ id: `team-${i}`, name, slug: `space-${i}`, key: ["OFF", "GRO", "OPS"][i], org }));
@@ -100,7 +115,7 @@ async function shoot(lang, name, { open, now, phone = false, frames = false, siz
   const d = DATA[lang];
   const { hub, cloud } = answers(d, open, now);
   const context = await (frames ? realScale : browser).newContext({
-    ...(frames ? { viewport: null } : { viewport: size, deviceScaleFactor: 2 }), locale: lang === "zh" ? "zh-CN" : "en-US", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone, colorScheme: "light", reducedMotion: "reduce", ...(phone ? { hasTouch: true, isMobile: true } : {}),
+    ...(frames && !phone ? { viewport: null } : { viewport: size, deviceScaleFactor: 2 }), locale: lang === "zh" ? "zh-CN" : "en-US", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone, colorScheme: "light", reducedMotion: "reduce", ...(phone ? { hasTouch: true, isMobile: true } : {}),
   });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -120,7 +135,7 @@ async function shoot(lang, name, { open, now, phone = false, frames = false, siz
     await page.mouse.move(0, 0);
     await page.waitForTimeout(500);
     const png = path.join(tmp, `${name}-${lang}.png`);
-    await page.screenshot({ path: png, ...(frames ? { clip: { x: 0, y: 0, ...size } } : {}) });
+    await page.screenshot({ path: png, ...(frames && !phone ? { clip: { x: 0, y: 0, ...size } } : {}) });
     execFileSync("cwebp", ["-quiet", "-q", "86", png, "-o", path.join(out, `${name}-${lang}.webp`)]);
     console.log("ok", name, lang, png);
   } catch (error) {
@@ -151,7 +166,6 @@ const PHONE = { width: 390, height: 780 };
 await Promise.all(["zh", "en"].map(async (lang) => {
   const morning = at("08:30", 1);
   await Promise.all([
-    shoot(lang, "handoff", { open: "pm", now: at("19:44"), size: DESK, act: (p, d) => openFile(p, d.doc.title) }),
     shoot(lang, "results", { open: "design", now: at("16:02"), frames: true, size: DESK, act: (p, d) => openFile(p, d.canvasTitle) }),
     shoot(lang, "profile", { open: "eng", now: at("19:30"), size: DESK, act: async (p) => {
       await p.locator('[data-testid="precision-stage-expand"]').first().click();
@@ -165,6 +179,12 @@ await Promise.all(["zh", "en"].map(async (lang) => {
     shoot(lang, "phone-pm", { open: "pm", now: at("19:44"), phone: true, size: PHONE }),
     shoot(lang, "phone-eng", { open: "eng", now: at("19:22"), phone: true, size: PHONE }),
     shoot(lang, "phone-growth", { open: "growth", now: at("06:30"), phone: true, size: PHONE }),
+    shoot(lang, "phone-canvas", { open: "design", now: at("15:50"), phone: true, frames: true, size: PHONE, act: (p, d) => openFile(p, d.canvasTitle) }),
+    shoot(lang, "phone-table", { open: "growth", now: at("18:40"), phone: true, size: PHONE, act: async (p, d) => {
+      await p.locator('[data-testid="precision-mobile-dock"]').getByText(/^(产出|Outputs|Artifacts|Results|Work)$/).click();
+      await p.getByRole("button", { name: /^(表格|Tables)/ }).first().click();
+      await p.getByText(d.table.name).first().click();
+    } }),
     shoot(lang, "phone-doc", { open: "pm", now: morning, phone: true, size: PHONE, act: async (p, d) => { await openFile(p, d.doc.title); await p.getByRole("button", { name: /^(加宽预览|Expand)$/ }).click(); } }),
   ]);
 }));

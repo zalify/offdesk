@@ -20,11 +20,11 @@
 </div>
 <script>
   const copy = {
-    en: ["Your AI teammates don't sit at a desk. <span>Neither should you.</span>", "Agents work on your computer. You decide from your phone."],
-    zh: ["AI 同事不用坐在电脑前。<span>你也不用。</span>", "AI 在你的电脑上干活，你在手机上做决定。"],
+    en: ["Mobile vibe coding, <span>with the whole project in hand.</span>", "Claude Code, Codex, and Antigravity, with tasks, docs, tables, and canvases in one app."],
+    zh: ["移动式 vibe coding，<span>手机上推进整个项目。</span>", "Claude Code、Codex、Antigravity，任务、文档、表格和画布，都在一个 App 里。"],
   };
   const lang = new URLSearchParams(location.search).get("lang") ?? "en";
   document.documentElement.lang = lang;
   document.querySelectorAll("h1, p").forEach((el, i) => { el.innerHTML = copy[lang][i]; });
-  document.querySelector(".phone img").src = `phone-eng-${lang}.webp`;
+  document.querySelector(".phone img").src = `tasks-small-${lang}.webp`;
 </script>

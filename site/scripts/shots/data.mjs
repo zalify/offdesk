@@ -65,6 +65,10 @@ const zh = {
     ] },
   },
   doc: { title: "夏季版发布说明", content: "# 夏季版发布说明\n\n这个夏天，我们把大家提得最多的三件事做完了。\n\n## 有什么新的\n\n- **处处同步**：电脑、手机和网页看到的进度一样\n- **导出可以选列**：导出 CSV 时，只留你要的那几列\n- **Safari 登录修好了**：Safari 17 和 18 都能正常登录\n\n## 价格\n\n| 方案 | 每月 | 适合 |\n| --- | --- | --- |\n| 免费版 | ¥0 | 自己用 |\n| 团队版 | ¥68 / 人 | 2 人以上的团队 |\n\n## 上线前检查\n\n- [x] 价格和定价页一致\n- [x] 链接都能打开\n- [x] 首页两版方案选定\n- [ ] 周四 9:00 发布\n" },
+  table: {
+    name: "用户最想要的功能", columns: ["人数", "状态", "负责人", "全部"], statuses: ["已完成", "进行中", "待排期"],
+    rows: [["导出可以选列", 31, 0, "工程搭档"], ["单点登录", 12, 2, "林晓"], ["搜索旧对话", 9, 1, "工程搭档"], ["Safari 登录", 8, 1, "工程搭档"], ["深色模式", 6, 2, "设计搭档"], ["批量改负责人", 5, 2, "产品搭档"], ["导出成 PDF", 4, 2, "工程搭档"]],
+  },
   canvasTitle: "首页两版方案",
   tasks: [
     [24, "夏季版发布说明", "in-review", "产品搭档", "2026-12-24T09:00"],
@@ -128,6 +132,10 @@ const en = {
     ] },
   },
   doc: { title: "Summer release notes", content: "# Summer release notes\n\nThis summer we finished the three things you asked for most.\n\n## What's new\n\n- **In sync everywhere**: the same progress on desktop, phone, and web\n- **Choose your columns**: export a CSV with only the ones you need\n- **Safari sign-in is fixed**: it works in Safari 17 and 18\n\n## Pricing\n\n| Plan | Monthly | Best for |\n| --- | --- | --- |\n| Free | $0 | Just you |\n| Team | $9 per person | Teams of 2 or more |\n\n## Before launch\n\n- [x] Prices match the pricing page\n- [x] Every link opens\n- [x] Homepage version picked\n- [ ] Publish Thursday, 9:00 AM\n" },
+  table: {
+    name: "Most wanted features", columns: ["People", "Status", "Owner", "All"], statuses: ["Done", "In progress", "Planned"],
+    rows: [["Pick export columns", 31, 0, "Engineer"], ["Single sign-on", 12, 2, "Robin Lin"], ["Search old chats", 9, 1, "Engineer"], ["Safari sign-in", 8, 1, "Engineer"], ["Dark mode", 6, 2, "Designer"], ["Bulk reassign", 5, 2, "Product PM"], ["Export to PDF", 4, 2, "Engineer"]],
+  },
   canvasTitle: "Two homepage versions",
   tasks: [
     [24, "Summer release notes", "in-review", "Product PM", "2026-12-24T09:00"],
