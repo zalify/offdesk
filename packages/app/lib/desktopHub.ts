@@ -3,6 +3,7 @@
 // parsers the screens need. Nothing here runs outside the desktop shell.
 
 import { isTauri, isTauriMobile } from "./platform";
+import { setupText, type SetupText } from "./setupText";
 
 export type DesktopRole = "hub" | "client";
 
@@ -103,13 +104,21 @@ export interface FirstRunError {
  * shell isn't something to retry: say what still works and give the line to
  * send us.
  */
-export function firstRunError(error: unknown): FirstRunError {
+export function firstRunError(
+  error: unknown,
+  tr: SetupText = setupText(false),
+): FirstRunError {
   if (!isRefusedByShell(error)) return { title: String(error) };
   return {
-    title: "Offdesk couldn’t set up this Mac: the app refused the request.",
-    help:
+    title: tr(
+      "Offdesk couldn’t set up this Mac: the app refused the request.",
+      "无法设置这台 Mac：App 拒绝了请求。",
+    ),
+    help: tr(
       "If you opened Offdesk from the disk image, drag it into Applications and open it from there. " +
-      "Connect to a Hub still works. If this keeps happening, copy the details below and send them to us.",
+        "Connect to a Hub still works. If this keeps happening, copy the details below and send them to us.",
+      "如果你是从磁盘映像中直接打开的，请先把 Offdesk 拖进「应用程序」再打开。「连接到 Hub」仍然可用。如果问题持续出现，请复制下方详情发给我们。",
+    ),
     details: shellRefusalDetails(error),
   };
 }

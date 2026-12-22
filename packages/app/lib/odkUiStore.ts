@@ -231,6 +231,10 @@ export interface OdkUiState {
   newChatDefaultCwd: string | null;
   newTaskOpen: boolean;
   connectionDialogOpen: boolean;
+  /** The phone panel beside the chat: opened or closed by hand, or `null` (first run decides). */
+  phonePanelOpen: boolean | null;
+  /** A message a screen outside the chat just sent, to show there until the transcript has it. */
+  sentTurn: { threadId: string; text: string } | null;
   handoffTargetThread: LocalAgentTaskRecord | null;
   adoptDialog: AdoptAgentDialogState | null;
   /** 问题反馈 (OFF-176): open, and what it was opened from (see lib/feedbackOpen.ts). */
@@ -280,6 +284,8 @@ export interface OdkUiState {
   setNewChatOpen: (open: boolean) => void;
   setNewTaskOpen: (open: boolean) => void;
   setConnectionDialogOpen: (open: boolean) => void;
+  setPhonePanelOpen: (open: boolean) => void;
+  setSentTurn: (turn: { threadId: string; text: string } | null) => void;
   setHandoffTargetThread: (thread: LocalAgentTaskRecord | null) => void;
   setAdoptDialog: (
     next:
@@ -324,6 +330,8 @@ function createInitialDataState() {
     newChatDefaultCwd: null as string | null,
     newTaskOpen: false,
     connectionDialogOpen: false,
+    phonePanelOpen: null as boolean | null,
+    sentTurn: null as { threadId: string; text: string } | null,
     handoffTargetThread: null as LocalAgentTaskRecord | null,
     adoptDialog: null as AdoptAgentDialogState | null,
     feedback: null as FeedbackDialogState | null,
@@ -589,6 +597,9 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       state.newTaskOpen === open ? state : { newTaskOpen: open },
     ),
 
+  setPhonePanelOpen: (open) =>
+    set((state) => (state.phonePanelOpen === open ? state : { phonePanelOpen: open })),
+  setSentTurn: (sentTurn) => set({ sentTurn }),
   setConnectionDialogOpen: (open) =>
     set((state) =>
       state.connectionDialogOpen === open
@@ -627,6 +638,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       newChatDefaultCwd: null,
       newTaskOpen: false,
       connectionDialogOpen: false,
+      phonePanelOpen: null,
+      sentTurn: null,
       handoffTargetThread: null,
       adoptDialog: null,
       feedback: null,

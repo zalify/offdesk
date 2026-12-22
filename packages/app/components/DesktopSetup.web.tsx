@@ -20,12 +20,15 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { listSecureDevicesAt, type SecureDevice } from "@/lib/api";
+import { useSetupText } from "@/lib/setupText";
+import { useHubPhoneLink, usePairedPhone } from "@/lib/hubPhone";
+import { MAX_PREFERRED_NAME } from "@/lib/preferredName";
 import {
   Alert,
   AlertDescription,
   Badge,
   Button,
+  Input,
   CardFrame,
   CardFrameDescription,
   CardFrameHeader,
@@ -77,12 +80,12 @@ import { openExternalUrl } from "@/lib/openExternalUrl";
 import { getServerUrl, setServerUrl } from "@/lib/serverUrl";
 import { isSecureConnection } from "@/lib/secureTransport";
 import LoginScreen from "../app/login";
-import { AppTitleBar } from "./AppTitleBar.web";
 import { QrImage } from "./QrImage";
 import { SecurePairingPanel } from "./SecureConnectionPanel";
+import { GetPhoneApp } from "./ConnectPhonePanel.web";
+import { FirstTaskGate } from "./FirstTaskScreen.web";
+import { DesktopSetupFrame, SetupFrame, StepIcon } from "./SetupFrame.web";
 
-const IPHONE_URL = "https://testflight.apple.com/join/rV4ktaGv";
-const ANDROID_URL = "https://offdesk.so/apk";
 const SETUP_HELP_URL =
   "https://github.com/zalify/offdesk/blob/main/docs/setup-lan.md";
 
@@ -95,51 +98,6 @@ async function copyText(text: string) {
   }
 }
 
-function StepIcon({ state }: { state: "done" | "active" | "failed" | "todo" }) {
-  if (state === "done") {
-    return (
-      <span
-        role="img"
-        aria-label="Done"
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-success/12 text-success-foreground"
-      >
-        <Check className="size-3" strokeWidth={2.5} aria-hidden="true" />
-      </span>
-    );
-  }
-  if (state === "active") {
-    return (
-      <span
-        role="img"
-        aria-label="In progress"
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"
-      >
-        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-      </span>
-    );
-  }
-  if (state === "failed") {
-    return (
-      <span
-        role="img"
-        aria-label="Needs attention"
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-destructive/12 text-destructive-foreground"
-      >
-        <AlertCircle className="size-3" aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <span
-      role="img"
-      aria-label="Not started"
-      className="inline-flex size-5 shrink-0 items-center justify-center text-muted-foreground/50"
-    >
-      <Circle className="size-3" aria-hidden="true" />
-    </span>
-  );
-}
-
 // ── The gate ──────────────────────────────────────────────────────
 
 /**
@@ -148,6 +106,7 @@ function StepIcon({ state }: { state: "done" | "active" | "failed" | "todo" }) {
  * install, the code for the phone, the sign-in, or the app itself.
  */
 export function DesktopGate({ children }: { children: ReactNode }) {
+  const tr = useSetupText();
   const { isLoading, isAuthenticated, login, loginWithToken, logout } =
     useAuth();
   // undefined: not read yet. null: never answered.
@@ -160,6 +119,10 @@ export function DesktopGate({ children }: { children: ReactNode }) {
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(false);
   const [reconnectExpired, setReconnectExpired] = useState(false);
+  // Setup just finished here, and its link is signing this app in
+  const [signingIn, setSigningIn] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const [name, setName] = useState("");
   const windows = detectOS() === "windows";
 
   useEffect(() => {
@@ -213,6 +176,17 @@ export function DesktopGate({ children }: { children: ReactNode }) {
       clearTimeout(timer);
     };
   }, [role]);
+
+  // A Hub that doesn't answer leaves the phone screen, which can sign in too
+  useEffect(() => {
+    if (!signingIn) return;
+    if (isAuthenticated) {
+      setSigningIn(false);
+      return;
+    }
+    const timer = setTimeout(() => setSigningIn(false), 15_000);
+    return () => clearTimeout(timer);
+  }, [signingIn, isAuthenticated]);
 
   const pick = useCallback(async (picked: DesktopRole) => {
     try {
@@ -289,17 +263,30 @@ export function DesktopGate({ children }: { children: ReactNode }) {
             <Spinner className="size-5" />
             <p className="m-0 text-sm text-muted-foreground">
               {statusError
-                ? "Could not check this Mac. Retrying…"
-                : "Checking this Mac…"}
+                ? tr("Could not check this Mac. Retrying…", "无法检查这台 Mac，正在重试…")
+                : tr("Checking this Mac…", "正在检查这台 Mac…")}
             </p>
             <Button variant="outline" onClick={() => void pick("client")}>
-              Connect to another Hub
+              {tr("Connect to another Hub", "连接其他 Hub")}
             </Button>
           </Screen>
         </DesktopSetupFrame>
       );
     }
-    if (!settingUp && isAuthenticated) return <>{children}</>;
+    if (!settingUp && isAuthenticated) {
+      return (
+        <FirstTaskGate fresh={fresh} name={name}>
+          {children}
+        </FirstTaskGate>
+      );
+    }
+    if (signingIn) {
+      return (
+        <DesktopSetupFrame>
+          <LoadingScreen />
+        </DesktopSetupFrame>
+      );
+    }
     if (
       !settingUp &&
       status.hub_installed &&
@@ -316,22 +303,21 @@ export function DesktopGate({ children }: { children: ReactNode }) {
               {!reconnectExpired ? <Spinner className="size-5" /> : null}
               <p className="m-0 text-sm font-medium text-foreground">
                 {reconnectExpired
-                  ? "Could not reconnect to your saved Hub address."
-                  : "Reconnecting to your Hub…"}
+                  ? tr("Could not reconnect to your saved Hub address.", "无法连接到保存的 Hub 地址。")
+                  : tr("Reconnecting to your Hub…", "正在重新连接 Hub…")}
               </p>
             </div>
             {!isSecureConnection() ? (
               <div className="flex flex-col items-center gap-3 text-center">
                 <p className="m-0 max-w-md text-xs leading-relaxed text-muted-foreground">
-                  This Mac’s network address may have changed. Reconnect using
-                  its local Hub to keep working.
+                  {tr("This Mac’s network address may have changed. Reconnect using its local Hub to keep working.", "这台 Mac 的网络地址可能变了。通过本机 Hub 重新连接即可继续使用。")}
                 </p>
                 <Button
                   variant="primary"
                   disabled={recovering || !status.listening}
                   onClick={() => void reconnectLocalHub()}
                 >
-                  {recovering ? "Connecting…" : "Reconnect to this Mac"}
+                  {recovering ? tr("Connecting…", "正在连接…") : tr("Reconnect to this Mac", "重新连接这台 Mac")}
                 </Button>
               </div>
             ) : null}
@@ -349,7 +335,7 @@ export function DesktopGate({ children }: { children: ReactNode }) {
                 setSettingUp(true);
               }}
             >
-              Check this Mac’s setup
+              {tr("Check this Mac’s setup", "检查这台 Mac 的设置")}
             </Button>
           </Screen>
         </DesktopSetupFrame>
@@ -360,6 +346,8 @@ export function DesktopGate({ children }: { children: ReactNode }) {
         <DesktopSetupFrame>
           <HubSetup
             steps
+            name={name}
+            onName={setName}
             status={status}
             onStart={() => setSettingUp(true)}
             onReady={(ready, verified) => {
@@ -369,6 +357,10 @@ export function DesktopGate({ children }: { children: ReactNode }) {
               if (reconnectAfterSetup) {
                 setReconnectAfterSetup(false);
                 void reconnectLocalHub();
+              } else if (!isAuthenticated && tokenFromLink(ready.link)) {
+                setFresh(true);
+                setSigningIn(true);
+                openTerminal(ready).catch(() => setSigningIn(false));
               }
             }}
             onGiveUp={() => void pick("client")}
@@ -407,22 +399,23 @@ export function DesktopGate({ children }: { children: ReactNode }) {
         <Screen>
           <div role="status" className="text-center">
             <p className="m-0 text-sm font-medium text-foreground">
-              Could not reach your Hub{hubUrl ? ` at ${hubUrl}` : ""}. Still
-              trying…
+              {tr(
+                `Could not reach your Hub${hubUrl ? ` at ${hubUrl}` : ""}. Still trying…`,
+                `无法连接 Hub${hubUrl ? `（${hubUrl}）` : ""}，正在重试…`,
+              )}
             </p>
           </div>
           {!isSecureConnection() ? (
             <div className="flex flex-col items-center gap-3 text-center">
               <p className="m-0 max-w-md text-xs leading-relaxed text-muted-foreground">
-                If its address changed, connect again with the new one. You will
-                need to sign in again.
+                {tr("If its address changed, connect again with the new one. You will need to sign in again.", "如果地址变了，请用新地址重新连接，届时需要重新登录。")}
               </p>
               <Button
                 variant="outline"
                 onClick={() => void logout()}
                 data-testid="hub-unreachable-change"
               >
-                Connect to a different Hub
+                {tr("Connect to a different Hub", "连接其他 Hub")}
               </Button>
             </div>
           ) : null}
@@ -451,100 +444,6 @@ function LoadingScreen() {
   );
 }
 
-function DesktopSetupFrame({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-background font-sans text-foreground">
-      <AppTitleBar isMobile={false} />
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto">
-        {children}
-      </div>
-    </div>
-  );
-}
-
-// ── The frame ─────────────────────────────────────────────────────
-
-const HUB_STEPS = ["Hub or Client", "Set up", "Your phone"];
-
-function SetupFrame({
-  step,
-  stepDone,
-  failed,
-  status,
-  stacked = false,
-  children,
-}: {
-  step?: number;
-  stepDone?: boolean;
-  failed?: boolean;
-  status?: ReactNode;
-  /** One column: the heading above the content, for side-by-side cards. */
-  stacked?: boolean;
-  children: ReactNode;
-}) {
-  const framed = step !== undefined;
-  return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-      {framed ? (
-        <ol
-          aria-label="Setup progress"
-          data-testid="setup-steps"
-          className="m-0 flex shrink-0 list-none items-center gap-1 overflow-x-auto border-b border-border bg-sidebar px-4 py-2"
-        >
-          {HUB_STEPS.map((label, index) => {
-            const on = index === step;
-            const state =
-              index < step || (on && stepDone)
-                ? "done"
-                : !on
-                  ? "todo"
-                  : failed
-                    ? "failed"
-                    : "active";
-            return (
-              <li
-                key={label}
-                aria-current={on ? "step" : undefined}
-                className={cn(
-                  "flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs",
-                  on
-                    ? "bg-card font-medium text-foreground shadow-xs/5"
-                    : "text-muted-foreground",
-                )}
-              >
-                <StepIcon state={state} />
-                <span className={cn(!on && "hidden sm:inline")}>{label}</span>
-              </li>
-            );
-          })}
-        </ol>
-      ) : null}
-
-      <div className="min-h-0 flex-1 overflow-auto">
-        <div
-          className={cn(
-            "mx-auto grid min-h-full w-full grid-cols-1 gap-8 px-6 py-8 lg:px-14 lg:py-12",
-            stacked
-              ? "max-w-[960px] content-center"
-              : "max-w-[1160px] lg:grid-cols-[360px_minmax(0,1fr)] lg:gap-14",
-          )}
-        >
-          {children}
-        </div>
-      </div>
-
-      {framed ? (
-        <div
-          data-testid="setup-status"
-          className="flex h-9 shrink-0 items-center gap-3 border-t border-border bg-sidebar px-4 text-xs text-muted-foreground"
-        >
-          {status}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 // ── First run ─────────────────────────────────────────────────────
 
 function FirstRun({
@@ -552,6 +451,7 @@ function FirstRun({
 }: {
   onPick: (role: DesktopRole) => Promise<void>;
 }) {
+  const tr = useSetupText();
   const [busy, setBusy] = useState<DesktopRole | null>(null);
   const [error, setError] = useState<FirstRunError | null>(null);
 
@@ -560,11 +460,11 @@ function FirstRun({
       setBusy(role);
       setError(null);
       onPick(role).catch((e: unknown) => {
-        setError(firstRunError(e));
+        setError(firstRunError(e, tr));
         setBusy(null);
       });
     },
-    [onPick],
+    [onPick, tr],
   );
 
   useEffect(() => {
@@ -584,9 +484,9 @@ function FirstRun({
       stacked
       status={
         <>
-          <span>Not set up yet</span>
+          <span>{tr("Not set up yet", "尚未设置")}</span>
           <span className="flex-1" />
-          <span className="font-mono text-foreground">Press 1 or 2</span>
+          <span className="font-mono text-foreground">{tr("Press 1 or 2", "按 1 或 2 选择")}</span>
         </>
       }
     >
@@ -594,15 +494,13 @@ function FirstRun({
         <Wordmark size={16} />
         <div className="flex flex-col gap-2">
           <div>
-            <Badge variant="secondary">First run</Badge>
+            <Badge variant="secondary">{tr("First run", "首次使用")}</Badge>
           </div>
           <h1 className="m-0 text-3xl font-semibold tracking-tight text-foreground">
-            Is this Mac a Hub or a Client?
+            {tr("Is this Mac a Hub or a Client?", "这台 Mac 用作 Hub 还是 Client？")}
           </h1>
           <p className="m-0 max-w-[62ch] text-sm leading-relaxed text-muted-foreground">
-            Your agents run on a Hub and keep working while you’re away. Clients,
-            like your phone or a laptop, connect to the Hub to see and steer them.
-            Same app either way.
+            {tr("Your agents run on a Hub and keep working while you’re away. Clients, like your phone or a laptop, connect to the Hub to see and steer them. Same app either way.", "智能体在 Hub 上运行，你离开后也会继续工作。手机、笔记本等 Client 连接到 Hub，用来查看和指挥智能体。两种用法是同一个 App。")}
           </p>
         </div>
       </div>
@@ -614,11 +512,11 @@ function FirstRun({
             recommended
             icon={<Server className="size-4 text-muted-foreground" aria-hidden="true" />}
             title="Hub"
-            tagline="Agents run on this Mac."
+            tagline={tr("Agents run on this Mac.", "智能体在这台 Mac 上运行。")}
             facts={[
-              { label: "Your agents", value: "Run here and keep working when you walk away" },
-              { label: "In the background", value: "The Hub, started at login. No account, no cloud" },
-              { label: "Best for", value: "A Mac that stays on: a Mac mini or a desktop" },
+              { label: tr("Your agents", "你的智能体"), value: tr("Run here and keep working when you walk away", "在这里运行，你离开后继续工作") },
+              { label: tr("In the background", "后台运行"), value: tr("The Hub, started at login. No account, no cloud", "Hub，登录后自动启动。不需要账号，不经过云端") },
+              { label: tr("Best for", "适合"), value: tr("A Mac that stays on: a Mac mini or a desktop", "一直开着的 Mac，例如 Mac mini 或台式机") },
             ]}
             action={
               <Button
@@ -628,7 +526,7 @@ function FirstRun({
                 disabled={busy !== null}
                 data-testid="first-run-hub"
               >
-                {busy === "hub" ? "One moment…" : "Make this Mac the Hub"}
+                {busy === "hub" ? tr("One moment…", "请稍候…") : tr("Make this Mac the Hub", "把这台 Mac 设为 Hub")}
               </Button>
             }
           />
@@ -637,11 +535,11 @@ function FirstRun({
             choice={2}
             icon={<Laptop className="size-4 text-muted-foreground" aria-hidden="true" />}
             title="Client"
-            tagline="Agents run on a Hub you already have."
+            tagline={tr("Agents run on a Hub you already have.", "智能体在你已有的 Hub 上运行。")}
             facts={[
-              { label: "Your agents", value: "Run on your Hub: another Mac, a server or a NAS" },
-              { label: "In the background", value: "Nothing. This Mac can sleep" },
-              { label: "You need", value: "The Hub’s sign-in link, pairing link or address" },
+              { label: tr("Your agents", "你的智能体"), value: tr("Run on your Hub: another Mac, a server or a NAS", "在你的 Hub 上运行：另一台 Mac、服务器或 NAS") },
+              { label: tr("In the background", "后台运行"), value: tr("Nothing. This Mac can sleep", "无。这台 Mac 可以休眠") },
+              { label: tr("You need", "你需要"), value: tr("The Hub’s sign-in link, pairing link or address", "Hub 的登录链接、配对链接或地址") },
             ]}
             action={
               <Button
@@ -651,7 +549,7 @@ function FirstRun({
                 disabled={busy !== null}
                 data-testid="first-run-client"
               >
-                Connect to a Hub
+                {tr("Connect to a Hub", "连接到 Hub")}
               </Button>
             }
           />
@@ -682,7 +580,7 @@ function FirstRun({
                   icon={<Copy aria-hidden="true" />}
                   onAction={() => navigator.clipboard.writeText(error.details ?? "")}
                 >
-                  Copy details
+                  {tr("Copy details", "复制详情")}
                 </NoticeBannerAction>
               ) : undefined
             }
@@ -692,10 +590,9 @@ function FirstRun({
 
         <div className="flex flex-wrap items-start justify-between gap-3 pt-1 text-xs text-muted-foreground">
           <span className="min-w-[220px] flex-1">
-            Not sure? Pick Hub if this Mac is on when you’re away. A laptop you
-            close at night is usually a Client.
+            {tr("Not sure? Pick Hub if this Mac is on when you’re away. A laptop you close at night is usually a Client.", "不确定？如果你离开时这台 Mac 仍然开着，选 Hub。晚上会合上的笔记本通常选 Client。")}
           </span>
-          <span>You can change this later in Settings</span>
+          <span>{tr("You can change this later in Settings", "以后可以在设置中更改")}</span>
         </div>
       </div>
     </SetupFrame>
@@ -719,6 +616,7 @@ function RoleCard({
   facts: { label: string; value: string }[];
   action: ReactNode;
 }) {
+  const tr = useSetupText();
   return (
     <CardFrame className="h-full" data-testid={`role-card-${title.toLowerCase()}`}>
       <CardFrameHeader className="flex-row items-center justify-between gap-2">
@@ -727,7 +625,7 @@ function RoleCard({
           <span>{title}</span>
         </CardFrameTitle>
         <div className="flex items-center gap-1.5">
-          {recommended ? <Badge variant="brand">Recommended</Badge> : null}
+          {recommended ? <Badge variant="brand">{tr("Recommended", "推荐")}</Badge> : null}
           <Badge variant="outline" className="font-mono">
             {choice}
           </Badge>
@@ -757,13 +655,19 @@ export function HubSetup({
   onGiveUp,
   onStart,
   steps: framed = false,
+  name,
+  onName,
 }: {
   status: HubStatus;
   onStart?: () => void;
   onReady: (link: HubLink, status: HubStatus) => void;
   onGiveUp: () => void;
   steps?: boolean;
+  /** First run: ask what agents should call the person while they wait. */
+  name?: string;
+  onName?: (name: string) => void;
 }) {
+  const tr = useSetupText();
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<HubPortCheck | null>(null);
   const [port, setPort] = useState<number | undefined>(undefined);
@@ -771,12 +675,15 @@ export function HubSetup({
   const [progress, setProgress] = useState<HubStatus | null>(null);
   const [seconds, setSeconds] = useState(0);
   const [copied, setCopied] = useState(false);
+  // Setup finished while the name was being typed: wait for the person to go on
+  const typing = useRef(false);
+  const [held, setHeld] = useState<{ link: HubLink; status: HubStatus } | null>(null);
   const latest = progress ?? status;
 
   useEffect(() => {
     if (!status.supported) {
       setError(
-        "The Hub runs on macOS and Linux. On this machine the app is a client.",
+        tr("The Hub runs on macOS and Linux. On this machine the app is a client.", "Hub 支持 macOS 和 Linux。在这台电脑上，App 只能作为 Client 使用。"),
       );
       return;
     }
@@ -808,13 +715,14 @@ export function HubSetup({
         if (cancelled) return;
         setProgress(next);
         if (hubIsReady(next)) {
-          onReady(nextLink, next);
+          if (typing.current) setHeld({ link: nextLink, status: next });
+          else onReady(nextLink, next);
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 1500));
       } while (Date.now() < deadline);
       throw new Error(
-        "Setup has not finished. Keep this Mac online and try again. Your existing data is kept.",
+        tr("Setup has not finished. Keep this Mac online and try again. Your existing data is kept.", "设置尚未完成。请保持这台 Mac 联网后重试，现有数据不受影响。"),
       );
     };
     void prepare().catch((e: unknown) => {
@@ -827,16 +735,16 @@ export function HubSetup({
   }, [attempt, status.supported]);
 
   const failure = conflict
-    ? portFailure(conflict)
+    ? portFailure(conflict, tr)
     : error
-      ? setupFailure(error, latest)
+      ? setupFailure(error, latest, tr)
       : null;
 
   useEffect(() => {
-    if (failure) return;
+    if (failure || held) return;
     const timer = setInterval(() => setSeconds((n) => n + 1), 1000);
     return () => clearInterval(timer);
-  }, [failure === null, attempt]);
+  }, [failure === null, held === null, attempt]);
 
   const retry = (nextPort?: number) => {
     if (nextPort !== undefined) setPort(nextPort);
@@ -855,24 +763,25 @@ export function HubSetup({
 
   const done = conflict ? [false, false, false, false] : setupProgress(latest);
   const active = failure ? failure.step : done.indexOf(false);
+  const current = active < 0 ? SETUP_STEP_COUNT : active + 1;
   const rows = [
     {
-      title: "Start your Hub",
+      title: tr("Start your Hub", "启动 Hub"),
       meta: "offdesk-hub",
-      sub: "Starts at login and restarts if it stops.",
+      sub: tr("Starts at login and restarts if it stops.", "登录后自动启动，意外停止时自动重启。"),
     },
     {
-      title: "Connect this Mac to your Hub",
-      sub: "Runs in the background too, so agents can work on this Mac right away.",
+      title: tr("Connect this Mac to your Hub", "把这台 Mac 连接到 Hub"),
+      sub: tr("Runs in the background too, so agents can work on this Mac right away.", "同样在后台运行，智能体可以马上在这台 Mac 上工作。"),
     },
     {
-      title: "Wait for this Mac to come online",
-      sub: "Checks the live connection, so your phone can reach this Mac.",
+      title: tr("Wait for this Mac to come online", "等待这台 Mac 上线"),
+      sub: tr("Checks the live connection, so your phone can reach this Mac.", "检查实时连接，确保手机能连到这台 Mac。"),
     },
     {
-      title: "Check what agents need",
+      title: tr("Check what agents need", "检查智能体的运行环境"),
       meta: "tmux",
-      sub: "Agents run inside tmux, so this checks that it works here.",
+      sub: tr("Agents run inside tmux, so this checks that it works here.", "智能体在 tmux 中运行，这一步确认它在本机可用。"),
     },
   ];
 
@@ -884,17 +793,25 @@ export function HubSetup({
         failure ? (
           <>
             <span className="font-medium text-destructive-foreground">
-              Setup stopped
+              {tr("Setup stopped", "设置已停止")}
             </span>
             <span>
-              Step {failure.step + 1} of {SETUP_STEP_COUNT}
+              {tr(
+                `Step ${failure.step + 1} of ${SETUP_STEP_COUNT}`,
+                `第 ${failure.step + 1} 步，共 ${SETUP_STEP_COUNT} 步`,
+              )}
             </span>
           </>
         ) : (
           <>
-            <span className="font-medium text-foreground">Setting up</span>
+            <span className="font-medium text-foreground">
+              {held ? tr("Ready", "已就绪") : tr("Setting up", "正在设置")}
+            </span>
             <span>
-              Step {Math.max(active, 0) + 1} of {SETUP_STEP_COUNT}
+              {tr(
+                `Step ${current} of ${SETUP_STEP_COUNT}`,
+                `第 ${current} 步，共 ${SETUP_STEP_COUNT} 步`,
+              )}
             </span>
           </>
         )
@@ -905,20 +822,28 @@ export function HubSetup({
         <div className="flex flex-col gap-2">
           <div>
             <Badge variant={failure ? "error" : "secondary"}>
-              {failure ? failure.eyebrow : "Setting up the Hub"}
+              {failure
+                ? failure.eyebrow
+                : held
+                  ? tr("Hub ready", "Hub 已就绪")
+                  : tr("Setting up the Hub", "正在设置 Hub")}
             </Badge>
           </div>
           <h1 className="m-0 text-3xl font-semibold tracking-tight text-foreground">
             {failure
-              ? "Let’s finish setting up this Mac"
-              : "Getting this Mac ready…"}
+              ? tr("Let’s finish setting up this Mac", "继续完成这台 Mac 的设置")
+              : held
+                ? tr("This Mac is ready", "这台 Mac 已就绪")
+                : tr("Getting this Mac ready…", "正在准备这台 Mac…")}
           </h1>
           <p className="m-0 text-sm leading-relaxed text-muted-foreground">
             {!failure
-              ? "Takes about a minute. You can leave this window open."
+              ? held
+                ? tr("Next, give an agent its first task.", "接下来，交给智能体第一件事。")
+                : tr("Takes about a minute. You can leave this window open.", "大约需要一分钟，保持窗口打开即可。")
               : failure.step === 0
-                ? "One step needs a hand. Nothing else on this Mac has changed."
-                : "One step needs a hand. Everything before it is done and stays done."}
+                ? tr("One step needs a hand. Nothing else on this Mac has changed.", "有一步需要你处理。这台 Mac 上的其他内容没有改动。")
+                : tr("One step needs a hand. Everything before it is done and stays done.", "有一步需要你处理。前面的步骤已经完成并保留。")}
           </p>
         </div>
 
@@ -929,16 +854,16 @@ export function HubSetup({
               size="sm"
               onClick={() => openExternalUrl(SETUP_HELP_URL)}
             >
-              <span>Open the troubleshooting guide</span>
+              <span>{tr("Open the troubleshooting guide", "打开故障排查指南")}</span>
               <ExternalLink aria-hidden="true" />
             </Button>
             <Button variant="ghost" size="sm" onClick={onGiveUp}>
-              Use this Mac as a client instead
+              {tr("Use this Mac as a client instead", "改为把这台 Mac 用作 Client")}
             </Button>
           </div>
-        ) : (
+        ) : held ? null : (
           <p className="mt-auto mb-0 text-xs text-muted-foreground">
-            This moves on by itself when all four steps are done.
+            {tr("This moves on by itself when all four steps are done.", "四步完成后会自动进入下一步。")}
           </p>
         )}
       </div>
@@ -990,7 +915,7 @@ export function HubSetup({
                           onClick={() => retry()}
                           data-testid="hub-setup-retry"
                         >
-                          Retry
+                          {tr("Retry", "重试")}
                         </Button>
                       ) : null}
                       <Button
@@ -999,7 +924,7 @@ export function HubSetup({
                         onClick={() => void copyDiagnostics()}
                         data-testid="hub-setup-diagnostics"
                       >
-                        {copied ? "Copied" : "Copy diagnostics"}
+                        {copied ? tr("Copied", "已复制") : tr("Copy diagnostics", "复制诊断信息")}
                       </Button>
                     </div>
                   </div>
@@ -1055,91 +980,66 @@ export function HubSetup({
           </div>
         ) : null}
 
+        {onName && !failure ? (
+          <CardFrame>
+            <CardPanel className="p-4">
+              <form
+                className="flex flex-col gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (held) onReady(held.link, held.status);
+                }}
+              >
+                <label
+                  htmlFor="setup-preferred-name"
+                  className="text-sm font-medium text-foreground"
+                >
+                  {tr("What should agents call you?", "智能体该怎么称呼你？")}
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="setup-preferred-name"
+                    value={name ?? ""}
+                    maxLength={MAX_PREFERRED_NAME}
+                    placeholder={tr("e.g. Ryan", "例如：Ryan")}
+                    onChange={(event) => onName(event.target.value)}
+                    onFocus={() => {
+                      typing.current = true;
+                    }}
+                    onBlur={() => {
+                      typing.current = false;
+                    }}
+                    data-testid="setup-preferred-name"
+                  />
+                  {held ? (
+                    <Button type="submit" variant="primary" data-testid="hub-setup-continue">
+                      {tr("Continue", "继续")}
+                    </Button>
+                  ) : null}
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {held
+                    ? tr("This Mac is ready.", "这台 Mac 已就绪。")
+                    : tr(
+                        "Optional. You can change it later in Settings.",
+                        "可以不填，以后在设置中更改。",
+                      )}
+                </span>
+              </form>
+            </CardPanel>
+          </CardFrame>
+        ) : null}
+
         {!failure ? (
           <Alert variant="info" className="mt-auto">
             <AlertDescription>
-              macOS may ask whether Offdesk can accept incoming connections. Choose
-              Allow so your phone can reach this Mac.
+              {tr("macOS may ask whether Offdesk can accept incoming connections. Choose Allow so your phone can reach this Mac.", "macOS 可能会询问是否允许 Offdesk 接受传入连接。请选择「允许」，手机才能连到这台 Mac。")}
             </AlertDescription>
           </Alert>
         ) : null}
       </div>
     </SetupFrame>
   );
-}
-
-/** Retry pairing when the native hub is briefly unavailable during restart. */
-function useHubPhoneLink(initial: HubLink | null = null) {
-  const [link, setLink] = useState<HubLink | null>(initial);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (link) return;
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout>;
-    const read = async () => {
-      try {
-        const next = await hubLink();
-        if (!cancelled) {
-          setError(null);
-          setLink(next);
-        }
-      } catch {
-        if (!cancelled) {
-          setError("Waiting for the Hub to reconnect…");
-          retry = setTimeout(() => void read(), 2000);
-        }
-      }
-    };
-    void read();
-    return () => {
-      cancelled = true;
-      clearTimeout(retry);
-    };
-  }, [link]);
-  return { link, setLink, error, setError };
-}
-
-function usePairedPhone(link: HubLink | null) {
-  const [phone, setPhone] = useState<SecureDevice | null>(null);
-  const known = useRef<Set<string> | null>(null);
-  const token = tokenFromLink(link?.link);
-  const base = link?.local_url ?? link?.url;
-
-  useEffect(() => {
-    if (!token || !base || phone) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const devices = (await listSecureDevicesAt(base, token)).filter(
-          (device) => !device.revoked_at,
-        );
-        if (cancelled) return;
-        const fresh =
-          known.current &&
-          devices.find((device) => !known.current?.has(device.id));
-        if (fresh) {
-          setPhone(fresh);
-          return;
-        }
-        known.current ??= new Set(devices.map((device) => device.id));
-      } catch {
-        // The hub restarts during setup; the next poll will reach it.
-      }
-      if (!cancelled) timer = setTimeout(() => void poll(), 2000);
-    };
-    void poll();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [token, base, phone]);
-
-  const pairAnother = () => {
-    if (phone) known.current?.add(phone.id);
-    setPhone(null);
-  };
-  return { phone, canSeePhone: Boolean(token), pairAnother };
 }
 
 // ── Hub ready: the code for the phone ─────────────────────────────
@@ -1151,6 +1051,7 @@ export function HubReadyScreen({
   initial: HubLink | null;
   onOpen: (link: HubLink) => Promise<void>;
 }) {
+  const tr = useSetupText();
   const { link, setLink, error, setError } = useHubPhoneLink(initial);
   const [opening, setOpening] = useState(false);
   const [purpose, setPurpose] = useState<PhonePurpose>("app");
@@ -1184,14 +1085,14 @@ export function HubReadyScreen({
       label: "Hub",
       done: verified?.setup?.hub_running ?? verified?.listening ?? false,
     },
-    { label: "This Mac", done: verified?.setup?.node_online ?? false },
+    { label: tr("This Mac", "这台 Mac"), done: verified?.setup?.node_online ?? false },
     { label: "tmux", done: verified?.setup?.tmux_available ?? false },
   ];
   const address = link ? new URL(link.url).host : "…";
 
   return (
     <SetupFrame
-      step={2}
+      step={3}
       stepDone={phone !== null}
       status={
         <>
@@ -1199,7 +1100,7 @@ export function HubReadyScreen({
           <span className="font-mono text-foreground">{address}</span>
           <span className="flex-1" />
           <span className="font-medium text-foreground">
-            {phone ? "1 phone paired" : "No phone yet"}
+            {phone ? tr("1 phone paired", "已配对 1 部手机") : tr("No phone yet", "尚未连接手机")}
           </span>
         </>
       }
@@ -1208,10 +1109,10 @@ export function HubReadyScreen({
         <Wordmark size={16} />
         <div className="flex flex-col gap-2">
           <div>
-            <Badge variant="success">Hub ready</Badge>
+            <Badge variant="success">{tr("Hub ready", "Hub 已就绪")}</Badge>
           </div>
           <h1 className="m-0 text-3xl font-semibold tracking-tight text-foreground">
-            Your agents keep working while you’re away
+            {tr("Your agents keep working while you’re away", "你离开时，智能体继续工作")}
           </h1>
         </div>
 
@@ -1246,20 +1147,19 @@ export function HubReadyScreen({
               <div>
                 <Badge variant="success">
                   <ShieldCheck className="size-3" aria-hidden="true" />
-                  <span>Paired</span>
+                  <span>{tr("Paired", "已配对")}</span>
                 </Badge>
               </div>
               <h2 className="m-0 text-2xl font-semibold tracking-tight text-foreground">
-                {phone.name} is connected
+                {tr(`${phone.name} is connected`, `${phone.name} 已连接`)}
               </h2>
               <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-                Chats and agents you start on this Mac show up on your phone,
-                and the other way round. Next, give an agent something to do.
+                {tr("Chats and agents you start on this Mac show up on your phone, and the other way round. Next, give an agent something to do.", "在这台 Mac 上开始的对话和智能体会同步到手机，反过来也一样。接下来给智能体一件事做。")}
               </p>
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-muted-foreground">
-                <span>Encrypted end to end · Just now</span>
+                <span>{tr("Encrypted end to end · Just now", "端到端加密 · 刚刚")}</span>
                 <Button variant="outline" size="sm" onClick={pairAnother}>
-                  Connect another phone
+                  {tr("Connect another phone", "连接另一部手机")}
                 </Button>
               </div>
             </CardPanel>
@@ -1277,7 +1177,7 @@ export function HubReadyScreen({
           {!phone && purpose === "app" && canSeePhone ? (
             <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
               <Spinner className="size-3.5" />
-              <span>Waiting for your phone…</span>
+              <span>{tr("Waiting for your phone…", "等待手机连接…")}</span>
             </span>
           ) : null}
           <span className="flex-1" />
@@ -1287,7 +1187,7 @@ export function HubReadyScreen({
             data-testid="hub-ready-open"
             onClick={open}
           >
-            {opening ? "Opening…" : phone ? "Continue" : "Skip for now"}
+            {opening ? tr("Opening…", "正在打开…") : phone ? tr("Continue", "继续") : tr("Skip for now", "稍后再连")}
           </Button>
         </div>
       </div>
@@ -1363,58 +1263,31 @@ function PurposeSwitch({
   purpose: PhonePurpose;
   onChange: (purpose: PhonePurpose) => void;
 }) {
+  const tr = useSetupText();
   return (
     <SegmentedControl
-      aria-label="Connect using"
+      aria-label={tr("Connect using", "连接方式")}
       className="grid w-full grid-cols-2"
     >
       <SegmentedControlItem
         aria-pressed={purpose === "app"}
         onClick={() => onChange("app")}
         data-testid="phone-purpose-app"
-        aria-label="Offdesk app, recommended"
+        aria-label={tr("Offdesk app, recommended", "Offdesk App，推荐")}
         className="w-full justify-center"
       >
-        Offdesk App
+        {tr("Offdesk App", "Offdesk App")}
       </SegmentedControlItem>
       <SegmentedControlItem
         aria-pressed={purpose === "browser"}
         onClick={() => onChange("browser")}
         data-testid="phone-purpose-browser"
-        aria-label="Browser access"
+        aria-label={tr("Browser access", "浏览器访问")}
         className="w-full justify-center"
       >
-        Browser access
+        {tr("Browser access", "浏览器访问")}
       </SegmentedControlItem>
     </SegmentedControl>
-  );
-}
-
-function NoAppYet() {
-  return (
-    <div className="flex flex-col gap-3">
-      <Separator />
-      <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
-        <span>No app yet?</span>
-        <Button
-          variant="link"
-          size="xs"
-          onClick={() => openExternalUrl(IPHONE_URL)}
-          aria-label="iPhone app"
-        >
-          iPhone
-        </Button>
-        <span>·</span>
-        <Button
-          variant="link"
-          size="xs"
-          onClick={() => openExternalUrl(ANDROID_URL)}
-          aria-label="Android app"
-        >
-          Android
-        </Button>
-      </div>
-    </div>
   );
 }
 
@@ -1427,6 +1300,7 @@ function BrowserCode({
   code: PhoneCode;
   size: number;
 }) {
+  const tr = useSetupText();
   const { qr, qrError, picking } = code;
   return (
     <div
@@ -1437,17 +1311,17 @@ function BrowserCode({
       style={{ width: size + 26, height: size + 26 }}
     >
       {qr ? (
-        <QrImage svg={qr} size={size} label="Phone sign-in QR code" />
+        <QrImage svg={qr} size={size} label={tr("Phone sign-in QR code", "手机登录二维码")} />
       ) : (
         <span
           role={qrError ? "alert" : "status"}
           className="text-center text-xs text-neutral-600"
         >
           {qrError
-            ? "Could not generate the QR code. Use Copy link below instead."
+            ? tr("Could not generate the QR code. Use Copy link below instead.", "无法生成二维码，请使用下方的「复制链接」。")
             : link
-              ? "Generating QR code…"
-              : "Waiting for the Hub…"}
+              ? tr("Generating QR code…", "正在生成二维码…")
+              : tr("Waiting for the Hub…", "等待 Hub…")}
         </span>
       )}
     </div>
@@ -1455,6 +1329,7 @@ function BrowserCode({
 }
 
 function CopyLink({ link, code }: { link: HubLink | null; code: PhoneCode }) {
+  const tr = useSetupText();
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 py-1.5 pr-1.5 pl-3">
@@ -1469,21 +1344,21 @@ function CopyLink({ link, code }: { link: HubLink | null; code: PhoneCode }) {
           size="sm"
           variant="outline"
           data-testid="hub-copy-link"
-          aria-label={code.copied ? "Copied" : "Copy link"}
+          aria-label={code.copied ? tr("Copied", "已复制") : tr("Copy link", "复制链接")}
         >
           {code.copied ? (
             <Check aria-hidden="true" />
           ) : (
             <Copy aria-hidden="true" />
           )}
-          <span>{code.copied ? "Copied" : "Copy link"}</span>
+          <span>{code.copied ? tr("Copied", "已复制") : tr("Copy link", "复制链接")}</span>
         </Button>
       </div>
       {link ? (
         <p className="m-0 text-center text-xs text-muted-foreground">
           {link.link
-            ? "The link signs in whoever has it. Keep it off shared screens."
-            : "This Hub signs in through GitHub or Google, so the code is just the address."}
+            ? tr("The link signs in whoever has it. Keep it off shared screens.", "持有此链接的人都可以登录，请勿在共享屏幕上展示。")
+            : tr("This Hub signs in through GitHub or Google, so the code is just the address.", "此 Hub 通过 GitHub 或 Google 登录，二维码只包含地址。")}
         </p>
       ) : null}
     </div>
@@ -1497,6 +1372,7 @@ function AddressField({
   link: HubLink | null;
   code: PhoneCode;
 }) {
+  const tr = useSetupText();
   const current = code.options.find((option) => option.url === link?.url);
   const internet = link?.public_url && link.public_url === link.url;
   const items = useMemo(
@@ -1512,7 +1388,7 @@ function AddressField({
   return (
     <div className="flex flex-col gap-1.5 pt-2">
       <span className="text-xs font-medium text-foreground">
-        Your phone reaches this Mac at
+        {tr("Your phone reaches this Mac at", "手机通过以下地址连接这台 Mac")}
       </span>
       <Select
         items={items}
@@ -1535,8 +1411,11 @@ function AddressField({
       </Select>
       <span className="text-xs text-muted-foreground">
         {internet
-          ? "Internet address. Keep this Mac awake and online."
-          : `${current?.label ? `${current.label}. ` : ""}Your phone has to be on this network.`}
+          ? tr("Internet address. Keep this Mac awake and online.", "公网地址。请保持这台 Mac 唤醒并联网。")
+          : tr(
+              `${current?.label ? `${current.label}. ` : ""}Your phone has to be on this network.`,
+              `${current?.label ? `${current.label}。` : ""}手机需要连接同一个网络。`,
+            )}
       </span>
     </div>
   );
@@ -1553,13 +1432,13 @@ function PhonePairingCard({
   onPurpose: (purpose: PhonePurpose) => void;
   code: PhoneCode;
 }) {
+  const tr = useSetupText();
   return (
     <CardFrame>
       <CardFrameHeader>
-        <CardFrameTitle>Connect your phone</CardFrameTitle>
+        <CardFrameTitle>{tr("Connect your phone", "连接手机")}</CardFrameTitle>
         <CardFrameDescription>
-          Scan with the Offdesk mobile app for end-to-end encryption, or open in a
-          browser.
+          {tr("Scan with the Offdesk mobile app for end-to-end encryption, or open in a browser.", "用 Offdesk 手机 App 扫码可端到端加密，也可以在浏览器中打开。")}
         </CardFrameDescription>
       </CardFrameHeader>
       <CardPanel className="flex flex-col gap-5">
@@ -1574,10 +1453,10 @@ function PhonePairingCard({
               />
             ) : (
               <p className="m-0 text-sm text-muted-foreground">
-                Waiting for the Hub…
+                {tr("Waiting for the Hub…", "等待 Hub…")}
               </p>
             )}
-            <NoAppYet />
+            <GetPhoneApp />
           </>
         ) : (
           <>
@@ -1585,11 +1464,10 @@ function PhonePairingCard({
               <BrowserCode link={link} code={code} size={184} />
               <div className="flex min-w-0 flex-1 basis-[200px] flex-col gap-2">
                 <h3 className="m-0 text-base font-semibold tracking-tight text-foreground">
-                  No app needed
+                  {tr("No app needed", "无需安装 App")}
                 </h3>
                 <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-                  Scan with your phone’s camera to sign in in a browser. This
-                  does not pair an encrypted device.
+                  {tr("Scan with your phone’s camera to sign in in a browser. This does not pair an encrypted device.", "用手机相机扫码，在浏览器中登录。这种方式不会配对加密设备。")}
                 </p>
               </div>
             </div>

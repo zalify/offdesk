@@ -240,6 +240,8 @@ export interface PrecisionSidebarProps {
   relayLabel: string;
   relayDotVariant: PrecisionDotVariant;
   onRelayClick?: () => void;
+  /** One row above the footer (the first run's "Connect your phone"). */
+  footerNotice?: React.ReactNode;
 
   resolvedTheme: "light" | "dark";
   onToggleTheme?: () => void;
@@ -305,6 +307,7 @@ export function PrecisionSidebar({
   relayLabel,
   relayDotVariant,
   onRelayClick,
+  footerNotice,
   resolvedTheme,
   onToggleTheme,
   accent,
@@ -1621,6 +1624,7 @@ export function PrecisionSidebar({
           <div className="min-h-0 flex-1" />
         )}
 
+        {footerNotice}
         <div className="relative flex shrink-0 items-center gap-1 border-t border-border-outline pt-2">
           <ActionChip
             className="box-border h-[30px] min-w-0 flex-1 gap-[7px] px-2.5 text-left font-mono text-[11px]"

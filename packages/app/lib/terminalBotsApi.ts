@@ -428,6 +428,36 @@ export async function listMachineAgents(
   return agents ?? [];
 }
 
+/** Ask a machine to look for agent CLIs again (one was just installed); the next list has them. */
+export function refreshMachineAgents(machineId: string): Promise<void> {
+  return orchRequest<void>("POST", `/api/machines/${encodeURIComponent(machineId)}/agents/refresh`);
+}
+
+/** The person's own recent Claude Code or Codex session on a machine, outside Offdesk. */
+export interface MachineAgentSession {
+  agent: string;
+  session_id: string;
+  cwd: string;
+  title: string;
+  updated_at_ms: number;
+  open_elsewhere: boolean;
+}
+
+/** Newest first. A Hub or machine too old to say answers with an error. */
+export async function listMachineSessions(
+  machineId: string,
+  days: number,
+  signal?: AbortSignal,
+): Promise<MachineAgentSession[]> {
+  const sessions = await orchRequest<MachineAgentSession[]>(
+    "GET",
+    `/api/machines/${encodeURIComponent(machineId)}/sessions?days=${days}&limit=100`,
+    undefined,
+    signal,
+  );
+  return Array.isArray(sessions) ? sessions : [];
+}
+
 /** Remaining LLM usage snapshots across all machines owned by the user. */
 export async function listMachinesUsage(
   signal?: AbortSignal,
