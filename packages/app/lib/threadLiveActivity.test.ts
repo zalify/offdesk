@@ -197,7 +197,7 @@ describe("buildThreadLiveActivityMap", () => {
         {
           id: "t-finished",
           machine_id: "mac-1",
-          title: "horow theme update",
+          title: "acme theme update",
           cwd: "/srv/app",
           cols: 120,
           rows: 30,
@@ -255,8 +255,8 @@ describe("buildThreadLiveActivityMap", () => {
       threads: [
         makeThread("t-stale", "ZAL-36", now - 36 * 60_000),
         makeThread("t-bg-tool", "Background task", now - 8_000),
-        makeThread("t-title", "horow theme update", now - 5_000),
-        makeThread("t-finished", "horow theme update", now - 59_000),
+        makeThread("t-title", "acme theme update", now - 5_000),
+        makeThread("t-finished", "acme theme update", now - 59_000),
       ],
       hubSnapshot: snapshot,
       transcriptsByThread: {

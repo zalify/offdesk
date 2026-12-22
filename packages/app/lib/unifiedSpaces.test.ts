@@ -145,7 +145,7 @@ describe("deriveUnifiedSpaces & deriveActiveOrgName", () => {
       {
         id: "t-zal-binding",
         ref: "ODK-60",
-        title: "广州胖思贸易有限公司",
+        title: "Acme",
         cwd: "~/Zalify",
         machineId: "m1",
         agentKind: "claude",
