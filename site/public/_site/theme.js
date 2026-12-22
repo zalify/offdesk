@@ -235,9 +235,12 @@
       .then(function (result) {
         if (result.ok && result.data && result.data.ok) {
           if (emailInput) emailInput.value = "";
-          var msg = result.data.already
-            ? form.getAttribute("data-msg-already")
-            : form.getAttribute("data-msg-success");
+          // The waitlist says whether its confirmation email went out
+          var msg = result.data.emailed
+            ? form.getAttribute("data-msg-emailed")
+            : result.data.already
+              ? form.getAttribute("data-msg-already")
+              : form.getAttribute("data-msg-success");
           showStatus((msg || "Done.").replace("{email}", email), true);
         } else if (result.status === 429 && form.hasAttribute("data-msg-limit")) {
           showStatus(form.getAttribute("data-msg-limit"), false);

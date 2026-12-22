@@ -18,6 +18,8 @@ const w = strings(lang).waitlist;
     data-msg-loading={w.loading}
     data-msg-success={w.success}
     data-msg-already={w.already}
+    data-msg-emailed={w.emailed}
+    data-msg-limit={w.limit}
     data-msg-invalid={w.invalidEmail}
     data-msg-error={w.error}
     novalidate
@@ -58,7 +60,7 @@ const w = strings(lang).waitlist;
     role="status"
     aria-live="polite"
     hidden
-    class="mt-3 inline-flex items-center justify-center gap-2 rounded-full border border-line bg-panel px-3.5 py-1.5 text-xs font-medium"
+    class="mt-3 inline-block rounded-xl border border-line bg-panel px-3.5 py-2 text-xs font-medium leading-relaxed"
   ></p>
 
   <p class="mt-3.5 text-xs leading-relaxed text-ink-subtle">
