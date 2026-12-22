@@ -6,14 +6,23 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowDown,
+  Check,
   ChevronDown,
   ChevronRight,
+  FileText,
   Image as ImageIcon,
+  Layers,
+  Maximize2,
+  Minimize2,
   Paperclip,
   Send,
+  Sparkles,
+  Table2,
+  X,
 } from "lucide-react";
 import type {
   AgentRunInfo,
@@ -23,7 +32,29 @@ import type {
 } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
-import { readFile, RemoteFileError } from "@/lib/api";
+import {
+  createDraftDatabase,
+  listDraftDatabases,
+  readFile,
+  RemoteFileError,
+  upsertDraft,
+  type DraftDatabase,
+  type DraftInfo,
+} from "@/lib/api";
+import {
+  createOpenArtifact,
+  getOpenArtifactTypeMeta,
+  listOpenArtifacts,
+  type OpenArtifactInfo,
+  type OpenArtifactType,
+} from "@/lib/openArtifactsApi";
+import {
+  chatArtifactKey,
+  collectChatArtifacts,
+  type ChatArtifactItem,
+} from "@/lib/chatArtifacts";
+import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
+import { showNotice } from "@/lib/workspaceToast";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
 import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { useI18n } from "@/lib/i18n";
@@ -39,9 +70,9 @@ import {
   renderSafeMarkdownHtml,
   type KnownDraftRef,
 } from "@/lib/precisionChatMarkdown";
-import type { DraftInfo } from "@/lib/api";
-import { OpenArtifactStage } from "./OpenArtifactStage.web";
+import { OpenArtifactStage, OpenArtifactTypeIcon } from "./OpenArtifactStage.web";
 import { DraftArtifactStage } from "./DraftArtifactStage.web";
+import { DatabaseView } from "./draftdb/DatabaseView.web";
 import { hasStageableArtifact } from "@/lib/artifactStage";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
 
@@ -71,7 +102,12 @@ import {
   ActionChip,
   Badge,
   Button,
+  IconButton,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   Radio,
   RadioGroup,
   StatusDot,
@@ -361,6 +397,12 @@ export interface PrecisionChatPaneProps {
   relatedDrafts?: readonly DraftInfo[];
   /** Called when the user clicks a draft/doc link in chat prose or the right-hand Artifacts panel. */
   onOpenDraft?: (draft: DraftInfo) => void;
+  /** Called when a draft is created inside the chat Artifact panel so Hub state updates immediately. */
+  onDraftCreated?: (draft: DraftInfo) => void;
+  /** Called when a draft is edited/restored inside the chat Artifact Stage. */
+  onDraftUpdated?: (draft: DraftInfo) => void;
+  /** Called when a draft is deleted inside the chat Artifact Stage. */
+  onDraftDeleted?: (id: string) => void;
   answeredQuestions: Record<string, string>;
   answeredQuestionAt?: Record<string, number>;
   questionErrorByMsgId?: Record<string, string | null>;
@@ -444,6 +486,9 @@ export function PrecisionChatPane({
   hubDrafts = [],
   relatedDrafts = [],
   onOpenDraft,
+  onDraftCreated,
+  onDraftUpdated,
+  onDraftDeleted,
   answeredQuestions,
   answeredQuestionAt,
   questionErrorByMsgId,
@@ -467,6 +512,7 @@ export function PrecisionChatPane({
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
+  const queryClient = useQueryClient();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -536,38 +582,82 @@ export function PrecisionChatPane({
         .map((d) => ({ id: d.id, title: d.title })),
     [hubDrafts],
   );
-  const effectiveRelatedDrafts = useMemo<readonly DraftInfo[]>(() => {
-    const byId = new Map<string, DraftInfo>();
-    for (const d of relatedDrafts) {
-      if (!d.archived) byId.set(d.id, d);
+
+  const openArtifactsQuery = useQuery<OpenArtifactInfo[]>({
+    queryKey: ["odk", "open-artifacts"],
+    queryFn: () => listOpenArtifacts(),
+    enabled: Boolean(activeThread?.id),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+  const databasesQuery = useQuery<DraftDatabase[]>({
+    queryKey: ["odk", "draft-databases"],
+    queryFn: async () => (await listDraftDatabases()) ?? [],
+    enabled: Boolean(activeThread?.id),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const activeAgentSessionIds = useMemo(() => {
+    if (!activeAgentId) return [];
+    const owner = agents.find((a) => a.id === activeAgentId);
+    if (!owner) return [];
+    const ids = new Set<string>();
+    if (owner.terminalId) ids.add(owner.terminalId);
+    for (const sid of owner.sessionIds ?? []) {
+      if (sid) ids.add(sid);
     }
-    if (
-      hubDrafts.length > 0 &&
-      (transcriptMessages.length > 0 || fallbackMessages.length > 0)
-    ) {
-      const corpus = [
-        ...transcriptMessages.map((m) => m.text ?? ""),
-        ...fallbackMessages.map((m) => m.text ?? ""),
-      ]
-        .join("\n")
-        .toLowerCase();
-      for (const d of hubDrafts) {
-        if (d.archived || byId.has(d.id)) continue;
-        const shortId = d.id.slice(0, 8).toLowerCase();
-        if (shortId.length === 8 && corpus.includes(shortId)) {
-          byId.set(d.id, d);
-        }
-      }
-    }
-    return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
-  }, [fallbackMessages, hubDrafts, relatedDrafts, transcriptMessages]);
+    return Array.from(ids);
+  }, [activeAgentId, agents]);
+
+  const transcriptTexts = useMemo(
+    () => [
+      ...transcriptMessages.map((m) => m.text ?? ""),
+      ...fallbackMessages.map((m) => m.text ?? ""),
+    ],
+    [fallbackMessages, transcriptMessages],
+  );
+
+  const unifiedArtifacts = useMemo(
+    () =>
+      collectChatArtifacts({
+        hubDrafts,
+        relatedDrafts,
+        openArtifacts: openArtifactsQuery.data ?? [],
+        databases: databasesQuery.data ?? [],
+        activeThreadId: activeThread?.id,
+        activeAgentId,
+        agentSessionIds: activeAgentSessionIds,
+        currentSpaceId,
+        transcriptTexts,
+        isZh,
+      }),
+    [
+      activeAgentId,
+      activeAgentSessionIds,
+      activeThread?.id,
+      currentSpaceId,
+      databasesQuery.data,
+      hubDrafts,
+      isZh,
+      openArtifactsQuery.data,
+      relatedDrafts,
+      transcriptTexts,
+    ],
+  );
+
   const showStepsOrRecap =
     latestPlanSteps.length > 0 ||
     Boolean(threadRecap) ||
-    effectiveRelatedDrafts.length > 0;
+    unifiedArtifacts.length > 0 ||
+    Boolean(activeThread?.id);
+
   const [activeOpenArtifactId, setActiveOpenArtifactId] = useState<string | null>(null);
   const [activeDraftStageId, setActiveDraftStageId] = useState<string | null>(null);
+  const [activeDatabaseStageId, setActiveDatabaseStageId] = useState<string | null>(null);
+  const [draftInitialView, setDraftInitialView] = useState<"preview" | "edit" | "source">("preview");
   const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
+  const [creatingArtifact, setCreatingArtifact] = useState(false);
 
   const activeDraftStage = useMemo(
     () =>
@@ -576,7 +666,23 @@ export function PrecisionChatPane({
         : null,
     [activeDraftStageId, hubDrafts],
   );
-  const anySplitArtifactOpen = Boolean(activeOpenArtifactId || activeDraftStage);
+  const activeDatabaseStage = useMemo(
+    () =>
+      activeDatabaseStageId
+        ? ((databasesQuery.data ?? []).find((db) => db.id === activeDatabaseStageId) ?? null)
+        : null,
+    [activeDatabaseStageId, databasesQuery.data],
+  );
+  const activeArtifactKey = activeOpenArtifactId
+    ? `open-artifact:${activeOpenArtifactId}`
+    : activeDraftStage
+      ? `draft:${activeDraftStage.id}`
+      : activeDatabaseStageId
+        ? `database:${activeDatabaseStageId}`
+        : null;
+  const anySplitArtifactOpen = Boolean(
+    activeOpenArtifactId || activeDraftStage || activeDatabaseStageId,
+  );
   const paneRef = useRef<HTMLDivElement>(null);
   const [previewCoversChat, setPreviewCoversChat] = useState(false);
   useLayoutEffect(() => {
@@ -596,8 +702,179 @@ export function PrecisionChatPane({
   useEffect(() => {
     setActiveDraftStageId(null);
     setActiveOpenArtifactId(null);
+    setActiveDatabaseStageId(null);
+    setDraftInitialView("preview");
     setOpenArtifactExpanded(false);
   }, [threadKey]);
+
+  const scopedSpaceIdForCreate =
+    currentSpaceId &&
+    currentSpaceId !== ORG_OVERVIEW_SCOPE_ID &&
+    currentSpaceId !== "all" &&
+    currentSpaceId !== "__all__"
+      ? currentSpaceId
+      : null;
+
+  const openChatArtifact = useCallback((item: ChatArtifactItem) => {
+    if (item.kind === "open-artifact") {
+      setActiveDraftStageId(null);
+      setActiveDatabaseStageId(null);
+      setActiveOpenArtifactId(item.id);
+    } else if (item.kind === "database") {
+      setActiveOpenArtifactId(null);
+      setActiveDraftStageId(null);
+      setActiveDatabaseStageId(item.id);
+    } else {
+      setActiveOpenArtifactId(null);
+      setActiveDatabaseStageId(null);
+      setDraftInitialView("preview");
+      setActiveDraftStageId(item.id);
+    }
+  }, []);
+
+  const handleCreateDoc = useCallback(async () => {
+    if (creatingArtifact || !activeThread?.id) return;
+    setCreatingArtifact(true);
+    try {
+      const created = await upsertDraft({
+        title: isZh ? "未命名文档" : "Untitled Doc",
+        content: "",
+        source_terminal_id: activeThread.id,
+        source_machine_id: machineId || null,
+        space_id: scopedSpaceIdForCreate,
+        force_new: true,
+      });
+      onDraftCreated?.(created);
+      setActiveOpenArtifactId(null);
+      setActiveDatabaseStageId(null);
+      setDraftInitialView("edit");
+      setActiveDraftStageId(created.id);
+    } catch {
+      showNotice(isZh ? "新建文档失败" : "Failed to create document");
+    } finally {
+      setCreatingArtifact(false);
+    }
+  }, [
+    activeThread?.id,
+    creatingArtifact,
+    isZh,
+    machineId,
+    onDraftCreated,
+    scopedSpaceIdForCreate,
+  ]);
+
+  const handleCreateOpenArtifact = useCallback(
+    async (type: OpenArtifactType) => {
+      if (creatingArtifact || !activeThread?.id) return;
+      setCreatingArtifact(true);
+      try {
+        const meta = getOpenArtifactTypeMeta(type);
+        const title = isZh ? `未命名${meta.labelZh}` : `Untitled ${meta.labelEn}`;
+        const created = await createOpenArtifact({
+          artifact_type: type,
+          title,
+          space_id: scopedSpaceIdForCreate || undefined,
+          terminal_id: activeThread.id,
+          bot_id: activeAgentId || undefined,
+        });
+        queryClient.setQueryData<OpenArtifactInfo[]>(
+          ["odk", "open-artifacts"],
+          (prev) => [created, ...(prev ?? []).filter((a) => a.id !== created.id)],
+        );
+        setActiveDraftStageId(null);
+        setActiveDatabaseStageId(null);
+        setActiveOpenArtifactId(created.id);
+      } catch {
+        showNotice(isZh ? "新建产物失败" : "Failed to create artifact");
+      } finally {
+        setCreatingArtifact(false);
+      }
+    },
+    [
+      activeAgentId,
+      activeThread?.id,
+      creatingArtifact,
+      isZh,
+      queryClient,
+      scopedSpaceIdForCreate,
+    ],
+  );
+
+  const handleCreateDatabase = useCallback(async () => {
+    if (creatingArtifact || !activeThread?.id) return;
+    setCreatingArtifact(true);
+    try {
+      const created = await createDraftDatabase({
+        name: isZh ? "未命名数据表" : "Untitled Table",
+        space_id: scopedSpaceIdForCreate,
+      });
+      queryClient.setQueryData<DraftDatabase[]>(
+        ["odk", "draft-databases"],
+        (prev) => [created, ...(prev ?? []).filter((db) => db.id !== created.id)],
+      );
+      setActiveOpenArtifactId(null);
+      setActiveDraftStageId(null);
+      setActiveDatabaseStageId(created.id);
+    } catch {
+      showNotice(isZh ? "新建数据表失败" : "Failed to create table");
+    } finally {
+      setCreatingArtifact(false);
+    }
+  }, [activeThread?.id, creatingArtifact, isZh, queryClient, scopedSpaceIdForCreate]);
+
+  const artifactSwitcherSlot =
+    unifiedArtifacts.length > 1 ? (
+      <Menu>
+        <MenuTrigger
+          render={
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              aria-label={
+                isZh
+                  ? `切换产物 (${unifiedArtifacts.length})`
+                  : `Switch artifact (${unifiedArtifacts.length})`
+              }
+              title={
+                isZh
+                  ? `切换产物 (${unifiedArtifacts.length})`
+                  : `Switch artifact (${unifiedArtifacts.length})`
+              }
+              data-testid="chat-artifact-stage-switcher"
+            >
+              <Layers size={13} className="text-brand" />
+            </IconButton>
+          }
+        />
+        <MenuPopup align="start" className="max-h-[320px] min-w-[240px] max-w-[320px] overflow-y-auto">
+          {unifiedArtifacts.map((item) => {
+            const key = chatArtifactKey(item);
+            const selected = key === activeArtifactKey;
+            return (
+              <MenuItem key={key} onClick={() => openChatArtifact(item)}>
+                {item.kind === "open-artifact" ? (
+                  <OpenArtifactTypeIcon
+                    type={item.artifactType}
+                    size={13}
+                    className="shrink-0 text-brand"
+                  />
+                ) : item.kind === "database" ? (
+                  <Table2 size={13} className="shrink-0 text-brand" />
+                ) : item.isInteractive ? (
+                  <Sparkles size={13} className="shrink-0 text-brand" />
+                ) : (
+                  <FileText size={13} className="shrink-0 text-brand" />
+                )}
+                <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                {selected ? (
+                  <Check size={12} className="shrink-0 text-brand" />
+                ) : null}
+              </MenuItem>
+            );
+          })}
+        </MenuPopup>
+      </Menu>
+    ) : null;
 
   // Auto-open the side-by-side Artifact Stage whenever the active conversation freshly pushes
   // a live HTML/SVG/Mermaid artifact (`offdesk artifact push`), so "推送到右侧 Artifact Stage"
@@ -629,6 +906,8 @@ export function PrecisionChatPane({
     const hasRoomBeside = (paneRef.current?.clientWidth ?? 0) >= ARTIFACT_SPLIT_MIN_WIDTH;
     if (freshlyPushed && hasRoomBeside) {
       setActiveOpenArtifactId(null);
+      setActiveDatabaseStageId(null);
+      setDraftInitialView("preview");
       setActiveDraftStageId(freshlyPushed.id);
     }
   }, [activeThread?.id, hubDrafts]);
@@ -770,6 +1049,7 @@ export function PrecisionChatPane({
       const oaId = parseOpenArtifactHref(href);
       if (oaId) {
         setActiveDraftStageId(null);
+        setActiveDatabaseStageId(null);
         setActiveOpenArtifactId(oaId);
         return;
       }
@@ -783,6 +1063,8 @@ export function PrecisionChatPane({
         );
         if (found) {
           setActiveOpenArtifactId(null);
+          setActiveDatabaseStageId(null);
+          setDraftInitialView("preview");
           setActiveDraftStageId(found.id);
         }
         return;
@@ -1338,11 +1620,15 @@ export function PrecisionChatPane({
           <PrecisionChatStepsPanel
             steps={latestPlanSteps}
             recap={threadRecap}
-            drafts={effectiveRelatedDrafts}
-            onOpenDraft={(draft) => {
-              setActiveOpenArtifactId(null);
-              setActiveDraftStageId(draft.id);
-            }}
+            artifacts={unifiedArtifacts}
+            activeArtifactKey={activeArtifactKey}
+            onOpenArtifact={openChatArtifact}
+            onCreateDoc={activeThread?.id ? () => void handleCreateDoc() : undefined}
+            onCreateOpenArtifact={
+              activeThread?.id ? (type) => void handleCreateOpenArtifact(type) : undefined
+            }
+            onCreateDatabase={activeThread?.id ? () => void handleCreateDatabase() : undefined}
+            creatingArtifact={creatingArtifact}
             isZh={isZh}
             variant="bar"
           />
@@ -1771,15 +2057,31 @@ export function PrecisionChatPane({
             ARTIFACT_SPLIT_CLASS,
             openArtifactExpanded
               ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
-              : "@min-[640px]:w-[50%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[820px]",
+              : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
           <OpenArtifactStage
             artifactId={activeOpenArtifactId}
             isZh={isZh}
+            leadingSlot={artifactSwitcherSlot}
             expanded={openArtifactExpanded}
             onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
             onClose={() => {
+              setActiveOpenArtifactId(null);
+              setOpenArtifactExpanded(false);
+            }}
+            onArtifactUpdated={(updated) => {
+              queryClient.setQueryData<OpenArtifactInfo[]>(
+                ["odk", "open-artifacts"],
+                (prev) =>
+                  (prev ?? []).map((a) => (a.id === updated.id ? updated : a)),
+              );
+            }}
+            onArtifactDeleted={(id) => {
+              queryClient.setQueryData<OpenArtifactInfo[]>(
+                ["odk", "open-artifacts"],
+                (prev) => (prev ?? []).filter((a) => a.id !== id),
+              );
               setActiveOpenArtifactId(null);
               setOpenArtifactExpanded(false);
             }}
@@ -1804,16 +2106,88 @@ export function PrecisionChatPane({
             expanded={openArtifactExpanded}
             compact={previewCoversChat}
             activeMachineId={machineId}
+            initialView={draftInitialView}
+            leadingSlot={artifactSwitcherSlot}
             onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
             onClose={() => {
               setActiveDraftStageId(null);
               setOpenArtifactExpanded(false);
             }}
             onOpenInArtifacts={onOpenDraft}
+            onDraftUpdated={onDraftUpdated}
+            onDraftDeleted={(id) => {
+              onDraftDeleted?.(id);
+              setActiveDraftStageId(null);
+              setOpenArtifactExpanded(false);
+            }}
             onSendToAgent={(text) => {
               void handleComposerSend(text);
             }}
           />
+        </div>
+      ) : activeDatabaseStageId ? (
+        <div
+          data-testid="chat-database-artifact-split"
+          className={cn(
+            ARTIFACT_SPLIT_CLASS,
+            openArtifactExpanded
+              ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
+              : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
+          )}
+        >
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {artifactSwitcherSlot ?? (
+                <Table2 size={14} strokeWidth={1.85} className="shrink-0 text-brand" />
+              )}
+              <span className="truncate text-[13px] font-semibold">
+                {activeDatabaseStage?.name || (isZh ? "数据表" : "Table")}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                aria-label={
+                  openArtifactExpanded
+                    ? isZh
+                      ? "还原宽度"
+                      : "Restore width"
+                    : isZh
+                      ? "加宽预览"
+                      : "Expand"
+                }
+                onClick={() => setOpenArtifactExpanded((v) => !v)}
+              >
+                {openArtifactExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </IconButton>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                aria-label={isZh ? "关闭数据表" : "Close table"}
+                onClick={() => {
+                  setActiveDatabaseStageId(null);
+                  setOpenArtifactExpanded(false);
+                }}
+              >
+                <X size={14} />
+              </IconButton>
+            </div>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+            <DatabaseView
+              key={activeDatabaseStageId}
+              dbId={activeDatabaseStageId}
+              compact={previewCoversChat}
+              onBack={() => {
+                setActiveDatabaseStageId(null);
+                setOpenArtifactExpanded(false);
+              }}
+              onChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: ["odk", "draft-databases"] });
+              }}
+            />
+          </div>
         </div>
       ) : null}
 
@@ -1821,11 +2195,15 @@ export function PrecisionChatPane({
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}
-          drafts={effectiveRelatedDrafts}
-          onOpenDraft={(draft) => {
-            setActiveOpenArtifactId(null);
-            setActiveDraftStageId(draft.id);
-          }}
+          artifacts={unifiedArtifacts}
+          activeArtifactKey={activeArtifactKey}
+          onOpenArtifact={openChatArtifact}
+          onCreateDoc={activeThread?.id ? () => void handleCreateDoc() : undefined}
+          onCreateOpenArtifact={
+            activeThread?.id ? (type) => void handleCreateOpenArtifact(type) : undefined
+          }
+          onCreateDatabase={activeThread?.id ? () => void handleCreateDatabase() : undefined}
+          creatingArtifact={creatingArtifact}
           isZh={isZh}
           variant="rail"
         />

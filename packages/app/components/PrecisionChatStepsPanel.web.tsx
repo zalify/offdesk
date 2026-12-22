@@ -1,83 +1,370 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
   FileText,
   ListChecks,
+  Loader2,
+  Plus,
   Sparkles,
+  Table2,
 } from "lucide-react";
 import type { DraftInfo } from "@/lib/api";
+import {
+  chatArtifactKey,
+  filterChatArtifacts,
+  type ChatArtifactItem,
+  type ChatArtifactKindFilter,
+} from "@/lib/chatArtifacts";
+import {
+  getOpenArtifactTypeMeta,
+  OPEN_ARTIFACT_TYPES,
+  type OpenArtifactType,
+} from "@/lib/openArtifactsApi";
 import type { TerminalPlanStep } from "@/lib/terminalTranscriptApi";
 import type { ThreadRecap } from "@/lib/threadTitleAndRecap";
 import { cn } from "@/lib/cn";
-import { Badge, UnstyledAction } from "@/components/odk-ui";
+import {
+  Badge,
+  Button,
+  IconButton,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+  SearchInput,
+  UnstyledAction,
+} from "@/components/odk-ui";
+import { OpenArtifactTypeIcon } from "./OpenArtifactStage.web";
 
 export interface PrecisionChatStepsPanelProps {
   steps: readonly TerminalPlanStep[];
   recap?: ThreadRecap | null;
+  /** Unified thread/agent/space Artifacts (Open Artifacts + Docs/HTML Drafts + Tables). */
+  artifacts?: readonly ChatArtifactItem[];
+  /** Legacy drafts prop (still supported when `artifacts` is omitted). */
   drafts?: readonly DraftInfo[];
+  /** Highlight key (`${kind}:${id}`) for the currently open artifact. */
+  activeArtifactKey?: string | null;
+  onOpenArtifact?: (item: ChatArtifactItem) => void;
   onOpenDraft?: (draft: DraftInfo) => void;
+  onCreateDoc?: () => void;
+  onCreateOpenArtifact?: (type: OpenArtifactType) => void;
+  onCreateDatabase?: () => void;
+  creatingArtifact?: boolean;
   isZh: boolean;
   /** Desktop right-rail card vs compact mobile/narrow top bar. */
   variant: "rail" | "bar";
 }
 
-function DraftsBlock({
-  drafts,
-  onOpenDraft,
+const DEFAULT_VISIBLE_ARTIFACTS = 8;
+
+function ArtifactRowIcon({ item }: { item: ChatArtifactItem }) {
+  if (item.kind === "open-artifact") {
+    return (
+      <OpenArtifactTypeIcon
+        type={item.artifactType}
+        size={13}
+        className="mt-0.5 shrink-0 text-brand"
+      />
+    );
+  }
+  if (item.kind === "database") {
+    return (
+      <Table2
+        size={13}
+        strokeWidth={1.8}
+        className="mt-0.5 shrink-0 text-brand"
+      />
+    );
+  }
+  if (item.isInteractive) {
+    return (
+      <Sparkles
+        size={13}
+        strokeWidth={1.8}
+        className="mt-0.5 shrink-0 text-brand"
+      />
+    );
+  }
+  return (
+    <FileText
+      size={13}
+      strokeWidth={1.8}
+      className="mt-0.5 shrink-0 text-brand"
+    />
+  );
+}
+
+function artifactSubtitle(item: ChatArtifactItem, isZh: boolean): string {
+  if (item.kind === "open-artifact") {
+    const meta = getOpenArtifactTypeMeta(item.artifactType);
+    return isZh ? meta.labelZh : meta.labelEn;
+  }
+  if (item.kind === "database") {
+    return isZh ? "数据表" : "Table";
+  }
+  const shortId = item.id.slice(0, 8);
+  return item.isInteractive
+    ? `${isZh ? "交互原型" : "Interactive"} · ${shortId}`
+    : shortId;
+}
+
+function ArtifactsBlock({
+  items,
+  activeArtifactKey,
+  onOpenArtifact,
+  onCreateDoc,
+  onCreateOpenArtifact,
+  onCreateDatabase,
+  creatingArtifact = false,
   isZh,
   showLabel,
 }: {
-  drafts: readonly DraftInfo[];
-  onOpenDraft?: (draft: DraftInfo) => void;
+  items: readonly ChatArtifactItem[];
+  activeArtifactKey?: string | null;
+  onOpenArtifact?: (item: ChatArtifactItem) => void;
+  onCreateDoc?: () => void;
+  onCreateOpenArtifact?: (type: OpenArtifactType) => void;
+  onCreateDatabase?: () => void;
+  creatingArtifact?: boolean;
   isZh: boolean;
   showLabel: boolean;
 }) {
+  const [search, setSearch] = useState("");
+  const [kindFilter, setKindFilter] = useState<ChatArtifactKindFilter>("all");
+  const [showAll, setShowAll] = useState(false);
+
+  const kindCounts = useMemo(() => {
+    let oa = 0;
+    let draft = 0;
+    let db = 0;
+    for (const it of items) {
+      if (it.kind === "open-artifact") oa += 1;
+      else if (it.kind === "draft") draft += 1;
+      else db += 1;
+    }
+    return { oa, draft, db, distinctKinds: [oa > 0, draft > 0, db > 0].filter(Boolean).length };
+  }, [items]);
+
+  const filtered = useMemo(
+    () => filterChatArtifacts(items, search, kindFilter),
+    [items, kindFilter, search],
+  );
+
+  const isFiltering = Boolean(search.trim()) || kindFilter !== "all";
+  const visible =
+    isFiltering || showAll
+      ? filtered
+      : filtered.slice(0, DEFAULT_VISIBLE_ARTIFACTS);
+  const hiddenCount = Math.max(0, filtered.length - visible.length);
+  const canCreate = Boolean(onCreateDoc || onCreateOpenArtifact || onCreateDatabase);
+
   return (
     <div
-      className="flex flex-col gap-1.5"
+      className="flex flex-col gap-2"
       data-testid="precision-chat-artifacts-block"
     >
-      {showLabel ? (
-        <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
-          {isZh ? `产出文档 (${drafts.length})` : `Artifacts (${drafts.length})`}
-        </span>
+      {showLabel || canCreate ? (
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
+            {isZh ? `产物 (${items.length})` : `Artifacts (${items.length})`}
+          </span>
+          {canCreate ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={creatingArtifact}
+                    aria-label={isZh ? "新建产物" : "New artifact"}
+                    title={isZh ? "新建文档、PPT、表格或白板" : "New Doc, Slides, Sheet, or Board"}
+                    data-testid="precision-chat-artifacts-create"
+                  >
+                    {creatingArtifact ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Plus size={13} strokeWidth={2} />
+                    )}
+                  </IconButton>
+                }
+              />
+              <MenuPopup align="end" className="min-w-[180px]">
+                {onCreateDoc ? (
+                  <MenuItem onClick={onCreateDoc}>
+                    <FileText size={13} className="text-brand" />
+                    <span>{isZh ? "Markdown 文档" : "Markdown Doc"}</span>
+                  </MenuItem>
+                ) : null}
+                {onCreateDatabase ? (
+                  <MenuItem onClick={onCreateDatabase}>
+                    <Table2 size={13} className="text-brand" />
+                    <span>{isZh ? "结构化数据表" : "Structured Table"}</span>
+                  </MenuItem>
+                ) : null}
+                {onCreateOpenArtifact && (onCreateDoc || onCreateDatabase) ? (
+                  <MenuSeparator />
+                ) : null}
+                {onCreateOpenArtifact
+                  ? OPEN_ARTIFACT_TYPES.filter(
+                      (t) =>
+                        t.id === "slides" ||
+                        t.id === "sheets" ||
+                        t.id === "whiteboard" ||
+                        t.id === "design" ||
+                        t.id === "data" ||
+                        t.id === "docs" ||
+                        t.id === "page",
+                    ).map((meta) => (
+                      <MenuItem
+                        key={meta.id}
+                        onClick={() => onCreateOpenArtifact(meta.id)}
+                      >
+                        <OpenArtifactTypeIcon
+                          type={meta.id}
+                          size={13}
+                          className="text-brand"
+                        />
+                        <span>{isZh ? meta.labelZh : meta.labelEn}</span>
+                      </MenuItem>
+                    ))
+                  : null}
+              </MenuPopup>
+            </Menu>
+          ) : null}
+        </div>
       ) : null}
-      <div className="flex flex-col gap-1">
-        {drafts.slice(0, 8).map((draft) => {
-          const title =
-            draft.title?.trim() ||
-            (isZh ? `未命名文档 · ${draft.id.slice(0, 8)}` : `Untitled · ${draft.id.slice(0, 8)}`);
-          return (
-            <UnstyledAction
-              key={draft.id}
-              data-testid={`precision-chat-artifact-${draft.id}`}
-              onClick={() => onOpenDraft?.(draft)}
-              className="group flex w-full items-start gap-2 rounded-lg border border-border-outline/70 bg-surface px-2.5 py-2 text-left transition-colors hover:border-brand/50 hover:bg-surface-hover/50"
+
+      {/* Inline filter/search when list grows */}
+      {items.length > 5 ? (
+        <div className="flex flex-col gap-1.5">
+          <SearchInput
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={isZh ? "搜索产物…" : "Filter artifacts…"}
+            className="h-7 text-xs"
+          />
+          {kindCounts.distinctKinds > 1 ? (
+            <div className="flex flex-wrap items-center gap-1">
+              <Button
+                variant={kindFilter === "all" ? "secondary" : "ghost"}
+                size="xs"
+                onClick={() => setKindFilter("all")}
+                className="h-6 px-2 text-[11px]"
+              >
+                {isZh ? `全部 ${items.length}` : `All ${items.length}`}
+              </Button>
+              {kindCounts.oa > 0 ? (
+                <Button
+                  variant={kindFilter === "open-artifact" ? "secondary" : "ghost"}
+                  size="xs"
+                  onClick={() => setKindFilter("open-artifact")}
+                  className="h-6 px-2 text-[11px]"
+                >
+                  {isZh ? `画布/PPT ${kindCounts.oa}` : `Interactive ${kindCounts.oa}`}
+                </Button>
+              ) : null}
+              {kindCounts.draft > 0 ? (
+                <Button
+                  variant={kindFilter === "draft" ? "secondary" : "ghost"}
+                  size="xs"
+                  onClick={() => setKindFilter("draft")}
+                  className="h-6 px-2 text-[11px]"
+                >
+                  {isZh ? `文档 ${kindCounts.draft}` : `Docs ${kindCounts.draft}`}
+                </Button>
+              ) : null}
+              {kindCounts.db > 0 ? (
+                <Button
+                  variant={kindFilter === "database" ? "secondary" : "ghost"}
+                  size="xs"
+                  onClick={() => setKindFilter("database")}
+                  className="h-6 px-2 text-[11px]"
+                >
+                  {isZh ? `数据表 ${kindCounts.db}` : `Tables ${kindCounts.db}`}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {items.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border-outline/80 px-2.5 py-2.5 text-[11.5px] leading-relaxed text-foreground-muted">
+          {isZh
+            ? "暂无产物。点右上角「+」新建文档、PPT、表格或白板，或让 Agent 直接产出。"
+            : "No artifacts yet. Click + to create a Doc, Slides, Sheet, or Whiteboard."}
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="py-2 text-center text-[11.5px] text-foreground-muted">
+          {isZh ? "没有匹配的产物" : "No matching artifacts"}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1">
+          {visible.map((item) => {
+            const key = chatArtifactKey(item);
+            const isActive = activeArtifactKey === key;
+            return (
+              <UnstyledAction
+                key={key}
+                data-testid={
+                  item.kind === "draft"
+                    ? `precision-chat-artifact-${item.id}`
+                    : `precision-chat-${item.kind}-${item.id}`
+                }
+                onClick={() => onOpenArtifact?.(item)}
+                className={cn(
+                  "group flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  isActive
+                    ? "border-brand/60 bg-brand-soft/40"
+                    : "border-border-outline/70 bg-surface hover:border-brand/50 hover:bg-surface-hover/50",
+                )}
+              >
+                <ArtifactRowIcon item={item} />
+                <div className="min-w-0 flex-1">
+                  <div className="line-clamp-2 text-[12px] font-medium leading-snug text-foreground">
+                    {item.title}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10.5px] text-foreground-muted">
+                    {artifactSubtitle(item, isZh)}
+                  </div>
+                </div>
+                <ArrowUpRight
+                  size={12}
+                  strokeWidth={1.8}
+                  className="mt-0.5 shrink-0 text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100"
+                />
+              </UnstyledAction>
+            );
+          })}
+
+          {hiddenCount > 0 ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setShowAll(true)}
+              data-testid="precision-chat-artifacts-show-all"
+              className="mt-0.5 h-7 w-full justify-center text-[11.5px] text-foreground-secondary"
             >
-              <FileText
-                size={13}
-                strokeWidth={1.8}
-                className="mt-0.5 shrink-0 text-brand"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="line-clamp-2 text-[12px] font-medium leading-snug text-foreground">
-                  {title}
-                </div>
-                <div className="mt-0.5 font-mono text-[10.5px] text-foreground-muted">
-                  {draft.id.slice(0, 8)}
-                </div>
-              </div>
-              <ArrowUpRight
-                size={12}
-                strokeWidth={1.8}
-                className="mt-0.5 shrink-0 text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100"
-              />
-            </UnstyledAction>
-          );
-        })}
-      </div>
+              {isZh
+                ? `展开全部 ${filtered.length} 个产物`
+                : `Show all ${filtered.length} artifacts`}
+            </Button>
+          ) : showAll && filtered.length > DEFAULT_VISIBLE_ARTIFACTS && !isFiltering ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setShowAll(false)}
+              className="mt-0.5 h-7 w-full justify-center text-[11.5px] text-foreground-muted"
+            >
+              {isZh ? "收起列表" : "Show less"}
+            </Button>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }
@@ -157,18 +444,51 @@ function RecapBlock({
 export function PrecisionChatStepsPanel({
   steps,
   recap = null,
+  artifacts,
   drafts = [],
+  activeArtifactKey = null,
+  onOpenArtifact,
   onOpenDraft,
+  onCreateDoc,
+  onCreateOpenArtifact,
+  onCreateDatabase,
+  creatingArtifact = false,
   isZh,
   variant,
 }: PrecisionChatStepsPanelProps) {
   const [expanded, setExpanded] = useState(variant === "rail");
 
+  const resolvedArtifacts = useMemo<readonly ChatArtifactItem[]>(() => {
+    if (artifacts) return artifacts;
+    return drafts.map((d) => ({
+      kind: "draft" as const,
+      id: d.id,
+      title:
+        d.title?.trim() ||
+        (isZh ? `未命名文档 · ${d.id.slice(0, 8)}` : `Untitled · ${d.id.slice(0, 8)}`),
+      updatedAt: d.updated_at || d.created_at || 0,
+      isInteractive: false,
+      draft: d,
+    }));
+  }, [artifacts, drafts, isZh]);
+
+  const handleOpen = (item: ChatArtifactItem) => {
+    if (onOpenArtifact) {
+      onOpenArtifact(item);
+      return;
+    }
+    if (item.kind === "draft" && onOpenDraft) {
+      onOpenDraft(item.draft);
+    }
+  };
+
   const hasSteps = steps.length > 0;
   const hasRecap = Boolean(recap?.summary);
-  const hasDrafts = drafts.length > 0;
+  const hasArtifacts = resolvedArtifacts.length > 0;
+  const canCreate = Boolean(onCreateDoc || onCreateOpenArtifact || onCreateDatabase);
+  const showArtifactsSection = hasArtifacts || (variant === "rail" && canCreate);
 
-  if (!hasSteps && !hasRecap && !hasDrafts) return null;
+  if (!hasSteps && !hasRecap && !showArtifactsSection) return null;
 
   const completedCount = steps.filter((s) => s.status === "completed").length;
   const activeStep =
@@ -184,10 +504,10 @@ export function PrecisionChatStepsPanel({
     const barHeadline =
       hasSteps && !allDone
         ? activeStep?.title
-        : hasRecap
-          ? recap!.summary
-          : hasDrafts
-            ? drafts[0]?.title?.trim() || (isZh ? "产出文档" : "Artifacts")
+        : hasArtifacts
+          ? resolvedArtifacts[0]?.title || (isZh ? "产物" : "Artifacts")
+          : hasRecap
+            ? recap!.summary
             : isZh
               ? "所有步骤已完成"
               : "All steps completed";
@@ -229,6 +549,10 @@ export function PrecisionChatStepsPanel({
               >
                 {completedCount}/{steps.length}
               </Badge>
+            ) : hasArtifacts ? (
+              <Badge variant="outline" size="sm" className="font-mono">
+                {resolvedArtifacts.length}
+              </Badge>
             ) : (
               <Badge variant="outline" size="sm">
                 {isZh ? "摘要" : "Recap"}
@@ -252,20 +576,25 @@ export function PrecisionChatStepsPanel({
 
         {expanded ? (
           <div className="mt-2.5 flex flex-col gap-3 border-t border-border-outline pt-2.5">
-            {hasDrafts ? (
-              <DraftsBlock
-                drafts={drafts}
-                onOpenDraft={onOpenDraft}
+            {hasArtifacts || canCreate ? (
+              <ArtifactsBlock
+                items={resolvedArtifacts}
+                activeArtifactKey={activeArtifactKey}
+                onOpenArtifact={handleOpen}
+                onCreateDoc={onCreateDoc}
+                onCreateOpenArtifact={onCreateOpenArtifact}
+                onCreateDatabase={onCreateDatabase}
+                creatingArtifact={creatingArtifact}
                 isZh={isZh}
                 showLabel
               />
             ) : null}
             {hasRecap && recap ? (
-              <div className={cn(hasDrafts && "border-t border-border-outline pt-2.5")}>
+              <div className={cn((hasArtifacts || canCreate) && "border-t border-border-outline pt-2.5")}>
                 <RecapBlock
                   recap={recap}
                   isZh={isZh}
-                  showLabel={hasSteps || hasDrafts}
+                  showLabel={hasSteps || hasArtifacts || canCreate}
                 />
               </div>
             ) : null}
@@ -273,10 +602,11 @@ export function PrecisionChatStepsPanel({
               <div
                 className={cn(
                   "flex flex-col gap-2",
-                  (hasRecap || hasDrafts) && "border-t border-border-outline pt-2.5",
+                  (hasRecap || hasArtifacts || canCreate) &&
+                    "border-t border-border-outline pt-2.5",
                 )}
               >
-                {hasRecap || hasDrafts ? (
+                {hasRecap || hasArtifacts || canCreate ? (
                   <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
                     {isZh ? "执行步骤" : "Steps"}
                   </span>
@@ -292,8 +622,11 @@ export function PrecisionChatStepsPanel({
     );
   }
 
-  const railTitle =
-    hasSteps && hasRecap
+  const railTitle = hasArtifacts
+    ? isZh
+      ? "产物与进展"
+      : "Artifacts & Recap"
+    : hasSteps && hasRecap
       ? isZh
         ? "进展与步骤"
         : "Recap & Steps"
@@ -306,12 +639,12 @@ export function PrecisionChatStepsPanel({
             ? "进展摘要"
             : "Recap"
           : isZh
-            ? "产出文档"
+            ? "产物"
             : "Artifacts";
 
   return (
     <aside
-      className="hidden w-[280px] shrink-0 flex-col border-l border-border-outline bg-surface px-4 py-5 @[900px]:flex"
+      className="hidden w-[290px] shrink-0 flex-col border-l border-border-outline bg-surface px-4 py-5 @[900px]:flex"
       data-testid="precision-chat-steps-rail"
     >
       <div className="flex max-h-full flex-col overflow-hidden rounded-xl border border-border-outline bg-background">
@@ -333,10 +666,10 @@ export function PrecisionChatStepsPanel({
               <Sparkles
                 size={14}
                 strokeWidth={1.8}
-                className="shrink-0 text-foreground-muted"
+                className="shrink-0 text-brand"
               />
             )}
-            <span>{railTitle}</span>
+            <span className="truncate">{railTitle}</span>
           </span>
           <span className="inline-flex shrink-0 items-center gap-1.5">
             {hasSteps ? (
@@ -346,6 +679,10 @@ export function PrecisionChatStepsPanel({
                 className="font-mono"
               >
                 {completedCount}/{steps.length}
+              </Badge>
+            ) : hasArtifacts ? (
+              <Badge variant="outline" size="sm" className="font-mono">
+                {resolvedArtifacts.length}
               </Badge>
             ) : recap && recap.turns > 0 ? (
               <Badge variant="outline" size="sm" className="font-mono">
@@ -385,20 +722,29 @@ export function PrecisionChatStepsPanel({
 
         {expanded ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
-            {hasDrafts ? (
-              <DraftsBlock
-                drafts={drafts}
-                onOpenDraft={onOpenDraft}
+            {showArtifactsSection ? (
+              <ArtifactsBlock
+                items={resolvedArtifacts}
+                activeArtifactKey={activeArtifactKey}
+                onOpenArtifact={handleOpen}
+                onCreateDoc={onCreateDoc}
+                onCreateOpenArtifact={onCreateOpenArtifact}
+                onCreateDatabase={onCreateDatabase}
+                creatingArtifact={creatingArtifact}
                 isZh={isZh}
-                showLabel={hasRecap || hasSteps}
+                showLabel
               />
             ) : null}
             {hasRecap && recap ? (
-              <div className={cn(hasDrafts && "border-t border-border-outline pt-3")}>
+              <div
+                className={cn(
+                  showArtifactsSection && "border-t border-border-outline pt-3",
+                )}
+              >
                 <RecapBlock
                   recap={recap}
                   isZh={isZh}
-                  showLabel={hasSteps || hasDrafts}
+                  showLabel={hasSteps || showArtifactsSection}
                 />
               </div>
             ) : null}
@@ -406,10 +752,11 @@ export function PrecisionChatStepsPanel({
               <div
                 className={cn(
                   "flex flex-col gap-2.5",
-                  (hasRecap || hasDrafts) && "border-t border-border-outline pt-3",
+                  (hasRecap || showArtifactsSection) &&
+                    "border-t border-border-outline pt-3",
                 )}
               >
-                {hasRecap || hasDrafts ? (
+                {hasRecap || showArtifactsSection ? (
                   <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
                     {isZh ? "执行步骤" : "Steps"}
                   </span>

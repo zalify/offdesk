@@ -78,6 +78,8 @@ export function OpenArtifactTypeIcon({
 export interface OpenArtifactStageProps {
   artifactId: string;
   isZh: boolean;
+  /** Optional switcher dropdown rendered on the left of the top bar. */
+  leadingSlot?: React.ReactNode;
   /** Optional override to deliver comments/Ask straight into the active chat composer/session. */
   onSendToAgent?: (text: string) => Promise<void> | void;
   /** Optional close button handler (e.g. side-panel in Chat or Back to Gallery). */
@@ -94,6 +96,7 @@ export interface OpenArtifactStageProps {
 export function OpenArtifactStage({
   artifactId,
   isZh,
+  leadingSlot,
   onSendToAgent,
   onClose,
   onArtifactUpdated,
@@ -238,6 +241,7 @@ export function OpenArtifactStage({
       {/* Top Bar */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3">
         <div className="flex min-w-0 flex-1 items-center gap-2">
+          {leadingSlot}
           {typeMeta ? (
             <Badge variant="outline" size="sm">
               <OpenArtifactTypeIcon type={typeMeta.id} size={12} />
