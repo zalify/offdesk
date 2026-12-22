@@ -1,0 +1,37 @@
+{
+  "name": "@openartifactsai/sheets-editor",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "The Sheets artifact editor: a shared spreadsheet on the workbook engine, with formulas, formats, tables, filters, dropdowns, conditional formats, charts, comments, presence, version history and agent requests.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.8.0",
+    "@internationalized/date": "3.12.4",
+    "@openartifactsai/editor-kit": "0.34.0",
+    "@openartifactsai/export-kit": "0.34.0",
+    "@openartifactsai/runtime": "0.34.0",
+    "@openartifactsai/sheets-core": "0.34.0",
+    "@openartifactsai/ui": "0.34.0",
+    "@openartifactsai/wasm-sheets": "0.34.0",
+    "clsx": "2.1.1",
+    "intl-messageformat": "11.2.10",
+    "lucide-react": "1.65.0",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.1",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.12",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.42.8",
+    "react": "19.2.4",
+    "react-aria": "3.52.1",
+    "react-dom": "19.2.4",
+    "react-stately": "3.50.0",
+    "tailwind-merge": "3.6.0",
+    "zustand": "5.0.10"
+  },
+  "license": "Apache-2.0"
+}

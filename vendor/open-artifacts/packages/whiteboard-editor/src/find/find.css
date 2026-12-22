@@ -1,0 +1,54 @@
+/* ---- Find in page (⌘F) -----------------------------------------------------
+ * The bar sits under the board pill at the top right, above the comments
+ * panel; matches are tinted with the CSS Custom Highlight API (see
+ * `find-dom.ts`), the current one brighter.
+ */
+.wb-find-bar {
+  position: absolute;
+  z-index: 31;
+  inset-inline-end: 16px;
+  top: calc(60px + env(safe-area-inset-top, 0px));
+  width: min(392px, calc(100% - 32px));
+}
+
+::highlight(wb-find) {
+  background-color: rgb(255 213 0);
+  color: #000;
+  -webkit-text-fill-color: currentcolor;
+}
+
+/* The current match is darker and underlined, so it shows apart from the others without colour. */
+::highlight(wb-find-active) {
+  background-color: rgb(196 86 0);
+  color: #000;
+  -webkit-text-fill-color: currentcolor;
+  text-decoration: underline;
+  text-decoration-thickness: max(2px, 0.08em);
+}
+
+/* Drawn text keeps the lighter orange: the dark one hides it. */
+svg text::highlight(wb-find-active),
+svg text *::highlight(wb-find-active) {
+  background-color: rgb(255 150 50);
+}
+
+/* On yellow, peach and red fills the tints are darker, so they still show. */
+[data-wb-fill='yellow'] ::highlight(wb-find) {
+  background-color: #d9a900;
+}
+
+:is([data-wb-fill='yellow'], [data-wb-fill='peach'], [data-wb-fill='#f49090']) ::highlight(wb-find-active) {
+  background-color: #b04a08;
+  color: #fff;
+}
+
+/* A current match too small to read: a ring round its item, as wide on
+ * screen at any zoom (`--wb-find-ring` is set for the zoom). */
+[data-wb-find-ring] {
+  outline: var(--wb-find-ring) solid rgb(255 150 50);
+  outline-offset: var(--wb-find-ring);
+}
+
+html[data-frame-capture] .wb-find-bar {
+  display: none;
+}

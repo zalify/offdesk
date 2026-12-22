@@ -1,0 +1,24 @@
+{
+  "slug": "motion",
+  "name": "Motion",
+  "title": "Motion (animated films)",
+  "description": "Make animated films from timed HTML, CSS and JavaScript scenes with sound, captions and narration. Adjust scene timing, leave comments on frames and export MP4 or GIF. Zoom the timeline or versions grid independently. Show timed cards or animate a route on a globe. Tools for footage, recording, microphone cleanup and alternate cuts are optional.",
+  "summary": "Make short animated films, adjust scenes and save the film as MP4 or GIF.",
+  "artifactTitle": "Untitled motion",
+  "category": "Media",
+  "version": "0.1.0",
+  "skill": "SKILL.md",
+  "intents": ["motion", "animation", "motion graphics", "video", "animated video", "explainer video", "promo video", "product video", "title sequence", "gif", "screen recording", "animated story", "video editing", "keyframe animation"],
+  "when": "The person wants an animated film, explainer, product walkthrough, launch clip, screen demo, toast, title sequence, animated story or GIF. They may want to cut footage, add voiceover, sound or captions, or export an animation as video.",
+  "detect": ["db/film/meta.json"],
+  "media": ["speech", "transcript", "image", "music", "sfx", "video"],
+  "titleFrom": "db/film/meta.json#/title",
+  "entry": {
+    "start": { "command": "node", "args": ["scripts/cli.mjs", "serve", "--type", "motion"] },
+    "open": true,
+    "share": true,
+    "actions": true
+  },
+  "engines": { "openArtifacts": ">=1" },
+  "openArtifacts": { "style": "db", "store": "db", "comments": true, "openEarly": true, "exports": ["mp4", "gif", "mov", "html", "zip"], "uses": ["design-system"] }
+}

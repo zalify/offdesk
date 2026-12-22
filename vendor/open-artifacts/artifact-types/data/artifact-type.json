@@ -1,0 +1,24 @@
+{
+  "slug": "data",
+  "name": "Data",
+  "title": "Data (dashboards and reports)",
+  "description": "Dashboards, reports and interactive data pages kept as small JSON documents: datasets say where each number comes from (a live query on an MCP connector, an uploaded CSV, TSV, JSON or text file, or a calculation), and the page is plain HTML, CSS and scripts with d3 that draw them. Readers can trace a value back to its source, open or embed a single chart, search the page, follow a teammate and ask about a point or a range of cells. They can edit the text and cards, change the look or turn a draft into a story or a short visual.",
+  "summary": "Live dashboards and reports with charts and tables you can filter, inspect and share by card.",
+  "artifactTitle": "Untitled dashboard",
+  "category": "Data",
+  "version": "0.1.0",
+  "skill": "SKILL.md",
+  "intents": ["dashboard", "data", "report", "metrics", "kpi", "scorecard", "chart", "data visualization"],
+  "when": "The person wants a dashboard, metrics page, KPI tracker, scorecard, data visualization or recurring report: a page or scroll story of charts, numbers and tables of data, whatever the data and wherever it comes from.",
+  "detect": ["db/dash/meta.json"],
+  "media": ["transcript"],
+  "titleFrom": "db/dash/meta.json#/title",
+  "entry": {
+    "start": { "command": "node", "args": ["scripts/cli.mjs", "serve", "--type", "data"] },
+    "open": true,
+    "share": true,
+    "actions": true
+  },
+  "engines": { "openArtifacts": ">=1" },
+  "openArtifacts": { "style": "db", "store": "db", "comments": true, "exports": ["pdf", "html", "json"], "uses": ["design-system"] }
+}

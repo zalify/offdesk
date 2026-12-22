@@ -1,0 +1,48 @@
+import { uiText } from '../i18n/labels.ts';
+/** What the page says about recording a voiceover over the film, and about the voices. */
+
+export const RECORD_VOICEOVER = uiText('Record voiceover');
+export const RECORD_VOICEOVER_WITH_CAMERA = uiText('Record voiceover with camera');
+export const STOP_RECORDING = uiText('Stop recording');
+export const AFTER_RECORDING_STOPS = uiText('You can use this once the recording has stopped.');
+export const RECORDING_YOUR_VOICE = uiText('Recording your voice');
+export const nextScene = (scene: string): string => uiText('Next: {0}', scene);
+export const ADD_VOICEOVER = uiText('Add voiceover');
+export const PREPARING_VOICEOVER = uiText('Preparing your voiceover\u2026');
+export const WAITING_FOR_AGENT = 'Waiting for the agent to finish…';
+export const VOICEOVER_ADDED = uiText('Voiceover added');
+export const voiceoverAddedMuted = (agent: string): string => uiText('Voiceover added. {0}\u2019s voice is muted where yours plays.', agent);
+export const UNMUTE = uiText('Unmute');
+export const agentVoiceOn = (agent: string): string => uiText('{0}\u2019s voice is on', agent);
+export const recordAfterAgent = (agent: string): string => uiText('You can record once {0} has finished.', agent);
+export const NO_ROOM_FOR_VOICEOVER = uiText('The timeline has no room for a voiceover. Delete a video, photo, or sound from it first.');
+export const RECORDING_UNAVAILABLE = 'Recording isn’t available here.';
+export const RECORDING_DIDNT_START = 'Recording didn’t start. Try again.';
+export const RECORDING_WAIT = 'Wait a moment, then try recording again.';
+export const RECORDING_TOO_SHORT = 'The recording is too short to add. Record for at least a second.';
+export const RECORDING_UNREADABLE = uiText('The recording couldn\u2019t be read, so it wasn\u2019t added. Record it again.');
+export const RECORDING_SOUND_OFF = uiText('Sound is off for recordings here, so the voiceover wasn\u2019t added.');
+export const EDIT_CHANGED_WHILE_RECORDING = uiText('The edit changed while you recorded, so the voiceover may not line up. You can move it on the timeline.');
+export const CAMERA_VIDEO_NOT_SAVED = uiText('The camera video couldn\u2019t be saved, so only your voice was added.');
+export const VOICEOVER_NOT_SAVED = uiText('The voiceover couldn\u2019t be saved. Try again, or discard it.');
+export const CANCEL = uiText('Cancel');
+export const DISCARD = uiText('Discard');
+export const TRY_AGAIN = uiText('Try again');
+export const CLOSE = uiText('Close');
+export const EDIT_LOCKED_VOICEOVER = uiText('You can\u2019t change this edit now, so the voiceover wasn\u2019t added.');
+export const VOICEOVER_NOT_RESTORED = uiText('The voiceover couldn\u2019t be put back. Delete it, then press Undo to try again.');
+
+export const RECORDED_VOICE = uiText('Recorded voice');
+export const agentVoice = (agent: string): string => uiText('{0}\u2019s voice', agent);
+export const recordedVoiceRange = (name: string, from: string, to: string): string => uiText('{0}, recorded voice, {1} to {2}', name, from, to);
+export const recordedVoiceMutedRange = (name: string, from: string, to: string): string => uiText('{0}, recorded voice, muted, {1} to {2}', name, from, to);
+export const MUTE_RECORDED_VOICE = uiText('Mute recorded voice');
+export const UNMUTE_RECORDED_VOICE = uiText('Unmute recorded voice');
+export const muteAgentVoice = (agent: string): string => uiText('Mute {0}\u2019s voice', agent);
+export const unmuteAgentVoice = (agent: string): string => uiText('Unmute {0}\u2019s voice', agent);
+export const RECORDED_VOICE_MUTED = uiText('Recorded voice is muted');
+export const RECORDED_VOICE_ON = uiText('Recorded voice is on');
+export const agentVoiceMuted = (agent: string): string => uiText('{0}\u2019s voice is muted', agent);
+export const RECORD_AGAIN = uiText('Record again');
+export const MUTE = uiText('Mute');
+export const RECORDING_DELETED = uiText('Recording deleted');

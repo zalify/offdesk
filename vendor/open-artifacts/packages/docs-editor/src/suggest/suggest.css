@@ -1,0 +1,70 @@
+/* A suggested line break, and an empty block a suggestion adds or strikes: a sign, since they draw nothing. */
+.doc-text .doc-suggest-sign {
+  display: inline-block;
+  margin-left: 1px;
+  font-size: 0.85em;
+  line-height: 1;
+  user-select: none;
+  pointer-events: none;
+}
+
+.doc-text .doc-suggest-sign-ins {
+  color: var(--doc-ins);
+}
+
+.doc-text .doc-suggest-sign-del {
+  color: var(--doc-del);
+}
+
+/* The looked-at suggestion's card stands out of the stack. */
+.doc-suggest-card-selected {
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--doc-accent) 55%, transparent),
+    var(--doc-card-shadow);
+}
+
+[data-suggest-margin] .doc-suggest-card-selected {
+  transform: translateX(-6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-suggest-card {
+    transition: none !important;
+  }
+}
+
+/* Preview final text: hides deletions and shows insertions and format proposals cleanly as normal prose. */
+.doc-page[data-final-text] .doc-text del.doc-suggest-del,
+.doc-page[data-final-text] .doc-text [data-suggest-op="del"]:not(del),
+.doc-page[data-final-text] .doc-text .doc-suggest-sign {
+  display: none !important;
+}
+
+.doc-page[data-final-text] .doc-text ins.doc-suggest-ins {
+  color: inherit;
+  background: none;
+  text-decoration: none;
+}
+
+.doc-page[data-final-text] .doc-text [data-suggest-op="ins"]:not(ins),
+.doc-page[data-final-text] .doc-text [data-suggest-op="join"],
+.doc-page[data-final-text] .doc-text [data-suggest-op^="set:"] {
+  box-shadow: none;
+  background: none;
+}
+
+.doc-page[data-final-text] .doc-text [data-suggest-op="wrap"],
+.doc-page[data-final-text] .doc-text [data-suggest-op="unwrap"] {
+  outline: none;
+}
+
+.doc-page[data-final-text] .doc-text .doc-suggest-fmt {
+  background: none;
+  box-shadow: none;
+}
+
+.doc-page[data-final-text] .doc-text .doc-suggest-set img,
+.doc-page[data-final-text] .doc-text .doc-suggest-set video,
+.doc-page[data-final-text] .doc-text .doc-suggest-set > * {
+  outline: none;
+}

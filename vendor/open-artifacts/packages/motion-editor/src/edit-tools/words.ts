@@ -1,0 +1,18 @@
+import { uiText } from '../i18n/labels.ts';
+export const EDITING_TOOLS = uiText('Editing tools');
+export const ADD_VIDEO_OR_PHOTO = uiText('Add video or photo');
+export const ADD_TITLE = uiText('Add title');
+export const ADD_SHAPE = uiText('Add shape');
+export const SPLIT_AT_PLAYHEAD = uiText('Split at playhead');
+export const SPLIT_PLACE = uiText('Move the playhead further from this scene\u2019s start or end.');
+export const DELETE_SCENE = uiText('Delete scene');
+export const whileWorking = (agent: string): string => uiText('You can edit scenes once {0} has finished.', agent);
+export const WHILE_COMMENTING = uiText('You can edit scenes once you leave comment mode.');
+export const ONLY_VIDEO_SPLITS = uiText('Only video scenes can be split.');
+export const ONE_SCENE_LEFT = uiText('An animation needs at least one scene.');
+export const askAgent = (agent: string): string => uiText('To change this animation\u2019s scenes, ask {0}.', agent);
+export const SCENE_DELETED = uiText('Scene deleted');
+export const UNDO = uiText('Undo');
+export const UPDATING_ANIMATION = uiText('Updating the animation\u2026');
+export const WAITING_FOR_EXPORT = uiText('Waiting for Export to close\u2026');
+export const STILL_UPDATING = uiText('Still updating the edit. Try again in a moment.');

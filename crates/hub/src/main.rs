@@ -81,6 +81,11 @@ struct Args {
     #[arg(long, env = "OFFDESK_STATIC_DIR")]
     static_dir: Option<String>,
 
+    /// Path to built Open Artifacts editor bundles (`editors/`, `support.js`,
+    /// `offdesk-bridge.mjs`, `sheets.wasm`).
+    #[arg(long, env = "OFFDESK_OPEN_ARTIFACTS_DIR")]
+    open_artifacts_dir: Option<String>,
+
     /// Path to the SQLite database. Defaults to the offdesk config directory
     /// (~/Library/Application Support/offdesk on macOS, ~/.config/offdesk on
     /// Linux); the signing key is kept beside it.
@@ -606,6 +611,13 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         // preflights), so it joins after the permissive CORS layer. It is not
         // part of `inner`, so the encrypted transport can never reach it.
         .merge(routes::share_public::router(state.clone()))
+        .merge(routes::open_artifacts::assets_router(
+            state.clone(),
+            routes::open_artifacts::resolve_assets_dir(
+                args.open_artifacts_dir.as_deref(),
+                args.static_dir.as_deref(),
+            ),
+        ))
         .fallback_service(ui_service(args.static_dir.as_deref()))
         .layer(tower_http::compression::CompressionLayer::new());
 

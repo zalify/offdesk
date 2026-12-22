@@ -1,0 +1,281 @@
+@import "@openartifactsai/ui/styles.css";
+@import "@openartifactsai/editor-kit/styles.css";
+@source "./";
+/* Test projects contain example class names that do not belong to the editor. */
+@source not "../test";
+
+/*
+ * Chrome tokens of the editor kit's comment cards and composer (the same
+ * values as the Slides editor's).
+ */
+@theme {
+  --color-chrome: var(--chrome-card);
+  --color-chrome-fg: var(--chrome-fg);
+  --color-chrome-muted: var(--chrome-muted);
+  --color-chrome-hover: var(--chrome-hover);
+  --color-chrome-pressed: var(--chrome-pressed);
+  --color-chrome-pressed-fg: var(--chrome-pressed-fg);
+  --color-chrome-line: var(--chrome-line);
+  --color-chrome-secondary: var(--chrome-secondary);
+  --color-chrome-selected: var(--chrome-selected);
+  --color-chrome-sep: var(--chrome-sep);
+  --color-chrome-field: var(--chrome-field);
+  --color-chrome-accent: #257de0;
+  /* Focus ring of the shared chrome controls (`@openartifactsai/editor-kit`). */
+  --color-chrome-focus: var(--color-chrome-accent);
+  --color-stage: var(--chrome-stage);
+  --color-tip: var(--chrome-tip);
+  --color-tip-fg: var(--chrome-tip-fg);
+  --shadow-chrome: var(--chrome-card-shadow);
+  --shadow-chrome-popup: var(--chrome-popup-shadow);
+  --font-weight-control: 435;
+}
+
+:root {
+  --chrome-card: #ffffff;
+  --chrome-fg: rgb(0 0 0 / 0.9);
+  --chrome-muted: rgb(0 0 0 / 0.465);
+  --chrome-hover: rgb(0 0 0 / 0.05);
+  --chrome-secondary: rgb(0 0 0 / 0.6);
+  --chrome-selected: rgb(0 0 0 / 0.1);
+  --chrome-sep: rgb(11 11 11 / 0.1);
+  --chrome-field: rgb(0 0 0 / 0.04);
+  --chrome-field-ring: transparent;
+  --chrome-field-ring-strong: rgb(11 11 11 / 0.14);
+  --chrome-pressed: rgb(37 125 224 / 0.12);
+  --chrome-pressed-fg: #1757ac;
+  --chrome-line: rgb(0 0 0 / 0.08);
+  --chrome-stage: #ebebeb;
+  --chrome-tip: #0b0b0b;
+  --chrome-tip-fg: #ffffff;
+  --chrome-card-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(11 11 11 / 0.08);
+  --chrome-popup-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --chrome-card: #1f1f1f;
+    --chrome-fg: rgb(255 255 255 / 0.93);
+    --chrome-muted: rgb(255 255 255 / 0.4);
+    --chrome-hover: rgb(255 255 255 / 0.075);
+    --chrome-secondary: rgb(255 255 255 / 0.57);
+    --chrome-selected: rgb(255 255 255 / 0.15);
+    --chrome-sep: rgb(255 255 255 / 0.1);
+    --chrome-field: rgb(255 255 255 / 0.06);
+    --chrome-field-ring: transparent;
+    --chrome-field-ring-strong: rgb(255 255 255 / 0.2);
+    --chrome-pressed-fg: #6aabf1;
+    --chrome-line: rgb(255 255 255 / 0.06);
+    --chrome-stage: #141414;
+    --chrome-tip: #303030;
+    --chrome-tip-fg: rgb(255 255 255 / 0.93);
+    --chrome-card-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(0 0 0 / 0.24);
+    --chrome-popup-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
+  }
+}
+:root[data-theme="dark"] {
+  --chrome-card: #1f1f1f;
+  --chrome-fg: rgb(255 255 255 / 0.93);
+  --chrome-muted: rgb(255 255 255 / 0.4);
+  --chrome-hover: rgb(255 255 255 / 0.075);
+  --chrome-secondary: rgb(255 255 255 / 0.57);
+  --chrome-selected: rgb(255 255 255 / 0.15);
+  --chrome-sep: rgb(255 255 255 / 0.1);
+  --chrome-field: rgb(255 255 255 / 0.06);
+  --chrome-field-ring: transparent;
+  --chrome-field-ring-strong: rgb(255 255 255 / 0.2);
+  --chrome-pressed-fg: #6aabf1;
+  --chrome-line: rgb(255 255 255 / 0.06);
+  --chrome-stage: #141414;
+  --chrome-tip: #303030;
+  --chrome-tip-fg: rgb(255 255 255 / 0.93);
+  --chrome-card-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(0 0 0 / 0.24);
+  --chrome-popup-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
+}
+
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  overflow: hidden;
+}
+
+/*
+ * Comment mode: the comment cursor over the system's pages, and the item
+ * under the pointer (the innermost `data-comment-item`, views/common.tsx)
+ * outlined, as on every other editor's surface.
+ */
+main[data-commenting],
+main[data-commenting] * {
+  cursor: var(--annotate-cursor, var(--comment-cursor)) !important;
+}
+/* With a drawing tool in hand (services/annotate.ts), presses draw: no item is outlined. */
+main[data-commenting][data-annotate-drawing] * {
+  cursor: var(--annotate-cursor, crosshair) !important;
+}
+main[data-commenting]:not([data-annotate-drawing]) [data-comment-item]:hover:not(:has([data-comment-item]:hover)) {
+  outline: 2px solid color-mix(in srgb, var(--color-warning) 80%, transparent);
+  outline-offset: 2px;
+}
+/* Let the row receive a comment click even over an embedded preview or native control. */
+main[data-commenting] [data-comment-item] :is(iframe, input, textarea, select, button, [contenteditable="true"]):not([data-comment-badge]) {
+  pointer-events: none;
+}
+
+.ds-sheet { min-width: 0; container: sheet / inline-size; }
+.ds-sheet:last-child { margin-bottom: min(60vh, 32rem); }
+.ds-sheet [data-comment-item] { scroll-margin-block: 2rem; }
+
+@media (max-width: 767px) {
+  .ds-sheet { overflow-x: clip; }
+  .ds-pages { padding-inline: 8px; }
+}
+
+/* Reserve space for both the selected version and the list of changes. */
+@media (max-width: 1023px) {
+  .ds-workspace > aside { width: 100%; border-inline-start: 0; border-block-start: 1px solid var(--color-line); }
+  .ds-preview-bar button { max-width: 100%; height: auto; min-height: 1.75rem; white-space: normal; }
+}
+@media (max-width: 767px) {
+  .ds-workspace > aside { flex-basis: 44%; }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .ds-workspace:has(> aside) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 44%;
+  }
+  .ds-workspace:has(> aside) > nav { grid-row: 1 / -1; min-height: 0; }
+  .ds-workspace > aside { grid-column: 2; }
+}
+.ds-files { container: files / inline-size; overflow-wrap: anywhere; }
+@container files (max-width: 640px) {
+  .ds-file-browser { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+  .ds-file-browser > nav { max-height: min(32vh, 15rem); }
+}
+
+[data-located] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+/* A zero-height toolbar avoids moving the clicked word between successive
+   clicks. Its controls stay available while a long section scrolls. */
+.ds-format-bar [role=toolbar] > button:not([aria-haspopup]) { flex-shrink: 0; }
+.ds-format-bar [role=alert] { max-width: 45%; overflow-wrap: anywhere; }
+.ds-format-bar:has([role=alert]) { top: 5rem; }
+.ds-format-bar + [contenteditable] { scroll-margin-block-start: 3.25rem; }
+
+/* Native block formatting adds bare elements to the editable selection. */
+[contenteditable=true] :is(h2,h3):not([data-level]) {
+  margin-block: 1rem 0.5rem;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+[contenteditable=true] h2:not([data-level]) { font-size: 20px; }
+[contenteditable=true] h3:not([data-level]) { font-size: 16px; }
+[contenteditable=true] blockquote { border-inline-start: 2px solid var(--color-line-strong); padding-inline-start: 1rem; }
+
+/* The sample is a button at rest and a text field while editing. */
+.ds-type-sample {
+  color: inherit;
+  font: inherit;
+  font-variation-settings: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+/* The inspector and the host can narrow a sheet without changing the window. */
+.ds-heading > :first-child { flex: 1 1 17rem; overflow-wrap: anywhere; }
+.ds-heading button { max-width: 100%; white-space: normal; height: auto; min-height: 1.75rem; }
+.ds-type-set > :first-child { flex: 1 1 7rem; min-width: 0; }
+.ds-palette-tools button { overflow-wrap: anywhere; }
+.ds-theme-head[data-many-themes] { display: none; }
+.ds-color-row[data-many-themes] {
+  grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)) !important;
+  position: relative;
+}
+.ds-color-row[data-many-themes] > :first-child { grid-column: 1 / -1; padding-inline-end: 2rem; }
+.ds-color-row[data-many-themes] .ds-theme-label { display: block; }
+.ds-color-row[data-many-themes] .ds-row-actions { position: absolute; inset-inline-end: 0; top: 4px; }
+
+@container sheet (max-width: 640px) {
+  .ds-scale-row {
+    position: relative;
+    grid-template-columns: 3.5rem minmax(0, 1fr) !important;
+    gap: 0.5rem 1rem;
+  }
+  .ds-scale-row > * { min-width: 0; grid-column: 1 / -1; }
+  .ds-scale-row .ds-scale-title { grid-row: 1; padding-inline-end: 2rem; }
+  .ds-scale-row[data-scale=spacing] > :first-child,
+  .ds-scale-row[data-scale=radius] > :first-child { grid-column: 1; grid-row: 2; }
+  .ds-scale-row:is([data-scale=spacing], [data-scale=radius]) > :is(input, [data-ui-field]),
+  .ds-scale-row:is([data-scale=spacing], [data-scale=radius]) > span { grid-column: 2; grid-row: 2; }
+  .ds-scale-row .ds-row-actions { position: absolute; inset-inline-end: 0; top: 4px; }
+}
+@container sheet (max-width: 580px) {
+  .ds-style-row { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .ds-style-row > div > :first-child { flex-wrap: wrap; }
+  .ds-type-set { flex-wrap: wrap; }
+  .ds-type-set > :first-child { flex-basis: 100%; }
+  .ds-color-row .ds-contrast { white-space: normal; overflow-wrap: anywhere; }
+  .ds-color-row .ds-contrast svg { flex-shrink: 0; }
+  .ds-theme-head { display: none; }
+  .ds-color-row {
+    position: relative;
+    grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)) !important;
+    border-block-end: 1px solid var(--color-line);
+    padding-block: 0.875rem;
+  }
+  .ds-color-row > :first-child { grid-column: 1 / -1; padding-inline-end: 2rem; }
+  .ds-color-row .ds-theme-label { display: block; overflow-wrap: anywhere; }
+  .ds-color-row .ds-row-actions { position: absolute; inset-inline-end: 0; top: 0.625rem; }
+  .ds-palette-tools { margin-block-start: 1.25rem; }
+  .ds-palette-tools button { opacity: 1; }
+  .ds-asset-tools h2 { flex-basis: 100%; }
+}
+@container sheet (max-width: 390px) {
+  .ds-palette-tools > :first-child { flex-basis: 100%; }
+  .ds-heading { align-items: start; }
+  .ds-style-row > :last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .ds-sheet { padding: 1rem; }
+  [data-system-tools] { gap: 2px; }
+  [data-system-tools] > :first-child { overflow: hidden; }
+  [data-system-tools] > :first-child > :last-child { text-overflow: ellipsis; white-space: nowrap; }
+  [data-system-tools] > :first-child > :last-child span { flex-shrink: 0; }
+}
+
+/* Work status is independent of the optional motion layer. */
+.ds-agent-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: min(18vw, 14rem);
+  margin-inline: 0.25rem;
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+.ds-agent-state::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--color-fg-subtle);
+}
+.ds-agent-state[data-connected]::before { background: var(--color-success); }
+.ds-agent-state[data-agent-status=working]::before { background: var(--color-accent); }
+.ds-agent-state[data-agent-status=waiting]::before { background: var(--color-warning); }
+[data-agent-change] { outline: 1px solid color-mix(in srgb, var(--color-accent) 58%, transparent); outline-offset: 2px; }
+[data-agent-section] { box-shadow: inset 3px 0 var(--color-accent); }
+[data-peer-selection] { box-shadow: inset 3px 0 var(--peer-color); }
+@media (prefers-reduced-motion: no-preference) {
+  .ds-agent-state[data-agent-status=working]::before { animation: ds-work 1.5s ease-in-out infinite alternate; }
+}
+@keyframes ds-work { from { opacity: 0.5; } to { opacity: 1; box-shadow: 0 0 0 3px var(--color-accent-soft); } }

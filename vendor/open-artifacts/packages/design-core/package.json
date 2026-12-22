@@ -1,0 +1,14 @@
+{
+  "name": "@openartifactsai/design-core",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "The Design artifact model: canvas.json, merging, view context and project checks.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@openartifactsai/dc": "0.34.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,24 @@
+{
+  "slug": "whiteboard",
+  "name": "Whiteboard",
+  "title": "Whiteboard (shared board)",
+  "description": "A shared, infinite whiteboard kept as small JSON documents: sticky notes, shapes, sections, text, arrows, crayon, marker and watercolor strokes with pressure and tilt, layered illustrations with lettering and people, tables with votes, timers, linked previews and interactive embeds. Use the floating toolbar to add or remove bullets and numbering. Find and replace text across pages. Each tab remembers its open page and view on reload. By default, pinching over the toolbar zooms just the board, even in comment mode. Use the drawing tools to mark up, recolor or erase a single layer. Collaborate with others and the agent through comments, live cursors and requests.",
+  "summary": "A shared whiteboard for brainstorms, diagrams, retros and planning.",
+  "artifactTitle": "Untitled board",
+  "category": "Collaboration",
+  "version": "0.1.0",
+  "skill": "SKILL.md",
+  "intents": ["whiteboard", "brainstorm", "diagram", "sticky notes", "retro", "flowchart", "mind map", "storyboard"],
+  "when": "The person wants a whiteboard: a brainstorm with sticky notes, a flowchart or architecture diagram, a retro or planning board, a mind map, voting with stickers, or any freeform shared canvas they and the agent can both draw on.",
+  "detect": ["db/board/meta.json"],
+  "media": ["image", "transcript"],
+  "titleFrom": "db/board/meta.json#/title",
+  "entry": {
+    "start": { "command": "node", "args": ["scripts/cli.mjs", "serve", "--type", "whiteboard"] },
+    "open": true,
+    "share": true,
+    "actions": true
+  },
+  "engines": { "openArtifacts": ">=1" },
+  "openArtifacts": { "style": "db", "store": "db", "comments": true, "exports": ["png", "gif", "mp4"] }
+}

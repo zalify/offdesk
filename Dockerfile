@@ -8,9 +8,11 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared packages/shared
 COPY packages/app packages/app
+COPY vendor/open-artifacts vendor/open-artifacts
 COPY scripts/stamp-build.mjs scripts/stamp-build.mjs
 RUN pnpm install --frozen-lockfile
 RUN pnpm build
+RUN cd vendor/open-artifacts && npm ci --no-audit --no-fund && node scripts/build-editors.mjs
 # Stamp ?v=BUILD_ID through index.html AND every nested chunk reference —
 # chunk filenames are not reliably content-addressed across builds while
 # being served immutable, so unstamped nested refs pin clients to old code.
@@ -31,8 +33,10 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/offdesk-hub /usr/local/bin/
 COPY --from=frontend /app/packages/app/dist /app/web
+COPY --from=frontend /app/vendor/open-artifacts/dist/server /app/open-artifacts
 
 ENV OFFDESK_STATIC_DIR=/app/web
+ENV OFFDESK_OPEN_ARTIFACTS_DIR=/app/open-artifacts
 ENV DATABASE_PATH=/app/data/offdesk.db
 EXPOSE 4317
 

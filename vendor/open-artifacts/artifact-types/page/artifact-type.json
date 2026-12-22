@@ -1,0 +1,17 @@
+{
+  "slug": "page",
+  "name": "Page",
+  "title": "Page (free HTML pages)",
+  "description": "A free page: one complete HTML document the agent writes, index.html in the artifact's own folder with any files beside it, opened as a live local page that the person can comment on by mouse or keyboard. Stable text field IDs help preserve the active draft across file changes. A page can apply data file changes without reloading through hot.accept. The page can keep a small shared database, upload and list files, offer a file to save when sharing allows it, read who is viewing, broadcast to other open views, drive comments from its own controls, ask one of the person's model sources to write, make sound, pictures and video with the person's media sources, and call tools of the person's connectors (once the person allows it), through the runtime capabilities the agent declares when it creates or updates the artifact. On this computer its capture action mirrors a web page into the folder (its files, and the rendered page pointed at them) for a translation or a rebuild. It can also show another artifact of the same computer or site, or one part of it, running live in one of its elements (embed).",
+  "summary": "A free HTML page with the runtime capabilities you declare: a tool, a mini game, an explainer page, or a translated copy of a web page.",
+  "artifactTitle": "Untitled page",
+  "category": "Pages",
+  "version": "0.1.0",
+  "skill": "SKILL.md",
+  "intents": ["other", "web page", "webpage", "html page", "interactive page", "widget", "mini game", "explainer page", "translate a web page", "rebuild a web page", "copy of a web page", "页面", "网页", "小工具", "小游戏", "解释页", "翻译网页", "网页翻译", "复刻网页", "重建网页"],
+  "when": "The person wants a small interactive page that no other installed type fits: a widget or tool, a calculator, a mini game, an explainer page, a poll, checklist or sign-up sheet that remembers what people do on it. Also a web page the person gives by URL to translate, rebuild or keep a copy of, carried over with its own markup, stylesheets, pictures and scripts.",
+  "titleFrom": "index.html",
+  "media": ["image", "speech", "transcript", "music", "sfx", "video"],
+  "engines": { "openArtifacts": ">=1" },
+  "openArtifacts": { "style": "page" }
+}

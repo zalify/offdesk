@@ -1,0 +1,12 @@
+import { uiText } from '../i18n/labels.ts';
+export const MEDIA = uiText('Media');
+export const MEDIA_EMPTY = uiText('Videos and images you add show up here.');
+export const sceneUse = (n: number): string => uiText('Scene {0}', n);
+export const atTime = (time: string): string => uiText('At {0}', time);
+export const usedTimes = (count: number): string => (count === 1 ? uiText('Used 1 time') : uiText('Used {0} times', count));
+export const NOT_USED = uiText('Not used');
+export const NOT_IN_VERSION = uiText('Not in this version');
+export const KIND_NAMES = { video: uiText('Video'), image: uiText('Image'), recording: uiText('Recording'), voice: uiText('Voiceover') } as const;
+export const playheadAt = (time: string): string => uiText('Playhead at {0}', time);
+export const ADD_AT_PLAYHEAD = uiText('Add at playhead');
+export const addNameAtPlayhead = (name: string): string => uiText('Add {0} at playhead', name);

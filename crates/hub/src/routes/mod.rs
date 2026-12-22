@@ -19,6 +19,7 @@ mod mcp_servers;
 mod messages;
 mod mode;
 pub(crate) mod onboarding;
+pub(crate) mod open_artifacts;
 mod orchestrations;
 mod prompt_queue;
 mod registration;
@@ -72,6 +73,7 @@ pub fn router() -> Router<AppState> {
         .merge(drafts::router())
         .merge(draft_shares::router())
         .merge(messages::router())
+        .merge(open_artifacts::router())
         .merge(orchestrations::router())
         .merge(prompt_queue::router())
         .merge(api_tokens::router())

@@ -34,3 +34,7 @@ packages/desktop/src-tauri/binaries/
 packages/desktop/*/android/build/
 packages/desktop/*/android/.tauri/
 packages/app/public/pdfjs/
+
+# Vendored Open Artifacts dependencies and build artifacts (built by vendor/open-artifacts/scripts/build-editors.mjs).
+vendor/open-artifacts/node_modules/
+vendor/open-artifacts/dist/
