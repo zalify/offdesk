@@ -468,6 +468,28 @@ export function PrecisionComposerControls({
     isZh,
   });
 
+  // What the session runs right now, apart from a switch still waiting for the turn to end
+  const current = queuedNextTurn
+    ? resolveEffectiveModelAndEffort({
+        spec,
+        liveModel: sessionUsage?.model,
+        savedModel: null,
+        isZh,
+      })
+    : resolved;
+  const currentIsLive = current.modelSource === "live";
+  const currentEffortKnown = queuedNextTurn
+    ? current.effortSource === "live"
+    : current.effortSource !== "none";
+  const currentSummary = currentEffortKnown
+    ? `${current.modelLabel} · ${current.effortDisplay}`
+    : current.modelLabel;
+  const queuedSummary =
+    resolved.effortSource !== "none"
+      ? `${resolved.modelLabel} · ${resolved.effortDisplay}`
+      : resolved.modelLabel;
+  const liveModelId = (sessionUsage?.model ?? "").trim();
+
   const usageMetrics = computeUsageMetrics(sessionUsage);
   const supportsCompact = spec.slashCommands.some(
     (cmd) => cmd.command === "/compact",
@@ -492,6 +514,28 @@ export function PrecisionComposerControls({
 
   const configContent = (
     <div className="flex flex-col gap-3.5">
+      {/* What this conversation runs right now */}
+      {currentIsLive ? (
+        <div
+          data-testid="composer-current-model"
+          className="flex flex-col gap-0.5 rounded-lg border border-border-outline/80 bg-surface-subtle/60 px-2.5 py-2"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="shrink-0 text-[10.5px] text-foreground-muted">
+              {isZh ? "当前使用" : "In use"}
+            </span>
+            <span className="truncate text-xs font-semibold text-foreground">
+              {currentSummary}
+            </span>
+          </div>
+          {liveModelId ? (
+            <span className="truncate text-right font-mono text-[10.5px] text-foreground-muted">
+              {liveModelId}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Model list */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2">
@@ -571,11 +615,24 @@ export function PrecisionComposerControls({
         </div>
       ) : null}
 
-      {busy ? (
+      {queuedNextTurn ? (
+        <p
+          data-testid="composer-queued-switch"
+          className="m-0 text-[11px] leading-relaxed text-warning"
+        >
+          {isZh
+            ? `已选 ${queuedSummary}，本轮回复结束后自动切换。${
+                currentIsLive ? `这一轮仍在用 ${currentSummary}。` : ""
+              }`
+            : `${queuedSummary} is selected and applies when this turn ends.${
+                currentIsLive ? ` This turn still runs on ${currentSummary}.` : ""
+              }`}
+        </p>
+      ) : busy ? (
         <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
           {isZh
-            ? "当前正在回复，模型或强度变更将在本轮结束后自动生效。"
-            : "Agent is currently replying — changes will apply automatically on the next turn."}
+            ? "正在回复。现在改模型或思考强度，要等本轮结束后才生效。"
+            : "The agent is replying. A model or effort change applies when this turn ends."}
         </p>
       ) : null}
 
@@ -806,7 +863,7 @@ export function PrecisionComposerControls({
             size="sm"
             disabled={disabled}
             data-testid="composer-model-trigger"
-            className="h-9 max-w-[215px] gap-1 rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
+            className="h-9 max-w-[240px] gap-1 rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
             onClick={() => setConfigOpen(true)}
             title={
               isZh
@@ -818,7 +875,7 @@ export function PrecisionComposerControls({
               <span className="size-1.5 shrink-0 rounded-full bg-warning" />
             ) : null}
             <span className="truncate font-medium text-foreground">
-              {resolved.modelDisplay}
+              {resolved.modelLabel}
             </span>
             {spec.efforts.length > 0 ? (
               <>
@@ -827,6 +884,14 @@ export function PrecisionComposerControls({
                   {resolved.effortDisplay}
                 </span>
               </>
+            ) : null}
+            {queuedNextTurn ? (
+              <span
+                data-testid="composer-queued-chip"
+                className="shrink-0 font-normal text-warning"
+              >
+                {isZh ? "下轮生效" : "next turn"}
+              </span>
             ) : null}
             <ChevronDown
               size={12}
@@ -871,7 +936,7 @@ export function PrecisionComposerControls({
                 size="sm"
                 disabled={disabled}
                 data-testid="composer-model-trigger"
-                className="h-8 max-w-[230px] gap-1 rounded-lg px-2 text-xs hover:bg-surface-hover/70"
+                className="h-8 max-w-[280px] gap-1 rounded-lg px-2 text-xs hover:bg-surface-hover/70"
                 title={
                   isZh
                     ? `配置 ${spec.engineLabel} 模型与思考强度`
@@ -884,7 +949,7 @@ export function PrecisionComposerControls({
               <span className="size-1.5 shrink-0 rounded-full bg-warning" />
             ) : null}
             <span className="truncate font-medium text-foreground">
-              {resolved.modelDisplay}
+              {resolved.modelLabel}
             </span>
             {spec.efforts.length > 0 ? (
               <>
@@ -893,6 +958,14 @@ export function PrecisionComposerControls({
                   {resolved.effortDisplay}
                 </span>
               </>
+            ) : null}
+            {queuedNextTurn ? (
+              <span
+                data-testid="composer-queued-chip"
+                className="shrink-0 font-normal text-warning"
+              >
+                {isZh ? "下轮生效" : "next turn"}
+              </span>
             ) : null}
             <ChevronDown
               size={11}

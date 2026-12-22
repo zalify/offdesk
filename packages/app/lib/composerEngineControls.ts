@@ -238,6 +238,56 @@ export function formatEffortOption(effortId: string): EngineEffortOption {
   }
 }
 
+const MODEL_EFFORT_SUFFIXES = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+
+/**
+ * Antigravity reports the running model with its effort attached
+ * (`gemini-4-neon-high`), while the model list has the plain id (`gemini-4-neon`).
+ */
+export function splitModelEffort(rawModel: string | null | undefined): {
+  modelId: string;
+  effort: string | null;
+} {
+  const raw = (rawModel ?? "").trim();
+  const lower = raw.toLowerCase();
+  for (const suffix of MODEL_EFFORT_SUFFIXES) {
+    if (lower.endsWith(`-${suffix}`) && raw.length > suffix.length + 1) {
+      return { modelId: raw.slice(0, -(suffix.length + 1)), effort: suffix };
+    }
+  }
+  return { modelId: raw, effort: null };
+}
+
+/**
+ * The engine a conversation's controls are for. The running model wins over the
+ * engine the conversation was listed with when the two can't go together: a
+ * Gemini model only runs in Antigravity, a GPT model only in Codex. Claude models
+ * run in both Claude Code and Antigravity, so they decide nothing (OFF-218).
+ */
+export function resolveComposerEngineBrand(
+  brand: ConversationAgentBrand,
+  liveModel: string | null | undefined,
+): ConversationAgentBrand {
+  if (brand === "terminal") return brand;
+  const lower = (liveModel ?? "").trim().toLowerCase();
+  if (!lower) return brand;
+  if (lower.includes("gemini")) {
+    return brand === "antigravity" || brand === "gemini" ? brand : "antigravity";
+  }
+  if (lower.startsWith("gpt-") || lower.includes("codex")) return "codex";
+  return brand;
+}
+
+/** The name to show for a model the engine's list doesn't have. */
+export function formatModelLabel(rawModel: string | null | undefined): string {
+  const { modelId } = splitModelEffort(rawModel);
+  const short = formatShortModelLabel(modelId);
+  if (!short) return "";
+  return modelId.toLowerCase().includes("gemini") && !/^gemini/i.test(short)
+    ? `Gemini ${short}`
+    : short;
+}
+
 export function getComposerEngineSpec(
   brand: ConversationAgentBrand,
   dynamicModels?: readonly AgentModelOption[] | null,
@@ -271,8 +321,10 @@ export function getComposerEngineSpec(
     efforts: m.efforts,
     defaultEffort: m.default_effort,
   }));
+  const selectedBaseId = splitModelEffort(selectedModelId).modelId;
   const active =
-    (selectedModelId && models.find((m) => m.id === selectedModelId)) ||
+    (selectedModelId &&
+      models.find((m) => m.id === selectedModelId || m.id === selectedBaseId)) ||
     models[0];
   const rawEfforts =
     active?.efforts && active.efforts.length > 0
@@ -367,17 +419,20 @@ export interface ResolvedModelAndEffort {
   activeModelId: string;
   matchedModel: EngineModelOption | undefined;
   modelDisplay: string;
+  /** The model's full name (`Gemini 4 Neon`), for where there is room. */
+  modelLabel: string;
   modelSource: "pending" | "live" | "saved" | "default";
   activeEffortId: string;
   matchedEffort: EngineEffortOption | undefined;
   effortDisplay: string;
-  effortSource: "pending" | "saved" | "default" | "none";
+  effortSource: "pending" | "live" | "saved" | "default" | "none";
 }
 
 /**
  * Resolve trustworthy model & effort state with strict priority:
  * - Model: pending switch > live CLI session model > saved local preference > spec default
- * - Effort: pending switch > saved explicit choice > matched model's defaultEffort > fallback
+ * - Effort: pending switch > effort the live model id carries (`gemini-4-neon-high`) >
+ *   saved explicit choice > matched model's defaultEffort > fallback
  */
 export function resolveEffectiveModelAndEffort(params: {
   spec: ComposerEngineSpec;
@@ -403,6 +458,9 @@ export function resolveEffectiveModelAndEffort(params: {
     if (!lower) return "";
     const exact = spec.models.find((m) => m.id.toLowerCase() === lower);
     if (exact) return exact.id;
+    const base = splitModelEffort(lower).modelId;
+    const exactBase = spec.models.find((m) => m.id.toLowerCase() === base);
+    if (exactBase) return exactBase.id;
     const partial = spec.models.find(
       (m) => m.id !== "default" && lower.includes(m.id.toLowerCase()),
     );
@@ -410,6 +468,7 @@ export function resolveEffectiveModelAndEffort(params: {
   };
 
   const inferredLiveId = inferModelId(liveModel);
+  const liveSplit = splitModelEffort(liveModel);
 
   let activeModelId = "";
   let modelSource: ResolvedModelAndEffort["modelSource"] = "default";
@@ -417,7 +476,7 @@ export function resolveEffectiveModelAndEffort(params: {
     activeModelId = pendingModel;
     modelSource = "pending";
   } else if (inferredLiveId || (liveModel ?? "").trim()) {
-    activeModelId = inferredLiveId || (liveModel ?? "").trim();
+    activeModelId = inferredLiveId || liveSplit.modelId;
     modelSource = "live";
   } else if (savedModel) {
     activeModelId = savedModel;
@@ -433,12 +492,17 @@ export function resolveEffectiveModelAndEffort(params: {
     formatShortModelLabel(activeModelId) ||
     formatShortModelLabel(liveModel) ||
     (isZh ? "模型" : "Model");
+  const modelLabel =
+    matchedModel?.label || formatModelLabel(activeModelId) || modelDisplay;
 
   let activeEffortId = "";
   let effortSource: ResolvedModelAndEffort["effortSource"] = "none";
   if (pendingEffort) {
     activeEffortId = pendingEffort;
     effortSource = "pending";
+  } else if (modelSource === "live" && liveSplit.effort) {
+    activeEffortId = liveSplit.effort;
+    effortSource = "live";
   } else if (savedEffort) {
     activeEffortId = savedEffort;
     effortSource = "saved";
@@ -457,6 +521,7 @@ export function resolveEffectiveModelAndEffort(params: {
     activeModelId,
     matchedModel,
     modelDisplay,
+    modelLabel,
     modelSource,
     activeEffortId,
     matchedEffort,

@@ -40,6 +40,7 @@ import {
   filterSlashCommands,
   formatShortModelLabel,
   getComposerEngineSpec,
+  resolveComposerEngineBrand,
   isDestructiveSlashCommand,
   readThreadComposerPrefs,
   writeThreadComposerPrefs,
@@ -280,20 +281,24 @@ export function PrecisionChatComposer({
     retry: 1,
   });
 
+  // The model the session reports decides the engine when the conversation was
+  // listed with another one (a Gemini model under "Claude Code", OFF-218)
+  const engineBrand = resolveComposerEngineBrand(agentBrand, sessionUsage?.model);
+
   const dynamicModels = useMemo(() => {
     if (!machineAgents || machineAgents.length === 0) return null;
-    const targetAgent = agentBrand === "gemini" ? "antigravity" : agentBrand;
+    const targetAgent = engineBrand === "gemini" ? "antigravity" : engineBrand;
     return machineAgents.find((a) => a.agent === targetAgent)?.models ?? null;
-  }, [agentBrand, machineAgents]);
+  }, [engineBrand, machineAgents]);
 
   const engineSpec = useMemo(
     () =>
       getComposerEngineSpec(
-        agentBrand,
+        engineBrand,
         dynamicModels,
         sessionUsage?.model || enginePrefs.model,
       ),
-    [agentBrand, dynamicModels, enginePrefs.model, sessionUsage?.model],
+    [engineBrand, dynamicModels, enginePrefs.model, sessionUsage?.model],
   );
 
   const [pendingModel, setPendingModel] = useState<string | null>(null);

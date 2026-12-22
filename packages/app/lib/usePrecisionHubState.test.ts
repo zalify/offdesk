@@ -103,6 +103,45 @@ describe("buildAgentTakeoverPrompt", () => {
 });
 
 describe("buildLiveItemsFromSnapshot", () => {
+  it("takes a terminal's engine from its open run, not from an ended one (OFF-218)", () => {
+    const run = (id: string, agent: "claude" | "antigravity", started: number, ended?: number) => ({
+      id,
+      terminal_id: "term-1",
+      machine_id: "m-1",
+      agent,
+      cwd: "/home/user/projects/acme",
+      status: ended ? ("done" as const) : ("idle" as const),
+      started_at_ms: started,
+      updated_at_ms: ended ?? started + 500,
+      ...(ended ? { ended_at_ms: ended } : null),
+    });
+    const { liveItems } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        workspace_groups: [],
+        agent_sessions: [],
+        terminals: [
+          {
+            id: "term-1",
+            machine_id: "m-1",
+            title: "env OFFDESK_RUN_ID=run-3 agy",
+            cwd: "/home/user/projects/acme",
+            cols: 120,
+            rows: 40,
+            reachable: true,
+            last_activity_ms: 9_000,
+          },
+        ],
+        // The Hub lists the open run first and the ended ones after it
+        agent_runs: [
+          run("run-3", "antigravity", 8_000),
+          run("run-2", "claude", 5_000, 7_900),
+          run("run-1", "claude", 1_000, 4_900),
+        ],
+      },
+    });
+    expect(liveItems.find((i) => i.id === "term-1")?.agentKind).toBe("antigravity");
+  });
+
   it("preserves live terminals even when legacy/disconnected agent_sessions exist", () => {
     const { liveItems, lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
       snapshot: {
