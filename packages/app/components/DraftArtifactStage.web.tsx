@@ -183,8 +183,8 @@ export function DraftArtifactStage({
     setTitleDraft(draft.title || "");
     setContentDraft(draft.content || "");
     setViewingVersion(null);
-    setView(initialView);
-  }, [draft.id, initialView]);
+    setView(isCanvasFile ? "preview" : initialView);
+  }, [draft.id, initialView, isCanvasFile]);
 
   // Keep contentDraft synced when external agent edits arrive (unless user has unsaved local edits)
   useEffect(() => {
@@ -431,43 +431,45 @@ export function DraftArtifactStage({
             </SegmentedControl>
           ) : null}
 
-          <SegmentedControl size="sm">
-            <SegmentedControlItem
-              aria-pressed={view === "preview"}
-              onClick={() => setView("preview")}
-              aria-label={isZh ? "预览" : "Preview"}
-              title={isZh ? "预览" : "Preview"}
-              data-testid="draft-artifact-stage-preview"
-              className="gap-1 px-2 text-xs"
-            >
-              <Eye size={12} />
-              <span className="hidden @min-[540px]:inline">{isZh ? "预览" : "Preview"}</span>
-            </SegmentedControlItem>
-            {!viewingVersion ? (
+          {!isCanvasFile ? (
+            <SegmentedControl size="sm">
               <SegmentedControlItem
-                aria-pressed={view === "edit"}
-                onClick={() => setView("edit")}
-                aria-label={isZh ? "编辑" : "Edit"}
-                title={isZh ? "编辑正文" : "Edit content"}
-                data-testid="draft-artifact-stage-edit"
+                aria-pressed={view === "preview"}
+                onClick={() => setView("preview")}
+                aria-label={isZh ? "预览" : "Preview"}
+                title={isZh ? "预览" : "Preview"}
+                data-testid="draft-artifact-stage-preview"
                 className="gap-1 px-2 text-xs"
               >
-                <Pencil size={12} />
-                <span className="hidden @min-[540px]:inline">{isZh ? "编辑" : "Edit"}</span>
+                <Eye size={12} />
+                <span className="hidden @min-[540px]:inline">{isZh ? "预览" : "Preview"}</span>
               </SegmentedControlItem>
-            ) : null}
-            <SegmentedControlItem
-              aria-pressed={view === "source"}
-              onClick={() => setView("source")}
-              aria-label={isZh ? "源码" : "Source"}
-              title={isZh ? "源码" : "Source"}
-              data-testid="draft-artifact-stage-source"
-              className="gap-1 px-2 text-xs"
-            >
-              <Code2 size={12} />
-              <span className="hidden @min-[540px]:inline">{isZh ? "源码" : "Source"}</span>
-            </SegmentedControlItem>
-          </SegmentedControl>
+              {!viewingVersion ? (
+                <SegmentedControlItem
+                  aria-pressed={view === "edit"}
+                  onClick={() => setView("edit")}
+                  aria-label={isZh ? "编辑" : "Edit"}
+                  title={isZh ? "编辑正文" : "Edit content"}
+                  data-testid="draft-artifact-stage-edit"
+                  className="gap-1 px-2 text-xs"
+                >
+                  <Pencil size={12} />
+                  <span className="hidden @min-[540px]:inline">{isZh ? "编辑" : "Edit"}</span>
+                </SegmentedControlItem>
+              ) : null}
+              <SegmentedControlItem
+                aria-pressed={view === "source"}
+                onClick={() => setView("source")}
+                aria-label={isZh ? "源码" : "Source"}
+                title={isZh ? "源码" : "Source"}
+                data-testid="draft-artifact-stage-source"
+                className="gap-1 px-2 text-xs"
+              >
+                <Code2 size={12} />
+                <span className="hidden @min-[540px]:inline">{isZh ? "源码" : "Source"}</span>
+              </SegmentedControlItem>
+            </SegmentedControl>
+          ) : null}
 
           {/* Comments toggle */}
           <IconButton
