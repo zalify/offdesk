@@ -199,7 +199,15 @@ import { useTheme } from "@/lib/theme";
 import {
   usePrecisionHubChat,
 } from "@/lib/usePrecisionHubChat";
-import { HubSeqTracker, routeHubWsEvent, unwrapHubWsFrame } from "@/lib/hubEventRouter";
+import {
+  FULL_HUB_SYNC_SCOPE,
+  HubSeqTracker,
+  hubSyncScopeForEvent,
+  mergeHubSyncScope,
+  routeHubWsEvent,
+  unwrapHubWsFrame,
+  type HubSyncScope,
+} from "@/lib/hubEventRouter";
 import {
   promoteTaskToCloudList,
   usePrecisionComposerDrafts,
@@ -368,6 +376,7 @@ export function PrecisionLiveBridge({
 
   const {
     hubSnapshot,
+    hubHydrating,
     setHubSnapshot,
     hubTodos,
     hubDrafts,
@@ -512,6 +521,7 @@ export function PrecisionLiveBridge({
   }, [cloudWorkspace, hubDrafts, hubTodos, syncFromRealHub]);
   const wsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsSyncTranscriptRef = useRef<boolean>(false);
+  const wsSyncScopeRef = useRef<HubSyncScope | null>(null);
   const hubSeqTrackerRef = useRef<HubSeqTracker>(new HubSeqTracker());
   const ingestTranscriptDeltaRef = useRef<
     ((terminalId: string, messages: TerminalTranscriptMessage[]) => void) | null
@@ -524,18 +534,21 @@ export function PrecisionLiveBridge({
     };
   }, []);
   const scheduleHubSync = useCallback(
-    (includeTranscript: boolean) => {
+    (includeTranscript: boolean, scope: HubSyncScope = { core: true }) => {
       if (includeTranscript) {
         wsSyncTranscriptRef.current = true;
       }
+      wsSyncScopeRef.current = mergeHubSyncScope(wsSyncScopeRef.current, scope);
       if (wsSyncTimerRef.current !== null) {
         clearTimeout(wsSyncTimerRef.current);
       }
       wsSyncTimerRef.current = setTimeout(() => {
         const shouldInvalidateTranscript = wsSyncTranscriptRef.current;
+        const nextScope = wsSyncScopeRef.current ?? { core: true };
         wsSyncTimerRef.current = null;
         wsSyncTranscriptRef.current = false;
-        void syncFromRealHub();
+        wsSyncScopeRef.current = null;
+        void syncFromRealHub(nextScope);
         if (shouldInvalidateTranscript) {
           void odkQueryClient.invalidateQueries({
             queryKey: ["odk", "transcript"],
@@ -594,17 +607,20 @@ export function PrecisionLiveBridge({
       const routed = routeHubWsEvent(rawEvent);
       const seqCheck = hubSeqTrackerRef.current.observe(routed.seq);
       if (seqCheck.gapDetected || seqCheck.resetDetected) {
-        scheduleHubSync(true);
+        scheduleHubSync(true, FULL_HUB_SYNC_SCOPE);
       }
       if (routed.kind === "transcript-delta") {
         ingestTranscriptDeltaRef.current?.(routed.terminalId, routed.messages);
         if (routed.syncHubState) {
-          scheduleHubSync(false);
+          scheduleHubSync(false, { core: true, botAsks: true });
         }
         return;
       }
       if (routed.kind === "state-sync") {
-        scheduleHubSync(routed.domains.includes("transcript"));
+        scheduleHubSync(
+          routed.domains.includes("transcript"),
+          hubSyncScopeForEvent(routed.eventType),
+        );
       }
     },
     [scheduleHubSync, setHubSnapshot],
@@ -3510,6 +3526,7 @@ export function PrecisionLiveBridge({
       <PrecisionWorkbench
         cloudSignedIn={cloudSignedIn}
         hubConnected={hubConnected}
+        hubLoading={hubHydrating}
         preferredNameSuggestion={preferredNameSuggestion}
         taskRefStore={taskRefStore}
         threads={records}

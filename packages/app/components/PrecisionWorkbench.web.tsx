@@ -125,6 +125,8 @@ export interface PrecisionWorkbenchProps {
   onNewAgent?: () => void;
   /** Slack-style AI Members (Hub TerminalBots). */
   agents?: readonly PrecisionAgentMember[];
+  /** True while the initial Hub bootstrap/agents sync is still in flight. */
+  hubLoading?: boolean;
   /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
@@ -359,6 +361,7 @@ export function PrecisionWorkbench({
   onNewTask,
   onNewAgent,
   agents,
+  hubLoading = false,
   threadLiveActivityById,
   threadForks,
   spaces,
@@ -1500,6 +1503,7 @@ export function PrecisionWorkbench({
         artifactsMode={artifactsMode}
         onNewAgent={onNewAgent}
         agents={agents}
+        hubLoading={hubLoading}
         threadLiveActivityById={threadLiveActivityById}
         threadForks={threadForks}
         spaces={spaces}

@@ -258,6 +258,8 @@ function statusLabel(
 
 export interface PrecisionPixelOfficeProps {
   agents: readonly PrecisionAgentMember[];
+  /** True while the initial Hub bootstrap/agents sync is still in flight. */
+  hubLoading?: boolean;
   spaces?: readonly SpaceInfo[];
   /** Unified local + Offdesk Cloud spaces (takes precedence over raw `spaces` when provided). */
   unifiedSpaces?: readonly UnifiedSpace[];
@@ -307,6 +309,7 @@ export interface PrecisionPixelOfficeProps {
  */
 export function PrecisionPixelOffice({
   agents,
+  hubLoading = false,
   spaces = [],
   unifiedSpaces,
   orgName,
@@ -915,37 +918,51 @@ export function PrecisionPixelOffice({
           className="flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-border bg-surface"
         >
           {visibleAgents.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
-              <div className="flex size-10 items-center justify-center rounded-xl border border-border-outline bg-background-secondary text-foreground-muted">
-                <Sparkles size={18} strokeWidth={1.7} />
+            hubLoading && agents.length === 0 ? (
+              <div
+                className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-10 text-center"
+                data-testid="pixel-office-agents-loading"
+              >
+                <div className="flex size-10 items-center justify-center rounded-xl border border-border-outline bg-background-secondary text-foreground-muted">
+                  <Loader2 size={18} strokeWidth={1.8} className="animate-spin" />
+                </div>
+                <div className="text-xs font-medium text-foreground-secondary">
+                  {isZh ? "正在同步智能体…" : "Syncing agents…"}
+                </div>
               </div>
-              <div className="text-xs font-medium text-foreground-secondary">
-                {searchQuery || statusFilter !== "all"
-                  ? isZh
-                    ? "没有匹配的智能体"
-                    : "No matching agents"
-                  : isZh
-                    ? "当前空间还没有智能体"
-                    : "No agents in this Space yet"}
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
+                <div className="flex size-10 items-center justify-center rounded-xl border border-border-outline bg-background-secondary text-foreground-muted">
+                  <Sparkles size={18} strokeWidth={1.7} />
+                </div>
+                <div className="text-xs font-medium text-foreground-secondary">
+                  {searchQuery || statusFilter !== "all"
+                    ? isZh
+                      ? "没有匹配的智能体"
+                      : "No matching agents"
+                    : isZh
+                      ? "当前空间还没有智能体"
+                      : "No agents in this Space yet"}
+                </div>
+                {searchQuery || statusFilter !== "all" ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    {isZh ? "清除筛选" : "Clear filters"}
+                  </Button>
+                ) : onNewAgent ? (
+                  <Button variant="outline" size="xs" onClick={onNewAgent}>
+                    <Plus size={12} />
+                    <span>{isZh ? "新建智能体" : "New Agent"}</span>
+                  </Button>
+                ) : null}
               </div>
-              {searchQuery || statusFilter !== "all" ? (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setStatusFilter("all");
-                  }}
-                >
-                  {isZh ? "清除筛选" : "Clear filters"}
-                </Button>
-              ) : onNewAgent ? (
-                <Button variant="outline" size="xs" onClick={onNewAgent}>
-                  <Plus size={12} />
-                  <span>{isZh ? "新建智能体" : "New Agent"}</span>
-                </Button>
-              ) : null}
-            </div>
+            )
           ) : (
             <div className="divide-y divide-border-outline/50">
               {visibleAgents.map((agent) => {
@@ -1406,6 +1423,20 @@ export function PrecisionPixelOffice({
               </div>
             </>
             )
+          ) : hubLoading && agents.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              <div className="flex size-12 items-center justify-center rounded-2xl border border-border-outline bg-surface text-foreground-muted shadow-2xs">
+                <Loader2 size={20} strokeWidth={1.8} className="animate-spin" />
+              </div>
+              <div className="text-sm font-medium text-foreground">
+                {isZh ? "正在加载工作台…" : "Loading workspace…"}
+              </div>
+              <p className="max-w-xs text-xs text-foreground-muted">
+                {isZh
+                  ? "正在从 Hub 同步智能体与活跃会话列表。"
+                  : "Syncing agents and active conversations from your Hub."}
+              </p>
+            </div>
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <div className="flex size-12 items-center justify-center rounded-2xl border border-border-outline bg-surface text-foreground-muted shadow-2xs">

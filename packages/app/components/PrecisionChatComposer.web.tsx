@@ -63,6 +63,7 @@ import {
   PrecisionComposerUsageTrigger,
 } from "./PrecisionComposerControls.web";
 import {
+  chooseChatUploadChunkBytes,
   composeMessageWithAttachments,
   isTooLongForPrompt,
   longTextAsFile,
@@ -564,18 +565,41 @@ export function PrecisionChatComposer({
         return;
       }
       entry.abort = new AbortController();
-      patchAttachment(targetKey, id, { state: "uploading", error: undefined });
+      patchAttachment(targetKey, id, {
+        state: "uploading",
+        phase: "uploading",
+        uploadedBytes: 0,
+        progress: 0,
+        error: undefined,
+      });
       try {
         const res = await uploadToDirectory({
           machineId: targetMachineId,
           destDir: ASSISTANT_UPLOAD_DIR,
           file: entry.file,
           onConflict: "keep_both",
+          chunkBytes: chooseChatUploadChunkBytes(entry.file.size),
           signal: entry.abort.signal,
+          onProgress: (sent, total) => {
+            if (!uploadMapRef.current.has(id)) return;
+            const pct =
+              total > 0
+                ? Math.min(99, Math.max(1, Math.round((sent / total) * 100)))
+                : 0;
+            patchAttachment(targetKey, id, {
+              uploadedBytes: Math.min(sent, total || sent),
+              progress: pct,
+            });
+          },
           api: { uploadBegin, uploadChunk, uploadEnd, uploadAbort },
         });
         if (uploadMapRef.current.has(id)) {
-          patchAttachment(targetKey, id, { state: "done", remotePath: res.path });
+          patchAttachment(targetKey, id, {
+            state: "done",
+            uploadedBytes: entry.file.size,
+            progress: 100,
+            remotePath: res.path,
+          });
         }
       } catch (err) {
         if (isAbortError(err)) return;
@@ -664,6 +688,9 @@ export function PrecisionChatComposer({
           isImage,
           previewUrl: isImage ? URL.createObjectURL(file) : undefined,
           state: "uploading",
+          phase: "preparing",
+          uploadedBytes: 0,
+          progress: 0,
         });
       }
 
@@ -773,7 +800,28 @@ export function PrecisionChatComposer({
     return () => observer.disconnect();
   }, []);
 
-  const hasUploading = attachments.some((a) => a.state === "uploading");
+  const uploadingAttachments = attachments.filter((a) => a.state === "uploading");
+  const hasUploading = uploadingAttachments.length > 0;
+  const uploadProgressSummary = useMemo(() => {
+    if (uploadingAttachments.length === 0) return null;
+    const totalBytes = uploadingAttachments.reduce((acc, a) => acc + Math.max(0, a.size), 0);
+    const sentBytes = uploadingAttachments.reduce(
+      (acc, a) => acc + Math.min(Math.max(0, a.uploadedBytes ?? 0), Math.max(0, a.size)),
+      0,
+    );
+    const pct =
+      totalBytes > 0
+        ? Math.min(99, Math.round((sentBytes / totalBytes) * 100))
+        : 0;
+    const label = isZh
+      ? uploadingAttachments.length === 1
+        ? `正在上传附件 · ${pct}% (${formatAttachmentSize(sentBytes)} / ${formatAttachmentSize(totalBytes)})`
+        : `正在上传 ${uploadingAttachments.length} 个附件 · ${pct}% (${formatAttachmentSize(sentBytes)} / ${formatAttachmentSize(totalBytes)})`
+      : uploadingAttachments.length === 1
+        ? `Uploading attachment · ${pct}% (${formatAttachmentSize(sentBytes)} / ${formatAttachmentSize(totalBytes)})`
+        : `Uploading ${uploadingAttachments.length} attachments · ${pct}% (${formatAttachmentSize(sentBytes)} / ${formatAttachmentSize(totalBytes)})`;
+    return { pct, sentBytes, totalBytes, label };
+  }, [isZh, uploadingAttachments]);
   const doneAttachments = attachments.filter((a) => a.state === "done");
   const isSending = Boolean(agentActivity?.sending);
   const canSend =
@@ -1209,9 +1257,11 @@ export function PrecisionChatComposer({
                         onClick={() => setPreviewAttachmentId(att.id)}
                         data-testid={`coss-attachment-tile-${att.id}`}
                         title={
-                          isZh
-                            ? "点击查看大图与文件信息"
-                            : "Click to preview"
+                          att.state === "uploading"
+                            ? `${att.name} · ${att.progress ?? 0}% (${formatAttachmentSize(att.uploadedBytes ?? 0)} / ${formatAttachmentSize(att.size)})`
+                            : isZh
+                              ? "点击查看大图与文件信息"
+                              : "Click to preview"
                         }
                         aria-label={att.name}
                         className={cn(
@@ -1240,11 +1290,28 @@ export function PrecisionChatComposer({
                           </div>
                         )}
                         {att.state === "uploading" ? (
-                          <span className="absolute inset-0 flex items-center justify-center bg-background/70">
-                            <Loader2
-                              size={16}
-                              className="animate-spin text-foreground"
-                            />
+                          <span
+                            className="absolute inset-0 flex flex-col items-center justify-center bg-background/75 backdrop-blur-[1px]"
+                            data-testid={`coss-attachment-progress-${att.id}`}
+                          >
+                            {(att.progress ?? 0) > 0 ? (
+                              <span className="font-mono text-[11px] font-semibold tabular-nums text-foreground">
+                                {att.progress}%
+                              </span>
+                            ) : (
+                              <Loader2
+                                size={15}
+                                className="animate-spin text-foreground"
+                              />
+                            )}
+                            <span className="absolute right-1.5 bottom-1.5 left-1.5 h-1 overflow-hidden rounded-full bg-foreground/20">
+                              <span
+                                className="block h-full rounded-full bg-brand transition-[width] duration-150 ease-out"
+                                style={{
+                                  width: `${Math.max(att.progress ?? 0, 8)}%`,
+                                }}
+                              />
+                            </span>
                           </span>
                         ) : att.state === "error" ? (
                           <span className="absolute inset-0 flex items-center justify-center bg-danger/15 text-danger">
@@ -1653,16 +1720,25 @@ export function PrecisionChatComposer({
           <div
             className={cn(
               "items-center justify-between gap-2 px-1 text-xs text-foreground-muted",
-              attachNotice || agentActivity?.sendError ? "flex" : "hidden md:flex",
+              attachNotice || agentActivity?.sendError || uploadProgressSummary
+                ? "flex"
+                : "hidden md:flex",
             )}
           >
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <span
                 className={cn(
                   agentActivity?.sendError && !attachNotice && "text-danger",
+                  uploadProgressSummary &&
+                    !attachNotice &&
+                    !agentActivity?.sendError &&
+                    "font-mono text-[11px] tabular-nums text-foreground-secondary",
                 )}
               >
-                {attachNotice ?? agentActivity?.sendError ?? ""}
+                {attachNotice ??
+                  agentActivity?.sendError ??
+                  uploadProgressSummary?.label ??
+                  ""}
               </span>
               {!attachNotice &&
               agentActivity?.sendError &&
@@ -1718,22 +1794,36 @@ export function PrecisionChatComposer({
                   </span>
                 </div>
               )}
-              <div className="flex w-full items-center justify-between gap-2 text-xs text-foreground-muted">
-                <span className="font-mono">
-                  {formatAttachmentSize(previewAttachment.size)}
-                </span>
-                <span>
-                  {previewAttachment.state === "uploading"
-                    ? isZh
-                      ? "正在上传…"
-                      : "Uploading…"
-                    : previewAttachment.state === "error"
-                      ? previewAttachment.error ??
-                        (isZh ? "上传失败" : "Upload failed")
-                      : isZh
-                        ? "已就绪"
-                        : "Ready"}
-                </span>
+              <div className="flex w-full flex-col gap-1.5">
+                <div className="flex w-full items-center justify-between gap-2 text-xs text-foreground-muted">
+                  <span className="font-mono tabular-nums">
+                    {previewAttachment.state === "uploading"
+                      ? `${formatAttachmentSize(previewAttachment.uploadedBytes ?? 0)} / ${formatAttachmentSize(previewAttachment.size)}`
+                      : formatAttachmentSize(previewAttachment.size)}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {previewAttachment.state === "uploading"
+                      ? isZh
+                        ? `正在上传 ${previewAttachment.progress ?? 0}%`
+                        : `Uploading ${previewAttachment.progress ?? 0}%`
+                      : previewAttachment.state === "error"
+                        ? previewAttachment.error ??
+                          (isZh ? "上传失败" : "Upload failed")
+                        : isZh
+                          ? "已就绪"
+                          : "Ready"}
+                  </span>
+                </div>
+                {previewAttachment.state === "uploading" ? (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-hover">
+                    <div
+                      className="h-full rounded-full bg-brand transition-[width] duration-150 ease-out"
+                      style={{
+                        width: `${Math.max(previewAttachment.progress ?? 0, 5)}%`,
+                      }}
+                    />
+                  </div>
+                ) : null}
               </div>
             </DialogBody>
             <DialogFooter>

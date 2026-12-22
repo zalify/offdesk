@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   MAX_PROMPT_CHARS,
+  chooseChatUploadChunkBytes,
   extractAllAttachments,
   isTooLongForPrompt,
   longTextAsFile,
@@ -45,5 +46,14 @@ describe("messages too long to paste", () => {
     expect(file.name).toBe("pasted-text-202612200129.md");
     expect(file.type).toBe("text/markdown");
     expect(await file.text()).toBe("a\nb");
+  });
+});
+
+describe("chooseChatUploadChunkBytes", () => {
+  it("picks finer chunks for screenshots and medium files, and 2 MiB for large files", () => {
+    expect(chooseChatUploadChunkBytes(200 * 1024)).toBe(128 * 1024);
+    expect(chooseChatUploadChunkBytes(2 * 1024 * 1024)).toBe(256 * 1024);
+    expect(chooseChatUploadChunkBytes(10 * 1024 * 1024)).toBe(512 * 1024);
+    expect(chooseChatUploadChunkBytes(40 * 1024 * 1024)).toBe(2 * 1024 * 1024);
   });
 });
