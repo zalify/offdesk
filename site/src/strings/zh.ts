@@ -23,9 +23,7 @@ const zh: Strings = {
     navLabel: "主导航",
     menu: "菜单",
     nav: {
-      why: "为什么做它",
-      features: "功能总览",
-      cloud: "Offdesk Cloud",
+      features: "功能",
     },
     signIn: "登录",
     getApp: "下载应用",
@@ -86,26 +84,24 @@ const zh: Strings = {
   home: {
     hero: {
       titleLine1: "移动式 vibe coding，",
-      titleLine2: "手机上推进整个项目。",
-      lead: "Claude Code、Codex 和 Antigravity 在你的电脑上干活。派任务、改表格、看文档和设计稿，拿起手机就能做。",
       macCta: "下载 Mac 版",
       learnCta: "了解更多",
-      macNote: "不用注册账号 · Apple 芯片和 Intel 通用",
       also: "也有",
       phoneLead: "先在电脑上安装，再用手机扫码连上。",
       phoneNote: "已经在电脑上装好了？",
       phoneLink: "安装手机 App",
-      cloudNote: "团队使用？",
-      cloudLink: "加入 Offdesk Cloud waitlist",
     },
 
 
     demos: {
       label: "示例",
       items: [
-        { id: "tasks", label: "派任务", desk: "tasks", phone: "phone-eng", alt: "电脑上是任务表，人和 AI 的任务排在一起；手机上，AI 说登录页修好了，问什么时候上线，用户回复「今晚 11 点吧」。" },
-        { id: "design", label: "看设计稿", desk: "results", phone: "phone-canvas", alt: "电脑上，对话旁边的画布并排放着两版首页；手机上打开的是同一张画布。" },
-        { id: "table", label: "改表格", desk: "table", phone: "phone-table", alt: "电脑和手机上打开同一张表格《用户最想要的功能》，按人数排序，带状态和负责人。" },
+        { id: "tasks", label: "派任务", line2: "手机上把活派给 AI。", lead: "建个任务交给 AI，它在你电脑上做，进度写回任务里。", desk: "desk-tasks", phone: "tasks-small", alt: "电脑和手机上是同一张任务表，人和 AI 的任务排在一起。" },
+        { id: "agents", label: "多个 AI", line2: "几个 AI 同时干活。", lead: "Claude Code、Codex 和 Antigravity 各做各的，谁在做什么一眼看清。", desk: "desk-rules", phone: "phone-agents", alt: "手机上列着四个 AI 和各自在做的事；电脑上是其中一个 AI 的对话和你给它定的规矩。" },
+        { id: "reply", label: "回复 AI", line2: "AI 来问，回一句就行。", lead: "AI 拿不准时会在对话里列出选项和建议，选一个它就接着做。", desk: "desk-work", phone: "phone-eng", alt: "AI 在对话里列出两个选项并说明推荐哪个，用户回了一句，AI 接着做。" },
+        { id: "design", label: "看设计稿", line2: "路上就能看设计稿。", lead: "AI 做的两版页面并排放在画布上，手机上直接挑。", desk: "desk-canvas", phone: "phone-canvas", alt: "画布上并排放着两版首页，手机上打开的是同一张画布。" },
+        { id: "table", label: "改表格", line2: "表格随手改。", lead: "AI 整理的表格，电脑和手机上是同一份，都能改。", desk: "desk-table", phone: "phone-table", alt: "电脑和手机上打开同一张表格《用户最想要的功能》，带人数、状态和负责人。" },
+        { id: "doc", label: "看文档", line2: "文档打开就能看。", lead: "AI 写的文档在 App 里直接打开，不用等回到电脑前。", desk: "desk-doc", phone: "phone-doc", alt: "电脑和手机上打开同一篇文档《夏季版发布说明》。" },
       ],
     },
 

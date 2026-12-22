@@ -10,23 +10,30 @@ interface Props {
 const { lang } = Astro.props;
 const t = strings(lang);
 const h = t.home;
+const demos = h.demos.items;
 const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
 const others = h.download.platforms.slice(1);
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- One screen: what it is, how to get it, and one picture that changes between three examples -->
+  <!-- One screen. The second headline line, the sentence under it and the picture change together. -->
   <section class="overflow-x-clip px-4 sm:px-6">
-    <div class="mx-auto grid max-w-7xl items-center gap-12 py-12 lg:min-h-[calc(100svh-3.6rem)] lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14 lg:py-10">
+    <div
+      data-coss-tabs
+      data-autoplay
+      class="mx-auto grid max-w-7xl items-center gap-10 py-10 lg:min-h-[calc(100svh-3.6rem)] lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14"
+    >
       <div class="text-center lg:text-left">
-        <h1 class="text-[2rem] font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[2.75rem] lg:text-[3rem]">
+        <h1 class="text-[2rem] font-semibold leading-[1.14] tracking-[-0.035em] text-ink sm:text-[2.75rem] lg:text-[2.5rem] xl:text-[3rem]">
           {h.hero.titleLine1}
-          <span class="block text-ink-muted">{h.hero.titleLine2}</span>
+          <span class="swap text-ink-muted">
+            {demos.map((demo, idx) => <span data-panel={demo.id} data-off={idx !== 0 ? "" : undefined} inert={idx !== 0 ? true : undefined}>{demo.line2}</span>)}
+          </span>
         </h1>
 
-        <p class="mx-auto mt-5 max-w-xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem] lg:mx-0">
-          {h.hero.lead}
-        </p>
+        <div class="swap mx-auto mt-5 max-w-md text-base leading-relaxed text-ink-muted sm:text-[1.0625rem] lg:mx-0">
+          {demos.map((demo, idx) => <p data-panel={demo.id} data-off={idx !== 0 ? "" : undefined} inert={idx !== 0 ? true : undefined}>{demo.lead}</p>)}
+        </div>
 
         <!-- On a computer: the Mac app. theme.js puts data-device="phone" on <html>. -->
         <div class="on-computer">
@@ -38,7 +45,6 @@ const others = h.download.platforms.slice(1);
               {h.hero.learnCta}
             </a>
           </div>
-          <p class="mt-4 text-sm text-ink-muted">{h.hero.macNote}</p>
         </div>
 
         <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
@@ -47,7 +53,7 @@ const others = h.download.platforms.slice(1);
           <PhoneDownload lang={lang} id="hero-link" />
         </div>
 
-        <p class="mt-2 text-sm text-ink-muted">
+        <p class="mt-4 text-sm text-ink-muted">
           {h.hero.also}{" "}
           {
             others.map((p, idx) => (
@@ -58,38 +64,36 @@ const others = h.download.platforms.slice(1);
             ))
           }
         </p>
-        <p class="mt-2 text-sm text-ink-muted">
-          {h.hero.cloudNote}{" "}
-          <a href={localePath(lang, "/features#waitlist")} class="font-medium text-ink underline underline-offset-4 hover:opacity-80">{h.hero.cloudLink}</a>
-        </p>
       </div>
 
-      <div data-coss-tabs data-autoplay class="min-w-0">
-        {
-          h.demos.items.map((demo, idx) => (
-            <div role="tabpanel" id={`demo-${demo.id}`} aria-labelledby={`demo-tab-${demo.id}`} data-panel={demo.id} hidden={idx !== 0}>
-              <div class="relative sm:pb-10 sm:pl-10">
-                <div class="coss-frame-lg hidden sm:block">
-                  <div class="coss-panel-lg overflow-hidden bg-white">
-                    <img src={shot(demo.desk)} alt={demo.alt} width="2560" height="1600" decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block h-auto w-full" />
+      <div class="flex min-w-0 flex-col-reverse gap-6 lg:flex-col">
+        <div class="swap mx-auto w-full lg:max-w-[min(100%,calc((100svh-15.5rem)*1.1667))]">
+          {
+            demos.map((demo, idx) => (
+              <div role="tabpanel" id={`demo-${demo.id}`} aria-labelledby={`demo-tab-${demo.id}`} data-panel={demo.id} data-off={idx !== 0 ? "" : undefined} inert={idx !== 0 ? true : undefined}>
+                <div class="relative sm:pb-8 sm:pl-[15%]">
+                  <div class="coss-frame-lg hidden sm:block">
+                    <div class="coss-panel-lg aspect-[7/6] overflow-hidden bg-white">
+                      <img src={shot(demo.desk)} alt={demo.alt} decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block size-full object-cover object-left-top" />
+                    </div>
                   </div>
-                </div>
-                <div class="mx-auto w-[250px] sm:absolute sm:bottom-0 sm:left-0 sm:w-[168px] lg:w-[184px]">
-                  <div class="phone-bezel">
-                    <div class="phone-screen">
-                      <img src={shot(demo.phone)} alt="" width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block h-auto w-full" />
+                  <div class="demo-phone mx-auto w-[250px] sm:absolute sm:bottom-0 sm:left-0 sm:w-[29%]">
+                    <div class="phone-bezel">
+                      <div class="phone-screen">
+                        <img src={shot(demo.phone)} alt="" width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block h-auto w-full" />
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          ))
-        }
+            ))
+          }
+        </div>
 
-        <div class="mt-6 flex justify-center">
-          <div role="tablist" aria-label={h.demos.label} class="coss-tabs-list">
+        <div class="flex justify-center">
+          <div role="tablist" aria-label={h.demos.label} class="coss-tabs-list max-w-full flex-wrap justify-center">
             {
-              h.demos.items.map((demo, idx) => (
+              demos.map((demo, idx) => (
                 <button
                   type="button"
                   role="tab"
@@ -98,7 +102,7 @@ const others = h.download.platforms.slice(1);
                   data-tab={demo.id}
                   aria-selected={idx === 0 ? "true" : "false"}
                   tabindex={idx === 0 ? "0" : "-1"}
-                  class="coss-tab whitespace-nowrap"
+                  class="coss-tab whitespace-nowrap !px-3 text-sm"
                 >
                   {demo.label}
                 </button>

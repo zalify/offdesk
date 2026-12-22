@@ -22,9 +22,7 @@ const en = {
     navLabel: "Main navigation",
     menu: "Menu",
     nav: {
-      why: "Why Offdesk",
       features: "Features",
-      cloud: "Offdesk Cloud",
     },
     signIn: "Sign in",
     getApp: "Download",
@@ -85,26 +83,24 @@ const en = {
   home: {
     hero: {
       titleLine1: "Mobile vibe coding,",
-      titleLine2: "with the whole project in hand.",
-      lead: "Claude Code, Codex, and Antigravity run on your computer. Assign tasks, edit tables, and check docs and designs from your phone.",
       macCta: "Download for Mac",
       learnCta: "Learn more",
-      macNote: "No account needed · Apple silicon and Intel",
       also: "Also on",
       phoneLead: "Install it on your computer, then scan a QR code with your phone.",
       phoneNote: "Already have it on your computer?",
       phoneLink: "Get the phone app",
-      cloudNote: "For teams:",
-      cloudLink: "join the Offdesk Cloud waitlist",
     },
 
 
     demos: {
       label: "Examples",
       items: [
-        { id: "tasks", label: "Assign tasks", desk: "tasks", phone: "phone-eng", alt: "A task list on a computer with people and AI teammates on it. On the phone, AI says the sign-in page is fixed and asks when to go live, and the user replies \"11 tonight\"." },
-        { id: "design", label: "Review designs", desk: "results", phone: "phone-canvas", alt: "On a computer, a canvas beside the chat shows two homepage versions. The same canvas is open on the phone." },
-        { id: "table", label: "Edit tables", desk: "table", phone: "phone-table", alt: "The same table, Most wanted features, open on a computer and a phone, sorted by people, with status and owner." },
+        { id: "tasks", label: "Assign tasks", line2: "assign work to AI.", lead: "Give AI a task and it works on your computer, writing progress back to the task.", desk: "desk-tasks", phone: "tasks-small", alt: "The same task list on a computer and a phone, with people and AI teammates on it." },
+        { id: "agents", label: "Several AIs", line2: "several AIs at work.", lead: "See at a glance what Claude Code, Codex, and Antigravity are each working on.", desk: "desk-rules", phone: "phone-agents", alt: "The phone lists four AI teammates and what each is doing. The computer shows a chat with one of them and the rules you gave it." },
+        { id: "reply", label: "Answer AI", line2: "answer AI in a line.", lead: "When unsure, AI asks in the chat with options and a recommendation, then keeps going once you choose.", desk: "desk-work", phone: "phone-eng", alt: "In the chat, AI lists two options and says which it recommends. The user replies and AI carries on." },
+        { id: "design", label: "Review designs", line2: "pick designs anywhere.", lead: "AI puts its designs side by side on a canvas so you can pick one from your phone.", desk: "desk-canvas", phone: "phone-canvas", alt: "Two homepage versions side by side on a canvas, with the same canvas open on a phone." },
+        { id: "table", label: "Edit tables", line2: "edit tables anywhere.", lead: "Tables AI puts together are the same on your computer and phone, ready to edit on either.", desk: "desk-table", phone: "phone-table", alt: "The same table, Most wanted features, on a computer and a phone, with people, status and owner." },
+        { id: "doc", label: "Read docs", line2: "read docs right away.", lead: "Docs AI writes open right in the app, so you can read them away from your computer.", desk: "desk-doc", phone: "phone-doc", alt: "The same doc, Summer release notes, open on a computer and a phone." },
       ],
     },
 

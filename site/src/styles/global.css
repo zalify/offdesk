@@ -290,6 +290,69 @@
   }
 
   /* Sleek hardware iPhone bezel for real mobile app screenshots */
+  /* Stacked alternatives, one shown at a time. The others keep their place (so nothing jumps
+     when the text length changes) and fade out before the next one fades and rises in. */
+  .swap {
+    display: grid;
+  }
+  .swap > * {
+    grid-area: 1 / 1;
+    min-width: 0;
+    transition:
+      opacity 0.45s ease 0.12s,
+      transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) 0.12s,
+      visibility 0s;
+  }
+  .swap > [data-off] {
+    visibility: hidden;
+    opacity: 0;
+    transform: translateY(0.6rem);
+    transition:
+      opacity 0.22s ease,
+      transform 0s 0.25s,
+      visibility 0s 0.25s;
+  }
+  .swap .demo-phone {
+    transition: transform 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) 0.12s;
+  }
+  .swap > [data-off] .demo-phone {
+    transform: translateY(2rem);
+    transition: transform 0s 0.25s;
+  }
+  /* The selected tab shows how long until the next one */
+  .coss-tab {
+    position: relative;
+  }
+  [data-playing] .coss-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0.7rem 0.22rem;
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+    opacity: 0.45;
+    transform-origin: left;
+    animation: tab-progress 4.5s linear forwards;
+  }
+  [data-playing]:hover .coss-tab[aria-selected="true"]::after {
+    animation-play-state: paused;
+  }
+  @keyframes tab-progress {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .swap > *,
+    .swap > [data-off],
+    .swap .demo-phone {
+      transition: none;
+    }
+  }
+
   .phone-bezel {
     border-radius: 2.35rem;
     background: #141417;

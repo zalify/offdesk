@@ -25,13 +25,13 @@ const zh = {
   spaces: ["夏季发布", "客户增长", "日常运营"],
   bots: {
     pm: { name: "产品搭档", handle: "pm", role: "拆任务、写文档、盯发布进度" },
-    eng: { name: "工程搭档", handle: "eng", role: "修 bug、写测试、准备部署" },
+    eng: { name: "工程搭档", handle: "eng", role: "修问题，上线前把关" },
     design: { name: "设计搭档", handle: "design", role: "做页面方案和插图" },
     growth: { name: "增长分析", handle: "growth", role: "整理反馈，写周报和邮件" },
   },
   soul: "你是夏季发布的工程搭档。先看懂问题再动手，改动越小越好。讲进度时先说结论，再说原因。",
-  rules: ["测试没过，不许部署", "上线前先问我，说清楚影响谁", "改数据库结构之前，先给我看迁移脚本", "不顺手升级别的依赖"],
-  memories: [["环境", "测试库在 5433 端口"], ["发布", "周五下午不发版"]],
+  rules: ["上线前先问我，说清楚影响谁", "改价格要我确认", "周五下午不上线", "每天下班前说一下进度"],
+  memories: [["客户", "Acme 的同事多数用 Safari"], ["发布", "周五下午不发版"]],
   chats: {
     pm: { title: "夏季版发布说明", msgs: [
       ["19:02", "user", "我先去吃饭了。发布说明你接着写完，价格和定价页对一遍，弄好了在这儿告诉我。"],
@@ -41,9 +41,9 @@ const zh = {
     ] },
     eng: { title: "修复 Safari 登录页空白", msgs: [
       ["18:05", "user", "有用户说 Safari 上登录页一片空白，查一下，修好告诉我。"],
-      ["19:18", "agent", "修好了。旧版 Safari 不认识一个新写法，页面脚本停住了，我换成了兼容写法。\n\n- Safari 17、18 都能登录\n- 补了 1 个回归测试，**42 个测试全过**\n\n什么时候部署？\n\n1. **今晚 23:00**，用的人最少，我推荐这个\n2. 现在就部署，大约 4 分钟"],
+      ["19:18", "agent", "修好了，Safari 上能正常登录了。\n\n- 新旧版本的 Safari 都试过\n- 其他浏览器不受影响\n\n什么时候上线？\n\n1. **今晚 23:00**，用的人最少，我推荐这个\n2. 现在就上线，大约 4 分钟"],
       ["19:21", "user", "今晚 11 点吧"],
-      ["19:21", "agent", "好，23:00 部署，完成后在这里告诉你。"],
+      ["19:21", "agent", "好，23:00 上线，完成后在这里告诉你。"],
     ] },
     growth: { title: "本周客服消息整理", msgs: [
       ["23:40", "user", "把这周的 146 条客服消息看一遍，大家抱怨最多的是什么？明早我要看。", -1],
@@ -59,9 +59,9 @@ const zh = {
     mail: { title: "发布邮件和社媒文案" },
     csv: { title: "导出 CSV 可以选列", msgs: [
       ["13:50", "user", "导出 CSV 要能选列。照着截图里的样子做，记住上次选了哪些。"],
-      ["14:28", "agent", "做好了，和截图一致，选过的列下次会自动勾上。\n\n- 改了 3 个文件，加了 4 个测试，全部通过\n- 一万行的表，导出不到 2 秒\n\n有一件事要你定：第一次导出，默认勾哪些列？\n\n1. **全部勾上**，和现在的结果一样，老用户不会觉得少了东西。我推荐这个\n2. 只勾最常用的 6 列，文件更干净"],
+      ["14:28", "agent", "做好了，和截图一致，选过的列下次会自动勾上。\n\n- 一万行的表，导出不到 2 秒\n- 原来的导出方式还能用\n\n有一件事要你定：第一次导出，默认勾哪些列？\n\n1. **全部勾上**，和现在的结果一样，老用户不会觉得少了东西。我推荐这个\n2. 只勾最常用的 6 列，文件更干净"],
       ["14:33", "user", "全部勾上"],
-      ["14:35", "agent", "好，已经改成默认全选，测试也过了。"],
+      ["14:35", "agent", "好，已经改成默认全选。"],
     ] },
   },
   doc: { title: "夏季版发布说明", content: "# 夏季版发布说明\n\n这个夏天，我们把大家提得最多的三件事做完了。\n\n## 有什么新的\n\n- **处处同步**：电脑、手机和网页看到的进度一样\n- **导出可以选列**：导出 CSV 时，只留你要的那几列\n- **Safari 登录修好了**：Safari 17 和 18 都能正常登录\n\n## 价格\n\n| 方案 | 每月 | 适合 |\n| --- | --- | --- |\n| 免费版 | ¥0 | 自己用 |\n| 团队版 | ¥68 / 人 | 2 人以上的团队 |\n\n## 上线前检查\n\n- [x] 价格和定价页一致\n- [x] 链接都能打开\n- [x] 首页两版方案选定\n- [ ] 周四 9:00 发布\n" },
@@ -92,13 +92,13 @@ const en = {
   spaces: ["Summer launch", "Growth", "Operations"],
   bots: {
     pm: { name: "Product PM", handle: "pm", role: "Plans work, writes docs, tracks the launch" },
-    eng: { name: "Engineer", handle: "eng", role: "Fixes bugs, writes tests, prepares deploys" },
+    eng: { name: "Engineer", handle: "eng", role: "Fixes problems and checks before going live" },
     design: { name: "Designer", handle: "design", role: "Page concepts and illustrations" },
     growth: { name: "Growth analyst", handle: "growth", role: "Sorts feedback, writes reports and email" },
   },
   soul: "You are the engineer for the summer launch. Understand the problem before you touch code, and keep changes small. Lead with the result, then the reason.",
-  rules: ["Never deploy if tests fail", "Ask me before a release, and say who it affects", "Show me the migration before you change the database", "Don't upgrade other dependencies along the way"],
-  memories: [["Environment", "The test database is on port 5433"], ["Releases", "No releases on Friday afternoons"]],
+  rules: ["Ask me before anything goes live, and say who it affects", "Check with me before changing prices", "Nothing goes live on Friday afternoons", "Tell me where things stand before the end of the day"],
+  memories: [["Customers", "Most people at Acme use Safari"], ["Releases", "No releases on Friday afternoons"]],
   chats: {
     pm: { title: "Summer release notes", msgs: [
       ["19:02", "user", "Heading out for dinner. Finish the release notes, check the prices against the pricing page, and tell me here when it's ready."],
@@ -108,9 +108,9 @@ const en = {
     ] },
     eng: { title: "Fix blank Safari sign-in", msgs: [
       ["18:05", "user", "People are getting a blank sign-in page in Safari. Find out why, fix it, and let me know."],
-      ["19:18", "agent", "Fixed. Older Safari versions choked on some new syntax, so the page script stopped. I replaced it.\n\n- Sign-in works in Safari 17 and 18\n- Added a regression test. **All 42 tests pass**\n\nWhen should I deploy?\n\n1. **Tonight at 11 PM**, when the fewest people are on. I'd pick this one.\n2. Right now, about 4 minutes"],
+      ["19:18", "agent", "Fixed. Sign-in works in Safari again.\n\n- Checked on old and new Safari versions\n- Other browsers are not affected\n\nWhen should it go live?\n\n1. **Tonight at 11 PM**, when the fewest people are on. I'd pick this one\n2. Right now, about 4 minutes"],
       ["19:21", "user", "11 tonight"],
-      ["19:21", "agent", "OK, deploying at 11 PM. I'll post here when it's done."],
+      ["19:21", "agent", "OK, going live at 11 PM. I'll post here when it's done."],
     ] },
     growth: { title: "This week's support messages", msgs: [
       ["23:40", "user", "Go through this week's 146 support messages. What do people complain about most? I'll read it in the morning.", -1],
@@ -126,9 +126,9 @@ const en = {
     mail: { title: "Launch email and social posts" },
     csv: { title: "Choose columns in CSV export", msgs: [
       ["13:50", "user", "Let people choose columns when they export a CSV. Follow the screenshot, and remember what they picked last time."],
-      ["14:28", "agent", "Done. It matches the screenshot, and the last choice is checked next time.\n\n- 3 files changed, 4 new tests, all passing\n- A 10,000-row table exports in under 2 seconds\n\nOne thing for you to decide: which columns are checked the first time?\n\n1. **All of them**, same result as today, so nobody misses a column. I'd pick this one.\n2. Only the 6 most used, for a cleaner file"],
+      ["14:28", "agent", "Done. It matches the screenshot, and the last choice is checked next time.\n\n- A 10,000-row table exports in under 2 seconds\n- The old way of exporting still works\n\nOne thing for you to decide: which columns are checked the first time?\n\n1. **All of them**, same as today, so nobody feels something is missing. I'd pick this one\n2. Only the 6 most used, for a cleaner file"],
       ["14:33", "user", "All of them"],
-      ["14:35", "agent", "OK. All columns are checked by default now, and the tests pass."],
+      ["14:35", "agent", "OK. All columns are checked by default now."],
     ] },
   },
   doc: { title: "Summer release notes", content: "# Summer release notes\n\nThis summer we finished the three things you asked for most.\n\n## What's new\n\n- **In sync everywhere**: the same progress on desktop, phone, and web\n- **Choose your columns**: export a CSV with only the ones you need\n- **Safari sign-in is fixed**: it works in Safari 17 and 18\n\n## Pricing\n\n| Plan | Monthly | Best for |\n| --- | --- | --- |\n| Free | $0 | Just you |\n| Team | $9 per person | Teams of 2 or more |\n\n## Before launch\n\n- [x] Prices match the pricing page\n- [x] Every link opens\n- [x] Homepage version picked\n- [ ] Publish Thursday, 9:00 AM\n" },
