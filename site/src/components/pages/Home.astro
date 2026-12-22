@@ -16,15 +16,13 @@ const others = h.download.platforms.slice(1);
 const kf = (value: Record<string, unknown>) => JSON.stringify(value);
 // Chinese lights up character by character, English word by word
 const pieces = lang === "zh" ? Array.from(s.statement) : s.statement.split(/(?<= )/);
-const agentIcons = [
-  "M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4",
-  "m7 8 4 4-4 4M13 16h4",
-  "M4 19 12 5l8 14M8.5 12h7",
-];
+const logos = ["claude", "openai", "antigravity"];
+const logo = (name: string) => `/_site/logos/${name}.svg`;
+// Where each tile starts: piled up in the middle, oversized and tilted
 const agentFrom = [
-  { x: [40, 0], y: [170, 0], rotate: [-16, 0], scale: [1.25, 1] },
-  { x: [0, 0], y: [250, 0], rotate: [9, 0], scale: [1.4, 1] },
-  { x: [-40, 0], y: [170, 0], rotate: [18, 0], scale: [1.25, 1] },
+  { x: ["105%", "0%", "0%"], y: ["18%", "0%", "0%"], rotate: [-18, 0, 0], scale: [1.7, 1, 1] },
+  { x: ["0%", "0%", "0%"], y: ["-10%", "0%", "0%"], rotate: [7, 0, 0], scale: [2, 1, 1] },
+  { x: ["-105%", "0%", "0%"], y: ["22%", "0%", "0%"], rotate: [21, 0, 0], scale: [1.6, 1, 1] },
 ];
 const resultShots = ["desk-doc", "desk-table", "desk-canvas"];
 ---
@@ -90,136 +88,134 @@ const resultShots = ["desk-doc", "desk-table", "desk-canvas"];
     </div>
   </section>
 
-  <!-- 2. Several AIs: the tiles rise in, tilted and oversized, and settle into a row -->
-  <section class="overflow-x-clip px-4 py-24 sm:px-6 sm:py-40">
-    <div data-scene class="mx-auto max-w-4xl">
-      <h2 class="scene-title text-center">{s.agentsTitle}</h2>
-      <ul class="mt-14 grid grid-cols-3 gap-3 sm:mt-20 sm:gap-8">
-        {
-          s.agents.map(([name, doing], idx) => (
-            <li data-scroll={kf(agentFrom[idx])} class="flex flex-col items-center text-center">
-              <span class="agent-tile">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-[46%]">
-                  <path d={agentIcons[idx]} />
-                </svg>
-              </span>
-              <span class="mt-4 text-sm font-semibold text-ink sm:text-lg">{name}</span>
-              <span class="mt-1 inline-flex items-center gap-1.5 text-xs text-ink-muted sm:text-sm">
-                <span class="size-1.5 shrink-0 rounded-full bg-emerald-500"></span>
-                {doing}
-              </span>
-            </li>
-          ))
-        }
-      </ul>
-    </div>
-  </section>
-
-  <!-- 3. Say it on the phone, the computer starts: the line grows, then the steps appear one by one -->
-  <section class="border-y border-line bg-subtle px-4 py-24 sm:px-6 sm:py-40">
-    <div data-scene class="mx-auto max-w-2xl">
-      <h2 class="scene-title">{s.dispatchTitle}</h2>
-
-      <p class="mt-12 flex items-center gap-2 text-sm font-medium text-ink-muted">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5" /><path d="M11 18h2" stroke-linecap="round" /></svg>
-        {s.phoneLabel}
-      </p>
-      <div class="coss-frame mt-3">
-        <div class="coss-panel p-5 sm:p-7">
-          <p class="text-xl font-medium leading-[1.6] text-ink sm:text-[1.7rem]">
-            {s.msg[0]} <span class="chip">{s.bot}</span> {s.msg[1]} <span class="chip">{s.computer}</span> {s.msg[2]}
-          </p>
-          <div class="mt-6 flex items-center justify-between text-sm text-ink-muted">
-            <span>Opus 5.5 · High</span>
-            <span class="flex size-9 items-center justify-center rounded-full bg-ink text-bg">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <div class="ml-8 h-16 w-px origin-top bg-ink/40 sm:h-20" data-scroll={kf({ scaleY: [0, 0, 1, 1], times: [0, 0.12, 0.34, 1] })} data-offset="start center,end center"></div>
-
-      <div class="coss-frame">
-        <div class="coss-panel p-5 sm:p-7">
-          <p class="flex items-center gap-2 text-sm font-medium text-ink-muted">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" stroke-linecap="round" /></svg>
-            {s.computerLabel} · {s.computer}
-          </p>
-          <ol class="mt-5 space-y-4">
+  <div class="stage">
+    <!-- 2. Several AIs. Pinned: the logos start piled up and oversized, spread into a row, then each says what it is doing -->
+    <section data-scene class="pin px-4 sm:px-6" style="--pin: 230svh">
+      <div class="pin-inner">
+        <div class="mx-auto w-full max-w-4xl">
+          <h2 class="scene-title text-center" data-scroll={kf({ opacity: [0, 0, 1, 1], y: [30, 30, 0, 0], times: [0, 0.3, 0.5, 1] })}>{s.agentsTitle}</h2>
+          <ul class="mt-12 grid grid-cols-3 gap-3 sm:mt-20 sm:gap-10">
             {
-              s.steps.map((step, idx) => (
-                <li
-                  class="flex items-center gap-3"
-                  data-scroll={kf({ opacity: [0.12, 0.12, 1, 1], x: [-12, -12, 0, 0], times: [0, 0.34 + idx * 0.14, 0.44 + idx * 0.14, 1] })}
-                  data-offset="start center,end center"
-                >
-                  <span class="agent-tile !size-10 !rounded-xl">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="size-5" aria-hidden="true"><path d={agentIcons[0]} /></svg>
+              s.agents.map(([name, doing], idx) => (
+                <li class="flex flex-col items-center text-center">
+                  <span class:list={["agent-tile", idx === 1 && "z-10"]} data-scroll={kf({ ...agentFrom[idx], times: [0, 0.55, 1] })}>
+                    <img src={logo(logos[idx])} alt="" class="size-[56%]" />
                   </span>
-                  <span>
-                    <span class="block text-sm font-semibold text-ink">{s.bot}</span>
-                    <span class="block text-base text-ink-muted sm:text-lg">{step}</span>
+                  <span data-scroll={kf({ opacity: [0, 0, 1, 1], y: [14, 14, 0, 0], times: [0, 0.55 + idx * 0.09, 0.64 + idx * 0.09, 1] })}>
+                    <span class="mt-5 block text-sm font-semibold text-ink sm:text-xl">{name}</span>
+                    <span class="mt-1.5 inline-flex items-center gap-1.5 text-xs text-ink-muted sm:text-base">
+                      <span class="size-1.5 shrink-0 rounded-full bg-emerald-400"></span>
+                      {doing}
+                    </span>
                   </span>
                 </li>
               ))
             }
-          </ol>
-          <p class="mt-5 flex justify-end" data-scroll={kf({ opacity: [0, 0, 1, 1], scale: [0.9, 0.9, 1, 1], times: [0, 0.8, 0.9, 1] })} data-offset="start center,end center">
-            <span class="rounded-2xl bg-muted px-4 py-2 text-base text-ink sm:text-lg">{s.reply}</span>
-          </p>
+          </ul>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 4. One list: two phones swing in -->
-  <section class="overflow-x-clip px-4 py-24 sm:px-6 sm:py-40">
-    <div data-scene class="mx-auto max-w-4xl">
-      <h2 class="scene-title text-center">{s.tasksTitle}</h2>
-      <div class="mt-14 flex items-start justify-center gap-4 [perspective:1600px] sm:mt-20 sm:gap-12">
-        <div class="w-[46%] max-w-[300px]" data-scroll={kf({ rotate: [-14, -3], y: [140, 0], rotateY: [24, 0] })}>
-          <div class="phone-bezel"><div class="phone-screen"><img src={shot("tasks-small")} alt={s.tasksAlt[0]} width="780" height="1560" loading="lazy" decoding="async" class="block h-auto w-full" /></div></div>
-        </div>
-        <div class="mt-10 w-[46%] max-w-[300px] sm:mt-20" data-scroll={kf({ rotate: [16, 3], y: [220, 0], x: [120, 0], rotateY: [-24, 0] })}>
-          <div class="phone-bezel"><div class="phone-screen"><img src={shot("phone-eng")} alt={s.tasksAlt[1]} width="780" height="1560" loading="lazy" decoding="async" class="block h-auto w-full" /></div></div>
+    <!-- 3. Say it on the phone, the computer starts. Pinned: message, line, then the steps one by one -->
+    <section data-scene class="pin px-4 sm:px-6" style="--pin: 280svh">
+      <div class="pin-inner">
+        <div class="mx-auto w-full max-w-2xl">
+          <h2 class="scene-title">{s.dispatchTitle}</h2>
+
+          <div data-scroll={kf({ opacity: [0.25, 1, 1], y: [24, 0, 0], times: [0, 0.12, 1] })}>
+            <p class="mt-7 flex items-center gap-2 text-sm font-medium text-ink-muted sm:mt-10">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5" /><path d="M11 18h2" stroke-linecap="round" /></svg>
+              {s.phoneLabel}
+            </p>
+            <div class="scene-card mt-3 p-5 sm:p-7">
+              <p class="text-lg font-medium leading-[1.65] text-ink sm:text-[1.7rem]">
+                {s.msg[0]} <span class="chip"><img src={logo("claude")} alt="" />{s.bot}</span> {s.msg[1]} <span class="chip">{s.computer}</span> {s.msg[2]}
+              </p>
+              <div class="mt-4 flex items-center justify-between text-sm text-ink-muted sm:mt-6">
+                <span class="inline-flex items-center gap-2"><img src={logo("claude")} alt="" class="size-4" />Opus 5.5 · High</span>
+                <span class="flex size-9 items-center justify-center rounded-full bg-ink text-bg">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ml-8 h-9 w-px origin-top bg-ink/50 sm:h-14" data-scroll={kf({ scaleY: [0, 0, 1, 1], times: [0, 0.16, 0.3, 1] })}></div>
+
+          <div class="scene-card p-5 sm:p-7" data-scroll={kf({ opacity: [0, 0, 1, 1], y: [20, 20, 0, 0], times: [0, 0.28, 0.38, 1] })}>
+            <p class="flex items-center gap-2 text-sm font-medium text-ink-muted">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" stroke-linecap="round" /></svg>
+              {s.computerLabel} · {s.computer}
+            </p>
+            <ol class="mt-4 space-y-3 sm:mt-5 sm:space-y-4">
+              {
+                s.steps.map((step, idx) => (
+                  <li class="flex items-center gap-3" data-scroll={kf({ opacity: [0.1, 0.1, 1, 1], x: [-14, -14, 0, 0], times: [0, 0.42 + idx * 0.13, 0.5 + idx * 0.13, 1] })}>
+                    <span class="agent-tile !w-10 !rounded-xl"><img src={logo("claude")} alt="" class="size-[56%]" /></span>
+                    <span>
+                      <span class="block text-sm font-semibold text-ink">{s.bot}</span>
+                      <span class="block text-base text-ink-muted sm:text-lg">{step}</span>
+                    </span>
+                  </li>
+                ))
+              }
+            </ol>
+            <p class="mt-4 flex justify-end" data-scroll={kf({ opacity: [0, 0, 1, 1], scale: [0.85, 0.85, 1, 1], times: [0, 0.84, 0.92, 1] })}>
+              <span class="rounded-2xl bg-ink px-4 py-2 text-base font-medium text-bg sm:text-lg">{s.reply}</span>
+            </p>
+          </div>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 5. Results: a row of cards slides sideways as you scroll -->
-  <section class="border-y border-line bg-subtle py-24 sm:py-40">
-    <div data-scene>
-      <h2 class="scene-title mx-auto max-w-4xl px-4 sm:px-6">{s.resultsTitle}</h2>
-      <div class="mt-12 overflow-x-clip px-4 sm:mt-16 sm:px-[max(1.5rem,calc((100vw-56rem)/2))]">
-        <ul data-scroll-track class="flex w-max gap-4 sm:gap-8">
-          {
-            s.results.map(([label, alt], idx) => (
-              <li class="w-[78vw] max-w-[620px]">
-                <div class="coss-frame-lg">
-                  <div class="coss-panel-lg aspect-[7/6] overflow-hidden bg-white">
-                    <img src={shot(resultShots[idx])} alt={alt} loading="lazy" decoding="async" class="block size-full object-cover object-left-top" />
+    <!-- 4. One list. Pinned: two phones swing in from a steep tilt -->
+    <section data-scene class="pin px-4 sm:px-6" style="--pin: 220svh">
+      <div class="pin-inner">
+        <div class="mx-auto w-full max-w-5xl">
+          <h2 class="scene-title text-center">{s.tasksTitle}</h2>
+          <div class="mt-8 flex items-start justify-center gap-4 [perspective:1400px] sm:mt-12 sm:gap-14">
+            <div class="scene-phone" data-scroll={kf({ rotateX: [38, 0, 0], rotateY: [28, 0, 0], rotate: [-16, -3, -3], y: [320, 0, 0], times: [0, 0.6, 1] })}>
+              <div class="phone-bezel"><div class="phone-screen"><img src={shot("tasks-small")} alt={s.tasksAlt[0]} width="780" height="1560" decoding="async" class="block h-auto w-full" /></div></div>
+            </div>
+            <div class="scene-phone mt-8 sm:mt-14" data-scroll={kf({ rotateX: [38, 0, 0], rotateY: [-28, 0, 0], rotate: [18, 3, 3], y: [460, 0, 0], x: [140, 0, 0], times: [0, 0.75, 1] })}>
+              <div class="phone-bezel"><div class="phone-screen"><img src={shot("phone-eng")} alt={s.tasksAlt[1]} width="780" height="1560" decoding="async" class="block h-auto w-full" /></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Results. Pinned: the row of cards slides sideways as you scroll -->
+    <section data-scene class="pin" style="--pin: 260svh">
+      <div class="pin-inner">
+        <h2 class="scene-title mx-auto w-full max-w-5xl px-4 sm:px-6">{s.resultsTitle}</h2>
+        <div class="mt-8 px-4 sm:mt-12 sm:px-[max(1.5rem,calc((100vw-64rem)/2+1.5rem))]">
+          <ul data-scroll-track class="flex w-max gap-4 sm:gap-8">
+            {
+              s.results.map(([label, alt], idx) => (
+                <li class="scene-shot">
+                  <div class="overflow-hidden rounded-2xl border border-line bg-white shadow-2xl">
+                    <img src={shot(resultShots[idx])} alt={alt} decoding="async" class="block aspect-[7/6] w-full object-cover object-left-top" />
                   </div>
-                </div>
-                <p class="mt-4 text-base font-semibold text-ink sm:text-lg">{label}</p>
-              </li>
-            ))
-          }
-        </ul>
+                  <p class="mt-4 text-base font-semibold text-ink sm:text-xl">{label}</p>
+                </li>
+              ))
+            }
+          </ul>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 6. Why: the text lights up as you read down -->
-  <section id="why" class="px-4 py-28 sm:px-6 sm:py-48">
-    <p data-scroll-words class="mx-auto max-w-4xl text-[1.7rem] font-semibold leading-[1.35] tracking-[-0.02em] text-ink sm:text-5xl sm:leading-[1.25]">
-      {pieces.map((piece) => <span data-w>{piece}</span>)}
-    </p>
-  </section>
+    <!-- 6. Why: the text lights up as you read down -->
+    <section id="why" class="px-4 py-28 sm:px-6 sm:py-48">
+      <p data-scroll-words class="mx-auto max-w-5xl text-[1.7rem] font-semibold leading-[1.35] tracking-[-0.02em] text-ink sm:text-[3.4rem] sm:leading-[1.22]">
+        {pieces.map((piece) => <span data-w>{piece}</span>)}
+      </p>
+    </section>
+  </div>
 
   <!-- 7. Get it -->
-  <section id="download" class="px-4 pb-24 sm:px-6 sm:pb-32">
+  <section id="download" class="px-4 py-24 sm:px-6 sm:py-32">
     <div data-scene class="mx-auto max-w-4xl">
       <div class="coss-frame-lg" data-scroll={kf({ scale: [0.9, 1], opacity: [0.4, 1] })}>
         <div class="coss-panel-lg px-6 py-14 text-center sm:px-12 sm:py-20">

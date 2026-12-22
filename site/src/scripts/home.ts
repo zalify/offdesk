@@ -12,10 +12,9 @@ if (document.documentElement.classList.contains("motion-ok")) {
   for (const el of document.querySelectorAll<HTMLElement>("[data-scroll]")) {
     const { times, ...keyframes } = JSON.parse(el.dataset.scroll ?? "{}");
     const target = el.closest<HTMLElement>("[data-scene]") ?? el;
-    scroll(animate(el, keyframes, { ease: "linear", ...(times ? { times } : {}) }), {
-      target,
-      offset: offsets(el, "start end,center center"),
-    });
+    // A pinned scene (.pin) plays over the whole time it stays on screen
+    const whole = target.classList.contains("pin") ? "start start,end end" : "start end,center center";
+    scroll(animate(el, keyframes, { ease: "linear", ...(times ? { times } : {}) }), { target, offset: offsets(el, whole) });
   }
 
   // A row of cards that slides sideways as the page scrolls past it
@@ -26,7 +25,7 @@ if (document.documentElement.classList.contains("motion-ok")) {
         const spare = Math.max(0, track.scrollWidth - frame.clientWidth);
         track.style.transform = `translate3d(${-progress * spare}px,0,0)`;
       },
-      { target: track.closest<HTMLElement>("[data-scene]") ?? frame, offset: offsets(track, "start center,end center") },
+      { target: track.closest<HTMLElement>("[data-scene]") ?? frame, offset: offsets(track, "start start,end end") },
     );
   }
 
