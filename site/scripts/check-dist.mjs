@@ -10,6 +10,8 @@ const expectedFiles = [
   "zh.html",
   "features.html",
   "zh/features.html",
+  "download/mac.html",
+  "zh/download/mac.html",
   "privacy.html",
   "terms.html",
   "sitemap.xml",

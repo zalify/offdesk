@@ -4,6 +4,7 @@
 // 2. Locale switch persistence via cookie (`offdesk-locale`, read by src/i18n.ts)
 // 3. Accessible Coss UI segmented tabs (`[data-coss-tabs]`) with keyboard navigation
 // 4. Copy-to-clipboard buttons (`[data-copy]`) and mobile menu auto-close
+// 5. Phone or computer (`data-device` on <html>), sharing the download link, starting the Mac download
 (function () {
   function readCookie(name) {
     var parts = document.cookie ? document.cookie.split(";") : [];
@@ -34,6 +35,35 @@
     document.documentElement.classList.toggle("light", !isDark);
     document.documentElement.style.colorScheme = isDark ? "dark" : "light";
   } catch (e) {}
+
+  // A phone can't use a .dmg, so the hero offers to send the link instead. An iPad
+  // says it's a Mac, but no Mac has a touch screen.
+  var ua = navigator.userAgent || "";
+  var phone =
+    /iPhone|iPod|iPad|Android/i.test(ua) ||
+    (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  document.documentElement.setAttribute("data-device", phone ? "phone" : "computer");
+
+  // /download/mac?start=1 starts the download once: the parameter comes off, so a
+  // reload or a shared address doesn't download it again.
+  document.addEventListener("DOMContentLoaded", function () {
+    var guide = document.querySelector("[data-mac-guide]");
+    if (!guide || phone) return;
+    var url = new URL(window.location.href);
+    if (url.searchParams.get("start") !== "1") return;
+    url.searchParams.delete("start");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    guide.setAttribute("data-started", "");
+    window.location.assign("/mac");
+  });
+
+  function flash(button, doneLabel) {
+    var label = button.textContent;
+    button.textContent = doneLabel;
+    window.setTimeout(function () {
+      button.textContent = label;
+    }, 1800);
+  }
 
   function activateTab(group, tabId) {
     var tabs = group.querySelectorAll('[role="tab"]');
@@ -81,6 +111,22 @@
       var group = tabBtn.closest("[data-coss-tabs]");
       var id = tabBtn.getAttribute("data-tab");
       if (group && id) activateTab(group, id);
+      return;
+    }
+
+    // Send the download link to a computer: the system share sheet, else copy it
+    var shareBtn = target.closest("[data-share]");
+    if (shareBtn) {
+      var link = shareBtn.getAttribute("data-share");
+      if (navigator.share) {
+        navigator
+          .share({ title: shareBtn.getAttribute("data-share-title") || "Offdesk", url: link })
+          .catch(function () {});
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(function () {
+          flash(shareBtn, shareBtn.getAttribute("data-copied-label") || "Copied");
+        });
+      }
       return;
     }
 

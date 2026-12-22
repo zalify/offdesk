@@ -1,7 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import WaitlistForm from "../WaitlistForm.astro";
-import { strings, type Lang } from "../../strings";
+import { localePath, strings, type Lang } from "../../strings";
 
 interface Props {
   lang: Lang;
@@ -32,12 +32,53 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
           {h.hero.lead}
         </p>
 
-        <div class="mt-8">
-          <WaitlistForm lang={lang} id="waitlist" compact />
+        <!-- On a computer: the Mac app. theme.js puts data-device="phone" on <html>. -->
+        <div class="on-computer">
+          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
+            <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">
+              {h.hero.macCta}
+            </a>
+            <a href={localePath(lang, "/#offdesk")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
+              {h.hero.howCta}
+            </a>
+          </div>
+          <p class="mt-4 text-sm text-ink-muted">
+            {h.hero.macNote} · {h.hero.macOthers.before}<a href="/windows" class="underline underline-offset-4 hover:text-ink">{h.hero.macOthers.windows}</a>{h.hero.macOthers.between}<a href="/linux" class="underline underline-offset-4 hover:text-ink">{h.hero.macOthers.linux}</a>{h.hero.macOthers.after}
+          </p>
         </div>
 
-        <p class="mt-3 text-xs text-ink-subtle">
-          {h.hero.platformsLine}
+        <!-- On a phone: a .dmg is no use here, so hand the link to the computer. -->
+        <div class="on-phone">
+          <p class="mt-6 text-base text-ink-muted">{h.hero.phoneLead}</p>
+          <div class="mx-auto mt-5 flex max-w-sm flex-col gap-2.5">
+            <button
+              type="button"
+              data-share={`https://offdesk.so${localePath(lang, "/download/mac")}`}
+              data-share-title={h.hero.shareTitle}
+              data-copied-label={h.hero.copiedCta}
+              class="coss-btn coss-btn-primary !min-h-12 w-full text-base"
+            >
+              {h.hero.sendCta}
+            </button>
+            <button
+              type="button"
+              data-copy={`https://offdesk.so${localePath(lang, "/download/mac")}`}
+              data-copy-label={h.hero.copyCta}
+              data-copied-label={h.hero.copiedCta}
+              class="coss-btn coss-btn-outline !min-h-12 w-full text-base"
+            >
+              {h.hero.copyCta}
+            </button>
+          </div>
+          <p class="mt-4 text-sm text-ink-muted">
+            {h.hero.phoneNote}{" "}
+            <a href={localePath(lang, "/#download")} class="font-medium text-ink underline underline-offset-4">{h.hero.phoneLink}</a>
+          </p>
+        </div>
+
+        <p class="mt-2 text-sm text-ink-muted">
+          {h.hero.cloudNote}{" "}
+          <a href={localePath(lang, "/#waitlist")} class="font-medium text-ink underline underline-offset-4 hover:opacity-80">{h.hero.cloudLink}</a>
         </p>
       </div>
 
@@ -369,7 +410,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
       <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {
           h.download.platforms.map((p) => (
-            <a href={p.href} class="coss-frame group block transition-transform hover:-translate-y-0.5">
+            <a href={p.href.startsWith("/") ? localePath(lang, p.href) : p.href} class="coss-frame group block transition-transform hover:-translate-y-0.5">
               <div class="coss-panel flex h-full items-center justify-between gap-4 p-5">
                 <div>
                   <div class="text-base font-semibold text-ink">{p.name}</div>
@@ -398,7 +439,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
             {h.download.closingLead}
           </p>
           <div class="mt-8">
-            <WaitlistForm lang={lang} id="waitlist-bottom" />
+            <WaitlistForm lang={lang} id="waitlist" />
           </div>
         </div>
       </div>

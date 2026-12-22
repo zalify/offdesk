@@ -141,6 +141,19 @@
 }
 
 @layer components {
+  /* Phone or computer, and a download that has started: set by /_site/theme.js.
+     Without scripts, the computer version shows. */
+  .on-phone,
+  [data-device="phone"] .on-computer,
+  .when-started,
+  [data-started] .when-idle {
+    display: none;
+  }
+  [data-device="phone"] .on-phone,
+  [data-started] .when-started {
+    display: block;
+  }
+
   /* Signature Coss UI double-bevel Frame + Panel */
   .coss-frame {
     border-radius: 1rem;
