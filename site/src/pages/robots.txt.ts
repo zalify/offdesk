@@ -5,7 +5,7 @@ import type { APIRoute } from "astro";
 const disallow = [
   // The API and its files
   "/api/", "/v1/", "/operator/", "/auth/", "/.well-known/", "/app/", "/download/desktop/", "/download/android/",
-  "/download/mac", "/download/windows", "/download/linux",
+  "/download/windows", "/download/linux",
   // Web app pages behind sign-in, and the sign-in flow itself
   "/sign-in", "/sign-up", "/login", "/forgot-password", "/reset-password", "/invite/", "/oauth/", "/connect",
   "/tasks", "/docs", "/p/", "/needs-you", "/computers", "/account", "/invites", "/settings/",

@@ -557,3 +557,13 @@ test("offdesk.dev's pages move to offdesk.so; its installer, downloads and updat
   }
   assert.equal((await get("/updates/releases.json", env)).status, 200);
 });
+
+test("the Mac install guide is a page of the site, not a release file", async () => {
+  const env = { ASSETS: { fetch: async () => new Response("guide") } };
+  for (const path of ["/download/mac", "/download/mac/"]) {
+    const response = await worker.fetch(new Request(`https://offdesk.so${path}`), env);
+    assert.equal(await response.text(), "guide", path);
+  }
+  const other = await worker.fetch(new Request("https://offdesk.so/download/macos"), env);
+  assert.equal(other.status, 404);
+});

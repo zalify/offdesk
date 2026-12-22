@@ -342,6 +342,11 @@ const APP_PROXY_PREFIXES = [
   "/.well-known/",
 ];
 
+/** The site's own page under /download/: how to install the Mac app. */
+export function isMacGuide(pathname) {
+  return /^\/download\/mac\/?$/.test(pathname);
+}
+
 export function shouldProxyToApp(pathname) {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   if (clean === "/api/waitlist") return false;
@@ -447,7 +452,7 @@ export default {
       return Response.redirect(`${appOrigin}${url.pathname}${url.search}`, 308);
     }
 
-    if (url.pathname.startsWith("/download/")) {
+    if (url.pathname.startsWith("/download/") && !isMacGuide(url.pathname)) {
       if (request.method === "OPTIONS") return preflight();
       if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed();
       return new Response("Not found.\n", { status: 404 });

@@ -1,0 +1,100 @@
+---
+import Base from "../../layouts/Base.astro";
+import Logo from "../Logo.astro";
+import { localePath, strings, type Lang } from "../../strings";
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const t = strings(lang);
+const g = t.macGuide;
+---
+
+<Base lang={lang} title={t.meta.macTitle} description={t.meta.macDescription} path="/download/mac" translated>
+  <!-- theme.js starts the download for ?start=1 and sets data-started here -->
+  <section class="px-4 pb-20 pt-14 sm:px-6 sm:pb-28 sm:pt-20" data-mac-guide>
+    <div class="mx-auto max-w-5xl">
+      <div class="mx-auto max-w-2xl text-center">
+        <h1 class="text-[2rem] font-semibold leading-[1.15] text-ink sm:text-[2.75rem]">{g.title}</h1>
+
+        <div class="on-computer">
+          <p class="when-started mt-4 text-base text-ink-muted" role="status">
+            {g.started}{" "}
+            <a href="/mac" class="font-medium text-ink underline underline-offset-4">{g.retry}</a>
+          </p>
+          <div class="when-idle">
+            <p class="mt-4 text-base text-ink-muted">{g.idle}</p>
+            <div class="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              <a href="?start=1" class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">{g.download}</a>
+              <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{g.others}</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="on-phone">
+          <p class="mt-4 text-base text-ink-muted">{t.home.hero.phoneLead}</p>
+          <div class="mx-auto mt-5 max-w-sm">
+            <button
+              type="button"
+              data-share={`https://offdesk.so${localePath(lang, "/download/mac")}`}
+              data-share-title={t.home.hero.shareTitle}
+              data-copied-label={t.home.hero.copiedCta}
+              class="coss-btn coss-btn-primary !min-h-12 w-full text-base"
+            >
+              {t.home.hero.sendCta}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <ol class="mt-12 grid gap-4 md:grid-cols-3">
+        {
+          g.steps.map((step, index) => (
+            <li class="coss-frame">
+              <div class="coss-panel flex h-full flex-col overflow-hidden">
+                <div class="grid h-44 place-items-center border-b border-line bg-subtle px-5" aria-hidden="true">
+                  {index === 0 && (
+                    <div class="flex w-full max-w-56 items-center gap-3 rounded-xl border border-line bg-panel p-3">
+                      <Logo size={32} showWordmark={false} />
+                      <div class="min-w-0 flex-1">
+                        <div class="text-sm font-medium text-ink">{g.file}</div>
+                        <div class="mt-2 h-1.5 rounded-full bg-ink" />
+                      </div>
+                    </div>
+                  )}
+                  {index === 1 && (
+                    <div class="flex items-center gap-5 text-ink-subtle">
+                      <div class="flex flex-col items-center gap-2">
+                        <Logo size={56} showWordmark={false} />
+                        <span class="text-xs text-ink-muted">Offdesk</span>
+                      </div>
+                      <svg class="size-6 -translate-y-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+                      <div class="flex flex-col items-center gap-2">
+                        <svg class="size-14" viewBox="0 0 56 56" fill="none"><path d="M5 14a5 5 0 0 1 5-5h11l5 5h20a5 5 0 0 1 5 5v23a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#7DB9F0" /><path d="M5 21h46v21a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5Z" fill="#A5D0F7" /></svg>
+                        <span class="text-xs text-ink-muted">{g.applications}</span>
+                      </div>
+                    </div>
+                  )}
+                  {index === 2 && (
+                    <div class="w-full max-w-52 rounded-xl border border-line bg-panel p-3.5 text-center">
+                      <div class="text-sm font-medium text-ink">{g.openTitle}</div>
+                      <div class="mt-1 text-xs text-ink-muted">{g.openBody}</div>
+                      <div class="mt-3 rounded-lg bg-ink py-1.5 text-xs font-medium text-on-ink">{g.open}</div>
+                    </div>
+                  )}
+                </div>
+                <div class="p-5">
+                  <h2 class="text-base font-semibold text-ink">{index + 1}. {step.title}</h2>
+                  <p class="mt-1.5 text-sm leading-relaxed text-ink-muted">{step.body}</p>
+                </div>
+              </div>
+            </li>
+          ))
+        }
+      </ol>
+      <p class="mt-8 text-center text-sm text-ink-muted">{g.phone}</p>
+    </div>
+  </section>
+</Base>
