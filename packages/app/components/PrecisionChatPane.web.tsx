@@ -11,8 +11,6 @@ import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowDown,
   Check,
-  ChevronDown,
-  ChevronRight,
   FileText,
   Image as ImageIcon,
   Layers,
@@ -113,6 +111,9 @@ import {
   StatusDot,
   UnstyledAction,
   HtmlContent,
+  ChatEventCard,
+  ChatEventDisclosure,
+  ChatEventRow,
 } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
@@ -1129,42 +1130,28 @@ export function PrecisionChatPane({
               ),
             );
             return (
-                  <div
+                  <ChatEventDisclosure
                     key={block.id}
-                    className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background"
-                  >
-                    <UnstyledAction
-                      className="flex w-full items-center justify-between gap-2 px-3 py-[7px] text-left text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
-                      onClick={() =>
-                        setExpandedToolGroups((prev) => ({
-                          ...prev,
-                          [block.id]: !prev[block.id],
-                        }))
-                      }
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2">
-                        <span
-                          className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
-                          aria-hidden="true"
-                        />
-                        <span className="shrink-0 whitespace-nowrap">
-                          {isZh
-                            ? `${block.tools.length} 次工具调用`
-                            : `${block.tools.length} tool calls`}
+                    open={open}
+                    onToggle={() =>
+                      setExpandedToolGroups((prev) => ({
+                        ...prev,
+                        [block.id]: !prev[block.id],
+                      }))
+                    }
+                    label={
+                      isZh
+                        ? `${block.tools.length} 次工具调用`
+                        : `${block.tools.length} tool calls`
+                    }
+                    detail={
+                      uniqueNames.length > 0 ? (
+                        <span className="font-mono text-[11.5px]">
+                          {uniqueNames.slice(0, 3).join(", ")}
                         </span>
-                        {uniqueNames.length > 0 ? (
-                          <span className="truncate font-mono text-[11.5px] text-foreground-muted">
-                            {uniqueNames.slice(0, 3).join(", ")}
-                          </span>
-                        ) : null}
-                      </span>
-                      {open ? (
-                        <ChevronDown size={14} strokeWidth={1.75} />
-                      ) : (
-                        <ChevronRight size={14} strokeWidth={1.75} />
-                      )}
-                    </UnstyledAction>
-                    {open ? (
+                      ) : null
+                    }
+                  >
                       <div className="flex flex-col border-t border-border-outline bg-surface">
                         {block.tools.map((toolMsg) => {
                           const arg = cleanToolDisplayText(
@@ -1172,26 +1159,17 @@ export function PrecisionChatPane({
                             toolMsg.text,
                           );
                           return (
-                            <div
+                            <ChatEventRow
                               key={toolMsg.id}
-                              className="flex min-w-0 items-center gap-2 border-b border-border-outline px-3 py-1.5 font-mono text-xs text-foreground-muted last:border-b-0"
-                            >
-                              <span
-                                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
-                                aria-hidden="true"
-                              />
-                              {toolMsg.tool_name ? (
-                                <span className="shrink-0 font-semibold text-foreground-secondary">
-                                  {toolMsg.tool_name}
-                                </span>
-                              ) : null}
-                              <span className="min-w-0 truncate">{arg}</span>
-                            </div>
+                              mono
+                              className="border-b border-border-outline last:border-b-0"
+                              label={toolMsg.tool_name || undefined}
+                              detail={arg}
+                            />
                           );
                         })}
                       </div>
-                    ) : null}
-                  </div>
+                  </ChatEventDisclosure>
                 );
               }
 
@@ -1203,50 +1181,27 @@ export function PrecisionChatPane({
                 if (isCompactionSummaryMessage(msg.text)) {
                   const open = Boolean(expandedToolGroups[msg.id]);
                   return (
-                    <div
+                    <ChatEventDisclosure
                       key={msg.id}
-                      className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background"
+                      data-testid="precision-compaction-card"
+                      open={open}
+                      onToggle={() =>
+                        setExpandedToolGroups((prev) => ({
+                          ...prev,
+                          [msg.id]: !prev[msg.id],
+                        }))
+                      }
+                      label={isZh ? "上下文已压缩" : "Context compacted"}
+                      detail={
+                        isZh ? "已续接前序对话" : "Continued from earlier session"
+                      }
+                      time={timeStr || undefined}
+                      timeTitle={timeTitle}
                     >
-                      <UnstyledAction
-                        className="flex w-full items-center justify-between gap-2 px-3 py-[7px] text-left text-[13px] font-medium text-foreground-muted transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground"
-                        onClick={() =>
-                          setExpandedToolGroups((prev) => ({
-                            ...prev,
-                            [msg.id]: !prev[msg.id],
-                          }))
-                        }
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <span
-                            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {isZh
-                              ? "上下文已压缩 · 已续接前序对话"
-                              : "Context compacted · continued from earlier session"}
-                          </span>
-                          {timeStr ? (
-                            <span
-                              className="font-mono text-[11px] text-foreground-muted"
-                              title={timeTitle}
-                            >
-                              {timeStr}
-                            </span>
-                          ) : null}
-                        </span>
-                        {open ? (
-                          <ChevronDown size={14} strokeWidth={1.75} />
-                        ) : (
-                          <ChevronRight size={14} strokeWidth={1.75} />
-                        )}
-                      </UnstyledAction>
-                      {open ? (
-                        <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
-                          {msg.text}
-                        </div>
-                      ) : null}
-                    </div>
+                      <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
+                        {msg.text}
+                      </div>
+                    </ChatEventDisclosure>
                   );
                 }
 
@@ -1390,20 +1345,13 @@ export function PrecisionChatPane({
                 return (
                   <div key={msg.id} className="flex flex-col gap-2">
                     {arg || msg.tool_name ? (
-                      <div className="flex flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background">
-                        <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 font-mono text-xs text-foreground-muted">
-                          <span
-                            className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-foreground-muted/70"
-                            aria-hidden="true"
-                          />
-                          {msg.tool_name ? (
-                            <span className="shrink-0 font-semibold text-foreground-secondary">
-                              {msg.tool_name}
-                            </span>
-                          ) : null}
-                          <span className="min-w-0 truncate">{arg}</span>
-                        </div>
-                      </div>
+                      <ChatEventCard>
+                        <ChatEventRow
+                          mono
+                          label={msg.tool_name || undefined}
+                          detail={arg}
+                        />
+                      </ChatEventCard>
                     ) : null}
 
                     {msg.questions && msg.questions.length > 0 ? (
