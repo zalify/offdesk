@@ -312,6 +312,8 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
 }
 
 /** Offdesk Cloud with four Spaces, each with its own tasks; creating a task adds it. */
+const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => number = () => 0) {
   const org = { id: "org-1", name: "Zalify", slug: "zalify", logo: null };
   const teams = [
@@ -331,6 +333,11 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
     ...teams.flatMap((team) => [1, 2, 3].map((n) => makeTask(team, n, `${team.name} 任务 ${n}`))),
     makeTask(null, 1, "个人任务 1"),
   ];
+  const attachments: {
+    id: string; taskId: string; commentId: string | null; draft: boolean; url: string; thumbUrl: string | null;
+    contentType: string; name: string; size: number; width: number; height: number; duration: null; createdAt: string;
+  }[] = [];
+  const comments: { id: string; taskId: string; body: string; via: string; createdAt: string; author: { name: string } }[] = [];
   await page.route("https://cloud.test/api/**", async (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname;
@@ -345,6 +352,38 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
     const teamId = req.headers()["x-offdesk-team"] ?? null;
     if (p === "/api/me") return json({ user: { id: "cu1", name: "Dev" }, personalKey: "RYA" });
     if (p === "/api/teams") return json({ teams });
+    // Attachments and comments, kept while the page is open (OFF-215)
+    const attachmentsOf = /^\/api\/tasks\/([^/]+)\/attachments$/.exec(p);
+    if (attachmentsOf && req.method() === "POST") {
+      const form = (req.postDataBuffer() ?? Buffer.alloc(0)).toString("latin1");
+      const name = Buffer.from(/name="file"; filename="([^"]*)"/.exec(form)?.[1] ?? "file", "latin1").toString("utf8");
+      const png = form.includes("\x89PNG");
+      const row = {
+        id: `att-${attachments.length + 1}`, taskId: attachmentsOf[1], commentId: null as string | null,
+        draft: /name="draft"\r\n\r\n1/.test(form),
+        url: `/api/attachments/att-${attachments.length + 1}`, thumbUrl: png ? `/api/attachments/att-${attachments.length + 1}?thumb` : null,
+        contentType: png ? "image/png" : name.endsWith(".pdf") ? "application/pdf" : "application/octet-stream",
+        name, size: 2048, width: png ? 1 : 0, height: png ? 1 : 0, duration: null, createdAt: now,
+      };
+      attachments.push(row);
+      return json(row);
+    }
+    if (attachmentsOf) return json(attachments.filter((a) => a.taskId === attachmentsOf[1] && !a.draft && !a.commentId));
+    if (p.startsWith("/api/attachments/")) {
+      return route.fulfill({ status: 200, headers, contentType: "image/png", body: Buffer.from(TINY_PNG, "base64") });
+    }
+    const commentsOf = /^\/api\/tasks\/([^/]+)\/comments$/.exec(p);
+    if (commentsOf && req.method() === "POST") {
+      const sent = req.postDataJSON() as { body: string; attachmentIds?: string[] };
+      const id = `comment-${comments.length + 1}`;
+      for (const a of attachments) if (sent.attachmentIds?.includes(a.id)) Object.assign(a, { draft: false, commentId: id });
+      const row = { id, taskId: commentsOf[1], body: sent.body, via: "app", createdAt: now, author: { name: "Dev" } };
+      comments.push(row);
+      return json({ ...row, attachments: attachments.filter((a) => a.commentId === id) });
+    }
+    if (commentsOf) {
+      return json(comments.filter((c) => c.taskId === commentsOf[1]).map((c) => ({ ...c, attachments: attachments.filter((a) => a.commentId === c.id) })));
+    }
     if (p === "/api/tasks" && req.method() === "POST") {
       const team = teams.find((t) => t.id === teamId) ?? null;
       const created = makeTask(team, 90 + tasks.length, (req.postDataJSON() as { name: string }).name);
@@ -1300,6 +1339,100 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       { id: "task-OFF-1", startDate: "2026-12-31", dueDate: "2026-12-31" },
       { id: "task-OFF-1", startDate: null },
     ]);
+    await context.close();
+  });
+
+  test("New tasks and comments take images, videos and files (OFF-215)", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const uploads: { task: string; name: string; draft: boolean }[] = [];
+    const posted: unknown[] = [];
+    page.on("request", (req) => {
+      const p = new URL(req.url()).pathname;
+      if (req.method() !== "POST" || !req.url().startsWith("https://cloud.test/")) return;
+      const upload = /^\/api\/tasks\/([^/]+)\/attachments$/.exec(p);
+      if (upload) {
+        const form = (req.postDataBuffer() ?? Buffer.alloc(0)).toString("latin1");
+        uploads.push({ task: upload[1], name: /filename="([^"]*)"/.exec(form)?.[1] ?? "", draft: /name="draft"\r\n\r\n1/.test(form) });
+      }
+      if (p.endsWith("/comments")) posted.push(req.postDataJSON());
+    });
+    const shot = async (name: string) => {
+      if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/${name}.png` });
+    };
+    const png = { name: "screen.png", mimeType: "image/png", buffer: Buffer.from(TINY_PNG, "base64") };
+    const video = { name: "demo.mp4", mimeType: "video/mp4", buffer: Buffer.from("....ftypmp42 a short recording") };
+    const pdf = { name: "spec.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 spec") };
+    const docx = { name: "plan.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from("PK plan") };
+    const tooBig = { name: "archive.zip", mimeType: "application/zip", buffer: Buffer.alloc(26 * 1024 * 1024) };
+
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await page.locator('[data-testid="precision-tasks-sidebar"]').getByRole("button", { name: /Offdesk/ }).click();
+    await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+    const detail = page.locator('[data-testid="task-detail-panel"]');
+
+    // A comment: the file that is too large is named and left out, the rest are staged
+    await expect(page.getByTestId("task-comment-attach")).toBeVisible();
+    await page.getByTestId("task-comment-file-input").setInputFiles([png, video, pdf, tooBig]);
+    const staged = detail.locator('[data-testid="task-staged-files"] [data-testid="task-file-chip"]');
+    await expect(staged).toHaveCount(3);
+    await expect(detail.getByTestId("task-staged-files-problem")).toContainText("archive.zip");
+    await expect(detail.getByTestId("task-staged-files-problem")).toContainText("25 MB");
+    await shot("off-215-comment-staged");
+
+    // A pasted picture joins them
+    await page.getByTestId("task-comment-input").focus();
+    await page.evaluate((base64) => {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], "image.png", { type: "image/png" }));
+      document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, TINY_PNG);
+    await expect(staged).toHaveCount(4);
+
+    await page.getByTestId("task-comment-input").fill("录屏和方案都在这里");
+    await page.getByTestId("task-comment-input").press("Enter");
+    const sent = detail.locator('[data-testid="task-comment-attachments"] [data-testid="task-file-chip"]');
+    await expect(sent).toHaveCount(4);
+    await expect(staged).toHaveCount(0);
+    expect(uploads.map((u) => [u.task, u.name, u.draft])).toEqual([
+      ["task-OFF-1", "screen.png", true],
+      ["task-OFF-1", "demo.mp4", true],
+      ["task-OFF-1", "spec.pdf", true],
+      ["task-OFF-1", "image.png", true],
+    ]);
+    expect(posted).toEqual([{ body: "录屏和方案都在这里", attachmentIds: ["att-1", "att-2", "att-3", "att-4"] }]);
+    await expect(detail.locator('[data-testid="task-comment-attachments"] [data-kind="video"]')).toContainText("demo.mp4");
+    await shot("off-215-comment-posted");
+
+    // Each opens in the preview, with a download button
+    await detail.locator('[data-testid="task-comment-attachments"] [data-kind="video"]').getByRole("button").click();
+    const preview = page.getByTestId("task-attachment-preview-dialog");
+    await expect(preview).toContainText("demo.mp4");
+    await expect(preview).toContainText("(2/4)");
+    await expect(preview.locator("video")).toBeVisible();
+    if (process.env.LAYOUT_SHOTS) await page.waitForTimeout(500);
+    await shot("off-215-comment-preview");
+    await page.keyboard.press("Escape");
+    await expect(preview).toBeHidden();
+
+    // A new task with a video and a document: named after the first file, both uploaded onto it
+    uploads.length = 0;
+    await page.getByRole("button", { name: "新建任务", exact: true }).click();
+    const dialog = page.getByTestId("precision-new-task-dialog");
+    await dialog.getByTestId("precision-new-task-file-input").setInputFiles([video, docx, tooBig]);
+    await expect(dialog.locator('[data-testid="task-file-chip"]')).toHaveCount(2);
+    await expect(dialog.getByTestId("task-staged-files-problem")).toContainText("archive.zip");
+    await shot("off-215-new-task");
+    await dialog.getByTestId("precision-new-task-submit").click();
+    await expect(dialog).toBeHidden();
+    await expect(detail).toContainText("demo.mp4");
+    await expect.poll(() => uploads.map((u) => [u.name, u.draft])).toEqual([["demo.mp4", false], ["plan.docx", false]]);
+    expect(new Set(uploads.map((u) => u.task)).size).toBe(1);
+    expect(uploads[0].task).not.toBe("task-OFF-1");
     await context.close();
   });
 });

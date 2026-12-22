@@ -109,6 +109,21 @@ describe("resolveNewTaskDraftPlan", () => {
     expect(plan.canSubmit).toBe(false);
   });
 
+  it("names a task after its file when only a video or a file is attached", () => {
+    const plan = resolveNewTaskDraftPlan({
+      parsedTitle: "",
+      rawNotes: "",
+      imageCount: 0,
+      firstFileName: "launch-demo.mp4",
+      aiEnrich: false,
+      aiEnrichTouched: false,
+      isZh: true,
+    });
+    expect(plan.canSubmit).toBe(true);
+    expect(plan.effectiveAiEnrich).toBe(false);
+    expect(plan.resolvedTitle).toBe("launch-demo.mp4");
+  });
+
   it("truncates long notes cleanly in deriveFallbackTitleFromNotes", () => {
     const longLine = "a".repeat(80);
     const derived = deriveFallbackTitleFromNotes(longLine);

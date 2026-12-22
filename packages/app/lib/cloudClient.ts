@@ -131,6 +131,8 @@ export interface CloudCommentItem {
   authorName: string
   via: string
   createdAt: number
+  /** Images, videos and files posted with the comment */
+  attachments: CloudAttachmentItem[]
 }
 
 export interface CloudFullDoc {
@@ -250,10 +252,11 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   updateDoc(docId: string, patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
   deleteDoc(docId: string, teamId?: string | null): Promise<void>
   listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
-  addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem>
+  addComment(taskOrDocId: string, body: string, attachmentIds?: string[]): Promise<CloudCommentItem>
   deleteComment(taskOrDocId: string, commentId: string): Promise<void>
   listAttachments(taskId: string): Promise<CloudAttachmentItem[]>
-  uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem>
+  /** `draft`: for a comment being written; posted by naming its id in addComment */
+  uploadAttachment(taskId: string, file: File, opts?: { draft?: boolean }): Promise<CloudAttachmentItem>
   deleteAttachment(taskId: string, attachmentId: string): Promise<void>
   fetchAttachmentBlobUrl(urlPath: string): Promise<string>
   listFollowers(taskId: string): Promise<CloudFollowersResult>
@@ -1221,6 +1224,7 @@ export class CloudClient {
         via?: string
         createdAt: string
         author?: { name?: string } | null
+        attachments?: CloudAttachmentItem[] | null
       }>
     >('GET', `/tasks/${encodeURIComponent(taskOrDocId)}/comments`)
     return (Array.isArray(rows) ? rows : []).map((row) => ({
@@ -1229,18 +1233,24 @@ export class CloudClient {
       authorName: row.author?.name ?? '',
       via: row.via ?? 'app',
       createdAt: Date.parse(row.createdAt) || Date.now(),
+      attachments: Array.isArray(row.attachments) ? row.attachments : [],
     }))
   }
 
-  async addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem> {
+  async addComment(
+    taskOrDocId: string,
+    body: string,
+    attachmentIds: string[] = [],
+  ): Promise<CloudCommentItem> {
     const row = await this.requestDirectJson<{
       id: string
       body: string
       via?: string
       createdAt: string
       author?: { name?: string } | null
+      attachments?: CloudAttachmentItem[] | null
     }>('POST', `/tasks/${encodeURIComponent(taskOrDocId)}/comments`, {
-      body: { body },
+      body: attachmentIds.length > 0 ? { body, attachmentIds } : { body },
     })
     return {
       id: row.id,
@@ -1248,6 +1258,7 @@ export class CloudClient {
       authorName: row.author?.name ?? '',
       via: row.via ?? 'app',
       createdAt: Date.parse(row.createdAt) || Date.now(),
+      attachments: Array.isArray(row.attachments) ? row.attachments : [],
     }
   }
 
@@ -1266,9 +1277,14 @@ export class CloudClient {
     return extractArrayPayload<CloudAttachmentItem>(payload, 'attachments')
   }
 
-  async uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem> {
+  async uploadAttachment(
+    taskId: string,
+    file: File,
+    opts: { draft?: boolean } = {},
+  ): Promise<CloudAttachmentItem> {
     const form = new FormData()
     form.append('file', file, file.name)
+    if (opts.draft) form.append('draft', '1')
     const url = `${this.baseUrl}/api/tasks/${encodeURIComponent(taskId)}/attachments`
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (this.token) {
@@ -1280,13 +1296,22 @@ export class CloudClient {
       body: form,
     })
     const text = await response.text()
-    const parsed = text ? JSON.parse(text) : null
-    if (!response.ok) {
+    // A proxy may answer a too-large upload (413) with a page, not JSON
+    let parsed: unknown = null
+    try {
+      parsed = text ? JSON.parse(text) : null
+    } catch {
+      parsed = null
+    }
+    if (!response.ok || !parsed) {
+      const errObj = parsed && typeof parsed === 'object' ? (parsed as { error?: unknown; message?: unknown }) : null
       const msg =
-        parsed && typeof parsed === 'object' && typeof parsed.error === 'string'
-          ? parsed.error
-          : response.statusText || `HTTP ${response.status}`
-      throw new CloudApiError(msg, { status: response.status })
+        typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof errObj?.error === 'string'
+            ? errObj.error
+            : response.statusText || `HTTP ${response.status}`
+      throw new CloudApiError(msg, { status: response.ok ? 502 : response.status })
     }
     return parsed as CloudAttachmentItem
   }
@@ -1518,10 +1543,11 @@ export interface CloudWorkspaceController {
   updateDoc(docId: string, patch: { title?: string; content?: string; tags?: string[]; teamId?: string | null }): Promise<CloudFullDoc>
   deleteDoc(docId: string, teamId?: string | null): Promise<void>
   listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
-  addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem>
+  addComment(taskOrDocId: string, body: string, attachmentIds?: string[]): Promise<CloudCommentItem>
   deleteComment(taskOrDocId: string, commentId: string): Promise<void>
   listAttachments(taskId: string): Promise<CloudAttachmentItem[]>
-  uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem>
+  /** `draft`: for a comment being written; posted by naming its id in addComment */
+  uploadAttachment(taskId: string, file: File, opts?: { draft?: boolean }): Promise<CloudAttachmentItem>
   deleteAttachment(taskId: string, attachmentId: string): Promise<void>
   fetchAttachmentBlobUrl(urlPath: string): Promise<string>
   listFollowers(taskId: string): Promise<CloudFollowersResult>
@@ -2245,9 +2271,13 @@ export function createCloudWorkspaceController(
     return createActiveClient().listComments(taskOrDocId)
   }
 
-  async function addComment(taskOrDocId: string, body: string): Promise<CloudCommentItem> {
+  async function addComment(
+    taskOrDocId: string,
+    body: string,
+    attachmentIds: string[] = [],
+  ): Promise<CloudCommentItem> {
     await ensureFreshToken()
-    return createActiveClient().addComment(taskOrDocId, body)
+    return createActiveClient().addComment(taskOrDocId, body, attachmentIds)
   }
 
   async function deleteComment(taskOrDocId: string, commentId: string): Promise<void> {
@@ -2260,9 +2290,15 @@ export function createCloudWorkspaceController(
     return createActiveClient().listAttachments(taskId)
   }
 
-  async function uploadAttachment(taskId: string, file: File): Promise<CloudAttachmentItem> {
+  async function uploadAttachment(
+    taskId: string,
+    file: File,
+    opts: { draft?: boolean } = {},
+  ): Promise<CloudAttachmentItem> {
     await ensureFreshToken()
-    const created = await createActiveClient().uploadAttachment(taskId, file)
+    const created = await createActiveClient().uploadAttachment(taskId, file, opts)
+    // A comment's draft isn't one of the task's own attachments
+    if (opts.draft) return created
     setSnapshot({
       ...snapshot,
       tasks: snapshot.tasks.map((t) =>
@@ -2555,7 +2591,8 @@ export function useCloudWorkspace(
     [controller],
   )
   const addComment = useCallback(
-    (taskOrDocId: string, body: string) => controller.addComment(taskOrDocId, body),
+    (taskOrDocId: string, body: string, attachmentIds?: string[]) =>
+      controller.addComment(taskOrDocId, body, attachmentIds),
     [controller],
   )
   const deleteComment = useCallback(
@@ -2567,7 +2604,8 @@ export function useCloudWorkspace(
     [controller],
   )
   const uploadAttachment = useCallback(
-    (taskId: string, file: File) => controller.uploadAttachment(taskId, file),
+    (taskId: string, file: File, opts?: { draft?: boolean }) =>
+      controller.uploadAttachment(taskId, file, opts),
     [controller],
   )
   const deleteAttachment = useCallback(

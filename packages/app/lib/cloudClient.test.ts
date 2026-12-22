@@ -183,6 +183,53 @@ describe('CloudClient', () => {
     })
   })
 
+  it('posts a comment with files uploaded as its drafts (OFF-215)', async () => {
+    const attachment = {
+      id: 'a-1', url: '/api/attachments/a-1', thumbUrl: null,
+      contentType: 'application/octet-stream', name: 'demo.mp4',
+      size: 2048, width: 0, height: 0, duration: null, createdAt: '2026-12-23T00:00:00Z',
+    }
+    const fetchMock = vi.fn<CloudFetch>(async (url, init) => {
+      if (url.endsWith('/api/tasks/t-1/attachments')) return jsonResponse(attachment)
+      if (url.endsWith('/api/tasks/t-1/comments') && init?.method === 'POST') {
+        return jsonResponse({
+          id: 'c-1', body: 'See the recording', createdAt: '2026-12-23T00:00:01Z',
+          author: { name: 'Ada' }, attachments: [attachment],
+        })
+      }
+      if (url.endsWith('/api/tasks/t-1/comments')) {
+        return jsonResponse([
+          { id: 'c-0', body: 'No files', createdAt: '2026-12-22T00:00:00Z' },
+          { id: 'c-1', body: '', createdAt: '2026-12-23T00:00:01Z', attachments: [attachment] },
+        ])
+      }
+      return jsonResponse({ message: 'The file is too large (max 25 MB)' }, 413, 'Payload Too Large')
+    })
+    const client = createCloudClient({ token: 'tok', fetchImpl: fetchMock })
+
+    const file = new File(['video'], 'demo.mp4', { type: 'video/mp4' })
+    const uploaded = await client.uploadAttachment('t-1', file, { draft: true })
+    expect(uploaded.id).toBe('a-1')
+    const form = fetchMock.mock.calls[0][1]?.body as FormData
+    expect(form.get('draft')).toBe('1')
+    expect((form.get('file') as File).name).toBe('demo.mp4')
+
+    const comment = await client.addComment('t-1', 'See the recording', ['a-1'])
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      body: 'See the recording',
+      attachmentIds: ['a-1'],
+    })
+    expect(comment.attachments).toEqual([attachment])
+
+    const listed = await client.listComments('t-1')
+    expect(listed.map((c) => c.attachments.length)).toEqual([0, 1])
+
+    await expect(client.uploadAttachment('t-2', file)).rejects.toMatchObject({
+      status: 413,
+      message: 'The file is too large (max 25 MB)',
+    })
+  })
+
   it('supports custom self-hosted base URLs without leaking auth header when logged out', async () => {
     const fetchMock = vi.fn<CloudFetch>(async () => jsonResponse({ lists: sampleLists }))
     const client = new CloudClient({
