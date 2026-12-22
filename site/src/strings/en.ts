@@ -166,8 +166,8 @@ const en = {
 
     scenes: {
       eyebrow: "What it feels like",
-      title: "You go to work. The project moves along on your phone.",
-      lead: "One release, handled in a few minutes on the way and between meetings.",
+      title: "On the subway or between meetings, move the project along from your phone.",
+      lead: "Here's one release, over an ordinary workday.",
       cards: [
         {
           tag: "8:40 AM · On the subway",
