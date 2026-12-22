@@ -348,7 +348,7 @@ export function DraftArtifactStage({
     >
       {/* Top bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-[160px] flex-1 items-center gap-1.5 overflow-hidden">
           {leadingSlot}
           {!leadingSlot ? (
             <Sparkles size={14} strokeWidth={1.85} className="shrink-0 text-brand" />
@@ -377,7 +377,7 @@ export function DraftArtifactStage({
                 if (!viewingVersion) setEditingTitle(true);
               }}
               title={isZh ? `${title}（点击重命名）` : `${title} (click to rename)`}
-              className="group inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70"
+              className="group inline-flex min-w-0 flex-1 items-center gap-1 overflow-hidden rounded px-1 py-0.5 text-left transition-colors hover:bg-surface-hover/70"
             >
               <span className="truncate text-[13px] font-semibold">{title}</span>
               {!viewingVersion ? (
@@ -398,7 +398,7 @@ export function DraftArtifactStage({
           </Badge>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
           {stage.kind === "html" && !showCanvas && view === "preview" ? (
             <SegmentedControl size="sm" className="hidden sm:inline-flex">
               <SegmentedControlItem
