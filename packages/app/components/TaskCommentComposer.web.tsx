@@ -1,0 +1,243 @@
+/**
+ * The task comment box (OFF-198): Enter sends; typing `@` offers the local Bots and the
+ * task's Cloud teammates (lib/commentMentions.ts). Picking one puts `@handle` in. On send
+ * the list view notifies mentioned teammates through Offdesk Cloud (the server reads
+ * `@handle`) and hands the task to every mentioned Bot.
+ */
+import React, { useMemo, useRef, useState } from "react";
+import { Send } from "lucide-react";
+import {
+  Badge,
+  Button,
+  Input,
+  StatusDot,
+  UnstyledAction,
+} from "@/components/odk-ui";
+import { cn } from "@/lib/cn";
+import {
+  commentMentionBeingTyped,
+  commentMentionCandidates,
+  type CommentMentionCandidate,
+  type MentionableMember,
+} from "@/lib/commentMentions";
+import { applyAgentMention } from "@/lib/composerAgentMention";
+import { isImeComposingEvent } from "@/lib/imeGuard";
+import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+
+const AGENT_TONE: Record<PrecisionAgentMember["status"], "run" | "wa" | "ok" | "idle"> = {
+  working: "run",
+  waiting: "wa",
+  idle: "ok",
+  offline: "idle",
+};
+
+export function TaskCommentComposer({
+  value,
+  onChange,
+  onSubmit,
+  busy,
+  agents,
+  members,
+  isZh,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  onSubmit: () => void;
+  busy: boolean;
+  /** Bots that can be handed the task (empty: no `@agent`). */
+  agents: readonly PrecisionAgentMember[];
+  /** Teammates of the task's Cloud team (empty: a personal or local task). */
+  members: readonly MentionableMember[];
+  isZh: boolean;
+}) {
+  const fieldRef = useRef<HTMLInputElement | null>(null);
+  const [caret, setCaret] = useState(value.length);
+  const [activeIndex, setActiveIndex] = useState(0);
+  // Escape closes the list until the next `@`
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+
+  const typing = useMemo(() => {
+    if (agents.length === 0 && members.length === 0) return null;
+    const match = commentMentionBeingTyped(value, caret);
+    return match && match.start !== dismissedAt ? match : null;
+  }, [agents.length, members.length, value, caret, dismissedAt]);
+
+  const candidates = useMemo(
+    () =>
+      typing
+        ? commentMentionCandidates({ query: typing.query, agents, members, limit: 4 })
+        : [],
+    [typing, agents, members],
+  );
+  const open = candidates.length > 0;
+  const active = Math.min(activeIndex, Math.max(0, candidates.length - 1));
+
+  const track = (el: HTMLInputElement) => {
+    fieldRef.current = el;
+    setCaret(el.selectionStart ?? el.value.length);
+  };
+
+  const pick = (candidate: CommentMentionCandidate) => {
+    if (!typing) return;
+    const { nextValue, nextCursor } = applyAgentMention(value, typing, candidate.handle);
+    onChange(nextValue);
+    setCaret(nextCursor);
+    setActiveIndex(0);
+    requestAnimationFrame(() => {
+      const el = fieldRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingEvent(e)) return;
+    if (open) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setActiveIndex((active + step + candidates.length) % candidates.length);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissedAt(typing?.start ?? null);
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        pick(candidates[active] ?? candidates[0]);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      onSubmit();
+    }
+  };
+
+  const hint =
+    agents.length > 0 && members.length > 0
+      ? isZh
+        ? "写一条评论，@ 成员或智能体，回车发送…"
+        : "Add a comment, @ a teammate or agent…"
+      : agents.length > 0
+        ? isZh
+          ? "写一条评论，@ 智能体交给它处理，回车发送…"
+          : "Add a comment, @ an agent to hand it over…"
+        : isZh
+          ? "写一条评论，回车发送…"
+          : "Add a comment…";
+
+  return (
+    <div className="relative flex items-center gap-2 pt-1">
+      {open ? (
+        <div
+          data-testid="task-comment-mention-menu"
+          role="listbox"
+          className="absolute right-0 bottom-full left-0 z-20 mb-1.5 flex flex-col gap-0.5 rounded-xl border border-border-outline bg-popover p-1.5 shadow-md"
+        >
+          {candidates.map((candidate, idx) => {
+            const first =
+              idx === 0 || candidates[idx - 1].kind !== candidate.kind;
+            return (
+              <React.Fragment key={candidate.key}>
+                {first ? (
+                  <div
+                    className={cn(
+                      "px-2 pt-1 pb-0.5 text-[10.5px] font-medium text-foreground-muted",
+                      idx > 0 && "mt-1 border-t border-border-outline/70 pt-1.5",
+                    )}
+                  >
+                    {candidate.kind === "agent"
+                      ? isZh
+                        ? "智能体 · 发送后交给它处理"
+                        : "Agents · sending hands the task over"
+                      : isZh
+                        ? "成员 · 会收到通知"
+                        : "Teammates · they get notified"}
+                  </div>
+                ) : null}
+                <UnstyledAction
+                  role="option"
+                  aria-selected={idx === active}
+                  data-testid={`task-comment-mention-${candidate.handle}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pick(candidate);
+                  }}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                    idx === active
+                      ? "bg-surface-hover text-foreground"
+                      : "text-foreground-secondary hover:bg-surface-hover/70",
+                  )}
+                >
+                  {candidate.kind === "agent" ? (
+                    <StatusDot
+                      tone={AGENT_TONE[candidate.agent.status] ?? "idle"}
+                      size="xs"
+                      className="shrink-0"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="flex size-4 shrink-0 items-center justify-center rounded-full bg-surface-hover text-[9px] font-semibold text-foreground-secondary"
+                    >
+                      {(candidate.member.name.trim()[0] ?? "?").toUpperCase()}
+                    </span>
+                  )}
+                  <span className="truncate font-medium text-foreground">
+                    {candidate.kind === "agent"
+                      ? candidate.agent.name
+                      : candidate.member.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
+                    @{candidate.handle}
+                  </span>
+                  {candidate.kind === "agent" && candidate.agent.status === "offline" ? (
+                    <Badge variant="secondary" size="sm" className="ml-auto shrink-0 px-1.5 text-[10px]">
+                      {isZh ? "离线" : "Offline"}
+                    </Badge>
+                  ) : null}
+                </UnstyledAction>
+              </React.Fragment>
+            );
+          })}
+        </div>
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <Input
+          size="sm"
+          value={value}
+          data-testid="task-comment-input"
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          onChange={(e) => {
+            onChange(e.target.value);
+            setActiveIndex(0);
+            track(e.currentTarget);
+          }}
+          onSelect={(e) => track(e.currentTarget)}
+          onKeyDown={onKeyDown}
+          onBlur={() => setDismissedAt(null)}
+          placeholder={hint}
+        />
+      </div>
+      <Button
+        type="button"
+        variant="default"
+        size="sm"
+        className="shrink-0 px-2.5"
+        disabled={busy || !value.trim()}
+        onClick={onSubmit}
+        aria-label={isZh ? "发送评论" : "Send comment"}
+      >
+        <Send size={13} />
+      </Button>
+    </div>
+  );
+}

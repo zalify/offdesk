@@ -133,7 +133,7 @@ everything in the clear, which is the trade you make for it being your hub.
 
 ## Reporting a vulnerability
 
-Email **security@offdesk.dev**. Include what you did, what happened, and what
+Email **security@offdesk.so**. Include what you did, what happened, and what
 you expected. Please do not open a public issue for anything exploitable.
 
 We will acknowledge your report and tell you whether we think it is a

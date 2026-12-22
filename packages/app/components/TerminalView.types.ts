@@ -9,6 +9,12 @@ export interface TerminalViewRef {
   // computed dims already match the live terminal. Used by mobile
   // auto-fit-on-entry; manual Fit clicks omit it so they always re-send.
   fitToContainer: (opts?: { skipIfUnchanged?: boolean }) => void;
+  /**
+   * The "Fit to Window" button: resize the PTY to the pane, and when the size
+   * already matches (so a resize would change nothing), reattach for a fresh
+   * snapshot so a garbled screen is repainted cleanly.
+   */
+  fitToWindow: () => void;
   scrollToBottom: () => void;
   focus: () => void;
   blur: () => void;

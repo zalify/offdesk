@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   extractBareFileName,
   extractClickableDirPath,
-  extractLocalMediaRefs,
   linkifyFilePathsInHtml,
   localFileMediaKind,
   renderSafeMarkdownHtml,
@@ -30,10 +29,6 @@ describe("directory paths in chat (OFF-188)", () => {
         `<a href="file://${BATCH5}${name}" class="odk-file-link" data-file-path="${BATCH5}${name}" data-file-media="image"><code>${name}</code></a>`,
       );
     }
-    expect(extractLocalMediaRefs(html)).toEqual([
-      { path: `${BATCH5}snowoutfit-phone.jpg`, kind: "image", machineId: null },
-      { path: `${BATCH5}snowoutfit-desktop.jpg`, kind: "image", machineId: null },
-    ]);
   });
 
   it("links a folder in prose and the last folder named wins for later names", () => {
@@ -88,7 +83,7 @@ describe("directory paths in chat (OFF-188)", () => {
     expect(extractClickableDirPath("/Users/me/repo/Makefile", { inCode: true })).toBeNull();
   });
 
-  it("turns local images into thumbnail links and tags media links", () => {
+  it("turns local images into file links and tags media links", () => {
     const html = render(
       "![首页截图](/Users/me/shots/home.png)\n\n![](file://f64fdd3d-5a11-4f04-82c7-8e8f7bc91212/Users/me/a.jpg)\n\n[录屏](file:///Users/me/rec.mp4) ![远程](https://example.com/x.png)",
     );
@@ -96,15 +91,6 @@ describe("directory paths in chat (OFF-188)", () => {
       '<a href="file:///Users/me/shots/home.png" class="odk-file-link" data-file-path="/Users/me/shots/home.png" data-file-media="image">首页截图</a>',
     );
     expect(html).toContain('<img src="https://example.com/x.png" alt="远程">');
-    expect(extractLocalMediaRefs(html)).toEqual([
-      { path: "/Users/me/shots/home.png", kind: "image", machineId: null },
-      {
-        path: "/Users/me/a.jpg",
-        kind: "image",
-        machineId: "f64fdd3d-5a11-4f04-82c7-8e8f7bc91212",
-      },
-      { path: "/Users/me/rec.mp4", kind: "video", machineId: null },
-    ]);
   });
 
   it("counts a markdown link to a folder as the folder for later names", () => {

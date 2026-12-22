@@ -16,9 +16,11 @@ import {
   setSharedQueryData,
 } from "@/lib/queryClient";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import { markTerminalThread } from "@/lib/terminalThreads";
 import { setAgentAvatarPref } from "@/lib/agentAvatarPrefs";
 import {
   assignLocalTaskRef,
+  createTerminal,
   destroyTerminal,
   getBootstrap,
   getDeviceId,
@@ -437,58 +439,92 @@ export function buildLiveItemsFromSnapshot(params: {
 
   // Keep non-archived Bots in the thread list when their primary terminal is
   // hibernated/waking/wake_failed (or while their machine is temporarily offline),
-  // so `taskRefStore.reconcile` never evicts an open sleeping Bot chat.
+  // AND preserve their secondary parallel sessions (`bot.sessions[]`) while their
+  // machine is offline/reconnecting, so `taskRefStore.reconcile` never evicts an
+  // open Bot chat and causes the UI to bounce to another session.
   // Do NOT resurrect an active Bot whose primary terminal was destroyed on an
   // online machine (`sleep_state === "active" && reachable === false && machine_online !== false`).
   for (const bot of bots ?? []) {
-    if (bot.archived_at || !bot.terminal_id) continue;
-    const existing = mergedById.get(bot.terminal_id);
-    if (existing) {
-      if (existing.agentKind === "terminal" && bot.engine) {
-        existing.agentKind = bot.engine;
-      }
-      continue;
-    }
-    const isSleeping =
-      Boolean(bot.sleep_state) && bot.sleep_state !== "active";
+    if (bot.archived_at) continue;
     const isMachineOffline = bot.machine_online === false;
-    if (!isSleeping && !isMachineOffline) {
-      continue;
+    if (bot.terminal_id) {
+      const existing = mergedById.get(bot.terminal_id);
+      if (existing) {
+        if (existing.agentKind === "terminal" && bot.engine) {
+          existing.agentKind = bot.engine;
+        }
+      } else {
+        const isSleeping =
+          Boolean(bot.sleep_state) && bot.sleep_state !== "active";
+        if (isSleeping || isMachineOffline) {
+          const prev = existingById?.get(bot.terminal_id);
+          const derivedBinding =
+            parseCloudTaskRefBinding(
+              taskRefByTerminalId.get(bot.terminal_id),
+              bot.terminal_id,
+            ) ?? prev?.cloudBinding;
+          const inferredEngine =
+            bot.engine ||
+            runAgentByTerminalId.get(bot.terminal_id) ||
+            (prev?.agentKind && prev.agentKind !== "terminal"
+              ? prev.agentKind
+              : "terminal");
+          mergedById.set(bot.terminal_id, {
+            id: bot.terminal_id,
+            title:
+              customTitleById.get(bot.terminal_id) ||
+              runLabelByTerminalId.get(bot.terminal_id) ||
+              bot.name ||
+              bot.cwd ||
+              "Bot",
+            cwd: bot.cwd || "~",
+            machineId: bot.machine_id,
+            agentKind: inferredEngine,
+            status: bot.sleep_state === "waking" ? "in-progress" : "not-started",
+            createdAt: bot.created_at ?? 0,
+            spaceId:
+              bot.space_id ??
+              termSpaceById.get(bot.terminal_id) ??
+              prev?.spaceId ??
+              null,
+            groupId:
+              termGroupById.get(bot.terminal_id) ?? prev?.groupId ?? null,
+            ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
+          });
+        }
+      }
     }
-    const prev = existingById?.get(bot.terminal_id);
-    const derivedBinding =
-      parseCloudTaskRefBinding(
-        taskRefByTerminalId.get(bot.terminal_id),
-        bot.terminal_id,
-      ) ?? prev?.cloudBinding;
-    const inferredEngine =
-      bot.engine ||
-      runAgentByTerminalId.get(bot.terminal_id) ||
-      (prev?.agentKind && prev.agentKind !== "terminal"
-        ? prev.agentKind
-        : "terminal");
-    mergedById.set(bot.terminal_id, {
-      id: bot.terminal_id,
-      title:
-        customTitleById.get(bot.terminal_id) ||
-        runLabelByTerminalId.get(bot.terminal_id) ||
-        bot.name ||
-        bot.cwd ||
-        "Bot",
-      cwd: bot.cwd || "~",
-      machineId: bot.machine_id,
-      agentKind: inferredEngine,
-      status: bot.sleep_state === "waking" ? "in-progress" : "not-started",
-      createdAt: bot.created_at ?? 0,
-      spaceId:
-        bot.space_id ??
-        termSpaceById.get(bot.terminal_id) ??
-        prev?.spaceId ??
-        null,
-      groupId:
-        termGroupById.get(bot.terminal_id) ?? prev?.groupId ?? null,
-      ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
-    });
+
+    if (isMachineOffline) {
+      for (const link of bot.sessions ?? []) {
+        const sid = link.terminal_id;
+        if (!sid || mergedById.has(sid)) continue;
+        const prev = existingById?.get(sid);
+        if (!prev) continue;
+        mergedById.set(sid, {
+          id: sid,
+          title:
+            customTitleById.get(sid) ||
+            runLabelByTerminalId.get(sid) ||
+            bot.name ||
+            bot.cwd ||
+            "Bot",
+          cwd: bot.cwd || "~",
+          machineId: bot.machine_id,
+          agentKind:
+            bot.engine ||
+            runAgentByTerminalId.get(sid) ||
+            (prev.agentKind && prev.agentKind !== "terminal"
+              ? prev.agentKind
+              : "terminal"),
+          status: "not-started",
+          createdAt: link.created_at || bot.created_at || 0,
+          spaceId: bot.space_id ?? prev.spaceId ?? null,
+          groupId: termGroupById.get(sid) ?? prev.groupId ?? null,
+          ...(prev.cloudBinding ? { cloudBinding: prev.cloudBinding } : null),
+        });
+      }
+    }
   }
 
   const liveItems = Array.from(mergedById.values());
@@ -501,10 +537,97 @@ export function buildLiveItemsFromSnapshot(params: {
   return { liveItems, lastActivityByTerminalId };
 }
 
+export interface ProtectedSessionEntry {
+  record: LocalAgentTaskRecord;
+  botId?: string;
+  link?: { terminal_id: string; task_ref: string | null; created_at: number };
+  expiresAt: number;
+}
+
+const PROTECTED_SESSION_TTL_MS = 20_000;
+
+/**
+ * Merge recently created sessions (within their grace TTL) into a Hub-reconciled
+ * thread list so a slightly-behind snapshot never evicts a thread created via
+ * `+ New` / `New Chat` / branch / engine switch and bounces the user back to an
+ * earlier session. Also preserves the currently open `activeThreadId` when a
+ * snapshot arrives transiently empty while machines are reconnecting.
+ */
+export function mergeProtectedThreadsIntoReconciled(params: {
+  reconciled: readonly LocalAgentTaskRecord[];
+  protectedEntries: ReadonlyMap<string, ProtectedSessionEntry>;
+  existingById: ReadonlyMap<string, LocalAgentTaskRecord>;
+  activeThreadId?: string | null;
+  transientEmptySnapshot?: boolean;
+  nowMs?: number;
+}): LocalAgentTaskRecord[] {
+  const nowMs = params.nowMs ?? Date.now();
+  const seen = new Set(params.reconciled.map((r) => r.id));
+  const out = [...params.reconciled];
+
+  for (const entry of params.protectedEntries.values()) {
+    if (entry.expiresAt <= nowMs) continue;
+    if (!seen.has(entry.record.id)) {
+      seen.add(entry.record.id);
+      out.push(entry.record);
+    }
+  }
+
+  if (
+    params.transientEmptySnapshot &&
+    params.activeThreadId &&
+    !seen.has(params.activeThreadId)
+  ) {
+    const activeExisting = params.existingById.get(params.activeThreadId);
+    if (activeExisting) {
+      seen.add(activeExisting.id);
+      out.push(activeExisting);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Preserve newly attached `bot.sessions` links within their grace window when a
+ * behind `listTerminalBots` response arrives before the attachment is visible.
+ */
+export function mergeProtectedBotSessions(
+  bots: readonly TerminalBot[],
+  protectedEntries: ReadonlyMap<string, ProtectedSessionEntry>,
+  nowMs = Date.now(),
+): TerminalBot[] {
+  const byBot = new Map<
+    string,
+    Array<{ terminal_id: string; task_ref: string | null; created_at: number }>
+  >();
+  for (const entry of protectedEntries.values()) {
+    if (entry.expiresAt <= nowMs || !entry.botId || !entry.link) continue;
+    const list = byBot.get(entry.botId) ?? [];
+    list.push(entry.link);
+    byBot.set(entry.botId, list);
+  }
+  if (byBot.size === 0) return [...bots];
+  return bots.map((bot) => {
+    const extra = byBot.get(bot.id);
+    if (!extra || extra.length === 0) return bot;
+    const existingIds = new Set(
+      (bot.sessions ?? []).map((s) => s.terminal_id),
+    );
+    const missing = extra.filter((l) => !existingIds.has(l.terminal_id));
+    if (missing.length === 0) return bot;
+    return {
+      ...bot,
+      sessions: [...missing, ...(bot.sessions ?? [])],
+    };
+  });
+}
+
 export interface UsePrecisionHubStateOptions {
   taskRefStore: LocalTaskRefStore;
   seedIfEmpty: boolean;
   isZh: boolean;
+  activeThreadId?: string | null;
   setActiveThreadId: (id: string | null) => void;
 }
 
@@ -641,8 +764,14 @@ export function usePrecisionHubState({
   taskRefStore,
   seedIfEmpty,
   isZh,
+  activeThreadId = null,
   setActiveThreadId,
 }: UsePrecisionHubStateOptions) {
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
+  const protectedSessionsRef = useRef<Map<string, ProtectedSessionEntry>>(
+    new Map(),
+  );
   // Server state lives in TanStack Query (odkQueryClient) with structural sharing
   const hubSnapshotQuery = useQuery<BrowserStateSnapshot | null>(
     {
@@ -726,6 +855,30 @@ export function usePrecisionHubState({
   const hubBotAsks = hubBotAsksQuery.data ?? EMPTY_BOT_ASKS;
 
   const sessionMutationSeqRef = useRef(0);
+  const protectSessionRecord = useCallback(
+    (
+      record: LocalAgentTaskRecord,
+      botAttachment?: {
+        botId: string;
+        link: { terminal_id: string; task_ref: string | null; created_at: number };
+      },
+    ) => {
+      sessionMutationSeqRef.current += 1;
+      const now = Date.now();
+      for (const [id, entry] of protectedSessionsRef.current.entries()) {
+        if (entry.expiresAt <= now) {
+          protectedSessionsRef.current.delete(id);
+        }
+      }
+      protectedSessionsRef.current.set(record.id, {
+        record,
+        botId: botAttachment?.botId,
+        link: botAttachment?.link,
+        expiresAt: now + PROTECTED_SESSION_TTL_MS,
+      });
+    },
+    [],
+  );
   const setHubSnapshot = useCallback(
     (
       next:
@@ -887,58 +1040,94 @@ export function usePrecisionHubState({
             }
           }
 
-          const nowMs = Date.now();
-          const reconciled: LocalAgentTaskRecord[] = [];
-          for (const item of liveItems) {
-            const hubRec = refBySession.get(item.id);
-            const fallbackExisting = existingById.get(item.id);
-            const resolvedRef =
-              hubRec && isOdkRef(hubRec.local_ref)
-                ? hubRec.local_ref
-                : fallbackExisting && isOdkRef(fallbackExisting.ref)
-                  ? fallbackExisting.ref
-                  : null;
-            if (!resolvedRef) continue;
-            const createdAt =
-              hubRec?.created_at ||
-              fallbackExisting?.createdAt ||
-              item.createdAt ||
-              nowMs;
-            const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
-            const freshestActivity =
-              liveActivity > 0
-                ? liveActivity
-                : Math.max(
-                    fallbackExisting?.updatedAt ?? 0,
-                    hubRec?.updated_at ?? 0,
-                    createdAt,
-                  );
-            const resolvedCloudBinding =
-              hubRec?.promoted_cloud_ref && hubRec?.promoted_list_id
-                ? {
-                    cloudRef: hubRec.promoted_cloud_ref,
-                    listKey: hubRec.promoted_list_id,
-                    taskId: item.id,
-                  }
-                : item.cloudBinding;
-            reconciled.push({
-              id: item.id,
-              ref: resolvedRef,
-              title: item.title || hubRec?.title || fallbackExisting?.title || "",
-              cwd: item.cwd,
-              machineId: item.machineId,
-              agentKind: item.agentKind,
-              status: readLocalTaskStatusOverride(item.id) ?? item.status,
-              createdAt,
-              updatedAt: freshestActivity || nowMs,
-              spaceId: item.spaceId,
-              groupId: item.groupId,
-              ...(resolvedCloudBinding
-                ? { cloudBinding: resolvedCloudBinding }
-                : null),
+          // Re-check mutation sequence AFTER async `assignLocalTaskRef` calls:
+          // if the user created/renamed/switched a session while refs were being
+          // assigned, do NOT clobber `taskRefStore` with pre-mutation data.
+          if (sessionMutationSeqRef.current !== sessionSeqAtStart) {
+            syncPendingRef.current = true;
+          } else {
+            const nowMs = Date.now();
+            const reconciled: LocalAgentTaskRecord[] = [];
+            for (const item of liveItems) {
+              const hubRec = refBySession.get(item.id);
+              const fallbackExisting = existingById.get(item.id);
+              const resolvedRef =
+                hubRec && isOdkRef(hubRec.local_ref)
+                  ? hubRec.local_ref
+                  : fallbackExisting && isOdkRef(fallbackExisting.ref)
+                    ? fallbackExisting.ref
+                    : taskRefStore.allocate({
+                        sessionId: item.id,
+                        title: item.title || "",
+                        cwd: item.cwd,
+                        machineId: item.machineId,
+                        agentKind: item.agentKind,
+                        status: item.status,
+                      }).ref;
+              const createdAt =
+                hubRec?.created_at ||
+                fallbackExisting?.createdAt ||
+                item.createdAt ||
+                nowMs;
+              const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
+              const freshestActivity =
+                liveActivity > 0
+                  ? liveActivity
+                  : Math.max(
+                      fallbackExisting?.updatedAt ?? 0,
+                      hubRec?.updated_at ?? 0,
+                      createdAt,
+                    );
+              const resolvedCloudBinding =
+                hubRec?.promoted_cloud_ref && hubRec?.promoted_list_id
+                  ? {
+                      cloudRef: hubRec.promoted_cloud_ref,
+                      listKey: hubRec.promoted_list_id,
+                      taskId: item.id,
+                    }
+                  : item.cloudBinding;
+              reconciled.push({
+                id: item.id,
+                ref: resolvedRef,
+                title: item.title || hubRec?.title || fallbackExisting?.title || "",
+                cwd: item.cwd,
+                machineId: item.machineId,
+                agentKind: item.agentKind,
+                status: readLocalTaskStatusOverride(item.id) ?? item.status,
+                createdAt,
+                updatedAt: freshestActivity || nowMs,
+                spaceId: item.spaceId,
+                groupId: item.groupId,
+                ...(resolvedCloudBinding
+                  ? { cloudBinding: resolvedCloudBinding }
+                  : null),
+              });
+            }
+            const transientEmptySnapshot =
+              reconciled.length === 0 &&
+              existingById.size > 0 &&
+              (snapshot.machines.length === 0 ||
+                snapshot.machines.every(
+                  (m) => !(m as { online?: boolean }).online,
+                ));
+            const finalReconciled = mergeProtectedThreadsIntoReconciled({
+              reconciled,
+              protectedEntries: protectedSessionsRef.current,
+              existingById,
+              activeThreadId: activeThreadIdRef.current,
+              transientEmptySnapshot,
+              nowMs,
             });
+            // Clear protected records once confirmed in Hub's reconciled list
+            const hubConfirmedIds = new Set(reconciled.map((r) => r.id));
+            for (const id of hubConfirmedIds) {
+              const entry = protectedSessionsRef.current.get(id);
+              if (entry && !entry.botId) {
+                protectedSessionsRef.current.delete(id);
+              }
+            }
+            taskRefStore.reconcile(finalReconciled);
           }
-          taskRefStore.reconcile(reconciled);
         } else if (liveItems.length > 0) {
           // Fallback for older Hubs without /api/local-task-refs: deterministic order across devices
           const nowMs = Date.now();
@@ -969,7 +1158,15 @@ export function usePrecisionHubState({
               };
             },
           );
-          taskRefStore.reconcile(fallback);
+          taskRefStore.reconcile(
+            mergeProtectedThreadsIntoReconciled({
+              reconciled: fallback,
+              protectedEntries: protectedSessionsRef.current,
+              existingById,
+              activeThreadId: activeThreadIdRef.current,
+              nowMs,
+            }),
+          );
         }
       }
 
@@ -979,10 +1176,29 @@ export function usePrecisionHubState({
       if (drafts !== null && Array.isArray(drafts)) {
         setHubDrafts(drafts);
       }
-      if (bots !== null && Array.isArray(bots) && !sessionStateMutatedInFlight) {
+      if (
+        bots !== null &&
+        Array.isArray(bots) &&
+        sessionMutationSeqRef.current === sessionSeqAtStart
+      ) {
+        const liveBots = bots.filter((b) => !b.archived_at);
+        const nowMs = Date.now();
+        // Clear protected bot-session entries once Hub confirms the link
+        for (const bot of liveBots) {
+          for (const link of bot.sessions ?? []) {
+            const entry = protectedSessionsRef.current.get(link.terminal_id);
+            if (entry && entry.botId === bot.id) {
+              protectedSessionsRef.current.delete(link.terminal_id);
+            }
+          }
+        }
         setSharedQueryData<TerminalBot[]>(
           odkQueryKeys.hubBots(),
-          bots.filter((b) => !b.archived_at),
+          mergeProtectedBotSessions(
+            liveBots,
+            protectedSessionsRef.current,
+            nowMs,
+          ),
           EMPTY_BOTS,
         );
       }
@@ -1123,6 +1339,8 @@ export function usePrecisionHubState({
         clearThreadTranscript: (threadId: string) => void;
       },
     ) => {
+      sessionMutationSeqRef.current += 1;
+      protectedSessionsRef.current.delete(record.id);
       taskRefStore.remove(record.id);
       removeLocalAgentSession(record.id);
       options.clearThreadTranscript(record.id);
@@ -1383,7 +1601,8 @@ export function usePrecisionHubState({
         payload.cwd.split("/").filter(Boolean).pop() ||
         payload.engine;
 
-      if (!taskRefStore.getBySessionId(term.id)) {
+      const allocated =
+        taskRefStore.getBySessionId(term.id) ??
         taskRefStore.allocate({
           sessionId: term.id,
           title,
@@ -1392,7 +1611,7 @@ export function usePrecisionHubState({
           agentKind: payload.engine || "terminal",
           status: "in-progress",
         });
-      }
+      protectSessionRecord(allocated);
 
       setHubSnapshot((prev) =>
         prev
@@ -1452,12 +1671,58 @@ export function usePrecisionHubState({
     [setActiveThreadId, syncFromRealHub, taskRefStore],
   );
 
+  /** OFF-194: a plain shell terminal (no agent) opened as a new conversation. */
+  const launchNewTerminal = useCallback(
+    async (input: { machineId: string; cwd: string }) => {
+      const deviceId = getDeviceId();
+      try {
+        await requestControl(input.machineId, deviceId);
+      } catch {
+        // Best-effort: Hub may already grant control lease to this device
+      }
+      const term = await createTerminal(input.machineId, input.cwd, deviceId);
+      const allocated =
+        taskRefStore.getBySessionId(term.id) ??
+        taskRefStore.allocate({
+          sessionId: term.id,
+          title:
+            term.title ||
+            (term.cwd || input.cwd).split("/").filter(Boolean).pop() ||
+            "Terminal",
+          cwd: term.cwd || input.cwd,
+          machineId: term.machine_id || input.machineId,
+          agentKind: "terminal",
+          status: "in-progress",
+        });
+      protectSessionRecord(allocated);
+      setHubSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              terminals: [
+                term,
+                ...(prev.terminals ?? []).filter((t) => t.id !== term.id),
+              ],
+            }
+          : prev,
+      );
+      // A new shell starts at the Hub default size; size it to its pane once painted
+      useOdkUiStore.getState().requestFitOnOpen(term.id);
+      // It opens as its terminal, on every device (the mark shows at once)
+      void markTerminalThread(term.id).catch(() => {});
+      setActiveThreadId(term.id);
+    },
+    [protectSessionRecord, setActiveThreadId, setHubSnapshot, taskRefStore],
+  );
+
   const startAgentSession = useCallback(
     async (
       agent: PrecisionAgentMember,
       options?: {
         title?: string;
         taskRef?: string;
+        /** What links the run to its task, when it isn't `taskRef` (`todo:<id>` for a local task). */
+        externalRef?: string;
         initialPrompt?: string;
         fallbackMachineId?: string;
         fallbackCwd?: string;
@@ -1491,7 +1756,9 @@ export function usePrecisionHubState({
           ? `${options.taskRef} · ${agent.name}`
           : `${agent.name} · ${isZh ? "新对话" : "New chat"}`);
       const label = sanitizeAgentStartLabel(rawLabel) ?? agent.name;
-      const externalRef = sanitizeAgentStartLabel(options?.taskRef);
+      const externalRef = sanitizeAgentStartLabel(
+        options?.externalRef ?? options?.taskRef,
+      );
 
       let initialPrompt: string | undefined;
       const userPrompt = options?.initialPrompt?.trim() ?? "";
@@ -1579,6 +1846,8 @@ export function usePrecisionHubState({
       if (taskCloudBinding) {
         taskRefStore.promoteToCloud(record.ref, taskCloudBinding);
       }
+
+      protectSessionRecord(record, { botId: agent.id, link });
 
       setHubSnapshot((prev) =>
         prev
@@ -1681,6 +1950,7 @@ export function usePrecisionHubState({
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
+    protectSessionRecord,
     renameThread,
     deleteThread,
     selectAgent,
@@ -1689,6 +1959,7 @@ export function usePrecisionHubState({
     archiveAgent,
     updateAgent,
     launchNewChat,
+    launchNewTerminal,
     startAgentSession,
     handoffThreadToAgent,
   };

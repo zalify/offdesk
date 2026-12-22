@@ -47,16 +47,6 @@ pub fn detect_install_mode(exe: &Path) -> InstallMode {
     InstallMode::StandaloneBinary(exe.to_path_buf())
 }
 
-pub fn platform_target() -> Result<&'static str, String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok("darwin-arm64"),
-        ("macos", "x86_64") => Ok("darwin-x64"),
-        ("linux", "aarch64") => Ok("linux-arm64"),
-        ("linux", "x86_64") => Ok("linux-x64"),
-        (os, arch) => Err(format!("unsupported platform for remote upgrade: {os}/{arch}")),
-    }
-}
-
 pub fn spawn_upgrade(
     request_id: String,
     target_version: String,
@@ -233,8 +223,7 @@ async fn upgrade_standalone_binary(
     request_id: &str,
     send_tx: &mpsc::Sender<OutboundHubMessage>,
 ) -> Result<(), String> {
-    let target = platform_target()?;
-    let asset = format!("offdesk-node-{target}");
+    let asset = offdesk_protocol::release::asset("offdesk-node")?;
     let bytes = download_release_asset(client, version, &asset).await?;
 
     emit_progress(
@@ -259,8 +248,7 @@ async fn upgrade_standalone_binary(
             .map_err(|e| format!("failed to chmod new binary: {e}"))?;
     }
 
-    tokio::fs::rename(&tmp_path, bin_path)
-        .await
+    offdesk_protocol::release::replace_binary(&tmp_path, bin_path)
         .map_err(|e| format!("failed to replace binary: {e}"))?;
     Ok(())
 }
@@ -293,6 +281,8 @@ async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<bytes::By
 }
 
 fn trigger_service_restart() {
+    #[cfg(windows)]
+    offdesk_protocol::service::restart_later(&[crate::service::SERVICE_NAME]);
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("sh")

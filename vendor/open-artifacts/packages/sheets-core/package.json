@@ -1,0 +1,22 @@
+{
+  "name": "@openartifactsai/sheets-core",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "The Sheets type's model, free of DOM and React: the workbook engine's requests and answers, the page and server protocol, A1 addresses, the agent's reads and edits worked out into engine operations, charts and widgets, version history, xlsx export and the view context.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./cells": "./src/agent/cells.ts",
+    "./clock": "./src/agent/clock.ts",
+    "./person-ids": "./src/agent/person-ids.ts",
+    "./stock-charts": "./src/agent/stock-charts.ts"
+  },
+  "dependencies": {
+    "@openartifactsai/runtime": "0.34.0",
+    "@openartifactsai/wasm-sheets": "0.34.0",
+    "acorn": "8.19.0",
+    "acorn-jsx": "5.3.2"
+  },
+  "license": "Apache-2.0"
+}

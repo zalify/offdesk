@@ -7,9 +7,10 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ArrowLeft, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
+import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, Pin, X } from "lucide-react";
 import type {
   BotSleepState,
+  CloudTaskItem,
   LocalAgentTaskRecord,
   LocalAgentTaskStatus,
   SpaceInfo,
@@ -43,15 +44,18 @@ import {
   collectAgentThreads,
 } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
+import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
 import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
   Badge,
   Button,
   IconButton,
+  StatusDot,
   Tabs,
   TabsList,
   TabsTab,
+  UnstyledAction,
 } from "@/components/odk-ui";
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
@@ -140,6 +144,39 @@ export const PRECISION_STAGE_TABS: readonly {
   { id: "files", labelKey: "stage.files" },
   { id: "terminal", labelKey: "stage.terminal" },
 ] as const;
+
+/**
+ * The conversation stage's Artifacts / Task / Files panels aren't tied to the conversation
+ * yet, so the tab bar hides them: it always offers Profile (when there's an AI member) and
+ * Terminal. Task and Files still open from links in the chat (a task ref, a file path); while
+ * one of them is showing, its tab is listed so you can see where you are.
+ */
+const LINK_OPENED_STAGE_TABS: ReadonlySet<PrecisionStageTab> = new Set([
+  "task",
+  "files",
+]);
+
+/** The tab the stage actually shows: hidden panels (Artifacts, Canvas) fall back to Profile or Terminal. */
+export function effectiveStageTab(
+  tab: PrecisionStageTab,
+  hasProfile: boolean,
+): PrecisionStageTab {
+  if (tab === "agent") return hasProfile ? "agent" : "terminal";
+  if (tab === "doc" || tab === "canvas") return hasProfile ? "agent" : "terminal";
+  return tab;
+}
+
+/** Tabs listed in the stage's tab bar, in order, for the tab it shows. */
+export function visibleStageTabs(
+  shown: PrecisionStageTab,
+  hasProfile: boolean,
+): PrecisionStageTab[] {
+  const tabs: PrecisionStageTab[] = [];
+  if (hasProfile) tabs.push("agent");
+  if (LINK_OPENED_STAGE_TABS.has(shown)) tabs.push(shown);
+  tabs.push("terminal");
+  return tabs;
+}
 
 export function createPrecisionShellState(
   initial?: Partial<PrecisionDesktopShellState>,
@@ -230,6 +267,11 @@ export function matchPrecisionGlobalShortcut(
 
   const key = event.key.toLowerCase();
   if (key === "k") return "command-palette";
+  // ⌘F / Ctrl+F searches too; Ctrl+F stays the terminal's (forward a character)
+  if (key === "f") {
+    if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
+    return "command-palette";
+  }
   if (key === "n") {
     if (usesCtrl && isTerminalKeyboardTarget(event.target)) return null;
     return "new-chat";
@@ -313,6 +355,7 @@ export function formatRelayStatusLabel(
 import {
   groupThreadsByProject,
   resolveActiveThread,
+  resolveStableActiveThread,
   resolveThreadAgent,
   SIDEBAR_THREAD_VIEW_STORAGE_KEY,
   sortActiveThreads,
@@ -356,6 +399,8 @@ export function resolveScopedActiveThread(
 }
 
 export interface PrecisionDesktopShellProps {
+  /** Synced Cloud tasks of every list, for the ⌘K / ⌘F search palette. */
+  paletteTasks?: readonly CloudTaskItem[];
   /** Controlled active nav item; omit for uncontrolled internal state. */
   activeNav?: PrecisionPrimaryView;
   defaultNav?: PrecisionPrimaryView;
@@ -373,6 +418,8 @@ export interface PrecisionDesktopShellProps {
   /** Controlled active thread id or ODK ref. */
   activeThreadId?: string | null;
   defaultThreadId?: string | null;
+  /** Optional controlled pinned thread IDs (defaults to `useOdkUiStore`). */
+  pinnedThreadIds?: readonly string[];
   onSelectThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user deletes a conversation from the sidebar context menu. */
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
@@ -380,6 +427,8 @@ export interface PrecisionDesktopShellProps {
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
   onNewChat?: () => void;
+  /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
+  onNewTerminal?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
   onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
@@ -444,6 +493,9 @@ export interface PrecisionDesktopShellProps {
   renderAgentWorkspace?: (ctx: {
     agent: PrecisionAgentMember;
     initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+    /** "column": the narrow thread feed kept beside an open thread. */
+    layout?: "page" | "column";
+    selectedThreadId?: string | null;
     onOpenThread: (record: LocalAgentTaskRecord) => void;
     onEnterThreadMode: () => void;
   }) => ReactNode;
@@ -516,10 +568,12 @@ export function PrecisionDesktopShell({
   defaultStageOpen = false,
   activeThreadId: controlledThreadId,
   defaultThreadId = null,
+  pinnedThreadIds: controlledPinnedThreadIds,
   onSelectThread,
   onDeleteThread,
   onRenameThread,
   onNewChat,
+  onNewTerminal,
   onNewChatInCwd,
   onNewTask,
   onNewMemo,
@@ -564,6 +618,7 @@ export function PrecisionDesktopShell({
   accent = DEFAULT_ACCENT_PRESET,
   onSelectAccent,
   onOpenCommandPalette,
+  paletteTasks,
   renderChat,
   renderCanvas,
   renderTaskDoc,
@@ -691,9 +746,12 @@ export function PrecisionDesktopShell({
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
+  const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const pinnedThreadIds = controlledPinnedThreadIds ?? storePinnedThreadIds;
+  const unpinThread = useOdkUiStore((s) => s.unpinThread);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
-  >("workspace");
+  >("thread");
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     ORG_OVERVIEW_SCOPE_ID,
   );
@@ -744,6 +802,17 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
+  const pinnedThreads = useMemo(() => {
+    if (pinnedThreadIds.length === 0) return [];
+    const byId = new Map(sortedThreads.map((t) => [t.id, t] as const));
+    const list: LocalAgentTaskRecord[] = [];
+    for (const id of pinnedThreadIds) {
+      const rec = byId.get(id);
+      if (rec) list.push(rec);
+    }
+    return list;
+  }, [pinnedThreadIds, sortedThreads]);
+
   const agentByTerminalId = useMemo(() => {
     const map = new Map<string, PrecisionAgentMember>();
     for (const a of agents) {
@@ -779,15 +848,28 @@ export function PrecisionDesktopShell({
     [agents, selectedAgentId],
   );
 
+  const lastResolvedActiveThreadRef = useRef<LocalAgentTaskRecord | null>(null);
   const activeThread = useMemo(() => {
-    if (activeNav === "bots" && agentViewMode === "thread" && selectedAgentRecord) {
-      return resolveScopedActiveThread(
-        sortedThreads,
-        activeThreadId,
-        selectedAgentRecord,
-      );
+    const scopeThreads =
+      activeNav === "bots" && agentViewMode === "thread" && selectedAgentRecord
+        ? collectAgentThreads(selectedAgentRecord, sortedThreads)
+        : undefined;
+    const resolved = resolveStableActiveThread({
+      threads: sortedThreads,
+      activeThreadId,
+      lastResolvedThread: lastResolvedActiveThreadRef.current,
+      scopeThreads,
+    });
+    if (
+      resolved &&
+      activeThreadId &&
+      (resolved.id === activeThreadId || resolved.ref === activeThreadId)
+    ) {
+      lastResolvedActiveThreadRef.current = resolved;
+    } else if (!activeThreadId) {
+      lastResolvedActiveThreadRef.current = resolved;
     }
-    return resolveActiveThread(sortedThreads, activeThreadId);
+    return resolved;
   }, [
     activeNav,
     activeThreadId,
@@ -796,16 +878,43 @@ export function PrecisionDesktopShell({
     sortedThreads,
   ]);
 
+  // Keep selectedAgentId aligned with the owner of an explicitly opened thread
+  // when in agent thread view so breadcrumb and scoped fallback never diverge.
+  useEffect(() => {
+    if (activeNav !== "bots" || agentViewMode !== "thread" || !activeThread) {
+      return;
+    }
+    const owner = agentByTerminalId.get(activeThread.id);
+    if (owner && owner.id !== selectedAgentId) {
+      setSelectedAgentId(owner.id);
+    }
+  }, [
+    activeNav,
+    activeThread,
+    agentByTerminalId,
+    agentViewMode,
+    selectedAgentId,
+    setSelectedAgentId,
+  ]);
+
   const activeAgent = useMemo(
     () =>
       resolveThreadAgent(activeThread, agentByTerminalId, agents, selectedAgentId),
     [activeThread, agentByTerminalId, agents, selectedAgentId],
   );
+  const hasStageProfile = Boolean(activeAgent && renderAgentDossier);
+  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile);
 
   const workspaceAgent = useMemo(() => {
     if (selectedAgentRecord) return selectedAgentRecord;
     return activeAgent ?? agents[0] ?? null;
   }, [activeAgent, agents, selectedAgentRecord]);
+
+  const workspaceAgentThreads = useMemo(
+    () =>
+      workspaceAgent ? collectAgentThreads(workspaceAgent, sortedThreads) : [],
+    [sortedThreads, workspaceAgent],
+  );
 
   // In thread view, the breadcrumb must always name the actual owner of
   // `activeThread` so a stale `selectedAgentId` never renders `← Agent A / Agent B's chat`.
@@ -843,7 +952,20 @@ export function PrecisionDesktopShell({
         if (target) {
           setSelectedAgentId(target.id);
           setAgentWorkspaceInitialTab("sessions");
-          setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+          const matched = collectAgentThreads(target, sortedThreads)[0] ?? null;
+          if (matched) {
+            setAgentViewMode("thread");
+            if (controlledThreadId === undefined) {
+              setInternalState((prev) => ({
+                ...prev,
+                activeNav: "bots",
+                activeThreadId: matched.id,
+              }));
+            }
+            onSelectThread?.(matched);
+          } else {
+            setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+          }
         } else {
           setAgentViewMode("office");
         }
@@ -853,10 +975,13 @@ export function PrecisionDesktopShell({
       activeAgent,
       agents,
       controlledNav,
+      controlledThreadId,
       onSelectNav,
+      onSelectThread,
       renderAgentWorkspace,
       selectedAgentId,
       setSelectedAgentId,
+      sortedThreads,
     ],
   );
 
@@ -865,6 +990,8 @@ export function PrecisionDesktopShell({
       const action = matchPrecisionGlobalShortcut(e);
       if (!action) return;
       if (action === "command-palette") {
+        // An editor with its own find (⌘F) already took the key
+        if (e.defaultPrevented) return;
         e.preventDefault();
         if (onOpenCommandPalette) {
           onOpenCommandPalette();
@@ -914,6 +1041,10 @@ export function PrecisionDesktopShell({
 
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
+      const owner = agentByTerminalId.get(record.id);
+      if (owner) {
+        setSelectedAgentId(owner.id);
+      }
       if (controlledThreadId === undefined || controlledNav === undefined) {
         setInternalState((prev) => selectPrecisionThread(prev, record.id));
       }
@@ -922,7 +1053,14 @@ export function PrecisionDesktopShell({
       }
       onSelectThread?.(record);
     },
-    [controlledNav, controlledThreadId, onSelectNav, onSelectThread],
+    [
+      agentByTerminalId,
+      controlledNav,
+      controlledThreadId,
+      onSelectNav,
+      onSelectThread,
+      setSelectedAgentId,
+    ],
   );
 
   const handleOpenThreadById = useCallback(
@@ -954,6 +1092,9 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
+      // Clicking an Agent jumps straight into its most recent conversation
+      // (with its thread feed column alongside on wide screens). Only fall
+      // back to the Agent workspace landing screen when it has no threads yet.
       const matched = collectAgentThreads(agent, sortedThreads)[0] ?? null;
       if (matched) {
         setAgentViewMode("thread");
@@ -1040,6 +1181,36 @@ export function PrecisionDesktopShell({
     [agentByTerminalId, controlledThreadId, onSelectThread, setSelectedAgentId],
   );
 
+  const handleOpenPinnedThread = useCallback(
+    (record: LocalAgentTaskRecord) => {
+      const owner = agentByTerminalId.get(record.id);
+      if (owner) {
+        setSelectedAgentId(owner.id);
+        setAgentViewMode("thread");
+        if (controlledNav === undefined) {
+          setInternalState((prev) => ({
+            ...prev,
+            activeNav: "bots",
+            activeThreadId: record.id,
+          }));
+        } else {
+          onSelectNav?.("bots");
+        }
+        onSelectThread?.(record);
+      } else {
+        handleSelectThread(record);
+      }
+    },
+    [
+      agentByTerminalId,
+      controlledNav,
+      handleSelectThread,
+      onSelectNav,
+      onSelectThread,
+      setSelectedAgentId,
+    ],
+  );
+
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       if (onDeleteThread) {
@@ -1054,11 +1225,18 @@ export function PrecisionDesktopShell({
   const relayLabel = formatRelayStatusLabel(relay, t);
   const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
+  // A thread opened from an Agent's page keeps the Agent's thread feed beside it
+  // (wide windows, no stage open); narrow windows show the thread alone.
+  const showAgentFeedColumn =
+    activeNav === "bots" &&
+    agentViewMode === "thread" &&
+    Boolean(renderAgentWorkspace) &&
+    !stageOpen;
   const tauriDesktop = isTauri() && !isTauriMobile();
   const isMacTauri = tauriDesktop && detectOS() === "macos";
 
   const renderStageContent = () => {
-    switch (activeStageTab) {
+    switch (shownStageTab) {
       case "agent":
         return activeAgent && renderAgentDossier ? (
           renderAgentDossier({ agent: activeAgent, activeThread })
@@ -1115,7 +1293,7 @@ export function PrecisionDesktopShell({
       )}
       data-testid="precision-desktop-shell"
       data-active-nav={activeNav}
-      data-active-stage={activeStageTab}
+      data-active-stage={shownStageTab}
     >
       <PrecisionSidebar
         tauriDesktop={tauriDesktop}
@@ -1161,6 +1339,7 @@ export function PrecisionDesktopShell({
         onNewAgent={onNewAgent}
         onArchiveAgent={onArchiveAgent}
         onNewChat={onNewChat}
+        onNewTerminal={onNewTerminal}
         onNewChatInCwd={onNewChatInCwd}
         onNewTask={onNewTask}
         onNewMemo={onNewMemo}
@@ -1186,10 +1365,91 @@ export function PrecisionDesktopShell({
 
       {/* Rounded Main Panel (Coss UI surface elevation: distinct from recessed sidebar) */}
       <main
-        className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
+        className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
-        {activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
+        {pinnedThreads.length > 0 ? (
+          <div
+            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/80 bg-surface/90 px-3 py-1.5"
+            data-testid="precision-pinned-threads-bar"
+            style={noDragRegionStyle}
+          >
+            <Pin
+              size={12}
+              strokeWidth={1.9}
+              className="shrink-0 text-foreground-muted"
+              aria-hidden="true"
+            />
+            {pinnedThreads.map((rec) => {
+              const isCurrent =
+                (activeNav === "chat" ||
+                  (activeNav === "bots" && agentViewMode === "thread")) &&
+                activeThread?.id === rec.id;
+              const owner = agentByTerminalId.get(rec.id);
+              const live = threadLiveActivityById?.get(rec.id);
+              const dotTone =
+                live?.state === "waiting"
+                  ? "wa"
+                  : live?.state === "working"
+                    ? "run"
+                    : live?.state === "error"
+                      ? "err"
+                      : "idle";
+              const clean = cleanConversationTitle(rec.title) || rec.ref;
+              const label =
+                owner && !clean.startsWith(owner.name)
+                  ? `${owner.name} · ${clean}`
+                  : clean;
+              return (
+                <div
+                  key={rec.id}
+                  data-testid={`pinned-thread-tab-${rec.id}`}
+                  className={cn(
+                    "group/pin flex max-w-[200px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                    isCurrent
+                      ? "border-brand/40 bg-brand/10 font-medium text-foreground"
+                      : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  <UnstyledAction
+                    onClick={() => handleOpenPinnedThread(rec)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    title={label}
+                  >
+                    <StatusDot tone={dotTone} size="xs" />
+                    <span className="truncate">{label}</span>
+                  </UnstyledAction>
+                  <UnstyledAction
+                    onClick={() => unpinThread(rec.id)}
+                    aria-label={
+                      isZh ? `取消固定 ${label}` : `Unpin ${label}`
+                    }
+                    title={isZh ? "取消固定" : "Unpin"}
+                    data-testid={`pinned-thread-unpin-${rec.id}`}
+                    className="flex size-4 shrink-0 items-center justify-center rounded text-foreground-muted opacity-60 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover/pin:opacity-100"
+                  >
+                    <X size={11} strokeWidth={2} />
+                  </UnstyledAction>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {activeNav === "bots" &&
+        agentViewMode === "office" &&
+        scopedAgents.length > 0 &&
+        renderAgentWorkspace ? (
+          <PrecisionAgentRoster
+            agents={scopedAgents}
+            threads={sortedThreads}
+            onNewAgent={onNewAgent}
+            onOpenAgent={(agent) => {
+              setSelectedAgentId(agent.id);
+              setAgentWorkspaceInitialTab("sessions");
+              setAgentViewMode("workspace");
+            }}
+          />
+        ) : activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
           <PrecisionPixelOffice
             agents={agents}
             spaces={spaces}
@@ -1237,9 +1497,9 @@ export function PrecisionDesktopShell({
             onNewTask={onNewTask}
           />
         ) : activeNav === "bots" &&
-        agentViewMode === "workspace" &&
         workspaceAgent &&
-        renderAgentWorkspace ? (
+        renderAgentWorkspace &&
+        (agentViewMode === "workspace" || workspaceAgentThreads.length === 0) ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
             initialTab: agentWorkspaceInitialTab,
@@ -1255,6 +1515,20 @@ export function PrecisionDesktopShell({
             )}
             data-testid="precision-chat-split"
           >
+            {showAgentFeedColumn && threadBreadcrumbAgent && renderAgentWorkspace ? (
+              <div
+                className="hidden w-[380px] shrink-0 flex-col overflow-hidden border-r border-border-outline @min-[1100px]/main:flex"
+                data-testid="agent-thread-feed-column"
+              >
+                {renderAgentWorkspace({
+                  agent: threadBreadcrumbAgent,
+                  layout: "column",
+                  selectedThreadId: activeThread?.id ?? null,
+                  onOpenThread: handleOpenAgentThread,
+                  onEnterThreadMode: () => setAgentViewMode("thread"),
+                })}
+              </div>
+            ) : null}
             <section
               className={cn(
                 "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
@@ -1315,18 +1589,38 @@ export function PrecisionDesktopShell({
                       setAgentWorkspaceInitialTab("sessions");
                       setAgentViewMode("workspace");
                     }}
-                    className="shrink-0"
+                    className={cn(
+                      "shrink-0",
+                      showAgentFeedColumn && "@min-[1100px]/main:hidden",
+                    )}
                   >
                     {isZh
-                      ? `全部对话 (${threadBreadcrumbChatCount})`
-                      : `All chats (${threadBreadcrumbChatCount})`}
+                      ? `全部话题 (${threadBreadcrumbChatCount})`
+                      : `All threads (${threadBreadcrumbChatCount})`}
                   </Button>
+                  {showAgentFeedColumn ? (
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => {
+                        setSelectedAgentId(threadBreadcrumbAgent.id);
+                        setAgentWorkspaceInitialTab("sessions");
+                        setAgentViewMode("workspace");
+                      }}
+                      aria-label={isZh ? "关闭话题" : "Close thread"}
+                      title={isZh ? "关闭话题" : "Close thread"}
+                      className="hidden shrink-0 @min-[1100px]/main:inline-flex"
+                      data-testid="agent-thread-close"
+                    >
+                      <X size={13} />
+                    </IconButton>
+                  ) : null}
                 </div>
               ) : null}
               {renderChat ? (
                 renderChat({
                   activeThread,
-                  activeStageTab,
+                  activeStageTab: shownStageTab,
                   onSelectStageTab: handleSelectStageTab,
                   stageOpen,
                   onToggleStage: handleToggleStage,
@@ -1384,7 +1678,7 @@ export function PrecisionDesktopShell({
                   data-tauri-drag-region={tauriDesktop ? true : undefined}
                 >
                   <Tabs
-                    value={activeStageTab}
+                    value={shownStageTab}
                     onValueChange={(val) =>
                       handleSelectStageTab(val as PrecisionStageTab)
                     }
@@ -1395,28 +1689,26 @@ export function PrecisionDesktopShell({
                       aria-label="Live stage views"
                       style={noDragRegionStyle}
                     >
-                      {activeAgent && renderAgentDossier ? (
-                        <TabsTab
-                          key="agent"
-                          value="agent"
-                          style={noDragRegionStyle}
-                          data-testid="precision-stage-tab-agent"
-                          className="h-7 px-[11px] text-[13px]"
-                        >
-                          {isZh ? "档案" : "Profile"}
-                        </TabsTab>
-                      ) : null}
-                      {PRECISION_STAGE_TABS.map(({ id, labelKey }) => (
-                        <TabsTab
-                          key={id}
-                          value={id}
-                          style={noDragRegionStyle}
-                          data-testid={`precision-stage-tab-${id}`}
-                          className="h-7 px-[11px] text-[13px]"
-                        >
-                          {t(labelKey)}
-                        </TabsTab>
-                      ))}
+                      {visibleStageTabs(shownStageTab, hasStageProfile).map(
+                        (id) => (
+                          <TabsTab
+                            key={id}
+                            value={id}
+                            style={noDragRegionStyle}
+                            data-testid={`precision-stage-tab-${id}`}
+                            className="h-7 px-[11px] text-[13px]"
+                          >
+                            {id === "agent"
+                              ? isZh
+                                ? "档案"
+                                : "Profile"
+                              : t(
+                                  PRECISION_STAGE_TABS.find((tab) => tab.id === id)
+                                    ?.labelKey ?? "stage.terminal",
+                                )}
+                          </TabsTab>
+                        ),
+                      )}
                     </TabsList>
                   </Tabs>
                   <div
@@ -1477,7 +1769,7 @@ export function PrecisionDesktopShell({
                 <div
                   className="-mx-px -mb-px flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl border-t border-border-outline bg-surface bg-clip-padding shadow-[0_-1px_2px_rgb(0_0_0/0.02)]"
                   role="tabpanel"
-                  data-testid={`precision-stage-panel-${activeStageTab}`}
+                  data-testid={`precision-stage-panel-${shownStageTab}`}
                 >
                   {renderStageContent()}
                 </div>
@@ -1531,6 +1823,7 @@ export function PrecisionDesktopShell({
         onClose={() => setPaletteOpen(false)}
         agents={agents}
         threads={sortedThreads}
+        tasks={paletteTasks}
         onSelectAgent={handleSelectAgentClick}
         onSelectThread={handleSelectThread}
         onNewChat={() => onNewChat?.()}

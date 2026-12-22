@@ -23,6 +23,9 @@ pub enum CliError {
     Network(String),
     #[error("{0}")]
     Protocol(String),
+    /// Offdesk Cloud refused a write made from an older version (409).
+    #[error("{0}")]
+    Conflict(String),
     #[error("wait timed out")]
     WaitTimeout,
     /// An agent browser command was refused because a person is controlling
@@ -1178,6 +1181,95 @@ enum ArtifactAction {
         #[arg(long)]
         json: bool,
     },
+    /// Native Open Artifacts (slides, design, design-system, whiteboard, sheets, data, docs, motion, page)
+    #[command(visible_alias = "open-artifacts")]
+    Oa {
+        #[command(subcommand)]
+        action: OpenArtifactAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum OpenArtifactAction {
+    /// Create a new Open Artifact (slides|design|design-system|whiteboard|sheets|data|docs|motion|page)
+    Create {
+        /// Artifact type
+        #[arg(short = 'k', long = "type")]
+        kind: String,
+        /// Artifact title
+        #[arg(short = 't', long)]
+        title: String,
+        /// Optional Space name or id
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Optional local folder of initial files to upload immediately
+        #[arg(long)]
+        dir: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Open Artifacts
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Filter by artifact type
+        #[arg(short = 'k', long = "type")]
+        kind: Option<String>,
+        /// Filter by Space
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Push a local folder of files to an Open Artifact (live-reloads open editors)
+    Push {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Local folder to publish
+        dir: String,
+        /// Optional version note
+        #[arg(long)]
+        note: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pull all files of an Open Artifact into a local folder
+    Pull {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Destination folder
+        dir: String,
+    },
+    /// Write a single relative file inside an Open Artifact
+    Write {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Artifact-relative path (e.g. `project/deck.json`, `db/board/meta.json`)
+        path: String,
+        /// Read content from a local file
+        #[arg(long)]
+        file: Option<String>,
+        /// Inline UTF-8 content
+        #[arg(long)]
+        content: Option<String>,
+    },
+    /// Read a single relative file from an Open Artifact
+    Read {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Artifact-relative path
+        path: String,
+    },
+    /// List comment threads on an Open Artifact
+    Comments {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1919,6 +2011,13 @@ enum RunAction {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// You finished items of your task's checklist (its `- [ ]` lines): each a number from
+    /// the list or words from the item, e.g. `offdesk run check 2 "页面刷新"`. Only those
+    /// boxes are ticked, on the task this run was handed (local or Offdesk Cloud)
+    Check {
+        #[arg(required = true, num_args = 1..)]
+        items: Vec<String>,
+    },
     /// The work is finished: what changed and how to check it
     Done {
         #[arg(required = true, num_args = 1..)]
@@ -2411,8 +2510,16 @@ enum MachinesAction {
     },
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    offdesk_protocol::service::platform_init(None);
+    offdesk_protocol::service::with_big_stack(|| tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(offdesk_protocol::service::BIG_STACK)
+            .build()
+            .expect("failed to start the async runtime").block_on(cli_main()))
+}
+
+async fn cli_main() {
     let cli = Cli::parse_from(cloud::argv_for_alias(std::env::args_os().collect()));
     if cli.verbose {
         tracing_subscriber::fmt()
@@ -2468,12 +2575,17 @@ fn link(no_open: bool, configured_url: Option<&str>) -> Result<(), CliError> {
     let url = url.trim_end_matches('/');
     println!("{url}");
     if !no_open {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
+        let mut opener = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else if cfg!(windows) {
+            // The shell's URL handler, without cmd.exe (it would read `&` in the URL)
+            let mut start = std::process::Command::new("rundll32.exe");
+            start.arg("url.dll,FileProtocolHandler");
+            start
         } else {
-            "xdg-open"
+            std::process::Command::new("xdg-open")
         };
-        let _ = std::process::Command::new(opener)
+        let _ = opener
             .arg(url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -2483,16 +2595,17 @@ fn link(no_open: bool, configured_url: Option<&str>) -> Result<(), CliError> {
 }
 
 fn find_beside_or_on_path(name: &str) -> Option<std::path::PathBuf> {
+    let name = offdesk_protocol::release::exe_name(name);
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
         .filter(|path| path.is_file());
     if beside.is_some() {
         return beside;
     }
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
+            .map(|dir| dir.join(&name))
             .find(|candidate| candidate.is_file())
     })
 }
@@ -2551,6 +2664,17 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             let (kind, text, link) = match action {
                 RunAction::Note { text } => (offdesk_protocol::AgentReportKind::Note, text, None),
                 RunAction::Blocked { text } => (offdesk_protocol::AgentReportKind::Blocked, text, None),
+                RunAction::Check { items } => {
+                    let items: Vec<String> = items
+                        .iter()
+                        .map(|item| item.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .filter(|item| !item.is_empty())
+                        .collect();
+                    if items.is_empty() {
+                        return Err(CliError::Usage("name the items to tick".to_string()));
+                    }
+                    return agents::run_report(offdesk_protocol::AgentReportKind::Check, &items.join("\n"), None);
+                }
                 RunAction::Done { summary, link } => (offdesk_protocol::AgentReportKind::Finished, summary, link.as_deref()),
             };
             return agents::run_report(kind, &text.join(" "), link);
@@ -3371,6 +3495,73 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 )
                 .await
             }
+            ArtifactAction::Oa { action } => match action {
+                OpenArtifactAction::Create {
+                    kind,
+                    title,
+                    space,
+                    dir,
+                    json,
+                } => {
+                    commands::open_artifact::create(
+                        &hub_client,
+                        &kind,
+                        &title,
+                        space.as_deref(),
+                        dir.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                OpenArtifactAction::Ls { kind, space, json } => {
+                    commands::open_artifact::list(
+                        &hub_client,
+                        kind.as_deref(),
+                        space.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                OpenArtifactAction::Push {
+                    id,
+                    dir,
+                    note,
+                    json,
+                } => {
+                    commands::open_artifact::push_dir(
+                        &hub_client,
+                        &id,
+                        &dir,
+                        note.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                OpenArtifactAction::Pull { id, dir } => {
+                    commands::open_artifact::pull_dir(&hub_client, &id, &dir).await
+                }
+                OpenArtifactAction::Write {
+                    id,
+                    path,
+                    file,
+                    content,
+                } => {
+                    commands::open_artifact::write_single(
+                        &hub_client,
+                        &id,
+                        &path,
+                        file.as_deref(),
+                        content.as_deref(),
+                    )
+                    .await
+                }
+                OpenArtifactAction::Read { id, path } => {
+                    commands::open_artifact::read_single(&hub_client, &id, &path).await
+                }
+                OpenArtifactAction::Comments { id, json } => {
+                    commands::open_artifact::comments(&hub_client, &id, json).await
+                }
+            },
         },
         Commands::Draft { action } => match action {
             DraftAction::Add(args) => {

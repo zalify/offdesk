@@ -37,23 +37,23 @@ function formatSize(bytes: number | null | undefined): string | null {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-const SELF_HOST_CMD = "curl -fsSL https://offdesk.dev/install | sh";
+const SELF_HOST_CMD = "curl -fsSL https://offdesk.so/install | sh";
 
 const FALLBACK_RELEASE: CloudUnifiedAppRelease = {
   version: null,
   tag: null,
   releasedAt: null,
-  // GitHub's "Latest" is the Hub-only release; offdesk.dev/desktop is the
+  // GitHub's "Latest" is the Hub-only release; offdesk.so/desktop is the
   // newest release that has the apps.
-  releaseUrl: "https://offdesk.dev/desktop",
+  releaseUrl: "https://offdesk.so/desktop",
   iosTestFlightUrl: "https://testflight.apple.com/join/rV4ktaGv",
   fallback: true,
   files: {
-    mac: { name: "Offdesk_universal.dmg", size: null, url: "https://offdesk.dev/mac" },
-    windows: { name: "Offdesk-setup.msi", size: null, url: "https://offdesk.dev/windows" },
-    linuxAppImage: { name: "Offdesk.AppImage", size: null, url: "https://offdesk.dev/linux" },
-    androidArm64: { name: "offdesk-arm64-v8a.apk", size: null, url: "https://offdesk.dev/apk" },
-    androidUniversal: { name: "offdesk-universal.apk", size: null, url: "https://offdesk.dev/apk/universal" },
+    mac: { name: "Offdesk_universal.dmg", size: null, url: "https://offdesk.so/mac" },
+    windows: { name: "Offdesk-setup.msi", size: null, url: "https://offdesk.so/windows" },
+    linuxAppImage: { name: "Offdesk.AppImage", size: null, url: "https://offdesk.so/linux" },
+    androidArm64: { name: "offdesk-arm64-v8a.apk", size: null, url: "https://offdesk.so/apk" },
+    androidUniversal: { name: "offdesk-universal.apk", size: null, url: "https://offdesk.so/apk/universal" },
   },
 };
 

@@ -22,7 +22,7 @@
 # Offdesk Dev — tmux와 AI 코딩 에이전트를 위한 셀프 호스팅 원격 터미널
 
 > 이 문서는 [영어 README](README.md)의 번역본입니다. 두 문서의 내용이 다를 경우
-> 영어 README를 기준으로 합니다. 한국어 웹사이트: <https://offdesk.dev/ko/>
+> 영어 README를 기준으로 합니다. 한국어 웹사이트: <https://offdesk.so/ko/>
 
 **당신과 에이전트가 함께 쓰는 하나의 터미널.** 에이전트는 `offdesk` CLI로
 터미널을 열고, 입력하고, 내용을 읽습니다. 당신은 같은 터미널을 휴대폰에서
@@ -76,19 +76,19 @@ iPhone, Android 휴대폰, 데스크톱 앱에서 사용할 수 있습니다. Of
 
 | | | |
 |---|---|---|
-| **macOS** | [offdesk.dev/mac](https://offdesk.dev/mac) | Apple silicon과 Intel 공용 dmg 하나, 서명 및 공증 완료. Hub로 쓸 수 있음 |
-| **Windows** | [offdesk.dev/windows](https://offdesk.dev/windows) | x64 `.msi`. 클라이언트 |
-| **Linux** | [offdesk.dev/linux](https://offdesk.dev/linux) | x64 `.AppImage`. `.deb`와 `.rpm`은 [릴리스 페이지](https://offdesk.dev/desktop)에서. 클라이언트 |
+| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | Apple silicon과 Intel 공용 dmg 하나, 서명 및 공증 완료. Hub로 쓸 수 있음 |
+| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | x64 `.msi`. 클라이언트 |
+| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | x64 `.AppImage`. `.deb`와 `.rpm`은 [릴리스 페이지](https://offdesk.so/desktop)에서. 클라이언트 |
 | **iPhone / iPad** | [TestFlight 참여](https://testflight.apple.com/join/rV4ktaGv) | 암호화 페어링은 앱으로. 브라우저에서는 Hub 로그인 링크 사용 가능 |
-| **Android** | [offdesk.dev/apk](https://offdesk.dev/apk) | `arm64-v8a`. 잘 모르겠다면 [`/apk/universal`](https://offdesk.dev/apk/universal) |
-| **Hub, node, CLI** | `curl -fsSL https://offdesk.dev/install \| sh` | Linux와 macOS, x64와 arm64. NAS, VPS 등 화면 없는 모든 머신용 |
+| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`. 잘 모르겠다면 [`/apk/universal`](https://offdesk.so/apk/universal) |
+| **Hub, node, CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux와 macOS, x64와 arm64. NAS, VPS 등 화면 없는 모든 머신용 |
 
 모든 링크는 해당 종류의 최신 릴리스를 가리킵니다. Windows는 데스크톱
 클라이언트 전용이고, Linux는 tmux를 따로 설치하면 Hub도 운영할 수 있습니다.
 
 ## 문서
 
-- [macOS 설치와 휴대폰 페어링](https://offdesk.dev/ko/docs/mac)
+- [macOS 설치와 휴대폰 페어링](https://offdesk.so/ko/docs/mac)
 - [LAN 설정](docs/setup-lan.md)과 [HTTPS, OAuth, Tailscale을 이용한 공개 접속](docs/setup-public.md)
 - [종단 간 암호화된 앱 연결](docs/encrypted-connections.md)과
   [Offdesk(offdesk.so)를 통한 선택적 원격 접속](docs/managed-connections.md)
@@ -106,14 +106,14 @@ iPhone, Android 휴대폰, 데스크톱 앱에서 사용할 수 있습니다. Of
 ## 설치
 
 그림으로 설명한 Mac 설정 가이드부터 보세요:
-[한국어](https://offdesk.dev/ko/docs/mac) · [English](https://offdesk.dev/docs/mac) ·
-[简体中文](https://offdesk.dev/zh/docs/mac). 실제 앱 스크린샷, 휴대폰 페어링,
+[한국어](https://offdesk.so/ko/docs/mac) · [English](https://offdesk.so/docs/mac) ·
+[简体中文](https://offdesk.so/zh/docs/mac). 실제 앱 스크린샷, 휴대폰 페어링,
 첫 터미널을 여는 단계, 그리고 새 계정 환경에서 테스트한 범위가 담겨 있습니다.
 
 설치는 항상 켜 두는 머신(Mac이나 NAS)에서 합니다. 대개 그 머신이 가장 먼저
 접속하고 싶은 머신이기도 합니다.
 
-**Mac:** [offdesk.dev/mac](https://offdesk.dev/mac)에서 앱을 내려받습니다
+**Mac:** [offdesk.so/mac](https://offdesk.so/mac)에서 앱을 내려받습니다
 (서명 및 공증 완료, Apple silicon과 Intel 공용 dmg 하나). 앱을 열면 질문을
 하나 합니다. 이 머신은 어떤 머신인가요? **Hub**을 고르면
 Hub, node, tmux를 로그인 시 실행되고 멈추면 다시 시작되는 서비스로 설치하고,
@@ -125,7 +125,7 @@ Hub, node, tmux를 로그인 시 실행되고 멈추면 다시 시작되는 서�
 **NAS, VPS 등 화면 없는 머신:**
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh
+curl -fsSL https://offdesk.so/install | sh
 ```
 
 이 한 줄이 세 바이너리, 즉 **Hub**, **offdesk-node** 에이전트, **CLI**를
@@ -261,7 +261,7 @@ Hub가 도는 머신은 설치 과정에서 등록됩니다. 접속하려는 다
 표시됩니다:
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
 ```
 
 새 머신의 터미널에 붙여 넣으세요. 에이전트만 설치하고, 머신을 Hub에 등록한
@@ -339,7 +339,7 @@ macOS에서는 실행 중인 노드가 기본적으로 시스템의 자동 유�
   때는 앱이 해당 설정을 알려 줍니다. 로컬 네트워크(Local Network), 그리고
   중국에서 판매된 휴대폰의 무선 데이터(Wireless Data)입니다. `v*` 태그에서
   빌드되어 Hub와 함께 배포됩니다.
-- **Android** — [offdesk.dev/apk](https://offdesk.dev/apk)의 APK. 항상 최신 앱
+- **Android** — [offdesk.so/apk](https://offdesk.so/apk)의 APK. 항상 최신 앱
   빌드를 가리킵니다(유니버설 빌드는 `/apk/universal`). 최신 휴대폰이라면
   `arm64-v8a`, 잘 모르겠다면 `universal`을 받으세요. 사이드로드해 설치하며,
   앱 내 업데이트 확인, 클립보드, 암호화 페어링을 지원합니다. 처음 실행하면
@@ -347,9 +347,9 @@ macOS에서는 실행 중인 노드가 기본적으로 시스템의 자동 유�
   `offdesk-hub link`)를 스캔하는 것만으로 로그인됩니다. APK 하나로 어떤 Hub에나
   연결되며, Hub에 관한 정보는 전혀 컴파일되어 있지 않습니다. 주소를 직접
   입력하거나 로그인 링크를 붙여 넣을 수도 있습니다.
-- **데스크톱** — macOS([offdesk.dev/mac](https://offdesk.dev/mac), 서명 및
-  공증 완료), Windows([/windows](https://offdesk.dev/windows)), Linux
-  ([/linux](https://offdesk.dev/linux)). 자동 업데이트 지원. tmux 스타일 탭,
+- **데스크톱** — macOS([offdesk.so/mac](https://offdesk.so/mac), 서명 및
+  공증 완료), Windows([/windows](https://offdesk.so/windows)), Linux
+  ([/linux](https://offdesk.so/linux)). 자동 업데이트 지원. tmux 스타일 탭,
   터미널을 누가 열었는지 보여 주는 창(pane) 헤더, 나를 기다리는 터미널을
   알려 주는 상태 줄을 갖췄습니다. Mac에서는 Hub가 될 수 있고([설치](#설치)
   참고), Windows와 Linux에서는 클라이언트로서 Hub의 링크를 묻습니다.
@@ -562,7 +562,7 @@ Hub와 노드에 다시 접근할 수 있게 되면 같은 터미널에 다시 �
 로컬 사용자와 로그인 링크가 만들어집니다. 호스팅형 Offdesk(offdesk.so)를 통한
 선택적 원격 접속은 별도의 로그인을 사용합니다.
 
-**트래픽이 offdesk.dev를 거치나요?** LAN 직접 연결은 내 Hub로 갑니다.
+**트래픽이 offdesk.so를 거치나요?** LAN 직접 연결은 내 Hub로 갑니다.
 Offdesk(offdesk.so)를 통한 선택적 원격 접속은 암호화된 앱 트래픽을 `*.relay.offdesk.cloud` 아래의 관리형
 주소를 통해 전달합니다. 직접 관리하는 터널은 해당 제공업체를 거칩니다.
 [암호화 페어링](docs/encrypted-connections.md)은 앱과 Hub 사이의 터미널 내용을

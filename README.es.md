@@ -23,7 +23,7 @@
 
 > Esta es una traducción del [README en inglés](README.md). Si difieren, la
 > versión en inglés es la referencia. Web en español:
-> [offdesk.dev/es/](https://offdesk.dev/es/).
+> [offdesk.so/es/](https://offdesk.so/es/).
 
 **Un terminal, compartido por ti y tus agentes.** Los agentes abren
 terminales, escriben en ellos y los leen con la CLI `offdesk`; tú ves esos
@@ -83,12 +83,12 @@ hiciera: [Discord](https://discord.gg/aFUu6VMzc).
 
 | | | |
 |---|---|---|
-| **macOS** | [offdesk.dev/mac](https://offdesk.dev/mac) | Un solo dmg para Apple silicon e Intel, firmado y notarizado. Puede hacer de hub. |
-| **Windows** | [offdesk.dev/windows](https://offdesk.dev/windows) | `.msi` x64. Un cliente. |
-| **Linux** | [offdesk.dev/linux](https://offdesk.dev/linux) | `.AppImage` x64; `.deb` y `.rpm` en [la página de versiones](https://offdesk.dev/desktop). Un cliente. |
+| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | Un solo dmg para Apple silicon e Intel, firmado y notarizado. Puede hacer de hub. |
+| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | `.msi` x64. Un cliente. |
+| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | `.AppImage` x64; `.deb` y `.rpm` en [la página de versiones](https://offdesk.so/desktop). Un cliente. |
 | **iPhone / iPad** | [Únete a TestFlight](https://testflight.apple.com/join/rV4ktaGv) | Usa la App para el emparejamiento cifrado; un navegador puede usar el enlace de inicio de sesión del Hub. |
-| **Android** | [offdesk.dev/apk](https://offdesk.dev/apk) | `arm64-v8a`; [`/apk/universal`](https://offdesk.dev/apk/universal) si no estás seguro. |
-| **Hub, node, CLI** | `curl -fsSL https://offdesk.dev/install \| sh` | Linux y macOS, x64 y arm64. Para un NAS, un VPS o cualquier equipo sin pantalla. |
+| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`; [`/apk/universal`](https://offdesk.so/apk/universal) si no estás seguro. |
+| **Hub, node, CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux y macOS, x64 y arm64. Para un NAS, un VPS o cualquier equipo sin pantalla. |
 
 Cada enlace apunta siempre a la versión más reciente de su tipo. Windows es un
 cliente de escritorio; Linux también puede alojar un Hub si instalas tmux por
@@ -96,7 +96,7 @@ separado.
 
 ## Documentación
 
-- [Instalación en macOS y emparejamiento del móvil](https://offdesk.dev/es/docs/mac)
+- [Instalación en macOS y emparejamiento del móvil](https://offdesk.so/es/docs/mac)
 - [Configuración en LAN](docs/setup-lan.md) y [acceso público con HTTPS, OAuth o Tailscale](docs/setup-public.md)
 - [Conexiones cifradas de extremo a extremo de la App](docs/encrypted-connections.md) y
   [acceso remoto opcional a través de Offdesk (offdesk.so)](docs/managed-connections.md)
@@ -118,16 +118,16 @@ separado.
 ## Instalación
 
 Empieza por la guía ilustrada de instalación en Mac:
-[español](https://offdesk.dev/es/docs/mac) ·
-[English](https://offdesk.dev/docs/mac) ·
-[简体中文](https://offdesk.dev/zh/docs/mac). Incluye capturas reales de la App,
+[español](https://offdesk.so/es/docs/mac) ·
+[English](https://offdesk.so/docs/mac) ·
+[简体中文](https://offdesk.so/zh/docs/mac). Incluye capturas reales de la App,
 el emparejamiento del móvil, los pasos para abrir el primer terminal y el
 alcance de nuestras pruebas en cuentas limpias.
 
 Instálalo en la máquina que siempre está encendida —un Mac, un NAS—, que
 normalmente es también la primera a la que quieres acceder.
 
-**En un Mac:** descarga la app desde [offdesk.dev/mac](https://offdesk.dev/mac)
+**En un Mac:** descarga la app desde [offdesk.so/mac](https://offdesk.so/mac)
 (firmada y notarizada, un solo dmg para Apple silicon e Intel). Al abrirla te
 hace una sola pregunta: ¿qué máquina es esta? Elige **Hub**
 y la app instala el hub, el node y tmux como servicios que arrancan al iniciar
@@ -139,7 +139,7 @@ móvil.
 **En un NAS, un VPS o cualquier equipo sin pantalla:**
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh
+curl -fsSL https://offdesk.so/install | sh
 ```
 
 Esa sola línea instala los tres binarios —el **hub**, el agente
@@ -286,7 +286,7 @@ sin máquinas abre esa página por sí solo). Muestra una línea, con un token y
 incluido:
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
 ```
 
 Pégala en un terminal de la nueva máquina. Instala solo el agente, registra la
@@ -371,7 +371,7 @@ También hay tres clientes empaquetados:
   bloquear un hub en la LAN, y la app los nombra cuando ocurre: Red local y,
   en teléfonos vendidos en China, Datos inalámbricos. Se compila a partir de
   las etiquetas `v*` y se publica junto con el hub.
-- **Android** — un APK desde [offdesk.dev/apk](https://offdesk.dev/apk), que
+- **Android** — un APK desde [offdesk.so/apk](https://offdesk.so/apk), que
   siempre apunta a la compilación más reciente de la app (`/apk/universal`
   para la universal); elige `arm64-v8a` en un teléfono moderno y `universal`
   si no estás seguro. Instálalo manualmente; incluye comprobación de
@@ -381,9 +381,9 @@ También hay tres clientes empaquetados:
   iniciada; un mismo APK sirve para cualquier hub, no lleva ningún hub
   compilado. También puedes escribir la dirección y pegar el enlace de inicio
   de sesión.
-- **Escritorio** — macOS ([offdesk.dev/mac](https://offdesk.dev/mac), firmada
-  y notarizada), Windows ([/windows](https://offdesk.dev/windows)) y Linux
-  ([/linux](https://offdesk.dev/linux)), con actualización automática.
+- **Escritorio** — macOS ([offdesk.so/mac](https://offdesk.so/mac), firmada
+  y notarizada), Windows ([/windows](https://offdesk.so/windows)) y Linux
+  ([/linux](https://offdesk.so/linux)), con actualización automática.
   Pestañas al estilo de tmux, cabeceras de panel que indican quién abrió cada
   terminal y una línea de estado que muestra el terminal que te está
   esperando. En un Mac puede hacer de hub (consulta
@@ -616,7 +616,7 @@ proveedor: la instalación crea un usuario local y un enlace de inicio de
 sesión. El acceso remoto opcional a través del servicio alojado Offdesk (offdesk.so)
 usa un inicio de sesión aparte.
 
-**¿Mi tráfico pasa por offdesk.dev?** Las conexiones directas en la LAN van a
+**¿Mi tráfico pasa por offdesk.so?** Las conexiones directas en la LAN van a
 tu Hub. El acceso remoto opcional a través de Offdesk (offdesk.so) enruta el
 tráfico cifrado de la App a través de una dirección gestionada bajo `*.relay.offdesk.cloud`. Un túnel que
 gestiones tú usa su propio proveedor. El

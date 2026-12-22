@@ -1,0 +1,29 @@
+.doc-spelling-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--color-danger, #c43d3d);
+  text-underline-offset: 2px;
+  text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+
+.doc-grammar-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--doc-accent, #2563eb);
+  text-underline-offset: 2px;
+  text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+
+.doc-page[data-final-text] .doc-spelling-error,
+.doc-page[data-final-text] .doc-grammar-error {
+  text-decoration: none;
+}
+
+@media print {
+  .doc-spelling-error,
+  .doc-grammar-error {
+    text-decoration: none;
+  }
+}

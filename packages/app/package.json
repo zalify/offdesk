@@ -25,6 +25,7 @@
     "fflate": "0.8.4",
     "lucide-react": "^1.93.0",
     "marked": "18.4.2",
+    "modern-screenshot": "^4.7.0",
     "pdfjs-dist": "6.5.438",
     "qrcode": "^1.5.4",
     "react": "~19.2.5",

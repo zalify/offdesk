@@ -1,0 +1,1136 @@
+{
+  "source": "Official MCP Registry",
+  "sourceUrl": "https://registry.modelcontextprotocol.io",
+  "license": "CC0-1.0",
+  "syncedAt": "2026-12-21",
+  "servers": [
+    {
+      "key": "zalify",
+      "registryName": "",
+      "builtin": true,
+      "title": "Zalify",
+      "description": "Run and optimize your store's Google and Reddit ads, email campaigns and flows, order attribution and AI creatives.",
+      "descriptionZh": "店铺的 Google / Reddit 广告、邮件营销、订单归因和 AI 素材",
+      "category": "marketing",
+      "tags": [
+        "ads",
+        "google ads",
+        "email",
+        "attribution",
+        "shopify",
+        "广告",
+        "邮件营销",
+        "归因",
+        "素材"
+      ],
+      "url": "https://app.zalify.com/api/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://zalify.com"
+    },
+    {
+      "key": "mogiu",
+      "registryName": "",
+      "builtin": true,
+      "title": "Mogiu",
+      "description": "Find Instagram and TikTok creators, read their posts and stats, and manage outreach.",
+      "descriptionZh": "找 Instagram / TikTok 达人，看帖子和数据，管理建联",
+      "category": "marketing",
+      "tags": [
+        "creators",
+        "influencers",
+        "instagram",
+        "tiktok",
+        "达人",
+        "红人",
+        "网红"
+      ],
+      "url": "https://api.mogiu.com/api/v1/business/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://mogiu.com"
+    },
+    {
+      "key": "github",
+      "registryName": "io.github.github/github-mcp-server",
+      "version": "2.4.1",
+      "title": "GitHub",
+      "description": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",
+      "descriptionZh": "GitHub 仓库、Issue、PR 和 Actions",
+      "category": "dev",
+      "tags": [
+        "git",
+        "code",
+        "issues",
+        "pull requests"
+      ],
+      "url": "https://api.githubcopilot.com/mcp/",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Authorization header with authentication token (PAT or App token)",
+          "required": false,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "gitlab",
+      "registryName": "com.gitlab/mcp",
+      "version": "0.0.1",
+      "title": "GitLab",
+      "description": "Official GitLab MCP Server",
+      "descriptionZh": "GitLab 项目、合并请求和流水线",
+      "category": "dev",
+      "tags": [
+        "git",
+        "code",
+        "merge requests",
+        "ci"
+      ],
+      "url": "https://gitlab.com/api/v4/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "linear",
+      "registryName": "app.linear/linear",
+      "version": "1.0.2",
+      "title": "Linear",
+      "description": "Find and manage issues, projects, and documents in your Linear workspace.",
+      "descriptionZh": "Linear 任务、项目和迭代",
+      "category": "productivity",
+      "tags": [
+        "issues",
+        "project management"
+      ],
+      "url": "https://mcp.linear.app/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://linear.app"
+    },
+    {
+      "key": "atlassian",
+      "registryName": "com.atlassian/atlassian-mcp-server",
+      "version": "2.0.0",
+      "title": "Atlassian",
+      "description": "Connect to Atlassian Jira, Confluence, Loom, and more to search, create, and manage your work.",
+      "descriptionZh": "Jira 工单和 Confluence 文档",
+      "category": "productivity",
+      "tags": [
+        "jira",
+        "confluence",
+        "issues",
+        "wiki"
+      ],
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/"
+    },
+    {
+      "key": "notion",
+      "registryName": "com.notion/mcp",
+      "version": "1.2.0",
+      "title": "Notion",
+      "description": "Notion's official MCP server: search, read, and update your Notion workspace from AI tools.",
+      "descriptionZh": "Notion 页面和数据库",
+      "category": "productivity",
+      "tags": [
+        "docs",
+        "wiki",
+        "notes",
+        "database"
+      ],
+      "url": "https://mcp.notion.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "airtable",
+      "registryName": "com.airtable/mcp",
+      "version": "0.1.0",
+      "title": "Airtable",
+      "description": "Official Airtable MCP server — database and operations layer for agents.",
+      "descriptionZh": "Airtable 表格和记录",
+      "category": "productivity",
+      "tags": [
+        "database",
+        "spreadsheet"
+      ],
+      "url": "https://mcp.airtable.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "monday",
+      "registryName": "com.monday/monday.com",
+      "version": "0.0.1",
+      "title": "monday.com",
+      "description": "MCP server for monday.com integration.",
+      "descriptionZh": "monday.com 看板和任务",
+      "category": "productivity",
+      "tags": [
+        "project management",
+        "boards"
+      ],
+      "url": "https://mcp.monday.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "monday.com API token (format: 'Bearer your_token_here' or just 'your_token_here')",
+          "required": false,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "zapier",
+      "registryName": "com.zapier/mcp",
+      "version": "1.0.2",
+      "title": "Zapier",
+      "description": "Automate workflows across 10,000+ apps. Run one-off actions or build automations with triggers.",
+      "descriptionZh": "通过 Zapier 调用上千个应用",
+      "category": "productivity",
+      "tags": [
+        "automation",
+        "integrations"
+      ],
+      "url": "https://mcp.zapier.com/api/v1/connect",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.zapier.com/mcp/home"
+    },
+    {
+      "key": "make",
+      "registryName": "com.make/mcp-server",
+      "version": "2.0.0",
+      "title": "Make",
+      "description": "Build, run and debug Make automation scenarios.",
+      "descriptionZh": "运行 Make 自动化场景",
+      "category": "productivity",
+      "tags": [
+        "automation",
+        "scenarios"
+      ],
+      "url": "https://mcp.make.com/v2",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "fireflies",
+      "registryName": "ai.fireflies/fireflies",
+      "version": "1.2.2",
+      "title": "Fireflies.ai",
+      "description": "Search, summarize and act on Fireflies meetings, and put Fred, the Fireflies AI assistant, to work",
+      "descriptionZh": "Fireflies 会议记录和转写",
+      "category": "productivity",
+      "tags": [
+        "meetings",
+        "transcripts"
+      ],
+      "url": "https://api.fireflies.ai/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.fireflies.ai/mcp-tools/overview"
+    },
+    {
+      "key": "egnyte",
+      "registryName": "com.egnyte/mcp-server",
+      "version": "1.0.0",
+      "title": "Egnyte",
+      "description": "Egnyte's remote MCP server for secure AI access, search, upload and file management in your account.",
+      "descriptionZh": "Egnyte 企业文件",
+      "category": "productivity",
+      "tags": [
+        "files",
+        "storage"
+      ],
+      "url": "https://mcp-server.egnyte.com/mcp",
+      "transport": "http",
+      "auth": "key",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "OAuth 2.0 Bearer token for Egnyte authentication. Obtain via OAuth flow at https://mcp-oauth.egnyte.com/domain_picker.html",
+          "required": true,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "sentry",
+      "registryName": "io.github.getsentry/sentry-mcp",
+      "version": "4.9.0",
+      "title": "Sentry",
+      "description": "MCP server for Sentry - error monitoring, issue tracking, and debugging for AI assistants",
+      "descriptionZh": "Sentry 报错、事件和性能问题",
+      "category": "observability",
+      "tags": [
+        "errors",
+        "monitoring",
+        "debugging"
+      ],
+      "url": "https://mcp.sentry.dev/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://mcp.sentry.dev"
+    },
+    {
+      "key": "posthog",
+      "registryName": "com.posthog/mcp",
+      "version": "1.0.0",
+      "title": "PostHog",
+      "description": "Query analytics, manage feature flags and experiments, and investigate errors in PostHog.",
+      "descriptionZh": "PostHog 产品分析、功能开关和实验",
+      "category": "observability",
+      "tags": [
+        "analytics",
+        "feature flags",
+        "experiments"
+      ],
+      "url": "https://mcp.posthog.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://posthog.com/docs/model-context-protocol"
+    },
+    {
+      "key": "amplitude",
+      "registryName": "com.amplitude/mcp-server",
+      "version": "1.0.0",
+      "title": "Amplitude",
+      "description": "Search, access, and get insights on your Amplitude data",
+      "descriptionZh": "Amplitude 产品分析图表",
+      "category": "observability",
+      "tags": [
+        "analytics",
+        "charts"
+      ],
+      "url": "https://mcp.amplitude.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "pagerduty",
+      "registryName": "io.github.PagerDuty/pagerduty-mcp",
+      "version": "1.0.0",
+      "title": "PagerDuty",
+      "description": "PagerDuty's official hosted MCP server: incidents, on-call, services, schedules and more.",
+      "descriptionZh": "PagerDuty 事故和值班",
+      "category": "observability",
+      "tags": [
+        "incidents",
+        "on-call"
+      ],
+      "url": "https://mcp.pagerduty.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server"
+    },
+    {
+      "key": "honeycomb",
+      "registryName": "io.honeycomb/mcp",
+      "version": "1.0.0",
+      "title": "Honeycomb",
+      "description": "Query Honeycomb observability data: traces, events, metrics, SLOs, triggers, and boards.",
+      "descriptionZh": "Honeycomb 链路追踪和查询",
+      "category": "observability",
+      "tags": [
+        "tracing",
+        "monitoring"
+      ],
+      "url": "https://mcp.honeycomb.io/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.honeycomb.io/integrations/mcp"
+    },
+    {
+      "key": "grafana",
+      "registryName": "io.github.grafana/mcp-grafana",
+      "version": "v2.10.0",
+      "title": "Grafana",
+      "description": "An MCP server giving access to Grafana dashboards, data and more.",
+      "descriptionZh": "Grafana 看板、指标和告警",
+      "category": "observability",
+      "tags": [
+        "dashboards",
+        "monitoring",
+        "metrics"
+      ],
+      "url": "https://mcp.grafana.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [
+        {
+          "name": "X-Grafana-URL",
+          "description": "URL of your Grafana Cloud instance",
+          "required": false,
+          "secret": false
+        }
+      ],
+      "websiteUrl": "https://grafana.com/docs/grafana/latest/developer-resources/mcp/"
+    },
+    {
+      "key": "buildkite",
+      "registryName": "io.github.buildkite/buildkite-mcp-server",
+      "version": "1.45.0",
+      "title": "Buildkite",
+      "description": "MCP server exposing Buildkite API data (pipelines, builds, jobs, tests) to AI tooling and editors.",
+      "descriptionZh": "Buildkite 构建和流水线",
+      "category": "dev",
+      "tags": [
+        "ci",
+        "builds"
+      ],
+      "url": "https://mcp.buildkite.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "circleci",
+      "registryName": "com.circleci/mcp",
+      "version": "1.0.0",
+      "title": "CircleCI",
+      "description": "CircleCI's MCP server: inspect projects, runs, workflows, jobs, logs, tests, and artifacts.",
+      "descriptionZh": "CircleCI 构建失败排查",
+      "category": "dev",
+      "tags": [
+        "ci",
+        "builds"
+      ],
+      "url": "https://mcp.circleci.com/v1/mcp",
+      "transport": "http",
+      "auth": "key",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "OAuth 2.0 Bearer token",
+          "required": true,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "postman",
+      "registryName": "com.postman/postman-mcp-server",
+      "version": "2.15.0",
+      "title": "Postman",
+      "description": "Give your AI agents trusted access to the full Postman platform.",
+      "descriptionZh": "Postman 接口集合和测试",
+      "category": "dev",
+      "tags": [
+        "api",
+        "collections",
+        "testing"
+      ],
+      "url": "https://mcp.postman.com/mcp",
+      "transport": "http",
+      "auth": "key",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "A Bearer token and a valid Postman API key for authentication.",
+          "required": true,
+          "secret": true
+        }
+      ],
+      "websiteUrl": "https://www.postman.com/product/mcp-server/"
+    },
+    {
+      "key": "jam",
+      "registryName": "dev.jam/jam",
+      "version": "1.36.3",
+      "title": "Jam",
+      "description": "Jam recordings (video, console, network) as context and proof of work for your coding agent.",
+      "descriptionZh": "Jam 录屏 Bug 报告",
+      "category": "dev",
+      "tags": [
+        "bug reports",
+        "debugging"
+      ],
+      "url": "https://mcp.jam.dev/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://jam.dev/mcp"
+    },
+    {
+      "key": "context7",
+      "registryName": "io.github.upstash/context7",
+      "version": "4.9.15",
+      "title": "Context7",
+      "description": "Up-to-date docs for AI agents",
+      "descriptionZh": "各种开源库的最新文档和示例",
+      "category": "docs",
+      "tags": [
+        "documentation",
+        "libraries",
+        "code"
+      ],
+      "url": "https://mcp.context7.com/mcp",
+      "transport": "http",
+      "auth": "none",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "API key for authentication. Accepts \"Bearer <key>\" or the raw key.",
+          "required": false,
+          "secret": true
+        }
+      ],
+      "websiteUrl": "https://context7.com"
+    },
+    {
+      "key": "microsoft-learn",
+      "registryName": "com.microsoft/microsoft-learn-mcp",
+      "version": "1.0.0",
+      "title": "Microsoft Learn",
+      "description": "Official Microsoft Learn MCP Server – real-time, trusted docs & code samples for AI and LLMs.",
+      "descriptionZh": "微软官方文档（Azure、.NET 等）",
+      "category": "docs",
+      "tags": [
+        "documentation",
+        "azure",
+        "dotnet"
+      ],
+      "url": "https://learn.microsoft.com/api/mcp",
+      "transport": "http",
+      "auth": "none",
+      "headers": [],
+      "websiteUrl": "https://github.com/MicrosoftDocs/mcp"
+    },
+    {
+      "key": "cloudflare-docs",
+      "registryName": "com.cloudflare.mcp/mcp",
+      "version": "1.0.0",
+      "title": "Cloudflare Docs",
+      "description": "Search Cloudflare's documentation: Workers, Pages, R2, D1, Zero Trust and more",
+      "descriptionZh": "Cloudflare 官方文档",
+      "category": "docs",
+      "tags": [
+        "documentation",
+        "cloudflare",
+        "workers"
+      ],
+      "url": "https://docs.mcp.cloudflare.com/mcp",
+      "transport": "http",
+      "auth": "none",
+      "headers": []
+    },
+    {
+      "key": "huggingface",
+      "registryName": "co.huggingface/hf-mcp-server",
+      "version": "0.2.33",
+      "title": "Hugging Face",
+      "description": "Connect to Hugging Face Hub and thousands of Gradio AI Applications",
+      "descriptionZh": "Hugging Face 模型、数据集和 Spaces",
+      "category": "docs",
+      "tags": [
+        "models",
+        "datasets",
+        "ai"
+      ],
+      "url": "https://huggingface.co/mcp?login",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "vercel",
+      "registryName": "com.vercel/vercel-mcp",
+      "version": "0.0.3",
+      "title": "Vercel",
+      "description": "An MCP server for Vercel",
+      "descriptionZh": "Vercel 项目、部署和日志",
+      "category": "cloud",
+      "tags": [
+        "deploy",
+        "hosting",
+        "logs"
+      ],
+      "url": "https://mcp.vercel.com",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "supabase",
+      "registryName": "com.supabase/mcp",
+      "version": "0.22.0",
+      "title": "Supabase",
+      "description": "MCP server for interacting with the Supabase platform",
+      "descriptionZh": "Supabase 数据库、迁移和边缘函数",
+      "category": "cloud",
+      "tags": [
+        "database",
+        "postgres",
+        "auth"
+      ],
+      "url": "https://mcp.supabase.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://supabase.com/mcp"
+    },
+    {
+      "key": "neon",
+      "registryName": "com.neon/mcp",
+      "version": "2.0.0",
+      "title": "Neon",
+      "description": "Official Neon MCP server for managing Neon projects and Lakebase Postgres databases.",
+      "descriptionZh": "Neon Postgres 数据库和分支",
+      "category": "cloud",
+      "tags": [
+        "database",
+        "postgres"
+      ],
+      "url": "https://mcp.neon.tech/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional Bearer token with a Neon API key.",
+          "required": false,
+          "secret": true
+        },
+        {
+          "name": "x-read-only",
+          "description": "Optional header to enable read-only mode for tool filtering.",
+          "required": false,
+          "secret": false
+        }
+      ],
+      "websiteUrl": "https://neon.com/docs/ai/neon-mcp-server"
+    },
+    {
+      "key": "digitalocean",
+      "registryName": "com.digitalocean/mcp",
+      "version": "0.1.1",
+      "title": "DigitalOcean",
+      "description": "Build, deploy, manage, and troubleshoot applications and infrastructure on DigitalOcean.",
+      "descriptionZh": "DigitalOcean 云服务器和应用",
+      "category": "cloud",
+      "tags": [
+        "hosting",
+        "servers",
+        "deploy"
+      ],
+      "url": "https://mcp.digitalocean.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.digitalocean.com/reference/mcp/configure-mcp/"
+    },
+    {
+      "key": "railway",
+      "registryName": "com.railway/mcp",
+      "version": "1.0.0",
+      "title": "Railway",
+      "description": "Develop, manage, and debug Railway projects, services, and deployments from within agents.",
+      "descriptionZh": "Railway 项目和部署",
+      "category": "cloud",
+      "tags": [
+        "deploy",
+        "hosting"
+      ],
+      "url": "https://mcp.railway.com/",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "fly",
+      "registryName": "io.fly/fly-mcp",
+      "version": "0.1.0",
+      "title": "Fly.io",
+      "description": "Manage Fly.io apps, Machines, volumes, secrets, Managed Postgres, and Sprites with OAuth.",
+      "descriptionZh": "Fly.io 应用和机器",
+      "category": "cloud",
+      "tags": [
+        "deploy",
+        "hosting"
+      ],
+      "url": "https://mcp.fly.io",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://mcp.fly.io"
+    },
+    {
+      "key": "clerk",
+      "registryName": "com.clerk/mcp",
+      "version": "1.0.0",
+      "title": "Clerk",
+      "description": "Manage Clerk applications, users, and production domains, and get Clerk SDK code snippets.",
+      "descriptionZh": "Clerk 登录和用户管理",
+      "category": "cloud",
+      "tags": [
+        "auth",
+        "users"
+      ],
+      "url": "https://mcp.clerk.com/mcp",
+      "transport": "http",
+      "auth": "none",
+      "headers": [],
+      "websiteUrl": "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server"
+    },
+    {
+      "key": "workos",
+      "registryName": "com.workos/mcp",
+      "version": "1.0.0",
+      "title": "WorkOS",
+      "description": "Manage your WorkOS workspace in plain language: orgs, users, SSO, Directory Sync, and AuthKit.",
+      "descriptionZh": "WorkOS 单点登录和用户管理",
+      "category": "cloud",
+      "tags": [
+        "auth",
+        "sso"
+      ],
+      "url": "https://mcp.workos.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://workos.com/docs/mcp"
+    },
+    {
+      "key": "sanity",
+      "registryName": "io.sanity.www/mcp",
+      "version": "2.52.0",
+      "title": "Sanity",
+      "description": "Gives AI agents direct access to your Sanity projects and guidance for working with them",
+      "descriptionZh": "Sanity 内容管理",
+      "category": "cloud",
+      "tags": [
+        "cms",
+        "content"
+      ],
+      "url": "https://mcp.sanity.io",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://www.sanity.io/docs/ai/mcp-server"
+    },
+    {
+      "key": "figma",
+      "registryName": "com.figma.mcp/mcp",
+      "version": "1.0.3",
+      "title": "Figma",
+      "description": "The Figma MCP server brings Figma design context directly into your AI workflow.",
+      "descriptionZh": "Figma 设计稿转代码",
+      "category": "design",
+      "tags": [
+        "design",
+        "ui",
+        "prototypes"
+      ],
+      "url": "https://mcp.figma.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "canva",
+      "registryName": "com.canva.mcp/mcp",
+      "version": "1.0.0",
+      "title": "Canva",
+      "description": "Create, search, edit, and export designs and assets from Canva.",
+      "descriptionZh": "Canva 设计和导出",
+      "category": "design",
+      "tags": [
+        "design",
+        "graphics",
+        "presentations"
+      ],
+      "url": "https://mcp.canva.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "webflow",
+      "registryName": "com.webflow/mcp",
+      "version": "2.0.0",
+      "title": "Webflow",
+      "description": "AI-powered design and management for Webflow Sites",
+      "descriptionZh": "Webflow 网站和 CMS",
+      "category": "design",
+      "tags": [
+        "website",
+        "cms"
+      ],
+      "url": "https://mcp.webflow.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "lucid",
+      "registryName": "app.lucid.mcp/lucid",
+      "version": "1.0.0",
+      "title": "Lucid",
+      "description": "Lucid’s connector creates diagrams, searches, edits, shares, and retrieves docs to summarize.",
+      "descriptionZh": "Lucid 流程图和白板",
+      "category": "design",
+      "tags": [
+        "diagrams",
+        "whiteboard"
+      ],
+      "url": "https://mcp.lucid.app/mcp",
+      "transport": "http",
+      "auth": "unknown",
+      "headers": []
+    },
+    {
+      "key": "kapwing",
+      "registryName": "com.kapwing/kapwing",
+      "version": "1.0.0",
+      "title": "Kapwing",
+      "description": "Create, edit, caption, translate and dub videos in Kapwing, and run Kai, its AI video agent.",
+      "descriptionZh": "Kapwing 视频剪辑",
+      "category": "media",
+      "tags": [
+        "video",
+        "editing"
+      ],
+      "url": "https://www.kapwing.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://www.kapwing.com"
+    },
+    {
+      "key": "elevenlabs",
+      "registryName": "io.elevenlabs/mcp",
+      "version": "1.0.0",
+      "title": "ElevenLabs",
+      "description": "Manage ElevenLabs voice agents and generate speech, music, sound effects, images, and video.",
+      "descriptionZh": "ElevenLabs 配音和语音合成",
+      "category": "media",
+      "tags": [
+        "voice",
+        "speech",
+        "audio"
+      ],
+      "url": "https://api.us.elevenlabs.io/v1/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://elevenlabs.io/mcp"
+    },
+    {
+      "key": "mux",
+      "registryName": "com.mux/mcp",
+      "version": "12.8.0",
+      "title": "Mux",
+      "description": "The official MCP Server for the Mux API",
+      "descriptionZh": "Mux 视频上传和播放",
+      "category": "media",
+      "tags": [
+        "video",
+        "streaming"
+      ],
+      "url": "https://mcp.mux.com",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional basic authorization header you can include, combining your Access Token and Secret using HTTP Basic Auth. If not provided, authorization will be handled via OAuth.",
+          "required": false,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "stripe",
+      "registryName": "com.stripe/mcp",
+      "version": "0.2.4",
+      "title": "Stripe",
+      "description": "MCP server integrating with Stripe - tools for customers, products, payments, and more.",
+      "descriptionZh": "Stripe 收款、订阅和账单",
+      "category": "commerce",
+      "tags": [
+        "payments",
+        "billing",
+        "subscriptions"
+      ],
+      "url": "https://mcp.stripe.com",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "paypal",
+      "registryName": "com.paypal.mcp/mcp",
+      "version": "1.0.0",
+      "title": "PayPal",
+      "description": "PayPal MCP server provides access to PayPal services and operations for AI assistants",
+      "descriptionZh": "PayPal 收款和发票",
+      "category": "commerce",
+      "tags": [
+        "payments",
+        "invoices"
+      ],
+      "url": "https://mcp.paypal.com/mcp",
+      "transport": "http",
+      "auth": "key",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "OAuth Bearer token for API authentication (format: Bearer <token>)",
+          "required": true,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "close",
+      "registryName": "com.close/close-mcp",
+      "version": "1.0.1",
+      "title": "Close",
+      "description": "Close CRM to manage your sales pipeline. Learn more at https://close.com or https://mcp.close.com",
+      "descriptionZh": "Close CRM 客户和销售线索",
+      "category": "marketing",
+      "tags": [
+        "crm",
+        "sales"
+      ],
+      "url": "https://mcp.close.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": []
+    },
+    {
+      "key": "resend",
+      "registryName": "com.resend/mcp",
+      "version": "1.3.0",
+      "title": "Resend",
+      "description": "Send and receive emails, and manage contacts, broadcasts, templates, domains, and webhooks.",
+      "descriptionZh": "Resend 发送邮件",
+      "category": "marketing",
+      "tags": [
+        "email",
+        "sending"
+      ],
+      "url": "https://mcp.resend.com/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://resend.com/docs/mcp-server"
+    },
+    {
+      "key": "bitly",
+      "registryName": "com.bitly/mcp",
+      "version": "1.0.0",
+      "title": "Bitly",
+      "description": "Shorten links, generate QR codes, and track performance across your Bitly account.",
+      "descriptionZh": "Bitly 短链接和点击数据",
+      "category": "marketing",
+      "tags": [
+        "links",
+        "marketing"
+      ],
+      "url": "https://api-ssl.bitly.com/v4/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://dev.bitly.com/bitly-mcp/"
+    },
+    {
+      "key": "ahrefs",
+      "registryName": "com.ahrefs/mcp",
+      "version": "1.0.0",
+      "title": "Ahrefs",
+      "description": "Official Ahrefs MCP server. Access SEO data, including backlinks, keywords, and competitor research.",
+      "descriptionZh": "Ahrefs SEO 关键词和外链",
+      "category": "marketing",
+      "tags": [
+        "seo",
+        "marketing",
+        "keywords"
+      ],
+      "url": "https://api.ahrefs.com/mcp/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://ahrefs.com/mcp"
+    },
+    {
+      "key": "financial-datasets",
+      "registryName": "ai.financialdatasets/mcp",
+      "version": "1.0.0",
+      "title": "Financial Datasets",
+      "description": "Structured, real-time stock market data for 27,000+ active and delisted U.S. tickers.",
+      "descriptionZh": "股票行情和财报数据",
+      "category": "commerce",
+      "tags": [
+        "finance",
+        "stocks",
+        "market data"
+      ],
+      "url": "https://mcp.financialdatasets.ai/",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.financialdatasets.ai/mcp-server"
+    },
+    {
+      "key": "exa",
+      "registryName": "ai.exa/exa",
+      "version": "3.7.0",
+      "title": "Exa",
+      "description": "Official Exa MCP for web search, content fetching, and multi-step research.",
+      "descriptionZh": "Exa 网页搜索",
+      "category": "web",
+      "tags": [
+        "search",
+        "web"
+      ],
+      "url": "https://mcp.exa.ai/mcp",
+      "transport": "http",
+      "auth": "none",
+      "headers": [],
+      "websiteUrl": "https://exa.ai"
+    },
+    {
+      "key": "firecrawl",
+      "registryName": "io.github.firecrawl/firecrawl-mcp-server",
+      "version": "3.46.0",
+      "title": "Firecrawl",
+      "description": "Search, scrape, and crawl the web, plus Firecrawl Alexandria, our library of everything else.",
+      "descriptionZh": "Firecrawl 网页抓取和爬取",
+      "category": "web",
+      "tags": [
+        "scraping",
+        "crawl",
+        "web"
+      ],
+      "url": "https://mcp.firecrawl.dev/v2/mcp",
+      "transport": "http",
+      "auth": "none",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Optional. Bearer <FIRECRAWL_API_KEY>. Get a key at https://firecrawl.dev/app/api-keys",
+          "required": false,
+          "secret": true
+        }
+      ]
+    },
+    {
+      "key": "apify",
+      "registryName": "com.apify/apify-mcp-server",
+      "version": "0.25.1",
+      "title": "Apify",
+      "description": "Extract data from any website with thousands of scrapers, crawlers, and automations on Apify Store ⚡",
+      "descriptionZh": "Apify 爬虫和数据采集",
+      "category": "web",
+      "tags": [
+        "scraping",
+        "automation",
+        "web"
+      ],
+      "url": "https://mcp.apify.com/",
+      "transport": "http",
+      "auth": "key",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Apify API token, for example 'Bearer <apify-api-token>'. An account with a subscription is the recommended way to authenticate. Agents without an account can instead buy a prepaid, spend-capped token with agentic payments (x402, MPP, or Skyfire) at https://agi.apify.com.",
+          "required": true,
+          "secret": true
+        }
+      ],
+      "websiteUrl": "https://mcp.apify.com"
+    },
+    {
+      "key": "zyte",
+      "registryName": "com.zyte/mcp",
+      "version": "1.0.0",
+      "title": "Zyte",
+      "description": "Fetch web pages, extract structured data, search the web and manage Scrapy Cloud jobs with Zyte.",
+      "descriptionZh": "Zyte 网页数据提取",
+      "category": "web",
+      "tags": [
+        "scraping",
+        "web"
+      ],
+      "url": "https://mcp.zyte.com/v1/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://docs.zyte.com/zyte-web-data/mcp.html"
+    },
+    {
+      "key": "steel",
+      "registryName": "dev.steel/mcp-server",
+      "version": "1.0.0",
+      "title": "Steel",
+      "description": "Let agents browse websites and fill forms in a cloud browser you can watch live.",
+      "descriptionZh": "Steel 云端浏览器",
+      "category": "web",
+      "tags": [
+        "browser",
+        "automation"
+      ],
+      "url": "https://mcp.steel.dev/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [],
+      "websiteUrl": "https://steel.dev/docs/control/mcp-server"
+    },
+    {
+      "key": "browserless",
+      "registryName": "io.browserless/mcp",
+      "version": "1.57.0",
+      "title": "Browserless",
+      "description": "Official Browserless MCP server: browser automation, scraping, screenshots and PDFs for AI agents.",
+      "descriptionZh": "Browserless 云端浏览器",
+      "category": "web",
+      "tags": [
+        "browser",
+        "automation",
+        "scraping"
+      ],
+      "url": "https://mcp.browserless.io/mcp",
+      "transport": "http",
+      "auth": "oauth",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer token for your Browserless API key (Bearer <token>). Optional: the hosted server also supports OAuth sign-in.",
+          "required": false,
+          "secret": true
+        },
+        {
+          "name": "x-browserless-api-url",
+          "description": "Regional Browserless endpoint, e.g. https://production-lon.browserless.io. Defaults to San Francisco.",
+          "required": false,
+          "secret": false
+        }
+      ],
+      "websiteUrl": "https://docs.browserless.io/mcp/browserless-mcp-server/setup"
+    }
+  ]
+}

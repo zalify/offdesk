@@ -1,8 +1,9 @@
 # Building from source
 
 For changing offdesk, not for using it — the installer covers that. Releases
-are built by CI: the Hub, node and CLI from a `vX.Y.Z` tag, the apps from a
-`shell-vX.Y.Z` tag; see [Releasing](releasing.md).
+are built by CI: the Hub, node and CLI from a `vX.Y.Z` tag, the desktop app
+from a `desktop-vX.Y.Z` tag and the Android and iOS apps from a
+`mobile-vX.Y.Z` tag; see [Releasing](releasing.md).
 
 ## The hub, the agent and the CLI
 
@@ -78,7 +79,7 @@ keychain; Xcode's automatic signing takes care of that once you have opened the
 project (`pnpm tauri ios build --open`) and picked the team.
 
 Releases go through TestFlight from `.github/workflows/mobile-ios.yml`, which
-the `Release apps` workflow runs for every `shell-vX.Y.Z` tag; the secrets it needs are
+the `Release mobile` workflow runs for every `mobile-vX.Y.Z` tag; the secrets it needs are
 listed at the top of that file.
 
 ### Internal iOS candidates built on a local Mac

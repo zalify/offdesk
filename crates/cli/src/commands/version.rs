@@ -17,7 +17,20 @@ use crate::CliError;
 
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const INSTALL: &str = "curl -fsSL https://offdesk.dev/install | sh -s --";
+const INSTALL: &str = "curl -fsSL https://offdesk.so/install | sh -s --";
+
+/// The install line for one part (`cli`, `hub`, `node`): the shell script on
+/// macOS and Linux, the PowerShell one on Windows. Where the part runs on
+/// another machine, both, since this one can't tell what that machine is.
+fn install_line(part: &str, here: bool) -> String {
+    let sh = format!("{INSTALL} --{part}-only");
+    let ps = format!("$env:OFFDESK_ONLY=\"{part}\"; irm https://offdesk.so/install.ps1 | iex");
+    match (here, cfg!(windows)) {
+        (true, true) => ps,
+        (true, false) => sh,
+        (false, _) => format!("{sh}\n  on Windows (PowerShell): {ps}"),
+    }
+}
 const NOTICE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The notice runs after a command finished; it never holds the exit up longer.
 const NOTICE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -122,7 +135,8 @@ fn update_plan(hub: Option<&HubVersion>, nodes: Option<&[MachineVersion]>, lates
             None => format!(
                 "The hub is older than 0.23 and can't say what's newest. Update it first:\n  \
                  on a Mac running Offdesk Dev: menu bar › restart to update\n  \
-                 anywhere else: {INSTALL} --hub-only"
+                 anywhere else: {}",
+                install_line("hub", false)
             ),
         });
         return lines;
@@ -131,15 +145,19 @@ fn update_plan(hub: Option<&HubVersion>, nodes: Option<&[MachineVersion]>, lates
     let mut current = true;
     if let Some(latest) = cli_behind(Some(latest)) {
         current = false;
-        lines.push(format!("cli {CLI_VERSION} → {latest}, on this machine:\n  {INSTALL} --cli-only"));
+        lines.push(format!(
+            "cli {CLI_VERSION} → {latest}, on this machine:\n  {}",
+            install_line("cli", true)
+        ));
     }
     if let Some(hub) = hub.filter(|hub| hub.update_available) {
         current = false;
         lines.push(format!(
             "hub {} → {latest}, on the hub's machine:\n  \
              with Offdesk Dev: menu bar › restart to update (the hub comes with the app)\n  \
-             without it: {INSTALL} --hub-only",
-            hub.hub
+             without it: {}",
+            hub.hub,
+            install_line("hub", false)
         ));
     }
     for node in nodes.unwrap_or_default().iter().filter(|node| node.update_available) {
@@ -148,8 +166,9 @@ fn update_plan(hub: Option<&HubVersion>, nodes: Option<&[MachineVersion]>, lates
         lines.push(format!(
             "node {} {from} → {latest}, on that machine:\n  \
              with Offdesk Dev: open it and restart to update\n  \
-             without it: {INSTALL} --node-only",
-            node.name
+             without it: {}",
+            node.name,
+            install_line("node", false)
         ));
     }
     if current {
@@ -283,12 +302,12 @@ mod tests {
 
     #[test]
     fn update_prints_one_step_per_part_that_is_behind() {
-        let nodes = [node("a", "mini", Some("999.0.0"), false), node("b", "macbook-pro", None, true)];
-        let plan = update_plan(Some(&hub("0.22.0", Some("999.0.0"), true)), Some(&nodes), Some("999.0.0")).join("\n");
+        let nodes = [node("a", "mini", Some("9999.0.0"), false), node("b", "macbook-pro", None, true)];
+        let plan = update_plan(Some(&hub("0.22.0", Some("9999.0.0"), true)), Some(&nodes), Some("9999.0.0")).join("\n");
         assert!(plan.starts_with("Nothing is changed"), "{plan}");
         assert!(plan.contains("--cli-only"), "{plan}");
-        assert!(plan.contains("hub 0.22.0 → 999.0.0"), "{plan}");
-        assert!(plan.contains("node macbook-pro <0.23 → 999.0.0"), "{plan}");
+        assert!(plan.contains("hub 0.22.0 → 9999.0.0"), "{plan}");
+        assert!(plan.contains("node macbook-pro <0.23 → 9999.0.0"), "{plan}");
         assert!(!plan.contains("node mini"), "{plan}");
     }
 
@@ -303,8 +322,8 @@ mod tests {
     fn the_notice_is_quiet_when_nothing_is_behind() {
         assert_eq!(notice_line(&hub(CLI_VERSION, Some(CLI_VERSION), false)), None);
         assert_eq!(notice_line(&hub(CLI_VERSION, None, false)), None);
-        let line = notice_line(&hub("0.21.4", Some("999.0.0"), true)).unwrap();
-        assert!(line.starts_with("offdesk 999.0.0 is out"), "{line}");
+        let line = notice_line(&hub("0.21.4", Some("9999.0.0"), true)).unwrap();
+        assert!(line.starts_with("offdesk 9999.0.0 is out"), "{line}");
         assert!(line.ends_with("the hub is 0.21.4 too"), "{line}");
     }
 
@@ -330,5 +349,10 @@ mod tests {
         assert!(!is_newer("latest", "0.22.0"));
         assert!(is_newer("0.23.0-rc.10", "0.23.0-rc.9"));
         assert!(!is_newer("0.23.0+abc", "0.23.0"));
+        // Date versions (YYYY.MMDD.N, docs/releasing.md) follow the 0.x ones.
+        assert!(is_newer("2026.1221.0", "0.56.7"));
+        assert!(is_newer("2026.1221.1", "2026.1221.0"));
+        assert!(is_newer("2027.105.0", "2026.1231.9"));
+        assert!(!is_newer("0.99.0", "2026.1221.0"));
     }
 }

@@ -6,7 +6,80 @@ import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 
 export type { SettingsSection };
 
+/** The 问题反馈 dialog: where it was opened, the error that led there, the page captured. */
+export interface FeedbackDialogState {
+  source: "sidebar" | "settings" | "palette" | "error" | "hint";
+  /** The error notice it was opened from, put in the description to start. */
+  errorText?: string | null;
+  /** The page as it was when the dialog was asked for (null: capture failed). */
+  pageCapture?: Blob | null;
+  /** Bumped on each open, so the form starts fresh. */
+  seq: number;
+}
+
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
+const PINNED_THREADS_STORAGE_KEY = "odk.precision.pinnedThreadIds";
+export const PINNED_THREADS_SETTING = "pinned.threads";
+export const MAX_PINNED_THREADS = 12;
+
+let persistPinnedThreadsToHub: ((ids: string[]) => void) | null = null;
+
+export function setPinnedThreadsPersistence(
+  fn: ((ids: string[]) => void) | null,
+): void {
+  persistPinnedThreadsToHub = fn;
+}
+
+function normalizePinnedThreadIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_PINNED_THREADS) break;
+  }
+  return out;
+}
+
+export function parsePinnedThreadsSetting(raw: string | null | undefined): string[] {
+  if (!raw?.trim()) return [];
+  try {
+    return normalizePinnedThreadIds(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function readInitialPinnedThreadIds(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    return parsePinnedThreadsSetting(
+      window.localStorage.getItem(PINNED_THREADS_STORAGE_KEY),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistPinnedThreadIdsLocal(ids: readonly string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ids.length > 0) {
+      window.localStorage.setItem(
+        PINNED_THREADS_STORAGE_KEY,
+        JSON.stringify(ids),
+      );
+    } else {
+      window.localStorage.removeItem(PINNED_THREADS_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted WebViews
+  }
+}
 
 function readInitialActiveThreadId(): string | null {
   if (typeof window === "undefined") return null;
@@ -91,6 +164,23 @@ export interface OdkActionState {
   error?: string;
 }
 
+/** The desktop main column: the live terminal, or the chat built from its transcript. */
+export type ThreadMainView = "terminal" | "chat";
+
+/**
+ * A conversation made with New Terminal is always its terminal. Every other
+ * conversation shows its chat unless switched to the terminal.
+ */
+export function resolveThreadMainView(
+  views: Readonly<Record<string, ThreadMainView>>,
+  threadId: string | null | undefined,
+  madeWithNewTerminal: boolean,
+): ThreadMainView {
+  if (!threadId) return "chat";
+  if (madeWithNewTerminal) return "terminal";
+  return views[threadId] ?? "chat";
+}
+
 export interface OdkUiState {
   // ── Navigation, Stage & Scope ─────────────────────────────────────────
   activeNav: OdkPrimaryNav;
@@ -98,7 +188,15 @@ export interface OdkUiState {
   stageOpen: boolean;
   stageMaximized: boolean;
   selectedAgentId: string | null;
+  /**
+   * What the desktop main column shows for each agent conversation, when switched
+   * from the default chat (OFF-194). Kept in memory only.
+   */
+  threadMainViews: Record<string, ThreadMainView>;
+  /** Terminals just created here: fit them to their pane once they first paint. */
+  fitOnOpenTerminalIds: Record<string, true>;
   activeThreadId: string | null;
+  pinnedThreadIds: string[];
   activeSpaceId: string;
   /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
   phoneDockHiders: number;
@@ -122,6 +220,8 @@ export interface OdkUiState {
    * conversation is one of them.
    */
   subtaskGroupsExpanded: Record<string, boolean>;
+  /** The conversation list shows its done side chats and subtasks (已收起 N 个 opened). */
+  foldedDoneThreadsShown: boolean;
   /** Tapped actions by key, e.g. "task-ai:retry-save:<taskId>" (see `runTrackedAction`). */
   actionStates: Record<string, OdkActionState>;
 
@@ -133,6 +233,8 @@ export interface OdkUiState {
   connectionDialogOpen: boolean;
   handoffTargetThread: LocalAgentTaskRecord | null;
   adoptDialog: AdoptAgentDialogState | null;
+  /** 问题反馈 (OFF-176): open, and what it was opened from (see lib/feedbackOpen.ts). */
+  feedback: FeedbackDialogState | null;
 
   // ── Unified Dispatcher Actions ────────────────────────────────────────
   setActiveNav: (nav: OdkPrimaryNav) => void;
@@ -140,9 +242,16 @@ export interface OdkUiState {
   setStageOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setStageMaximized: (max: boolean | ((prev: boolean) => boolean)) => void;
   setSelectedAgentId: (agentId: string | null) => void;
+  setThreadMainView: (threadId: string, view: ThreadMainView) => void;
+  requestFitOnOpen: (terminalId: string) => void;
+  /** True once per requested terminal: the caller fits it. */
+  takeFitOnOpen: (terminalId: string) => boolean;
   setActiveThreadId: (
     next: string | null | ((prev: string | null) => string | null),
   ) => void;
+  togglePinThread: (threadId: string) => void;
+  unpinThread: (threadId: string) => void;
+  hydratePinnedThreadIds: (ids: readonly string[]) => void;
   setActiveSpaceId: (spaceId: string) => void;
   /** Hides the phone dock until the returned release is called. */
   hidePhoneDock: () => () => void;
@@ -158,6 +267,7 @@ export interface OdkUiState {
     next: string | ((prev: string) => string),
   ) => void;
   setSubtaskGroupExpanded: (parentId: string, expanded: boolean) => void;
+  setFoldedDoneThreadsShown: (shown: boolean) => void;
   /**
    * Runs a tapped action under `key`: marks it running (a second tap while it runs is
    * ignored), then done or failed. Its error is kept in the state, not thrown.
@@ -178,6 +288,8 @@ export interface OdkUiState {
       | ((prev: AdoptAgentDialogState | null) => AdoptAgentDialogState | null),
   ) => void;
 
+  setFeedback: (next: FeedbackDialogState | null) => void;
+
   /** Reset store state to clean defaults (used in unit tests). */
   resetUiStore: () => void;
 }
@@ -189,7 +301,10 @@ function createInitialDataState() {
     stageOpen: false,
     stageMaximized: false,
     selectedAgentId: null as string | null,
+    threadMainViews: {} as Record<string, ThreadMainView>,
+    fitOnOpenTerminalIds: {} as Record<string, true>,
     activeThreadId: readInitialActiveThreadId(),
+    pinnedThreadIds: readInitialPinnedThreadIds(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
     // The Hub's `org.name`, loaded once it is connected
@@ -202,6 +317,7 @@ function createInitialDataState() {
     focusedWorkItemNumber: null as number | null,
     composerDraftsByThread: {} as Record<string, string>,
     subtaskGroupsExpanded: {} as Record<string, boolean>,
+    foldedDoneThreadsShown: false,
     actionStates: {} as Record<string, OdkActionState>,
     newChatOpen: false,
     newChatDefaultAgent: false,
@@ -210,6 +326,7 @@ function createInitialDataState() {
     connectionDialogOpen: false,
     handoffTargetThread: null as LocalAgentTaskRecord | null,
     adoptDialog: null as AdoptAgentDialogState | null,
+    feedback: null as FeedbackDialogState | null,
   };
 }
 
@@ -280,6 +397,28 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       state.selectedAgentId === agentId ? state : { selectedAgentId: agentId },
     ),
 
+  setThreadMainView: (threadId, view) =>
+    set((state) =>
+      (state.threadMainViews[threadId] ?? "chat") === view
+        ? state
+        : { threadMainViews: { ...state.threadMainViews, [threadId]: view } },
+    ),
+
+  requestFitOnOpen: (terminalId) =>
+    set((state) => ({
+      fitOnOpenTerminalIds: { ...state.fitOnOpenTerminalIds, [terminalId]: true },
+    })),
+
+  takeFitOnOpen: (terminalId) => {
+    if (!get().fitOnOpenTerminalIds[terminalId]) return false;
+    set((state) => {
+      const next = { ...state.fitOnOpenTerminalIds };
+      delete next[terminalId];
+      return { fitOnOpenTerminalIds: next };
+    });
+    return true;
+  },
+
   setActiveThreadId: (next) =>
     set((state) => {
       const resolved =
@@ -287,6 +426,41 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       if (resolved === state.activeThreadId) return state;
       persistActiveThreadId(resolved);
       return { activeThreadId: resolved };
+    }),
+
+  togglePinThread: (threadId) =>
+    set((state) => {
+      const id = threadId.trim();
+      if (!id) return state;
+      const exists = state.pinnedThreadIds.includes(id);
+      const next = exists
+        ? state.pinnedThreadIds.filter((item) => item !== id)
+        : [...state.pinnedThreadIds, id].slice(-MAX_PINNED_THREADS);
+      persistPinnedThreadIdsLocal(next);
+      persistPinnedThreadsToHub?.(next);
+      return { pinnedThreadIds: next };
+    }),
+
+  unpinThread: (threadId) =>
+    set((state) => {
+      if (!state.pinnedThreadIds.includes(threadId)) return state;
+      const next = state.pinnedThreadIds.filter((item) => item !== threadId);
+      persistPinnedThreadIdsLocal(next);
+      persistPinnedThreadsToHub?.(next);
+      return { pinnedThreadIds: next };
+    }),
+
+  hydratePinnedThreadIds: (ids) =>
+    set((state) => {
+      const normalized = normalizePinnedThreadIds(ids);
+      if (
+        normalized.length === state.pinnedThreadIds.length &&
+        normalized.every((id, idx) => id === state.pinnedThreadIds[idx])
+      ) {
+        return state;
+      }
+      persistPinnedThreadIdsLocal(normalized);
+      return { pinnedThreadIds: normalized };
     }),
 
   hidePhoneDock: () => {
@@ -305,6 +479,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
     ),
 
   setSettingsSection: (section) => set({ settingsSection: section }),
+
+  setFeedback: (next) => set({ feedback: next }),
 
   openMcpServers: ({ machineId, serverName }) => {
     mcpServersFocusSeq += 1;
@@ -380,6 +556,9 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
           },
     ),
 
+  setFoldedDoneThreadsShown: (shown) =>
+    set((state) => (state.foldedDoneThreadsShown === shown ? state : { foldedDoneThreadsShown: shown })),
+
   openNewChatDialog: (opts) =>
     set({
       newChatDefaultAgent: Boolean(opts?.asAgent),
@@ -431,7 +610,10 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       stageOpen: false,
       stageMaximized: false,
       selectedAgentId: null,
+      threadMainViews: {},
+      fitOnOpenTerminalIds: {},
       activeThreadId: null,
+      pinnedThreadIds: [],
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
       phoneDockHiders: 0,
       customOrgName: null,
@@ -447,5 +629,6 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       connectionDialogOpen: false,
       handoffTargetThread: null,
       adoptDialog: null,
+      feedback: null,
     }),
 }));

@@ -476,6 +476,42 @@ pub fn list_for_user(
     rows.collect()
 }
 
+/// How far up `with_ancestors` follows `parent_run_id`.
+const ANCESTOR_DEPTH: usize = 8;
+
+/// `rows` plus the runs they came from (`parent_run_id`, then theirs), however long
+/// ago those ended, appended after them. A subtask names its parent by run, and the
+/// apps find the conversation it came from through that run's terminal: a parent that
+/// ended before the listing's window (a coordinator whose run a Hub restart ended,
+/// and whose conversation went on) would otherwise cut every subtask loose.
+pub fn with_ancestors(
+    conn: &Connection,
+    user_id: &str,
+    mut rows: Vec<AgentRunRow>,
+) -> rusqlite::Result<Vec<AgentRunRow>> {
+    let mut seen: std::collections::HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let mut frontier: Vec<String> = rows.iter().filter_map(|r| r.parent_run_id.clone()).collect();
+    for _ in 0..ANCESTOR_DEPTH {
+        let mut next = Vec::new();
+        for id in frontier {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(row) = find_for_user(conn, &id, user_id)? {
+                if let Some(parent) = row.parent_run_id.clone() {
+                    next.push(parent);
+                }
+                rows.push(row);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    Ok(rows)
+}
+
 /// The run, if it's on one of the user's machines.
 pub fn find_for_user(
     conn: &Connection,
@@ -837,6 +873,46 @@ mod tests {
         assert!(list_for_user(&conn, "user-a", 0, Some("machine-b"), 50)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn subtasks_bring_the_runs_they_came_from_however_long_ago_those_ended() {
+        let conn = test_db();
+        let run = |terminal: &str| {
+            insert(&conn, "machine-a", terminal, RunAgent::Claude, "/w", AgentRunStatus::Working)
+                .unwrap()
+        };
+        let end_long_ago = |id: &str| {
+            set_status(&conn, id, AgentRunStatus::Done).unwrap();
+            conn.execute("UPDATE agent_runs SET ended_at = 1 WHERE id = ?1", params![id])
+                .unwrap();
+        };
+        let link = |child: &str, parent: &str| {
+            conn.execute(
+                "UPDATE agent_runs SET parent_run_id = ?2 WHERE id = ?1",
+                params![child, parent],
+            )
+            .unwrap();
+        };
+        let root = run("t-root");
+        end_long_ago(&root.id);
+        let coordinator = run("t-coord");
+        end_long_ago(&coordinator.id);
+        let worker = run("t-worker");
+        link(&coordinator.id, &root.id);
+        link(&worker.id, &coordinator.id);
+
+        let listed = list_for_user(&conn, "user-a", 1000, None, 50).unwrap();
+        assert_eq!(listed.len(), 1);
+        let ids: Vec<String> = with_ancestors(&conn, "user-a", listed)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, vec![worker.id.clone(), coordinator.id, root.id]);
+        // Someone else's listing never pulls in these runs
+        let worker_row = find(&conn, &worker.id).unwrap().unwrap();
+        assert_eq!(with_ancestors(&conn, "user-b", vec![worker_row]).unwrap().len(), 1);
     }
 
     #[test]

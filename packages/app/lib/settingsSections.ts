@@ -13,10 +13,11 @@ export type SettingsSection =
   | "space"
   | "space-members"
   | "device"
-  | "mcp-servers";
+  | "mcp-servers"
+  | "feedback";
 
 export interface SettingsGroup {
-  key: "account" | "org" | "space" | "device";
+  key: "account" | "org" | "space" | "device" | "help";
   sections: SettingsSection[];
 }
 
@@ -55,6 +56,8 @@ export function visibleSettingsGroups(state: {
     groups.push({ key: "space", sections: ["space-members", "space"] });
   }
   groups.push({ key: "device", sections: ["device", "mcp-servers"] });
+  // 问题反馈 (OFF-176): always there, signed in or not, last in the list
+  groups.push({ key: "help", sections: ["feedback"] });
   return groups;
 }
 
@@ -66,6 +69,7 @@ export function visibleSettingsGroups(state: {
 export function settingsSectionForCloudPath(path: string): SettingsSection | null {
   const clean = path.split(/[?#]/)[0]?.replace(/\/+$/, "") ?? "";
   if (clean === "/account") return "account";
+  if (clean === "/feedback") return "feedback";
   if (clean === "/invites") return "invites";
   if (clean === "/settings/notifications") return "notifications";
   if (clean === "/settings/agents") return "agents";

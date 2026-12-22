@@ -4,10 +4,10 @@
 // status line's `↑ update`, Settings › versions, and the menu bar item,
 // which hears about it through `app_update_state` (src-tauri/src/tray.rs).
 // The shell keeps whether a new bundle is installed, so a reloaded window
-// picks up where it was. This is the app's own version (the shell line,
-// shell-vX.Y.Z releases); the hub's live in hubVersions.ts and follow the Hub
-// line (vX.Y.Z). The two are numbered independently (docs/releasing.md), so
-// they are checked and shown on their own and never compared.
+// picks up where it was. This is the app's own version (the desktop line,
+// desktop-vX.Y.Z releases); the hub's live in hubVersions.ts and follow the
+// Hub line (vX.Y.Z). The two are numbered independently (docs/releasing.md),
+// so they are checked and shown on their own and never compared.
 
 import { useSyncExternalStore } from "react";
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";

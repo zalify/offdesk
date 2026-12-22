@@ -417,7 +417,8 @@ pub fn kill_stale(pidfile: &Path, profile: &Path) {
         .status();
 }
 
-#[cfg(test)]
+// POSIX shells, modes and fake binaries throughout
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

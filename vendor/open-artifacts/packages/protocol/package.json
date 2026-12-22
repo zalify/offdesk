@@ -1,0 +1,22 @@
+{
+  "name": "@openartifactsai/protocol",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "The Open Artifacts protocol: typed contracts shared by the daemon, harness adapters, type servers, the Shell and pages.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./workspace-files": "./src/workspace-files.ts",
+    "./sample": "./src/sample.ts",
+    "./page-mcp": "./src/page-mcp.ts",
+    "./stream": "./src/stream.ts",
+    "./pending": "./src/pending.ts",
+    "./legacy-wire": "./src/legacy-wire.ts",
+    "./local-names": "./src/local-names.ts",
+    "./video-links": "./src/video-links.ts",
+    "./media": "./src/media.ts",
+    "./media-site": "./src/media-site.ts",
+    "./media-kinds": "./src/media-kinds.ts"
+  },
+  "license": "Apache-2.0"
+}

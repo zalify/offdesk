@@ -1,6 +1,4 @@
 import React, {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -10,13 +8,13 @@ import React, {
 } from "react";
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
+  AgentBrowserInfo,
   AgentRunInfo,
   BrowserStateSnapshot,
   CloudTaskItem,
   CloudTaskStatus,
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
-import { BootScreen } from "@/components/BootScreen.web";
 import {
   ApiError,
   answerAgentRun,
@@ -52,8 +50,15 @@ import {
   startSideChat,
   switchBotRuntime,
   switchTerminalRuntime,
+  reloadTerminal,
   type TerminalBot,
 } from "@/lib/terminalBotsApi";
+import {
+  chatReloadActionKey,
+  chatReloadAvailability,
+  chatReloadErrorText,
+  type ChatReloadAvailability,
+} from "@/lib/chatReload";
 import {
   PrecisionThreadRuntimeSwitchDialog,
   type BotRuntimeEngine,
@@ -80,9 +85,20 @@ import {
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
-import { CheckCircle2 } from "lucide-react";
-import { Button, NoticeBanner } from "@/components/odk-ui";
-import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
+import { CheckCircle2, Globe } from "lucide-react";
+import { Button, NoticeBanner, StatusDot } from "@/components/odk-ui";
+import {
+  browserNeedsPerson,
+  findNewHandoffs,
+  pickBrowserToOpen,
+  type BrowserOverlayMode,
+} from "@/lib/agentBrowserOverlay";
+import { upsertAgentBrowser } from "@/lib/bootstrapState";
+import { AgentBrowserOverlay } from "./AgentBrowserOverlay.web";
+import {
+  cleanConversationTitle,
+  resolveConversationAgent,
+} from "./PrecisionAgentIcon.web";
 
 import { putSoul } from "@/lib/botDossierApi";
 import {
@@ -106,7 +122,15 @@ import {
   registerInAppCloudLinkDispatcher,
   type CloudDeepLinkTarget,
 } from "@/lib/cloudDeepLinks";
-import { useOdkUiStore } from "@/lib/odkUiStore";
+import {
+  parsePinnedThreadsSetting,
+  PINNED_THREADS_SETTING,
+  resolveThreadMainView,
+  setPinnedThreadsPersistence,
+  useOdkUiStore,
+} from "@/lib/odkUiStore";
+import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
+import { useTerminalThreadIds } from "@/lib/terminalThreads";
 import { odkQueryClient } from "@/lib/queryClient";
 import {
   CloudApiError,
@@ -137,7 +161,6 @@ import {
   type TerminalTranscriptMessage,
 } from "@/lib/terminalTranscriptApi";
 import { useI18n } from "@/lib/i18n";
-import { lazyWithReload } from "@/lib/lazyWithReload";
 import {
   localTaskRefStore,
   setLocalTaskStatusOverride,
@@ -158,6 +181,10 @@ import {
   stabilizeAgentMembers,
 } from "@/lib/precisionLiveDerivations";
 import {
+  resolveStableActiveThread,
+  sortActiveThreads,
+} from "@/lib/precisionThreadGrouping";
+import {
   bindCloudTaskToLocalSession,
   createLocalSessionRecord,
   promoteLocalSessionToCloud,
@@ -172,7 +199,7 @@ import { useTheme } from "@/lib/theme";
 import {
   usePrecisionHubChat,
 } from "@/lib/usePrecisionHubChat";
-import { HubSeqTracker, routeHubWsEvent } from "@/lib/hubEventRouter";
+import { HubSeqTracker, routeHubWsEvent, unwrapHubWsFrame } from "@/lib/hubEventRouter";
 import {
   promoteTaskToCloudList,
   usePrecisionComposerDrafts,
@@ -183,6 +210,11 @@ import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
 import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
 import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import {
+  type AssignTaskToBotOptions,
+  buildTaskHandoffPrompt,
+  localTodoExternalRef,
+} from "@/lib/taskHandoffPrompt";
+import {
   formatThreadDisplayRef,
   resolveThreadDotVariant,
   type PrecisionStageTab,
@@ -190,6 +222,7 @@ import {
 import { PrecisionAdoptAgentDialog } from "./PrecisionAdoptAgentDialog.web";
 import { PrecisionHandoffAgentDialog } from "./PrecisionHandoffAgentDialog.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
+import { PrecisionTerminalSlot } from "./PrecisionTerminalSlot.web";
 import {
   isLocalHubUrl,
   PrecisionConnectionDialog,
@@ -218,13 +251,19 @@ export {
   type RelayFailoverOverride,
 };
 
-const LazyTerminalView = lazy(() =>
-  lazyWithReload(() =>
-    import("./TerminalView.web").then((module) => ({
-      default: module.TerminalView,
-    })),
-  ),
-);
+/** True when the workbench lays out as desktop (not phone/foldable), matching PrecisionWorkbench. */
+function subscribeViewportResize(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+
+function useIsDesktopFormFactor(): boolean {
+  return useSyncExternalStore(
+    subscribeViewportResize,
+    () => resolveMobileFormFactor(window.innerWidth, window.innerHeight) === "desktop",
+    () => true,
+  );
+}
 
 export interface PrecisionLiveBridgeProps {
   /** Optional `LocalTaskRefStore` override (defaults to shared `localTaskRefStore`). */
@@ -293,6 +332,10 @@ export function PrecisionLiveBridge({
   // Client UI state & unified dispatchers live in Zustand (`useOdkUiStore`)
   const activeThreadId = useOdkUiStore((s) => s.activeThreadId);
   const setActiveThreadId = useOdkUiStore((s) => s.setActiveThreadId);
+  const pinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
+  const unpinThread = useOdkUiStore((s) => s.unpinThread);
+  const hydratePinnedThreadIds = useOdkUiStore((s) => s.hydratePinnedThreadIds);
   const newChatOpen = useOdkUiStore((s) => s.newChatOpen);
   const newChatDefaultAgent = useOdkUiStore((s) => s.newChatDefaultAgent);
   const newChatDefaultCwd = useOdkUiStore((s) => s.newChatDefaultCwd);
@@ -335,6 +378,7 @@ export function PrecisionLiveBridge({
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
+    protectSessionRecord,
     renameThread,
     deleteThread,
     selectAgent,
@@ -343,14 +387,26 @@ export function PrecisionLiveBridge({
     archiveAgent,
     updateAgent,
     launchNewChat,
+    launchNewTerminal,
     startAgentSession,
     handoffThreadToAgent,
   } = usePrecisionHubState({
     taskRefStore,
     seedIfEmpty,
     isZh,
+    activeThreadId,
     setActiveThreadId,
   });
+
+  // Pin activeThreadId once threads load so background reorders of sortedThreads[0]
+  // can never hijack an unpinned chat pane.
+  useEffect(() => {
+    if (activeThreadId !== null || records.length === 0) return;
+    const first = resolveEffectiveActiveThread(records, null);
+    if (first) {
+      setActiveThreadId(first.id);
+    }
+  }, [activeThreadId, records, setActiveThreadId]);
 
   const {
     composerDraftsByThread,
@@ -359,10 +415,27 @@ export function PrecisionLiveBridge({
     appendFileReference: handleReferenceFileInChat,
   } = usePrecisionComposerDrafts(activeThreadId);
 
-  const effectiveActiveThread = useMemo(
-    () => resolveEffectiveActiveThread(records, activeThreadId),
-    [activeThreadId, records],
+  const lastResolvedEffectiveThreadRef = useRef<LocalAgentTaskRecord | null>(
+    null,
   );
+  const effectiveActiveThread = useMemo(() => {
+    const sorted = sortActiveThreads(records);
+    const resolved = resolveStableActiveThread({
+      threads: sorted,
+      activeThreadId,
+      lastResolvedThread: lastResolvedEffectiveThreadRef.current,
+    });
+    if (
+      resolved &&
+      activeThreadId &&
+      (resolved.id === activeThreadId || resolved.ref === activeThreadId)
+    ) {
+      lastResolvedEffectiveThreadRef.current = resolved;
+    } else if (!activeThreadId) {
+      lastResolvedEffectiveThreadRef.current = resolved;
+    }
+    return resolved;
+  }, [activeThreadId, records]);
 
   const cloudWorkspace = useCloudWorkspace({ fallbackToMock: false });
   const { user: hubUser } = useAuth();
@@ -474,6 +547,49 @@ export function PrecisionLiveBridge({
   );
   const handleHubWsEvent = useCallback(
     (rawEvent: Record<string, unknown>) => {
+      const unwrapped = unwrapHubWsFrame(rawEvent);
+      if (
+        (unwrapped.eventType === "agent_browser_created" ||
+          unwrapped.eventType === "agent_browser_updated") &&
+        unwrapped.payload.browser &&
+        typeof unwrapped.payload.browser === "object"
+      ) {
+        const nextBrowser = unwrapped.payload.browser as AgentBrowserInfo;
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_browsers: upsertAgentBrowser(
+                  prev.agent_browsers ?? [],
+                  nextBrowser,
+                ),
+              }
+            : prev,
+        );
+      } else if (
+        unwrapped.eventType === "agent_browser_destroyed" &&
+        typeof unwrapped.payload.browser_id === "string"
+      ) {
+        const removedId = unwrapped.payload.browser_id;
+        const removedMachine =
+          typeof unwrapped.payload.machine_id === "string"
+            ? unwrapped.payload.machine_id
+            : null;
+        setHubSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                agent_browsers: (prev.agent_browsers ?? []).filter(
+                  (b) =>
+                    !(
+                      b.id === removedId &&
+                      (!removedMachine || b.machine_id === removedMachine)
+                    ),
+                ),
+              }
+            : prev,
+        );
+      }
       const routed = routeHubWsEvent(rawEvent);
       const seqCheck = hubSeqTrackerRef.current.observe(routed.seq);
       if (seqCheck.gapDetected || seqCheck.resetDetected) {
@@ -490,7 +606,7 @@ export function PrecisionLiveBridge({
         scheduleHubSync(routed.domains.includes("transcript"));
       }
     },
-    [scheduleHubSync],
+    [scheduleHubSync, setHubSnapshot],
   );
   const hubChat = usePrecisionHubChat({
     taskRefStore,
@@ -509,6 +625,9 @@ export function PrecisionLiveBridge({
     answeredQuestionAt,
     questionErrorByMsgId,
     queuedByThread,
+    canRewindByThread,
+    recallingMessageIdByThread,
+    recallMessage,
     resolveThreadAgentActivity,
     sendPromptToLiveTerminal,
     retryLastUnconfirmed,
@@ -568,6 +687,102 @@ export function PrecisionLiveBridge({
     () => derivePrimaryMachine(resolvedMachines),
     [resolvedMachines],
   );
+
+  // Live Agent Browser overlay state (shared across Chat, Agents, Tasks, Artifacts & Computer)
+  const allAgentBrowsers = useMemo<AgentBrowserInfo[]>(
+    () => hubSnapshot?.agent_browsers ?? [],
+    [hubSnapshot?.agent_browsers],
+  );
+  const anyBrowserNeedsPerson = useMemo(
+    () => allAgentBrowsers.some(browserNeedsPerson),
+    [allAgentBrowsers],
+  );
+  const [browserOverlayMode, setBrowserOverlayMode] =
+    useState<BrowserOverlayMode>("closed");
+  const [browserOverlayMachineId, setBrowserOverlayMachineId] = useState<
+    string | null
+  >(null);
+  const [selectedBrowserByMachine, setSelectedBrowserByMachine] = useState<
+    Record<string, string | null>
+  >({});
+  const openAgentBrowserOverlay = useCallback(
+    (opts?: {
+      machineId?: string | null;
+      browserId?: string | null;
+      activeTerminalId?: string | null;
+    }) => {
+      const targetMachineId =
+        opts?.machineId &&
+        allAgentBrowsers.some((b) => b.machine_id === opts.machineId)
+          ? opts.machineId
+          : allAgentBrowsers.find(browserNeedsPerson)?.machine_id ??
+            allAgentBrowsers[0]?.machine_id ??
+            opts?.machineId ??
+            primaryMachine?.id ??
+            null;
+      if (!targetMachineId) return;
+      const machineBrowsersList = allAgentBrowsers.filter(
+        (b) => b.machine_id === targetMachineId,
+      );
+      const pickedId =
+        opts?.browserId ??
+        pickBrowserToOpen(
+          machineBrowsersList,
+          selectedBrowserByMachine[targetMachineId] ?? null,
+          opts?.activeTerminalId ?? effectiveActiveThread?.id ?? null,
+        );
+      setBrowserOverlayMachineId(targetMachineId);
+      if (pickedId) {
+        setSelectedBrowserByMachine((prev) => ({
+          ...prev,
+          [targetMachineId]: pickedId,
+        }));
+      }
+      setBrowserOverlayMode("expanded");
+    },
+    [
+      allAgentBrowsers,
+      effectiveActiveThread?.id,
+      primaryMachine?.id,
+      selectedBrowserByMachine,
+    ],
+  );
+
+  // Auto-surface the live browser window when an agent newly requests human handoff (e.g. captcha/login)
+  const prevBrowsersRef = useRef<AgentBrowserInfo[] | null>(null);
+  useEffect(() => {
+    const prev = prevBrowsersRef.current;
+    prevBrowsersRef.current = allAgentBrowsers;
+    if (prev === null) return;
+    const freshHandoffs = findNewHandoffs(prev, allAgentBrowsers);
+    if (freshHandoffs.length === 0) return;
+    const target = freshHandoffs[0];
+    if (!target.machine_id) return;
+    setBrowserOverlayMachineId(target.machine_id);
+    setSelectedBrowserByMachine((map) => ({
+      ...map,
+      [target.machine_id!]: target.id,
+    }));
+    setBrowserOverlayMode("expanded");
+  }, [allAgentBrowsers]);
+
+  const activeBrowserOverlayMachineId =
+    browserOverlayMachineId ??
+    allAgentBrowsers.find(browserNeedsPerson)?.machine_id ??
+    allAgentBrowsers[0]?.machine_id ??
+    primaryMachine?.id ??
+    "";
+  const activeBrowserOverlayMachineName =
+    resolvedMachines.find((m) => m.id === activeBrowserOverlayMachineId)?.name ??
+    activeBrowserOverlayMachineId;
+  const activeOverlayBrowsers = useMemo(
+    () =>
+      allAgentBrowsers.filter(
+        (b) => b.machine_id === activeBrowserOverlayMachineId,
+      ),
+    [activeBrowserOverlayMachineId, allAgentBrowsers],
+  );
+  const browserOverlayDeviceId = getDeviceId() || null;
   const effectiveHubConnected =
     Boolean(hubSnapshot) || hubChat.hubStatus.connected;
 
@@ -745,6 +960,40 @@ export function PrecisionLiveBridge({
     () => workspaceLogos.enrichSpacesWithLogos(rawUnifiedSpaces),
     [rawUnifiedSpaces, workspaceLogos],
   );
+  // Sync pinned top-bar sessions with Hub settings so pins follow the user across devices.
+  useEffect(() => {
+    if (!hubConnected) {
+      setPinnedThreadsPersistence(null);
+      return;
+    }
+    setPinnedThreadsPersistence((ids) => {
+      void updateSettings({
+        [PINNED_THREADS_SETTING]: JSON.stringify(ids),
+      }).catch(() => {});
+    });
+    let cancelled = false;
+    void getSettings()
+      .then((res) => {
+        if (cancelled) return;
+        const raw = res?.settings?.[PINNED_THREADS_SETTING];
+        if (raw !== undefined) {
+          hydratePinnedThreadIds(parsePinnedThreadsSetting(raw));
+        } else {
+          const local = useOdkUiStore.getState().pinnedThreadIds;
+          if (local.length > 0) {
+            void updateSettings({
+              [PINNED_THREADS_SETTING]: JSON.stringify(local),
+            }).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      setPinnedThreadsPersistence(null);
+    };
+  }, [hubConnected, hydratePinnedThreadIds]);
+
   // The org's name: on Cloud when the org is a Cloud org, otherwise in the Hub
   useEffect(() => {
     if (!hubConnected) return;
@@ -910,10 +1159,11 @@ export function PrecisionLiveBridge({
   const handleCreateSession = useCallback(
     (input?: CreateLocalSessionInput) => {
       const created = createLocalSessionRecord(taskRefStore, input);
+      protectSessionRecord(created);
       setActiveThreadId(created.id);
       return created;
     },
-    [taskRefStore],
+    [protectSessionRecord, setActiveThreadId, taskRefStore],
   );
 
   const autoTitledRef = useRef<Map<string, string>>(new Map());
@@ -956,13 +1206,20 @@ export function PrecisionLiveBridge({
 
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
+      unpinThread(record.id);
       deleteThread(record, {
         activeThreadId,
         fallbackMachineId: primaryMachine?.id,
         clearThreadTranscript,
       });
     },
-    [activeThreadId, clearThreadTranscript, deleteThread, primaryMachine?.id],
+    [
+      activeThreadId,
+      clearThreadTranscript,
+      deleteThread,
+      primaryMachine?.id,
+      unpinThread,
+    ],
   );
 
   const spaceNameById = useMemo(() => {
@@ -1690,6 +1947,45 @@ export function PrecisionLiveBridge({
     ],
   );
 
+  // 撤回: restart the agent on its session cut before the message and put the
+  // message's text back in the composer (ahead of anything already typed there).
+  const handleRecallMessage = useCallback(
+    async (
+      thread: LocalAgentTaskRecord | null,
+      message: TerminalTranscriptMessage,
+    ) => {
+      if (!thread) return;
+      const result = await recallMessage(thread, message);
+      if (!result) return;
+      if (!result.ok) {
+        showNotice(result.error, { tone: "error" });
+        return;
+      }
+      const draft = (composerDraftsByThread[thread.id] ?? "").trim();
+      setComposerValueForThread(
+        thread.id,
+        draft ? `${message.text}\n\n${draft}` : message.text,
+      );
+      showNotice(isZh ? "已撤回" : "Recalled");
+    },
+    [composerDraftsByThread, isZh, recallMessage, setComposerValueForThread],
+  );
+
+  // Only Claude Code and Codex sessions can be cut, on nodes that say they can
+  const canRecallIn = useCallback(
+    (thread: LocalAgentTaskRecord | null): boolean => {
+      if (!thread || !canRewindByThread[thread.id]) return false;
+      const agent = resolveConversationAgent({
+        agentKind:
+          hubSnapshot?.agent_runs?.find((r) => r.terminal_id === thread.id)
+            ?.agent || thread.agentKind,
+        title: thread.title,
+      });
+      return agent === "claude" || agent === "codex";
+    },
+    [canRewindByThread, hubSnapshot?.agent_runs],
+  );
+
   // Send model/effort switches and slash commands directly without clearing
   // whatever the user has already typed in the composer draft or mutating thread title.
   const handleRunControlCommand = useCallback(
@@ -2035,6 +2331,61 @@ export function PrecisionLiveBridge({
   const [switchRuntimeThread, setSwitchRuntimeThread] =
     useState<LocalAgentTaskRecord | null>(null);
 
+  // 重载对话 (OFF-197): restart the agent on the same session so its MCP servers load again.
+  const reloadAvailabilityFor = useCallback(
+    (thread: LocalAgentTaskRecord): ChatReloadAvailability => {
+      const agent = resolveConversationAgent({
+        agentKind:
+          hubSnapshot?.agent_runs?.find((r) => r.terminal_id === thread.id)
+            ?.agent || thread.agentKind,
+        title: thread.title,
+      });
+      return chatReloadAvailability(
+        agent,
+        resolveThreadAgentActivity(thread).busy,
+        isZh,
+      );
+    },
+    [hubSnapshot?.agent_runs, isZh, resolveThreadAgentActivity],
+  );
+
+  const handleReloadThread = useCallback(
+    (thread: LocalAgentTaskRecord) => {
+      const key = chatReloadActionKey(thread.id);
+      const machineId =
+        thread.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+      void useOdkUiStore.getState().runTrackedAction(key, async () => {
+        if (!machineId) {
+          const text = isZh ? "未找到可用机器" : "No available machine";
+          showNotice(text, { id: key, tone: "error" });
+          throw new Error(text);
+        }
+        showNotice(isZh ? "正在重载对话…" : "Reloading the chat…", {
+          id: key,
+          timeoutMs: 0,
+          dismissOnClick: false,
+        });
+        try {
+          await reloadTerminal(machineId, thread.id);
+        } catch (err) {
+          const text = chatReloadErrorText(err, isZh);
+          showNotice(text, { id: key, tone: "error", timeoutMs: 8000 });
+          throw new Error(text);
+        }
+        void syncFromRealHub();
+        showNotice(isZh ? "已重新连接" : "Reconnected", {
+          id: key,
+          action: {
+            label: isZh ? "查看 MCP" : "View MCP",
+            run: () =>
+              useOdkUiStore.getState().openMcpServers({ machineId }),
+          },
+        });
+      });
+    },
+    [hubChat.hubStatus.machineId, isZh, primaryMachine?.id, syncFromRealHub],
+  );
+
   const handleSwitchThreadRuntime = useCallback(
     async (
       thread: LocalAgentTaskRecord,
@@ -2173,7 +2524,8 @@ export function PrecisionLiveBridge({
         });
         const term = started.terminal;
         const run = started.run;
-        if (!taskRefStore.getBySessionId(term.id)) {
+        const switchRecord =
+          taskRefStore.getBySessionId(term.id) ??
           taskRefStore.allocate({
             sessionId: term.id,
             title: nextTitle,
@@ -2182,7 +2534,7 @@ export function PrecisionLiveBridge({
             agentKind: options.agent,
             status: "in-progress",
           });
-        }
+        protectSessionRecord(switchRecord);
         setHubSnapshot((prev) =>
           prev
             ? {
@@ -2349,7 +2701,8 @@ export function PrecisionLiveBridge({
 
       const term = started.terminal;
       const run = started.run;
-      if (!taskRefStore.getBySessionId(term.id)) {
+      const branchRecord =
+        taskRefStore.getBySessionId(term.id) ??
         taskRefStore.allocate({
           sessionId: term.id,
           title: label,
@@ -2358,7 +2711,7 @@ export function PrecisionLiveBridge({
           agentKind: agent,
           status: "in-progress",
         });
-      }
+      protectSessionRecord(branchRecord);
       setHubSnapshot((prev) =>
         prev
           ? {
@@ -2442,6 +2795,109 @@ export function PrecisionLiveBridge({
     [isZh, syncFromRealHub],
   );
 
+  const renderTerminal = useCallback(
+    ({
+      activeThread,
+      autoFocus = false,
+    }: {
+      activeThread: LocalAgentTaskRecord | null;
+      autoFocus?: boolean;
+    }) => {
+      if (!activeThread) {
+        return (
+          <div
+            data-testid="precision-live-terminal-slot"
+            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
+          >
+            {isZh ? "请先选择一个对话" : "Select a conversation first"}
+          </div>
+        );
+      }
+
+      const slot = resolveTerminalSlotConfig(
+        activeThread,
+        hubSnapshot?.terminals,
+        primaryMachine?.id,
+      );
+      if (!slot) {
+        return (
+          <div
+            data-testid="precision-live-terminal-slot"
+            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
+          >
+            {isZh ? "当前会话没有关联终端" : "No live terminal attached"}
+          </div>
+        );
+      }
+
+      const { machineId, terminalId, cols, rows, cwd } = slot;
+      return (
+        <PrecisionTerminalSlot
+          machineId={machineId}
+          terminalId={terminalId}
+          wsUrl={terminalWsUrl(machineId, terminalId, getDeviceId())}
+          cols={cols}
+          rows={rows}
+          cwd={cwd}
+          isZh={isZh}
+          autoFocus={autoFocus}
+        />
+      );
+    },
+    [hubSnapshot?.terminals, isZh, primaryMachine?.id],
+  );
+
+  const isDesktopFormFactor = useIsDesktopFormFactor();
+  const threadMainViews = useOdkUiStore((s) => s.threadMainViews);
+  const setThreadMainView = useOdkUiStore((s) => s.setThreadMainView);
+  /** OFF-194: on desktop a conversation with a live terminal shows the terminal in the main column. */
+  const threadHasTerminal = useCallback(
+    (thread: LocalAgentTaskRecord | null) =>
+      Boolean(
+        thread &&
+          resolveTerminalSlotConfig(thread, hubSnapshot?.terminals, primaryMachine?.id),
+      ),
+    [hubSnapshot?.terminals, primaryMachine?.id],
+  );
+  const terminalThreadIds = useTerminalThreadIds(hubConnected);
+  const mainShowsTerminal = useCallback(
+    (thread: LocalAgentTaskRecord | null) =>
+      isDesktopFormFactor &&
+      threadHasTerminal(thread) &&
+      resolveThreadMainView(
+        threadMainViews,
+        thread?.id,
+        Boolean(thread && terminalThreadIds.has(thread.id)),
+      ) === "terminal",
+    [isDesktopFormFactor, terminalThreadIds, threadHasTerminal, threadMainViews],
+  );
+
+  // The stage's Terminal tab: when the main column already shows this terminal, a
+  // second view of it would fight it over the PTY size, so point there instead.
+  const renderStageTerminal = useCallback(
+    ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => {
+      if (activeThread && mainShowsTerminal(activeThread)) {
+        return (
+          <div
+            data-testid="precision-stage-terminal-in-main"
+            className="flex h-full min-h-0 w-full flex-col items-center justify-center gap-3 bg-surface p-6 text-center text-sm text-foreground-muted"
+          >
+            <span>{isZh ? "终端正在左侧主区域显示" : "The terminal is open in the main view"}</span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setThreadMainView(activeThread.id, "chat")}
+            >
+              {isZh ? "主区域切到对话" : "Show chat in the main view"}
+            </Button>
+          </div>
+        );
+      }
+      return renderTerminal({ activeThread });
+    },
+    [isZh, mainShowsTerminal, renderTerminal, setThreadMainView],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -2490,7 +2946,17 @@ export function PrecisionLiveBridge({
         ? (records.find((r) => r.id === activeOrigin.parentId) ?? null)
         : null;
       const derivedCount = activeThread ? derivedThreadCount(activeThread.id, threadOrigins) : 0;
-      const openRelatedThread = (record: LocalAgentTaskRecord) => setActiveThreadId(record.id);
+      const openRelatedThread = (record: LocalAgentTaskRecord) => {
+        const owner = agentMembers.find(
+          (a) =>
+            a.terminalId === record.id ||
+            Boolean(a.sessionIds?.includes(record.id)),
+        );
+        if (owner) {
+          useOdkUiStore.getState().setSelectedAgentId(owner.id);
+        }
+        setActiveThreadId(record.id);
+      };
       const derivedChip =
         activeThread && derivedCount > 0 ? (
           <DerivedThreadsChip
@@ -2503,9 +2969,27 @@ export function PrecisionLiveBridge({
           />
         ) : null;
 
+      const showTerminalMain = !hideHeader && mainShowsTerminal(activeThread);
+      const chatMachineBrowsers =
+        activeThread?.machineId
+          ? allAgentBrowsers.filter((b) => b.machine_id === activeThread.machineId)
+          : allAgentBrowsers;
+      const effectiveChatBrowsers =
+        chatMachineBrowsers.length > 0 ? chatMachineBrowsers : allAgentBrowsers;
+      const activeThreadHandoffBrowser =
+        effectiveChatBrowsers.find(
+          (b) =>
+            browserNeedsPerson(b) &&
+            activeThread &&
+            b.opener_terminal_id === activeThread.id,
+        ) ??
+        effectiveChatBrowsers.find(browserNeedsPerson) ??
+        null;
+
       return (
         <div
           data-testid="precision-live-chat"
+          data-main-view={showTerminalMain ? "terminal" : "chat"}
           data-theme-mode={isDark ? "dark" : "light"}
           className="flex h-full min-h-0 flex-col bg-background-secondary text-foreground"
         >
@@ -2521,7 +3005,37 @@ export function PrecisionLiveBridge({
             onRenameThread={handleRenameThread}
             onHandoffThread={setHandoffTargetThread}
             onSwitchThreadRuntime={setSwitchRuntimeThread}
+            onReloadThread={handleReloadThread}
+            reloadAvailabilityFor={reloadAvailabilityFor}
+            isPinned={
+              Boolean(activeThread) && pinnedThreadIds.includes(activeThread!.id)
+            }
+            onTogglePinThread={(record) => togglePinThread(record.id)}
             derivedChip={derivedChip}
+            browserCount={effectiveChatBrowsers.length}
+            browserNeedsYou={Boolean(activeThreadHandoffBrowser)}
+            onOpenBrowser={() =>
+              openAgentBrowserOverlay({
+                machineId:
+                  activeThreadHandoffBrowser?.machine_id ??
+                  activeThread?.machineId ??
+                  null,
+                browserId: activeThreadHandoffBrowser?.id ?? null,
+                activeTerminalId: activeThread?.id ?? null,
+              })
+            }
+            mainView={
+              !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
+                ? activeThread && terminalThreadIds.has(activeThread.id)
+                  ? "terminal-only"
+                  : showTerminalMain
+                    ? "terminal"
+                    : "chat"
+                : undefined
+            }
+            onSelectMainView={(view) => {
+              if (activeThread) setThreadMainView(activeThread.id, view);
+            }}
             onBranchThread={(record) => {
               void handleBranchThread(record).catch((err) =>
                 showNotice(err instanceof Error ? err.message : String(err)),
@@ -2547,6 +3061,37 @@ export function PrecisionLiveBridge({
                 onOpenParent={openRelatedThread}
                 trailing={hideHeader ? derivedChip : undefined}
               />
+            ) : null}
+            {activeThreadHandoffBrowser ? (
+              <div className="shrink-0 px-3 pt-3">
+                <NoticeBanner
+                  data-testid="precision-chat-browser-handoff-banner"
+                  tone="danger"
+                  icon={<Globe size={15} className="text-destructive" />}
+                  title={
+                    isZh
+                      ? `智能体浏览器正在等你操作${activeThreadHandoffBrowser.handoff?.reason ? `：${activeThreadHandoffBrowser.handoff.reason}` : ""}`
+                      : `Agent browser needs you${activeThreadHandoffBrowser.handoff?.reason ? `: ${activeThreadHandoffBrowser.handoff.reason}` : ""}`
+                  }
+                  actions={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      data-testid="precision-chat-browser-handoff-open"
+                      onClick={() =>
+                        openAgentBrowserOverlay({
+                          machineId: activeThreadHandoffBrowser.machine_id ?? null,
+                          browserId: activeThreadHandoffBrowser.id,
+                          activeTerminalId: activeThread?.id ?? null,
+                        })
+                      }
+                    >
+                      <Globe size={13} />
+                      <span>{isZh ? "打开实时浏览器" : "Open live browser"}</span>
+                    </Button>
+                  }
+                />
+              </div>
             ) : null}
             {activeThread && sideChatInReview ? (
               <div className="shrink-0 px-3 pt-3">
@@ -2578,6 +3123,14 @@ export function PrecisionLiveBridge({
                 />
               </div>
             ) : null}
+            {showTerminalMain ? (
+              <div
+                className="flex min-h-0 flex-1 flex-col"
+                data-testid="precision-main-terminal"
+              >
+                {renderTerminal({ activeThread, autoFocus: true })}
+              </div>
+            ) : (
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
                 activeThread={activeThread}
@@ -2644,6 +3197,17 @@ export function PrecisionLiveBridge({
                     ? () => retryLastUnconfirmed(activeThread)
                     : undefined
                 }
+                onRecallMessage={
+                  canRecallIn(activeThread)
+                    ? (message) =>
+                        void handleRecallMessage(activeThread, message)
+                    : undefined
+                }
+                recallingMessageId={
+                  activeThread
+                    ? (recallingMessageIdByThread[activeThread.id] ?? null)
+                    : null
+                }
                 answeredQuestions={answeredQuestions}
                 answeredQuestionAt={answeredQuestionAt}
                 questionErrorByMsgId={questionErrorByMsgId}
@@ -2679,6 +3243,25 @@ export function PrecisionLiveBridge({
                   setFocusedWorkItemNumber(itemNumber);
                   onSelectStageTab("task");
                 }}
+                hubDrafts={hubDrafts}
+                relatedDrafts={hubDrafts.filter((d) => {
+                  if (d.archived || !d.source_terminal_id) return false;
+                  if (activeThread && d.source_terminal_id === activeThread.id) {
+                    return true;
+                  }
+                  if (activeAgent) {
+                    if (d.source_terminal_id === activeAgent.terminalId) {
+                      return true;
+                    }
+                    if (activeAgent.sessionIds?.includes(d.source_terminal_id)) {
+                      return true;
+                    }
+                  }
+                  return false;
+                })}
+                onOpenDraft={(draft) => {
+                  useOdkUiStore.getState().focusDoc(draft.id);
+                }}
                 waitingRun={activeWaitingRun}
                 answeringRequestId={answeringRequestId}
                 answerRequestError={
@@ -2711,6 +3294,10 @@ export function PrecisionLiveBridge({
                   });
                 }}
                 onOpenTerminal={() => {
+                  if (activeThread && !hideHeader && isDesktopFormFactor) {
+                    setThreadMainView(activeThread.id, "terminal");
+                    return;
+                  }
                   onSelectStageTab("terminal");
                 }}
                 agents={agentMembers}
@@ -2724,15 +3311,27 @@ export function PrecisionLiveBridge({
                 }
               />
             </div>
+            )}
           </div>
         </div>
       );
     },
     [
+      allAgentBrowsers,
+      openAgentBrowserOverlay,
+      isDesktopFormFactor,
+      terminalThreadIds,
+      mainShowsTerminal,
+      renderTerminal,
+      setThreadMainView,
+      threadHasTerminal,
       agentMembers,
       effectiveMentionSpaceId,
       spaceNameById,
       retryLastUnconfirmed,
+      canRecallIn,
+      handleRecallMessage,
+      recallingMessageIdByThread,
       submitQuestions,
       nudgeQuestionConfirm,
       answerRequestErrorByRun,
@@ -2753,6 +3352,7 @@ export function PrecisionLiveBridge({
       handleSendMessage,
       handleSkipBotAsk,
       hubBotAsks,
+      hubDrafts,
       interruptThread,
       isDark,
       isZh,
@@ -2809,7 +3409,12 @@ export function PrecisionLiveBridge({
   const handleStartAgentSession = useCallback(
     async (
       agent: PrecisionAgentMember,
-      options?: { initialPrompt?: string; title?: string; taskRef?: string },
+      options?: {
+        initialPrompt?: string;
+        title?: string;
+        taskRef?: string;
+        externalRef?: string;
+      },
     ): Promise<LocalAgentTaskRecord> => {
       const record = await startAgentSession(agent, {
         ...options,
@@ -2835,22 +3440,42 @@ export function PrecisionLiveBridge({
     async (
       task: CloudTaskItem,
       agent: PrecisionAgentMember,
+      options?: AssignTaskToBotOptions,
     ): Promise<string | undefined> => {
       const todo = hubTodos.find((item) => item.id === task.id);
-      const notesBlock = todo?.notes?.trim()
-        ? `\n\n${todo.notes.trim()}`
-        : "";
-      const prompt = isZh
-        ? `请处理任务 ${task.ref}：${task.title}${notesBlock}`
-        : `Please work on task ${task.ref}: ${task.title}${notesBlock}`;
+      // The run is linked to its task: a Cloud task by its ref, a local task (Hub todo) by
+      // its id. The Agent reports to the Hub (offdesk run …), which keeps a local task up
+      // with it; Cloud does for its own tasks. It needs the whole task and how to report.
+      const cloud =
+        !todo && !task.isLocalOnly && cloudWorkspace.status === "connected";
+      const externalRef = todo ? localTodoExternalRef(todo.id) : undefined;
+      let description = todo?.notes ?? task.description ?? null;
+      if (cloud) {
+        // The list only carries the start of the description
+        description = await cloudWorkspace
+          .fetchFullDoc(task.id)
+          .then((full) => full.content)
+          .catch(() => description);
+      }
+      const prompt = buildTaskHandoffPrompt({
+        ref: task.ref,
+        title: task.title,
+        description,
+        linked: cloud || Boolean(externalRef),
+        comment: options?.comment,
+        isZh,
+      });
       try {
         const record = await handleStartAgentSession(agent, {
           title: `${task.ref} ${task.title}`,
           taskRef: task.ref,
+          externalRef,
           initialPrompt: prompt,
         });
         return record.id;
-      } catch {
+      } catch (err) {
+        // From a comment: the task stays open, which says it couldn't start
+        if (options?.stay) throw err;
         // Fallback to existing agent terminal if spawning fails
         selectAgent(agent);
         if (agent.terminalId) {
@@ -2861,6 +3486,7 @@ export function PrecisionLiveBridge({
       }
     },
     [
+      cloudWorkspace,
       handleStartAgentSession,
       hubTodos,
       isZh,
@@ -2869,65 +3495,6 @@ export function PrecisionLiveBridge({
     ],
   );
 
-  const renderTerminal = useCallback(
-    ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => {
-      if (!activeThread) {
-        return (
-          <div
-            data-testid="precision-live-terminal-slot"
-            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
-          >
-            {isZh ? "请先选择一个对话" : "Select a conversation first"}
-          </div>
-        );
-      }
-
-      const slot = resolveTerminalSlotConfig(
-        activeThread,
-        hubSnapshot?.terminals,
-        primaryMachine?.id,
-      );
-      if (!slot) {
-        return (
-          <div
-            data-testid="precision-live-terminal-slot"
-            className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted"
-          >
-            {isZh ? "当前会话没有关联终端" : "No live terminal attached"}
-          </div>
-        );
-      }
-
-      const { machineId, terminalId, cols, rows, cwd } = slot;
-      const wsUrl = terminalWsUrl(machineId, terminalId, getDeviceId());
-
-      return (
-        <div
-          data-testid="precision-live-terminal-slot"
-          className="box-border flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#111214] p-2"
-        >
-          <Suspense fallback={<BootScreen step="hub" />}>
-            <LazyTerminalView
-              key={`${machineId}:${terminalId}`}
-              machineId={machineId}
-              terminalId={terminalId}
-              wsUrl={wsUrl}
-              cols={cols}
-              rows={rows}
-              displayMode="immersive"
-              isController
-              isActive
-              canType
-              canResizeTerminal
-              cwd={cwd}
-              style={{ width: "100%", height: "100%" }}
-            />
-          </Suspense>
-        </div>
-      );
-    },
-    [hubSnapshot?.terminals, isZh, primaryMachine?.id],
-  );
 
   return (
     <>
@@ -2944,6 +3511,22 @@ export function PrecisionLiveBridge({
         onNewChat={() => {
           setNewTaskOpen(false);
           openNewChatDialog({ asAgent: false, cwd: null });
+        }}
+        onNewTerminal={() => {
+          const source = records.find((r) => r.id === activeThreadId) ?? null;
+          const machineId =
+            source?.machineId || primaryMachine?.id || hubChat.hubStatus.machineId;
+          if (!machineId) {
+            showNotice(isZh ? "没有可用的电脑" : "No machine available");
+            return;
+          }
+          const cwd =
+            source?.machineId === machineId && source.cwd
+              ? source.cwd
+              : (recentCwds[0] ?? "~");
+          void launchNewTerminal({ machineId, cwd }).catch((err) =>
+            showNotice(err instanceof Error ? err.message : String(err)),
+          );
         }}
         onNewChatInCwd={(cwd) => {
           setNewTaskOpen(false);
@@ -2988,6 +3571,8 @@ export function PrecisionLiveBridge({
         }
         onHandoffThread={setHandoffTargetThread}
         onSwitchThreadRuntime={setSwitchRuntimeThread}
+        onReloadThread={handleReloadThread}
+        reloadAvailabilityFor={reloadAvailabilityFor}
         onBranchThread={(record) => {
           void handleBranchThread(record).catch((err) =>
             showNotice(err instanceof Error ? err.message : String(err)),
@@ -3028,7 +3613,7 @@ export function PrecisionLiveBridge({
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
-        renderTerminal={renderTerminal}
+        renderTerminal={renderStageTerminal}
         onOpenCommandPalette={onOpenCommandPalette}
         onReferenceFileInChat={handleReferenceFileInChat}
         onSendCanvasInstruction={handleSendCanvasInstruction}
@@ -3133,6 +3718,59 @@ export function PrecisionLiveBridge({
           await handleSwitchThreadRuntime(switchRuntimeThread, options);
         }}
       />
+      {allAgentBrowsers.length > 0 && browserOverlayMode === "closed" ? (
+        <div className="fixed bottom-4 right-4 z-40">
+          <Button
+            variant={anyBrowserNeedsPerson ? "primary" : "outline"}
+            size="sm"
+            data-testid="precision-browser-floating-pill"
+            onClick={() => openAgentBrowserOverlay()}
+            className={cn(
+              "gap-2 rounded-full shadow-lg backdrop-blur",
+              !anyBrowserNeedsPerson && "bg-surface/95",
+            )}
+          >
+            <Globe size={14} strokeWidth={1.9} />
+            <span>
+              {anyBrowserNeedsPerson
+                ? isZh
+                  ? "浏览器等你操作"
+                  : "Browser needs you"
+                : isZh
+                  ? `实时浏览器 (${allAgentBrowsers.length})`
+                  : `Live browser (${allAgentBrowsers.length})`}
+            </span>
+            <StatusDot
+              tone={anyBrowserNeedsPerson ? "err" : "online"}
+              size="xs"
+            />
+          </Button>
+        </div>
+      ) : null}
+
+      {activeBrowserOverlayMachineId ? (
+        <AgentBrowserOverlay
+          mode={browserOverlayMode}
+          machineId={activeBrowserOverlayMachineId}
+          machineName={activeBrowserOverlayMachineName}
+          browsers={activeOverlayBrowsers}
+          selectedId={
+            selectedBrowserByMachine[activeBrowserOverlayMachineId] ?? null
+          }
+          deviceId={browserOverlayDeviceId}
+          terminals={hubSnapshot?.terminals ?? []}
+          activeTerminalId={effectiveActiveThread?.id ?? null}
+          onSelect={(browserId) =>
+            setSelectedBrowserByMachine((prev) => ({
+              ...prev,
+              [activeBrowserOverlayMachineId]: browserId,
+            }))
+          }
+          onClose={() => setBrowserOverlayMode("closed")}
+          onMinimize={() => setBrowserOverlayMode("mini")}
+          onExpand={() => setBrowserOverlayMode("expanded")}
+        />
+      ) : null}
     </>
   );
 }

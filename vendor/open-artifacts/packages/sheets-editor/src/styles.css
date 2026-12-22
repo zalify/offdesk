@@ -1,0 +1,10 @@
+@import "@openartifactsai/ui/styles.css";
+@import "@openartifactsai/editor-kit/styles.css";
+@import "./styles/theme.css";
+@import "./styles/kit-core.css";
+@import "./styles/kit-sizes.css";
+@import "./styles/kit-forms.css";
+@import "./styles/kit-dialogs.css";
+@import "./styles/sheet.css";
+@import "./styles/annotate.css";
+@source "./";

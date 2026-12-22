@@ -25,6 +25,7 @@ import {
   Save,
   Send,
   Share2,
+  Sparkles,
   Table2,
   Trash2,
 } from "lucide-react";
@@ -71,6 +72,7 @@ import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { OpenArtifactsPane } from "./OpenArtifactsPane.web";
 import { DatabasesPane } from "./draftdb/DatabasesPane.web";
 import { LazyShareButton } from "./draftdb/ShareControl.web";
 import { useDraftDatabases } from "./draftdb/useDraftDatabases";
@@ -107,14 +109,19 @@ import {
   HtmlContent,
 } from "@/components/odk-ui";
 
-export type ArtifactsWorkspaceMode = "notes" | "docs" | "tables";
+export type ArtifactsWorkspaceMode = "notes" | "docs" | "tables" | "open-artifacts";
 export const ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY = "odk:artifacts-workspace-mode";
 
 export function readInitialArtifactsWorkspaceMode(): ArtifactsWorkspaceMode {
   if (typeof window === "undefined") return "docs";
   try {
     const saved = window.localStorage.getItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY);
-    if (saved === "notes" || saved === "docs" || saved === "tables") {
+    if (
+      saved === "notes" ||
+      saved === "docs" ||
+      saved === "tables" ||
+      saved === "open-artifacts"
+    ) {
       return saved;
     }
   } catch {
@@ -393,6 +400,7 @@ export function PrecisionDocsCanvasWorkspace({
   } | null>(null);
   const [tableCreateNonce, setTableCreateNonce] = useState(0);
   const [tableDetailOpen, setTableDetailOpen] = useState(false);
+  const [oaRefreshNonce, setOaRefreshNonce] = useState(0);
   const lastCreateSeqRef = useRef<number>(0);
   const lastFocusedDocSeqRef = useRef<number>(0);
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
@@ -1963,6 +1971,15 @@ export function PrecisionDocsCanvasWorkspace({
                 ) : null}
               </SegmentedControlItem>
             ) : null}
+            <SegmentedControlItem
+              data-testid="artifacts-mode-open-artifacts"
+              aria-pressed={workspaceMode === "open-artifacts"}
+              onClick={() => handleSelectWorkspaceMode("open-artifacts")}
+              className="gap-1.5 px-2.5 text-xs"
+            >
+              <Sparkles size={12.5} strokeWidth={1.85} />
+              <span>{isZh ? "创意工坊" : "Open Artifacts"}</span>
+            </SegmentedControlItem>
           </SegmentedControl>
         </div>
 
@@ -1985,6 +2002,7 @@ export function PrecisionDocsCanvasWorkspace({
             onClick={() => {
               void syncDrafts(true);
               if (dbState.available !== false) void dbState.refresh();
+              setOaRefreshNonce((n) => n + 1);
             }}
             aria-label={isZh ? "刷新" : "Refresh"}
             title={isZh ? "刷新" : "Refresh"}
@@ -2093,6 +2111,23 @@ export function PrecisionDocsCanvasWorkspace({
               onRefresh={() => void dbState.refresh()}
               openRequest={dbOpenRequest}
               onOpenChange={setTableDetailOpen}
+            />
+          </div>
+        ) : workspaceMode === "open-artifacts" ? (
+          <div
+            data-testid="precision-open-artifacts-pane"
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
+            <OpenArtifactsPane
+              isZh={isZh}
+              activeSpaceId={activeSpaceId}
+              sourceTerminalId={sourceTerminalId}
+              refreshNonce={oaRefreshNonce}
+              onSendToAgent={
+                onSendCanvasInstruction
+                  ? (text) => onSendCanvasInstruction(text, "Open Artifact")
+                  : undefined
+              }
             />
           </div>
         ) : compact && !mobileDocOpen ? (

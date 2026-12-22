@@ -2154,6 +2154,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "metal"
 version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2663,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-cli"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "base64",
  "chrono",
@@ -2687,6 +2696,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "tracing",
  "tracing-subscriber",
+ "uds_windows",
  "unicode-width 0.2.3",
  "uuid",
  "vt100",
@@ -2694,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-hub"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "axum",
  "base64",
@@ -2735,12 +2745,13 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 
 [[package]]
 name = "offdesk-machine"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "alacritty_terminal",
  "base64",
@@ -2769,6 +2780,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trash",
+ "uds_windows",
  "uuid",
  "vt100",
  "zip",
@@ -2776,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-native"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "arboard",
  "clap",
@@ -2790,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-native-term"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "alacritty_terminal",
  "bytemuck",
@@ -2814,7 +2826,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-protocol"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "bytes",
  "dirs",
@@ -2822,11 +2834,12 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "offdesk-secure"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "base64",
  "futures",
@@ -2844,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-term-wasm"
-version = "0.56.7"
+version = "2026.1222.1"
 dependencies = [
  "base64",
  "serde",
@@ -4682,6 +4695,17 @@ name = "typenum"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "562d481066bde0658276a35467c4af00bdc6ee726305698a55b86e61d7ad82bb"
+
+[[package]]
+name = "uds_windows"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
+dependencies = [
+ "memoffset",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "unicase"

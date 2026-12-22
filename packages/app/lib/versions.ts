@@ -1,5 +1,6 @@
 // Release versions as the update prompts compare them: "0.23.0", "v0.23.1",
-// "0.24.0-rc.1". Hub/node versions and app versions are separate numbering
+// "0.24.0-rc.1", and from 2026-12-21 the date versions "2026.1221.0"
+// (YYYY.MMDD.N), which sort after every 0.x one. Hub/node versions and app versions are separate numbering
 // lines; callers only ever compare within one.
 
 interface Parsed {
@@ -43,8 +44,10 @@ export function compareVersions(a: string, b: string): number | null {
 }
 
 /** Order by major.minor only: a patch behind is not "behind" for prompts
- * that send someone off to update another machine. Null when either is not
- * a version. */
+ * that send someone off to update another machine. With the date versions
+ * (YYYY.MMDD.N, from 2026-12-21; docs/releasing.md) that is the day: another
+ * release of the same day is a patch, the day before is behind. Null when
+ * either is not a version. */
 export function compareMinor(a: string, b: string): number | null {
   const left = parse(a);
   const right = parse(b);

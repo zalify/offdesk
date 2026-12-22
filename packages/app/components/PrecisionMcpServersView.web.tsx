@@ -65,12 +65,27 @@ import {
   type McpServerUpdate,
   type McpTransport,
 } from "@/lib/mcpServersApi";
+import {
+  mcpCatalogHeaderTemplate,
+  type McpCatalogEntry,
+} from "@/lib/mcpMarketplace";
+import {
+  PrecisionMcpCatalogPage,
+  type McpAgentChoice,
+} from "./PrecisionMcpCatalogPage.web";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
-import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "@/lib/queryClient";
+import {
+  odkQueryClient,
+  odkQueryKeys,
+  setSharedQueryData,
+} from "@/lib/queryClient";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 
-const AGENT_LABEL: Record<McpAgent, string> = { claude: "Claude Code", codex: "Codex" };
+const AGENT_LABEL: Record<McpAgent, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+};
 
 const EMPTY: McpServersSnapshot = { agents: [], checked: false };
 
@@ -98,7 +113,9 @@ export function PrecisionMcpServersView({
   const clearFocus = useOdkUiStore((s) => s.clearMcpServersFocus);
   const [highlight, setHighlight] = useState<string | null>(null);
   const focusMachine =
-    !fixedMachineId && focus?.machineId && machines.some((m) => m.id === focus.machineId)
+    !fixedMachineId &&
+    focus?.machineId &&
+    machines.some((m) => m.id === focus.machineId)
       ? focus.machineId
       : null;
   const machine =
@@ -127,32 +144,50 @@ export function PrecisionMcpServersView({
     else void odkQueryClient.invalidateQueries({ queryKey: healthKey });
   };
   const remove = useMutation({
-    mutationFn: (v: { agent: McpAgent; name: string }) => removeMcpServer(machineId, v.agent, v.name),
+    mutationFn: (v: { agent: McpAgent; name: string }) =>
+      removeMcpServer(machineId, v.agent, v.name),
     onSuccess: (next) => setSharedQueryData(queryKey, next, EMPTY),
   });
   const update = useMutation({
-    mutationFn: (v: { agent: McpAgent; name: string; update: McpServerUpdate }) =>
-      updateMcpServer(machineId, v.agent, v.name, v.update),
+    mutationFn: (v: {
+      agent: McpAgent;
+      name: string;
+      update: McpServerUpdate;
+    }) => updateMcpServer(machineId, v.agent, v.name, v.update),
     onSuccess: (next) => setSharedQueryData(queryKey, next, EMPTY),
   });
 
-  const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<{ agent: McpAgent; server: McpServerEntry } | null>(
-    null,
-  );
-  const [signingIn, setSigningIn] = useState<{ name: string; fresh: boolean } | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState<{ agent: McpAgent; name: string } | null>(
-    null,
-  );
+  /** The catalog page is open in place of the list. */
+  const [browsing, setBrowsing] = useState(false);
+  const [choice, setChoice] = useState<McpAgentChoice>("both");
+  /** The manual form: open, filled in from a catalog entry that needs a key. */
+  const [adding, setAdding] = useState<{
+    prefill: McpCatalogEntry | null;
+  } | null>(null);
+  const [editing, setEditing] = useState<{
+    agent: McpAgent;
+    server: McpServerEntry;
+  } | null>(null);
+  const [signingIn, setSigningIn] = useState<{
+    name: string;
+    fresh: boolean;
+  } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<{
+    agent: McpAgent;
+    name: string;
+  } | null>(null);
 
   const snapshot = query.data;
-  const installed = (snapshot?.agents ?? []).filter((a) => a.installed).map((a) => a.agent);
+  const installed = (snapshot?.agents ?? [])
+    .filter((a) => a.installed)
+    .map((a) => a.agent);
   const error = query.error ?? check.error ?? remove.error ?? update.error;
 
   // Opened from a conversation: show that computer, point at the server, check once
   const handledFocus = useRef(0);
   useEffect(() => {
     if (!focus || focus.seq === handledFocus.current) return;
+    setBrowsing(false);
     // Keep that computer once the focus is cleared
     if (focusMachine && picked !== focusMachine) {
       setPicked(focusMachine);
@@ -174,9 +209,32 @@ export function PrecisionMcpServersView({
   /** Moves a server to the address it says it lives at; a Claude Code OAuth server then signs in there. */
   const fixMoved = async (agent: McpAgent, server: McpServerEntry) => {
     if (!server.moved_to) return;
-    await update.mutateAsync({ agent, name: server.name, update: { url: server.moved_to } });
-    if (mcpCanSignInAgain(agent, server)) setSigningIn({ name: server.name, fresh: true });
+    await update.mutateAsync({
+      agent,
+      name: server.name,
+      update: { url: server.moved_to },
+    });
+    if (mcpCanSignInAgain(agent, server))
+      setSigningIn({ name: server.name, fresh: true });
     else check.mutate();
+  };
+
+  const addToAgents = async (
+    agents: McpAgent[],
+    name: string,
+    spec: McpServerSpec,
+  ) => {
+    let last: McpServersSnapshot | null = null;
+    const failed: string[] = [];
+    for (const agent of agents) {
+      try {
+        last = await addMcpServer(machineId, agent, name, spec);
+      } catch (err) {
+        failed.push(`${AGENT_LABEL[agent]}：${mcpErrorText(err, isZh)}`);
+      }
+    }
+    if (last) setSharedQueryData(queryKey, last, EMPTY);
+    if (failed.length) throw new Error(failed.join("\n"));
   };
 
   if (machines.length === 0) {
@@ -191,111 +249,158 @@ export function PrecisionMcpServersView({
 
   return (
     <div className="flex flex-col gap-4" data-testid="precision-mcp-servers">
-      <div className="flex flex-wrap items-center gap-2">
-        {fixedMachineId ? null : machines.length > 1 ? (
-          <Select
-            items={machineItems}
-            value={machineId}
-            onValueChange={(v) => {
-              if (typeof v === "string") setPicked(v);
-            }}
-          >
-            <SelectTrigger className="w-full sm:w-64" data-testid="precision-mcp-machine">
-              <SelectValue>{machine?.label ?? ""}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {machines.map((m) => (
-                <SelectItem key={m.id} value={m.id}>
-                  {m.label}
-                  {m.online ? "" : isZh ? "（离线）" : " (offline)"}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        ) : (
-          <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
-            <StatusDot tone={machine?.online ? "online" : "offline"} />
-            <span className="truncate">{machine?.label}</span>
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!snapshot || check.isPending}
-            onClick={() => check.mutate()}
-            data-testid="precision-mcp-check"
-          >
-            {check.isPending ? <Spinner className="size-3.5" /> : <Activity />}
-            {check.isPending ? (isZh ? "检查中…" : "Checking…") : isZh ? "检查连接" : "Check"}
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={!snapshot || installed.length === 0}
-            onClick={() => setAdding(true)}
-            data-testid="precision-mcp-add"
-          >
-            <Plus />
-            {isZh ? "添加" : "Add"}
-          </Button>
-        </div>
-      </div>
-
-      {!machine?.online ? (
-        <NoticeBanner
-          tone="neutral"
-          title={isZh ? "这台电脑离线，连上后才能查看和修改" : "This computer is offline"}
-        />
-      ) : null}
-      {error ? (
-        <NoticeBanner
-          tone="danger"
-          data-testid="precision-mcp-error-banner"
-          title={mcpErrorText(error, isZh)}
-        />
-      ) : null}
-
-      {query.isLoading ? (
-        <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-          <Spinner className="size-4" />
-          {isZh ? "正在读取…" : "Loading…"}
-        </div>
-      ) : null}
-
-      {(snapshot?.agents ?? []).map((agent) => (
-        <AgentServers
-          key={agent.agent}
+      {browsing && snapshot ? (
+        <PrecisionMcpCatalogPage
           isZh={isZh}
-          agent={agent}
-          checked={Boolean(snapshot?.checked)}
-          highlight={highlight}
-          busy={
-            remove.isPending
-              ? remove.variables
-              : update.isPending
-                ? { agent: update.variables.agent, name: update.variables.name }
-                : undefined
-          }
-          onRemove={(name) => setConfirmRemove({ agent: agent.agent, name })}
-          onEdit={(server) => setEditing({ agent: agent.agent, server })}
-          onToggle={(name, enabled) =>
-            update.mutate({ agent: agent.agent, name, update: { enabled } })
-          }
-          onFixMoved={(server) => void fixMoved(agent.agent, server).catch(() => undefined)}
-          onLogin={
-            agent.agent === "claude" ? (name, fresh) => setSigningIn({ name, fresh }) : undefined
-          }
+          installed={installed}
+          configured={snapshot.agents}
+          choice={choice}
+          onChoice={setChoice}
+          onBack={() => setBrowsing(false)}
+          onAdd={addToAgents}
+          onCustom={(entry) => setAdding({ prefill: entry ?? null })}
+          onSignIn={(name) => setSigningIn({ name, fresh: false })}
         />
-      ))}
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            {fixedMachineId ? null : machines.length > 1 ? (
+              <Select
+                items={machineItems}
+                value={machineId}
+                onValueChange={(v) => {
+                  if (typeof v === "string") setPicked(v);
+                }}
+              >
+                <SelectTrigger
+                  className="w-full sm:w-64"
+                  data-testid="precision-mcp-machine"
+                >
+                  <SelectValue>{machine?.label ?? ""}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {machines.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.label}
+                      {m.online ? "" : isZh ? "（离线）" : " (offline)"}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : (
+              <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
+                <StatusDot tone={machine?.online ? "online" : "offline"} />
+                <span className="truncate">{machine?.label}</span>
+              </span>
+            )}
+            <div className="ml-auto flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!snapshot || check.isPending}
+                onClick={() => check.mutate()}
+                data-testid="precision-mcp-check"
+              >
+                {check.isPending ? (
+                  <Spinner className="size-3.5" />
+                ) : (
+                  <Activity />
+                )}
+                {check.isPending
+                  ? isZh
+                    ? "检查中…"
+                    : "Checking…"
+                  : isZh
+                    ? "检查连接"
+                    : "Check"}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!snapshot || installed.length === 0}
+                onClick={() => {
+                  setChoice(
+                    installed.length > 1 ? "both" : (installed[0] ?? "claude"),
+                  );
+                  setBrowsing(true);
+                }}
+                data-testid="precision-mcp-add"
+              >
+                <Plus />
+                {isZh ? "添加" : "Add"}
+              </Button>
+            </div>
+          </div>
 
-      {snapshot ? (
-        <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-          {isZh
-            ? "这里是各智能体的用户级 MCP 服务，在这台电脑的所有文件夹里都能用；新开的对话生效。共享给成员的 Bot 不会用到这些服务。"
-            : "User-level servers: every folder on this computer uses them, from the next new session. Bots shared with members never use them."}
-        </p>
-      ) : null}
+          {!machine?.online ? (
+            <NoticeBanner
+              tone="neutral"
+              title={
+                isZh
+                  ? "这台电脑离线，连上后才能查看和修改"
+                  : "This computer is offline"
+              }
+            />
+          ) : null}
+          {error ? (
+            <NoticeBanner
+              tone="danger"
+              data-testid="precision-mcp-error-banner"
+              title={mcpErrorText(error, isZh)}
+            />
+          ) : null}
+
+          {query.isLoading ? (
+            <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+              <Spinner className="size-4" />
+              {isZh ? "正在读取…" : "Loading…"}
+            </div>
+          ) : null}
+
+          {(snapshot?.agents ?? []).map((agent) => (
+            <AgentServers
+              key={agent.agent}
+              isZh={isZh}
+              agent={agent}
+              checked={Boolean(snapshot?.checked)}
+              highlight={highlight}
+              busy={
+                remove.isPending
+                  ? remove.variables
+                  : update.isPending
+                    ? {
+                        agent: update.variables.agent,
+                        name: update.variables.name,
+                      }
+                    : undefined
+              }
+              onRemove={(name) =>
+                setConfirmRemove({ agent: agent.agent, name })
+              }
+              onEdit={(server) => setEditing({ agent: agent.agent, server })}
+              onToggle={(name, enabled) =>
+                update.mutate({ agent: agent.agent, name, update: { enabled } })
+              }
+              onFixMoved={(server) =>
+                void fixMoved(agent.agent, server).catch(() => undefined)
+              }
+              onLogin={
+                agent.agent === "claude"
+                  ? (name, fresh) => setSigningIn({ name, fresh })
+                  : undefined
+              }
+            />
+          ))}
+
+          {snapshot ? (
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+              {isZh
+                ? "这里是各智能体的用户级 MCP 服务，在这台电脑的所有文件夹里都能用；新开的对话生效。共享给成员的 Bot 不会用到这些服务。"
+                : "User-level servers: every folder on this computer uses them, from the next new session. Bots shared with members never use them."}
+            </p>
+          ) : null}
+        </>
+      )}
 
       <PrecisionMcpLoginDialog
         isZh={isZh}
@@ -313,28 +418,25 @@ export function PrecisionMcpServersView({
         onClose={() => setEditing(null)}
         onSave={async (next) => {
           if (!editing) return;
-          await update.mutateAsync({ agent: editing.agent, name: editing.server.name, update: next });
+          await update.mutateAsync({
+            agent: editing.agent,
+            name: editing.server.name,
+            update: next,
+          });
           check.mutate();
         }}
       />
 
       <AddMcpServerDialog
         isZh={isZh}
-        open={adding}
+        open={adding !== null}
+        prefill={adding?.prefill ?? null}
         installed={installed}
-        onClose={() => setAdding(false)}
+        initialChoice={choice}
+        onClose={() => setAdding(null)}
         onAdd={async (agents, name, spec) => {
-          let last: McpServersSnapshot | null = null;
-          const failed: string[] = [];
-          for (const agent of agents) {
-            try {
-              last = await addMcpServer(machineId, agent, name, spec);
-            } catch (err) {
-              failed.push(`${AGENT_LABEL[agent]}：${mcpErrorText(err, isZh)}`);
-            }
-          }
-          if (last) setSharedQueryData(queryKey, last, EMPTY);
-          if (failed.length) throw new Error(failed.join("\n"));
+          await addToAgents(agents, name, spec);
+          setBrowsing(false);
         }}
       />
 
@@ -361,7 +463,11 @@ export function PrecisionMcpServersView({
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button size="sm" variant="outline" onClick={() => setConfirmRemove(null)}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setConfirmRemove(null)}
+          >
             {isZh ? "取消" : "Cancel"}
           </Button>
           <Button
@@ -418,12 +524,16 @@ function AgentServers({
           ) : null}
         </CardFrameTitle>
         <CardFrameDescription>
-          {agent.agent === "claude" ? "~/.claude.json · user" : "~/.codex/config.toml"}
+          {agent.agent === "claude"
+            ? "~/.claude.json · user"
+            : "~/.codex/config.toml"}
         </CardFrameDescription>
       </CardFrameHeader>
       <CardPanel className="p-0">
         {agent.error ? (
-          <div className="px-4 py-3 text-xs text-destructive">{agent.error}</div>
+          <div className="px-4 py-3 text-xs text-destructive">
+            {agent.error}
+          </div>
         ) : null}
         {agent.servers.length === 0 && !agent.error ? (
           <div className="px-4 py-5 text-center text-xs text-muted-foreground">
@@ -438,13 +548,17 @@ function AgentServers({
             server={server}
             checked={checked && agent.agent === "claude"}
             first={i === 0}
-            highlighted={highlight !== null && server.name.toLowerCase() === highlight}
+            highlighted={
+              highlight !== null && server.name.toLowerCase() === highlight
+            }
             busy={busy?.agent === agent.agent && busy.name === server.name}
             onRemove={() => onRemove(server.name)}
             onEdit={() => onEdit(server)}
             onToggle={(enabled) => onToggle(server.name, enabled)}
             onFixMoved={() => onFixMoved(server)}
-            onLogin={onLogin ? (fresh) => onLogin(server.name, fresh) : undefined}
+            onLogin={
+              onLogin ? (fresh) => onLogin(server.name, fresh) : undefined
+            }
           />
         ))}
       </CardPanel>
@@ -452,7 +566,13 @@ function AgentServers({
   );
 }
 
-function HealthBadge({ isZh, server }: { isZh: boolean; server: McpServerEntry }) {
+function HealthBadge({
+  isZh,
+  server,
+}: {
+  isZh: boolean;
+  server: McpServerEntry;
+}) {
   switch (server.health) {
     case "connected":
       return (
@@ -513,10 +633,15 @@ function ServerRow({
   const secrets = [...(server.env_keys ?? []), ...(server.header_keys ?? [])];
   const fix = mcpServerFix(agent, server, checked);
   const failed = checked && server.health === "failed";
-  const reason = (checked || server.moved_to) && server.enabled ? describeMcpFailure(server, isZh) : null;
+  const reason =
+    (checked || server.moved_to) && server.enabled
+      ? describeMcpFailure(server, isZh)
+      : null;
   // The agent's own words, unless the move already says it all
-  const rawDetail = checked && server.enabled && !server.moved_to ? server.detail : undefined;
-  const signInAgain = onLogin && mcpCanSignInAgain(agent, server) && fix !== "sign_in";
+  const rawDetail =
+    checked && server.enabled && !server.moved_to ? server.detail : undefined;
+  const signInAgain =
+    onLogin && mcpCanSignInAgain(agent, server) && fix !== "sign_in";
   return (
     <div
       className={cn(
@@ -533,18 +658,31 @@ function ServerRow({
           !server.enabled && "opacity-50",
         )}
       />
-      <div className={cn("flex min-w-0 flex-1 flex-col gap-1", !server.enabled && "opacity-70")}>
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-1",
+          !server.enabled && "opacity-70",
+        )}
+      >
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate text-sm font-medium text-foreground">{server.name}</span>
+          <span className="truncate text-sm font-medium text-foreground">
+            {server.name}
+          </span>
           <Badge size="sm" variant="outline">
-            {server.transport === "stdio" ? (isZh ? "命令" : "stdio") : server.transport.toUpperCase()}
+            {server.transport === "stdio"
+              ? isZh
+                ? "命令"
+                : "stdio"
+              : server.transport.toUpperCase()}
           </Badge>
           {!server.enabled ? (
             <Badge size="sm" variant="neutral">
               {isZh ? "已停用" : "Off"}
             </Badge>
           ) : null}
-          {checked && server.enabled ? <HealthBadge isZh={isZh} server={server} /> : null}
+          {checked && server.enabled ? (
+            <HealthBadge isZh={isZh} server={server} />
+          ) : null}
           {server.moved_to && server.enabled ? (
             <Badge size="sm" variant="warning">
               {isZh ? "地址已迁移" : "Moved"}
@@ -562,7 +700,12 @@ function ServerRow({
         ) : null}
         {reason ? (
           <span
-            className={cn("text-xs break-words", failed || server.moved_to ? "text-destructive" : "text-muted-foreground")}
+            className={cn(
+              "text-xs break-words",
+              failed || server.moved_to
+                ? "text-destructive"
+                : "text-muted-foreground",
+            )}
             data-testid={`precision-mcp-reason-${server.name}`}
           >
             {reason}
@@ -594,7 +737,9 @@ function ServerRow({
               onClick={onFixMoved}
             >
               <Wrench />
-              {isZh ? `改用 ${mcpUrlHost(server.moved_to ?? "")}` : `Use ${mcpUrlHost(server.moved_to ?? "")}`}
+              {isZh
+                ? `改用 ${mcpUrlHost(server.moved_to ?? "")}`
+                : `Use ${mcpUrlHost(server.moved_to ?? "")}`}
             </Button>
           ) : null}
           {onLogin && fix === "sign_in" ? (
@@ -674,24 +819,33 @@ function EditMcpServerDialog({
   const [error, setError] = useState<string | null>(null);
   const open = target !== null;
 
-  useDialogOpenInit(open, target ? `${target.agent}/${target.server.name}` : null, () => {
-    setValue(target ? mcpServerTarget(target.server) : "");
-    setSaving(false);
-    setError(null);
-  });
+  useDialogOpenInit(
+    open,
+    target ? `${target.agent}/${target.server.name}` : null,
+    () => {
+      setValue(target ? mcpServerTarget(target.server) : "");
+      setSaving(false);
+      setError(null);
+    },
+  );
 
   const built = useMemo((): { update?: McpServerUpdate; problem?: string } => {
     if (!server) return {};
     if (remote) {
       const url = value.trim();
       if (!/^https?:\/\/[^\s/]+/.test(url)) {
-        return { problem: isZh ? "地址以 https:// 开头" : "The address starts with https://" };
+        return {
+          problem: isZh
+            ? "地址以 https:// 开头"
+            : "The address starts with https://",
+        };
       }
       if (url === (server.url ?? "")) return {};
       return { update: { url } };
     }
     const words = splitCommandLine(value);
-    if (words.length === 0) return { problem: isZh ? "填写启动命令" : "Enter the command" };
+    if (words.length === 0)
+      return { problem: isZh ? "填写启动命令" : "Enter the command" };
     if (value.trim() === mcpServerTarget(server)) return {};
     return { update: { command: words[0]!, args: words.slice(1) } };
   }, [isZh, remote, server, value]);
@@ -720,7 +874,9 @@ function EditMcpServerDialog({
     >
       <DialogHeader>
         <DialogTitle>
-          {isZh ? `编辑「${server?.name ?? ""}」` : `Edit ${server?.name ?? ""}`}
+          {isZh
+            ? `编辑「${server?.name ?? ""}」`
+            : `Edit ${server?.name ?? ""}`}
         </DialogTitle>
         <DialogDescription>
           {isZh
@@ -730,7 +886,9 @@ function EditMcpServerDialog({
       </DialogHeader>
       <DialogBody className="gap-3.5">
         <Field
-          label={remote ? (isZh ? "服务地址" : "URL") : isZh ? "启动命令" : "Command"}
+          label={
+            remote ? (isZh ? "服务地址" : "URL") : isZh ? "启动命令" : "Command"
+          }
           hint={
             remote && target?.agent === "claude"
               ? isZh
@@ -751,7 +909,10 @@ function EditMcpServerDialog({
           />
         </Field>
         {error ? (
-          <div className="text-xs whitespace-pre-line text-destructive" role="alert">
+          <div
+            className="text-xs whitespace-pre-line text-destructive"
+            role="alert"
+          >
             {error}
           </div>
         ) : built.problem ? (
@@ -777,32 +938,51 @@ function EditMcpServerDialog({
   );
 }
 
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-medium text-foreground">{label}</span>
       {children}
-      {hint ? <span className="text-[11.5px] text-muted-foreground">{hint}</span> : null}
+      {hint ? (
+        <span className="text-[11.5px] text-muted-foreground">{hint}</span>
+      ) : null}
     </div>
   );
 }
 
-type AgentChoice = McpAgent | "both";
-
+/** 手动添加: a server by address or command, or a catalog entry that needs its key typed in. */
 function AddMcpServerDialog({
   isZh,
   open,
+  prefill,
   installed,
+  initialChoice,
   onClose,
   onAdd,
 }: {
   isZh: boolean;
   open: boolean;
+  /** A catalog entry that needs a key: its name, address and header are filled in. */
+  prefill: McpCatalogEntry | null;
   installed: McpAgent[];
+  /** The catalog page's 加给 choice. */
+  initialChoice: McpAgentChoice;
   onClose: () => void;
-  onAdd: (agents: McpAgent[], name: string, spec: McpServerSpec) => Promise<void>;
+  onAdd: (
+    agents: McpAgent[],
+    name: string,
+    spec: McpServerSpec,
+  ) => Promise<void>;
 }) {
-  const [choice, setChoice] = useState<AgentChoice>("claude");
+  const [choice, setChoice] = useState<McpAgentChoice>("claude");
   const [name, setName] = useState("");
   const [transport, setTransport] = useState<McpTransport>("stdio");
   const [commandLine, setCommandLine] = useState("");
@@ -814,14 +994,19 @@ function AddMcpServerDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useDialogOpenInit(open, open ? "add" : null, () => {
-    setChoice(installed.length > 1 ? "both" : (installed[0] ?? "claude"));
-    setName("");
-    setTransport("stdio");
+  useDialogOpenInit(open, open ? (prefill?.key ?? "add") : null, () => {
+    setChoice(
+      installed.length > 1
+        ? initialChoice
+        : (installed[0] ??
+            (initialChoice === "both" ? "claude" : initialChoice)),
+    );
+    setName(prefill?.key ?? "");
+    setTransport(prefill?.transport ?? "stdio");
     setCommandLine("");
     setEnvText("");
-    setUrl("");
-    setHeadersText("");
+    setUrl(prefill?.url ?? "");
+    setHeadersText(prefill ? mcpCatalogHeaderTemplate(prefill) : "");
     setJsonOpen(false);
     setJsonText("");
     setSaving(false);
@@ -833,41 +1018,84 @@ function AddMcpServerDialog({
 
   const built = useMemo((): { spec?: McpServerSpec; problem?: string } => {
     if (!MCP_SERVER_NAME_RE.test(name.trim())) {
-      return { problem: isZh ? "名称只能用字母、数字、- 和 _" : "Name: letters, digits, - and _" };
+      return {
+        problem: isZh
+          ? "名称只能用字母、数字、- 和 _"
+          : "Name: letters, digits, - and _",
+      };
     }
     if (transport === "stdio") {
       const words = splitCommandLine(commandLine);
-      if (words.length === 0) return { problem: isZh ? "填写启动命令" : "Enter the command" };
+      if (words.length === 0)
+        return { problem: isZh ? "填写启动命令" : "Enter the command" };
       const env = parsePairs(envText, "=");
       if (env.bad.length) {
-        return { problem: (isZh ? "环境变量格式不对：" : "Bad variable: ") + env.bad[0] };
+        return {
+          problem:
+            (isZh ? "环境变量格式不对：" : "Bad variable: ") + env.bad[0],
+        };
       }
-      return { spec: { transport, command: words[0], args: words.slice(1), env: env.pairs } };
+      return {
+        spec: {
+          transport,
+          command: words[0],
+          args: words.slice(1),
+          env: env.pairs,
+        },
+      };
     }
     if (!/^https?:\/\//.test(url.trim())) {
-      return { problem: isZh ? "地址以 https:// 开头" : "The address starts with https://" };
+      return {
+        problem: isZh
+          ? "地址以 https:// 开头"
+          : "The address starts with https://",
+      };
     }
     if (transport === "sse" && codexPicked) {
-      return { problem: isZh ? "Codex 只支持 HTTP，不支持 SSE" : "Codex doesn't support SSE" };
+      return {
+        problem: isZh
+          ? "Codex 只支持 HTTP，不支持 SSE"
+          : "Codex doesn't support SSE",
+      };
     }
     const headers = parsePairs(headersText, ":");
     if (headers.bad.length) {
-      return { problem: (isZh ? "请求头格式不对：" : "Bad header: ") + headers.bad[0] };
+      return {
+        problem: (isZh ? "请求头格式不对：" : "Bad header: ") + headers.bad[0],
+      };
     }
     return { spec: { transport, url: url.trim(), headers: headers.pairs } };
-  }, [codexPicked, commandLine, envText, headersText, isZh, name, transport, url]);
+  }, [
+    codexPicked,
+    commandLine,
+    envText,
+    headersText,
+    isZh,
+    name,
+    transport,
+    url,
+  ]);
 
   const applyJson = () => {
     const imported = importMcpJson(jsonText);
     if (!imported) {
-      setError(isZh ? "没读出 MCP 配置，检查一下 JSON" : "Couldn't read an MCP server from that JSON");
+      setError(
+        isZh
+          ? "没读出 MCP 配置，检查一下 JSON"
+          : "Couldn't read an MCP server from that JSON",
+      );
       return;
     }
     setError(null);
     setName(imported.name);
     setTransport(imported.spec.transport);
     if (imported.spec.transport === "stdio") {
-      setCommandLine(joinCommandLine([imported.spec.command ?? "", ...(imported.spec.args ?? [])]));
+      setCommandLine(
+        joinCommandLine([
+          imported.spec.command ?? "",
+          ...(imported.spec.args ?? []),
+        ]),
+      );
       setEnvText(
         Object.entries(imported.spec.env ?? {})
           .map(([k, v]) => `${k}=${v}`)
@@ -907,17 +1135,32 @@ function AddMcpServerDialog({
       data-testid="precision-mcp-add-dialog"
     >
       <DialogHeader>
-        <DialogTitle>{isZh ? "添加 MCP 服务" : "Add an MCP server"}</DialogTitle>
+        <DialogTitle>
+          {prefill
+            ? isZh
+              ? `添加 ${prefill.title}`
+              : `Add ${prefill.title}`
+            : isZh
+              ? "手动添加 MCP 服务"
+              : "Add an MCP server by hand"}
+        </DialogTitle>
         <DialogDescription>
-          {isZh
-            ? "加到智能体的用户级配置，这台电脑上新开的对话都能用。"
-            : "Added to the agent's user config: every new session on this computer gets it."}
+          {prefill
+            ? isZh
+              ? "它要用密钥连接：在请求头里填上你的密钥。"
+              : "It connects with a key: put yours in the headers."
+            : isZh
+              ? "加到智能体的用户级配置，这台电脑上新开的对话都能用。"
+              : "Added to the agent's user config: every new session on this computer gets it."}
         </DialogDescription>
       </DialogHeader>
       <DialogBody className="gap-3.5">
         {installed.length > 1 ? (
           <Field label={isZh ? "加给" : "Add to"}>
-            <SegmentedControl aria-label={isZh ? "加给" : "Add to"} className="grid w-full grid-cols-3">
+            <SegmentedControl
+              aria-label={isZh ? "加给" : "Add to"}
+              className="grid w-full grid-cols-3"
+            >
               {(["both", "claude", "codex"] as const).map((c) => (
                 <SegmentedControlItem
                   key={c}
@@ -935,21 +1178,36 @@ function AddMcpServerDialog({
         {jsonOpen ? (
           <Field
             label={isZh ? "粘贴 JSON 配置" : "Paste JSON config"}
-            hint={isZh ? "服务说明里的 mcpServers 片段" : "The mcpServers snippet from the server's README"}
+            hint={
+              isZh
+                ? "服务说明里的 mcpServers 片段"
+                : "The mcpServers snippet from the server's README"
+            }
           >
             <Textarea
               rows={6}
               className="font-mono text-xs"
               value={jsonText}
               onChange={(e) => setJsonText(e.target.value)}
-              placeholder={'{\n  "mcpServers": {\n    "name": { "command": "npx", "args": ["-y", "pkg"] }\n  }\n}'}
+              placeholder={
+                '{\n  "mcpServers": {\n    "name": { "command": "npx", "args": ["-y", "pkg"] }\n  }\n}'
+              }
               data-testid="precision-mcp-json"
             />
             <div className="flex gap-2">
-              <Button size="sm" variant="outline" onClick={() => setJsonOpen(false)}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setJsonOpen(false)}
+              >
                 {isZh ? "取消" : "Cancel"}
               </Button>
-              <Button size="sm" variant="primary" onClick={applyJson} disabled={!jsonText.trim()}>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={applyJson}
+                disabled={!jsonText.trim()}
+              >
                 {isZh ? "读取" : "Read"}
               </Button>
             </div>
@@ -970,7 +1228,11 @@ function AddMcpServerDialog({
                   />
                 </Field>
               </div>
-              <Button size="sm" variant="outline" onClick={() => setJsonOpen(true)}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setJsonOpen(true)}
+              >
                 <Braces />
                 {isZh ? "粘贴 JSON" : "Paste JSON"}
               </Button>
@@ -988,7 +1250,11 @@ function AddMcpServerDialog({
                     onClick={() => setTransport(t)}
                     className="w-full justify-center"
                   >
-                    {t === "stdio" ? (isZh ? "本地命令" : "Command") : t.toUpperCase()}
+                    {t === "stdio"
+                      ? isZh
+                        ? "本地命令"
+                        : "Command"
+                      : t.toUpperCase()}
                   </SegmentedControlItem>
                 ))}
               </SegmentedControl>
@@ -1010,7 +1276,11 @@ function AddMcpServerDialog({
                 </Field>
                 <Field
                   label={isZh ? "环境变量（可选）" : "Environment (optional)"}
-                  hint={isZh ? "每行一个 KEY=value，值只保存在那台电脑上" : "One KEY=value per line; kept on that computer only"}
+                  hint={
+                    isZh
+                      ? "每行一个 KEY=value，值只保存在那台电脑上"
+                      : "One KEY=value per line; kept on that computer only"
+                  }
                 >
                   <Textarea
                     rows={3}
@@ -1060,7 +1330,10 @@ function AddMcpServerDialog({
         )}
 
         {error ? (
-          <div className="text-xs whitespace-pre-line text-destructive" role="alert">
+          <div
+            className="text-xs whitespace-pre-line text-destructive"
+            role="alert"
+          >
             {error}
           </div>
         ) : !jsonOpen && built.problem && name ? (
@@ -1068,19 +1341,26 @@ function AddMcpServerDialog({
         ) : null}
       </DialogBody>
       <DialogFooter>
-        <Button size="sm" variant="outline" disabled={saving} onClick={onClose}>
-          {isZh ? "取消" : "Cancel"}
-        </Button>
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={saving || jsonOpen || !built.spec}
-          onClick={() => void submit()}
-          data-testid="precision-mcp-add-confirm"
-        >
-          {saving ? <Spinner className="size-3.5" /> : null}
-          {isZh ? "添加" : "Add"}
-        </Button>
+        <>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={saving}
+            onClick={onClose}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={saving || jsonOpen || !built.spec}
+            onClick={() => void submit()}
+            data-testid="precision-mcp-add-confirm"
+          >
+            {saving ? <Spinner className="size-3.5" /> : null}
+            {isZh ? "添加" : "Add"}
+          </Button>
+        </>
       </DialogFooter>
     </Dialog>
   );

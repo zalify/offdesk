@@ -58,3 +58,27 @@ fn compare(a: &Version, b: &Version) -> Order {
             }
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    /// From 2026-12-21 every line is versioned by its Beijing release date,
+    /// YYYY.MMDD.N (docs/releasing.md); the 0.x versions before it must read
+    /// as older, so installed Hubs, nodes and apps take the update.
+    #[test]
+    fn date_versions_are_newer_than_every_0_x_release_and_sort_by_date() {
+        assert!(is_newer("2026.1221.0", "0.57.1"));
+        assert!(is_newer("2026.1221.0", "0.56.7"));
+        assert!(!is_newer("0.99.99", "2026.1221.0"));
+        // The same day: N goes up.
+        assert!(is_newer("2026.1221.1", "2026.1221.0"));
+        assert!(is_newer("2026.1221.10", "2026.1221.9"));
+        assert!(!is_newer("2026.1221.0", "2026.1221.0"));
+        // The next day, January without a leading zero, the next year.
+        assert!(is_newer("2026.1222.0", "2026.1221.9"));
+        assert!(is_newer("2027.105.0", "2026.1231.5"));
+        assert!(is_newer("2027.1001.0", "2027.930.3"));
+        assert!(!is_newer("2026.1231.5", "2027.105.0"));
+    }
+}

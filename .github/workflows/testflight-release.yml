@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag whose iOS build was uploaded (shell-vX.Y.Z; vX.Y.Z up to 0.56.1, ios-vX.Y.Z before 0.23.0)"
+        description: "Release tag whose iOS build was uploaded (mobile-vX.Y.Z; shell-vX.Y.Z for 0.57.0-0.57.1, vX.Y.Z up to 0.56.1, ios-vX.Y.Z before 0.23.0)"
         type: string
         required: true
       build_number:
@@ -51,10 +51,11 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
-          [[ "$RELEASE_TAG" =~ ^(ios-|shell-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^(ios-|shell-|mobile-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$BUILD_NUMBER" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
           version="${RELEASE_TAG#ios-}"
           version="${version#shell-}"
+          version="${version#mobile-}"
           version="${version#v}"
           gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fx "offdesk-${version}.ipa"
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"

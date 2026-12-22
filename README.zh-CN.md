@@ -22,7 +22,7 @@
 # Offdesk Dev：面向 tmux 与 AI 编程 agent 的自托管远程终端
 
 > 本文是 [英文 README](README.md) 的中文翻译。两者不一致时，以英文版为准。
-> 中文网站：[offdesk.dev/zh](https://offdesk.dev/zh/)
+> 中文网站：[offdesk.so/zh](https://offdesk.so/zh/)
 
 **一个终端，你和你的 agent 共用。** agent 通过 `offdesk` CLI 打开终端、输入、读取输出；你在手机上看着同样的终端，需要你的时候直接接过键盘。
 
@@ -51,18 +51,19 @@ App 安装后的名字是 **Offdesk Dev**，本文简称 Offdesk。命令行工�
 
 | | | |
 |---|---|---|
-| **macOS** | [offdesk.dev/mac](https://offdesk.dev/mac) | 一个 dmg 同时支持 Apple 芯片和 Intel，已签名并公证。可以作为 Hub。 |
-| **Windows** | [offdesk.dev/windows](https://offdesk.dev/windows) | x64 `.msi`。仅作客户端。 |
-| **Linux** | [offdesk.dev/linux](https://offdesk.dev/linux) | x64 `.AppImage`；`.deb` 和 `.rpm` 见 [发布页](https://offdesk.dev/desktop)。仅作客户端。 |
+| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | 一个 dmg 同时支持 Apple 芯片和 Intel，已签名并公证。可以作为 Hub。 |
+| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | x64 `.msi`。仅作客户端。 |
+| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | x64 `.AppImage`；`.deb` 和 `.rpm` 见 [发布页](https://offdesk.so/desktop)。仅作客户端。 |
 | **iPhone / iPad** | [加入 TestFlight](https://testflight.apple.com/join/rV4ktaGv) | 用 App 进行加密配对；浏览器可以使用 Hub 的登录链接。 |
-| **Android** | [offdesk.dev/apk](https://offdesk.dev/apk) | `arm64-v8a`；不确定就选 [`/apk/universal`](https://offdesk.dev/apk/universal)。 |
-| **Hub、node、CLI** | `curl -fsSL https://offdesk.dev/install \| sh` | Linux 和 macOS，x64 和 arm64。适用于 NAS、VPS 等任何没有屏幕的机器。 |
+| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`；不确定就选 [`/apk/universal`](https://offdesk.so/apk/universal)。 |
+| **Hub、node、CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux 和 macOS，x64 和 arm64。适用于 NAS、VPS 等任何没有屏幕的机器。 |
+| **Windows 上的 Hub、node、CLI** | `irm https://offdesk.so/install.ps1 \| iex` | Windows 10 1809 及以上和 Windows 11，在 PowerShell 里运行，不需要 WSL。见 [docs/windows.md](docs/windows.md)。 |
 
-每个链接都指向该类别的最新版本。Windows 只是桌面客户端；Linux 另行安装 tmux 后也可以运行 Hub。
+每个链接都指向该类别的最新版本。Windows 和 Linux 的桌面端只是客户端；Windows 电脑用上面的 PowerShell 命令运行 Hub，Linux 用安装脚本（另装 tmux）。
 
 ## 文档
 
-- [macOS 安装与手机配对（图文指南）](https://offdesk.dev/zh/docs/mac)
+- [macOS 安装与手机配对（图文指南）](https://offdesk.so/zh/docs/mac)
 - [局域网配置](docs/setup-lan.md)，以及 [通过 HTTPS、OAuth 或 Tailscale 公网访问](docs/setup-public.md)
 - [App 端到端加密连接](docs/encrypted-connections.md) 和[可选的 Offdesk（offdesk.so）远程访问配置](docs/managed-connections.md)
 - [localhost 网页预览](docs/web-previews.md)：需手动开启的端口转发，使用专用预览域名和 HTTPS 入口，与终端的端到端加密相互独立
@@ -74,20 +75,26 @@ App 安装后的名字是 **Offdesk Dev**，本文简称 Offdesk。命令行工�
 
 ## 安装
 
-建议先看 Mac 图文安装指南：[简体中文](https://offdesk.dev/zh/docs/mac) ·
-[English](https://offdesk.dev/docs/mac)。指南包含真实的 App 截图、手机配对、打开第一个终端的步骤，以及我们在全新账户上的测试范围。
+建议先看 Mac 图文安装指南：[简体中文](https://offdesk.so/zh/docs/mac) ·
+[English](https://offdesk.so/docs/mac)。指南包含真实的 App 截图、手机配对、打开第一个终端的步骤，以及我们在全新账户上的测试范围。
 
 装在那台一直开着的机器上——一台 Mac 或一台 NAS——它通常也是你最先想访问的那台。
 
-**在 Mac 上：** 从 [offdesk.dev/mac](https://offdesk.dev/mac) 下载 App（已签名并公证，一个 dmg 同时支持 Apple 芯片和 Intel）。打开后它只问一个问题：这是哪台机器？选 **Hub**，它会把 Hub、node 和 tmux 安装为登录时启动、意外退出后自动重启的服务，注册本机，并显示供手机扫描的二维码。App 常驻在菜单栏，手机二维码、Hub 地址和 **Add a machine** 都在那里。选 **Client**，它就和手机一样，作为别处某个 Hub 的客户端。
+**在 Mac 上：** 从 [offdesk.so/mac](https://offdesk.so/mac) 下载 App（已签名并公证，一个 dmg 同时支持 Apple 芯片和 Intel）。打开后它只问一个问题：这是哪台机器？选 **Hub**，它会把 Hub、node 和 tmux 安装为登录时启动、意外退出后自动重启的服务，注册本机，并显示供手机扫描的二维码。App 常驻在菜单栏，手机二维码、Hub 地址和 **Add a machine** 都在那里。选 **Client**，它就和手机一样，作为别处某个 Hub 的客户端。
 
 **在 NAS、VPS 或任何没有屏幕的机器上：**
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh
+curl -fsSL https://offdesk.so/install | sh
 ```
 
-这一行命令会把三个二进制——**hub**、**offdesk-node** agent 和 **CLI**——安装到 `~/.local/bin`（支持 x64 和 arm64 上的 Linux 与 macOS），然后把 Hub 作为登录时启动、退出后自动重启的服务运行起来，把本机注册到 Hub，并打印一个可以直接登录的链接：
+Windows 上在 PowerShell 里运行（详见 [docs/windows.md](docs/windows.md)）：
+
+```powershell
+irm https://offdesk.so/install.ps1 | iex
+```
+
+这一行命令会把三个二进制——**hub**、**offdesk-node** agent 和 **CLI**——安装到 `~/.local/bin`（支持 x64 和 arm64 上的 Linux 与 macOS；Windows 上是 `%LOCALAPPDATA%\offdesk\bin`，服务是任务计划程序里的登录任务），然后把 Hub 作为登录时启动、退出后自动重启的服务运行起来，把本机注册到 Hub，并打印一个可以直接登录的链接：
 
 ```
   offdesk is running at http://192.168.1.10:4317
@@ -172,7 +179,7 @@ Hub 在客户端和已注册的节点之间转发终端流量。每个节点与 
 Hub 所在的机器在安装时已经注册。对于其他想访问的机器，在浏览器里打开 Hub，在机器切换器里选择 **Add a machine**（还没有任何机器的新 Hub 会自动进入这个页面）。页面上会显示一行已经填好 token 的命令：
 
 ```bash
-curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
+curl -fsSL https://offdesk.so/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
 ```
 
 把它粘贴到新机器的终端里运行。它只安装 agent，把机器注册到你的 Hub，并让 agent
@@ -213,10 +220,10 @@ curl -fsSL https://offdesk.dev/install | sh -s -- --hub-url ws://192.168.1.10:43
 
 - **iPhone / iPad**——加入 [公开的 TestFlight 测试](https://testflight.apple.com/join/rV4ktaGv)。在 App 里打开 **Scan QR Code**，扫描 Hub 的加密配对码。加密连接使用 App 自带并经过签名的界面，它和桌面版、Android 版一样在线更新（0.9.2 起）；App 本身通过 TestFlight 更新。同一个版本适用于任何 Hub。手机上有两个开关可能挡住局域网里的 Hub，遇到时 App 会直接指出来：本地网络（Local
   Network），以及国行手机上的无线数据（Wireless Data）。由 `v*` 标签构建，与 Hub 一同发布。
-- **Android**——从 [offdesk.dev/apk](https://offdesk.dev/apk) 下载 APK，这个地址始终指向最新的 App 构建（通用版用 `/apk/universal`）；较新的手机选 `arm64-v8a`，不确定就选 `universal`。侧载安装；它支持 App 内检查更新、剪贴板和加密配对。首次启动时扫描 Hub 显示的二维码——安装时打印在终端里的、Phone 按钮下的，或 `offdesk-hub link` 输出的——即可登录；一个 APK 适用于任何 Hub，不会把任何 Hub
+- **Android**——从 [offdesk.so/apk](https://offdesk.so/apk) 下载 APK，这个地址始终指向最新的 App 构建（通用版用 `/apk/universal`）；较新的手机选 `arm64-v8a`，不确定就选 `universal`。侧载安装；它支持 App 内检查更新、剪贴板和加密配对。首次启动时扫描 Hub 显示的二维码——安装时打印在终端里的、Phone 按钮下的，或 `offdesk-hub link` 输出的——即可登录；一个 APK 适用于任何 Hub，不会把任何 Hub
   的信息编译进去。也可以手动输入地址，或粘贴登录链接。
-- **桌面端**——macOS（[offdesk.dev/mac](https://offdesk.dev/mac)，已签名并公证）、Windows（[/windows](https://offdesk.dev/windows)）和 Linux
-  （[/linux](https://offdesk.dev/linux)），自带自动更新。tmux 风格的标签页、显示终端由谁打开的窗格标题，以及显示哪个终端在等你的状态栏。在 Mac 上它可以作为 Hub——见 [安装](#安装)；在 Windows 和 Linux 上它是客户端，会让你填入 Hub 的链接。由 `v*` 标签构建，与 Hub 一同发布。
+- **桌面端**——macOS（[offdesk.so/mac](https://offdesk.so/mac)，已签名并公证）、Windows（[/windows](https://offdesk.so/windows)）和 Linux
+  （[/linux](https://offdesk.so/linux)），自带自动更新。tmux 风格的标签页、显示终端由谁打开的窗格标题，以及显示哪个终端在等你的状态栏。在 Mac 上它可以作为 Hub——见 [安装](#安装)；在 Windows 和 Linux 上它是客户端，会让你填入 Hub 的链接。由 `v*` 标签构建，与 Hub 一同发布。
 
 想自己构建其中任何一个：[docs/building.md](docs/building.md)。
 
@@ -362,7 +369,7 @@ Hub 打印的登录链接谁拿到谁就能登录，请像对待密码一样对�
 
 **需要注册账号吗？** 自托管不需要任何厂商账号：安装时会创建一个本地用户和一个登录链接。通过托管版 Offdesk（offdesk.so）进行的可选远程访问使用单独的登录。
 
-**我的流量会经过 offdesk.dev 吗？** 局域网直连时流量直达你的 Hub。通过 Offdesk（offdesk.so）
+**我的流量会经过 offdesk.so 吗？** 局域网直连时流量直达你的 Hub。通过 Offdesk（offdesk.so）
 进行的可选远程访问会通过 `*.relay.offdesk.cloud` 下的托管地址转发加密的 App 流量。自己管理的隧道则经过对应的服务商。[加密配对](docs/encrypted-connections.md) 保护 App 与 Hub
 之间的终端内容；普通的浏览器登录链接是另一种模式。
 

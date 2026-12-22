@@ -41,6 +41,18 @@ offdesk artifact share <id>            # create a live public /s/... link (only 
 - Supports `.html`/`.htm`, `.svg`, and `.mmd`/`.mermaid` (auto-detected or via `--type html|svg|mermaid`); automatically tagged `#artifact`.
 - **One deliverable = one doc.** Every doc is also uploaded to the user's Offdesk docs list, and a push or write under a *new* title makes a *new* doc there. To rename, extend, or turn a note you already wrote into an artifact (e.g. a plan that now gets a wireframe), update the same id: `offdesk artifact push ./plan.html --id <id> --title "Plan & wireframe"` or `offdesk note edit <id> --title "…"`. Never re-create it under a changed title.
 
+### 1b. Rich Editable Open Artifacts (Slides, UI Design, Design System, Whiteboard, Sheets, Data Dashboard, Docs, Motion) → `offdesk artifact oa`
+When the user asks for an editable **slide deck (`slides`)**, **UI design (`design`)**, **design system (`design-system`)**, **whiteboard (`whiteboard`)**, **spreadsheet (`sheets`)**, **data dashboard (`data`)**, **rich document (`docs`)**, **motion animation (`motion`)**, or **interactive page (`page`)**, use Offdesk's built-in Open Artifacts engine:
+```bash
+offdesk artifact oa create --type slides --title "Q3 Pitch Deck" [--dir ./my-deck]
+offdesk artifact oa ls [--type slides]
+offdesk artifact oa pull <oa_id> ./my-deck       # inspect/edit files locally
+offdesk artifact oa push <oa_id> ./my-deck       # live-reloads open editor in Offdesk
+offdesk artifact oa write <oa_id> project/slides/s1.html --file ./s1.html
+offdesk artifact oa comments <oa_id>             # read user comments left on the artifact
+```
+- Always include the returned `odk://open-artifact/<oa_id>` link in your chat reply so Offdesk renders a clickable card that opens the full interactive editor side-by-side in chat.
+
 ### 2. Actionable tasks & follow-ups → `offdesk todo`
 Use `offdesk todo` for personal tasks, reminders, and follow-up action items discovered during work (supports inline `#tag/subtag`, `@today`/`@tmr`/`@+3d`/`@fri`/`@YYYY-MM-DD`, and `!1` high / `!2` med / `!3` low):
 ```bash
@@ -130,6 +142,10 @@ offdesk run note "Root cause found; running full test suite"
 offdesk run blocked "Need confirmation on database migration strategy"
 offdesk run done "Fixed drag selection and published OTA" --link https://...
 ```
+When you were handed a task (`$OFFDESK_EXTERNAL_REF` is set: an Offdesk Cloud ref like `OFF-193`, or `todo:<id>` for a local task), the run is linked to it: the task goes in progress on its own, `run done` moves it to review, and on Cloud your notes become its comments. Tick its checklist (`- [ ]` lines in its description, numbered in order from 1) as you finish each item; only those boxes change:
+```bash
+offdesk run check 2 "页面刷新"   # by number, or by words from the item
+```
 
 ### 8. Cross-terminal / multi-agent coordination → `offdesk msg`, `ls`, `read`, `send`, `wait`
 Inspect or coordinate with other terminals and agents on any connected machine:
@@ -174,8 +190,10 @@ If your first message starts with `[支线对话]`, you are in a side chat: a br
 - Never close or delete the conversation yourself, and don't carry on the main conversation's work here.
 
 ### 12. Clickable ODK deep links in chat replies
-When referencing an Offdesk Hub work item in chat so the user can open its detail panel in ODK with one click, always use the explicit `odk://` protocol (bare `#10` is treated as plain text so `[Image #10]` or `PR #412` never misfires):
+When referencing an Offdesk Hub work item, document, or artifact in chat so the user can open it in ODK with one click, always use the explicit `odk://` protocol (bare `#10` is treated as plain text so `[Image #10]` or `PR #412` never misfires):
 - Work item link: `[#<n> <title>](odk://item/<n>)` or bare `odk://item/<n>` (e.g. `[#9 Lisen 站外引流方案](odk://item/9)`)
+- Offdesk document / memo link: `[<title>](odk://draft/<id>)` or bare `odk://draft/<id>` (e.g. `[品牌起名方案](odk://draft/b7add352)`) — always include this whenever you create or update a doc with `offdesk draft`!
+- Open Artifact link: `odk://open-artifact/<oa_id>` (opens the full interactive editor side-by-side in chat)
 - Remote file link: `[filename](file:///absolute/path/to/file)` (opens the file preview/download drawer in ODK)
 
 ### 13. Auto-Swarm for complex parallel tasks (Antigravity / `agy`)

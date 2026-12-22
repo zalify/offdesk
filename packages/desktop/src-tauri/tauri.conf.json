@@ -1,6 +1,6 @@
 {
   "productName": "Offdesk",
-  "version": "0.57.1",
+  "version": "2026.1222.0",
   "identifier": "dev.offdesk.desktop",
   "build": {
     "frontendDist": "../../app/dist",

@@ -1,0 +1,11 @@
+{
+  "name": "@openartifactsai/wasm-wb-geom",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Whiteboard geometry compiled from crates/open-artifacts-wb-geom to WebAssembly (generated/, built by scripts/build-wasm.mjs), loaded synchronously.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "Apache-2.0"
+}

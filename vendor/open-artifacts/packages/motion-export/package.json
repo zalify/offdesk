@@ -1,0 +1,26 @@
+{
+  "name": "@openartifactsai/motion-export",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Motion exports in the browser: MP4 (WebCodecs + mediabunny), GIF, MOV with alpha (QuickTime Animation), the source ZIP and the standalone HTML player, with the raster frame, estimates and font licences.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./build": "./src/build.ts",
+    "./frames": "./src/frames-video.ts",
+    "./vite": "./src/vite.ts",
+    "./virtual": {
+      "types": "./src/virtual.d.ts"
+    }
+  },
+  "dependencies": {
+    "@openartifactsai/editor-kit": "0.34.0",
+    "@openartifactsai/motion-core": "0.34.0",
+    "@openartifactsai/motion-audio": "0.34.0",
+    "@openartifactsai/motion-stage": "0.34.0",
+    "@openartifactsai/wasm-export": "0.34.0",
+    "@openartifactsai/wasm-motion": "0.34.0",
+    "mediabunny": "1.63.0"
+  },
+  "license": "Apache-2.0"
+}

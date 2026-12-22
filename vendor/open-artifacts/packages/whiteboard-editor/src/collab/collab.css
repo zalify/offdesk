@@ -1,0 +1,1184 @@
+/* collab/collab.css: styles of this area (see docs/whiteboard-port.md, Editor architecture). */
+
+/*
+ * Collaboration: claim frames, other people's cursors and selections,
+ * comment pins, cursor chat, the Ask panel and the empty board's
+ * guidance. Per-person colors arrive as `--wb-peer` (inline).
+ */
+
+:root {
+  --wb-agent: #6e56cf;
+  --wb-ask-ok: #16a34a;
+  --wb-ask-failed: #dc2626;
+}
+
+/* ---- Board layer (board units) ------------------------------------------- */
+
+.wb-collab-board {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.wb-claim {
+  transition: opacity 420ms ease-out;
+}
+
+.wb-claim[data-leaving] {
+  opacity: 0;
+}
+
+.wb-claim-fill {
+  stroke: none !important;
+  fill-opacity: 0.05;
+}
+
+.wb-claim-edge {
+  fill: none !important;
+  stroke-width: 2;
+  stroke-dasharray: 10 6;
+  animation: wb-claim-march 1.2s linear infinite;
+}
+
+@keyframes wb-claim-march {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.wb-claim[data-still] .wb-claim-edge {
+  animation-play-state: paused;
+}
+
+.wb-peer-ring {
+  fill: none !important;
+  stroke-width: 1.5;
+  stroke-opacity: 0.9;
+}
+
+.wb-peer-sketch {
+  /* A peer's pen stroke or arrow being drawn, in its own ink. */
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 160ms ease;
+}
+
+.wb-peer-sketch[data-ended] {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-peer-sketch {
+    transition: none;
+  }
+}
+
+/* An upload on its way: the picture itself (this page's) or an empty box
+   (another page's), with a spinner that keeps its screen size. */
+.wb-upload {
+  pointer-events: none;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 14px rgb(0 0 0 / 0.1);
+}
+
+.wb-upload img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(1.5px) saturate(0.5);
+  opacity: 0.6;
+}
+
+.wb-upload[data-wb-coming]::before {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: rgb(0 0 0 / 0.1);
+}
+
+.wb-upload-spin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  border: 3px solid rgb(20 20 20 / 0.18);
+  border-top-color: var(--wb-select);
+  border-radius: 50%;
+  translate: -50% -50%;
+  background: rgb(255 255 255 / 0.7);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
+  animation: wb-upload-spin 0.9s linear infinite;
+}
+
+@keyframes wb-upload-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-upload-spin {
+    animation-duration: 3s;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .wb-upload-spin {
+    border-color: rgb(239 239 239 / 0.4);
+    border-top-color: #ffffff;
+    background: rgb(0 0 0 / 0.55);
+  }
+}
+
+:root[data-theme="dark"] .wb-upload-spin {
+  border-color: rgb(239 239 239 / 0.4);
+  border-top-color: #ffffff;
+  background: rgb(0 0 0 / 0.55);
+}
+
+.wb-ask-area {
+  fill-opacity: 0.04;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+
+/* The area the open Ask panel is about. */
+.wb-ask-scope {
+  fill-opacity: 0.06;
+  stroke-dasharray: none;
+}
+
+/* A drawn area's origin dot and its corner grip (screen units, centered on the corner). */
+.wb-area-origin,
+.wb-area-grip {
+  box-sizing: border-box;
+  border-radius: 999px;
+}
+
+.wb-area-origin {
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  background: var(--wb-area-color, var(--color-warning));
+}
+
+.wb-area-grip {
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border: 2px solid var(--wb-area-color, var(--color-warning));
+  background: var(--color-surface);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.wb-comment-area {
+  fill: var(--color-warning);
+  fill-opacity: 0.08;
+  stroke: var(--color-warning);
+  stroke-width: 2;
+}
+
+/* Comment mode: the element a click comments on (as in every editor's comment mode). */
+.wb-comment-hover {
+  fill: none;
+  stroke: var(--color-warning);
+  stroke-opacity: 0.8;
+  stroke-width: 2;
+}
+
+
+/* ---- Overlay (screen units) ---------------------------------------------- */
+
+.wb-overlay > .wb-collab-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wb-collab-overlay [data-wb-chrome] {
+  pointer-events: auto;
+}
+
+.wb-collab-overlay > * {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+/* The marks of the comment being written: over the whole viewport, presses go through (but to a text mark's field). */
+
+.wb-collab-overlay > .wb-annotate-layer {
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Cursors */
+
+.wb-cursor {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  transition:
+    transform 90ms linear,
+    opacity 300ms ease;
+  will-change: transform;
+}
+
+.wb-cursor[data-dim] {
+  opacity: 0.45;
+}
+
+.wb-cursor-arrow {
+  flex: none;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.2));
+}
+
+.wb-cursor-name,
+.wb-cursor-chat,
+.wb-own-chat,
+.wb-claim-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 260px;
+  margin-top: 14px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--wb-peer, var(--wb-agent));
+  color: #fff;
+  font: 500 12px/18px var(--wb-face);
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.16);
+}
+
+.wb-cursor-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-cursor-chat {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.wb-cursor-chat[data-asking],
+.wb-own-chat[data-asking] {
+  outline: 2px solid var(--wb-agent);
+  outline-offset: 1px;
+}
+
+.wb-cursor-chat-name {
+  opacity: 0.75;
+  font-size: 11px;
+}
+
+.wb-cursor-chat-tag {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.22);
+  font-weight: 600;
+}
+
+/* Edge marks of cursors outside the view */
+
+.wb-collab-overlay > .wb-edge-marks {
+  inset: 0;
+  pointer-events: none;
+}
+
+.wb-edge-mark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  translate: -50% -50%;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: var(--wb-peer);
+  color: #fff;
+  font: 500 12px/22px var(--wb-face);
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.wb-edge-mark:focus-visible {
+  outline: 2px solid var(--color-chrome-accent);
+  outline-offset: 2px;
+}
+
+/* Claim labels */
+
+.wb-claim-label {
+  margin-top: 0;
+  transition: opacity 420ms ease-out;
+}
+
+.wb-claim-label[data-leaving] {
+  opacity: 0;
+}
+
+.wb-claim-for {
+  opacity: 0.8;
+  font-weight: 400;
+}
+
+/* Shimmering "working" text */
+
+.wb-shimmer {
+  background: linear-gradient(90deg, currentColor 0%, currentColor 40%, color-mix(in srgb, currentColor 35%, transparent) 50%, currentColor 60%, currentColor 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: wb-shimmer 2.2s linear infinite;
+}
+
+@keyframes wb-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+/* This viewer's cursor chat */
+
+.wb-own-chat {
+  margin-top: 0;
+  transition: opacity 600ms ease;
+}
+
+.wb-own-chat[data-fading] {
+  opacity: 0;
+}
+
+.wb-own-chat-field {
+  width: 220px;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+
+.wb-own-chat-field::placeholder {
+  color: rgb(255 255 255 / 0.7);
+}
+
+.wb-own-chat-hint,
+.wb-own-chat-away {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  color: var(--wb-ink);
+  font: 400 11px/16px var(--wb-face);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The keyboard left the line: how to get back to it shows instead of what Return does. */
+.wb-own-chat:is(:focus-within, [data-fading]) .wb-own-chat-away,
+.wb-own-chat:not(:focus-within) .wb-own-chat-hint {
+  display: none;
+}
+
+/* Comment pins */
+
+.wb-pin {
+  translate: 0 -100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 26px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 13px 13px 13px 2px;
+  background: var(--color-chrome);
+  box-shadow: var(--shadow-chrome);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.wb-pin-face {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--wb-peer, var(--color-chrome-accent));
+  color: #fff;
+  font: 600 10px/1 var(--wb-face);
+}
+
+.wb-pin-count {
+  padding-right: 5px;
+  color: var(--color-chrome-fg);
+  font: 500 11px/1 var(--wb-face);
+}
+
+.wb-pin-resolved {
+  opacity: 0.55;
+}
+
+.wb-pin-dragging {
+  cursor: grabbing;
+  box-shadow: var(--shadow-chrome-popup);
+}
+
+.wb-pin-draft .wb-pin-face {
+  background: var(--color-chrome-accent);
+}
+
+.wb-pin:focus-visible {
+  outline: 2px solid var(--color-chrome-accent);
+  outline-offset: 2px;
+}
+
+/* ---- Chrome ---------------------------------------------------------------- */
+
+.wb-collab-foot {
+  position: absolute;
+  z-index: 31;
+  left: 0;
+  right: 0;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  margin-inline: auto;
+  width: min(560px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.wb-collab-foot > * {
+  pointer-events: auto;
+}
+
+.wb-ask-panel {
+  width: 100%;
+  animation: wb-collab-in 140ms ease-out;
+}
+
+/* Text files dragged over the Ask panel attach to the request. */
+.wb-ask-panel[data-drop-over] {
+  box-shadow:
+    0 0 0 2px var(--color-chrome-accent),
+    var(--shadow-chrome);
+}
+
+.wb-ask-status {
+  align-self: center;
+  width: min(420px, 100%);
+  padding: 4px;
+}
+
+.wb-ask-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  transition: opacity 420ms ease-out;
+}
+
+.wb-ask-row-leaving {
+  opacity: 0;
+}
+
+.wb-ask-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wb-ask-ok);
+}
+
+.wb-ask-row:is([data-status="failed"], [data-status="stopped"]) .wb-ask-dot {
+  background: var(--wb-ask-failed);
+}
+
+.wb-comments-panel {
+  position: absolute;
+  z-index: 30;
+  right: 12px;
+  top: calc(60px + env(safe-area-inset-top, 0px));
+  width: min(340px, calc(100% - 24px));
+  align-items: stretch;
+  animation: wb-collab-in 140ms ease-out;
+}
+
+/* The agent's turn: frames round the items it changed, its cursor, and the line saying what it did. */
+.wb-turn-mark {
+  fill: color-mix(in srgb, var(--wb-agent) 6%, transparent);
+  stroke: var(--wb-agent);
+  stroke-width: 1.5;
+  animation: wb-turn-in 200ms ease backwards;
+}
+
+.wb-turn-marks {
+  transition: opacity 420ms ease;
+}
+
+.wb-turn-marks[data-out],
+.wb-turn-cursor[data-out] {
+  opacity: 0;
+}
+
+.wb-collab-overlay > .wb-turn-cursor {
+  z-index: 11;
+  pointer-events: none;
+  animation: wb-turn-in 200ms ease backwards;
+  transition:
+    transform 240ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 420ms ease;
+}
+
+@keyframes wb-turn-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.wb-done {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--wb-done-foot, 76px) + env(safe-area-inset-bottom, 0px));
+  margin-inline: auto;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 14px;
+  pointer-events: none;
+  font-size: 13px;
+  animation: wb-done-in 200ms ease backwards;
+}
+
+.wb-done > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes wb-done-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-turn-mark,
+  .wb-collab-overlay > .wb-turn-cursor,
+  .wb-done {
+    animation: none;
+    transition: none;
+  }
+}
+
+html[data-frame-capture] :is(.wb-turn-marks, .wb-turn-cursor, .wb-done) {
+  display: none;
+}
+
+/* While following or asking everyone to follow: a line round the board in their color, and a tab at the top. */
+.wb-follow {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+  pointer-events: none;
+}
+
+.wb-follow[data-framed] {
+  outline: 2px solid var(--wb-follow);
+  outline-offset: -2px;
+  animation: wb-follow-in 160ms ease-out;
+}
+
+.wb-follow-tab {
+  position: absolute;
+  top: env(safe-area-inset-top, 0px);
+  left: 50%;
+  translate: -50%;
+  max-width: calc(100% - 24px);
+  animation: wb-follow-in 160ms ease-out;
+}
+
+.wb-follow-tab[data-second] {
+  margin-top: 21px;
+}
+
+/* Someone else asks everyone to follow: a notice with their color and Follow. */
+.wb-follow-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--wb-follow);
+}
+
+.wb-follow-asked .wb-follow-dot {
+  margin-inline: 5px;
+}
+
+@keyframes wb-follow-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-follow[data-framed],
+  .wb-follow-tab {
+    animation: none;
+  }
+}
+
+/* The agent's pill for new work above the view sits under the tabs. */
+.wb-follow-agent-top {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+[data-tabs='1'] > .wb-follow-agent-top {
+  margin-top: 16px;
+}
+
+[data-tabs='2'] > .wb-follow-agent-top {
+  margin-top: 37px;
+}
+
+/* On a small touch screen the bars at the top move down under the tab, or hide while following a person. */
+html[data-wb-bars-drop] :is(.wb-pill, .wb-pages, .wb-pages-panel, .wb-find-bar) {
+  translate: 0 16px;
+}
+
+html[data-wb-bars-hide] :is(.wb-pill:not(:has([data-wb-faced])), .wb-pages, .wb-pages-panel) {
+  visibility: hidden;
+}
+
+html[data-wb-bars-hide] .wb-pill:has([data-wb-faced]) {
+  margin-top: 16px;
+}
+
+html[data-wb-bars-hide] .wb-pill:has([data-wb-faced]) > :not([data-wb-timer]) {
+  display: none;
+}
+
+@keyframes wb-collab-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* The empty board: one tip with its scene (`EmptyBoard.tsx`, `tip-scenes.ts`),
+   or the working line while the agent fills the board. */
+
+.wb-empty {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  pointer-events: none;
+  text-align: center;
+}
+
+.wb-empty-tip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: min(440px, calc(100vw - 32px));
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.6s ease,
+    visibility 0s 0.6s;
+}
+
+.wb-empty-tip[data-up] {
+  opacity: 1;
+  visibility: visible;
+  transition-duration: 0.4s, 0s;
+  transition-delay: 0s;
+}
+
+.wb-empty-line,
+.wb-empty-busy {
+  margin: 0;
+  color: var(--color-chrome-muted);
+  font: 400 15px/22px var(--wb-face);
+  text-wrap: balance;
+}
+
+.wb-empty-label {
+  margin-inline-end: 0.35em;
+  color: var(--color-chrome-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  vertical-align: 0.5px;
+  opacity: 0.8;
+}
+
+.wb-empty-keys {
+  display: inline-flex;
+  gap: 2px;
+  margin-inline: 0.18em;
+  vertical-align: 0.06em;
+}
+
+.wb-empty-keys kbd {
+  min-width: 1.6em;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--color-chrome-hover);
+  box-shadow: inset 0 0 0 1px var(--color-chrome-line);
+  color: var(--color-chrome-fg);
+  font: 500 12px/18px var(--wb-face);
+}
+
+/* The scene: 168px wide, colored by --wt-* tokens (light, then dark). */
+.wb-empty-scene {
+  width: 168px;
+  max-width: 100%;
+  aspect-ratio: 120 / 76;
+  --wt-ink: var(--wb-ink);
+  --wt-paper: var(--wb-paper);
+  --wt-soft: #8a8982;
+  --wt-label: #6b6a64;
+  --wt-surface: #ffffff;
+  --wt-line: rgba(0, 0, 0, 0.16);
+  --wt-shade: rgba(0, 0, 0, 0.07);
+  --wt-key: #ffffff;
+  --wt-down: #efeee9;
+  --wt-wire: #8a8982;
+  --wt-select: var(--color-chrome-accent);
+  --wt-agent: var(--wb-agent, #6e56cf);
+  --wt-agent-fill: color-mix(in srgb, var(--wb-agent, #6e56cf) 7%, transparent);
+  --wt-chat: #2f7cc4;
+  --wt-blue: #2c78dc;
+  --wt-water: rgba(44, 120, 220, 0.16);
+  --wt-moon: #d9d7ce;
+  --wt-crater: #bfbdb3;
+  --wt-check: #2e8b57;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .wb-empty-scene {
+    --wt-soft: #a3a29a;
+    --wt-label: #b5b4ab;
+    --wt-surface: #262624;
+    --wt-line: rgba(255, 255, 255, 0.2);
+    --wt-shade: rgba(0, 0, 0, 0.45);
+    --wt-key: #2e2e2b;
+    --wt-down: #3a3a36;
+    --wt-wire: #8b8a83;
+    --wt-agent-fill: color-mix(in srgb, var(--wb-agent, #6e56cf) 14%, transparent);
+    --wt-blue: #5b9bf0;
+    --wt-water: rgba(91, 155, 240, 0.24);
+    --wt-moon: #cfcdc4;
+    --wt-crater: #a9a79e;
+    --wt-check: #4fb37a;
+  }
+}
+
+:root[data-theme="dark"] .wb-empty-scene {
+  --wt-soft: #a3a29a;
+  --wt-label: #b5b4ab;
+  --wt-surface: #262624;
+  --wt-line: rgba(255, 255, 255, 0.2);
+  --wt-shade: rgba(0, 0, 0, 0.45);
+  --wt-key: #2e2e2b;
+  --wt-down: #3a3a36;
+  --wt-wire: #8b8a83;
+  --wt-agent-fill: color-mix(in srgb, var(--wb-agent, #6e56cf) 14%, transparent);
+  --wt-blue: #5b9bf0;
+  --wt-water: rgba(91, 155, 240, 0.24);
+  --wt-moon: #cfcdc4;
+  --wt-crater: #a9a79e;
+  --wt-check: #4fb37a;
+}
+
+.wb-empty-scene svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.wb-empty-scene text {
+  font-family: var(--wb-face);
+  white-space: pre;
+}
+
+.wb-empty-scene .wb-tip-mid {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.wb-empty-scene .wb-tip-corner {
+  transform-box: fill-box;
+  transform-origin: 0 0;
+}
+
+.wb-empty-scene:empty {
+  display: none;
+}
+
+/* No room for the scene on a short screen; none in forced colors. */
+@media (max-height: 395px), (forced-colors: active) {
+  .wb-empty-scene {
+    display: none;
+  }
+}
+
+.wb-empty-busy {
+  max-width: 420px;
+  color: var(--color-chrome-fg);
+  animation: wb-collab-in 300ms ease-out;
+}
+
+/* The agent's cursor wanders a small stage while it fills the empty board; it rests while waiting on the person. */
+.wb-empty-stage {
+  position: relative;
+  width: 320px;
+  max-width: 100%;
+  height: 120px;
+}
+
+.wb-empty-agent {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  translate: -24px -16px;
+  animation: wb-empty-roam 14s ease-in-out infinite;
+}
+
+.wb-empty-agent[data-waits] {
+  animation-play-state: paused;
+}
+
+@keyframes wb-empty-roam {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  18% {
+    transform: translate(-70px, -26px);
+  }
+  36% {
+    transform: translate(-28px, 22px);
+  }
+  54% {
+    transform: translate(54px, -18px);
+  }
+  72% {
+    transform: translate(84px, 20px);
+  }
+  86% {
+    transform: translate(20px, -30px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-empty-tip {
+    transition: none;
+  }
+
+  .wb-empty-agent {
+    animation: none;
+  }
+
+  .wb-claim-edge,
+  .wb-shimmer {
+    animation: none;
+  }
+
+  .wb-shimmer {
+    -webkit-text-fill-color: currentColor;
+  }
+
+  .wb-cursor {
+    transition: none;
+  }
+}
+
+html[data-frame-capture] :is(.wb-collab-overlay, .wb-collab-board, .wb-collab-foot, .wb-comments-panel, .wb-follow, .wb-empty) {
+  display: none;
+}
+
+/* ---- People's colors: readable text on them --------------------------------
+ * Labels on a person's color (cursor names and chat, claim labels, edge marks,
+ * comment pins) take `--wb-peer-ink` when set inline (`inkOnPeerColor`), else
+ * near-black on light colors (the palette's yellow) and white on the others.
+ */
+.wb-cursor-name,
+.wb-cursor-chat,
+.wb-own-chat,
+.wb-claim-label,
+.wb-edge-mark,
+.wb-pin-face {
+  color: var(--wb-peer-ink, #fff);
+}
+
+@supports (color: oklch(from red l c h)) {
+  .wb-cursor-name,
+  .wb-cursor-chat,
+  .wb-own-chat,
+  .wb-claim-label,
+  .wb-edge-mark {
+    color: var(--wb-peer-ink, oklch(from var(--wb-peer, var(--wb-agent)) clamp(0.13, (0.72 - l) * 1000, 1) 0 0));
+  }
+
+  .wb-pin-face {
+    color: var(--wb-peer-ink, oklch(from var(--wb-peer, var(--color-chrome-accent)) clamp(0.13, (0.72 - l) * 1000, 1) 0 0));
+  }
+}
+
+/* The starters on an empty page, and the sketch of the one picked. */
+.wb-start {
+  --wb-start-gray: color-mix(in srgb, var(--color-chrome-muted) 22%, var(--wb-paper));
+  position: absolute;
+  z-index: 5;
+  inset: 0 0 calc(50% - 120px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.25s ease-out,
+    visibility 0s 0.25s;
+}
+
+.wb-start[data-up] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0.4s;
+}
+
+.wb-start:not([data-roomy]) {
+  inset: 48px 0 148px;
+  align-items: center;
+}
+
+@media (max-height: 409px), (max-width: 551px) and (max-height: 529px) {
+  .wb-start {
+    display: none;
+  }
+}
+
+.wb-start-offer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.wb-start-heading {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--color-chrome-fg);
+}
+
+.wb-start-line-text {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--color-chrome-muted);
+}
+
+.wb-start-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 16px 20px;
+  max-width: 520px;
+  pointer-events: auto;
+}
+
+.wb-start-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 108px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-chrome-fg);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.wb-start-face {
+  display: grid;
+  place-items: center;
+  width: 108px;
+  aspect-ratio: 1;
+  border: 1px solid var(--color-chrome-line);
+  border-radius: 12px;
+  background: var(--wb-paper);
+  transition:
+    border-color 0.15s ease-out,
+    translate 0.15s ease-out;
+}
+
+.wb-start-card:hover .wb-start-face {
+  border-color: var(--color-chrome-muted);
+  translate: 0 -2px;
+}
+
+.wb-start-card:focus-visible {
+  outline: none;
+}
+
+.wb-start-card:focus-visible .wb-start-face {
+  outline: 2px solid var(--color-chrome-focus, var(--color-chrome-accent));
+  outline-offset: 2px;
+}
+
+.wb-start:not([data-roomy]) .wb-start-row {
+  gap: 12px 16px;
+}
+
+.wb-start:not([data-roomy]) .wb-start-card,
+.wb-start:not([data-roomy]) .wb-start-face {
+  width: 88px;
+}
+
+.wb-start-art {
+  width: 78%;
+  stroke: var(--color-chrome-muted);
+  fill: none;
+}
+
+.wb-start-sketch {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  translate: -50% 0;
+  pointer-events: none;
+  transition: opacity 0.4s ease-out;
+}
+
+.wb-start-sketch[data-out] {
+  opacity: 0;
+}
+
+.wb-start-sketch svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0.5;
+  stroke: var(--color-chrome-muted);
+}
+
+:root[data-theme="dark"] .wb-start-sketch svg {
+  opacity: 0.28;
+}
+
+.wb-start-box {
+  stroke: none;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.wb-start-line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wb-start-sketch .wb-start-line {
+  stroke-width: 2px;
+  stroke-dasharray: 1 2;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wb-start[data-up]:not([data-quiet]) {
+    animation: wb-start-in 0.4s 0.4s ease-out backwards;
+  }
+
+  .wb-start-sketch:not([data-quiet]) .wb-start-box {
+    animation: wb-start-pops 0.4s calc(var(--i) * 45ms) cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+  }
+
+  .wb-start-sketch:not([data-quiet]) .wb-start-line {
+    animation: wb-start-draws 0.4s calc(var(--i) * 45ms + 0.4s) ease-out backwards;
+  }
+}
+
+@keyframes wb-start-in {
+  from {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@keyframes wb-start-pops {
+  from {
+    scale: 0;
+  }
+}
+
+@keyframes wb-start-draws {
+  from {
+    stroke-dashoffset: 1.01;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-start,
+  .wb-start-sketch {
+    transition-duration: 0s;
+  }
+}
+
+.wb-start[data-quiet],
+.wb-start-sketch[data-quiet] {
+  transition-duration: 0s;
+}
+
+@media (forced-colors: active) {
+  .wb-start-sketch {
+    display: none;
+  }
+}

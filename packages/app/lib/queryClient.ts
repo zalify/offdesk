@@ -30,6 +30,9 @@ export const odkQueryKeys = {
   hubBots: () => ["odk", "hub", "bots"] as const,
   hubSpaces: () => ["odk", "hub", "spaces"] as const,
   hubBotAsks: () => ["odk", "hub", "bot-asks"] as const,
+  /** A thread card's latest reply on an Agent's page, per last activity. */
+  threadPreview: (machineId: string, terminalId: string, updatedAt: number) =>
+    ["odk", "hub", "thread-preview", machineId, terminalId, updatedAt] as const,
   /** Every Bot work item (closed included), for the task stage's list. */
   hubWorkItems: () => ["odk", "hub", "work-items"] as const,
   /** One work item with its activity log. */
@@ -45,7 +48,13 @@ export const odkQueryKeys = {
   /** A checked snapshot (`?check=1`): each server's health, for a chat's MCP error card. */
   mcpServersHealth: (machineId: string) => ["odk", "hub", "mcp-health", machineId] as const,
   mcpCardDismissals: () => ["odk", "hub", "mcp-card-dismissals"] as const,
+  /** Conversations made with New Terminal (they open as their terminal). */
+  terminalThreads: () => ["odk", "hub", "terminal-threads"] as const,
   preferredName: () => ["odk", "hub", "preferred-name"] as const,
+  /** Whether the 问题反馈 hint was shown (OFF-176, a Hub setting). */
+  feedbackHint: () => ["odk", "hub", "feedback-hint"] as const,
+  /** The app shell's own version (Tauri getVersion). */
+  appVersion: () => ["odk", "app-version"] as const,
   onboarding: () => ["odk", "hub", "onboarding"] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,

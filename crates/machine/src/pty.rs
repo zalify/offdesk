@@ -172,16 +172,21 @@ pub fn tmux_socket() -> &'static str {
     tmux_naming().0
 }
 
-/// Whether this node should use the experimental pure-Rust persistent
-/// `pty-daemon` backend instead of `tmux` (`OFFDESK_PTY_BACKEND=native`).
+/// Whether this node uses the pure-Rust persistent `pty-daemon` backend
+/// instead of `tmux`: opt-in on Unix (`OFFDESK_PTY_BACKEND=native`), and
+/// always on Windows, which has no tmux (the daemon drives ConPTY there).
 pub fn use_native_pty_backend() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
     #[cfg(unix)]
     {
         std::env::var("OFFDESK_PTY_BACKEND")
             .map(|v| v.trim().eq_ignore_ascii_case("native"))
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         false
     }
@@ -334,7 +339,7 @@ impl PtyManager {
         let resolved_cwd = resolve_cwd(cwd);
         let shell = detect_login_shell();
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             ensure_utf8_locale();
             let mut env = Vec::new();
@@ -486,13 +491,13 @@ impl PtyManager {
             .map_err(|e| format!("Lock poisoned: {}", e))?
             .remove(id);
         if removed.is_some() {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let _ = crate::pty_daemon::destroy_session_graceful(id, 3_000);
             } else {
                 tmux_kill_session(id);
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             tmux_kill_session(id);
             self.resume_commands.lock().unwrap().remove(id);
             self.persist();
@@ -506,11 +511,37 @@ impl PtyManager {
         }
     }
 
+    /// Wait until the terminal's shell has drawn something: its prompt. Typed
+    /// input before then may never reach it (PowerShell). Gives up quietly.
+    #[cfg(windows)]
+    pub fn wait_for_shell_prompt(&self, id: &str, timeout: std::time::Duration) {
+        let started = std::time::Instant::now();
+        let mut last = String::new();
+        let mut steady = 0;
+        while started.elapsed() < timeout {
+            let screen = crate::pty_daemon::capture_screen(id).unwrap_or_default();
+            let text = screen.trim().to_string();
+            // PowerShell's prompt (`PS C:\…>`), still for half a second; any
+            // other screen (a custom prompt) once still for two seconds
+            if !text.is_empty() && text == last {
+                steady += 1;
+                if (steady >= 2 && text.ends_with('>')) || steady >= 8 {
+                    return;
+                }
+            } else {
+                steady = 0;
+            }
+            last = text;
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        tracing::warn!(terminal_id = id, "no shell prompt after {timeout:?}; typing anyway");
+    }
+
     /// Send a string to the terminal as if the user typed it. Used to
     /// replay startup_command after terminal creation. Goes through
     /// `tmux send-keys`, so we don't need a long-lived PTY here.
     pub fn write_to_terminal(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             return crate::pty_daemon::write_input(id, data);
         }
@@ -561,7 +592,7 @@ impl PtyManager {
             return (false, None);
         }
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let cmd = crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -625,7 +656,7 @@ impl PtyManager {
                     }
                 }
                 let read = if crate::terminal_attention::supports_command(command) {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     let captured: Option<String> = if use_native_pty_backend() {
                         crate::pty_daemon::capture_screen(&id)
                     } else {
@@ -645,7 +676,7 @@ impl PtyManager {
                             .filter(|o| o.status.success())
                             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                     };
-                    #[cfg(not(unix))]
+                    #[cfg(not(any(unix, windows)))]
                     let captured: Option<String> = {
                         let target = format!("{}:0.0", tmux_session_name(&id));
                         tmux_cmd()
@@ -692,10 +723,11 @@ impl PtyManager {
         HashMap<String, Option<offdesk_protocol::RunAgent>>,
         HashMap<String, i64>,
     ) {
-        let processes = if panes
-            .values()
-            .any(|pane| crate::agent_detect::needs_processes(pane.current_command.as_deref()))
-        {
+        let processes = if panes.values().any(|pane| {
+            crate::agent_detect::needs_processes(pane.current_command.as_deref())
+                || crate::agent_detect::agent_for_pane(pane.current_command.as_deref(), None, &[])
+                    .is_some()
+        }) {
             crate::codex_title::snapshot_processes()
         } else {
             Vec::new()
@@ -716,7 +748,10 @@ impl PtyManager {
                 )
             ) {
                 if let Some(pid) = pane.and_then(|p| p.pid) {
-                    if let Some((_, path)) = crate::agent_transcript::locate(pid, &processes) {
+                    let title_hint = pane.and_then(|p| p.title.as_deref());
+                    if let Some((_, path)) =
+                        crate::agent_transcript::locate_with_hint(pid, title_hint, &processes)
+                    {
                         if let Some(mtime_ms) = std::fs::metadata(&path)
                             .ok()
                             .and_then(|m| m.modified().ok())
@@ -745,7 +780,7 @@ impl PtyManager {
         if !offdesk_protocol::validate_agent_keys(keys) {
             return Err("keys not allowed".to_string());
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let mut after_text = 0u64;
             for key in keys {
@@ -899,7 +934,7 @@ impl PtyManager {
     /// file (`agent_transcript.rs`): None when no agent there has one.
     /// The root process of each of this node's terminals (their agents are runs).
     pub fn pane_pids(&self) -> Vec<u32> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             return crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -935,26 +970,228 @@ impl PtyManager {
         Some((resume.agent, session))
     }
 
+    /// The root process of a live terminal's pane.
+    fn live_pane_pid(&self, id: &str) -> Option<u32> {
+        #[cfg(any(unix, windows))]
+        if use_native_pty_backend() {
+            return crate::pty_daemon::list_sessions()
+                .into_iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.pid);
+        }
+        self.tmux_pane_pid(id).ok()
+    }
+
+    /// Recall (撤回) the person's message `message_id` (with `text`) in the agent's
+    /// conversation in terminal `id`: the session is copied up to just before it under a
+    /// new id (`agent_rewind.rs`) and the agent is restarted in the same terminal on the
+    /// copy. Checks the message is there before stopping anything; a hibernated terminal
+    /// only has its resume command pointed at the copy. Claude Code and Codex only.
+    pub fn rewind_agent(
+        &self,
+        id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<RewindOutcome, String> {
+        use crate::agent_transcript::Format;
+        use crate::revive::AgentKind;
+
+        if !self.has_live_session(id) {
+            let hibernated = self
+                .get_hibernated_session(id)
+                .ok_or_else(|| format!("no terminal {id}"))?;
+            return self.rewind_hibernated(id, hibernated, message_id, text);
+        }
+
+        let pane_pid = self
+            .live_pane_pid(id)
+            .ok_or_else(|| "这个终端里没有正在运行的 Agent".to_string())?;
+        let title_hint = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.title.clone());
+        let processes = crate::codex_title::snapshot_processes();
+        let (format, path) =
+            crate::agent_transcript::locate_with_hint(pane_pid, title_hint.as_deref(), &processes)
+                .ok_or_else(|| "这个终端里没有正在运行的 Agent 会话".to_string())?;
+        let (kind, name) = match format {
+            Format::Claude => (AgentKind::Claude, "claude"),
+            Format::Codex => (AgentKind::Codex, "codex"),
+            Format::Antigravity => return Err(crate::agent_rewind::UNSUPPORTED.to_string()),
+        };
+        let pane = HashMap::from([(
+            id.to_string(),
+            PaneInfo {
+                pid: Some(pane_pid),
+                title: title_hint,
+                ..Default::default()
+            },
+        )]);
+        let resume = crate::revive::resolve_resume_commands(&pane)
+            .remove(id)
+            .flatten()
+            .filter(|r| r.agent == kind)
+            .ok_or_else(|| "认不出 Agent 的启动参数，没有撤回".to_string())?;
+        let agent_pids = crate::codex_title::find_named_descendants(&processes, pane_pid, name);
+        let &[agent_pid] = agent_pids.as_slice() else {
+            return Err("这个终端里没有正在运行的 Agent".to_string());
+        };
+        // Check before stopping anything: a missing message changes nothing
+        let content = std::fs::read(&path).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?;
+        crate::agent_rewind::find_cut(format, &content, message_id, text)?;
+        let line_check = crate::agent_rewind::resume_argv_for(kind, &resume.argv, "x", true)
+            .and_then(|argv| {
+                crate::revive::join_shell_command(&argv)
+                    .ok_or_else(|| "Agent 的启动参数无法重新输入".to_string())
+            });
+        line_check?;
+
+        // Mid-turn: interrupt it first, the way the stop button does
+        if self
+            .sample_prompt_ready(id, false)
+            .is_some_and(|sample| sample.agent_working)
+        {
+            let _ = self.send_agent_keys(id, &[offdesk_protocol::AgentKey::Escape]);
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+        stop_agent_process(agent_pid)?;
+
+        // The agent is gone, so the file holds still now
+        let rewound = crate::agent_rewind::rewind_file(format, &path, message_id, text)?;
+        let argv = crate::agent_rewind::resume_argv_for(
+            kind,
+            &resume.argv,
+            &rewound.session_id,
+            rewound.path.is_some(),
+        )?;
+        let line = crate::revive::join_shell_command(&argv)
+            .ok_or_else(|| "Agent 的启动参数无法重新输入".to_string())?;
+        // Let the shell take the terminal back before typing into it
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        send_keys_line(id, &line);
+        tracing::info!(
+            "Recalled a message in terminal {id}: {:?} restarted on session {}",
+            kind,
+            rewound.session_id
+        );
+
+        let resume_argv = if rewound.path.is_some() {
+            let command = crate::revive::ResumeCommand {
+                agent: kind,
+                argv: argv.clone(),
+            };
+            self.resume_commands
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), command);
+            argv
+        } else {
+            self.resume_commands.lock().unwrap().remove(id);
+            Vec::new()
+        };
+        self.persist();
+        Ok(RewindOutcome {
+            agent: agent_kind_to_run_agent(kind),
+            session_id: rewound.session_id,
+            resume_argv,
+        })
+    }
+
+    /// A hibernated terminal has no agent to stop: copy its session and point the
+    /// resume command it wakes with at the copy.
+    fn rewind_hibernated(
+        &self,
+        id: &str,
+        hibernated: HibernatedSession,
+        message_id: &str,
+        text: &str,
+    ) -> Result<RewindOutcome, String> {
+        let resume = hibernated
+            .resume
+            .clone()
+            .ok_or_else(|| "这个对话还没有可以撤回的会话".to_string())?;
+        let agent = agent_kind_to_run_agent(resume.agent);
+        if !matches!(
+            agent,
+            offdesk_protocol::RunAgent::Claude | offdesk_protocol::RunAgent::Codex
+        ) {
+            return Err(crate::agent_rewind::UNSUPPORTED.to_string());
+        }
+        let session = resume
+            .session_id()
+            .ok_or_else(|| "这个对话还没有可以撤回的会话".to_string())?
+            .to_string();
+        let (format, path) = crate::local_sessions::session_file(agent, &session)
+            .ok_or_else(|| "找不到 Agent 的会话文件".to_string())?;
+        let rewound = crate::agent_rewind::rewind_file(format, &path, message_id, text)?;
+        let (resume_argv, new_resume) = if rewound.path.is_some() {
+            let argv = crate::agent_rewind::resume_argv_for(
+                resume.agent,
+                &resume.argv,
+                &rewound.session_id,
+                true,
+            )?;
+            let command = crate::revive::ResumeCommand {
+                agent: resume.agent,
+                argv: argv.clone(),
+            };
+            (argv, Some(command))
+        } else {
+            // Nothing left: it wakes as a new conversation
+            (Vec::new(), None)
+        };
+        if let Some(h) = self.hibernated_sessions.lock().unwrap().get_mut(id) {
+            h.resume = new_resume.clone();
+            h.session_id = new_resume.as_ref().map(|_| rewound.session_id.clone());
+            h.agent = Some(agent);
+        }
+        match new_resume {
+            Some(command) => {
+                self.resume_commands
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), command);
+            }
+            None => {
+                self.resume_commands.lock().unwrap().remove(id);
+            }
+        }
+        self.persist();
+        Ok(RewindOutcome {
+            agent,
+            session_id: rewound.session_id,
+            resume_argv,
+        })
+    }
+
     pub fn locate_agent_transcript(
         &self,
         id: &str,
     ) -> Option<(crate::agent_transcript::Format, PathBuf)> {
         let pane_pid: Option<u32> = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let sessions = crate::pty_daemon::list_sessions();
                 sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
             } else {
                 self.tmux_pane_pid(id).ok()
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 self.tmux_pane_pid(id).ok()
             }
         };
         let pane_pid = pane_pid?;
+        let title_hint = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.title.clone());
         let processes = crate::codex_title::snapshot_processes();
-        crate::agent_transcript::locate(pane_pid, &processes)
+        crate::agent_transcript::locate_with_hint(pane_pid, title_hint.as_deref(), &processes)
     }
 
     pub fn agent_transcript(
@@ -980,21 +1217,31 @@ impl PtyManager {
         String,
     > {
         let pane_pid: Option<u32> = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let sessions = crate::pty_daemon::list_sessions();
                 sessions.into_iter().find(|s| s.id == id).and_then(|s| s.pid)
             } else {
                 self.tmux_pane_pid(id).ok()
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 self.tmux_pane_pid(id).ok()
             }
         };
         if let Some(pane_pid) = pane_pid {
+            let title_hint = self
+                .sessions
+                .lock()
+                .unwrap()
+                .get(id)
+                .map(|s| s.title.clone());
             let processes = crate::codex_title::snapshot_processes();
-            let Some((format, path)) = crate::agent_transcript::locate(pane_pid, &processes) else {
+            let Some((format, path)) = crate::agent_transcript::locate_with_hint(
+                pane_pid,
+                title_hint.as_deref(),
+                &processes,
+            ) else {
                 return Ok(None);
             };
             return crate::agent_transcript::read_with_usage(format, &path, after, limit)
@@ -1092,7 +1339,7 @@ impl PtyManager {
     }
 
     pub fn list_terminals(&self) -> Vec<SessionInfo> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let live_sizes: HashMap<String, (u16, u16)> = crate::pty_daemon::list_sessions()
                 .into_iter()
@@ -1118,7 +1365,7 @@ impl PtyManager {
     /// sees rich OSC titles the per-attach scanner can't. One subprocess per
     /// call; a tmux failure (server down) yields an empty map, never a panic.
     pub fn pane_infos(&self) -> HashMap<String, PaneInfo> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let mut panes = if use_native_pty_backend() {
             let host = current_hostname();
             crate::pty_daemon::list_sessions()
@@ -1162,7 +1409,7 @@ impl PtyManager {
                 _ => HashMap::new(),
             }
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let mut panes = {
             let output = tmux_cmd()
                 .args([
@@ -1590,7 +1837,13 @@ impl PtyManager {
 
         // Locate transcript file (if any) for mtime silence + active history check.
         let transcript_path = shell_pid
-            .and_then(|pid| crate::agent_transcript::locate(pid, &processes))
+            .and_then(|pid| {
+                crate::agent_transcript::locate_with_hint(
+                    pid,
+                    Some(stored_info.title.as_str()),
+                    &processes,
+                )
+            })
             .map(|(_, path)| path);
         let (transcript_mtime_ms, has_active_transcript_history) = match &transcript_path {
             Some(path) => {
@@ -1677,7 +1930,7 @@ impl PtyManager {
         self.persist();
 
         // Graceful process-tree teardown (SIGTERM -> 3s wait -> SIGKILL stragglers).
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             if let Err(err) = crate::pty_daemon::destroy_session_graceful(id, 3_000) {
                 tracing::warn!("graceful destroy for hibernated terminal {id}: {err}");
@@ -1686,7 +1939,7 @@ impl PtyManager {
             crate::pty_daemon::graceful_teardown_process_tree(shell_pid, id, 3_000, None);
             tmux_kill_session(id);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         tmux_kill_session(id);
 
         Ok(HibernateOutcome {
@@ -1716,7 +1969,7 @@ impl PtyManager {
         ),
         String,
     > {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if use_native_pty_backend() {
             let sessions = crate::pty_daemon::try_list_sessions()
                 .map_err(|e| format!("pty_daemon_error: {e}"))?;
@@ -1911,7 +2164,7 @@ impl PtyManager {
             return None;
         }
         let (shell_pid, current_command, screen) = {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
                 let snap = crate::pty_daemon::try_list_sessions()
                     .ok()?
@@ -1934,7 +2187,7 @@ impl PtyManager {
                     .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
                 (pane.pid, pane.current_command.clone(), screen)
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             {
                 let panes = self.pane_infos();
                 let pane = panes.get(id)?;
@@ -1985,6 +2238,47 @@ impl PtyManager {
             has_open_session,
         })
     }
+}
+
+/// What a recall (`PtyManager::rewind_agent`) left the terminal running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindOutcome {
+    pub agent: offdesk_protocol::RunAgent,
+    pub session_id: String,
+    /// Resumes the new session; empty when there was nothing left to resume.
+    pub resume_argv: Vec<String>,
+}
+
+/// Stop the agent process (SIGTERM, then SIGKILL) and wait until it is gone, so its
+/// session file stops changing and the shell has the terminal back.
+#[cfg(unix)]
+fn stop_agent_process(pid: u32) -> Result<(), String> {
+    let pid_t = pid as libc::pid_t;
+    let alive = || unsafe { libc::kill(pid_t, 0) } == 0;
+    let wait_gone = |ms: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < deadline {
+            if !alive() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        !alive()
+    };
+    unsafe { libc::kill(pid_t, libc::SIGTERM) };
+    if wait_gone(5_000) {
+        return Ok(());
+    }
+    unsafe { libc::kill(pid_t, libc::SIGKILL) };
+    if wait_gone(2_000) {
+        return Ok(());
+    }
+    Err("Agent 没有退出，撤回没有完成".to_string())
+}
+
+#[cfg(not(unix))]
+fn stop_agent_process(_pid: u32) -> Result<(), String> {
+    Err("这台电脑上还不能撤回消息".to_string())
 }
 
 pub const HIBERNATE_MIN_PTY_QUIET_MS: i64 = 15_000;
@@ -2647,6 +2941,9 @@ fn utf8_locale(current: Option<&str>) -> String {
 /// reach a server that is already running. Fails harmlessly when no server
 /// is up yet; the one `new-session` starts inherits `set_term_env`'s LANG.
 fn ensure_utf8_locale() {
+    #[cfg(windows)]
+    return;
+    #[allow(unreachable_code)]
     let lang = utf8_locale(std::env::var("LANG").ok().as_deref());
     let _ = tmux_cmd()
         .args(["-L", tmux_socket(), "set-environment", "-g", "LANG", &lang])
@@ -2954,7 +3251,7 @@ fn persisted_terminal_ids_from(path: &std::path::Path) -> Option<std::collection
 /// missing sessions (like `SessionWatcher`) MUST use this so a transient RPC
 /// timeout or OOM stall never looks like "every terminal died".
 pub fn try_tmux_list_sessions() -> Result<Vec<String>, String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         return crate::pty_daemon::try_list_sessions().map(|sessions| {
             sessions
@@ -3087,7 +3384,7 @@ fn tmux_paste_text(target: &str, text: &str) -> Result<(), String> {
 /// Type one command line into a tmux session and press Enter. Literal
 /// send-keys (-l) so the text is never interpreted as key names.
 fn send_keys_line(id: &str, line: &str) {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         let mut payload = Vec::with_capacity(line.len() + 1);
         payload.extend_from_slice(line.as_bytes());
@@ -3212,7 +3509,7 @@ pub fn refresh_tmux_client_by_pid(pid: u32) {
 }
 
 pub fn tmux_resize_window(session_id: &str, cols: u16, rows: u16) {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         let _ = crate::pty_daemon::resize_session(session_id, cols, rows);
         return;
@@ -3238,7 +3535,7 @@ pub fn tmux_resize_window(session_id: &str, cols: u16, rows: u16) {
 /// it, and with `window-size manual` the window keeps the last size any
 /// controller set, however many clients attach since.
 pub fn tmux_window_size(session_id: &str) -> Option<(u16, u16)> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if use_native_pty_backend() {
         return crate::pty_daemon::list_sessions()
             .into_iter()
@@ -3268,7 +3565,39 @@ pub fn tmux_window_size(session_id: &str) -> Option<(u16, u16)> {
     (cols > 0 && rows > 0).then_some((cols, rows))
 }
 
+#[cfg(windows)]
 fn detect_login_shell() -> String {
+    windows_shell()
+}
+
+/// The shell a Windows terminal opens: `OFFDESK_SHELL` when set, else
+/// PowerShell 7 (`pwsh.exe`) when it is installed, else Windows PowerShell,
+/// which every Windows 10/11 has.
+#[cfg(windows)]
+pub(crate) fn windows_shell() -> String {
+    if let Some(shell) = std::env::var("OFFDESK_SHELL").ok().filter(|s| !s.trim().is_empty()) {
+        return shell;
+    }
+    let on_path = |exe: &str| {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(exe))
+                .find(|candidate| candidate.is_file())
+        })
+    };
+    if let Some(pwsh) = on_path("pwsh.exe") {
+        return pwsh.to_string_lossy().into_owned();
+    }
+    on_path("powershell.exe")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "powershell.exe".to_string())
+}
+
+#[cfg(not(windows))]
+fn detect_login_shell() -> String {
+    if let Some(shell) = std::env::var("OFFDESK_SHELL").ok().filter(|s| !s.trim().is_empty()) {
+        return shell;
+    }
     let user = std::env::var("USER").unwrap_or_default();
     if !user.is_empty() {
         if let Some(shell) = detect_shell_for_user(&user) {
@@ -3280,6 +3609,7 @@ fn detect_login_shell() -> String {
 
 /// Query the system user database for the login shell.
 /// Uses `dscl` on macOS, `getent` on Linux.
+#[cfg(not(windows))]
 fn detect_shell_for_user(user: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
@@ -3312,7 +3642,14 @@ fn is_shell_name(cmd: &str) -> bool {
     matches!(
         cmd,
         "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "nushell"
-    )
+    ) || {
+        // Windows reports the image name (`pwsh.exe`), any case
+        let lower = cmd.to_ascii_lowercase();
+        matches!(
+            lower.strip_suffix(".exe").unwrap_or(&lower),
+            "pwsh" | "powershell" | "cmd" | "bash" | "nu"
+        ) && lower.ends_with(".exe")
+    }
 }
 
 /// Directory to recreate a revived session in: the persisted cwd when it

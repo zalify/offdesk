@@ -82,7 +82,7 @@ import { QrImage } from "./QrImage";
 import { SecurePairingPanel } from "./SecureConnectionPanel";
 
 const IPHONE_URL = "https://testflight.apple.com/join/rV4ktaGv";
-const ANDROID_URL = "https://offdesk.dev/apk";
+const ANDROID_URL = "https://offdesk.so/apk";
 const SETUP_HELP_URL =
   "https://github.com/zalify/offdesk/blob/main/docs/setup-lan.md";
 

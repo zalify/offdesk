@@ -1,16 +1,16 @@
 #!/bin/sh
 # offdesk installer.
-#   curl -fsSL https://offdesk.dev/install | sh
+#   curl -fsSL https://offdesk.so/install | sh
 #
 # Installs offdesk-hub, the offdesk-node machine agent and the offdesk CLI from
 # the latest release. Defaults to ~/.local/bin. Pass --system to install to
 # /usr/local/bin instead; that path re-runs the install step under sudo and
 # tells you before it does. Nothing is ever piped into sudo.
 #
-# Releases are read from offdesk.dev, which mirrors GitHub's: github.com is
-# unreliable from mainland China without a proxy, and offdesk.dev is not.
+# Releases are read from offdesk.so, which mirrors GitHub's: github.com is
+# unreliable from mainland China without a proxy, and offdesk.so is not.
 # GitHub is still asked, briefly, in case the mirror lags a release, and
-# fully when offdesk.dev cannot answer.
+# fully when offdesk.so cannot answer.
 #
 # Flags:
 #   --system            install to /usr/local/bin (asks sudo for that step)
@@ -30,7 +30,7 @@ set -eu
 REPO="zalify/offdesk"
 RELEASES="https://github.com/${REPO}/releases"
 API="https://api.github.com/repos/${REPO}/releases"
-MIRROR="https://offdesk.dev"
+MIRROR="https://offdesk.so"
 MIRROR_RELEASES="${MIRROR}/updates/releases.json"
 PREFIX="${OFFDESK_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION=""
@@ -155,10 +155,10 @@ parse_args() {
 usage() {
     cat <<'EOF'
 offdesk installer.
-  curl -fsSL https://offdesk.dev/install | sh
+  curl -fsSL https://offdesk.so/install | sh
 
 Installs offdesk-hub, the offdesk-node machine agent and the offdesk CLI from
-the latest release (offdesk.dev's mirror, else GitHub). Defaults to ~/.local/bin.
+the latest release (offdesk.so's mirror, else GitHub). Defaults to ~/.local/bin.
 
   --system            install to /usr/local/bin (asks sudo for that step)
   --prefix <dir>      install to <dir>
@@ -266,7 +266,7 @@ fetch_to() {
 }
 
 latest_version() {
-    # Newest vX.Y.Z tag. desktop-v* and app-v* ship the desktop and Android
+    # Newest vX.Y.Z tag. desktop-v*, mobile-v*, shell-v* and app-v* ship the
     # apps and carry no CLI or node binaries, so they are skipped. The
     # mirror's listing has GitHub's shape. With it in hand GitHub's only
     # confirms, quickly, that no newer release is out; without it GitHub's
@@ -297,7 +297,7 @@ api_unreachable() {
         404)
             die "${API} returned 404 — the repository is gone or renamed.
        This installer is out of date; get a current one from
-       https://offdesk.dev/install"
+       https://offdesk.so/install"
             ;;
         403|429)
             die "GitHub rate-limited this machine (HTTP ${status}).
@@ -316,8 +316,8 @@ api_unreachable() {
 fetch_binary() {
     name="$1"
     artifact="${name}-${OS}-${ARCH}"
-    # offdesk.dev serves its copy, or redirects to GitHub's when it has none;
-    # GitHub directly is for when offdesk.dev itself cannot be reached.
+    # offdesk.so serves its copy, or redirects to GitHub's when it has none;
+    # GitHub directly is for when offdesk.so itself cannot be reached.
     if ! fetch_to "${MIRROR}/download/${VERSION}/${artifact}" "${TMPDIR_}/${name}" \
         && ! fetch_to "${RELEASES}/download/${VERSION}/${artifact}" "${TMPDIR_}/${name}"; then
         no_release "release ${VERSION} has no ${artifact}"

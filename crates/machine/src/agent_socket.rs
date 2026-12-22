@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use offdesk_protocol::{LocalAgentReport, MachineToHub};
-use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast;
 
 use crate::pty::{tmux_socket, PtyManager};
@@ -48,7 +47,9 @@ pub fn accept(report: &LocalAgentReport, our_socket: &str) -> Result<(), &'stati
 
 /// Listens on the agent socket until the node exits; each accepted report goes to
 /// `signals` for whichever hub connection is up (none: it's dropped).
+#[cfg(unix)]
 pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
+    use tokio::io::AsyncReadExt;
     let path = offdesk_protocol::agent_socket_path();
     tokio::spawn(async move {
         let listener = match bind(&path) {
@@ -71,47 +72,98 @@ pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
                 if tokio::time::timeout(READ_TIMEOUT, read).await.is_err() {
                     return;
                 }
-                let Ok(report) = serde_json::from_slice::<LocalAgentReport>(line.trim_ascii())
-                else {
-                    return;
-                };
-                if let Err(reason) = accept(&report, tmux_socket()) {
-                    tracing::debug!("agent report ignored: {reason}");
-                    return;
-                }
-                let pane = report.tmux_pane.clone();
-                let named = report.terminal_id.clone();
-                let terminal = tokio::task::spawn_blocking(move || match named {
-                    Some(id) => pty.list_terminal_ids().contains(&id).then_some(id),
-                    None => pty.terminal_for_pane(&pane),
-                })
-                .await;
-                let Ok(Some(terminal_id)) = terminal else {
-                    return;
-                };
-                let _ = signals.send(MachineToHub::AgentSignal {
-                    terminal_id,
-                    agent: report.agent,
-                    source: report.source,
-                    signal: report.signal,
-                });
+                handle(line, pty, signals).await;
             });
         }
     });
 }
 
-fn bind(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
-    use std::os::unix::fs::PermissionsExt;
+/// Windows: tokio has no AF_UNIX listener there, so a thread accepts on a
+/// `uds_windows` socket (Windows 10 1803+) and hands each line to the runtime.
+#[cfg(windows)]
+pub fn spawn(pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
+    use std::io::Read;
+    let path = offdesk_protocol::agent_socket_path();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let listener = match bind(&path) {
+            Ok(listener) => listener,
+            Err(error) => {
+                tracing::warn!("agent socket {} unavailable: {error}", path.display());
+                return;
+            }
+        };
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            let pty = pty.clone();
+            let signals = signals.clone();
+            let runtime = runtime.clone();
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+                let mut line = Vec::new();
+                if (&stream).take(MAX_REPORT_BYTES).read_to_end(&mut line).is_err() {
+                    return;
+                }
+                runtime.spawn(handle(line, pty, signals));
+            });
+        }
+    });
+}
+
+async fn handle(line: Vec<u8>, pty: Arc<PtyManager>, signals: broadcast::Sender<MachineToHub>) {
+    let Ok(report) = serde_json::from_slice::<LocalAgentReport>(line.trim_ascii()) else {
+        return;
+    };
+    if let Err(reason) = accept(&report, tmux_socket()) {
+        tracing::debug!("agent report ignored: {reason}");
+        return;
+    }
+    let pane = report.tmux_pane.clone();
+    let named = report.terminal_id.clone();
+    let terminal = tokio::task::spawn_blocking(move || match named {
+        Some(id) => pty.list_terminal_ids().contains(&id).then_some(id),
+        None => pty.terminal_for_pane(&pane),
+    })
+    .await;
+    let Ok(Some(terminal_id)) = terminal else {
+        return;
+    };
+    let _ = signals.send(MachineToHub::AgentSignal {
+        terminal_id,
+        agent: report.agent,
+        source: report.source,
+        signal: report.signal,
+    });
+}
+
+/// Removes a socket left by a node that exited (another live node would hold it).
+fn clear_stale(path: &std::path::Path) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // A socket left by a node that exited; another live node would hold it
     if std::fs::symlink_metadata(path).is_ok() {
         std::fs::remove_file(path)?;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn bind(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    clear_stale(path)?;
     let listener = tokio::net::UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+/// The socket file sits in the user's profile, whose ACL already keeps other
+/// accounts out.
+#[cfg(windows)]
+fn bind(path: &std::path::Path) -> std::io::Result<uds_windows::UnixListener> {
+    clear_stale(path)?;
+    uds_windows::UnixListener::bind(path)
 }
 
 #[cfg(test)]

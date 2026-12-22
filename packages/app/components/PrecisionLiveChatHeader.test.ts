@@ -16,4 +16,22 @@ describe("PrecisionLiveChatHeader", () => {
     const count = SRC.split('data-testid="precision-header-switch-runtime-btn"').length - 1;
     expect(count).toBe(1);
   });
+
+  it("offers a Terminal / Chat switch for the main view when the conversation has a terminal", () => {
+    expect(SRC).toContain('data-testid="precision-main-view-switch"');
+    expect(SRC).toContain('onSelectMainView("terminal")');
+    expect(SRC).toContain('onSelectMainView("chat")');
+  });
+});
+
+describe("PrecisionLiveChatHeader 重载对话 (OFF-197)", () => {
+  it("shows the reload button only when the conversation can be reloaded", () => {
+    expect(SRC).toContain('data-testid="precision-header-reload-btn"');
+    expect(SRC).toContain("if (!reload.shown) return null;");
+  });
+
+  it("disables it while the agent answers or a reload runs, saying why", () => {
+    expect(SRC).toContain("disabled={reloadRunning || Boolean(reload.disabledReason)}");
+    expect(SRC).toContain("reload.disabledReason ??");
+  });
 });

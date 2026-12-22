@@ -1,0 +1,115 @@
+/*
+ * Open Artifacts UI theme.
+ *
+ * Tailwind CSS v4 with a small set of semantic color tokens. Components use
+ * the semantic names (`bg-surface`, `text-fg-muted`, `border-line`…) only,
+ * so light and dark themes are just two sets of variable values.
+ *
+ * Apps import this file once: `@import "@openartifactsai/ui/styles.css";`.
+ */
+@import "tailwindcss";
+@import "./theme.css";
+
+/* Scan the UI kit's own components for class names. */
+@source "./";
+
+/* Light theme (default). */
+:root {
+  color-scheme: light;
+  --open-artifacts-canvas: #f2f2f0;
+  --open-artifacts-surface: #ffffff;
+  --open-artifacts-surface-2: #f7f7f5;
+  --open-artifacts-hover: rgb(0 0 0 / 0.05);
+  --open-artifacts-line: rgb(0 0 0 / 0.1);
+  --open-artifacts-line-strong: rgb(0 0 0 / 0.2);
+  --open-artifacts-fg: #1c1c1a;
+  --open-artifacts-fg-muted: #5c5c57;
+  --open-artifacts-fg-subtle: #8a8a84;
+  --open-artifacts-accent: #2563eb;
+  --open-artifacts-accent-fg: #ffffff;
+  --open-artifacts-accent-soft: rgb(37 99 235 / 0.12);
+  --open-artifacts-danger: #c2410c;
+  --open-artifacts-warning: #b45309;
+  --open-artifacts-success: #15803d;
+  --open-artifacts-select: #2563eb;
+}
+
+/* Dark theme: follows the system unless a page pins `data-theme`. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --open-artifacts-canvas: #1a1a19;
+    --open-artifacts-surface: #242423;
+    --open-artifacts-surface-2: #2c2c2a;
+    --open-artifacts-hover: rgb(255 255 255 / 0.07);
+    --open-artifacts-line: rgb(255 255 255 / 0.1);
+    --open-artifacts-line-strong: rgb(255 255 255 / 0.2);
+    --open-artifacts-fg: #ededeb;
+    --open-artifacts-fg-muted: #a8a8a3;
+    --open-artifacts-fg-subtle: #7c7c77;
+    --open-artifacts-accent: #60a5fa;
+    --open-artifacts-accent-fg: #0b1220;
+    --open-artifacts-accent-soft: rgb(96 165 250 / 0.16);
+    --open-artifacts-danger: #fb923c;
+    --open-artifacts-warning: #fbbf24;
+    --open-artifacts-success: #4ade80;
+    --open-artifacts-select: #60a5fa;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --open-artifacts-canvas: #1a1a19;
+  --open-artifacts-surface: #242423;
+  --open-artifacts-surface-2: #2c2c2a;
+  --open-artifacts-hover: rgb(255 255 255 / 0.07);
+  --open-artifacts-line: rgb(255 255 255 / 0.1);
+  --open-artifacts-line-strong: rgb(255 255 255 / 0.2);
+  --open-artifacts-fg: #ededeb;
+  --open-artifacts-fg-muted: #a8a8a3;
+  --open-artifacts-fg-subtle: #7c7c77;
+  --open-artifacts-accent: #60a5fa;
+  --open-artifacts-accent-fg: #0b1220;
+  --open-artifacts-accent-soft: rgb(96 165 250 / 0.16);
+  --open-artifacts-danger: #fb923c;
+  --open-artifacts-warning: #fbbf24;
+  --open-artifacts-success: #4ade80;
+  --open-artifacts-select: #60a5fa;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--open-artifacts-canvas);
+    color: var(--open-artifacts-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    cursor: default;
+  }
+}
+
+/*
+ * The toasts' column placed by the page (`Toaster`): while `--toast-top` is set on it, it hangs from there instead of
+ * sitting in the bottom corner, its end side `--toast-end` from the window's end edge, `--toast-width` wide, and its
+ * toasts stack down, as wide as the column.
+ */
+[data-toast-viewport][style*="--toast-top"] {
+  top: var(--toast-top);
+  bottom: auto;
+  inset-inline: auto var(--toast-end, 1rem);
+  width: var(--toast-width, 20rem);
+  gap: 12px;
+}
+[data-toast-viewport][style*="--toast-top"] > [data-toast] {
+  width: auto;
+}
+[data-toast-viewport][style*="--toast-top"] > [data-toast][data-starting-style] {
+  translate: 0 -100%;
+}

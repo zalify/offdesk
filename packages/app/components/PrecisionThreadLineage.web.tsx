@@ -78,7 +78,7 @@ const STATUS_BADGE: Record<DerivedThreadStatus, "outline" | "warning" | "success
   done: "success",
 };
 
-function DerivedStatusBadge({ status, isZh }: { status: DerivedThreadStatus; isZh: boolean }) {
+export function DerivedStatusBadge({ status, isZh }: { status: DerivedThreadStatus; isZh: boolean }) {
   return (
     <Badge variant={STATUS_BADGE[status]} size="sm" className="shrink-0" data-status={status}>
       {formatDerivedThreadStatus(status, isZh)}

@@ -30,6 +30,7 @@ pub mod local_task_refs;
 pub mod machines;
 pub mod messages;
 pub mod onboarding;
+pub mod open_artifacts;
 pub mod orchestrations;
 pub mod prompt_queue;
 pub mod settings;
@@ -69,6 +70,7 @@ pub fn create_pool(path: &str) -> Result<DbPool, Box<dyn std::error::Error>> {
 pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     crate::composer::init(conn)?;
     crate::secure::store::init(conn)?;
+    crate::db::open_artifacts::init(conn)?;
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS users (

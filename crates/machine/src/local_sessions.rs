@@ -83,7 +83,40 @@ fn read_with_roots(
     if !is_session_id(session_id) {
         return Err("Invalid session id".to_string());
     }
-    let found = match agent {
+    if matches!(agent, RunAgent::Other) {
+        return Err("Only claude, codex, and antigravity sessions can be read".to_string());
+    }
+    let found = session_file_in(agent, session_id, claude_dir, codex_dir, antigravity_dir);
+    let Some((format, path)) = found else {
+        return Ok(None);
+    };
+    agent_transcript::read(format, &path, after, limit)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// The file an agent keeps a session in, by the session's id.
+pub(crate) fn session_file(agent: RunAgent, session_id: &str) -> Option<(Format, PathBuf)> {
+    if !is_session_id(session_id) {
+        return None;
+    }
+    session_file_in(
+        agent,
+        session_id,
+        agent_transcript::claude_home().as_deref(),
+        codex_home().as_deref(),
+        antigravity_cli_dir().as_deref(),
+    )
+}
+
+fn session_file_in(
+    agent: RunAgent,
+    session_id: &str,
+    claude_dir: Option<&Path>,
+    codex_dir: Option<&Path>,
+    antigravity_dir: Option<&Path>,
+) -> Option<(Format, PathBuf)> {
+    match agent {
         RunAgent::Claude => claude_dir
             .and_then(|home| claude_transcript_in(home, session_id))
             .map(|p| (Format::Claude, p)),
@@ -93,18 +126,8 @@ fn read_with_roots(
         RunAgent::Antigravity => antigravity_dir
             .and_then(|dir| antigravity_transcript_file(dir, session_id))
             .map(|p| (Format::Antigravity, p)),
-        _ => {
-            return Err(
-                "Only claude, codex, and antigravity sessions can be read".to_string()
-            )
-        }
-    };
-    let Some((format, path)) = found else {
-        return Ok(None);
-    };
-    agent_transcript::read(format, &path, after, limit)
-        .map(Some)
-        .map_err(|e| e.to_string())
+        _ => None,
+    }
 }
 
 fn claude_transcript_in(home: &Path, session: &str) -> Option<PathBuf> {
@@ -190,12 +213,20 @@ fn open_sessions(
             merge(&mut open, id, owner(pid));
         }
     }
-    // Codex: the rollout each process holds open
+    // Codex: the rollout each process holds open, plus managed `codex app-server`
+    // daemon rollouts matched back to each Offdesk pane.
     for process in processes.iter().filter(|p| p.name == "codex") {
         for path in open_files(process.pid) {
             if let Some(id) = codex_session_id_from_name(&path) {
                 merge(&mut open, id, owner(process.pid));
             }
+        }
+    }
+    for &pane_pid in pane_pids {
+        if let Some(id) =
+            crate::codex_title::thread_id_for_pane_pid_with(pane_pid, processes, &open_files)
+        {
+            merge(&mut open, id, Owner::Offdesk);
         }
     }
     open
@@ -489,6 +520,7 @@ mod tests {
             pid,
             parent,
             name: name.to_string(),
+            ..Default::default()
         }
     }
 

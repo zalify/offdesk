@@ -1,0 +1,1125 @@
+use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use axum::{
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Json, Response,
+    },
+    routing::{get, patch, post},
+    Router,
+};
+use futures::stream::Stream;
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use offdesk_protocol::AgentKey;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+
+use crate::auth::AuthUser;
+use crate::db::open_artifacts::{
+    self, is_valid_type, normalize_rel_path, DbWriteOp, ListFilter, OpenArtifactRow,
+};
+use crate::AppState;
+
+// ---------------------------------------------------------------------------
+// Real-time event broadcast per artifact (for SSE live reload)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OpenArtifactEvent {
+    pub kind: String,
+    pub payload: Value,
+}
+
+fn event_hub() -> &'static Mutex<HashMap<String, broadcast::Sender<OpenArtifactEvent>>> {
+    static HUB: OnceLock<Mutex<HashMap<String, broadcast::Sender<OpenArtifactEvent>>>> =
+        OnceLock::new();
+    HUB.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn subscribe_artifact(id: &str) -> broadcast::Receiver<OpenArtifactEvent> {
+    let mut map = event_hub().lock().unwrap();
+    let tx = map.entry(id.to_string()).or_insert_with(|| {
+        let (tx, _) = broadcast::channel(64);
+        tx
+    });
+    tx.subscribe()
+}
+
+pub fn broadcast_artifact_event(id: &str, kind: &str, payload: Value) {
+    let map = event_hub().lock().unwrap();
+    if let Some(tx) = map.get(id) {
+        let _ = tx.send(OpenArtifactEvent {
+            kind: kind.to_string(),
+            payload,
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scoped frame token (HMAC-JWT) for iframe sub-resources (`/oa/<type>/<id>/project/*`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FrameTokenClaims {
+    sub: String,
+    aid: String,
+    exp: i64,
+    purpose: String,
+}
+
+fn sign_frame_token(secret: &str, user_id: &str, artifact_id: &str) -> Result<String, StatusCode> {
+    let exp = chrono::Utc::now().timestamp() + 12 * 3600;
+    let claims = FrameTokenClaims {
+        sub: user_id.to_string(),
+        aid: artifact_id.to_string(),
+        exp,
+        purpose: "oa_frame".to_string(),
+    };
+    jsonwebtoken::encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn verify_frame_token(secret: &str, token: &str, expected_aid: &str) -> Option<String> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = true;
+    let data = jsonwebtoken::decode::<FrameTokenClaims>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )
+    .ok()?;
+    if data.claims.purpose != "oa_frame" || data.claims.aid != expected_aid {
+        return None;
+    }
+    Some(data.claims.sub)
+}
+
+fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = val.to_str() else { continue };
+        for pair in raw.split(';') {
+            let Some((k, v)) = pair.trim().split_once('=') else {
+                continue;
+            };
+            if k.trim() == name {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Authenticated management & editor API (`/api/open-artifacts/...`)
+// ---------------------------------------------------------------------------
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/open-artifacts", get(list_artifacts).post(create_artifact))
+        .route(
+            "/api/open-artifacts/{id}",
+            get(get_artifact).patch(patch_artifact).delete(delete_artifact),
+        )
+        .route("/api/open-artifacts/{id}/frame-token", post(issue_frame_token))
+        .route("/api/open-artifacts/{id}/files", get(list_files))
+        .route(
+            "/api/open-artifacts/{id}/file",
+            get(read_file).put(write_file).delete(delete_file),
+        )
+        .route("/api/open-artifacts/{id}/publish", post(publish_files))
+        .route("/api/open-artifacts/{id}/blobs", post(upload_blob))
+        .route("/api/open-artifacts/{id}/blobs/{blob_id}", get(get_blob))
+        .route("/api/open-artifacts/{id}/db/get", post(db_get_handler))
+        .route("/api/open-artifacts/{id}/db/list", post(db_list_handler))
+        .route("/api/open-artifacts/{id}/db/write", post(db_write_handler))
+        .route(
+            "/api/open-artifacts/{id}/comments",
+            get(list_comments).post(create_comment),
+        )
+        .route(
+            "/api/open-artifacts/{id}/comments/{cid}",
+            patch(update_comment).delete(delete_comment),
+        )
+        .route(
+            "/api/open-artifacts/{id}/comments/{cid}/reply",
+            post(reply_comment),
+        )
+        .route("/api/open-artifacts/{id}/send-to-agent", post(send_to_agent))
+        .route("/api/open-artifacts/{id}/history", get(list_history))
+        .route("/api/open-artifacts/{id}/history/{rev}", get(get_history_rev))
+        .route(
+            "/api/open-artifacts/{id}/history/{rev}/restore",
+            post(restore_history_rev),
+        )
+        .route("/api/open-artifacts/{id}/events", get(events_sse))
+}
+
+#[derive(Deserialize, Default)]
+struct ListQuery {
+    space_id: Option<String>,
+    artifact_type: Option<String>,
+    terminal_id: Option<String>,
+    bot_id: Option<String>,
+    #[serde(default)]
+    include_archived: bool,
+}
+
+async fn list_artifacts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let items = open_artifacts::list(
+        &conn,
+        &auth.user_id,
+        &ListFilter {
+            space_id: q.space_id.as_deref(),
+            artifact_type: q.artifact_type.as_deref(),
+            terminal_id: q.terminal_id.as_deref(),
+            bot_id: q.bot_id.as_deref(),
+            include_archived: q.include_archived,
+        },
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "artifacts": items })))
+}
+
+#[derive(Deserialize)]
+struct CreateRequest {
+    artifact_type: String,
+    #[serde(default)]
+    title: String,
+    space_id: Option<String>,
+    terminal_id: Option<String>,
+    bot_id: Option<String>,
+    /// Optional map of relative file path -> UTF-8 text content overriding/extending the starter.
+    files: Option<BTreeMap<String, String>>,
+}
+
+async fn create_artifact(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CreateRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    if !is_valid_type(&req.artifact_type) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("Unsupported artifact_type '{}'", req.artifact_type) })),
+        ));
+    }
+    let conn = state.db.get().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Database unavailable" })),
+        )
+    })?;
+    let initial: Option<BTreeMap<String, Vec<u8>>> = req.files.map(|m| {
+        m.into_iter()
+            .map(|(k, v)| (k, v.into_bytes()))
+            .collect()
+    });
+    let row = open_artifacts::create(
+        &conn,
+        &auth.user_id,
+        &req.artifact_type,
+        &req.title,
+        req.space_id.as_deref(),
+        req.terminal_id.as_deref(),
+        req.bot_id.as_deref(),
+        initial.as_ref(),
+    )
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({ "artifact": row }))))
+}
+
+fn require_artifact(
+    state: &AppState,
+    user_id: &str,
+    id: &str,
+) -> Result<OpenArtifactRow, StatusCode> {
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    open_artifacts::get_for_user(&conn, user_id, id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+fn user_display_name(state: &AppState, user_id: &str) -> String {
+    let Ok(conn) = state.db.get() else {
+        return "Owner".to_string();
+    };
+    conn.query_row(
+        "SELECT display_name FROM users WHERE id = ?1",
+        [user_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|s| !s.trim().is_empty())
+    .unwrap_or_else(|| "Owner".to_string())
+}
+
+async fn get_artifact(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let row = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let files = open_artifacts::list_files(&conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "artifact": row, "files": files })))
+}
+
+#[derive(Deserialize)]
+struct PatchRequest {
+    title: Option<String>,
+    #[serde(default)]
+    space_id: Option<Option<String>>,
+    #[serde(default)]
+    terminal_id: Option<Option<String>>,
+    #[serde(default)]
+    bot_id: Option<Option<String>>,
+    archived: Option<bool>,
+}
+
+async fn patch_artifact(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<PatchRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let updated = open_artifacts::update_meta(
+        &conn,
+        &auth.user_id,
+        &id,
+        req.title.as_deref(),
+        req.space_id.as_ref().map(|o| o.as_deref()),
+        req.terminal_id.as_ref().map(|o| o.as_deref()),
+        req.bot_id.as_ref().map(|o| o.as_deref()),
+        req.archived,
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(json!({ "artifact": updated })))
+}
+
+async fn delete_artifact(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let deleted = open_artifacts::delete(&conn, &auth.user_id, &id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !deleted {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn issue_frame_token(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let row = require_artifact(&state, &auth.user_id, &id)?;
+    let token = sign_frame_token(&state.jwt_secret, &auth.user_id, &row.id)?;
+    let display_name = user_display_name(&state, &auth.user_id);
+    Ok(Json(json!({
+        "token": token,
+        "artifact": row,
+        "actor": { "id": auth.user_id, "name": display_name },
+        "editor_url": format!("/oa/{}/{}/", row.artifact_type, row.id)
+    })))
+}
+
+async fn list_files(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let files = open_artifacts::list_files(&conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "files": files })))
+}
+
+#[derive(Deserialize)]
+struct FilePathQuery {
+    path: String,
+}
+
+async fn read_file(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Response, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((bytes, hash)) =
+        open_artifacts::read_file(&conn, &id, &q.path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let mime = guess_mime(&q.path);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    if let Ok(etag) = HeaderValue::from_str(&format!("\"{hash}\"")) {
+        headers.insert(header::ETAG, etag);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&hash) {
+        headers.insert("x-oa-hash", hv);
+    }
+    Ok((StatusCode::OK, headers, bytes).into_response())
+}
+
+async fn write_file(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+    body: Bytes,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let Some(norm) = normalize_rel_path(&q.path) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some(hash) = open_artifacts::write_file(&conn, &id, &norm, &body)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    broadcast_artifact_event(&id, "files", json!({ "changed": [norm] }));
+    Ok(Json(json!({ "path": norm, "hash": hash })))
+}
+
+async fn delete_file(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let Some(norm) = normalize_rel_path(&q.path) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let deleted = open_artifacts::delete_file(&conn, &id, &norm)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if deleted {
+        broadcast_artifact_event(&id, "files", json!({ "changed": [norm] }));
+    }
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+}
+
+#[derive(Deserialize)]
+struct PublishRequest {
+    #[serde(default)]
+    writes: BTreeMap<String, String>,
+    #[serde(default)]
+    deletes: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default = "default_true")]
+    record_history: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn publish_files(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<PublishRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let actor = user_display_name(&state, &auth.user_id);
+    let writes: BTreeMap<String, Vec<u8>> = req
+        .writes
+        .into_iter()
+        .map(|(k, v)| (k, v.into_bytes()))
+        .collect();
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let hashes = open_artifacts::publish_batch(
+        &conn,
+        &id,
+        &writes,
+        &req.deletes,
+        &actor,
+        req.note.as_deref(),
+        req.record_history,
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let changed: Vec<String> = hashes.keys().cloned().collect();
+    if !changed.is_empty() {
+        broadcast_artifact_event(&id, "files", json!({ "changed": changed }));
+        if req.record_history {
+            broadcast_artifact_event(&id, "history", json!({ "changed": true }));
+        }
+    }
+    Ok(Json(json!({ "hashes": hashes })))
+}
+
+async fn upload_blob(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    if body.is_empty() || body.len() > 25 * 1024 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mime = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let blob_id = open_artifacts::put_blob(&conn, &id, mime, &body)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({
+        "id": blob_id,
+        "url": format!("./_blob/{blob_id}"),
+        "size": body.len(),
+        "mime": mime
+    })))
+}
+
+async fn get_blob(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, blob_id)): Path<(String, String)>,
+) -> Result<Response, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some((mime, data)) = open_artifacts::get_blob(&conn, &id, &blob_id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    Ok((StatusCode::OK, headers, data).into_response())
+}
+
+#[derive(Deserialize)]
+struct DbGetRequest {
+    path: String,
+}
+
+async fn db_get_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<DbGetRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let data = open_artifacts::db_get(&conn, &id, &req.path)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "path": req.path, "data": data })))
+}
+
+#[derive(Deserialize, Default)]
+struct DbListRequest {
+    prefix: Option<String>,
+}
+
+async fn db_list_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<DbListRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let entries = open_artifacts::db_list(&conn, &id, req.prefix.as_deref())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let docs: Vec<Value> = entries
+        .into_iter()
+        .map(|(path, data)| json!({ "path": path, "data": data }))
+        .collect();
+    Ok(Json(json!({ "documents": docs })))
+}
+
+#[derive(Deserialize)]
+struct DbWriteRequest {
+    writes: Vec<DbWriteOp>,
+}
+
+async fn db_write_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<DbWriteRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let changed = open_artifacts::db_write(&conn, &id, &req.writes)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !changed.is_empty() {
+        broadcast_artifact_event(&id, "db", json!({ "paths": changed }));
+    }
+    Ok(Json(json!({ "ok": true, "paths": changed })))
+}
+
+async fn list_comments(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let threads = open_artifacts::list_comments(&conn, &id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "threads": threads })))
+}
+
+#[derive(Deserialize)]
+struct CreateCommentRequest {
+    #[serde(default)]
+    anchor: Value,
+    text: String,
+}
+
+async fn create_comment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<CreateCommentRequest>,
+) -> Result<(StatusCode, Json<Value>), StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let name = user_display_name(&state, &auth.user_id);
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let thread = open_artifacts::create_comment(&conn, &id, &req.anchor, &auth.user_id, &name, &req.text)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+    broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
+    Ok((StatusCode::CREATED, Json(json!({ "thread": thread }))))
+}
+
+#[derive(Deserialize)]
+struct ReplyCommentRequest {
+    text: String,
+}
+
+async fn reply_comment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, cid)): Path<(String, String)>,
+    Json(req): Json<ReplyCommentRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let name = user_display_name(&state, &auth.user_id);
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let thread = open_artifacts::reply_comment(&conn, &id, &cid, &auth.user_id, &name, &req.text)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+    broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
+    Ok(Json(json!({ "thread": thread })))
+}
+
+#[derive(Deserialize)]
+struct UpdateCommentRequest {
+    resolved: Option<bool>,
+    anchor: Option<Value>,
+    message_id: Option<String>,
+    text: Option<String>,
+}
+
+async fn update_comment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, cid)): Path<(String, String)>,
+    Json(req): Json<UpdateCommentRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let edit_msg = match (req.message_id.as_deref(), req.text.as_deref()) {
+        (Some(mid), Some(txt)) => Some((mid, txt)),
+        _ => None,
+    };
+    let thread = open_artifacts::update_comment(
+        &conn,
+        &id,
+        &cid,
+        req.resolved,
+        req.anchor.as_ref(),
+        edit_msg,
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+    broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
+    Ok(Json(json!({ "thread": thread })))
+}
+
+async fn delete_comment(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, cid)): Path<(String, String)>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let deleted = open_artifacts::delete_comment(&conn, &id, &cid)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !deleted {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+    broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SendToAgentRequest {
+    text: String,
+    terminal_id: Option<String>,
+    device_id: Option<String>,
+}
+
+async fn send_to_agent(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<SendToAgentRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let row = require_artifact(&state, &auth.user_id, &id).map_err(|s| {
+        (s, Json(json!({ "error": "Artifact not found" })))
+    })?;
+    let target_terminal = req
+        .terminal_id
+        .as_deref()
+        .or(row.terminal_id.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "No linked agent session for this artifact" })),
+            )
+        })?;
+    let trimmed = req.text.trim();
+    if trimmed.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Message text is empty" })),
+        ));
+    }
+    let formatted = format!(
+        "[Open Artifact: {} ({}) odk://open-artifact/{}] {}",
+        row.title, row.artifact_type, row.id, trimmed
+    );
+    let safe_line: String = formatted
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .take(1900)
+        .collect();
+    state
+        .manager
+        .send_terminal_keys(
+            &auth.user_id,
+            target_terminal,
+            vec![AgentKey::Text(safe_line), AgentKey::Enter],
+            req.device_id.as_deref(),
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Could not deliver to agent session: {e:?}") })),
+            )
+        })?;
+    Ok(Json(json!({ "ok": true, "delivered": true, "terminal_id": target_terminal })))
+}
+
+async fn list_history(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let entries = open_artifacts::list_history(&conn, &id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "entries": entries })))
+}
+
+async fn get_history_rev(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, rev)): Path<(String, i64)>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let files = open_artifacts::get_history_files(&conn, &id, rev)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(json!({ "rev": rev, "files": files })))
+}
+
+async fn restore_history_rev(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, rev)): Path<(String, i64)>,
+) -> Result<Json<Value>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let actor = user_display_name(&state, &auth.user_id);
+    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let ok = open_artifacts::restore_history_rev(&conn, &id, rev, &actor)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !ok {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    broadcast_artifact_event(&id, "files", json!({ "restored": rev }));
+    Ok(Json(json!({ "ok": true, "restored": rev })))
+}
+
+async fn events_sse(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let rx = subscribe_artifact(&id);
+    let initial = futures::stream::once(async { Ok(Event::default().event("ready").data("{}")) });
+    let updates = futures::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "{}".into());
+                    return Some((Ok(Event::default().event(ev.kind).data(data)), rx));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    return Some((
+                        Ok(Event::default().event("files").data("{\"resync\":true}")),
+                        rx,
+                    ));
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    let stream = futures::StreamExt::chain(initial, updates);
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))))
+}
+
+// ---------------------------------------------------------------------------
+// Editor static bundle + scoped-cookie artifact asset serving (`/oa/*`, `/oa-assets/*`)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct AssetsState {
+    hub: AppState,
+    assets_dir: PathBuf,
+}
+
+pub fn assets_router(hub: AppState, assets_dir: PathBuf) -> Router {
+    let st = AssetsState { hub, assets_dir };
+    Router::new()
+        .route("/oa-assets/{*path}", get(serve_shared_asset))
+        .route("/oa/{artifact_type}/{id}", get(redirect_oa_slash))
+        .route("/oa/{artifact_type}/{id}/", get(serve_oa_index))
+        .route("/oa/{artifact_type}/{id}/{*rel}", get(serve_oa_subpath))
+        .with_state(st)
+}
+
+#[derive(Deserialize, Default)]
+struct FrameQuery {
+    oa_t: Option<String>,
+}
+
+async fn redirect_oa_slash(
+    Path((artifact_type, id)): Path<(String, String)>,
+    uri: axum::http::Uri,
+) -> Response {
+    let qs = uri
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let loc = format!("/oa/{artifact_type}/{id}/{qs}");
+    (
+        StatusCode::PERMANENT_REDIRECT,
+        [(header::LOCATION, HeaderValue::from_str(&loc).unwrap_or_else(|_| HeaderValue::from_static("/")))],
+    )
+        .into_response()
+}
+
+fn check_frame_auth(
+    st: &AssetsState,
+    headers: &HeaderMap,
+    query: &FrameQuery,
+    id: &str,
+) -> Option<(String, Option<String>)> {
+    if let Some(tok) = query.oa_t.as_deref() {
+        if let Some(uid) = verify_frame_token(&st.hub.jwt_secret, tok, id) {
+            return Some((uid, Some(tok.to_string())));
+        }
+    }
+    let cookie_name = format!("oa_frame_{id}");
+    if let Some(tok) = extract_cookie(headers, &cookie_name) {
+        if let Some(uid) = verify_frame_token(&st.hub.jwt_secret, tok, id) {
+            return Some((uid, None));
+        }
+    }
+    None
+}
+
+fn cookie_header_for(artifact_type: &str, id: &str, tok: &str) -> Option<HeaderValue> {
+    HeaderValue::from_str(&format!(
+        "oa_frame_{id}={tok}; HttpOnly; SameSite=Lax; Path=/oa/{artifact_type}/{id}/; Max-Age=43200"
+    ))
+    .ok()
+}
+
+async fn serve_shared_asset(
+    State(st): State<AssetsState>,
+    Path(rel): Path<String>,
+) -> Response {
+    let Some(norm) = normalize_rel_path(&rel) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let full = st.assets_dir.join(&norm);
+    serve_disk_file(&full, &norm, true).await
+}
+
+async fn serve_oa_index(
+    State(st): State<AssetsState>,
+    Path((artifact_type, id)): Path<(String, String)>,
+    Query(q): Query<FrameQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_valid_type(&artifact_type) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let auth_info = check_frame_auth(&st, &headers, &q, &id);
+    let mut resp = if artifact_type == "page" {
+        let Some((uid, _)) = &auth_info else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let Ok(conn) = st.hub.db.get() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let Ok(Some(row)) = open_artifacts::get_for_user(&conn, uid, &id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if row.artifact_type != "page" {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        match open_artifacts::read_file(&conn, &id, "project/index.html") {
+            Ok(Some((bytes, _))) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+                bytes,
+            )
+                .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    } else {
+        let index_path = st.assets_dir.join("editors").join(&artifact_type).join("index.html");
+        serve_disk_file(&index_path, "index.html", false).await
+    };
+
+    if let Some((_, Some(tok))) = auth_info {
+        if let Some(hv) = cookie_header_for(&artifact_type, &id, &tok) {
+            resp.headers_mut().append(header::SET_COOKIE, hv);
+        }
+    }
+    resp
+}
+
+async fn serve_oa_subpath(
+    State(st): State<AssetsState>,
+    Path((artifact_type, id, rel)): Path<(String, String, String)>,
+    Query(q): Query<FrameQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_valid_type(&artifact_type) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(norm) = normalize_rel_path(&rel) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    // Shared board runtime (`support.js`)
+    if norm == "support.js" || norm.ends_with("/support.js") {
+        let full = st.assets_dir.join("support.js");
+        return serve_disk_file(&full, "support.js", true).await;
+    }
+
+    // Artifact binary blobs (`_blob/<hex>`)
+    if let Some(blob_id) = norm.strip_prefix("_blob/") {
+        let Some((uid, _)) = check_frame_auth(&st, &headers, &q, &id) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let Ok(conn) = st.hub.db.get() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if open_artifacts::get_for_user(&conn, &uid, &id).ok().flatten().is_none() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return match open_artifacts::get_blob(&conn, &id, blob_id) {
+            Ok(Some((mime, data))) => (
+                StatusCode::OK,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_str(&mime)
+                            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+                    ),
+                    (
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    ),
+                ],
+                data,
+            )
+                .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
+
+    // Artifact project files (`project/*`)
+    if norm.starts_with("project/") {
+        let Some((uid, _)) = check_frame_auth(&st, &headers, &q, &id) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        let Ok(conn) = st.hub.db.get() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if open_artifacts::get_for_user(&conn, &uid, &id).ok().flatten().is_none() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return match open_artifacts::read_file(&conn, &id, &norm) {
+            Ok(Some((bytes, _))) => (
+                StatusCode::OK,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_str(guess_mime(&norm))
+                        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+                )],
+                bytes,
+            )
+                .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
+
+    // Static editor assets (`assets/*`, `locales/*`, `models/*`, etc.)
+    let editor_file = st.assets_dir.join("editors").join(&artifact_type).join(&norm);
+    serve_disk_file(&editor_file, &norm, norm.starts_with("assets/")).await
+}
+
+async fn serve_disk_file(path: &FsPath, name_for_mime: &str, immutable: bool) -> Response {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => {
+            let mut headers = HeaderMap::new();
+            let mime = guess_mime(name_for_mime);
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(mime)
+                    .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(if immutable {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                }),
+            );
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn guess_mime(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "application/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".json") || lower.ends_with(".jsonl") {
+        "application/json; charset=utf-8"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".ttf") {
+        "font/ttf"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".mp4") {
+        "video/mp4"
+    } else if lower.ends_with(".md") || lower.ends_with(".txt") || lower.ends_with(".csv") {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+pub fn resolve_assets_dir(explicit: Option<&str>, static_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = explicit.filter(|s| !s.trim().is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let candidates = [
+        static_dir.map(|s| PathBuf::from(s).join("open-artifacts")),
+        Some(PathBuf::from("/app/open-artifacts")),
+        Some(PathBuf::from("vendor/open-artifacts/dist/server")),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if cand.join("editors").is_dir() {
+            return cand;
+        }
+    }
+    PathBuf::from("vendor/open-artifacts/dist/server")
+}

@@ -440,11 +440,18 @@ export function buildThreadLiveActivityMap({
       run?.status === "working" || run?.status === "starting";
     const threadIsStale =
       thread.updatedAt > 0 && nowMs - thread.updatedAt > 5 * 60_000;
+    const runUpdatedAtMs = run?.updated_at_ms ?? 0;
+    const hasFreshRunUpdate =
+      runUpdatedAtMs > 0 && nowMs - runUpdatedAtMs < STALE_WORKING_RUN_MS;
     // Ignore raw PTY heartbeats (`term.last_activity_ms`) on conversations whose
-    // actual last chat message is >5 minutes old so idle shells don't spin falsely.
-    const latestRunSignalMs = threadIsStale
-      ? (run?.updated_at_ms ?? 0)
-      : Math.max(run?.updated_at_ms ?? 0, term?.last_activity_ms ?? 0);
+    // actual last chat message is >5 minutes old, OR whose Hub `working` run
+    // itself has not been updated within `STALE_WORKING_RUN_MS` (e.g. an unhooked
+    // Codex terminal that sat `working` for days and was just resized or bound to
+    // a new Bot).
+    const latestRunSignalMs =
+      threadIsStale || !hasFreshRunUpdate
+        ? runUpdatedAtMs
+        : Math.max(runUpdatedAtMs, term?.last_activity_ms ?? 0);
     const hasProgressCurrent = Boolean(cleanSingleLine(run?.progress?.current));
     const hasFreshRunSignal =
       latestRunSignalMs > 0 && nowMs - latestRunSignalMs < STALE_WORKING_RUN_MS;
@@ -505,6 +512,8 @@ export function buildThreadLiveActivityMap({
         !summary &&
         run?.report?.text &&
         run.report.kind !== "finished" &&
+        // `check` carries checklist item numbers, not words for a person
+        run.report.kind !== "check" &&
         nowMs - run.report.at_ms < 600_000
       ) {
         summary = cleanSingleLine(run.report.text);
@@ -537,6 +546,10 @@ export function buildThreadLiveActivityMap({
         }
       }
 
+      const recentRunUpdatedAtMs =
+        runUpdatedAtMs > 0 && nowMs - runUpdatedAtMs < 6 * 3600_000
+          ? runUpdatedAtMs
+          : null;
       map.set(id, {
         state: "working",
         summary,
@@ -544,7 +557,7 @@ export function buildThreadLiveActivityMap({
         startedAtMs:
           pendingSince ??
           (lastMsgAt > 0 && lastMsg?.role !== "agent" ? lastMsgAt : null) ??
-          run?.updated_at_ms ??
+          recentRunUpdatedAtMs ??
           null,
       });
     }

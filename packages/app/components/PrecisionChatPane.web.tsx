@@ -28,14 +28,18 @@ import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { useI18n } from "@/lib/i18n";
 import { ChatFileMediaStrip } from "./ChatFileMediaStrip.web";
 import {
-  extractLocalMediaRefs,
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
+  parseDraftHref,
   parseFileHrefMachineId,
   parseFileHrefPath,
+  parseOpenArtifactHref,
   parseWorkItemHref,
   renderSafeMarkdownHtml,
+  type KnownDraftRef,
 } from "@/lib/precisionChatMarkdown";
+import type { DraftInfo } from "@/lib/api";
+import { OpenArtifactStage } from "./OpenArtifactStage.web";
 
 export {
   isCompactionSummaryMessage,
@@ -268,46 +272,33 @@ function formatClock(ms?: number): string {
   });
 }
 
-/** The conversation's machine and folder, for reading the files a message names. */
-const ChatFileContext = React.createContext<{
-  machineId: string;
-  cwd?: string;
-  isZh: boolean;
-}>({ machineId: "", isZh: false });
-
 const MarkdownBubble = React.memo(function MarkdownBubble({
   text,
+  knownDrafts,
   onClick,
   className,
 }: {
   text: string;
+  knownDrafts?: readonly KnownDraftRef[];
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   className?: string;
 }) {
+  // Files a message names render as inline links (`odk-file-link`) that open
+  // in the file panel; no thumbnails under the text (OFF-195).
   const html = useMemo(
-    () => renderSafeMarkdownHtml(text, { linkifyFilePaths: true }),
-    [text],
+    () =>
+      renderSafeMarkdownHtml(text, {
+        linkifyFilePaths: true,
+        knownDrafts,
+      }),
+    [knownDrafts, text],
   );
-  const media = useMemo(() => extractLocalMediaRefs(html), [html]);
-  const files = React.useContext(ChatFileContext);
-  const prose = (
+  return (
     <HtmlContent
       className={cn("coss-chat-prose", className)}
       onClick={onClick}
       html={html}
     />
-  );
-  if (media.length === 0) return prose;
-  return (
-    <>
-      {prose}
-      <ChatFileMediaStrip
-        items={media}
-        machineId={files.machineId}
-        cwd={files.cwd}
-        isZh={files.isZh}
-      />
-    </>
   );
 });
 
@@ -333,6 +324,13 @@ export interface PrecisionChatPaneProps {
   onComposerChange: (next: string) => void;
   onSend: (finalText: string) => Promise<boolean> | boolean | void;
   onRetrySend?: () => void;
+  /**
+   * Recall (撤回) one of the person's messages: shown on their own bubbles only when
+   * given (Claude Code and Codex terminals on a node that supports it).
+   */
+  onRecallMessage?: (message: TerminalTranscriptMessage) => void;
+  /** The message being recalled, while the request runs. */
+  recallingMessageId?: string | null;
   onSwitchModel?: (
     modelId: string,
     command: string,
@@ -353,6 +351,12 @@ export interface PrecisionChatPaneProps {
   onOpenFileLink?: (filePath: string, machineId: string) => void;
   /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
   onOpenWorkItem?: (itemNumber: number) => void;
+  /** All active Hub drafts/docs so `odk://draft/<id>` & 8-char doc IDs become clickable. */
+  hubDrafts?: readonly DraftInfo[];
+  /** Drafts/docs owned by this conversation or its Agent, surfaced in the right rail. */
+  relatedDrafts?: readonly DraftInfo[];
+  /** Called when the user clicks a draft/doc link in chat prose or the right-hand Artifacts panel. */
+  onOpenDraft?: (draft: DraftInfo) => void;
   answeredQuestions: Record<string, string>;
   answeredQuestionAt?: Record<string, number>;
   questionErrorByMsgId?: Record<string, string | null>;
@@ -419,6 +423,8 @@ export function PrecisionChatPane({
   onComposerChange,
   onSend,
   onRetrySend,
+  onRecallMessage,
+  recallingMessageId = null,
   onSwitchModel,
   onSwitchEffort,
   onRunSlashCommand,
@@ -426,6 +432,9 @@ export function PrecisionChatPane({
   onNudgeQuestionConfirm,
   onOpenFileLink,
   onOpenWorkItem,
+  hubDrafts = [],
+  relatedDrafts = [],
+  onOpenDraft,
   answeredQuestions,
   answeredQuestionAt,
   questionErrorByMsgId,
@@ -511,7 +520,44 @@ export function PrecisionChatPane({
       ),
     [fallbackMessages, isZh, latestPlanSteps, transcriptMessages],
   );
-  const showStepsOrRecap = latestPlanSteps.length > 0 || Boolean(threadRecap);
+  const knownDraftRefs = useMemo<readonly KnownDraftRef[]>(
+    () =>
+      hubDrafts
+        .filter((d) => !d.archived)
+        .map((d) => ({ id: d.id, title: d.title })),
+    [hubDrafts],
+  );
+  const effectiveRelatedDrafts = useMemo<readonly DraftInfo[]>(() => {
+    const byId = new Map<string, DraftInfo>();
+    for (const d of relatedDrafts) {
+      if (!d.archived) byId.set(d.id, d);
+    }
+    if (
+      hubDrafts.length > 0 &&
+      (transcriptMessages.length > 0 || fallbackMessages.length > 0)
+    ) {
+      const corpus = [
+        ...transcriptMessages.map((m) => m.text ?? ""),
+        ...fallbackMessages.map((m) => m.text ?? ""),
+      ]
+        .join("\n")
+        .toLowerCase();
+      for (const d of hubDrafts) {
+        if (d.archived || byId.has(d.id)) continue;
+        const shortId = d.id.slice(0, 8).toLowerCase();
+        if (shortId.length === 8 && corpus.includes(shortId)) {
+          byId.set(d.id, d);
+        }
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
+  }, [fallbackMessages, hubDrafts, relatedDrafts, transcriptMessages]);
+  const showStepsOrRecap =
+    latestPlanSteps.length > 0 ||
+    Boolean(threadRecap) ||
+    effectiveRelatedDrafts.length > 0;
+  const [activeOpenArtifactId, setActiveOpenArtifactId] = useState<string | null>(null);
+  const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
 
   // Only scroll to bottom once when opening a thread (after messages load)
   // or immediately after the user sends a message. Never fight native scroll
@@ -567,6 +613,10 @@ export function PrecisionChatPane({
   onOpenFileLinkRef.current = onOpenFileLink;
   const onOpenWorkItemRef = useRef(onOpenWorkItem);
   onOpenWorkItemRef.current = onOpenWorkItem;
+  const onOpenDraftRef = useRef(onOpenDraft);
+  onOpenDraftRef.current = onOpenDraft;
+  const hubDraftsRef = useRef(hubDrafts);
+  hubDraftsRef.current = hubDrafts;
   const onSubmitQuestionsRef = useRef(onSubmitQuestions);
   onSubmitQuestionsRef.current = onSubmitQuestions;
   const onNudgeQuestionConfirmRef = useRef(onNudgeQuestionConfirm);
@@ -610,10 +660,6 @@ export function PrecisionChatPane({
     [isZh, machineId],
   );
   activeThreadCwdRef.current = activeThread?.cwd;
-  const chatFileContext = useMemo(
-    () => ({ machineId, cwd: activeThread?.cwd, isZh }),
-    [machineId, activeThread?.cwd, isZh],
-  );
 
   const handleSubmitQuestionsStable = useCallback(
     (
@@ -644,6 +690,25 @@ export function PrecisionChatPane({
       const workItemNum = parseWorkItemHref(href);
       if (workItemNum !== null) {
         onOpenWorkItemRef.current?.(workItemNum);
+        return;
+      }
+
+      const oaId = parseOpenArtifactHref(href);
+      if (oaId) {
+        setActiveOpenArtifactId(oaId);
+        return;
+      }
+
+      const draftId = parseDraftHref(href);
+      if (draftId) {
+        const lower = draftId.toLowerCase();
+        const found = hubDraftsRef.current.find(
+          (d) =>
+            d.id.toLowerCase() === lower || d.id.toLowerCase().startsWith(lower),
+        );
+        if (found) {
+          onOpenDraftRef.current?.(found);
+        }
         return;
       }
 
@@ -845,6 +910,11 @@ export function PrecisionChatPane({
                 const parsedAskDelivery = cleanText
                   ? parseBotAskDeliveryMessage(cleanText)
                   : null;
+                const canRecall =
+                  Boolean(onRecallMessage) &&
+                  !msg.id.startsWith("optimistic-") &&
+                  !parsedAskDelivery &&
+                  Boolean(cleanText || paths.length > 0);
                 return (
                   <div key={msg.id} className="flex flex-col items-end gap-1">
                     {userImageMedia.length > 0 ? (
@@ -903,6 +973,7 @@ export function PrecisionChatPane({
                         {parsedAskDelivery.answer ? (
                           <MarkdownBubble
                             text={parsedAskDelivery.answer}
+                            knownDrafts={knownDraftRefs}
                             onClick={handleProseClick}
                             className="!w-auto !leading-[1.55]"
                           />
@@ -912,18 +983,45 @@ export function PrecisionChatPane({
                       <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
                         <MarkdownBubble
                           text={cleanText}
+                          knownDrafts={knownDraftRefs}
                           onClick={handleProseClick}
                           className="!w-auto !leading-[1.55]"
                         />
                       </div>
                     ) : null}
-                    {timeStr ? (
-                      <span
-                        className="px-0.5 font-mono text-[11px] text-foreground-muted"
-                        title={timeTitle}
-                      >
-                        {timeStr}
-                      </span>
+                    {timeStr || canRecall ? (
+                      <div className="flex items-center gap-2">
+                        {canRecall ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            data-testid="precision-recall-message"
+                            disabled={Boolean(recallingMessageId)}
+                            title={
+                              isZh
+                                ? "撤回这条消息和之后的对话，文字放回输入框"
+                                : "Recall this message and what came after; its text goes back to the composer"
+                            }
+                            onClick={() => onRecallMessage?.(msg)}
+                          >
+                            {recallingMessageId === msg.id
+                              ? isZh
+                                ? "撤回中…"
+                                : "Recalling…"
+                              : isZh
+                                ? "撤回"
+                                : "Recall"}
+                          </Button>
+                        ) : null}
+                        {timeStr ? (
+                          <span
+                            className="px-0.5 font-mono text-[11px] text-foreground-muted"
+                            title={timeTitle}
+                          >
+                            {timeStr}
+                          </span>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 );
@@ -976,7 +1074,11 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
+                  <MarkdownBubble
+                    text={msg.text}
+                    knownDrafts={knownDraftRefs}
+                    onClick={handleProseClick}
+                  />
                   {timeStr ? (
                     <span
                       className="px-0.5 font-mono text-[11px] text-foreground-muted"
@@ -995,6 +1097,7 @@ export function PrecisionChatPane({
                   <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
                     <MarkdownBubble
                       text={msg.text}
+                      knownDrafts={knownDraftRefs}
                       onClick={handleProseClick}
                       className="!w-auto !leading-[1.55]"
                     />
@@ -1008,7 +1111,11 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
+                  <MarkdownBubble
+                    text={msg.text}
+                    knownDrafts={knownDraftRefs}
+                    onClick={handleProseClick}
+                  />
                   <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                     {msg.timestamp}
                   </span>
@@ -1098,6 +1205,8 @@ export function PrecisionChatPane({
       activeBotName,
       activeThread?.agentKind,
       activeThread?.cwd,
+      onRecallMessage,
+      recallingMessageId,
       activeThread?.title,
       answeredQuestions,
       answeredQuestionAt,
@@ -1137,13 +1246,15 @@ export function PrecisionChatPane({
   );
 
   return (
-    <ChatFileContext.Provider value={chatFileContext}>
+    <>
     <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {showStepsOrRecap ? (
           <PrecisionChatStepsPanel
             steps={latestPlanSteps}
             recap={threadRecap}
+            drafts={effectiveRelatedDrafts}
+            onOpenDraft={onOpenDraft}
             isZh={isZh}
             variant="bar"
           />
@@ -1565,10 +1676,38 @@ export function PrecisionChatPane({
       />
       </div>
 
-      {showStepsOrRecap ? (
+      {activeOpenArtifactId ? (
+        <div
+          data-testid="chat-open-artifact-split"
+          className={cn(
+            "flex h-full min-h-0 shrink-0 flex-col border-l border-border-outline bg-surface",
+            openArtifactExpanded
+              ? "w-[70%] min-w-[480px]"
+              : "w-[50%] min-w-[380px] max-w-[820px]",
+          )}
+        >
+          <OpenArtifactStage
+            artifactId={activeOpenArtifactId}
+            isZh={isZh}
+            expanded={openArtifactExpanded}
+            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+            onClose={() => {
+              setActiveOpenArtifactId(null);
+              setOpenArtifactExpanded(false);
+            }}
+            onSendToAgent={(text) => {
+              void handleComposerSend(text);
+            }}
+          />
+        </div>
+      ) : null}
+
+      {showStepsOrRecap && !activeOpenArtifactId ? (
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}
+          drafts={effectiveRelatedDrafts}
+          onOpenDraft={onOpenDraft}
           isZh={isZh}
           variant="rail"
         />
@@ -1587,6 +1726,6 @@ export function PrecisionChatPane({
         />
       ) : null}
     </div>
-    </ChatFileContext.Provider>
+    </>
   );
 }

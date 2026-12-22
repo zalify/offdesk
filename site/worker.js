@@ -1,11 +1,14 @@
-// offdesk.dev on Workers: the static site from ./dist, plus a few dynamic
-// paths that follow the newest release carrying a file. The apps are
-// released as `shell-vX.Y.Z` and the Hub alone as `vX.Y.Z`, each with its
-// own numbering (docs/releasing.md); from 0.23.0 to 0.56.1 one `vX.Y.Z` held
-// every component, and before that the apps had their own `app-v*` and
-// `desktop-v*` releases. `app-vX.Y.Z` is also a copy of a shell release's
-// APKs for older Android apps. So a release only counts when it has the file
-// asked for. Nothing static can follow that, so these resolve at request time.
+// offdesk.so (and the older offdesk.dev, which installed apps still ask for
+// updates) on Workers: the static site from ./dist, plus a few dynamic
+// paths that follow the newest release carrying a file. The desktop app is
+// released as `desktop-vX.Y.Z`, the phone apps as `mobile-vX.Y.Z` and the Hub
+// alone as `vX.Y.Z`, each with its own numbering (docs/releasing.md); 0.57.0
+// and 0.57.1 were `shell-vX.Y.Z` (desktop and phones together), from 0.23.0 to
+// 0.56.1 one `vX.Y.Z` held every component, and before that the apps had their
+// own `app-v*` and `desktop-v*` releases. `app-vX.Y.Z` is also a copy of a
+// mobile (or shell) release's APKs for older Android apps. So a release only
+// counts when it has the file asked for. Nothing static can follow that, so
+// these resolve at request time.
 //
 //   /apk            the arm64-v8a build, right for every phone made this decade
 //   /apk/universal  every ABI in one file, for the unsure
@@ -34,7 +37,7 @@
 const REPO = "zalify/offdesk";
 const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download`;
 const GITHUB_API_RELEASES = `https://api.github.com/repos/${REPO}/releases`;
-const APP_TAG = /^(?:app-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
+const APP_TAG = /^(?:app-|mobile-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
 const DESKTOP_TAG = /^(?:desktop-|shell-)?v(\d+)\.(\d+)\.(\d+)$/;
 const hasAsset = (release, test) => (release.assets ?? []).some((asset) => test(asset.name ?? ""));
 const isApk = (name) => name.endsWith(".apk");
@@ -48,8 +51,8 @@ const DESKTOP_FILES = {
 
 /** The newest release whose tag matches and that carries a wanted file, in a
  * GitHub releases listing, or null. At the same version the full release
- * (`shell-vX.Y.Z`, or `vX.Y.Z` up to 0.56.1) wins over its APK copy
- * (`app-vX.Y.Z`). */
+ * (`mobile-vX.Y.Z`, `shell-vX.Y.Z`, or `vX.Y.Z` up to 0.56.1) wins over its
+ * APK copy (`app-vX.Y.Z`). */
 function newestRelease(releases, tag, carries) {
   let best = null;
   for (const release of releases) {
@@ -292,6 +295,19 @@ async function updates(request, env, path) {
 
 const DEFAULT_APP_ORIGIN = "https://app.offdesk.so";
 
+const PUBLIC_HOST = "offdesk.so";
+const LEGACY_HOST = "offdesk.dev";
+const KEPT_ON_LEGACY_HOST = /^\/(?:install|install\.ps1|apk(?:\/[a-z0-9_-]+)?|mac|windows|linux|desktop)\/?$/;
+
+/** The mirrored listing links files on offdesk.dev, which the Android app
+ * requires. Someone who asked offdesk.so for /mac gets the same file from
+ * offdesk.so, so the address they see stays the one they used. */
+export function onThisHost(target, url) {
+  const legacy = `https://${LEGACY_HOST}/download/`;
+  if (url.hostname !== PUBLIC_HOST || !target.startsWith(legacy)) return target;
+  return `https://${PUBLIC_HOST}/download/${target.slice(legacy.length)}`;
+}
+
 const APP_REDIRECT_EXACT = new Set([
   "/download",
   "/download/android",
@@ -437,6 +453,13 @@ export default {
       return new Response("Not found.\n", { status: 404 });
     }
 
+    // offdesk.so is the public address. offdesk.dev keeps serving everything
+    // above (installed apps and installers ask it for updates and files) and
+    // /install, /apk and the desktop links below; its pages move to offdesk.so.
+    if (url.hostname === LEGACY_HOST && !KEPT_ON_LEGACY_HOST.test(url.pathname)) {
+      return Response.redirect(`https://${PUBLIC_HOST}${url.pathname}${url.search}`, 301);
+    }
+
     const apk = /^\/apk(?:\/([a-z0-9_-]+))?\/?$/.exec(url.pathname);
     if (apk) {
       const abi = apk[1] ?? "arm64-v8a";
@@ -444,14 +467,24 @@ export default {
         return new Response("Unknown APK flavour. Try /apk, /apk/universal, /apk/x86_64 or /apk/release.\n", { status: 404 });
       }
       const listing = await releases(env);
-      return Response.redirect((listing && apkTarget(listing, abi)) ?? fallback, 302);
+      return Response.redirect(onThisHost((listing && apkTarget(listing, abi)) ?? fallback, url), 302);
     }
 
     const desktop = /^\/(mac|windows|linux|desktop)\/?$/.exec(url.pathname);
     if (desktop) {
       const flavour = desktop[1] === "desktop" ? "release" : desktop[1];
       const listing = await releases(env);
-      return Response.redirect((listing && desktopTarget(listing, flavour)) ?? fallback, 302);
+      return Response.redirect(onThisHost((listing && desktopTarget(listing, flavour)) ?? fallback, url), 302);
+    }
+
+    // The Windows installer: `irm https://offdesk.so/install.ps1 | iex` wants
+    // text, and a .ps1 would otherwise go out as a binary download.
+    if (url.pathname === "/install.ps1") {
+      const asset = await env.ASSETS.fetch(request);
+      if (!asset.ok) return asset;
+      const headers = new Headers(asset.headers);
+      headers.set("content-type", "text/plain; charset=utf-8");
+      return new Response(asset.body, { status: asset.status, headers });
     }
 
     return env.ASSETS.fetch(request);

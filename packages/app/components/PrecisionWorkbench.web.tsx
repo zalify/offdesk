@@ -54,6 +54,7 @@ import {
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
 import {
   PrecisionFilesView,
   type FilesMachineOption,
@@ -88,8 +89,10 @@ import {
   Spinner,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
+import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import type { ChatReloadAvailability } from "@/lib/chatReload";
 
 export interface PrecisionWorkbenchProps {
   /** Whether the user is signed in to Offdesk Cloud (or a self-hosted server). */
@@ -112,6 +115,8 @@ export interface PrecisionWorkbenchProps {
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   /** Called when the user clicks "+ New chat" in the left sidebar or presses `⌘N`. */
   onNewChat?: () => void;
+  /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
+  onNewTerminal?: () => void;
   /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
   onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
@@ -161,6 +166,9 @@ export interface PrecisionWorkbenchProps {
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Opens the temporary conversation-scoped runtime switcher. */
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** 重载对话: restart the agent on the same session (OFF-197). */
+  onReloadThread?: (record: LocalAgentTaskRecord) => void;
+  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
   /** Called when an AI Member's name/role/keepAwake/isManager is updated. */
@@ -246,6 +254,7 @@ export interface PrecisionWorkbenchProps {
   onAssignTaskToBot?: (
     task: CloudTaskItem,
     agent: PrecisionAgentMember,
+    options?: AssignTaskToBotOptions,
   ) => Promise<string | void> | string | void;
   /** Called when the user promotes a local `ODK-*` task to a Cloud list. */
   onMoveToCloud?: (task: CloudTaskItem, targetListKey: string) => void;
@@ -341,6 +350,7 @@ export function PrecisionWorkbench({
   onDeleteThread,
   onRenameThread,
   onNewChat,
+  onNewTerminal,
   onNewChatInCwd,
   onNewTask,
   onNewAgent,
@@ -371,6 +381,8 @@ export function PrecisionWorkbench({
   onUnnestThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onReloadThread,
+  reloadAvailabilityFor,
   onArchiveAgent,
   onAgentUpdated,
   onSwitchAgentRuntime,
@@ -609,16 +621,25 @@ export function PrecisionWorkbench({
     renderAgentWorkspace: ({
       agent,
       initialTab,
+      layout,
+      selectedThreadId,
+      onBack,
       onOpenThread,
       onEnterThreadMode,
     }: {
       agent: PrecisionAgentMember;
       initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+      layout?: "page" | "column";
+      selectedThreadId?: string | null;
+      onBack?: () => void;
       onOpenThread: (record: LocalAgentTaskRecord) => void;
       onEnterThreadMode: () => void;
     }) => (
       <PrecisionAgentWorkspace
-        key={`${agent.id}:${initialTab ?? "sessions"}`}
+        key={`${agent.id}:${layout ?? "page"}:${initialTab ?? "sessions"}`}
+        layout={layout}
+        selectedThreadId={selectedThreadId}
+        onBack={onBack}
         agent={agent}
         agents={agents}
         threads={threads ?? []}
@@ -629,6 +650,8 @@ export function PrecisionWorkbench({
         machineName={resolvedRelay.machineName}
         onOpenThread={onOpenThread}
         onRenameThread={onRenameThread}
+        onDeleteThread={onDeleteThread}
+        onOpenArtifact={(draft) => useOdkUiStore.getState().focusDoc(draft.id)}
         onStartNewSession={async (targetAgent, opts) => {
           if (onStartAgentSession) {
             const created = await onStartAgentSession(targetAgent, opts);
@@ -645,8 +668,16 @@ export function PrecisionWorkbench({
         onAssignTask={
           onAssignTaskToBot
             ? async (task, targetAgent) => {
-                await onAssignTaskToBot(task, targetAgent);
-                onEnterThreadMode();
+                const createdId = await onAssignTaskToBot(task, targetAgent);
+                const created = createdId
+                  ? (threads ?? []).find((t) => t.id === createdId) ??
+                    taskRefStore?.getBySessionId(createdId)
+                  : undefined;
+                if (created) {
+                  onOpenThread(created);
+                } else {
+                  onEnterThreadMode();
+                }
               }
             : undefined
         }
@@ -898,9 +929,11 @@ export function PrecisionWorkbench({
             onOpenConversationThread={onOpenThread}
             cloudWorkspace={cloudWorkspace}
             onDeleteLocalTask={onDeleteLocalTask}
-            onAssignTaskToBot={async (task, agent) => {
-              const targetThreadId =
-                (await onAssignTaskToBot?.(task, agent)) || agent.terminalId;
+            onAssignTaskToBot={async (task, agent, options) => {
+              const created = await onAssignTaskToBot?.(task, agent, options);
+              // A Bot @-mentioned in a comment works on in the background
+              if (options?.stay) return created;
+              const targetThreadId = created || agent.terminalId;
               if (targetThreadId) {
                 onOpenThread(targetThreadId);
               }
@@ -1061,6 +1094,7 @@ export function PrecisionWorkbench({
         }
         headerDetail={resolvedRelay.hubHost || resolvedRelay.machineName}
         machines={filesMachines}
+        feedbackConnection={hubConnected ? resolvedRelay.mode : "offline"}
         cloudConnectPanel={<PrecisionCloudConnectPanel workspace={cloudWorkspace} />}
         deviceContent={
           <>
@@ -1138,7 +1172,7 @@ export function PrecisionWorkbench({
                         ? `新版本 v${modelUsage.hubVersion.latest} 已发布。当前 Hub v${modelUsage.hubVersion.hub} 低于 v0.49.6，暂不支持远程一键升级；请在 Hub 宿主机直接升级 ODK.app 或运行 `
                         : `v${modelUsage.hubVersion.latest} is available. Hub v${modelUsage.hubVersion.hub} (< v0.49.6) cannot self-upgrade remotely — update ODK.app on the Hub host or run `}
                       <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                        curl -fsSL https://offdesk.dev/install | sh
+                        curl -fsSL https://offdesk.so/install | sh
                       </code>
                       {isZh ? "，升级后即可远程一键升级所有节点。" : "."}
                     </div>
@@ -1379,6 +1413,14 @@ export function PrecisionWorkbench({
     />
   );
 
+  // 问题反馈 (OFF-176): one dialog, opened from the sidebar, ⌘K or an error notice
+  const feedbackDialog = (
+    <PrecisionFeedbackDialog
+      isZh={isZh}
+      connection={hubConnected ? resolvedRelay.mode : "offline"}
+    />
+  );
+
   if (formFactor === "phone" || formFactor === "foldable") {
     return (
       <>
@@ -1418,6 +1460,8 @@ export function PrecisionWorkbench({
           onUnnestThread={onUnnestThread}
           onHandoffThread={onHandoffThread}
           onSwitchThreadRuntime={onSwitchThreadRuntime}
+          onReloadThread={onReloadThread}
+          reloadAvailabilityFor={reloadAvailabilityFor}
           onDeleteThread={onDeleteThread}
           relay={resolvedRelay}
           onRelayClick={onRelayClick}
@@ -1425,6 +1469,7 @@ export function PrecisionWorkbench({
           {...sharedSlots}
         />
         {dossierEditDialog}
+        {feedbackDialog}
       </>
     );
   }
@@ -1434,11 +1479,13 @@ export function PrecisionWorkbench({
       <PrecisionDesktopShell
         taskRefStore={taskRefStore}
         threads={threads}
+        paletteTasks={cloudTasks}
         activeThreadId={activeThreadId}
         onSelectThread={onSelectThread}
         onDeleteThread={onDeleteThread}
         onRenameThread={onRenameThread}
         onNewChat={onNewChat}
+        onNewTerminal={onNewTerminal}
         onNewChatInCwd={onNewChatInCwd}
         onNewTask={onNewTask}
         onNewMemo={() => dispatchArtifactCreate("memo")}
@@ -1485,6 +1532,7 @@ export function PrecisionWorkbench({
         {...sharedSlots}
       />
       {dossierEditDialog}
+      {feedbackDialog}
     </>
   );
 }

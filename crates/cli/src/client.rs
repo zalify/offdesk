@@ -487,6 +487,80 @@ impl HubClient {
             .map(|_| ())
     }
 
+    pub async fn oa_list(
+        &self,
+        artifact_type: Option<&str>,
+        space_id: Option<&str>,
+    ) -> Result<serde_json::Value, CliError> {
+        let mut query: Vec<(&str, &str)> = Vec::new();
+        if let Some(t) = artifact_type {
+            query.push(("artifact_type", t));
+        }
+        if let Some(s) = space_id {
+            query.push(("space_id", s));
+        }
+        self.db_json(reqwest::Method::GET, "/open-artifacts", &query, None)
+            .await
+    }
+
+    pub async fn oa_create(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, CliError> {
+        self.db_json(reqwest::Method::POST, "/open-artifacts", &[], Some(body))
+            .await
+    }
+
+    pub async fn oa_get(&self, id: &str) -> Result<serde_json::Value, CliError> {
+        self.db_json(reqwest::Method::GET, &format!("/open-artifacts/{id}"), &[], None)
+            .await
+    }
+
+    pub async fn oa_publish(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, CliError> {
+        self.db_json(
+            reqwest::Method::POST,
+            &format!("/open-artifacts/{id}/publish"),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn oa_read_file(&self, id: &str, rel_path: &str) -> Result<Vec<u8>, CliError> {
+        let url = self.url(&format!("/open-artifacts/{id}/file"));
+        let response = self
+            .http
+            .get(url)
+            .query(&[("path", rel_path)])
+            .send()
+            .await
+            .map_err(network_error)?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            return Err(CliError::Network(format!("HTTP {status}: {text}")));
+        }
+        response
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(network_error)
+    }
+
+    pub async fn oa_comments(&self, id: &str) -> Result<serde_json::Value, CliError> {
+        self.db_json(
+            reqwest::Method::GET,
+            &format!("/open-artifacts/{id}/comments"),
+            &[],
+            None,
+        )
+        .await
+    }
+
     pub async fn db_list(&self, project: Option<&str>) -> Result<serde_json::Value, CliError> {
         let query: Vec<(&str, &str)> = project.map(|p| ("project", p)).into_iter().collect();
         self.db_json(reqwest::Method::GET, "/draft-databases", &query, None)

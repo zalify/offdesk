@@ -576,3 +576,22 @@ export function sendToBot(botId: string, text: string): Promise<BotSendResult> {
 export function markBotSeen(botId: string): Promise<{ seen_at: number }> {
   return orchRequest<{ seen_at: number }>("PUT", `/api/terminal-bots/${encodeURIComponent(botId)}/seen`);
 }
+
+export interface ReloadTerminalResult {
+  terminal_id: string;
+  agent: string;
+}
+
+/**
+ * Restart the agent in a conversation on the same session (OFF-197), so it loads its
+ * MCP servers again. Resolves once the computer has the conversation back.
+ */
+export function reloadTerminal(
+  machineId: string,
+  terminalId: string,
+): Promise<ReloadTerminalResult> {
+  return orchRequest<ReloadTerminalResult>(
+    "POST",
+    `/api/machines/${encodeURIComponent(machineId)}/terminals/${encodeURIComponent(terminalId)}/reload`,
+  );
+}

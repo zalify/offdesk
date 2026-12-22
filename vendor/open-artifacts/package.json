@@ -1,0 +1,35 @@
+{
+  "name": "offdesk-open-artifacts-vendor",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "workspaces": [
+    "packages/*",
+    "offdesk-bridge"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build-editors.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.8.0",
+    "clsx": "2.1.1",
+    "lucide-react": "1.65.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "zustand": "5.0.10"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.3",
+    "@types/node": "24.19.1",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.2.0",
+    "esbuild": "0.25.12",
+    "tailwindcss": "4.3.3",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

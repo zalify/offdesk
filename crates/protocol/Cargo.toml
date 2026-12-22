@@ -11,3 +11,6 @@ serde_json = { workspace = true }
 bytes.workspace = true
 flate2 = { workspace = true }
 dirs = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }

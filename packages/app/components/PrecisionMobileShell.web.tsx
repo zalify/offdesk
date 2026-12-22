@@ -28,7 +28,9 @@ import {
   UserPlus,
   X,
   CornerLeftUp,
+  RotateCw,
 } from "lucide-react";
+import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
@@ -49,20 +51,25 @@ import {
   derivedThreadCount,
   flatThreadList,
   hiddenDoneThreads,
+  formatFoldedDoneToggle,
   resolveThreadOrigins,
   type ThreadForkMap,
   type ThreadListEntry,
 } from "@/lib/threadForks";
 import {
+  DerivedStatusBadge,
   SubtaskGroupRows,
   ThreadOriginIcon,
   ThreadOriginLine,
 } from "./PrecisionThreadLineage.web";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
+import { FeedbackEntryButton } from "./PrecisionFeedback.web";
 import { useVisualViewport } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useDockInset } from "@/lib/useDockInset";
+import { usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
+import { isIosWebKit } from "@/lib/iosFocusZoom";
 import { isTauriMobile } from "@/lib/platform";
 import {
   calculateHingeSafeSplit,
@@ -71,6 +78,7 @@ import {
 } from "@/lib/mobileFormFactor";
 import {
   formatThreadActivityAge,
+  resolveStableActiveThread,
   resolveThreadAgent,
   SIDEBAR_THREAD_SORT_STORAGE_KEY,
   sortThreadsByMode,
@@ -87,6 +95,8 @@ import {
   type PrecisionRelayStatus,
   type PrecisionStageTab,
   type SidebarThreadViewMode,
+  effectiveStageTab,
+  visibleStageTabs,
 } from "./PrecisionDesktopShell.web";
 import {
   ActionChip,
@@ -172,6 +182,9 @@ export interface PrecisionMobileShellProps {
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
+  /** 重载对话: restart the agent on the same session (OFF-197). */
+  onReloadThread?: (record: LocalAgentTaskRecord) => void;
+  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
@@ -191,6 +204,7 @@ export interface PrecisionMobileShellProps {
   renderAgentWorkspace?: (ctx: {
     agent: PrecisionAgentMember;
     initialTab?: "sessions" | "tasks" | "dossier" | "artifacts";
+    onBack?: () => void;
     onOpenThread: (record: LocalAgentTaskRecord) => void;
     onEnterThreadMode: () => void;
   }) => ReactNode;
@@ -222,6 +236,8 @@ export interface PrecisionMobileShellProps {
  * - `< 680px` (phone): Safe-area top bar + slide-over Agents/Chats drawer + full chat + 4-tab bottom bar + bottom stage sheet.
  * - `680px–1024px` (foldable unfolded): 56px thumb rail + hinge-safe dual-pane split (Chat | Stage).
  */
+const NO_HIDDEN_THREADS: ReadonlySet<string> = new Set();
+
 export function PrecisionMobileShell({
   viewportWidth,
   viewportHeight,
@@ -258,6 +274,8 @@ export function PrecisionMobileShell({
   onUnnestThread,
   onHandoffThread,
   onSwitchThreadRuntime,
+  onReloadThread,
+  reloadAvailabilityFor,
   onDeleteThread,
   relay,
   onRelayClick,
@@ -510,18 +528,28 @@ export function PrecisionMobileShell({
         : null,
     [agents, selectedAgentId],
   );
+  const lastResolvedActiveThreadRef = useRef<LocalAgentTaskRecord | null>(null);
   const activeThread = useMemo(() => {
-    if (sortedThreads.length === 0) return null;
-    if (activeThreadId) {
-      const found = sortedThreads.find(
-        (r) => r.id === activeThreadId || r.ref === activeThreadId,
-      );
-      if (found) return found;
+    const scopeThreads =
+      activeNav === "bots" && botChatOpen && selectedAgentRecord
+        ? collectAgentThreads(selectedAgentRecord, sortedThreads)
+        : undefined;
+    const resolved = resolveStableActiveThread({
+      threads: sortedThreads,
+      activeThreadId,
+      lastResolvedThread: lastResolvedActiveThreadRef.current,
+      scopeThreads,
+    });
+    if (
+      resolved &&
+      activeThreadId &&
+      (resolved.id === activeThreadId || resolved.ref === activeThreadId)
+    ) {
+      lastResolvedActiveThreadRef.current = resolved;
+    } else if (!activeThreadId) {
+      lastResolvedActiveThreadRef.current = resolved;
     }
-    if (activeNav === "bots" && botChatOpen && selectedAgentRecord) {
-      return collectAgentThreads(selectedAgentRecord, sortedThreads)[0] ?? null;
-    }
-    return sortedThreads[0] ?? null;
+    return resolved;
   }, [activeNav, activeThreadId, botChatOpen, selectedAgentRecord, sortedThreads]);
 
   const threadOrigins = useMemo(
@@ -533,11 +561,16 @@ export function PrecisionMobileShell({
     () => new Map(sortedThreads.map((t) => [t.id, cleanConversationTitle(t.title)] as const)),
     [sortedThreads],
   );
-  // Done side chats and subtasks drop out of the list, unless one is the one open
-  const hiddenThreadIds = useMemo(
-    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThreadId),
-    [threadForks, activeThreadId],
+  // Done side chats and subtasks drop out of the list, unless one is the one open; a
+  // subtask that just finished stays a while, and the 已收起 row brings them all back
+  const foldedDoneThreadIds = useMemo(
+    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThreadId, nowMs),
+    [threadForks, activeThreadId, nowMs],
   );
+  const foldedDoneThreadsShown = useOdkUiStore((s) => s.foldedDoneThreadsShown);
+  const actionStates = useOdkUiStore((s) => s.actionStates);
+  const setFoldedDoneThreadsShown = useOdkUiStore((s) => s.setFoldedDoneThreadsShown);
+  const hiddenThreadIds = foldedDoneThreadsShown ? NO_HIDDEN_THREADS : foldedDoneThreadIds;
   const flatThreadEntries = useMemo(
     () => flatThreadList(orderedFlatThreads, threadOrigins, hiddenThreadIds),
     [orderedFlatThreads, threadOrigins, hiddenThreadIds],
@@ -608,6 +641,8 @@ export function PrecisionMobileShell({
               <Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">
                 {isZh ? "等你" : "You"}
               </Badge>
+            ) : sideChat?.state === "done" ? (
+              <DerivedStatusBadge status="done" isZh={isZh} />
             ) : ageLabel ? (
               <span className="shrink-0 font-mono text-[11px] tabular-nums text-foreground-muted">
                 {ageLabel}
@@ -681,8 +716,13 @@ export function PrecisionMobileShell({
       (botChatOpen || (agentWorkspaceOpen && Boolean(workspaceAgent && renderAgentWorkspace))));
   // A view that wants the whole screen (a doc's canvas) hides the dock
   const phoneDockHidden = useOdkUiStore((s) => s.phoneDockHiders > 0);
+  // On iOS the keyboard covers the home indicator: the dock steps aside so the
+  // composer sits right on the keyboard (OFF-196). Android pads for the IME natively.
+  const keyboardOpen = usePhoneKeyboardOpen(
+    !isFoldable && !nativeSafeAreaHandled && isIosWebKit(),
+  );
   const dockFloats =
-    !isFoldable && !phoneShowsComposer && !phoneDockHidden;
+    !isFoldable && !phoneShowsComposer && !phoneDockHidden && !keyboardOpen;
   useDockInset(phoneMainRef, dockRef, dockFloats);
 
   useEffect(() => {
@@ -703,8 +743,11 @@ export function PrecisionMobileShell({
     }
   };
 
+  const hasStageProfile = Boolean(activeAgent && renderAgentDossier);
+  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile);
+
   const renderStageBody = () => {
-    switch (activeStageTab) {
+    switch (shownStageTab) {
       case "agent":
         return activeAgent && renderAgentDossier
           ? renderAgentDossier({ agent: activeAgent, activeThread })
@@ -722,15 +765,15 @@ export function PrecisionMobileShell({
     }
   };
 
-  const stageTabs: { id: PrecisionStageTab; label: string }[] = [
-    ...(activeAgent && renderAgentDossier
-      ? [{ id: "agent" as const, label: isZh ? "档案" : "Profile" }]
-      : []),
-    { id: "task", label: isZh ? "任务" : "Task" },
-    { id: "doc", label: isZh ? "产出" : "Artifacts" },
-    { id: "files", label: isZh ? "文件" : "Files" },
-    { id: "terminal", label: isZh ? "终端" : "Terminal" },
-  ];
+  const stageTabLabels: Partial<Record<PrecisionStageTab, string>> = {
+    agent: isZh ? "档案" : "Profile",
+    task: isZh ? "任务" : "Task",
+    files: isZh ? "文件" : "Files",
+    terminal: isZh ? "终端" : "Terminal",
+  };
+  const stageTabs = visibleStageTabs(shownStageTab, hasStageProfile).map(
+    (id) => ({ id, label: stageTabLabels[id] ?? id }),
+  );
 
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
@@ -818,6 +861,13 @@ export function PrecisionMobileShell({
                 />
               ) : null}
             </IconButton>
+            <FeedbackEntryButton
+              isZh={isZh}
+              size="icon-sm"
+              iconSize={16}
+              hintSide="bottom"
+              onOpened={() => setDrawerOpen(false)}
+            />
             <IconButton
               variant="ghost"
               size="icon-sm"
@@ -1083,7 +1133,13 @@ export function PrecisionMobileShell({
                     onClick={() => {
                       setSelectedAgentId(agent.id);
                       setActiveNav("bots");
-                      if (renderAgentWorkspace) {
+                      const matched =
+                        collectAgentThreads(agent, sortedThreads)[0] ?? null;
+                      if (matched) {
+                        onSelectThread(matched);
+                        setAgentWorkspaceOpen(false);
+                        setBotChatOpen(true);
+                      } else if (renderAgentWorkspace) {
                         setAgentWorkspaceOpen(true);
                         setBotChatOpen(false);
                       } else {
@@ -1359,6 +1415,17 @@ export function PrecisionMobileShell({
                 );
               })
             : renderThreadEntries(flatThreadEntries)}
+            {foldedDoneThreadIds.size > 0 ? (
+              <Button
+                variant="outline"
+                size="xs"
+                className="mx-2 mt-2 justify-center text-[12.5px] text-foreground-muted"
+                data-testid="precision-mobile-folded-done-toggle"
+                onClick={() => setFoldedDoneThreadsShown(!foldedDoneThreadsShown)}
+              >
+                {formatFoldedDoneToggle(foldedDoneThreadIds.size, foldedDoneThreadsShown, isZh)}
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col gap-1 border-t border-border-outline pt-2">
@@ -1805,29 +1872,37 @@ export function PrecisionMobileShell({
               );
             })}
           </div>
-          <IconButton
-            variant="ghost"
-            size="icon-lg"
-            active={activeNav === "settings"}
-            data-testid="precision-nav-settings"
-            onClick={() => setActiveNav("settings")}
-            aria-label={isZh ? "设置" : "Settings"}
-            title={isZh ? "设置" : "Settings"}
-            className={cn(
-              "h-10 w-10 rounded-xl border",
-              activeNav === "settings"
-                ? "border-border-outline bg-surface text-brand shadow-xs"
-                : "border-transparent text-foreground-muted",
-            )}
-          >
-            <Settings size={17} strokeWidth={1.8} />
-            {settingsAttention ? (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand"
-              />
-            ) : null}
-          </IconButton>
+          <div className="flex flex-col items-center gap-1">
+            <FeedbackEntryButton
+              isZh={isZh}
+              size="icon-lg"
+              iconSize={17}
+              className="h-10 w-10 rounded-xl border border-transparent text-foreground-muted"
+            />
+            <IconButton
+              variant="ghost"
+              size="icon-lg"
+              active={activeNav === "settings"}
+              data-testid="precision-nav-settings"
+              onClick={() => setActiveNav("settings")}
+              aria-label={isZh ? "设置" : "Settings"}
+              title={isZh ? "设置" : "Settings"}
+              className={cn(
+                "h-10 w-10 rounded-xl border",
+                activeNav === "settings"
+                  ? "border-border-outline bg-surface text-brand shadow-xs"
+                  : "border-transparent text-foreground-muted",
+              )}
+            >
+              <Settings size={17} strokeWidth={1.8} />
+              {settingsAttention ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand"
+                />
+              ) : null}
+            </IconButton>
+          </div>
         </aside>
 
         {/* Unified single rounded Frame Card across every nav tab (matches PrecisionDesktopShell) */}
@@ -1995,7 +2070,7 @@ export function PrecisionMobileShell({
                 })()}
                 {renderChat?.({
                   activeThread,
-                  activeStageTab,
+                  activeStageTab: shownStageTab,
                   onSelectStageTab: handleOpenStageTab,
                   stageOpen: foldableStageOpen,
                   onToggleStage: () => setFoldableStageOpen((prev) => !prev),
@@ -2009,7 +2084,7 @@ export function PrecisionMobileShell({
                 >
                   <div className="box-border flex h-12 shrink-0 items-center justify-between gap-1 bg-transparent px-3">
                     <Tabs
-                      value={activeStageTab}
+                      value={shownStageTab}
                       onValueChange={(val) =>
                         setActiveStageTab(val as PrecisionStageTab)
                       }
@@ -2089,7 +2164,9 @@ export function PrecisionMobileShell({
   // Tasks and Artifacts each own their own compact 2-row Coss header on phone
   // (mode/list switcher + actions, then search/controls), so omit the redundant
   // outer "☰ 任务 / 产出" top bar.
-  const hidePhoneTopBar = activeNav === "tasks" || activeNav === "docs";
+  // An Agent's page owns its header too (back button, name, profile actions).
+  const hidePhoneTopBar =
+    activeNav === "tasks" || activeNav === "docs" || showingBotsWorkspace;
 
   // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
   // keyboard opens; instead iOS pans the visual viewport, pushing the header
@@ -2109,6 +2186,7 @@ export function PrecisionMobileShell({
   return (
     <div
       data-testid="precision-mobile-phone"
+      data-keyboard-open={keyboardOpen ? "" : undefined}
       style={phoneViewportStyle}
       className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
@@ -2260,6 +2338,7 @@ export function PrecisionMobileShell({
           {showingConversation &&
           activeThread &&
           (onSwitchThreadRuntime ||
+            (onReloadThread && reloadAvailabilityFor?.(activeThread).shown) ||
             onBranchThread ||
             (!activeAgent && (onAdoptThread || onHandoffThread)) ||
             onDeleteThread) ? (
@@ -2289,6 +2368,36 @@ export function PrecisionMobileShell({
                     ) : null}
                   </MenuItem>
                 ) : null}
+                {(() => {
+                  if (!onReloadThread || !reloadAvailabilityFor) return null;
+                  const reload = reloadAvailabilityFor(activeThread);
+                  if (!reload.shown) return null;
+                  const running =
+                    actionStates[chatReloadActionKey(activeThread.id)]?.status === "running";
+                  return (
+                    <MenuItem
+                      data-testid="precision-mobile-reload-thread-item"
+                      disabled={running || Boolean(reload.disabledReason)}
+                      onClick={() => onReloadThread(activeThread)}
+                    >
+                      <RotateCw size={14} className={running ? "animate-spin" : undefined} />
+                      <span className="flex-1">
+                        {running
+                          ? isZh
+                            ? "重载中…"
+                            : "Reloading…"
+                          : isZh
+                            ? "重载对话"
+                            : "Reload chat"}
+                      </span>
+                      {reload.disabledReason ? (
+                        <span className="text-[11px] text-foreground-muted">
+                          {reload.disabledReason}
+                        </span>
+                      ) : null}
+                    </MenuItem>
+                  );
+                })()}
                 {onBranchThread && canBranch(activeThread) ? (
                   <MenuItem
                     data-testid="precision-mobile-header-branch-thread"
@@ -2354,7 +2463,10 @@ export function PrecisionMobileShell({
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-hidden",
           // Without the dock, the view keeps the home indicator clear itself
-          phoneDockHidden && !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
+          phoneDockHidden &&
+            !keyboardOpen &&
+            !nativeSafeAreaHandled &&
+            "pb-[env(safe-area-inset-bottom)]",
           hidePhoneTopBar && "bg-background-secondary",
           hidePhoneTopBar &&
             !nativeSafeAreaHandled &&
@@ -2364,6 +2476,10 @@ export function PrecisionMobileShell({
         {showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
+            onBack: () => {
+              setBotChatOpen(false);
+              setAgentWorkspaceOpen(false);
+            },
             onOpenThread: (record) => {
               onSelectThread(record);
               setBotChatOpen(true);
@@ -2422,7 +2538,7 @@ export function PrecisionMobileShell({
         ) : showingConversation
           ? renderChat?.({
               activeThread,
-              activeStageTab,
+              activeStageTab: shownStageTab,
               onSelectStageTab: handleOpenStageTab,
               stageOpen: false,
               onToggleStage: () => setStageSheetOpen(true),
@@ -2448,8 +2564,8 @@ export function PrecisionMobileShell({
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 
-      {/* Floating 5-tab dock (a doc's canvas hides it) */}
-      {!phoneDockHidden ? (
+      {/* Floating 5-tab dock (a doc's canvas and the iOS keyboard hide it) */}
+      {!phoneDockHidden && !keyboardOpen ? (
         <nav
           ref={dockRef}
           aria-label="Mobile navigation"
@@ -2506,7 +2622,7 @@ export function PrecisionMobileShell({
         >
             <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline px-3">
               <Tabs
-                value={activeStageTab}
+                value={shownStageTab}
                 onValueChange={(val) =>
                   setActiveStageTab(val as PrecisionStageTab)
                 }

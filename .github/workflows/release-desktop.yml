@@ -1,0 +1,180 @@
+name: Release desktop
+
+# The desktop line. Pushing a desktop-vX.Y.Z tag builds the desktop app for
+# macOS, Windows and Linux from that commit (desktop.yml; a Hub, node and tmux
+# from the same commit inside, as a seed that then updates from the Hub line)
+# into a draft release. Once every installer and latest.json are there it
+# publishes it (never as Latest: that is the Hub line's), points
+# desktop-latest at it, which installed desktop apps update from, and copies
+# it to offdesk.dev (/mac, /windows, /linux and the updater manifest). The
+# version is "version" in packages/desktop/src-tauri/tauri.conf.json, a date
+# version (YYYY.MMDD.N; `node scripts/release-line.mjs bump desktop`);
+# docs/releasing.md is the process around it. The phone apps are the mobile
+# line (release-mobile.yml), with their own version.
+#
+# Dispatch it with an existing desktop-vX.Y.Z tag to rebuild that tag's
+# draft. A tag whose release is already published is refused.
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing desktop-vX.Y.Z tag whose draft release to build"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare the draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - name: Read the tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$tag' is not a desktop-vX.Y.Z release tag (the phone apps are mobile-vX.Y.Z, release-mobile.yml; the Hub is vX.Y.Z, release.yml)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # The workflow's own commit for the script, the tag's beside it for the
+      # version files and release notes. Fails when the tag does not exist.
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: tagged
+
+      # Only tauri.conf.json (and the MSI version derived from it in
+      # tauri.windows.conf.json): the Cargo version is the Hub line's and the
+      # Android and iOS overrides are the mobile line's. A date version,
+      # YYYY.MMDD.N. The desktop updater compares it with the installed app's,
+      # so it only goes up.
+      - name: Check the tag matches tauri.conf.json
+        id: check
+        working-directory: tagged
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          out=$(node ../scripts/release-line.mjs prepare "$TAG")
+          echo "$out"
+          echo "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Create the draft release if missing
+        id: release
+        working-directory: tagged
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          NAME: ${{ steps.check.outputs.name }}
+        run: |
+          # The listing includes drafts, which /releases/tags/<tag> does not.
+          releases="$RUNNER_TEMP/releases.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases"
+          found=$(jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag) | {id, draft}]' "$releases")
+          case "$(jq length <<<"$found")" in
+            0)
+              # The updater only ever moves up: refuse a version at or below
+              # one this line (or the retired shell line) already published.
+              node ../scripts/release-line.mjs check-order "$TAG" "$releases"
+              notes="$RUNNER_TEMP/notes.md"
+              node ../scripts/release-line.mjs notes "$TAG" > "$notes"
+              id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+                -f tag_name="$TAG" \
+                -f name="$NAME" \
+                -F body=@"$notes" \
+                -F draft=true \
+                -f make_latest=false \
+                --jq .id)
+              echo "Created the draft release $TAG ($id)."
+              ;;
+            1)
+              if [ "$(jq -r '.[0].draft' <<<"$found")" != true ]; then
+                echo "::error::$TAG is already published. Release a new version instead of rebuilding a published one."
+                exit 1
+              fi
+              id=$(jq -r '.[0].id' <<<"$found")
+              echo "Building into the existing draft release $TAG ($id)."
+              ;;
+            *)
+              echo "::error::More than one release is tagged $TAG; delete the extra drafts first."
+              exit 1
+              ;;
+          esac
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: Desktop
+    needs: prepare
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      release_id: ${{ needs.prepare.outputs.release_id }}
+    permissions:
+      contents: write
+    secrets: inherit
+
+  publish:
+    name: Publish the release
+    needs: [prepare, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # Every installer and a latest.json that names this version, every
+      # platform and this release's own files: the three matrix jobs each
+      # merge their platforms into it, and installed apps update from it.
+      - name: Check every installer is on the draft
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+          asset_id=$(jq -r '.[] | select(.name == "latest.json") | .id' "$RUNNER_TEMP/assets.json")
+          if [ -n "$asset_id" ]; then
+            gh api -H "Accept: application/octet-stream" \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$RUNNER_TEMP/latest.json"
+          fi
+          node scripts/release-line.mjs check-assets "$TAG" "$RUNNER_TEMP/assets.json" "$RUNNER_TEMP/latest.json"
+
+      # Never Latest: that marker is the Hub line's, which the installer and
+      # GitHub's /releases/latest follow. The desktop app finds this release
+      # through desktop-latest; offdesk.dev's /mac, /windows and /linux find
+      # it by its files.
+      - name: Publish
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+
+  # Moves desktop-latest, then copies the release, the updater manifest and
+  # the release listing to offdesk.dev.
+  updater-channel:
+    name: Point desktop-latest at this release
+    needs: [prepare, publish]
+    uses: ./.github/workflows/desktop-updater-channel.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    # The Cloudflare token, for the copy on offdesk.dev.
+    secrets: inherit
+    permissions:
+      contents: write

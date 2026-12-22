@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api";
 import {
   classifySteerError,
   computeThreadAgentActivity,
+  formatRecallErrorMessage,
   formatSendErrorMessage,
   shouldAutoDrainPromptQueue,
 } from "./usePrecisionTranscripts";
@@ -229,6 +230,32 @@ describe("shouldAutoDrainPromptQueue", () => {
         }),
       ).toBe(false);
     }
+  });
+});
+
+describe("formatRecallErrorMessage", () => {
+  it("passes the node's own words through and words the Hub's English ones", () => {
+    expect(
+      formatRecallErrorMessage(
+        new ApiError(422, "会话里找不到这条消息，没有撤回"),
+        true,
+      ),
+    ).toBe("会话里找不到这条消息，没有撤回");
+    expect(
+      formatRecallErrorMessage(
+        new ApiError(409, "这台电脑的 Offdesk 版本太旧，更新后才能撤回"),
+        true,
+      ),
+    ).toBe("这台电脑的 Offdesk 版本太旧，更新后才能撤回");
+    expect(
+      formatRecallErrorMessage(new ApiError(409, "Take control of the machine first"), true),
+    ).toContain("控制权");
+    expect(
+      formatRecallErrorMessage(new ApiError(503, "The machine is offline"), true),
+    ).toContain("离线");
+    expect(
+      formatRecallErrorMessage(new ApiError(404, "Terminal not found"), false),
+    ).toContain("closed");
   });
 });
 

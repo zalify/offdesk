@@ -374,8 +374,8 @@ function localImageSrc(src: string): { path: string; machineId: string | null } 
  * ends in `/`, which open the file browser there. After a directory, a bare
  * file name in a code span (`` `phone.jpg` ``) is read as a file in it.
  * Images and videos carry `data-file-media`, and a local `<img src>` (which
- * the browser can't load) becomes such a link; the chat shows them as
- * thumbnails (`extractLocalMediaRefs`).
+ * the browser can't load) becomes such a link: the chat shows every file as a
+ * plain link, never a thumbnail (OFF-195).
  */
 export function linkifyFilePathsInHtml(html: string): string {
   if (!html || (!html.includes("/") && !html.includes("file://"))) return html;
@@ -503,25 +503,6 @@ export interface LocalMediaRef {
   machineId: string | null;
 }
 
-/** The local images and videos a rendered message links, in order, once each. */
-export function extractLocalMediaRefs(html: string): LocalMediaRef[] {
-  if (!html.includes("data-file-media")) return [];
-  const out: LocalMediaRef[] = [];
-  const seen = new Set<string>();
-  for (const m of html.matchAll(/<a\b[^>]*\sdata-file-media="(image|video)"[^>]*>/gi)) {
-    const tag = m[0];
-    const path = htmlAttr(tag, "data-file-path");
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    out.push({
-      path,
-      kind: m[1].toLowerCase() as "image" | "video",
-      machineId: htmlAttr(tag, "data-machine-id"),
-    });
-  }
-  return out;
-}
-
 /**
  * Extract a work-item number from an explicit `odk://item/9` (or legacy `odk-item://9`) href.
  */
@@ -532,27 +513,154 @@ export function parseWorkItemHref(href: string): number | null {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
-const EXPLICIT_ODK_ITEM_URI_RE =
-  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
+/**
+ * Extract an Open Artifact id from an explicit `odk://open-artifact/<id>` href.
+ */
+export function parseOpenArtifactHref(href: string): string | null {
+  const m = /^odk:\/\/open-artifact\/(oa_[a-zA-Z0-9_-]{4,64})$/i.exec(href.trim());
+  return m ? m[1] : null;
+}
 
 /**
- * Turn bare explicit `odk://item/<n>` protocol URIs in Markdown text into clickable
- * `[#<n>](odk://item/<n>)` links, skipping fenced code blocks, inline code spans,
- * and existing Markdown links. Bare `#10` (e.g. `[Image #10]` or `PR #412`) is
- * deliberately NOT auto-linkified to prevent false positives.
+ * Extract a Draft / Doc id (full UUID or 8-char prefix) from an explicit
+ * `odk://draft/<id>` or `odk://doc/<id>` href.
  */
-export function linkifyTaskRefsInMarkdown(markdown: string): string {
-  if (!/odk(?:-item)?:\/\//i.test(markdown)) return markdown;
-  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`|\[[^\]]*\]\([^)]*\))/g);
+export function parseDraftHref(href: string): string | null {
+  const m = /^odk:\/\/(?:draft|doc)\/([a-zA-Z0-9_-]{6,64})$/i.exec(href.trim());
+  return m ? m[1] : null;
+}
+
+export interface KnownDraftRef {
+  id: string;
+  title: string;
+}
+
+const EXPLICIT_ODK_ITEM_URI_RE =
+  /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
+const EXPLICIT_ODK_OA_URI_RE =
+  /(^|[\s([（【「，。：,:])(odk:\/\/open-artifact\/(oa_[a-zA-Z0-9_-]{4,64}))(?![\w-])/gi;
+const EXPLICIT_ODK_DRAFT_URI_RE =
+  /(^|[\s([（【「，。：,:])(odk:\/\/(?:draft|doc)\/([a-zA-Z0-9_-]{6,64}))(?![\w-])/gi;
+const KNOWN_DRAFT_TOKEN_RE =
+  /(^|[\s([（【「，。：,:])(`?)([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)\2(?=$|[\s)\]）】」，。：,:;.!?])/gi;
+
+function findKnownDraft(
+  idOrPrefix: string,
+  knownDrafts?: readonly KnownDraftRef[],
+): KnownDraftRef | null {
+  if (!knownDrafts || knownDrafts.length === 0) return null;
+  const lower = idOrPrefix.toLowerCase();
+  return (
+    knownDrafts.find(
+      (d) =>
+        d.id.toLowerCase() === lower || d.id.toLowerCase().startsWith(lower),
+    ) ?? null
+  );
+}
+
+/**
+ * Turn bare explicit `odk://item/<n>`, `odk://open-artifact/<id>`, and
+ * `odk://draft/<id>` protocol URIs — plus any 8-char/UUID id matching a known
+ * Offdesk document in `knownDrafts` — into clickable links while skipping
+ * fenced code blocks and existing Markdown links.
+ */
+export function linkifyTaskRefsInMarkdown(
+  markdown: string,
+  knownDrafts?: readonly KnownDraftRef[],
+): string {
+  const hasExplicitOdk = /odk(?:-item)?:\/\//i.test(markdown);
+  const hasKnownDrafts = Boolean(knownDrafts && knownDrafts.length > 0);
+  if (!hasExplicitOdk && !hasKnownDrafts) return markdown;
+
+  // Build fast lookup set of 8-char lowercase prefixes for known drafts.
+  const knownByPrefix = new Map<string, KnownDraftRef>();
+  if (hasKnownDrafts && knownDrafts) {
+    for (const d of knownDrafts) {
+      const prefix = d.id.slice(0, 8).toLowerCase();
+      if (/^[0-9a-f]{8}$/.test(prefix) && !knownByPrefix.has(prefix)) {
+        knownByPrefix.set(prefix, d);
+      }
+    }
+  }
+
+  const segments = markdown.split(/(```[\s\S]*?```|\[[^\]]*\]\([^)]*\))/g);
   return segments
     .map((seg, idx) => {
-      // Odd indices are protected code/link segments
+      // Odd indices are protected fenced-code or existing-link segments.
       if (idx % 2 === 1) return seg;
-      return seg.replace(
-        EXPLICIT_ODK_ITEM_URI_RE,
-        (_match, lead: string, _uri: string, digits: string) =>
-          `${lead}[#${digits}](odk://item/${digits})`,
-      );
+
+      // First protect inline code spans for explicit odk:// URIs, while still
+      // allowing known draft IDs wrapped in inline backticks (e.g. `b7add352`).
+      const inlineParts = seg.split(/(`[^`\n]+`)/g);
+      return inlineParts
+        .map((part, pIdx) => {
+          if (pIdx % 2 === 1) {
+            // Inline code span: only linkify if the entire code span is a known draft ID.
+            if (knownByPrefix.size > 0) {
+              const inner = part.slice(1, -1).trim();
+              if (
+                /^[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i.test(
+                  inner,
+                )
+              ) {
+                const matched = knownByPrefix.get(inner.slice(0, 8).toLowerCase());
+                if (
+                  matched &&
+                  (matched.id.toLowerCase() === inner.toLowerCase() ||
+                    matched.id.toLowerCase().startsWith(inner.toLowerCase()))
+                ) {
+                  return `[${inner}](odk://draft/${matched.id})`;
+                }
+              }
+            }
+            return part;
+          }
+
+          let out = part;
+          if (hasExplicitOdk) {
+            out = out
+              .replace(
+                EXPLICIT_ODK_ITEM_URI_RE,
+                (_match, lead: string, _uri: string, digits: string) =>
+                  `${lead}[#${digits}](odk://item/${digits})`,
+              )
+              .replace(
+                EXPLICIT_ODK_OA_URI_RE,
+                (_match, lead: string, _uri: string, id: string) =>
+                  `${lead}[Open Artifact · ${id.slice(0, 11)}](odk://open-artifact/${id})`,
+              )
+              .replace(
+                EXPLICIT_ODK_DRAFT_URI_RE,
+                (_match, lead: string, _uri: string, id: string) => {
+                  const found = findKnownDraft(id, knownDrafts);
+                  const label = found?.title?.trim()
+                    ? found.title.trim()
+                    : `Doc · ${id.slice(0, 8)}`;
+                  return `${lead}[${label}](odk://draft/${found?.id ?? id})`;
+                },
+              );
+          }
+          if (knownByPrefix.size > 0) {
+            out = out.replace(
+              KNOWN_DRAFT_TOKEN_RE,
+              (full, lead: string, _tick: string, token: string) => {
+                const matched = knownByPrefix.get(token.slice(0, 8).toLowerCase());
+                if (
+                  !matched ||
+                  !(
+                    matched.id.toLowerCase() === token.toLowerCase() ||
+                    matched.id.toLowerCase().startsWith(token.toLowerCase())
+                  )
+                ) {
+                  return full;
+                }
+                return `${lead}[${token}](odk://draft/${matched.id})`;
+              },
+            );
+          }
+          return out;
+        })
+        .join("");
     })
     .join("");
 }
@@ -747,6 +855,8 @@ export interface RenderSafeMarkdownOptions {
   linkifyFilePaths?: boolean;
   /** When true, compact raw http(s) URL anchors (GitHub PR/issue/run, host/path). */
   simplifyLinks?: boolean;
+  /** Known Offdesk docs/drafts so `odk://draft/<id>` and 8-char IDs linkify cleanly. */
+  knownDrafts?: readonly KnownDraftRef[];
 }
 
 /**
@@ -761,7 +871,7 @@ export function renderSafeMarkdownHtml(
   const renderer = new marked.Renderer();
   renderer.html = ({ text }: { text: string }) => escapeHtml(text);
   const preprocessed = normalizeBareUrlsAroundCjk(
-    linkifyTaskRefsInMarkdown(markdown),
+    linkifyTaskRefsInMarkdown(markdown, opts?.knownDrafts),
   );
   const rendered = marked.parse(preprocessed, {
     gfm: true,

@@ -1,0 +1,13 @@
+{
+  "name": "@openartifactsai/offdesk-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@openartifactsai/docs-core": "0.34.0",
+    "@openartifactsai/sheets-core": "0.34.0",
+    "@openartifactsai/wasm-sheets": "0.34.0",
+    "@openartifactsai/runtime": "0.34.0"
+  }
+}

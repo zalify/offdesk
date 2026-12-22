@@ -1,0 +1,603 @@
+@import "@openartifactsai/ui/styles.css";
+@import "@openartifactsai/editor-kit/styles.css";
+@import "./edit/edit.css";
+@source "./";
+
+/*
+ * Chrome tokens: the toolbar, panels, menus and tooltips around the page
+ * share the look of the other editors' chrome.
+ */
+@theme {
+  --color-chrome: var(--dec-card);
+  --color-chrome-fg: var(--dec-fg);
+  --color-chrome-muted: var(--dec-muted);
+  --color-chrome-hover: var(--dec-hover);
+  --color-chrome-pressed: var(--dec-pressed);
+  --color-chrome-pressed-fg: var(--dec-pressed-fg);
+  --color-chrome-line: var(--dec-line);
+  --color-chrome-field: var(--dec-field);
+  --color-chrome-ring: var(--dec-field-ring);
+  --color-chrome-accent: #257de0;
+  /* Focus ring of the shared chrome controls (`@openartifactsai/editor-kit`). */
+  --color-chrome-focus: var(--color-chrome-accent);
+  --color-tip: var(--dec-tip);
+  --color-tip-fg: var(--dec-tip-fg);
+  --shadow-chrome: var(--dec-card-shadow);
+  --shadow-chrome-popup: var(--dec-popup-shadow);
+  --font-weight-control: 435;
+}
+
+:root {
+  --dec-ground: #f9f9f7;
+  --dec-card: #ffffff;
+  --dec-fg: rgb(0 0 0 / 0.9);
+  --dec-muted: rgb(0 0 0 / 0.465);
+  --dec-hover: rgb(0 0 0 / 0.05);
+  --dec-field: rgb(255 255 255 / 0.5);
+  --dec-field-ring: rgb(0 0 0 / 0.08);
+  --dec-pressed: rgb(37 125 224 / 0.12);
+  --dec-pressed-fg: #1757ac;
+  --dec-line: rgb(0 0 0 / 0.08);
+  --dec-tip: #0b0b0b;
+  --dec-tip-fg: #ffffff;
+  --dec-card-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(11 11 11 / 0.08);
+  --dec-popup-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --dec-ground: #0b0b0b;
+    --dec-card: #1f1f1f;
+    --dec-fg: rgb(255 255 255 / 0.93);
+    --dec-muted: rgb(255 255 255 / 0.4);
+    --dec-hover: rgb(255 255 255 / 0.075);
+    --dec-field: rgb(255 255 255 / 0.05);
+    --dec-field-ring: rgb(255 255 255 / 0.12);
+    --dec-pressed-fg: #6aabf1;
+    --dec-line: rgb(255 255 255 / 0.06);
+    --dec-tip: #303030;
+    --dec-tip-fg: rgb(255 255 255 / 0.93);
+    --dec-card-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(0 0 0 / 0.24);
+    --dec-popup-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
+  }
+}
+
+:root[data-theme="dark"] {
+  --dec-ground: #0b0b0b;
+  --dec-card: #1f1f1f;
+  --dec-fg: rgb(255 255 255 / 0.93);
+  --dec-muted: rgb(255 255 255 / 0.4);
+  --dec-hover: rgb(255 255 255 / 0.075);
+  --dec-field: rgb(255 255 255 / 0.05);
+  --dec-field-ring: rgb(255 255 255 / 0.12);
+  --dec-pressed-fg: #6aabf1;
+  --dec-line: rgb(255 255 255 / 0.06);
+  --dec-tip: #303030;
+  --dec-tip-fg: rgb(255 255 255 / 0.93);
+  --dec-card-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(0 0 0 / 0.24);
+  --dec-popup-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--t-bg, var(--dec-ground));
+  color: var(--dec-fg);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ------------------------------- layout ---------------------------------- */
+
+.dash-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.dash-toolbar {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 4px 8px;
+  padding-inline-start: 16px;
+  border-bottom: 1px solid var(--dec-line);
+  background: var(--t-bg, var(--dec-ground));
+}
+
+/* Keep the page in place when the host is active. A pending write must stay visible. */
+html[data-embed-editor="away"]:not([data-embed-unsaved]) :is(.dash-toolbar, [role="toolbar"]:not(#dash-root *)) {
+  clip-path: inset(50%);
+}
+
+.dash-toolbar-start {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.dash-toolbar-center {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dash-toolbar-start:empty,
+.dash-toolbar-end:empty,
+.dash-toolbar-center:empty {
+  display: none;
+}
+
+.dash-toolbar-end {
+  display: flex;
+  flex: 1 1 0;
+  min-width: max-content;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+/* Keep actions reachable with a long title or a second bar of edit actions. */
+@media (max-width: 56rem) {
+  .dash-toolbar {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding-inline: 8px;
+  }
+
+  .dash-toolbar-start {
+    flex-basis: 10rem;
+  }
+
+  .dash-toolbar-end {
+    flex: 1 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    margin-inline-start: auto;
+  }
+
+  .dash-toolbar-center {
+    order: 1;
+    flex: 1 0 100%;
+  }
+}
+
+@media (max-width: 30rem) {
+  .dash-toolbar-start {
+    padding-inline: 4px;
+  }
+
+  .dash-toolbar-end {
+    gap: 1px;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 21rem) {
+  .dash-toolbar {
+    padding-inline: 4px;
+  }
+
+  .dash-toolbar-end {
+    gap: 0;
+  }
+
+  .dash-toolbar-end .dash-draft-seat button {
+    padding-inline: 6px;
+  }
+}
+
+.dash-attention {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-warning, #d97706);
+  box-shadow: 0 0 0 2px var(--dec-card);
+  pointer-events: none;
+}
+
+/* Beside the count badge, which takes the top corner, the dot sits at the bottom. */
+[data-dash-sources-count] ~ .dash-attention {
+  top: auto;
+  bottom: 5px;
+}
+
+/* Where focus lands after a notice is dismissed: a ring on a heading, an inset ring on a region, nothing after a pointer press. */
+[data-focus-landing] {
+  outline: none;
+}
+[data-focus-landing='ring'] {
+  outline: 2px solid var(--color-accent, #2563eb);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+[data-focus-landing='inset'] {
+  outline: 2px solid var(--color-accent, #2563eb);
+  outline-offset: -2px;
+}
+
+.dash-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.dash-main {
+  scrollbar-gutter: stable;
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+}
+
+.dash-above {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  padding: 8px 16px 0;
+}
+
+.dash-above > * {
+  width: min(100%, 720px);
+}
+
+html.dash-no-page #dash-root {
+  display: none;
+}
+
+.dash-empty {
+  display: flex;
+  min-height: 60vh;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The format picker follows the room it has, not the window: a list while narrow, a row of cards once wide. */
+.dash-empty[data-forms] {
+  container-type: inline-size;
+}
+
+.dash-empty .dash-forms {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100cqi - 2.5rem);
+  font-size: 14px;
+}
+
+@container not (min-width: 34.5rem) {
+  .dash-empty .dash-form {
+    padding-block: 0.25rem;
+  }
+
+  .dash-empty .dash-form-face {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  .dash-empty .dash-form-picture {
+    flex: none;
+    width: 5.25rem;
+    aspect-ratio: 212 / 132;
+    border-radius: 11px;
+  }
+}
+
+@container (min-width: 34.5rem) {
+  .dash-empty .dash-forms {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 9rem);
+    gap: 1rem;
+    width: max-content;
+  }
+
+  .dash-empty .dash-form {
+    display: block;
+    text-align: center;
+  }
+
+  .dash-empty .dash-form-picture {
+    display: block;
+    aspect-ratio: 212 / 146;
+    border-radius: 14px;
+    margin-block-end: 0.75rem;
+  }
+}
+
+@container (min-width: 34.5rem) and (not (min-width: 43.125rem)) {
+  .dash-empty .dash-forms {
+    gap: 0.5rem;
+  }
+
+  .dash-empty .dash-form {
+    font-size: 13px;
+  }
+}
+
+.dash-working-text {
+  animation: dash-working-in 240ms ease-out;
+}
+
+@keyframes dash-working-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+.dash-opening {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ------------------------------ side panel ------------------------------- */
+
+.dash-side {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: calc(100% - 320px);
+  border-left: 1px solid var(--dec-line);
+  background: var(--dec-card);
+}
+
+.dash-panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  z-index: 2;
+  width: 8px;
+  cursor: col-resize;
+  outline: none;
+}
+
+.dash-panel-resizer:hover,
+.dash-panel-resizer:focus-visible {
+  background: linear-gradient(to right, transparent 3px, var(--color-chrome-accent) 3px, var(--color-chrome-accent) 5px, transparent 5px);
+}
+
+/* A narrow window puts the panel in a sheet under the page; its top edge sets its height. */
+@media (max-width: 47.99rem) {
+  .dash-body {
+    flex-direction: column;
+  }
+
+  .dash-main {
+    min-height: 0;
+  }
+
+  .dash-side[data-sheet] {
+    width: 100%;
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--dec-line);
+  }
+}
+
+.dash-sheet-resizer {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  height: 8px;
+  justify-content: center;
+  cursor: row-resize;
+  outline: none;
+  touch-action: none;
+}
+
+.dash-sheet-resizer:hover,
+.dash-sheet-resizer:focus-visible {
+  background: linear-gradient(to bottom, transparent 3px, var(--color-chrome-accent) 3px, var(--color-chrome-accent) 5px, transparent 5px);
+}
+
+/* On touch the edge is hard to hit: a pill marks it and a taller target sits around it. */
+.dash-sheet-grab {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .dash-sheet-resizer {
+    top: -20px;
+    height: 40px;
+    align-items: center;
+    background: none;
+  }
+
+  .dash-sheet-grab {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--dec-line);
+  }
+}
+
+/* ------------------------------- comments -------------------------------- */
+
+.dash-comment-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+html[data-dash-comment-layer] #dash-root,
+html[data-dash-comment-layer] #dash-root * {
+  cursor: var(--dash-comment-cursor, crosshair) !important;
+}
+
+/* The marks being drawn fill the window as the pins do; their box is cut to the page's scroller. */
+.dash-annotate-marks {
+  position: absolute;
+  inset: 0;
+}
+
+/* The annotation toolbar's seat: the page's scroller, the toolbar at its bottom centre. */
+.dash-annotate-seat {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.dash-annotate-bar {
+  position: absolute;
+  right: 10px;
+  bottom: 16px;
+  left: 10px;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+[data-dash-comment-hover] {
+  outline: 1.5px dashed #3b63fb !important;
+  outline-offset: 2px;
+}
+
+[data-dash-comment-picked] {
+  outline: 2px solid #3b63fb !important;
+  outline-offset: 2px;
+}
+
+[data-source-item]:not(:hover, :has(:focus-visible)) [data-source-meta]:not([data-calculation]) {
+  display: none;
+}
+
+[data-source-item]:not(:hover, :has(:focus-visible)) [data-source-fix] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-source-item]:not([data-fix]):is(:hover, :has(:focus-visible)) [data-source-meta]:not([data-calculation]) + [data-source-end] {
+  display: none;
+}
+
+[data-source-item][data-fix]:is(:hover, :has(:focus-visible)) [data-source-end] {
+  visibility: hidden;
+  margin-left: 44px;
+}
+
+@media (pointer: coarse), (hover: none) {
+  [data-source-item]:hover:not(:has(:focus-visible)) [data-source-meta]:not([data-calculation]) {
+    display: none;
+  }
+
+  [data-source-item]:not([data-fix]):hover:not(:has(:focus-visible)) [data-source-meta]:not([data-calculation]) + [data-source-end] {
+    display: flex;
+  }
+
+  [data-source-item][data-fix] [data-source-end] {
+    visibility: hidden;
+    margin-left: 44px;
+  }
+
+  [data-source-item][data-fix] [data-source-fix] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+[data-source-group] + [data-source-group],
+[data-source-group] + [data-source-item],
+[data-source-item] + [data-source-group] {
+  margin-top: 14px;
+}
+
+[data-source-group] + [data-source-group]::before,
+[data-source-group] + [data-source-item]::before,
+[data-source-item] + [data-source-group]::before {
+  content: '';
+  position: absolute;
+  inset: -8px 10px auto 8px;
+  border-top: 1px solid var(--color-line);
+}
+
+#dash-root[data-card-opening] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#dash-root[data-card-path] > :not([data-card-path], [data-card-focus], style),
+#dash-root [data-card-path] > :not([data-card-path], [data-card-focus], style) {
+  display: none !important;
+}
+
+#dash-root [data-card-path] {
+  display: contents !important;
+}
+
+#dash-root [data-card-focus] {
+  grid-column: 1 / -1;
+  max-width: 100%;
+  margin-inline: auto;
+}
+
+/* Find operates on text ranges. The authored DOM stays intact. */
+.dash-find {
+  position: fixed;
+  inset-block-start: calc(3.5rem + env(safe-area-inset-top));
+  inset-inline-end: 1rem;
+  z-index: 9;
+  max-width: calc(100vw - 2rem);
+}
+.dash-find [role="search"] {
+  width: min(24rem, calc(100vw - 2rem));
+}
+.dash-find input {
+  flex: 1;
+  min-width: 0;
+}
+.dash-find [aria-live] {
+  white-space: nowrap;
+  min-width: auto;
+}
+.dash-find [aria-pressed="true"] {
+  color: var(--dec-pressed-fg);
+  background-color: var(--dec-pressed);
+}
+::highlight(open-artifacts-find) { background: #ffde55; color: #171717; }
+::highlight(open-artifacts-find-current) { background: #ff983d; color: #140d08; }
+@media (max-width: 380px) {
+  .dash-find { inset-inline-end: 0.375rem; max-width: calc(100vw - 0.75rem); }
+  .dash-find [role="search"] { width: calc(100vw - 0.75rem); gap: 0; }
+  .dash-find [role="search"] > svg { display: none; }
+}
+@media print { .dash-find { display: none; } }
+
+/* Resolve the base direction of prose per paragraph unless the author set one. */
+:where(#dash-root:not([data-page-direction])) :where(h1, h2, h3, h4, p, figcaption):dir(ltr):where(:not([dir], #dash-root [dir] *, li *, td *, th *)) {
+  unicode-bidi: plaintext;
+}

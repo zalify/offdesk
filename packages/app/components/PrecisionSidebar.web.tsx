@@ -37,12 +37,15 @@ import {
   Moon,
   Palette,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   Settings,
   Shapes,
   SlidersHorizontal,
+  Settings2,
   Sparkles,
+  SquareTerminal,
   Sun,
   Table2,
   Trash2,
@@ -79,17 +82,20 @@ import {
   derivedThreadCount,
   flatThreadList,
   hiddenDoneThreads,
+  formatFoldedDoneToggle,
   resolveThreadOrigins,
   type ThreadListEntry,
   type ThreadForkMap,
 } from "@/lib/threadForks";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
+  DerivedStatusBadge,
   SubtaskGroupRows,
   ThreadOriginIcon,
   ThreadOriginLine,
 } from "./PrecisionThreadLineage.web";
 import { SidebarThreadMetaRow } from "./PrecisionThreadActivity.web";
+import { FeedbackEntryButton } from "./PrecisionFeedback.web";
 import {
   ActionChip,
   Badge,
@@ -211,6 +217,8 @@ export interface PrecisionSidebarProps {
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
 
   onNewChat?: () => void;
+  /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
+  onNewTerminal?: () => void;
   onNewChatInCwd?: (cwd: string) => void;
   onNewTask?: () => void;
   onNewMemo?: () => void;
@@ -238,6 +246,8 @@ export interface PrecisionSidebarProps {
   accent: AccentPreset;
   onSelectAccent?: (accent: AccentPreset) => void;
 }
+
+const NO_HIDDEN_THREADS: ReadonlySet<string> = new Set();
 
 export function PrecisionSidebar({
   tauriDesktop,
@@ -277,6 +287,7 @@ export function PrecisionSidebar({
   onNewAgent,
   onArchiveAgent,
   onNewChat,
+  onNewTerminal,
   onNewChatInCwd,
   onNewTask,
   onNewMemo,
@@ -431,11 +442,15 @@ export function PrecisionSidebar({
     () => new Map((allThreads ?? regularThreads).map((t) => [t.id, cleanConversationTitle(t.title)] as const)),
     [allThreads, regularThreads],
   );
-  // Done side chats and subtasks drop out of the list, unless one is the one open
-  const hiddenThreadIds = useMemo(
-    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThread?.id),
-    [threadForks, activeThread?.id],
+  // Done side chats and subtasks drop out of the list, unless one is the one open; a
+  // subtask that just finished stays a while, and the 已收起 row brings them all back
+  const foldedDoneThreadIds = useMemo(
+    () => hiddenDoneThreads(threadForks ?? EMPTY_THREAD_FORKS, activeThread?.id, nowMs),
+    [threadForks, activeThread?.id, nowMs],
   );
+  const foldedDoneThreadsShown = useOdkUiStore((s) => s.foldedDoneThreadsShown);
+  const setFoldedDoneThreadsShown = useOdkUiStore((s) => s.setFoldedDoneThreadsShown);
+  const hiddenThreadIds = foldedDoneThreadsShown ? NO_HIDDEN_THREADS : foldedDoneThreadIds;
   const flatThreadEntries = useMemo(
     () => flatThreadList(orderedFlatThreads, threadOrigins, hiddenThreadIds),
     [orderedFlatThreads, threadOrigins, hiddenThreadIds],
@@ -602,6 +617,8 @@ export function PrecisionSidebar({
               <Badge variant="warning" className="shrink-0" data-testid="precision-side-chat-needs-you">
                 {isZh ? "等你" : "You"}
               </Badge>
+            ) : sideChat?.state === "done" ? (
+              <DerivedStatusBadge status="done" isZh={isZh} />
             ) : ageLabel ? (
               <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
                 {ageLabel}
@@ -1067,6 +1084,18 @@ export function PrecisionSidebar({
                       <MenuShortcut>⌘N</MenuShortcut>
                     </MenuItem>
                   ) : null}
+                  {onNewTerminal ? (
+                    <MenuItem
+                      data-testid="precision-create-menu-terminal"
+                      onClick={() => {
+                        onNewTerminal();
+                        onSelectNav("chat");
+                      }}
+                    >
+                      <SquareTerminal size={14} />
+                      <span>{isZh ? "新建终端" : "New Terminal"}</span>
+                    </MenuItem>
+                  ) : null}
                   {onNewTask ? (
                     <MenuItem
                       data-testid="precision-create-menu-task"
@@ -1194,14 +1223,14 @@ export function PrecisionSidebar({
                 data-testid="precision-pixel-office-nav"
                 onClick={onOpenPixelOffice}
                 leading={
-                  <Sparkles
+                  <Settings2
                     size={14}
                     strokeWidth={1.85}
-                    className="shrink-0 text-brand"
+                    className="shrink-0 text-foreground-muted"
                   />
                 }
               >
-                <span>{isZh ? "智能体团队" : "AI Team"}</span>
+                <span>{isZh ? "管理智能体" : "Manage Agents"}</span>
               </NavRow>
             ) : null}
 
@@ -1576,6 +1605,17 @@ export function PrecisionSidebar({
                   );
                 })
               : renderThreadEntries(flatThreadEntries)}
+            {foldedDoneThreadIds.size > 0 ? (
+              <Button
+                variant="outline"
+                size="xs"
+                className="mx-2 mt-1.5 h-7 justify-center text-[12px] text-foreground-muted"
+                data-testid="precision-folded-done-toggle"
+                onClick={() => setFoldedDoneThreadsShown(!foldedDoneThreadsShown)}
+              >
+                {formatFoldedDoneToggle(foldedDoneThreadIds.size, foldedDoneThreadsShown, isZh)}
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="min-h-0 flex-1" />
@@ -1734,6 +1774,12 @@ export function PrecisionSidebar({
             </Menu>
           ) : null}
 
+          <FeedbackEntryButton
+            isZh={isZh}
+            className="h-[30px] w-[28px] shrink-0 rounded-[7px] border border-transparent text-foreground-muted hover:bg-surface-hover/60 hover:text-foreground"
+            onOpened={() => setAccentMenuOpen(false)}
+          />
+
           <IconButton
             variant="ghost"
             size="icon-xs"
@@ -1819,6 +1865,28 @@ export function PrecisionSidebar({
             </>
           ) : (
             <>
+              <FloatingMenuItem
+                data-testid="precision-context-pin-thread"
+                onClick={() => {
+                  const target = contextMenu.record;
+                  setContextMenu(null);
+                  useOdkUiStore.getState().togglePinThread(target.id);
+                }}
+              >
+                <Pin strokeWidth={1.75} />
+                <span>
+                  {useOdkUiStore
+                    .getState()
+                    .pinnedThreadIds.includes(contextMenu.record.id)
+                    ? isZh
+                      ? "取消顶部固定"
+                      : "Unpin from top"
+                    : isZh
+                      ? "固定到顶部栏"
+                      : "Pin to top bar"}
+                </span>
+              </FloatingMenuItem>
+
               {onRenameThread ? (
                 <FloatingMenuItem
                   data-testid="precision-context-rename-thread"

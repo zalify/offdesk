@@ -1,0 +1,154 @@
+/* What a previewed version changed: added words underlined, dropped ones struck through, reformatted ones dotted,
+   blocks added or dropped barred, blocks changed or moved outlined, and where a block moved from noted small. */
+
+.doc-version-text {
+  cursor: default;
+  --vh-quiet: var(--doc-muted);
+  --vh-strike: max(1.5px, 0.12em);
+}
+
+.doc-version-text :is(ins.vh-ins, del.vh-del, .vh-fmt) {
+  color: inherit;
+  border-radius: 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  text-decoration-thickness: var(--vh-strike);
+  text-decoration-skip-ink: none;
+}
+
+.doc-version-text ins.vh-ins {
+  background: var(--doc-ins-bg);
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-color: var(--doc-ins);
+  text-underline-offset: 0.32em;
+}
+
+.doc-version-text del.vh-del {
+  background: var(--doc-del-bg);
+  text-decoration-line: line-through;
+  text-decoration-color: var(--doc-del);
+}
+
+.doc-version-text .vh-fmt {
+  background: transparent;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--vh-quiet);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.3em;
+}
+
+/* A table's change is put on the wrapper it scrolls in (tables/view.ts), and drawn on the table itself. */
+.doc-version-text .vh-block-ins:not(:where(.tableWrapper)),
+.doc-version-text .tableWrapper.vh-block-ins > table {
+  box-shadow: -3px 0 0 var(--doc-ins);
+  background: var(--doc-ins-bg);
+}
+
+.doc-version-text .vh-block-del:not(:where(.tableWrapper)),
+.doc-version-text .tableWrapper.vh-block-del > table {
+  box-shadow: -3px 0 0 var(--doc-del);
+  background: var(--doc-del-bg);
+  text-decoration-line: line-through;
+  text-decoration-color: var(--doc-del);
+  text-decoration-thickness: var(--vh-strike);
+}
+
+.doc-version-text :is(.vh-block-del, .vh-block-ins) :is(ins.vh-ins, del.vh-del) {
+  background: none;
+}
+
+.doc-version-text :is(.vh-block-chg, .vh-block-move):not(:where(.tableWrapper)),
+.doc-version-text .tableWrapper:is(.vh-block-chg, .vh-block-move) > table {
+  outline: 1px dotted var(--vh-quiet);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.doc-version-text hr:is(.vh-block-ins, .vh-block-del) {
+  box-shadow: none;
+  border-top: 2px solid var(--doc-ins);
+}
+
+.doc-version-text hr.vh-block-del {
+  border-top-color: var(--doc-del);
+}
+
+/* Where a block moved from: "Moved ↓" in small, muted type. */
+.doc-version-text .vh-moved {
+  margin: 0.2em 0;
+  padding: 0 0 0 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--vh-quiet);
+  background: none;
+  box-shadow: none;
+  outline: 0;
+  text-decoration-line: none;
+  list-style: none;
+}
+
+.doc-version-text li.vh-moved::marker {
+  content: none;
+}
+
+.doc-version-text :is(tr, td, th).vh-moved {
+  font-size: inherit;
+  text-decoration-line: line-through;
+}
+
+/* The change the strip is on. */
+.doc-version-text .vh-active:not(:where(.tableWrapper)),
+.doc-version-text .tableWrapper.vh-active > table {
+  outline: 2px solid var(--doc-accent);
+  outline-offset: 2px;
+}
+
+.doc-version-text .vh-block.vh-active:not(:where(.tableWrapper)),
+.doc-version-text .tableWrapper.vh-block.vh-active > table {
+  outline-offset: 6px;
+  border-radius: 6px;
+}
+
+.doc-version-text [data-change-id] {
+  scroll-margin-block: 30vh;
+}
+
+/* A block that says more than its change ("Replaced by the table below"): the words over
+   it, kept clear of its strike-through (an inline-block takes no text decoration from the block). */
+.doc-version-text .vh-block[data-diff-note]:not(.tableWrapper, table, tr, td, th, hr)::before {
+  content: attr(data-diff-note);
+  display: inline-block;
+  margin-bottom: 2px;
+  font-family: var(--doc-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--vh-quiet);
+}
+
+/* A table of contents the version dropped: a card that says so, struck through, in place of its links (under the note of
+   what replaced it, when something did). */
+.doc-version-text .contents-block.contents-gone {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  padding: 10px 14px;
+  border: 2px solid var(--doc-del);
+  border-radius: 8px;
+  background: none;
+  box-shadow: none;
+  text-decoration-line: none;
+}
+
+.doc-version-text .contents-gone .contents-list {
+  padding: 0;
+}
+
+.doc-version-text .contents-gone-label {
+  font-size: 14px;
+  color: var(--vh-quiet);
+  text-decoration-line: line-through;
+  text-decoration-color: var(--doc-del);
+}

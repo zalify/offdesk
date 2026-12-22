@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "offdesk-protocol"
-version = "0.56.3"
+version = "2026.1222.1"
 dependencies = [
  "bytes",
  "dirs 5.0.1",
@@ -3117,11 +3117,12 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "offdesk-secure"
-version = "0.56.3"
+version = "2026.1222.1"
 dependencies = [
  "base64 0.22.1",
  "futures",

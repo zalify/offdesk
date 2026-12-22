@@ -447,8 +447,7 @@ async fn perform_hub_self_upgrade(
         .user_agent(concat!("offdesk-hub/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("http client error: {e}"))?;
-    let target = crate::managed_update::platform_target()?;
-    let asset = format!("offdesk-hub-{target}");
+    let asset = offdesk_protocol::release::asset("offdesk-hub")?;
     // Checked against the release's hashes when they can be found; an
     // install-script hub that can't find them updates as it always has.
     let expected = crate::managed_update::expected_digests(&client, version)
@@ -472,8 +471,7 @@ async fn perform_hub_self_upgrade(
     offdesk_protocol::managed::make_executable(&tmp_bin)
         .map_err(|e| format!("failed to chmod hub binary: {e}"))?;
     offdesk_protocol::managed::strip_quarantine(&tmp_bin);
-    tokio::fs::rename(&tmp_bin, &exe)
-        .await
+    offdesk_protocol::release::replace_binary(&tmp_bin, &exe)
         .map_err(|e| format!("failed to replace hub binary: {e}"))?;
 
     broadcast(
@@ -521,7 +519,15 @@ async fn perform_hub_self_upgrade(
             ])
             .spawn();
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        if with_cloud {
+            offdesk_protocol::service::restart_later(&[offdesk_protocol::service::CLOUD.0, "offdesk-hub"]);
+        } else {
+            offdesk_protocol::service::restart_later(&["offdesk-hub"]);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let _ = with_cloud;
 
     Ok(())
@@ -576,7 +582,7 @@ mod tests {
     fn the_hub_is_behind_only_when_a_newer_release_is_known() {
         assert!(!hub_version(None).update_available);
         assert!(!hub_version(Some(HUB_VERSION.to_string())).update_available);
-        assert!(hub_version(Some("999.0.0".to_string())).update_available);
+        assert!(hub_version(Some("9999.0.0".to_string())).update_available);
     }
 
     #[test]
@@ -592,6 +598,8 @@ mod tests {
     #[test]
     fn validates_semver_and_legacy_threshold() {
         assert_eq!(validate_semver("v0.49.6").unwrap(), "0.49.6");
+        assert_eq!(validate_semver("v2026.1221.0").unwrap(), "2026.1221.0");
+        assert_eq!(validate_semver("2027.105.12").unwrap(), "2027.105.12");
         assert!(validate_semver("0.49.6;whoami").is_err());
         assert!(!supports_native_upgrade(None));
         assert!(!supports_native_upgrade(Some("0.47.0")));

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { I18nProvider, translate } from "@/lib/i18n";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
   createLocalTaskRefStore,
   createMemoryStorage,
@@ -13,6 +14,7 @@ import {
   sortThreadsByMode,
   resolveThreadAgent,
 } from "@/lib/precisionThreadGrouping";
+import { resolveStableActiveThread } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
@@ -22,6 +24,8 @@ import {
   PRECISION_NAV_ITEMS,
   PRECISION_SIDEBAR_WIDTH,
   PRECISION_STAGE_TABS,
+  effectiveStageTab,
+  visibleStageTabs,
   PrecisionDesktopShell,
   createPrecisionShellState,
   formatRelayStatusLabel,
@@ -71,6 +75,22 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
       "files",
       "terminal",
     ]);
+  });
+
+  it("hides Artifacts / Task / Files from the stage tab bar unless a chat link opened them", () => {
+    // Default ("doc") and Canvas aren't offered: the stage shows Profile, or Terminal without one.
+    expect(effectiveStageTab("doc", true)).toBe("agent");
+    expect(effectiveStageTab("doc", false)).toBe("terminal");
+    expect(effectiveStageTab("canvas", true)).toBe("agent");
+    expect(effectiveStageTab("agent", false)).toBe("terminal");
+    expect(effectiveStageTab("files", true)).toBe("files");
+    expect(effectiveStageTab("task", false)).toBe("task");
+
+    expect(visibleStageTabs("agent", true)).toEqual(["agent", "terminal"]);
+    expect(visibleStageTabs("terminal", false)).toEqual(["terminal"]);
+    // A file link or task ref in the chat opens its panel; its tab shows while it's open.
+    expect(visibleStageTabs("files", true)).toEqual(["agent", "files", "terminal"]);
+    expect(visibleStageTabs("task", false)).toEqual(["task", "terminal"]);
   });
 
   it("transitions nav, stage tab, and active thread state cleanly", () => {
@@ -284,12 +304,12 @@ describe("PrecisionDesktopShell SSR rendering", () => {
         children: createElement(PrecisionDesktopShell, {
           taskRefStore: store,
           activeNav: "chat",
-          activeStageTab: "canvas",
+          activeStageTab: "files",
           defaultStageOpen: true,
           renderChat: ({ activeThread }) =>
             createElement("div", { "data-slot": "chat" }, activeThread?.ref ?? "none"),
-          renderCanvas: ({ activeThread }) =>
-            createElement("div", { "data-slot": "canvas" }, activeThread?.title ?? "empty"),
+          renderFiles: ({ activeThread }) =>
+            createElement("div", { "data-slot": "files" }, activeThread?.title ?? "empty"),
         }),
       }),
     );
@@ -307,7 +327,12 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain("Mac Studio · Direct 12ms");
     expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-slot="chat">ODK-1');
-    expect(html).toContain('data-slot="canvas">Wire desktop shell');
+    expect(html).toContain('data-slot="files">Wire desktop shell');
+    // Only Files (opened from a chat link) and Terminal are listed; Artifacts / Task stay hidden.
+    expect(html).toContain('data-testid="precision-stage-tab-files"');
+    expect(html).toContain('data-testid="precision-stage-tab-terminal"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-doc"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-task"');
     expect(html).toContain('data-testid="precision-stage-collapse"');
 
     const collapsedHtml = renderToStaticMarkup(
@@ -382,6 +407,28 @@ describe("matchPrecisionGlobalShortcut", () => {
     expect(matchPrecisionGlobalShortcut(keyEvt("t", { metaKey: true }))).toBe(
       "new-task",
     );
+  });
+
+  it("opens search with Cmd+F / Ctrl+F, but leaves Ctrl+F to a terminal", () => {
+    expect(matchPrecisionGlobalShortcut(keyEvt("f", { metaKey: true }))).toBe(
+      "command-palette",
+    );
+    expect(matchPrecisionGlobalShortcut(keyEvt("F", { ctrlKey: true }))).toBe(
+      "command-palette",
+    );
+    const terminalTarget = {
+      classList: { contains: (cls: string) => cls === "xterm-helper-textarea" },
+    } as unknown as EventTarget;
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("f", { ctrlKey: true, target: terminalTarget })),
+    ).toBeNull();
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("f", { metaKey: true, target: terminalTarget })),
+    ).toBe("command-palette");
+    // Cmd+Shift+F is left alone
+    expect(
+      matchPrecisionGlobalShortcut(keyEvt("f", { metaKey: true, shiftKey: true })),
+    ).toBeNull();
   });
 
   it("matches Ctrl+N and Ctrl+T outside terminal surfaces, but yields inside terminals", () => {
@@ -823,7 +870,112 @@ describe("resolveScopedActiveThread", () => {
     );
 
     expect(html).toContain('data-testid="precision-agents-list"');
+    expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-testid="direct-ws-bot-alex"');
     expect(html).not.toContain('data-testid="agents-workbench-roster"');
+  });
+
+  it("falls back to Agent Workspace screen on Bots nav when the selected Agent has no threads yet", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          agents: [alexAgent],
+          renderAgentWorkspace: ({ agent }) =>
+            createElement("div", { "data-testid": `direct-ws-${agent.id}` }, agent.name),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="direct-ws-bot-alex"');
+    expect(html).not.toContain('data-testid="precision-chat-split"');
+  });
+
+  it("resolveStableActiveThread holds lastResolvedThread instead of jumping to threads[0] on transient absence", () => {
+    // User is viewing alexThread; a transient sync frame drops alexThread from threads
+    const held = resolveStableActiveThread({
+      threads: [webmuxThread],
+      activeThreadId: alexThread.id,
+      lastResolvedThread: alexThread,
+    });
+    expect(held?.id).toBe(alexThread.id);
+
+    // Once user explicitly switches to webmuxThread, it switches immediately
+    const switched = resolveStableActiveThread({
+      threads: [webmuxThread, alexThread],
+      activeThreadId: webmuxThread.id,
+      lastResolvedThread: alexThread,
+    });
+    expect(switched?.id).toBe(webmuxThread.id);
+
+    // If activeThreadId is cleared (e.g. after deleting the thread), falls back to threads[0]
+    const fallback = resolveStableActiveThread({
+      threads: [webmuxThread],
+      activeThreadId: null,
+      lastResolvedThread: alexThread,
+    });
+    expect(fallback?.id).toBe(webmuxThread.id);
+  });
+
+  it("renders top Pinned Sessions bar only when pinnedThreadIds has matching threads", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-webmux",
+      title: "webmux 开发 · New chat",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-alex",
+      title: "Alex · Audit",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+
+    useOdkUiStore.getState().resetUiStore();
+    const emptyHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          agents: [alexAgent],
+        }),
+      }),
+    );
+    expect(emptyHtml).not.toContain('data-testid="precision-pinned-threads-bar"');
+
+    useOdkUiStore.getState().togglePinThread("term-webmux");
+    useOdkUiStore.getState().togglePinThread("term-alex");
+    expect(useOdkUiStore.getState().pinnedThreadIds).toEqual([
+      "term-webmux",
+      "term-alex",
+    ]);
+    const pinnedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          agents: [alexAgent],
+          pinnedThreadIds: useOdkUiStore.getState().pinnedThreadIds,
+        }),
+      }),
+    );
+    expect(pinnedHtml).toContain('data-testid="precision-pinned-threads-bar"');
+    expect(pinnedHtml).toContain('data-testid="pinned-thread-tab-term-webmux"');
+    expect(pinnedHtml).toContain('data-testid="pinned-thread-tab-term-alex"');
+    expect(pinnedHtml).toContain('data-testid="pinned-thread-unpin-term-alex"');
+    useOdkUiStore.getState().unpinThread("term-webmux");
+    expect(useOdkUiStore.getState().pinnedThreadIds).toEqual(["term-alex"]);
+    useOdkUiStore.getState().resetUiStore();
   });
 });

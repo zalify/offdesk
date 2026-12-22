@@ -5,13 +5,18 @@ import {
   Globe,
   Laptop,
   Lock,
+  MessageSquare,
   Plug,
+  Plus,
   SquareTerminal,
+  X,
 } from "lucide-react";
 import type { AgentBrowserInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   Badge,
   Button,
+  IconButton,
+  Input,
   MachineModelUsagePanel,
   NoticeBanner,
   SegmentedControl,
@@ -24,8 +29,14 @@ import {
   StatusDot,
 } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
-import { browserControlledBy } from "@/lib/agentBrowserOverlay";
-import { controlAgentBrowser, destroyTerminal, getDeviceId } from "@/lib/api";
+import {
+  browserIsPrivate,
+  browserLabel,
+  browserNeedsPerson,
+} from "@/lib/agentBrowserOverlay";
+import { destroyTerminal, getDeviceId } from "@/lib/api";
+import { useAgentBrowserTabs } from "@/lib/useAgentBrowserTabs";
+import { AgentBrowserPane } from "./AgentBrowserPane.web";
 import {
   formatBytes,
   groupComputerTerminals,
@@ -453,137 +464,198 @@ function ComputerBrowsers({
   isZh: boolean;
   onOpenThread: (threadId: string) => void;
 }) {
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [rememberedId, setRememberedId] = useState<string | null>(null);
   const deviceId = getDeviceId() || null;
   const openerById = useMemo(
     () => new Map(rowsByTerminal.map((row) => [row.terminal.id, row])),
     [rowsByTerminal],
   );
+  const browserList = useMemo(() => [...browsers], [browsers]);
+  const {
+    selectedBrowserId,
+    selected,
+    showForm,
+    setAdding,
+    address,
+    setAddress,
+    opening,
+    error,
+    setError,
+    closingIds,
+    submit,
+    closeTab,
+  } = useAgentBrowserTabs({
+    machineId,
+    browsers: browserList,
+    rememberedId,
+    deviceId,
+    onSelect: setRememberedId,
+  });
 
-  if (browsers.length === 0) {
-    return (
-      <EmptyState
-        text={isZh ? "没有浏览器标签" : "No browser tabs"}
-        hint={
-          isZh
-            ? "智能体用 offdesk browser 打开网页后会出现在这里"
-            : "Pages an agent opens with offdesk browser show up here"
-        }
-      />
-    );
-  }
-
-  const control = async (browserId: string, action: "take" | "release") => {
-    setBusyId(browserId);
-    setError(null);
-    try {
-      await controlAgentBrowser(machineId, browserId, {
-        action,
-        ...(action === "take" && deviceId ? { device_id: deviceId } : {}),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const selectedOpener = selected?.opener_terminal_id
+    ? openerById.get(selected.opener_terminal_id)
+    : undefined;
 
   return (
-    <div className="@container min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
-      <div className="mx-auto flex max-w-[860px] flex-col gap-2">
-        {error ? (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
+      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-background-secondary px-3 py-1.5">
+        {browserList.map((browser) => {
+          const active = browser.id === selectedBrowserId && !showForm;
+          const opener = browser.opener_terminal_id
+            ? openerById.get(browser.opener_terminal_id)
+            : undefined;
+          const needsYou = browserNeedsPerson(browser);
+          const closing = closingIds.has(browser.id);
+          return (
+            <div
+              key={browser.id}
+              data-testid={`computer-browser-${browser.id}`}
+              className={cn(
+                "flex max-w-[260px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                active
+                  ? "border-border-outline bg-surface text-foreground shadow-xs"
+                  : "border-transparent bg-transparent text-foreground-muted hover:bg-surface/60 hover:text-foreground",
+              )}
+            >
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setAdding(false);
+                  setRememberedId(browser.id);
+                }}
+                className="h-5 min-w-0 flex-1 justify-start gap-1.5 px-1 text-xs font-medium"
+              >
+                {needsYou ? (
+                  <StatusDot tone="err" size="xs" />
+                ) : browserIsPrivate(browser) ? (
+                  <Lock size={11} className="shrink-0 opacity-75" />
+                ) : (
+                  <Globe size={11} className="shrink-0 opacity-70" />
+                )}
+                <span className="truncate">{browserLabel(browser)}</span>
+                {opener ? (
+                  <span className="hidden shrink-0 text-[10.5px] text-foreground-muted sm:inline">
+                    · {opener.name}
+                  </span>
+                ) : null}
+              </Button>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                disabled={closing}
+                aria-label={isZh ? "关闭标签页" : "Close tab"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void closeTab(browser);
+                }}
+                className="h-4 w-4 shrink-0 text-foreground-muted hover:text-foreground"
+              >
+                <X size={11} />
+              </IconButton>
+            </div>
+          );
+        })}
+
+        <Button
+          variant="ghost"
+          size="xs"
+          data-testid="computer-browser-new-tab"
+          onClick={() => {
+            setError(null);
+            setAdding((v) => !v);
+          }}
+          className="shrink-0 gap-1"
+        >
+          <Plus size={12} />
+          <span>{isZh ? "打开网页" : "Open URL"}</span>
+        </Button>
+
+        {selectedOpener?.threadId ? (
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onOpenThread(selectedOpener.threadId!)}
+            className="ml-auto shrink-0 gap-1"
+          >
+            <MessageSquare size={12} />
+            <span>
+              {isZh ? `回到 ${selectedOpener.name}` : `Chat · ${selectedOpener.name}`}
+            </span>
+          </Button>
+        ) : null}
+      </div>
+
+      {error ? (
+        <div className="shrink-0 px-3 pt-2">
           <NoticeBanner
             tone="danger"
             data-testid="computer-browser-error-banner"
             title={isZh ? "操作失败" : "That didn't work"}
             description={error}
           />
-        ) : null}
-        {browsers.map((browser) => {
-          const opener = browser.opener_terminal_id
-            ? openerById.get(browser.opener_terminal_id)
-            : undefined;
-          const mine = browserControlledBy(browser, deviceId);
-          const human = browser.controller === "human";
-          let host = browser.url;
-          try {
-            host = new URL(browser.url).host || browser.url;
-          } catch {
-            // keep the raw url
-          }
-          return (
-            <div
-              key={browser.id}
-              data-testid={`computer-browser-${browser.id}`}
-              className="flex flex-col gap-2 rounded-xl border border-border-outline bg-surface px-3 py-2.5 @md:flex-row @md:items-center"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  {browser.private ? (
-                    <Lock size={12} strokeWidth={1.9} className="shrink-0 text-foreground-muted" />
-                  ) : null}
-                  <span className="truncate text-[13px] font-medium">
-                    {browser.title?.trim() || host}
-                  </span>
-                  <Badge variant={human ? "brand" : "neutral"} size="sm" className="shrink-0">
-                    {mine
-                      ? isZh
-                        ? "你在操作"
-                        : "You're driving"
-                      : human
-                        ? isZh
-                          ? "有人在操作"
-                          : "A person is driving"
-                        : isZh
-                          ? "智能体在操作"
-                          : "Agent is driving"}
-                  </Badge>
-                  {browser.handoff ? (
-                    <Badge variant="danger" size="sm" className="shrink-0">
-                      {isZh ? "在等你帮忙" : "Needs you"}
-                    </Badge>
-                  ) : null}
-                </div>
-                <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[11.5px] text-foreground-muted">
-                  <span className="truncate font-mono">{host}</span>
-                  {opener ? (
-                    <span className="shrink-0">
-                      {isZh ? `由 ${opener.name} 打开` : `Opened by ${opener.name}`}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {opener?.threadId ? (
-                  <Button variant="outline" size="xs" onClick={() => onOpenThread(opener.threadId!)}>
-                    {isZh ? "打开对话" : "Open chat"}
-                  </Button>
-                ) : null}
-                {mine ? (
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={busyId === browser.id}
-                    onClick={() => void control(browser.id, "release")}
-                  >
-                    {isZh ? "交还" : "Hand back"}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={busyId === browser.id || !deviceId}
-                    onClick={() => void control(browser.id, "take")}
-                  >
-                    {isZh ? "接管" : "Take over"}
-                  </Button>
-                )}
-              </div>
+        </div>
+      ) : null}
+
+      {showForm ? (
+        <form
+          onSubmit={submit}
+          className="mx-auto flex w-full max-w-[520px] flex-1 flex-col items-center justify-center gap-4 p-6"
+        >
+          <div className="flex flex-col items-center gap-1 text-center">
+            <Globe size={28} className="text-brand" />
+            <div className="text-sm font-semibold">
+              {browsers.length === 0
+                ? isZh
+                  ? "当前没有打开的浏览器标签"
+                  : "No browser tabs open"
+                : isZh
+                  ? "打开新网页"
+                  : "Open a new page"}
             </div>
-          );
-        })}
-      </div>
+            <div className="text-xs text-foreground-muted">
+              {isZh
+                ? "智能体用 offdesk browser 打开网页后会实时出现在这里，你也可以手动输入网址打开"
+                : "Pages opened by an agent appear here live, or enter any URL below"}
+            </div>
+          </div>
+          <div className="flex w-full items-center gap-2">
+            <Input
+              value={address}
+              onChange={(e) => {
+                setAddress(e.target.value);
+                setError(null);
+              }}
+              placeholder="https://example.com"
+              className="flex-1 font-mono text-xs"
+              data-testid="computer-browser-url-input"
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={opening}
+              data-testid="computer-browser-url-submit"
+            >
+              {opening ? (isZh ? "打开中…" : "Opening…") : isZh ? "打开" : "Open"}
+            </Button>
+            {browsers.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setAdding(false)}
+              >
+                {isZh ? "取消" : "Cancel"}
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      ) : selected ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <AgentBrowserPane key={selected.id} browser={selected} visible />
+        </div>
+      ) : null}
     </div>
   );
 }

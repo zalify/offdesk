@@ -137,6 +137,14 @@ async fn list_runs(
         query.machine.as_deref(),
         LIST_LIMIT,
     )
+    .and_then(|rows| {
+        // The runs subtasks came from, so they still nest after their parent ended
+        if query.active {
+            Ok(rows)
+        } else {
+            agent_runs::with_ancestors(&db, &auth_user.user_id, rows)
+        }
+    })
     .map_err(internal)?;
     let reachable = reachable_machines(&db, &auth_user).map_err(internal)?;
     let level = auth_user.access.as_ref().map(|access| access.content);

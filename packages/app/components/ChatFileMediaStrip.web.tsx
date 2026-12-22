@@ -94,9 +94,10 @@ function MediaThumb({
 }
 
 /**
- * Thumbnails of the local images and videos a chat message names, read from
- * the machine through the Hub (the same `fs/read` the file preview uses);
- * one opens the attachment preview at full size.
+ * Thumbnails of the images a user attached to their message, read from the
+ * machine through the Hub (the same `fs/read` the file preview uses); one
+ * opens the attachment preview at full size. Files an agent reply names are
+ * plain links, not thumbnails (OFF-195).
  */
 export function ChatFileMediaStrip({
   items,

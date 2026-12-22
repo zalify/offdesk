@@ -611,7 +611,7 @@ export function MachineModelUsagePanel({
               <div className="text-xs text-rose-600 dark:text-rose-400">
                 {upgradeState.message === HUB_REMOTE_UPGRADE_UNSUPPORTED
                   ? isZh
-                    ? "当前 Hub 版本低于 v0.49.6，暂不支持远程升级节点。请先在 Hub 宿主机升级 Offdesk.app 或运行 curl -fsSL https://offdesk.dev/install | sh。"
+                    ? "当前 Hub 版本低于 v0.49.6，暂不支持远程升级节点。请先在 Hub 宿主机升级 Offdesk.app 或运行 curl -fsSL https://offdesk.so/install | sh。"
                     : "Current Hub is older than v0.49.6 and does not support remote node upgrades. Update Hub locally first."
                   : isZh
                     ? `升级失败：${upgradeState.message || "请稍后重试"}`

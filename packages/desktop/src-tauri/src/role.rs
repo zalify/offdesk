@@ -3,7 +3,7 @@
 //! The app does not run the hub itself. It runs the bundled `offdesk-hub
 //! service install`, which installs the hub and the node as login services,
 //! registers this machine, and mints the sign-in link — exactly what
-//! `curl offdesk.dev/install | sh` does, from binaries that ship inside the
+//! `curl offdesk.so/install | sh` does, from binaries that ship inside the
 //! app. Quitting the app changes nothing: the services are launchd's (or
 //! systemd's), and `offdesk-hub link` in a terminal prints the same link.
 //!
@@ -187,7 +187,7 @@ fn run(mut command: Command, what: &str) -> Result<String, String> {
     if stderr.contains("unexpected argument '--json'") {
         return Err(
             "the offdesk-hub on this machine is older than this app and cannot answer it; \
-             update it (curl -fsSL https://offdesk.dev/install | sh) or use the bundled app"
+             update it (curl -fsSL https://offdesk.so/install | sh) or use the bundled app"
                 .into(),
         );
     }

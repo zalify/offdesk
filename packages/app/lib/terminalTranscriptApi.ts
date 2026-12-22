@@ -58,6 +58,8 @@ export interface TerminalSessionViewResponse {
   queued_prompts: QueuedPromptInfo[];
   activity: SessionViewActivity;
   revision_ms: number;
+  /** The person's messages can be recalled (撤回) here; absent on older Hubs. */
+  can_rewind?: boolean;
 }
 
 export interface GetTerminalTranscriptOptions {
@@ -163,7 +165,11 @@ export async function getTerminalSessionView(
       });
 
   if (res.status === 404) {
-    sessionViewUnsupportedBases.add(baseKey);
+    // An older Hub has no such route (an empty 404). A Hub that has it says why,
+    // e.g. "Machine not found or offline" for one terminal: that must not turn
+    // the session view off for every other terminal.
+    const body = await res.text().catch(() => "");
+    if (!body.trim()) sessionViewUnsupportedBases.add(baseKey);
     return null;
   }
   if (!res.ok) {

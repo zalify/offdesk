@@ -318,6 +318,7 @@ impl MachineManager {
         if let Some(uid) = user_id.as_deref() {
             sync_work_item_progress(&db, uid, terminal_id, &signal);
         }
+        let mut todo_changed = Vec::new();
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
             let latest = agent_runs::latest_for_terminal(&db, terminal_id)?;
             let (run, opened) = match latest.clone().filter(|run| run.ended_at.is_none()) {
@@ -427,6 +428,14 @@ impl MachineManager {
                     )?;
                     let reported =
                         agent_runs::set_report(&db, &run.id, kind, &text, link.as_deref())?;
+                    // A local task handed to this run keeps up with it (Cloud tasks do on Cloud)
+                    if let Some(uid) = user_id.as_deref() {
+                        match crate::todo_runs::on_report(&db, uid, run.external_ref.as_deref(), kind, &text) {
+                            Ok(Some(todo)) => todo_changed.push(todo),
+                            Ok(None) => {}
+                            Err(error) => tracing::warn!(run_id = %run.id, "could not update the run's todo: {error}"),
+                        }
+                    }
                     match kind {
                         // It stopped and needs help: it waits for instructions
                         AgentReportKind::Blocked => {
@@ -447,6 +456,9 @@ impl MachineManager {
         })();
         self.announce_runs(user_id.clone(), &db, result, terminal_id);
         if let Some(uid) = user_id.as_deref() {
+            for todo in todo_changed {
+                self.publish_todo_updated(uid, todo);
+            }
             if queue_dispatch {
                 self.try_dispatch_next_queued_prompt(uid, machine_id, terminal_id)
                     .await;
@@ -1088,6 +1100,11 @@ impl MachineManager {
             agent_runs::mark_manager(&db, &row.id)?;
         }
         agent_runs::insert_event(&db, &row.id, "start", &summary)?;
+        match crate::todo_runs::on_started(&db, user_id, row.external_ref.as_deref()) {
+            Ok(Some(todo)) => self.publish_todo_updated(user_id, todo),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(run_id = %row.id, "could not update the run's todo: {error}"),
+        }
         let info = agent_runs::to_info(&db, &row)?;
         self.send_event(
             Some(user_id.to_string()),
@@ -1339,13 +1356,15 @@ impl MachineManager {
         self.announce_runs(user_id, &db, result, machine_id);
     }
 
-    /// Open runs and those ended in the last day, for the bootstrap snapshot.
+    /// Open runs and those ended in the last day, with the runs they came from, for the
+    /// bootstrap snapshot.
     pub(super) fn runs_for_snapshot(&self, user_id: &str) -> Vec<offdesk_protocol::AgentRunInfo> {
         let Ok(db) = self.db.get() else {
             return Vec::new();
         };
         let since = crate::db::now_ms() - RECENT_RUNS_MS;
         agent_runs::list_for_user(&db, user_id, since, None, SNAPSHOT_RUN_LIMIT)
+            .and_then(|rows| agent_runs::with_ancestors(&db, user_id, rows))
             .and_then(|rows| {
                 rows.iter()
                     .map(|row| agent_runs::to_info(&db, row))
@@ -1509,7 +1528,10 @@ fn sync_work_item_progress(db: &rusqlite::Connection, user_id: &str, terminal_id
             None,
             "progress",
         ),
-        AgentSignal::Report { kind, text, link } if !matches!(kind, AgentReportKind::Other) => {
+        // A check's text is checklist item numbers, not words for the log
+        AgentSignal::Report { kind, text, link }
+            if !matches!(kind, AgentReportKind::Other | AgentReportKind::Check) =>
+        {
             (text.clone(), link.as_deref(), kind.as_str())
         }
         _ => return,

@@ -441,6 +441,12 @@ mod tests {
         // The hub already moved the copy past what the app ships.
         assert!(!should_seed(Some("0.56.1"), Some("0.57.0"), true));
         assert!(!should_seed(Some("0.57.0"), Some("0.57.0"), true));
+        // Date versions (docs/releasing.md): an app bundling a 2026.x Hub
+        // seeds over a 0.x copy, and a copy the Hub already moved to a later
+        // date stays.
+        assert!(should_seed(Some("2026.1221.0"), Some("0.56.7"), true));
+        assert!(!should_seed(Some("0.56.7"), Some("2026.1221.0"), true));
+        assert!(!should_seed(Some("2026.1221.0"), Some("2027.105.0"), true));
         // A copy that won't say its version is replaced by one that does.
         assert!(should_seed(Some("0.57.0"), None, true));
         // A bundled binary that won't say: only into an empty slot.

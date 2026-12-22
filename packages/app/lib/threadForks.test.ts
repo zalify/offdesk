@@ -10,6 +10,7 @@ import {
   formatSubtaskGroupTitle,
   formatThreadOriginKind,
   hiddenDoneThreads,
+  DONE_SUBTASK_LINGER_MS,
   mergeRunChildren,
   mergeSideChats,
   openSideChatCount,
@@ -195,6 +196,16 @@ describe("hiddenDoneThreads", () => {
     expect([...hiddenDoneThreads(links, "other")]).toEqual(["b"]);
     expect(hiddenDoneThreads(links, "b").size).toBe(0);
   });
+
+  it("keeps a subtask another agent started listed for a while after its run ends", () => {
+    const ended = 1_000_000;
+    const links = new Map<string, ThreadForkLink>([
+      ["w", { parentId: "lead", kind: "branch", state: "done", fromRun: true, runStatus: "done", endedAt: ended }],
+      ["side", { parentId: "lead", kind: "branch", state: "done" }],
+    ]);
+    expect([...hiddenDoneThreads(links, null, ended + 60_000)]).toEqual(["side"]);
+    expect([...hiddenDoneThreads(links, null, ended + DONE_SUBTASK_LINGER_MS)]).toEqual(["w", "side"]);
+  });
 });
 
 describe("derived conversations", () => {
@@ -260,7 +271,7 @@ describe("mergeRunChildren", () => {
     expect(merged.get("t-w1")).toEqual({
       parentId: "t-lead", at: 5, kind: "branch", state: "active", fromRun: true, runStatus: "working",
     });
-    expect(merged.get("t-w2")?.state).toBe("done");
+    expect(merged.get("t-w2")).toMatchObject({ state: "done", endedAt: 9 });
     expect(merged.has("t-o")).toBe(false);
     expect(merged.has("t-lead")).toBe(false);
   });

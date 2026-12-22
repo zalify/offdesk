@@ -365,6 +365,15 @@
   margin: 0 0 6px;
 }
 
+/* @mentions in task comments (OFF-198) */
+.coss-comment-prose .odk-mention {
+  border-radius: 4px;
+  padding: 0 3px;
+  font-weight: 600;
+  color: var(--color-brand, #4f46e5);
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.1);
+}
+
 @keyframes coss-thinking-pulse {
   0%,
   80%,

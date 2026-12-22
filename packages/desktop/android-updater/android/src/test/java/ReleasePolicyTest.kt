@@ -107,6 +107,76 @@ class ReleasePolicyTest {
     }
 
     @Test
+    fun readsMobileReleasesAndTheirAppCopies() {
+        val tagged = { tag: String, version: String ->
+            release(version, "arm64-v8a").also { json ->
+                json.put("tag_name", tag)
+                val asset = json.getJSONArray("assets").getJSONObject(0)
+                asset.put(
+                    "browser_download_url",
+                    "https://github.com/zalify/offdesk/releases/download/$tag/${asset.getString("name")}",
+                )
+            }
+        }
+        // After the desktop and mobile lines split: a desktop-v release holds
+        // no APK, so it never counts, however high.
+        val desktop =
+            JSONObject()
+                .put("tag_name", "desktop-v0.59.0")
+                .put("draft", false)
+                .put("prerelease", false)
+                .put("assets", JSONArray().put(JSONObject().put("name", "latest.json")))
+        val picked =
+            select(
+                tagged("shell-v0.57.1", "0.57.1"),
+                desktop,
+                tagged("app-v0.57.2", "0.57.2"),
+                tagged("mobile-v0.57.2", "0.57.2"),
+                current = "0.57.1",
+            )
+        assertEquals("0.57.2", picked?.version)
+        assertNull(select(desktop, current = "0.57.1"))
+        val mobile = select(tagged("mobile-v0.57.3", "0.57.3"), current = "0.57.2")
+        assertEquals(
+            "https://github.com/zalify/offdesk/releases/download/mobile-v0.57.3/offdesk-0.57.3-arm64-v8a.apk",
+            mobile?.url,
+        )
+        // An APK of another version than the tag says is not this release's.
+        assertNull(select(tagged("mobile-v0.57.4", "0.57.3"), current = "0.57.2"))
+    }
+
+    @Test
+    fun dateVersionsAreNewerThanEvery0xReleaseAndSortByDate() {
+        val tagged = { tag: String, version: String ->
+            release(version, "arm64-v8a").also { json ->
+                json.put("tag_name", tag)
+                val asset = json.getJSONArray("assets").getJSONObject(0)
+                asset.put(
+                    "browser_download_url",
+                    "https://github.com/zalify/offdesk/releases/download/$tag/${asset.getString("name")}",
+                )
+            }
+        }
+        // An app on 0.57.1 takes the first date release, here through its app-v copy.
+        assertEquals(
+            "2026.1221.0",
+            select(tagged("app-v2026.1221.0", "2026.1221.0"), current = "0.57.1")?.version,
+        )
+        assertTrue(ReleasePolicy.compare("2026.1221.0", "0.57.1") > 0)
+        assertTrue(ReleasePolicy.compare("2026.1221.1", "2026.1221.0") > 0)
+        assertTrue(ReleasePolicy.compare("2027.105.0", "2026.1231.9") > 0)
+        val picked =
+            select(
+                tagged("mobile-v2026.1231.4", "2026.1231.4"),
+                tagged("mobile-v2027.105.0", "2027.105.0"),
+                tagged("mobile-v2026.1221.1", "2026.1221.1"),
+                current = "2026.1221.1",
+            )
+        assertEquals("2027.105.0", picked?.version)
+        assertNull(select(tagged("mobile-v2026.1221.1", "2026.1221.1"), current = "2026.1221.1"))
+    }
+
+    @Test
     fun skipsDraftPrereleaseCurrentAndDowngrade() {
         assertNull(
             select(

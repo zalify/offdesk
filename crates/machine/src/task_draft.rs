@@ -362,7 +362,7 @@ async fn claude_supports_safe_mode(binary: &str) -> bool {
         .get_or_init(|| async {
             let help = tokio::time::timeout(
                 Duration::from_secs(10),
-                tokio::process::Command::new(binary)
+                crate::agent_launch::agent_command(binary)
                     .arg("--help")
                     .stdin(Stdio::null())
                     .kill_on_drop(true)
@@ -657,7 +657,7 @@ async fn run_claude_once(
         _ => build_prompt(payload, false),
     };
 
-    let mut cmd = tokio::process::Command::new(binary);
+    let mut cmd = crate::agent_launch::agent_command(binary);
     cmd.args(&args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -824,7 +824,7 @@ async fn run_codex(
         &crate::mcp_servers::codex_mcp_server_names(),
     );
 
-    let mut cmd = tokio::process::Command::new(binary);
+    let mut cmd = crate::agent_launch::agent_command(binary);
     cmd.args(&args)
         .current_dir(cwd)
         .stdin(Stdio::piped())

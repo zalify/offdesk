@@ -1,7 +1,7 @@
 name: Desktop Build
 
-# The desktop app for macOS (universal), Windows and Linux. release-shell.yml
-# calls this for every shell-vX.Y.Z release, and tauri-action uploads the installers, the
+# The desktop app for macOS (universal), Windows and Linux. release-desktop.yml
+# calls this for every desktop-vX.Y.Z release, and tauri-action uploads the installers, the
 # updater bundles with their .sig files and latest.json into that release's
 # draft. Dispatched by hand it builds on the rc Web UI channel and keeps the
 # installers as run artifacts only.
@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: "The shell-vX.Y.Z release tag to build and upload into"
+        description: "The desktop-vX.Y.Z release tag to build and upload into"
         required: true
         type: string
       release_id:
@@ -150,7 +150,7 @@ jobs:
             echo "APPLE_API_KEY_PATH=$key"
           } >> "$GITHUB_ENV"
 
-      # With releaseId, tauri-action uploads into release-shell.yml's draft instead
+      # With releaseId, tauri-action uploads into release-desktop.yml's draft instead
       # of creating a release; tagName is still passed (literally — no
       # __VERSION__ template applies with releaseId) because latest.json
       # rewrites the draft's untagged-… download links to /download/<tag>/.

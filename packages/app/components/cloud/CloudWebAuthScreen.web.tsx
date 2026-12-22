@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { OFFDESK_SITE } from "@/lib/cloudEndpoints";
 import { ArrowRight, CheckCircle2, KeyRound, Mail, Sparkles } from "lucide-react";
 import {
@@ -9,6 +9,12 @@ import {
   type CloudWebMe,
 } from "@/lib/cloudWebApi";
 import { useI18n } from "@/lib/i18n";
+import {
+  clearPendingInviteCode,
+  extractInviteCode,
+  readPendingInviteCode,
+  savePendingInviteCode,
+} from "@/lib/pendingInviteCode";
 import {
   Alert,
   AlertDescription,
@@ -55,12 +61,34 @@ export function CloudWebAuthScreen({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [inviteCode, setInviteCode] = useState("");
+  const [inviteCode, setInviteCode] = useState(() => readPendingInviteCode() ?? "");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const needsInviteGate = Boolean(signedInMe && !signedInMe.accountId && !signedInMe.account?.id);
+  // Someone invited to a team gets in with that invitation; they have no code to enter
+  const asksInviteCode = mode === "sign-up" && !nextPath.startsWith("/invite/");
+
+  const invalidCodeMessage = isZh
+    ? "邀请码格式不正确，请粘贴完整的 64 位邀请码。"
+    : "That isn't a complete invitation code. Paste all 64 characters.";
+
+  /** Keeps the code entered at sign-up until they're signed in; false when it isn't one. */
+  const keepInviteCode = (): boolean => {
+    if (!asksInviteCode) return true;
+    if (!inviteCode.trim()) {
+      clearPendingInviteCode();
+      return true;
+    }
+    const code = extractInviteCode(inviteCode);
+    if (!code) {
+      setError(invalidCodeMessage);
+      return false;
+    }
+    savePendingInviteCode(code);
+    return true;
+  };
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,6 +134,8 @@ export function CloudWebAuthScreen({
       return;
     }
 
+    if (!keepInviteCode()) return;
+
     setBusy("email");
     try {
       if (mode === "sign-up") {
@@ -128,8 +158,8 @@ export function CloudWebAuthScreen({
         if (authConfig.email) {
           setNotice(
             isZh
-              ? "验证邮件已发出，请前往邮箱点击确认链接后再登录。"
-              : "Verification email sent. Check your inbox to confirm your address before signing in.",
+              ? "验证邮件已发出，请打开邮件中的确认链接完成注册。"
+              : "Verification email sent. Open the link in it to finish creating your account.",
           );
           setMode("sign-in");
           return;
@@ -170,6 +200,7 @@ export function CloudWebAuthScreen({
 
   const handleSocial = async (provider: CloudSocialProvider) => {
     setError(null);
+    if (!keepInviteCode()) return;
     setBusy(provider);
     try {
       const res = await client.signInSocial({
@@ -194,35 +225,60 @@ export function CloudWebAuthScreen({
     }
   };
 
-  const handleRedeemInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const redeemInvite = async (code: string) => {
     setError(null);
     setNotice(null);
-    const code = inviteCode.trim();
-    if (!code) {
-      setError(isZh ? "请输入邀请码。" : "Please enter your invitation code.");
-      return;
-    }
     setBusy("invite");
     try {
       await client.redeemInvitation(code);
+      clearPendingInviteCode();
       await onAuthenticated();
     } catch (err) {
+      const refused =
+        err instanceof CloudWebApiError && (err.code === "invalid_invitation" || err.code === "invitation_unavailable");
+      if (refused) clearPendingInviteCode();
       setError(
-        err instanceof CloudWebApiError
-          ? err.code === "invalid_invitation" || err.code === "invitation_unavailable"
-            ? isZh
-              ? "邀请码无效或已被使用。"
-              : "That invitation code is invalid or already used."
-            : err.message
-          : isZh
-            ? "核销邀请码失败，请重试。"
-            : "Couldn't redeem invitation code. Please try again.",
+        refused
+          ? isZh
+            ? "邀请码无效或已被使用。"
+            : "That invitation code is invalid or already used."
+          : err instanceof CloudWebApiError
+            ? err.message
+            : isZh
+              ? "核销邀请码失败，请重试。"
+              : "Couldn't redeem invitation code. Please try again.",
       );
     } finally {
       setBusy(null);
     }
   };
+
+  const handleRedeemInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteCode.trim()) {
+      setError(isZh ? "请输入邀请码。" : "Please enter your invitation code.");
+      return;
+    }
+    const code = extractInviteCode(inviteCode);
+    if (!code) {
+      setError(invalidCodeMessage);
+      return;
+    }
+    await redeemInvite(code);
+  };
+
+  // Back from Google or the verification email with the code entered at sign-up: use it
+  // once. If it fails, the form below has it filled in to try again.
+  const autoRedeemed = useRef(false);
+  useEffect(() => {
+    if (!needsInviteGate || autoRedeemed.current) return;
+    const code = readPendingInviteCode();
+    if (!code) return;
+    autoRedeemed.current = true;
+    setInviteCode(code);
+    void redeemInvite(code);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsInviteGate]);
 
   return (
     <div className="h-dvh w-full overflow-x-hidden overflow-y-auto bg-background text-foreground">
@@ -321,7 +377,7 @@ export function CloudWebAuthScreen({
                       variant="ghost"
                       size="xs"
                       onClick={() => {
-                        window.location.href = isZh ? "/zh#waitlist" : "/#waitlist";
+                        window.location.href = `${OFFDESK_SITE}${isZh ? "/zh" : "/"}#waitlist`;
                       }}
                     >
                       {isZh ? "加入 Waitlist" : "Join waitlist"}
@@ -373,6 +429,21 @@ export function CloudWebAuthScreen({
                 </CardFrameHeader>
 
                 <CardPanel className="space-y-4 p-5">
+                  {asksInviteCode && (
+                    <div className="space-y-1.5">
+                      <label htmlFor="sign-up-invite-code" className="text-xs font-medium text-foreground">
+                        {isZh ? "邀请码" : "Invitation code"}
+                      </label>
+                      <Input
+                        id="sign-up-invite-code"
+                        value={inviteCode}
+                        onChange={(e) => setInviteCode(e.target.value)}
+                        placeholder={isZh ? "粘贴 64 位邀请码" : "Paste your invitation code"}
+                        autoComplete="off"
+                      />
+                    </div>
+                  )}
+
                   {mode !== "waitlist" && authConfig.providers.length > 0 && (
                     <>
                       <div className="grid gap-2">
@@ -519,9 +590,13 @@ export function CloudWebAuthScreen({
                       ? isZh
                         ? "我们每周按批次开放内测名额，绝不发送垃圾邮件。"
                         : "We onboard teams in weekly batches. No spam."
-                      : isZh
-                        ? "Offdesk Cloud 目前为邀请制内测；登录后可输入邀请码，或直接切换到 Waitlist 排队。"
-                        : "Offdesk Cloud is currently invite-only. Redeem your invite after signing in, or join the waitlist."}
+                      : asksInviteCode
+                        ? isZh
+                          ? "没有邀请码也可以先注册，或切换到 Waitlist 排队。"
+                          : "No code yet? You can still create an account, or join the waitlist."
+                        : isZh
+                          ? "Offdesk Cloud 目前为邀请制内测；登录后可输入邀请码，或直接切换到 Waitlist 排队。"
+                          : "Offdesk Cloud is currently invite-only. Redeem your invite after signing in, or join the waitlist."}
                   </p>
                 </CardPanel>
               </>

@@ -5,12 +5,13 @@ name: Release
 # macOS binaries Developer ID signed and notarized) into a draft release,
 # signs the manifest of their hashes (offdesk-binaries.json), publishes it
 # as Latest once every file is there and checks out, and copies it to
-# offdesk.dev. The version is Cargo.toml's [workspace.package] version.
+# offdesk.dev. The version is Cargo.toml's [workspace.package] version, a
+# date version (YYYY.MMDD.N; `node scripts/release-line.mjs bump hub`).
 #
-# The apps (desktop, Android, iOS) are the shell line: shell-vX.Y.Z tags,
-# release-shell.yml. This workflow never builds them and never touches
-# desktop-latest or the app-vX.Y.Z copies. docs/releasing.md is the process
-# around both.
+# The apps have lines of their own: desktop-vX.Y.Z (release-desktop.yml) for
+# the desktop app and mobile-vX.Y.Z (release-mobile.yml) for Android and iOS.
+# This workflow never builds them and never touches desktop-latest or the
+# app-vX.Y.Z copies. docs/releasing.md is the process around all three.
 #
 # Dispatch it with an existing vX.Y.Z tag to rebuild that tag's draft (after a
 # failed build). A tag whose release is already published is refused.
@@ -51,7 +52,7 @@ jobs:
         run: |
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'$tag' is not a vX.Y.Z Hub release tag (the apps are released with shell-vX.Y.Z by release-shell.yml)"
+            echo "::error::'$tag' is not a vX.Y.Z Hub release tag (the desktop app is released with desktop-vX.Y.Z, the phone apps with mobile-vX.Y.Z)"
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -66,8 +67,8 @@ jobs:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
           path: tagged
 
-      # Only the Cargo workspace version: tauri.conf.json is the shell
-      # line's and moves on its own.
+      # Only the Cargo workspace version: the Tauri configs are the desktop
+      # and mobile lines' and move on their own.
       - name: Check the tag matches the Cargo workspace version
         id: check
         working-directory: tagged
@@ -157,7 +158,7 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
           mkdir -p "$RUNNER_TEMP/bin"
-          jq -r '.[] | select(.name | test("^offdesk(-hub|-node)?-(darwin|linux)-(arm64|x64)$")) | "\(.id) \(.name)"' "$RUNNER_TEMP/assets.json" \
+          jq -r '.[] | select(.name | test("^offdesk(-hub|-node)?-((darwin|linux)-(arm64|x64)|windows-x64[.]exe)$")) | "\(.id) \(.name)"' "$RUNNER_TEMP/assets.json" \
             | while read -r id name; do
                 gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/bin/$name"
               done
@@ -213,7 +214,7 @@ jobs:
           node scripts/release-line.mjs check-assets "$TAG" "$assets" "$manifest"
 
       # Latest is what the installer, the Hub's "newer release" check and
-      # GitHub's /releases/latest follow; shell releases never take it.
+      # GitHub's /releases/latest follow; app releases never take it.
       - name: Publish as Latest
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
