@@ -47,7 +47,8 @@ jobs:
             packages/app/components/odk-ui-architecture.test.ts \
             packages/app/lib/runtimeMode.test.ts \
             packages/app/lib/cloudWebApi.test.ts \
-            packages/app/lib/cloudWebRouter.test.ts
+            packages/app/lib/cloudWebRouter.test.ts \
+            packages/app/lib/pendingInviteCode.test.ts
 
       - name: Build cloud-web SPA
         run: pnpm --filter @offdesk/app build:cloud-web
