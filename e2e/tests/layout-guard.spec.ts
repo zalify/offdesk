@@ -56,10 +56,10 @@ function buildMockFixture() {
   const terminals = [
     { id: "term-1", machine_id: "m1", title: "OFF-173 盘点旧组件与遗留样式彻底清理", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 120_000, created_at: nowSec - 3600 },
     { id: "term-2", machine_id: "m1", title: "ODK重构", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 660_000, created_at: nowSec - 7200 },
-    { id: "term-3", machine_id: "m1", title: "ZAL-363 广州胖思贸易有限公司独立站增长方案", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 1_300_000, created_at: nowSec - 9000 },
+    { id: "term-3", machine_id: "m1", title: "ZAL-363 Acme 独立站增长方案", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 1_300_000, created_at: nowSec - 9000 },
     { id: "term-4", machine_id: "m1", title: "CAN-45 提取视频提示词与多镜头分镜脚本", cwd: "/Users/dev/workspaces/Canva", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 2_700_000, created_at: nowSec - 10000 },
     { id: "term-5", machine_id: "m1", title: "这里升级的时候会报404需要排查原因", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 3_600_000, created_at: nowSec - 11000 },
-    { id: "term-6", machine_id: "m1", title: "horow theme update and cart drawer styling", cwd: "/Users/dev/workspaces/Horow", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 7_200_000, created_at: nowSec - 12000 },
+    { id: "term-6", machine_id: "m1", title: "acme theme update and cart drawer styling", cwd: "/Users/dev/workspaces/Acme", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 7_200_000, created_at: nowSec - 12000 },
     { id: "term-7", machine_id: "m1", title: "ZAL-365 排查 flow 编辑器 show panel 异常", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 10_800_000, created_at: nowSec - 13000 },
     { id: "term-8", machine_id: "m1", title: "MOG-42 重新设计 onboarding 引导流程与埋点", cwd: "/Users/dev/workspaces/Mogiu", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 14_400_000, created_at: nowSec - 14000 },
     { id: "term-9", machine_id: "m1", title: "请检查 MCP 工具的连接状态并修复认证超时", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 18_000_000, created_at: nowSec - 15000 },

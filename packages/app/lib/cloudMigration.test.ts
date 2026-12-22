@@ -165,12 +165,12 @@ describe("migrateLocalDataToCloud", () => {
     const firstPromise = migrateLocalDataToCloud({
       cloud: { baseUrl: "https://cloud.offdesk.dev", token: "tok", fetchImpl },
       drafts: [
-        makeDraft({ id: "d-existing", title: "Mothers & Co. 客户反馈拆解" }),
+        makeDraft({ id: "d-existing", title: "Acme 客户反馈拆解" }),
         makeDraft({ id: "d-brand-new", title: "Brand New Doc" }),
       ],
       todos: [],
       existingCloudDocs: [
-        { id: "cloud-mothers-1", title: "Mothers & Co. 客户反馈拆解", ref: "RYA" },
+        { id: "cloud-acme-1", title: "Acme 客户反馈拆解", ref: "RYA" },
       ],
       hubAdapters: {
         stampDraft: async (id, anchor) => {
@@ -198,7 +198,7 @@ describe("migrateLocalDataToCloud", () => {
     // Only the truly new doc triggered POST /api/tasks; existing title was linked directly
     expect(postCalls).toHaveLength(1);
     expect(stampedDrafts).toEqual([
-      { id: "d-existing", cloud_id: "cloud-mothers-1" },
+      { id: "d-existing", cloud_id: "cloud-acme-1" },
       { id: "d-brand-new", cloud_id: "cloud-new-1" },
     ]);
   });

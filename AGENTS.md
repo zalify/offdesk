@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## Public Repository Rules
+
+This repository is public: code, history, branches, tags, releases, commits and PRs can be read by anyone.
+
+- **No customer information**: Never put a real customer's or partner's name, brand, domain, contacts, or the title or content of their tasks and documents in code, test fixtures, mock data, docs, screenshots, branch names, commit messages or PRs. Don't copy real tasks, chats or terminal titles into fixtures; write made-up ones.
+- **One fictional company, `Acme`**: When an example needs a company, customer or brand name, use `Acme` (`acme` in ids and paths), also inside Chinese text (`Acme 独立站增长方案`). Don't invent other company names, in any language.
+- **English commits and PRs**: Write commit messages, PR titles, PR descriptions and PR comments in English, even when the conversation or the task is in Chinese.
+
 ## E2E Browser Rule
 
 - Default browser verification must run with `pnpm e2e:test` locally or `pnpm e2e:ci` in automation.
