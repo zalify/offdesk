@@ -1,3 +1,4 @@
+import { AgentPortrait } from "./AgentPortrait.web";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cloudHostLabel } from "@/lib/cloudEndpoints";
 import { useQuery } from "@tanstack/react-query";
@@ -3988,6 +3989,13 @@ export function CloudMultiListView({
                               (localTodo?.source_terminal_id &&
                                 a.terminalId === localTodo.source_terminal_id),
                           ) ?? null;
+                        // An assignee who is one of this machine's Agents shows its portrait.
+                        const assigneeName = task.assigneeName?.trim().toLowerCase();
+                        const assigneeAgent = assigneeName
+                          ? ((agents ?? []).find(
+                              (a) => a.name.trim().toLowerCase() === assigneeName,
+                            ) ?? null)
+                          : null;
 
                         return (
                           <div
@@ -4087,7 +4095,13 @@ export function CloudMultiListView({
                                         : `Assignee: ${task.assigneeName}`
                                     }
                                   >
-                                    <User size={9.5} className="shrink-0 opacity-75" />
+                                    {assigneeAgent ? (
+                                      <span className="inline-flex size-3.5 shrink-0 overflow-hidden rounded-full">
+                                        <AgentPortrait agent={assigneeAgent} />
+                                      </span>
+                                    ) : (
+                                      <User size={9.5} className="shrink-0 opacity-75" />
+                                    )}
                                     <span className="max-w-[72px] truncate">
                                       {task.assigneeName}
                                     </span>
@@ -4217,6 +4231,11 @@ export function CloudMultiListView({
                                       }
                                       size="sm"
                                     />
+                                    <span className="inline-flex size-4 shrink-0 overflow-hidden rounded-full">
+                                      <AgentPortrait
+                                        agent={rowAgent ?? { name: task.agentName ?? "" }}
+                                      />
+                                    </span>
                                     <span className="max-w-[96px] truncate">
                                       {rowAgent?.name ?? task.agentName}
                                     </span>

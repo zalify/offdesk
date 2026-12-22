@@ -1,3 +1,4 @@
+import { AgentPortrait } from "./AgentPortrait.web";
 import React from "react";
 import { GitPullRequest } from "lucide-react";
 import type { BotAskInfo } from "@/lib/botAsksApi";
@@ -41,8 +42,18 @@ function formatEventTime(ms: number): string {
 }
 
 function ActorAvatar({ actor }: { actor: WorkItemActorView }) {
+  if (actor.kind === "bot") {
+    return (
+      <span
+        className="inline-flex size-5 shrink-0 overflow-hidden rounded-full"
+        data-testid="work-item-event-avatar"
+      >
+        <AgentPortrait agent={{ name: actor.name }} />
+      </span>
+    );
+  }
   const background =
-    actor.kind === "bot" || actor.kind === "owner" ? botAvatarColor(actor.avatarSeed) : undefined;
+    actor.kind === "owner" ? botAvatarColor(actor.avatarSeed) : undefined;
   return (
     <Avatar className="size-5 shrink-0" data-testid="work-item-event-avatar">
       {actor.avatarUrl ? <AvatarImage src={actor.avatarUrl} alt={actor.name} /> : null}
