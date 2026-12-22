@@ -1,4 +1,4 @@
-// Rasterise the banner, the share card, the avatar and the DMG background
+// Rasterise the banner, the share cards, the avatar and the DMG background
 // from the HTML beside this file, with Chrome. Run from the repo root after
 // site/scripts/brand.mjs:
 //
@@ -30,6 +30,8 @@ const browser = await chromium.launch({ channel: "chrome" });
 for (const [file, sel, w, h, dpr, out] of [
   ["banner.html", ".banner", 1600, 900, 2, "docs/media/hero-banner.png"],
   ["og.html", ".og", 1200, 630, 1, "docs/media/og-1200x630.png"],
+  ["site-og.html", ".og", 1200, 630, 1, "site/public/_site/og.png"],
+  ["site-og.html?lang=zh", ".og", 1200, 630, 1, "site/public/_site/og-zh.png"],
   ["avatar.html", ".a", 400, 400, 1, "docs/media/avatar-400.png"],
   ["dmg.html", ".d", 600, 400, 1, "packages/desktop/src-tauri/dmg/background.png"],
 ]) {

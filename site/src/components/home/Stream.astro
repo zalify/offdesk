@@ -1,0 +1,83 @@
+---
+// The hero's stream of task cards. Amber cards take an answer; the copies that
+// make the loop seamless are hidden from the keyboard and screen readers, and
+// theme.js keeps both copies of a card in the same state.
+import Art from "./Art.astro";
+import type { HomeCopy } from "../../strings/home";
+
+interface Props {
+  copy: HomeCopy["hero"]["stream"];
+}
+const { copy } = Astro.props;
+const tone = { ask: copy.needs, work: copy.working, done: copy.done };
+---
+
+<div data-stream>
+  <div class="stream" role="group" aria-label={copy.label}>
+    <div class="grid grid-cols-2 gap-3 sm:gap-3.5">
+      {
+        [copy.col1, copy.col2].map((cards, column) => (
+          <div class="stream-col" data-down={column === 1 ? "" : undefined}>
+            {[false, true].map((clone) => (
+              <div class="flex flex-col gap-3 pb-3 sm:gap-3.5 sm:pb-3.5" aria-hidden={clone ? "true" : undefined}>
+                {cards.map((card) => (
+                  <article
+                    class:list={["card overflow-hidden", card.kind === "ask" && "ask"]}
+                    data-ask={card.kind === "ask" ? card.ref : undefined}
+                  >
+                    {card.art && <Art kind={card.art} class="h-20 border-b border-line sm:h-24" />}
+                    <div class="p-3 sm:p-3.5">
+                      <div class="flex flex-wrap items-center justify-between gap-1.5">
+                        <span class="font-mono text-xs text-ink-muted">{card.ref}</span>
+                        <span class:list={["tag", card.kind === "ask" && "when-open"]} data-tone={card.kind}>{tone[card.kind]}</span>
+                        {card.kind === "ask" && <span class="tag when-answered">{copy.working}</span>}
+                      </div>
+                      <h3 class="mt-2 text-sm leading-snug sm:text-[0.9375rem]">{card.title}</h3>
+                      <p class="mt-1 text-xs text-ink-muted">{card.who}</p>
+                      {card.meta && <p class="mt-2 text-xs text-ink-secondary">{card.meta}</p>}
+                      {card.pct && (
+                        <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                          <div class="h-full rounded-full bg-ink" style={`width:${card.pct}%`} />
+                        </div>
+                      )}
+                      {card.options && (
+                        <div class="mt-2.5 flex flex-col gap-1.5">
+                          {card.options.map((option) => (
+                            <button
+                              type="button"
+                              class="ask-option px-2.5 py-2 text-xs font-medium"
+                              data-ask-option={option}
+                              aria-pressed="false"
+                              tabindex={clone ? -1 : undefined}
+                            >
+                              {option}
+                            </button>
+                          ))}
+                          <p class="when-answered text-xs text-ink-muted" role={clone ? undefined : "status"}>{copy.answered}</p>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ))}
+          </div>
+        ))
+      }
+    </div>
+  </div>
+  <div class="mt-2 flex items-center justify-center gap-1.5 text-xs text-ink-muted">
+    <p>{copy.hint}</p>
+    <button type="button" class="icon-btn" data-stream-toggle data-pause={copy.pause} data-play={copy.play} aria-label={copy.pause}>
+      <svg class="stream-pause size-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z" /></svg>
+      <svg class="stream-play size-3.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3l8 5-8 5z" /></svg>
+    </button>
+  </div>
+</div>
+
+<style>
+  [data-stream]:not([data-paused]) .stream-play,
+  [data-stream][data-paused] .stream-pause {
+    display: none;
+  }
+</style>

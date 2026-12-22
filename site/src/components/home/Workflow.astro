@@ -1,0 +1,105 @@
+---
+// Four steps beside the app's real screens.
+import type { HomeCopy } from "../../strings/home";
+import type { Lang } from "../../strings";
+
+interface Props {
+  copy: HomeCopy["workflow"];
+  lang: Lang;
+}
+const { copy, lang } = Astro.props;
+const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
+// On a phone each screen is enlarged onto the part the step is about
+const screens: Record<string, { name: string; w: number; h: number; focus: string }> = {
+  assign: { name: "stage-tasks", w: 2480, h: 1440, focus: "36% 0" },
+  run: { name: "connect-mcp-devices", w: 2400, h: 1200, focus: "100% 40%" },
+  review: { name: "hero-desktop", w: 2560, h: 1560, focus: "100% 0" },
+};
+---
+
+<div data-tabs class="mt-8 grid gap-4 lg:grid-cols-[17.5rem_minmax(0,1fr)] lg:gap-5">
+  <div role="tablist" aria-orientation="vertical" aria-label={copy.heading} class="flex flex-col gap-2">
+    {
+      copy.steps.map((step, i) => (
+        <button type="button" role="tab" id={`step-tab-${step.id}`} aria-controls={`step-${step.id}`} data-tab={step.id} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1} class="step">
+          <span class="flex items-center gap-2.5">
+            <span class="step-n">{i + 1}</span>
+            <span class="text-[0.9375rem] font-semibold">{step.title}</span>
+          </span>
+          <span class="step-body mt-1.5 text-[0.8125rem] leading-relaxed text-ink-secondary sm:pl-8">{step.body}</span>
+        </button>
+      ))
+    }
+  </div>
+
+  <div class="min-w-0">
+    {
+      copy.steps.map((step, i) => {
+        const screen = screens[step.id];
+        return (
+          <div role="tabpanel" id={`step-${step.id}`} aria-labelledby={`step-tab-${step.id}`} data-panel={step.id} hidden={i !== 0} class="stage">
+            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line px-4 py-3 text-xs sm:px-5">
+              <span class="font-semibold">{step.bar}</span>
+              <span class="text-ink-muted">{step.meta}</span>
+            </div>
+            <div class="screen">
+              {screen ? (
+                <img src={shot(screen.name)} alt={step.alt} width={screen.w} height={screen.h} loading="lazy" decoding="async" style={`object-position:${screen.focus}`} />
+              ) : (
+                <div class="phones">
+                  <div class="phone"><img src={shot("hero-mobile")} alt={step.alt} width="780" height="1560" loading="lazy" decoding="async" /></div>
+                  <div class="phone"><img src={shot("mobile-reading")} alt="" width="780" height="1560" loading="lazy" decoding="async" /></div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })
+    }
+  </div>
+</div>
+
+<style>
+  .screen {
+    aspect-ratio: 1 / 1;
+    overflow: hidden;
+    background: var(--surface-subtle);
+  }
+  .screen > img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .phones {
+    display: flex;
+    justify-content: center;
+    gap: 1rem;
+    height: 100%;
+    padding: 1.25rem 1rem 0;
+  }
+  .phones > .phone {
+    align-self: flex-start;
+    flex: 0 1 17rem;
+    min-width: 0;
+  }
+  .phones img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  @media (min-width: 48rem) {
+    .screen {
+      aspect-ratio: auto;
+    }
+    .screen > img {
+      height: auto;
+    }
+    .phones {
+      height: 29rem;
+    }
+    .phones {
+      gap: 2rem;
+      padding-top: 1.75rem;
+    }
+  }
+</style>

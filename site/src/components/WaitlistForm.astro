@@ -4,14 +4,15 @@ import { strings, type Lang } from "../strings";
 interface Props {
   lang: Lang;
   id?: string;
-  compact?: boolean;
+  /** The section already has a main action and says Cloud is invite-only */
+  secondary?: boolean;
 }
 
-const { lang, id, compact = false } = Astro.props;
+const { lang, id, secondary = false } = Astro.props;
 const w = strings(lang).waitlist;
 ---
 
-<div id={id} class:list={["mx-auto w-full", compact ? "max-w-md sm:max-w-lg" : "max-w-md sm:max-w-xl"]}>
+<div id={id} class="mx-auto w-full max-w-xl">
   <form
     data-waitlist-form
     data-lang={lang}
@@ -21,7 +22,7 @@ const w = strings(lang).waitlist;
     data-msg-invalid={w.invalidEmail}
     data-msg-error={w.error}
     novalidate
-    class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-1.5 sm:rounded-xl sm:border sm:border-line-strong sm:bg-panel sm:p-1.5 sm:shadow-xs sm:transition-shadow sm:focus-within:border-ink/40 sm:focus-within:ring-2 sm:focus-within:ring-ink/10"
+    class="flex flex-col gap-2.5 sm:flex-row"
   >
     <label class="sr-only" for={id ? `${id}-email` : undefined}>{w.label}</label>
     <input
@@ -32,7 +33,7 @@ const w = strings(lang).waitlist;
       autocomplete="email"
       inputmode="email"
       placeholder={w.placeholder}
-      class="h-11 w-full min-w-0 rounded-xl border border-line-strong bg-panel px-4 text-base text-ink shadow-xs placeholder:text-ink-subtle focus:border-ink/40 focus:outline-none focus:ring-2 focus:ring-ink/10 sm:h-10 sm:flex-1 sm:rounded-lg sm:border-0 sm:bg-transparent sm:px-3.5 sm:text-sm sm:shadow-none sm:focus:ring-0"
+      class="h-11 w-full min-w-0 rounded-lg border border-line-strong bg-panel px-3.5 text-base text-ink placeholder:text-ink-muted sm:h-10 sm:flex-1 sm:text-sm"
     />
     <!-- Invisible honeypot for bots -->
     <input
@@ -47,7 +48,7 @@ const w = strings(lang).waitlist;
       type="submit"
       data-waitlist-submit
       data-default-label={w.submit}
-      class="coss-btn coss-btn-primary !min-h-11 w-full shrink-0 !rounded-xl !px-5 text-sm sm:!min-h-10 sm:w-auto sm:!rounded-lg"
+      class:list={["btn min-h-11 w-full shrink-0 px-5 sm:min-h-10 sm:w-auto", secondary ? "btn-outline" : "btn-primary"]}
     >
       {w.submit}
     </button>
@@ -61,9 +62,8 @@ const w = strings(lang).waitlist;
     class="mt-3 inline-flex items-center justify-center gap-2 rounded-full border border-line bg-panel px-3.5 py-1.5 text-xs font-medium"
   ></p>
 
-  <p class="mt-3.5 text-xs leading-relaxed text-ink-subtle">
-    <span>{w.inviteNote}</span>
-    {" · "}
+  <p class="mt-3.5 text-xs leading-relaxed text-ink-muted">
+    {!secondary && <><span>{w.inviteNote}</span>{" · "}</>}
     <a href="https://app.offdesk.so/sign-in" class="whitespace-nowrap font-medium text-ink underline underline-offset-4 hover:opacity-80">{w.signInLink}</a>
     {" / "}
     <a href="https://app.offdesk.so/sign-up" class="whitespace-nowrap font-medium text-ink underline underline-offset-4 hover:opacity-80">{w.inviteCodeLink}</a>

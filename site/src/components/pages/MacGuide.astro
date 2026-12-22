@@ -17,7 +17,7 @@ const g = t.macGuide;
   <section class="px-4 pb-20 pt-14 sm:px-6 sm:pb-28 sm:pt-20" data-mac-guide>
     <div class="mx-auto max-w-5xl">
       <div class="mx-auto max-w-2xl text-center">
-        <h1 class="text-[2rem] font-semibold leading-[1.15] text-ink sm:text-[2.75rem]">{g.title}</h1>
+        <h1 class="text-[2rem] leading-[1.15] sm:text-[2.75rem]">{g.title}</h1>
 
         <div class="on-computer">
           <p class="when-started mt-4 text-base text-ink-muted" role="status">
@@ -27,8 +27,8 @@ const g = t.macGuide;
           <div class="when-idle">
             <p class="mt-4 text-base text-ink-muted">{g.idle}</p>
             <div class="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-              <a href="?start=1" class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">{g.download}</a>
-              <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{g.others}</a>
+              <a href="?start=1" class="btn btn-primary btn-lg">{g.download}</a>
+              <a href={localePath(lang, "/#download")} class="btn btn-outline btn-lg">{g.others}</a>
             </div>
           </div>
         </div>
@@ -41,7 +41,7 @@ const g = t.macGuide;
               data-share={`https://offdesk.so${localePath(lang, "/download/mac")}`}
               data-share-title={t.home.hero.shareTitle}
               data-copied-label={t.home.hero.copiedCta}
-              class="coss-btn coss-btn-primary !min-h-12 w-full text-base"
+              class="btn btn-primary btn-lg w-full"
             >
               {t.home.hero.sendCta}
             </button>
@@ -52,8 +52,7 @@ const g = t.macGuide;
       <ol class="mt-12 grid gap-4 md:grid-cols-3">
         {
           g.steps.map((step, index) => (
-            <li class="coss-frame">
-              <div class="coss-panel flex h-full flex-col overflow-hidden">
+            <li class="card flex h-full flex-col overflow-hidden">
                 <div class="grid h-44 place-items-center border-b border-line bg-subtle px-5" aria-hidden="true">
                   {index === 0 && (
                     <div class="flex w-full max-w-56 items-center gap-3 rounded-xl border border-line bg-panel p-3">
@@ -65,7 +64,7 @@ const g = t.macGuide;
                     </div>
                   )}
                   {index === 1 && (
-                    <div class="flex items-center gap-5 text-ink-subtle">
+                    <div class="flex items-center gap-5 text-ink-muted">
                       <div class="flex flex-col items-center gap-2">
                         <Logo size={56} showWordmark={false} />
                         <span class="text-xs text-ink-muted">Offdesk</span>
@@ -89,7 +88,6 @@ const g = t.macGuide;
                   <h2 class="text-base font-semibold text-ink">{index + 1}. {step.title}</h2>
                   <p class="mt-1.5 text-sm leading-relaxed text-ink-muted">{step.body}</p>
                 </div>
-              </div>
             </li>
           ))
         }

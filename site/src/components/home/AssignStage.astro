@@ -1,0 +1,105 @@
+---
+// A brief on the left, the question it comes back with on the right.
+import Art from "./Art.astro";
+import type { HomeCopy } from "../../strings/home";
+
+interface Props {
+  copy: HomeCopy["assign"];
+}
+const { copy } = Astro.props;
+---
+
+<div data-tabs class="mt-7">
+  <div role="tablist" aria-label={copy.briefLabel} class="-mx-4 flex gap-2 overflow-x-auto px-4 pb-3 sm:mx-0 sm:px-0">
+    {
+      copy.scenarios.map((s, i) => (
+        <button type="button" role="tab" id={`assign-tab-${s.id}`} aria-controls={`assign-${s.id}`} data-tab={s.id} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1} class="chip">
+          {s.tab}
+        </button>
+      ))
+    }
+  </div>
+
+  {
+    copy.scenarios.map((s, i) => (
+      <div role="tabpanel" id={`assign-${s.id}`} aria-labelledby={`assign-tab-${s.id}`} data-panel={s.id} hidden={i !== 0} class="stage">
+        <div class="grid lg:grid-cols-[minmax(0,0.72fr)_minmax(0,1fr)]">
+          <div class="flex flex-col gap-5 border-b border-line p-4 sm:p-5 lg:border-b-0 lg:border-r">
+            <div>
+              <p class="label">{copy.briefLabel}</p>
+              <p class="well mt-2 p-3.5 text-sm leading-relaxed">{s.brief}</p>
+            </div>
+            <div>
+              <p class="label">{copy.criteriaLabel}</p>
+              <ul class="mt-2 flex flex-wrap gap-1.5">
+                {s.criteria.map((c) => <li class="tag !whitespace-normal">{c}</li>)}
+              </ul>
+            </div>
+            <div>
+              <p class="label">{copy.processLabel}</p>
+              <ol class="mt-2 flex flex-col gap-2">
+                {s.process.map((step, n) => (
+                  <li class="well flex items-baseline gap-2.5 px-3 py-2.5 text-sm">
+                    <span class="font-mono text-xs text-ink-muted">{n + 1}</span>
+                    <span class="flex-1 font-medium">{step.name}</span>
+                    <span class="shrink-0 font-mono text-xs text-ink-secondary">{step.stat}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+            <div>
+              <p class="label">{copy.checksLabel}</p>
+              <ul class="mt-2 grid gap-2">
+                {s.checks.map((c) => (
+                  <li class="flex items-start gap-2 text-[0.8125rem] leading-snug text-ink-secondary">
+                    <svg class="mt-0.5 size-3.5 shrink-0 text-success" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8.5 3.2 3.2L13 5" /></svg>
+                    {c}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-5 p-4 sm:p-5">
+            <div class="ask rounded-xl border p-4" data-ask={s.id}>
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-ink-secondary">
+                <span class="tag when-open" data-tone="ask">{copy.askLabel}</span>
+                <span class="tag when-answered" data-tone="done">{copy.replied}</span>
+                <span class="font-mono">{s.ref}</span>
+                <span>{s.who}</span>
+                <span class="ml-auto">{s.time}</span>
+              </div>
+              <h3 class="mt-3 text-lg leading-snug sm:text-xl">{s.question}</h3>
+              <div class="mt-3.5 flex flex-col gap-2">
+                {s.options.map((o) => (
+                  <button type="button" class="ask-option px-3.5 py-2.5" data-ask-option={o.label} aria-pressed="false">
+                    <span class="block text-sm font-semibold">{o.label}</span>
+                    <span class="mt-0.5 block text-xs opacity-75">{o.note}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <p class="label">{copy.whyLabel}</p>
+              <p class="mt-1.5 text-sm leading-relaxed text-ink-secondary">{s.why}</p>
+            </div>
+            <div>
+              <p class="label">{copy.filesLabel}</p>
+              <ul class="mt-2 grid grid-cols-3 gap-2 sm:gap-3">
+                {s.files.map((file) => (
+                  <li class="overflow-hidden rounded-xl border border-line">
+                    <Art kind={file.art} class="h-20 sm:h-28" />
+                    <div class="border-t border-line p-2.5">
+                      <p class="text-xs font-semibold leading-snug sm:text-[0.8125rem]">{file.name}</p>
+                      <p class="mt-0.5 text-xs text-ink-muted">{file.meta}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    ))
+  }
+</div>

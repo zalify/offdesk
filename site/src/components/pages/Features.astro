@@ -15,8 +15,7 @@ const f = t.features;
 <Base lang={lang} title={t.meta.featuresTitle} description={t.meta.featuresDescription} path="/features" translated>
   <section class="px-4 pb-12 pt-14 sm:px-6 sm:pt-20">
     <div class="mx-auto max-w-5xl">
-      <p class="eyebrow">{f.eyebrow}</p>
-      <h1 class="mt-3 max-w-3xl text-[2rem] font-semibold leading-[1.15] text-ink sm:text-[3rem]">
+      <h1 class="max-w-3xl text-[2rem] leading-[1.15] sm:text-[3rem]">
         {f.title}
       </h1>
       <p class="mt-4 max-w-2xl text-base leading-relaxed text-ink-muted sm:text-lg">
@@ -48,18 +47,16 @@ const f = t.features;
 
             {"endpoint" in section && section.endpoint && (
               <div class="mt-6 inline-flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle px-4 py-2.5 text-xs">
-                <span class="font-medium text-ink-subtle">{section.endpointLabel}</span>
+                <span class="font-medium text-ink-muted">{section.endpointLabel}</span>
                 <code class="font-mono font-medium text-ink">{section.endpoint}</code>
               </div>
             )}
 
             <div class="mt-8 grid gap-4 md:grid-cols-2">
               {section.items.map((item) => (
-                <div class="coss-frame">
-                  <div class="coss-panel h-full p-5">
+                <div class="card h-full p-5">
                     <h3 class="text-base font-semibold text-ink">{item.title}</h3>
                     <p class="mt-2 text-sm leading-relaxed text-ink-muted">{item.body}</p>
-                  </div>
                 </div>
               ))}
             </div>
@@ -69,16 +66,12 @@ const f = t.features;
                 <h3 class="text-sm font-semibold text-ink">{section.clientsTitle}</h3>
                 <div class="mt-3 grid gap-4 md:grid-cols-2">
                   {section.clients.map((client) => (
-                    <div class="coss-frame">
-                      <div class="coss-panel h-full p-5">
+                    <div class="card h-full p-5">
                         <div class="text-sm font-semibold text-ink">{client.name}</div>
                         {client.commands.length > 0 && (
-                          <pre class="mt-2.5 overflow-x-auto rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-xs text-ink">
-                            <code>{client.commands.join("\n")}</code>
-                          </pre>
+                          <pre tabindex="0" class="mt-2.5 overflow-x-auto rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-xs text-ink"><code>{client.commands.join("\n")}</code></pre>
                         )}
                         <p class="mt-2.5 text-xs leading-relaxed text-ink-muted">{client.how}</p>
-                      </div>
                     </div>
                   ))}
                 </div>
@@ -92,14 +85,12 @@ const f = t.features;
 
   <section class="border-t border-line bg-subtle px-4 py-16 sm:px-6 sm:py-24">
     <div class="mx-auto max-w-4xl">
-      <div class="coss-frame-lg">
-        <div class="coss-panel-lg px-6 py-12 text-center sm:px-12">
+      <div class="card px-6 py-12 text-center sm:px-12">
           <h2 class="text-2xl font-semibold text-ink sm:text-3xl">{f.closing.title}</h2>
           <p class="mx-auto mt-3 max-w-xl text-base text-ink-muted">{f.closing.body}</p>
           <div class="mt-8">
             <WaitlistForm lang={lang} id="waitlist-features" />
           </div>
-        </div>
       </div>
     </div>
   </section>
