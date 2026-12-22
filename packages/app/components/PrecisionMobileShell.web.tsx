@@ -14,7 +14,7 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
-  PanelRight,
+  Terminal,
   Pencil,
   Monitor,
   Plus,
@@ -2339,6 +2339,8 @@ export function PrecisionMobileShell({
               size="icon-sm"
               onClick={() => handleOpenStageTab("agent")}
               aria-label={isZh ? "档案与记忆" : "Profile"}
+              title={isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"}
+              data-testid="precision-mobile-header-profile-btn"
             >
               <SlidersHorizontal size={15} strokeWidth={1.8} />
             </IconButton>
@@ -2455,10 +2457,12 @@ export function PrecisionMobileShell({
             <IconButton
               variant="outline"
               size="icon-sm"
-              onClick={() => setStageSheetOpen(true)}
-              aria-label={isZh ? "打开工具抽屉" : "Open stage"}
+              onClick={() => handleOpenStageTab("terminal")}
+              aria-label={isZh ? "打开终端" : "Open terminal"}
+              title={isZh ? "打开终端" : "Open terminal"}
+              data-testid="precision-mobile-header-terminal-btn"
             >
-              <PanelRight size={15} strokeWidth={1.8} />
+              <Terminal size={15} strokeWidth={1.8} />
             </IconButton>
           ) : null}
         </div>
