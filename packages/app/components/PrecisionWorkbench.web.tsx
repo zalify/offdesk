@@ -49,7 +49,6 @@ import {
   countTasksByList,
   mergeLocalTasksWithCloudTasks,
   NoHubDegradedView,
-  type TaskListFilter,
 } from "./CloudMultiListView.web";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
@@ -92,6 +91,7 @@ import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import { useTaskListSelection } from "@/lib/useTaskListSelection";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 
 export interface PrecisionWorkbenchProps {
@@ -472,55 +472,19 @@ export function PrecisionWorkbench({
     personalTaskList && personalTaskList.id !== "local-odk",
   );
 
-  const resolveListKeyForSpace = (
-    spaceId: string | undefined,
-  ): TaskListFilter => {
-    if (spaceId && spaceId !== ORG_OVERVIEW_SCOPE_ID) {
-      const matched = unifiedSpaces.find((s) => s.id === spaceId);
-      if (matched?.cloudListKey) return matched.cloudListKey;
-      // Direct fallback for `cloud:<teamId|key>` IDs before unifiedSpaces hydrates
-      if (spaceId.startsWith("cloud:")) {
-        const suffix = spaceId.slice("cloud:".length);
-        const byList = effectiveTaskLists.find(
-          (l) => l.id === suffix || l.key === suffix,
-        );
-        if (byList) return byList.key;
-      }
-      if (matched) return personalTaskListKey;
-    }
-    return "ALL";
-  };
-
-  const [selectedTaskListKey, setSelectedTaskListKey] =
-    useState<TaskListFilter>(() => resolveListKeyForSpace(activeSpaceId));
-  const lastSpaceSyncKeyRef = useRef<string>("");
-
-  // Keep Tasks list strictly in sync with the currently selected Space,
-  // including when `unifiedSpaces` / `cloudLists` finish hydrating after mount.
-  useEffect(() => {
-    const targetKey = resolveListKeyForSpace(activeSpaceId);
-    const syncSig = `${activeSpaceId ?? ORG_OVERVIEW_SCOPE_ID}::${targetKey}`;
-    if (lastSpaceSyncKeyRef.current === syncSig) return;
-    lastSpaceSyncKeyRef.current = syncSig;
-    setSelectedTaskListKey(targetKey);
-  }, [activeSpaceId, effectiveTaskLists, unifiedSpaces]);
-
-  const handleSelectTaskListKey = (nextKey: TaskListFilter) => {
-    setSelectedTaskListKey(nextKey);
-    if (nextKey === "ALL") {
-      if (activeSpaceId && activeSpaceId !== ORG_OVERVIEW_SCOPE_ID) {
-        onSelectSpace?.(ORG_OVERVIEW_SCOPE_ID);
-      }
-      return;
-    }
-    if (nextKey === "ODK" || nextKey === personalTaskListKey) return;
-    const matchedSpace = unifiedSpaces.find(
-      (s) => s.cloudListKey === nextKey,
-    );
-    if (matchedSpace && matchedSpace.id !== activeSpaceId) {
-      onSelectSpace?.(matchedSpace.id);
-    }
-  };
+  const {
+    listKey: selectedTaskListKey,
+    selectList: handleSelectTaskListKey,
+    selectSpace: handleSelectSpace,
+    focusedTask,
+  } = useTaskListSelection({
+    activeSpaceId,
+    onSelectSpace,
+    spaces: unifiedSpaces,
+    lists: effectiveTaskLists,
+    personalListKey: personalTaskListKey,
+    focusedTask: focusedTaskTarget,
+  });
 
   const navFocusSeqRef = useRef(0);
   const artifactCreateSeqRef = useRef(0);
@@ -542,19 +506,12 @@ export function PrecisionWorkbench({
 
   useEffect(() => {
     if (!focusedTaskTarget?.seq) return;
-    if (
-      focusedTaskTarget.listKey &&
-      selectedTaskListKey !== "ALL" &&
-      selectedTaskListKey !== focusedTaskTarget.listKey
-    ) {
-      setSelectedTaskListKey(focusedTaskTarget.listKey);
-    }
     if (focusedTaskTarget.seq !== lastFocusedTaskSeqRef.current) {
       lastFocusedTaskSeqRef.current = focusedTaskTarget.seq;
       navFocusSeqRef.current += 1;
       setFocusNavRequest({ nav: "tasks", seq: navFocusSeqRef.current });
     }
-  }, [focusedTaskTarget?.listKey, focusedTaskTarget?.seq, selectedTaskListKey]);
+  }, [focusedTaskTarget?.seq]);
 
   // Settings › MCP 服务 asked for from elsewhere (a conversation's MCP error)
   const mcpFocusSeq = useOdkUiStore((s) => s.mcpServersFocus?.seq ?? 0);
@@ -933,8 +890,8 @@ export function PrecisionWorkbench({
             selectedListKey={selectedTaskListKey}
             onSelectListKey={handleSelectTaskListKey}
             onCreateLocalTask={onCreateLocalTask}
-            focusedTaskId={focusedTaskTarget?.taskId ?? null}
-            focusedTaskSeq={focusedTaskTarget?.seq ?? 0}
+            focusedTaskId={focusedTask?.taskId ?? null}
+            focusedTaskSeq={focusedTask?.seq ?? 0}
             onRetryTaskAiEnrich={onRetryTaskAiEnrich}
             onUpdateLocalTask={onUpdateLocalTask}
             conversationThreads={threads}
@@ -1461,7 +1418,7 @@ export function PrecisionWorkbench({
           onUploadSpaceLogo={onUploadSpaceLogo}
           onRemoveSpaceLogo={onRemoveSpaceLogo}
           activeSpaceId={activeSpaceId}
-          onSelectSpace={onSelectSpace}
+          onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
           onCreateSpace={onCreateSpace}
           onMoveAgentToSpace={onMoveAgentToSpace}
           cloudSignedIn={cloudSignedIn}
@@ -1521,7 +1478,7 @@ export function PrecisionWorkbench({
         onUploadSpaceLogo={onUploadSpaceLogo}
         onRemoveSpaceLogo={onRemoveSpaceLogo}
         activeSpaceId={activeSpaceId}
-        onSelectSpace={onSelectSpace}
+        onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
         onCreateSpace={onCreateSpace}
         onMoveAgentToSpace={onMoveAgentToSpace}
         cloudSignedIn={cloudSignedIn}

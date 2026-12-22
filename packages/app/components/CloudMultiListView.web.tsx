@@ -1285,6 +1285,12 @@ export function CloudMultiListView({
     [allTasks, selectedTaskId, visibleTasks],
   );
 
+  // Switching to another list closes a task that isn't in it
+  useEffect(() => {
+    if (selectedListKey === "ALL" || !selectedTask) return;
+    if (selectedTask.listKey !== selectedListKey) setSelectedTaskId(null);
+  }, [selectedListKey]);
+
   const cloudTeamLists = useMemo(
     () => lists.filter((list) => list.kind === "team"),
     [lists],
