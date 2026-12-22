@@ -22,12 +22,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
   <section class="relative overflow-x-clip px-4 pb-20 pt-14 sm:px-6 sm:pb-28 sm:pt-20">
     <div class="mx-auto max-w-6xl">
       <div class="mx-auto max-w-3xl text-center">
-        <div class="coss-badge mx-auto">
-          <span class="size-2 rounded-full bg-emerald-500"></span>
-          <span>{h.hero.badge}</span>
-        </div>
-
-        <h1 class="mt-6 text-[2rem] lg:-mx-16 font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
+        <h1 class="text-[2rem] lg:-mx-16 font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
           {h.hero.titleLine1}
           <span class="block text-ink-muted">{h.hero.titleLine2}</span>
         </h1>
@@ -68,7 +63,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
       </div>
 
       <!-- The project on a phone: tasks, chat, tables. A narrow screen swipes through them. -->
-      <ul class="-mx-4 mt-12 flex snap-x snap-mandatory gap-5 overflow-x-auto px-[calc(50%-130px)] pb-4 sm:mx-0 sm:mt-16 sm:justify-center sm:gap-6 sm:overflow-visible sm:px-0 lg:gap-10" tabindex="0" aria-label={h.hero.badge}>
+      <ul class="-mx-4 mt-12 flex snap-x snap-mandatory gap-5 overflow-x-auto px-[calc(50%-130px)] pb-4 sm:mx-0 sm:mt-16 sm:justify-center sm:gap-6 sm:overflow-visible sm:px-0 lg:gap-10" tabindex="0" aria-label={h.hero.howCta}>
         {
           h.hero.shots.map((item, idx) => (
             <li class:list={["w-[260px] shrink-0 snap-center sm:w-auto sm:max-w-[296px] sm:shrink sm:basis-1/3", idx !== 1 && "sm:pt-12"]}>
@@ -82,20 +77,6 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
           ))
         }
       </ul>
-
-      <!-- Calm Ecosystem Strip -->
-      <div class="mt-14 flex flex-col items-center justify-center gap-3 border-t border-line pt-8 text-center sm:mt-20 sm:flex-row sm:gap-6">
-        <span class="text-xs font-medium text-ink-subtle">{h.hero.ecosystemLabel}</span>
-        <ul class="flex flex-wrap items-center justify-center gap-2">
-          {
-            h.hero.ecosystem.map((name) => (
-              <li class="rounded-full border border-line bg-subtle px-3 py-1 text-xs font-medium text-ink-muted">
-                {name}
-              </li>
-            ))
-          }
-        </ul>
-      </div>
     </div>
   </section>
 
@@ -109,59 +90,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
         </h2>
         <div class="mt-6 space-y-4 text-base leading-[1.75] text-ink-muted sm:text-[1.0625rem]">
           <p>{h.why.p1}</p>
-          <p>{h.why.p2}</p>
-          <p class="font-medium text-ink">{h.why.p3}</p>
-        </div>
-      </div>
-
-      <div class="mt-12 grid gap-5 md:grid-cols-2">
-        <!-- Before: Desk-bound -->
-        <div class="coss-frame">
-          <div class="coss-panel flex h-full flex-col p-6 sm:p-7">
-            <span class="text-xs font-semibold uppercase tracking-wider text-ink-subtle">
-              {h.why.beforeLabel}
-            </span>
-            <h3 class="mt-2 text-lg font-semibold text-ink-muted sm:text-xl">
-              {h.why.beforeTitle}
-            </h3>
-            <ul class="mt-5 space-y-3 text-sm leading-relaxed text-ink-muted">
-              {
-                h.why.beforePoints.map((pt) => (
-                  <li class="flex items-start gap-2.5">
-                    <span class="mt-2 size-1.5 shrink-0 rounded-full bg-ink-subtle/60"></span>
-                    <span>{pt}</span>
-                  </li>
-                ))
-              }
-            </ul>
-          </div>
-        </div>
-
-        <!-- After: Offdesk -->
-        <div class="coss-frame ring-1 ring-ink/15">
-          <div class="coss-panel flex h-full flex-col p-6 sm:p-7">
-            <div class="flex items-center gap-2">
-              <span class="size-2 rounded-full bg-emerald-500"></span>
-              <span class="text-xs font-semibold uppercase tracking-wider text-ink">
-                {h.why.afterLabel}
-              </span>
-            </div>
-            <h3 class="mt-2 text-lg font-semibold text-ink sm:text-xl">
-              {h.why.afterTitle}
-            </h3>
-            <ul class="mt-5 space-y-3 text-sm leading-relaxed text-ink">
-              {
-                h.why.afterPoints.map((pt) => (
-                  <li class="flex items-start gap-2.5">
-                    <svg class="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                      <path fill-rule="evenodd" d="M16.704 5.29a1 1 0 0 1 .006 1.414l-7.2 7.25a1 1 0 0 1-1.42 0l-3.6-3.625a1 1 0 1 1 1.42-1.408l2.89 2.91 6.49-6.535a1 1 0 0 1 1.414-.006Z" clip-rule="evenodd" />
-                    </svg>
-                    <span>{pt}</span>
-                  </li>
-                ))
-              }
-            </ul>
-          </div>
+          <p class="font-medium text-ink">{h.why.p2}</p>
         </div>
       </div>
     </div>
@@ -243,9 +172,6 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
         <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
           {h.scenes.title}
         </h2>
-        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
-          {h.scenes.lead}
-        </p>
       </div>
 
       <div class="mt-14 grid gap-14 md:grid-cols-3 md:gap-7">
@@ -358,11 +284,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
           </div>
 
           <div class="mx-auto mt-12 max-w-2xl border-t border-line pt-10">
-            <div class="coss-badge mx-auto">
-              <span class="size-2 rounded-full bg-amber-500"></span>
-              <span>{h.download.closingBadge}</span>
-            </div>
-            <h3 class="mt-4 text-lg font-semibold text-ink sm:text-xl">{h.download.cloudTitle}</h3>
+            <h3 class="text-lg font-semibold text-ink sm:text-xl">{h.download.cloudTitle}</h3>
             <p class="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-ink-muted">{h.download.cloudLead}</p>
             <div class="mt-6">
               <WaitlistForm lang={lang} id="waitlist" />
