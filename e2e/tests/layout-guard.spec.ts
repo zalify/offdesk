@@ -740,6 +740,55 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(allFindings).toEqual([]);
   });
 
+  test("Phone chat header: Profile and Terminal buttons open different panels (OFF-209)", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+
+    const sheet = page.locator('[data-testid="precision-mobile-stage-sheet"]');
+    const selectedTab = sheet.locator('[role="tab"][aria-selected="true"]');
+    const terminalBtn = page.locator('[data-testid="precision-mobile-header-terminal-btn"]');
+    const profileBtn = page.locator('[data-testid="precision-mobile-header-profile-btn"]');
+
+    await expect(terminalBtn).toHaveAttribute("aria-label", "打开终端");
+    await terminalBtn.click();
+    await expect(selectedTab).toHaveText("终端");
+    if (process.env.LAYOUT_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off209-terminal.png") });
+    }
+    await sheet.getByRole("button", { name: "关闭" }).click();
+    await expect(sheet).toBeHidden();
+
+    // A chat with an agent also has the Profile button
+    await expect(profileBtn).toHaveCount(0);
+    await page.getByRole("button", { name: /^智能体$/ }).first().click();
+    await page.getByText("ODK开发", { exact: true }).first().click();
+    await page.getByRole("button", { name: /查看话题/ }).first().click();
+    await expect(profileBtn).toHaveAttribute("aria-label", "档案与记忆");
+    await profileBtn.click();
+    await expect(selectedTab).toHaveText("档案");
+    if (process.env.LAYOUT_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off209-profile.png") });
+    }
+    await sheet.getByRole("button", { name: "关闭" }).click();
+    await expect(sheet).toBeHidden();
+
+    // The terminal button goes to the terminal even right after the profile was open
+    await terminalBtn.click();
+    await expect(selectedTab).toHaveText("终端");
+
+    await context.close();
+  });
+
   test("iPhone keyboard hides the dock and the composer sits on the keyboard (OFF-196)", async ({
     browser,
   }) => {
