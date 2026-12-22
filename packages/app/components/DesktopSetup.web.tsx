@@ -20,6 +20,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { useSetupText } from "@/lib/setupText";
 import { useHubPhoneLink, usePairedPhone } from "@/lib/hubPhone";
 import { MAX_PREFERRED_NAME } from "@/lib/preferredName";
@@ -762,6 +763,8 @@ export function HubSetup({
   };
 
   const done = conflict ? [false, false, false, false] : setupProgress(latest);
+  // An interface update reloads the page by itself: not halfway through this
+  useReloadBlocker("hub-setup", !failure);
   const active = failure ? failure.step : done.indexOf(false);
   const current = active < 0 ? SETUP_STEP_COUNT : active + 1;
   const rows = [

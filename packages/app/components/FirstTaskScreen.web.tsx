@@ -47,6 +47,7 @@ import {
   useHubOnboarding,
 } from "@/lib/preferredName";
 import { odkQueryKeys } from "@/lib/queryClient";
+import { useReloadBlocker } from "@/lib/reloadGuard";
 import { useSetupText } from "@/lib/setupText";
 import {
   listMachineAgents,
@@ -155,6 +156,8 @@ function FirstTaskScreen({ onDone }: { onDone: () => void }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const options = useMemo(() => firstTaskOptions(isZh), [isZh]);
+  // An interface update reloads the page by itself, which would cut off an install
+  useReloadBlocker("first-task", true);
 
   const [pickedAgent, setPickedAgent] = useState<FirstTaskAgent | null>(null);
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
