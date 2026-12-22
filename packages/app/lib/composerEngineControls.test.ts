@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   extractInlineSlashQuery,
   filterSlashCommands,
+  formatModelLabel,
   formatShortModelLabel,
   getComposerEngineSpec,
   isDestructiveSlashCommand,
   isInstantControlSlashCommand,
   mergeSessionUsage,
+  resolveComposerEngineBrand,
   resolveEffectiveModelAndEffort,
+  splitModelEffort,
   type SessionUsageSummary,
 } from "./composerEngineControls";
 
@@ -196,5 +199,89 @@ describe("inline slash autocomplete & destructive guard", () => {
     expect(isDestructiveSlashCommand("/new")).toBe(true);
     expect(isDestructiveSlashCommand("/compact")).toBe(false);
     expect(isDestructiveSlashCommand("/effort medium")).toBe(false);
+  });
+});
+
+describe("a session that switched to Antigravity (OFF-218)", () => {
+  const agyModels = [
+    {
+      id: "gemini-4-neon",
+      label: "Gemini 4 Neon",
+      short_label: "4 Neon",
+      efforts: ["low", "medium", "high", "xhigh"],
+      default_effort: "medium",
+    },
+    {
+      id: "claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      short_label: "Opus 5.5",
+      efforts: ["low", "medium", "high"],
+      default_effort: "medium",
+    },
+  ];
+
+  it("splits the effort off the model id the session reports", () => {
+    expect(splitModelEffort("gemini-4-neon-high")).toEqual({
+      modelId: "gemini-4-neon",
+      effort: "high",
+    });
+    expect(splitModelEffort("claude-fable-5-2")).toEqual({
+      modelId: "claude-fable-5-2",
+      effort: null,
+    });
+    expect(splitModelEffort("")).toEqual({ modelId: "", effort: null });
+  });
+
+  it("shows Antigravity's controls for a Gemini model listed under Claude Code", () => {
+    expect(resolveComposerEngineBrand("claude", "gemini-4-neon-high")).toBe("antigravity");
+    expect(resolveComposerEngineBrand("antigravity", "gemini-4-neon-high")).toBe("antigravity");
+    expect(resolveComposerEngineBrand("claude", "gpt-6.3-astra")).toBe("codex");
+    // Claude models run in both Claude Code and Antigravity: keep the listed engine
+    expect(resolveComposerEngineBrand("antigravity", "claude-opus-5-5-high")).toBe("antigravity");
+    expect(resolveComposerEngineBrand("claude", "claude-fable-5-2")).toBe("claude");
+    expect(resolveComposerEngineBrand("claude", null)).toBe("claude");
+    expect(resolveComposerEngineBrand("terminal", "gemini-4-neon-high")).toBe("terminal");
+  });
+
+  it("selects the model and the effort the session runs", () => {
+    const spec = getComposerEngineSpec("antigravity", agyModels, "gemini-4-neon-high")!;
+    expect(spec.efforts.map((e) => e.id)).toEqual(["low", "medium", "high", "xhigh"]);
+    const resolved = resolveEffectiveModelAndEffort({
+      spec,
+      liveModel: "gemini-4-neon-high",
+      savedEffort: "low",
+      isZh: true,
+    });
+    expect(resolved.activeModelId).toBe("gemini-4-neon");
+    expect(resolved.modelLabel).toBe("Gemini 4 Neon");
+    expect(resolved.modelDisplay).toBe("4 Neon");
+    expect(resolved.activeEffortId).toBe("high");
+    expect(resolved.effortDisplay).toBe("High");
+    expect(resolved.effortSource).toBe("live");
+  });
+
+  it("names a model the list doesn't have, without the effort in its name", () => {
+    const resolved = resolveEffectiveModelAndEffort({
+      spec: getComposerEngineSpec("claude")!,
+      liveModel: "gemini-4-neon-high",
+      isZh: true,
+    });
+    expect(resolved.matchedModel).toBeUndefined();
+    expect(resolved.modelLabel).toBe("Gemini 4 Neon");
+    expect(resolved.effortDisplay).toBe("High");
+    expect(formatModelLabel("claude-fable-5-2")).toBe("Fable 5.2");
+  });
+
+  it("keeps a switch that waits for the turn to end ahead of the live effort", () => {
+    const spec = getComposerEngineSpec("antigravity", agyModels, "gemini-4-neon-high")!;
+    const resolved = resolveEffectiveModelAndEffort({
+      spec,
+      liveModel: "gemini-4-neon-high",
+      pendingEffort: "xhigh",
+      isZh: false,
+    });
+    expect(resolved.activeModelId).toBe("gemini-4-neon");
+    expect(resolved.activeEffortId).toBe("xhigh");
+    expect(resolved.effortSource).toBe("pending");
   });
 });

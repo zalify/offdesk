@@ -301,9 +301,18 @@ export function buildLiveItemsFromSnapshot(params: {
     return restartStampBuckets.has(Math.floor(ts / RESTART_BUCKET_MS));
   };
 
+  // A terminal keeps its ended runs: after an engine switch (Claude Code → Antigravity)
+  // the conversation's engine is the run still open, else the one started last (OFF-218).
+  const runAgentRankByTerminalId = new Map<string, number>();
   for (const run of snapshot.agent_runs ?? []) {
     if (run.terminal_id && run.agent && run.agent !== "other") {
-      runAgentByTerminalId.set(run.terminal_id, run.agent);
+      const isOpen = run.status !== "done" && !run.ended_at_ms;
+      const rank = (isOpen ? 1e15 : 0) + (run.started_at_ms ?? 0);
+      const prevRank = runAgentRankByTerminalId.get(run.terminal_id);
+      if (prevRank === undefined || rank >= prevRank) {
+        runAgentRankByTerminalId.set(run.terminal_id, rank);
+        runAgentByTerminalId.set(run.terminal_id, run.agent);
+      }
     }
     if (run.terminal_id) {
       const runUpd = run.updated_at_ms ?? 0;
