@@ -131,12 +131,11 @@ est généralement aussi la première machine que vous voulez joindre.
 **Sur un Mac :** téléchargez l'app sur [offdesk.so/mac](https://offdesk.so/mac)
 (signée et notariée, un seul dmg pour Apple silicon et Intel). Au premier
 lancement, elle pose une seule question : quelle machine est-ce ? Choisissez
-**The one that stays on** et elle installe le hub, le node et tmux comme
+**Hub** et elle installe le hub, le node et tmux comme
 services qui démarrent à l'ouverture de session et redémarrent s'ils
 s'arrêtent, enregistre cette machine et affiche le code que votre téléphone
 scanne. L'app reste dans la barre des menus, où se trouvent le code pour le
-téléphone, l'adresse du hub et **Add a machine**. Choisissez **Just
-connecting** et elle devient un client d'un hub situé ailleurs, comme le
+téléphone, l'adresse du hub et **Add a machine**. Choisissez **Client** et elle devient un client d'un hub situé ailleurs, comme le
 téléphone.
 
 **Sur un NAS, un VPS ou tout ce qui n'a pas d'écran :**

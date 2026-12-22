@@ -11,7 +11,6 @@ import * as QRCode from "qrcode";
 import {
   AlertCircle,
   Check,
-  ChevronDown,
   Circle,
   Copy,
   ExternalLink,
@@ -32,9 +31,6 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
-  Collapsible,
-  CollapsiblePanel,
-  CollapsibleTrigger,
   NoticeBanner,
   NoticeBannerAction,
   SegmentedControl,
@@ -468,19 +464,22 @@ function DesktopSetupFrame({ children }: { children: ReactNode }) {
 
 // ── The frame ─────────────────────────────────────────────────────
 
-const HUB_STEPS = ["This machine", "Set up", "Your phone"];
+const HUB_STEPS = ["Hub or Client", "Set up", "Your phone"];
 
 function SetupFrame({
   step,
   stepDone,
   failed,
   status,
+  stacked = false,
   children,
 }: {
   step?: number;
   stepDone?: boolean;
   failed?: boolean;
   status?: ReactNode;
+  /** One column: the heading above the content, for side-by-side cards. */
+  stacked?: boolean;
   children: ReactNode;
 }) {
   const framed = step !== undefined;
@@ -522,7 +521,14 @@ function SetupFrame({
       ) : null}
 
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="mx-auto grid min-h-full w-full max-w-[1160px] grid-cols-1 gap-8 px-6 py-8 lg:grid-cols-[360px_minmax(0,1fr)] lg:gap-14 lg:px-14 lg:py-12">
+        <div
+          className={cn(
+            "mx-auto grid min-h-full w-full grid-cols-1 gap-8 px-6 py-8 lg:px-14 lg:py-12",
+            stacked
+              ? "max-w-[960px] content-center"
+              : "max-w-[1160px] lg:grid-cols-[360px_minmax(0,1fr)] lg:gap-14",
+          )}
+        >
           {children}
         </div>
       </div>
@@ -548,7 +554,6 @@ function FirstRun({
 }) {
   const [busy, setBusy] = useState<DesktopRole | null>(null);
   const [error, setError] = useState<FirstRunError | null>(null);
-  const [helpOpen, setHelpOpen] = useState(false);
 
   const choose = useCallback(
     (role: DesktopRole) => {
@@ -576,6 +581,7 @@ function FirstRun({
   return (
     <SetupFrame
       step={0}
+      stacked
       status={
         <>
           <span>Not set up yet</span>
@@ -591,52 +597,65 @@ function FirstRun({
             <Badge variant="secondary">First run</Badge>
           </div>
           <h1 className="m-0 text-3xl font-semibold tracking-tight text-foreground">
-            Which machine is this?
+            Is this Mac a Hub or a Client?
           </h1>
-          <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-            Same app either way. Tell it what this machine does and it sets
-            itself up.
+          <p className="m-0 max-w-[62ch] text-sm leading-relaxed text-muted-foreground">
+            Your agents run on a Hub and keep working while you’re away. Clients,
+            like your phone or a laptop, connect to the Hub to see and steer them.
+            Same app either way.
           </p>
         </div>
       </div>
 
       <div className="flex min-w-0 flex-col gap-4">
-        <RoleCard
-          choice={1}
-          recommended
-          icon={<Server className="size-4 text-muted-foreground" aria-hidden="true" />}
-          title="The one that stays on"
-          body="This Mac becomes your Hub. Terminals and agents run here and keep running when you walk away."
-          note="Installs the Hub, the node, and tmux here. No account, no cloud."
-          action={
-            <Button
-              variant="primary"
-              onClick={() => choose("hub")}
-              disabled={busy !== null}
-              data-testid="first-run-hub"
-            >
-              {busy === "hub" ? "One moment…" : "Make this Mac the Hub"}
-            </Button>
-          }
-        />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <RoleCard
+            choice={1}
+            recommended
+            icon={<Server className="size-4 text-muted-foreground" aria-hidden="true" />}
+            title="Hub"
+            tagline="Agents run on this Mac."
+            facts={[
+              { label: "Your agents", value: "Run here and keep working when you walk away" },
+              { label: "In the background", value: "The Hub, started at login. No account, no cloud" },
+              { label: "Best for", value: "A Mac that stays on: a Mac mini or a desktop" },
+            ]}
+            action={
+              <Button
+                variant="primary"
+                className="w-full"
+                onClick={() => choose("hub")}
+                disabled={busy !== null}
+                data-testid="first-run-hub"
+              >
+                {busy === "hub" ? "One moment…" : "Make this Mac the Hub"}
+              </Button>
+            }
+          />
 
-        <RoleCard
-          choice={2}
-          icon={<Laptop className="size-4 text-muted-foreground" aria-hidden="true" />}
-          title="Just connecting"
-          body="Open terminals on a Hub you already run: another Mac, a NAS, or a server."
-          note="Nothing installed. Needs the Hub’s link or address."
-          action={
-            <Button
-              variant="outline"
-              onClick={() => choose("client")}
-              disabled={busy !== null}
-              data-testid="first-run-client"
-            >
-              Connect to a Hub
-            </Button>
-          }
-        />
+          <RoleCard
+            choice={2}
+            icon={<Laptop className="size-4 text-muted-foreground" aria-hidden="true" />}
+            title="Client"
+            tagline="Agents run on a Hub you already have."
+            facts={[
+              { label: "Your agents", value: "Run on your Hub: another Mac, a server or a NAS" },
+              { label: "In the background", value: "Nothing. This Mac can sleep" },
+              { label: "You need", value: "The Hub’s sign-in link, pairing link or address" },
+            ]}
+            action={
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() => choose("client")}
+                disabled={busy !== null}
+                data-testid="first-run-client"
+              >
+                Connect to a Hub
+              </Button>
+            }
+          />
+        </div>
 
         {error ? (
           <NoticeBanner
@@ -671,35 +690,11 @@ function FirstRun({
           />
         ) : null}
 
-        <div className="mt-auto flex flex-wrap items-start justify-between gap-3 pt-2 text-xs text-muted-foreground">
-          <Collapsible
-            open={helpOpen}
-            onOpenChange={setHelpOpen}
-            className="min-w-[220px] flex-1"
-          >
-            <CollapsibleTrigger
-              render={
-                <UnstyledAction className="inline-flex items-center gap-1 font-medium text-foreground" />
-              }
-            >
-              <span>Which one do I need?</span>
-              <ChevronDown
-                className={cn(
-                  "size-3.5 text-muted-foreground transition-transform",
-                  helpOpen && "rotate-180",
-                )}
-                aria-hidden="true"
-              />
-            </CollapsibleTrigger>
-            <CollapsiblePanel>
-              <p className="mt-2 mb-0 text-xs leading-relaxed text-muted-foreground">
-                Your Hub is the machine that’s on when you’re away: a Mac mini,
-                a desktop, or your work machine. It stays awake by itself, while
-                a closed laptop still sleeps. Everything else just connects to
-                it.
-              </p>
-            </CollapsiblePanel>
-          </Collapsible>
+        <div className="flex flex-wrap items-start justify-between gap-3 pt-1 text-xs text-muted-foreground">
+          <span className="min-w-[220px] flex-1">
+            Not sure? Pick Hub if this Mac is on when you’re away. A laptop you
+            close at night is usually a Client.
+          </span>
           <span>You can change this later in Settings</span>
         </div>
       </div>
@@ -712,22 +707,22 @@ function RoleCard({
   recommended = false,
   icon,
   title,
-  body,
-  note,
+  tagline,
+  facts,
   action,
 }: {
   choice: number;
   recommended?: boolean;
   icon: ReactNode;
   title: string;
-  body: string;
-  note: string;
+  tagline: string;
+  facts: { label: string; value: string }[];
   action: ReactNode;
 }) {
   return (
-    <CardFrame>
+    <CardFrame className="h-full" data-testid={`role-card-${title.toLowerCase()}`}>
       <CardFrameHeader className="flex-row items-center justify-between gap-2">
-        <CardFrameTitle className="flex items-center gap-2">
+        <CardFrameTitle className="flex items-center gap-2 text-lg">
           {icon}
           <span>{title}</span>
         </CardFrameTitle>
@@ -738,16 +733,17 @@ function RoleCard({
           </Badge>
         </div>
       </CardFrameHeader>
-      <CardPanel className="flex flex-col gap-4">
-        <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-          {body}
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
-          {action}
-          <span className="min-w-[200px] flex-1 text-xs text-muted-foreground">
-            {note}
-          </span>
-        </div>
+      <CardPanel className="flex flex-1 flex-col gap-4">
+        <p className="m-0 text-sm font-medium text-foreground">{tagline}</p>
+        <dl className="m-0 flex flex-col gap-3">
+          {facts.map((fact) => (
+            <div key={fact.label} className="flex flex-col gap-0.5">
+              <dt className="text-xs text-muted-foreground">{fact.label}</dt>
+              <dd className="m-0 text-sm leading-snug text-foreground">{fact.value}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="mt-auto pt-1">{action}</div>
       </CardPanel>
     </CardFrame>
   );
@@ -867,16 +863,16 @@ export function HubSetup({
     },
     {
       title: "Connect this Mac to your Hub",
-      sub: "Its node runs as a service too, so your first terminal is a shell right here.",
+      sub: "Runs in the background too, so agents can work on this Mac right away.",
     },
     {
       title: "Wait for this Mac to come online",
-      sub: "Checks the live connection, so your phone has a machine to open.",
+      sub: "Checks the live connection, so your phone can reach this Mac.",
     },
     {
-      title: "Check terminal tools",
+      title: "Check what agents need",
       meta: "tmux",
-      sub: "Checks that tmux can run on this Mac.",
+      sub: "Agents run inside tmux, so this checks that it works here.",
     },
   ];
 
@@ -1215,7 +1211,7 @@ export function HubReadyScreen({
             <Badge variant="success">Hub ready</Badge>
           </div>
           <h1 className="m-0 text-3xl font-semibold tracking-tight text-foreground">
-            Your terminals now stay home
+            Your agents keep working while you’re away
           </h1>
         </div>
 
@@ -1257,8 +1253,8 @@ export function HubReadyScreen({
                 {phone.name} is connected
               </h2>
               <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-                Anything you start on this Mac shows up on the phone, and the
-                other way round. Next, start something worth checking on.
+                Chats and agents you start on this Mac show up on your phone,
+                and the other way round. Next, give an agent something to do.
               </p>
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-muted-foreground">
                 <span>Encrypted end to end · Just now</span>
