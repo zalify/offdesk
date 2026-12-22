@@ -751,7 +751,7 @@ export function PrecisionDesktopShell({
   const unpinThread = useOdkUiStore((s) => s.unpinThread);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
-  >("workspace");
+  >("thread");
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     ORG_OVERVIEW_SCOPE_ID,
   );
@@ -910,6 +910,12 @@ export function PrecisionDesktopShell({
     return activeAgent ?? agents[0] ?? null;
   }, [activeAgent, agents, selectedAgentRecord]);
 
+  const workspaceAgentThreads = useMemo(
+    () =>
+      workspaceAgent ? collectAgentThreads(workspaceAgent, sortedThreads) : [],
+    [sortedThreads, workspaceAgent],
+  );
+
   // In thread view, the breadcrumb must always name the actual owner of
   // `activeThread` so a stale `selectedAgentId` never renders `← Agent A / Agent B's chat`.
   const threadBreadcrumbAgent = useMemo(() => {
@@ -946,7 +952,20 @@ export function PrecisionDesktopShell({
         if (target) {
           setSelectedAgentId(target.id);
           setAgentWorkspaceInitialTab("sessions");
-          setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+          const matched = collectAgentThreads(target, sortedThreads)[0] ?? null;
+          if (matched) {
+            setAgentViewMode("thread");
+            if (controlledThreadId === undefined) {
+              setInternalState((prev) => ({
+                ...prev,
+                activeNav: "bots",
+                activeThreadId: matched.id,
+              }));
+            }
+            onSelectThread?.(matched);
+          } else {
+            setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
+          }
         } else {
           setAgentViewMode("office");
         }
@@ -956,10 +975,13 @@ export function PrecisionDesktopShell({
       activeAgent,
       agents,
       controlledNav,
+      controlledThreadId,
       onSelectNav,
+      onSelectThread,
       renderAgentWorkspace,
       selectedAgentId,
       setSelectedAgentId,
+      sortedThreads,
     ],
   );
 
@@ -1070,10 +1092,10 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
-      // An Agent opens on its thread feed; a thread opens from there.
-      const matched = renderAgentWorkspace
-        ? null
-        : (collectAgentThreads(agent, sortedThreads)[0] ?? null);
+      // Clicking an Agent jumps straight into its most recent conversation
+      // (with its thread feed column alongside on wide screens). Only fall
+      // back to the Agent workspace landing screen when it has no threads yet.
+      const matched = collectAgentThreads(agent, sortedThreads)[0] ?? null;
       if (matched) {
         setAgentViewMode("thread");
         if (controlledThreadId === undefined) {
@@ -1475,9 +1497,9 @@ export function PrecisionDesktopShell({
             onNewTask={onNewTask}
           />
         ) : activeNav === "bots" &&
-        agentViewMode === "workspace" &&
         workspaceAgent &&
-        renderAgentWorkspace ? (
+        renderAgentWorkspace &&
+        (agentViewMode === "workspace" || workspaceAgentThreads.length === 0) ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
             initialTab: agentWorkspaceInitialTab,
