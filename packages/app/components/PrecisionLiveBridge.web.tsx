@@ -3318,6 +3318,20 @@ export function PrecisionLiveBridge({
                 onOpenDraft={(draft) => {
                   useOdkUiStore.getState().focusDoc(draft.id);
                 }}
+                onDraftCreated={(created) => {
+                  setHubDrafts((prev) => [
+                    created,
+                    ...prev.filter((d) => d.id !== created.id),
+                  ]);
+                }}
+                onDraftUpdated={(updated) => {
+                  setHubDrafts((prev) =>
+                    prev.map((d) => (d.id === updated.id ? updated : d)),
+                  );
+                }}
+                onDraftDeleted={(id) => {
+                  setHubDrafts((prev) => prev.filter((d) => d.id !== id));
+                }}
                 waitingRun={activeWaitingRun}
                 answeringRequestId={answeringRequestId}
                 answerRequestError={
