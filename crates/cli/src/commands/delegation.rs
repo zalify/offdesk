@@ -116,6 +116,8 @@ struct Message {
     #[serde(default)]
     item_number: Option<i64>,
     #[serde(default)]
+    item_ref: Option<String>,
+    #[serde(default)]
     text: String,
     #[serde(default)]
     delivery_status: String,
@@ -139,7 +141,7 @@ pub fn handoff_payload(args: &HandoffArgs) -> Result<Value, CliError> {
         payload["title"] = json!(title);
     }
     if let Some(item) = &args.item {
-        payload["item"] = json!(super::terminal_bots::parse_item_number(item)?.to_string());
+        payload["item"] = json!(super::terminal_bots::parse_item_key(item)?);
     }
     Ok(payload)
 }
@@ -168,9 +170,9 @@ fn print_sent(raw: &Value, json_out: bool, what: &str) -> Result<(), CliError> {
     let id = raw.get("short_id").and_then(Value::as_str).unwrap_or("");
     let status = raw.get("delivery_status").and_then(Value::as_str).unwrap_or("");
     let item = raw
-        .get("item_number")
-        .and_then(Value::as_i64)
-        .map(|n| format!(" (item #{n})"))
+        .get("item_ref")
+        .and_then(Value::as_str)
+        .map(|task| format!(" ({task})"))
         .unwrap_or_default();
     super::out_line(&format!("{what} to @{to}{item}: message {id}, {}{status}", chat_note(raw)));
     Ok(())
@@ -238,7 +240,7 @@ fn message_line(msg: &Message, me: Option<&str>) -> String {
     let sent_by_me = me == Some(from);
     let peer = if sent_by_me { format!("-> @{}", msg.to_handle) } else { format!("<- @{from}") };
     let id = if msg.short_id.is_empty() { short_id(&msg.id) } else { msg.short_id.as_str() };
-    let item = msg.item_number.map(|n| format!(" #{n}")).unwrap_or_default();
+    let item = msg.item_ref.clone().or(msg.item_number.map(|n| format!("#{n}"))).map(|n| format!(" {n}")).unwrap_or_default();
     let text: String = msg.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = if text.chars().count() > 100 {
         format!("{}…", text.chars().take(100).collect::<String>())
@@ -484,12 +486,13 @@ mod tests {
             to_handle: "dev".into(),
             kind: "handoff".into(),
             item_number: Some(4),
+            item_ref: Some("ODK-4".into()),
             text: "Fix\nit".into(),
             delivery_status: "delivered".into(),
         };
         assert!(message_line(&msg, Some("dev")).contains("<- @boss"));
         assert!(message_line(&msg, Some("boss")).contains("-> @dev"));
-        assert!(message_line(&msg, Some("dev")).contains("#4 [delivered] Fix it"));
+        assert!(message_line(&msg, Some("dev")).contains("ODK-4 [delivered] Fix it"));
     }
 }
 

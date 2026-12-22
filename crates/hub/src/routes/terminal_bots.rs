@@ -33,6 +33,7 @@ use crate::db::terminal_bots::{
     self, Actor, AdoptRequest, BotError, BotPatch, LiveTerminal, SpaceScope, TerminalBotRow,
     TerminalBotView, TERMINAL_ID_HEADER,
 };
+use crate::db::bot_item_cloud::{self, FirstOn};
 use crate::db::hot_cache;
 use crate::db::now_ms;
 use crate::AppState;
@@ -1103,7 +1104,20 @@ async fn create_item(
     let user_id = auth_user.user_id;
     let view = db_blocking(&state, move |conn| {
         let actor = actor_from_headers(conn, &user_id, &headers)?;
-        let item = bot_work_items::create_item_with(
+        // One piece of work is one task: the first thing a Bot takes on in a conversation
+        // started on a task is that task (OFF-216)
+        let terminal = header_str(&headers, TERMINAL_ID_HEADER);
+        let first = match (&actor, terminal) {
+            (Actor::Bot(bot), Some(terminal)) => {
+                bot_item_cloud::first_on_task(conn, &user_id, bot, terminal).map_err(db_err)?
+            }
+            _ => FirstOn::Another,
+        };
+        if let FirstOn::Has(item) = first {
+            link_terminal_to_item(conn, &actor, &headers, &item);
+            return bot_work_items::view_item(conn, *item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err);
+        }
+        let mut item = bot_work_items::create_item_with(
             conn,
             &user_id,
             &actor,
@@ -1120,6 +1134,10 @@ async fn create_item(
             },
         )
         .map_err(bot_err)?;
+        if let (FirstOn::Is(on), Some(terminal)) = (first, terminal) {
+            bot_item_cloud::bind(conn, &item.id, &on, terminal).map_err(db_err)?;
+            item = bot_work_items::find_item(conn, &user_id, &item.id).map_err(db_err)?.unwrap_or(item);
+        }
         link_terminal_to_item(conn, &actor, &headers, &item);
         bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
     })

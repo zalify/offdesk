@@ -300,6 +300,19 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "bot_work_items", "kind")? {
         conn.execute("ALTER TABLE bot_work_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'", [])?;
     }
+    // OFF-216: an item is a task like any other, `ODK-<n>` until Cloud gives it a ref. Those
+    // from before get theirs in the order they were made.
+    if !super::column_exists(conn, "bot_work_items", "ref_seq")? {
+        conn.execute("ALTER TABLE bot_work_items ADD COLUMN ref_seq INTEGER", [])?;
+    }
+    let unnumbered: Vec<String> = conn
+        .prepare("SELECT id FROM bot_work_items WHERE ref_seq IS NULL ORDER BY created_at, number")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in unnumbered {
+        let seq = super::local_task_refs::take_seq(conn)?;
+        conn.execute("UPDATE bot_work_items SET ref_seq = ?1 WHERE id = ?2", params![seq, id])?;
+    }
     // Agent Memory v2: per-session scope binding with optimistic binding_version.
     if !super::column_exists(conn, "terminal_bot_sessions", "scope_key")? {
         conn.execute("ALTER TABLE terminal_bot_sessions ADD COLUMN scope_key TEXT", [])?;

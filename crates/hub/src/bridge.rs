@@ -62,6 +62,8 @@ fn shares_message(state: &AppState, bridge: &Integration) -> Value {
     json!({ "type": "shares", "shares": crate::shared_bots::shares_for_bridge(state, &bridge.user_id) })
 }
 
+mod items;
+
 /// How a bridge's connection is doing, for its listing.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Status {
@@ -281,6 +283,8 @@ async fn connect_and_serve(
         .await
         .map_err(|_| "the connection dropped".to_string())?;
 
+    // One `items` at a time: the next goes once the server answered what became of the last
+    let items_out = items::Outgoing::default();
     let mut last_sent = 0i64;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -318,6 +322,9 @@ async fn connect_and_serve(
                 last_sent = delivery.id;
             }
         }
+        if let Some(message) = items_out.next(state, bridge).await {
+            ws.send(send(message)).await.map_err(|_| "the connection dropped".to_string())?;
+        }
         tokio::select! {
             _ = cancel.cancelled() => {
                 let _ = ws.close(None).await;
@@ -337,7 +344,7 @@ async fn connect_and_serve(
                 heard = Instant::now();
                 match message {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(reply) = handle(state, bridge, &text).await {
+                        if let Some(reply) = handle(state, bridge, &items_out, &text).await {
                             ws.send(send(reply)).await.map_err(|_| "the connection dropped".to_string())?;
                         }
                     }
@@ -554,13 +561,18 @@ enum ServerMessage {
         member_id: String,
         upload_id: String,
     },
+    /// What became of the work items sent (`items`).
+    ItemsAck { items: Vec<db::bot_item_cloud::ItemAck> },
+    /// What a person did on the server to a work item's task. Sent again until it's
+    /// answered with `item_change_ack`.
+    ItemChange { change_id: i64, item_id: String, change: items::Change },
     Pong,
     #[serde(other)]
     Other,
 }
 
 /// Handles one message from the server; the reply to send, if any.
-async fn handle(state: &AppState, bridge: &Integration, text: &str) -> Option<Value> {
+async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgoing, text: &str) -> Option<Value> {
     let message = match serde_json::from_str::<ServerMessage>(text) {
         Ok(message) => message,
         Err(_) => {
@@ -588,6 +600,14 @@ async fn handle(state: &AppState, bridge: &Integration, text: &str) -> Option<Va
             return None;
         }
         ServerMessage::Pong | ServerMessage::Other => return None,
+        ServerMessage::ItemsAck { items } => {
+            items_out.acknowledged(state, bridge, items);
+            return None;
+        }
+        ServerMessage::ItemChange { change_id, item_id, change } => {
+            let applied = items::apply(state, bridge, *change_id, item_id, change).await;
+            return Some(json!({ "type": "item_change_ack", "change_id": change_id, "ok": applied.is_ok(), "error": applied.err() }));
+        }
         ServerMessage::Messages { command_id, run_id, after, limit } => {
             let caller = bridge_caller(bridge);
             let query = crate::routes::agent_runs::ConversationQuery { after: after.clone(), limit: *limit };
@@ -850,6 +870,8 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
         ServerMessage::Ack { .. }
         | ServerMessage::Pong
         | ServerMessage::Other
+        | ServerMessage::ItemsAck { .. }
+        | ServerMessage::ItemChange { .. }
         | ServerMessage::Messages { .. }
         | ServerMessage::MemberMessages { .. }
         | ServerMessage::Sessions { .. }

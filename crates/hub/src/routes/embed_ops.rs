@@ -1106,7 +1106,7 @@ async fn promote_gap_to_work_item(
         .as_deref()
         .and_then(|s| clean_opt(Some(s)))
         .or(item.space_id.as_deref());
-    let target_ref = format!("#{}", item.number);
+    let target_ref = item.task_ref.clone();
     let action = embed_sessions::insert_gap_action(
         &conn,
         &auth_user.user_id,

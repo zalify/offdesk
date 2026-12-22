@@ -2386,6 +2386,13 @@ pub enum AgentSignal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
     },
+    /// A command it ran is worth a line in its Bot's work item: tests, a build, a pull
+    /// request, a screenshot. Says nothing about the run's state.
+    Milestone {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
     /// A signal a newer node knows.
     #[serde(other)]
     Other,

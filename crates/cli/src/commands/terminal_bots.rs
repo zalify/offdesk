@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::Read;
 
 use clap::{Args, Subcommand};
-use offdesk_protocol::SpaceInfo;
+use offdesk_protocol::{LocalTaskRef, SpaceInfo};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -35,7 +35,8 @@ const ITEM_STATUSES: &[&str] = &[
 /// `offdesk item ...`: the ledger of this Bot's commitments.
 #[derive(Subcommand)]
 pub enum ItemAction {
-    /// Add a commitment to your ledger and print `#<number> <title>`
+    /// Add a commitment to your ledger and print `<ref> <title>`. In a conversation started on a
+    /// task, the first one is that task: nothing new is made
     Add {
         /// Short title
         title: String,
@@ -54,7 +55,7 @@ pub enum ItemAction {
     },
     /// Change an item's status (`waiting` needs --waiting-on)
     Set {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// New status
         #[arg(long, value_parser = ITEM_STATUSES.to_vec())]
@@ -68,7 +69,7 @@ pub enum ItemAction {
     },
     /// Close an item as done; the note says what was delivered (attach PR/diff links)
     Done {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// What was delivered
         #[arg(long)]
@@ -76,7 +77,7 @@ pub enum ItemAction {
     },
     /// Cancel an item
     Cancel {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// Why it was canceled
         #[arg(long)]
@@ -84,7 +85,7 @@ pub enum ItemAction {
     },
     /// Add a comment to an item's event log
     Comment {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// Comment text (`-` reads stdin)
         #[arg(long)]
@@ -95,7 +96,7 @@ pub enum ItemAction {
     },
     /// Hand a finished item back for review with a PR or a diff; the Bot that handed it to you is told
     Review {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// Pull request URL
         #[arg(long, conflicts_with_all = ["diff_file", "diff"])]
@@ -112,7 +113,7 @@ pub enum ItemAction {
     },
     /// Accept an item you handed off (or as the owner): it becomes done
     Accept {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// Why it is accepted
         #[arg(long)]
@@ -120,7 +121,7 @@ pub enum ItemAction {
     },
     /// Send an item back to its Bot to rework: it becomes working again
     Reject {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// What is missing
         #[arg(long)]
@@ -150,7 +151,7 @@ pub enum ItemAction {
     },
     /// Show one item with its event log (actor, stale and waited days)
     Show {
-        /// Item number (`12` or `#12`)
+        /// The task's ref (`OFF-187`, `ODK-12`)
         number: String,
         /// Machine-readable JSON on stdout
         #[arg(long)]
@@ -211,6 +212,9 @@ struct ByTerminal {
 #[derive(Debug, Clone, Deserialize)]
 struct WorkItem {
     number: i64,
+    /// Missing from a Hub before OFF-216
+    #[serde(default, rename = "ref")]
+    task_ref: Option<String>,
     bot_id: String,
     title: String,
     #[serde(default)]
@@ -230,6 +234,12 @@ struct WorkItem {
     waited_days: i64,
     #[serde(default)]
     requested_by_handle: Option<String>,
+}
+
+impl WorkItem {
+    fn name(&self) -> String {
+        self.task_ref.clone().unwrap_or_else(|| format!("#{}", self.number))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -275,13 +285,14 @@ fn need_terminal(what: &str) -> Result<String, CliError> {
 }
 
 /// `12` or `#12` to the number the hub expects.
-pub fn parse_item_number(raw: &str) -> Result<i64, CliError> {
-    raw.trim()
-        .trim_start_matches('#')
-        .parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| CliError::Usage(format!("'{raw}' is not an item number (use e.g. 12 or #12)")))
+/// A task as the Hub takes it: its ref (`OFF-187`, `ODK-12`), or the number it had (`12`,
+/// `#12`).
+pub fn parse_item_key(raw: &str) -> Result<String, CliError> {
+    let key = raw.trim().trim_start_matches('#').to_ascii_uppercase();
+    if LocalTaskRef::parse_ref(&key).is_some() || key.parse::<i64>().is_ok_and(|n| n > 0) {
+        return Ok(key);
+    }
+    Err(CliError::Usage(format!("'{raw}' is not a task (use its ref, e.g. OFF-187 or ODK-12)")))
 }
 
 /// What a `--space` argument means: `default` is the Default Space (no Space row, `None`);
@@ -428,8 +439,8 @@ fn item_line(item: &WorkItem, bots: &HashMap<String, String>, now: i64) -> Strin
         .map(|h| format!("@{h}"))
         .unwrap_or_else(|| short_id(&item.bot_id).to_string());
     let mut line = format!(
-        "#{:<4} {:<9} {:<14} {:>4}  {}",
-        item.number,
+        "{:<8} {:<9} {:<14} {:>4}  {}",
+        item.name(),
         item.status,
         bot,
         ago(now, item.updated_at),
@@ -939,7 +950,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
                 super::out_line(&super::json_pretty(&raw)?);
             } else {
                 let item: WorkItem = from_value(raw)?;
-                super::out_line(&format!("#{} {}", item.number, item.title));
+                super::out_line(&format!("{} {}", item.name(), item.title));
             }
             Ok(())
         }
@@ -960,13 +971,13 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             patch_item(client, &number, json!({ "status": "canceled", "note": reason }), terminal).await
         }
         ItemAction::Comment { number, text, body_file } => {
-            let n = parse_item_number(&number)?;
+            let n = parse_item_key(&number)?;
             let text = text_input(text, body_file)?;
             let path = format!("/work-items/{n}/comments");
             let _: Value = client
                 .call_bot(Method::POST, &path, Some(&json!({ "text": text })), terminal)
                 .await?;
-            super::out_line(&format!("Commented on #{n}"));
+            super::out_line(&format!("Commented on {n}"));
             Ok(())
         }
         ItemAction::List { requested, all, status, space, bot, json } => {
@@ -1025,7 +1036,7 @@ pub async fn run_item(client: &HubClient, action: ItemAction) -> Result<(), CliE
             review_action(client, &number, "reject", json!({ "note": note }), terminal).await
         }
         ItemAction::Show { number, json } => {
-            let n = parse_item_number(&number)?;
+            let n = parse_item_key(&number)?;
             let raw: Value = client
                 .call_bot(Method::GET, &format!("/work-items/{n}"), None, None)
                 .await?;
@@ -1112,11 +1123,11 @@ async fn review_action(
     payload: Value,
     terminal: Option<&str>,
 ) -> Result<(), CliError> {
-    let n = parse_item_number(number)?;
+    let n = parse_item_key(number)?;
     let item: WorkItem = client
         .call_bot(Method::POST, &format!("/work-items/{n}/{action}"), Some(&payload), terminal)
         .await?;
-    super::out_line(&format!("#{} {} -> {}", item.number, item.title, item.status));
+    super::out_line(&format!("{} {} -> {}", item.name(), item.title, item.status));
     Ok(())
 }
 
@@ -1126,11 +1137,11 @@ async fn patch_item(
     payload: Value,
     terminal: Option<&str>,
 ) -> Result<(), CliError> {
-    let n = parse_item_number(number)?;
+    let n = parse_item_key(number)?;
     let item: WorkItem = client
         .call_bot(Method::PATCH, &format!("/work-items/{n}"), Some(&payload), terminal)
         .await?;
-    let mut line = format!("#{} {} -> {}", item.number, item.title, item.status);
+    let mut line = format!("{} {} -> {}", item.name(), item.title, item.status);
     if !item.waiting_on.is_empty() {
         line.push_str(&format!(" (waiting on: {})", item.waiting_on));
     }
@@ -1150,7 +1161,7 @@ pub fn ask_payload(args: &AskArgs) -> Result<Value, CliError> {
         payload["recommended"] = json!(rec);
     }
     if let Some(item) = &args.item {
-        payload["item"] = json!(parse_item_number(item)?.to_string());
+        payload["item"] = json!(parse_item_key(item)?);
     }
     Ok(payload)
 }
@@ -1295,11 +1306,13 @@ mod tests {
     }
 
     #[test]
-    fn item_numbers_accept_hash_prefix() {
-        assert_eq!(parse_item_number("12").unwrap(), 12);
-        assert_eq!(parse_item_number("#7").unwrap(), 7);
-        assert!(parse_item_number("0").is_err());
-        assert!(parse_item_number("abc").is_err());
+    fn a_task_is_its_ref_or_the_number_it_had() {
+        for (raw, key) in [("12", "12"), ("#7", "7"), ("off-187", "OFF-187"), ("ODK-3", "ODK-3")] {
+            assert_eq!(parse_item_key(raw).unwrap(), key);
+        }
+        for raw in ["0", "abc", "", "ODK-0"] {
+            assert!(parse_item_key(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]

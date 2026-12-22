@@ -6,6 +6,7 @@ mod commands;
 mod config;
 mod keys;
 mod local_machine;
+mod milestones;
 mod mcp;
 mod resolve;
 

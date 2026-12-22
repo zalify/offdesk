@@ -2258,13 +2258,13 @@ pub fn extract_link(note: &str) -> Option<String> {
 }
 
 /// The one-line journal text for a closed item.
-pub fn journal_line(number: i64, title: &str, status: &str, note: &str) -> String {
+pub fn journal_line(task_ref: &str, title: &str, status: &str, note: &str) -> String {
     let verb = if status == "canceled" { "取消" } else { "完成" };
     let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
     if note.is_empty() {
-        format!("#{number} {title} — {verb}")
+        format!("{task_ref} {title} — {verb}")
     } else {
-        format!("#{number} {title} — {verb}：{note}")
+        format!("{task_ref} {title} — {verb}：{note}")
     }
 }
 
@@ -2277,7 +2277,7 @@ pub(crate) fn append_journal(
     space_id: Option<&str>,
     bot_id: &str,
     item_id: &str,
-    number: i64,
+    task_ref: &str,
     title: &str,
     status: &str,
     note: &str,
@@ -2292,7 +2292,7 @@ pub(crate) fn append_journal(
             space_id,
             bot_id,
             item_id,
-            journal_line(number, title, status, note),
+            journal_line(task_ref, title, status, note),
             extract_link(note),
             at
         ],
@@ -2390,7 +2390,7 @@ pub struct Teammate {
 }
 
 pub struct OpenItem {
-    pub number: i64,
+    pub task_ref: String,
     pub status: String,
     pub title: String,
     pub waiting_on: String,
@@ -2598,8 +2598,8 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
         out.push_str("\n## 别人交给你的活\n");
         for item in input.requested {
             out.push_str(&format!(
-                "- #{} {}：做完用 `offdesk item review {} --pr <链接>`（或 `--diff-file <文件>`）交回验收\n",
-                item.number, item.title, item.number
+                "- {} {}：做完用 `offdesk item review {} --pr <链接>`（或 `--diff-file <文件>`）交回审核\n",
+                item.task_ref, item.title, item.task_ref
             ));
         }
     }
@@ -2672,7 +2672,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
         out.push_str("暂无。\n");
     } else {
         for item in input.items.iter().take(MAX_DOSSIER_ITEMS) {
-            let mut line = format!("- #{} [{}] {}", item.number, item.status, item.title);
+            let mut line = format!("- {} [{}] {}", item.task_ref, item.status, item.title);
             if !item.waiting_on.is_empty() {
                 line.push_str(&format!("（等待：{}）", item.waiting_on));
             }
@@ -2689,7 +2689,8 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
 
     out.push_str(
         "\n## 用法\n\
-         - `offdesk item` 管理手上的事：开始就建，状态变了就更新，收尾要写说明\n\
+         - 一件事只有一个任务。对话是从某个任务开始的，就用那个任务：进展用 `offdesk run note`，做完用 `offdesk run done` 交给用户审核，不用再建\n\
+         - 其他自己接下的事用 `offdesk item add` 建任务，状态变了就更新，收尾要写说明；用户交代的做完交审核，自己建的可以直接完成；不做了用 `offdesk item cancel`，别标成完成\n\
          - `offdesk memory search \"<关键词>\"` 按中英文关键词或 SKU/单号检索历史记忆；`offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点（跨客户通用事实加 `--global`）；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
@@ -2843,24 +2844,26 @@ pub fn build_dossier_about(
 
     let items: Vec<OpenItem> = {
         let statuses = OPEN_STATUSES.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ");
+        let ref_sql = super::bot_work_items::item_ref_sql!("bot_work_items");
         let mut stmt = conn.prepare(&format!(
-            "SELECT number, status, title, waiting_on FROM bot_work_items
+            "SELECT {ref_sql}, status, title, waiting_on FROM bot_work_items
              WHERE bot_id = ?1 AND user_id = ?2 AND status IN ({statuses}) ORDER BY number ASC"
         ))?;
         let rows = stmt.query_map(params![bot.id, bot.user_id], |r| {
-            Ok(OpenItem { number: r.get(0)?, status: r.get(1)?, title: r.get(2)?, waiting_on: r.get(3)? })
+            Ok(OpenItem { task_ref: r.get(0)?, status: r.get(1)?, title: r.get(2)?, waiting_on: r.get(3)? })
         })?;
         rows.collect::<Result<_, _>>()?
     };
     let requested: Vec<OpenItem> = {
         let statuses = OPEN_STATUSES.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ");
+        let ref_sql = super::bot_work_items::item_ref_sql!("bot_work_items");
         let mut stmt = conn.prepare(&format!(
-            "SELECT number, status, title, waiting_on FROM bot_work_items
+            "SELECT {ref_sql}, status, title, waiting_on FROM bot_work_items
              WHERE bot_id = ?1 AND user_id = ?2 AND requested_by_bot_id IS NOT NULL
                AND status IN ({statuses}) ORDER BY number ASC"
         ))?;
         let rows = stmt.query_map(params![bot.id, bot.user_id], |r| {
-            Ok(OpenItem { number: r.get(0)?, status: r.get(1)?, title: r.get(2)?, waiting_on: r.get(3)? })
+            Ok(OpenItem { task_ref: r.get(0)?, status: r.get(1)?, title: r.get(2)?, waiting_on: r.get(3)? })
         })?;
         rows.collect::<Result<_, _>>()?
     };
@@ -3542,8 +3545,8 @@ mod tests {
         assert_eq!(extract_link("http://a.b/x and https://c.d").as_deref(), Some("http://a.b/x"));
         assert_eq!(extract_link("no link here"), None);
         assert_eq!(extract_link("https://"), None);
-        assert_eq!(journal_line(3, "T", "done", ""), "#3 T — 完成");
-        assert_eq!(journal_line(3, "T", "canceled", "a\n b"), "#3 T — 取消：a b");
+        assert_eq!(journal_line("ODK-3", "T", "done", ""), "ODK-3 T — 完成");
+        assert_eq!(journal_line("ODK-3", "T", "canceled", "a\n b"), "ODK-3 T — 取消：a b");
     }
 
     fn mem(id: &str, topic: &str, text: &str, updated_at: i64) -> MemoryRow {

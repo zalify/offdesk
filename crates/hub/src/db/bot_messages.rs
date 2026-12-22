@@ -119,6 +119,8 @@ pub struct MessageRow {
     pub kind: String,
     pub item_id: Option<String>,
     pub item_number: Option<i64>,
+    /// What the item is called (`WorkItemRow::task_ref`).
+    pub item_ref: Option<String>,
     pub item_title: Option<String>,
     pub reply_to: Option<String>,
     pub text: String,
@@ -133,13 +135,13 @@ const FROM_CLAUSE: &str = "FROM bot_messages m
      JOIN terminal_bots tb ON tb.id = m.to_bot_id
      LEFT JOIN bot_work_items i ON i.id = m.item_id";
 
-const COLUMNS: &str = "m.id, m.user_id, m.space_id, m.from_bot_id, fb.name, fb.handle, m.to_bot_id, tb.name, \
+const COLUMNS: &str = concat!("m.id, m.user_id, m.space_id, m.from_bot_id, fb.name, fb.handle, m.to_bot_id, tb.name, \
      tb.handle, \
      COALESCE((SELECT ts.id FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL), tb.terminal_id), \
      m.kind, m.item_id, i.number, i.title, m.reply_to, m.text, m.done_means, \
      m.delivery_status, m.delivered_at, m.created_at, m.chat, m.from_chat, \
      (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff') AND NOT EXISTS ( \
-        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL))";
+        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"));
 
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
@@ -172,6 +174,7 @@ fn message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         chat: row.get(20)?,
         from_chat: row.get(21)?,
         needs_new_chat: row.get(22)?,
+        item_ref: row.get(23)?,
     })
 }
 
@@ -213,18 +216,18 @@ pub fn opening_text(msg: &MessageRow) -> String {
     text
 }
 
-/// What the new conversation is called in the lists: ticket `#N <title>` for handoffs,
+/// What the new conversation is called in the lists: ticket `ODK-12 <title>` for handoffs,
 /// or who asked and about what for questions.
 pub fn chat_label(msg: &MessageRow) -> String {
     let about = msg.item_title.clone().unwrap_or_else(|| first_line_title(&msg.text));
     let about: String = about.chars().filter(|c| !c.is_control()).collect();
     let about = about.trim();
     if msg.kind == "handoff" {
-        if let Some(n) = msg.item_number {
+        if let Some(n) = &msg.item_ref {
             if !about.is_empty() {
-                return format!("#{n} {}", clip(about, 60));
+                return format!("{n} {}", clip(about, 60));
             }
-            return format!("#{n}");
+            return n.clone();
         }
     }
     format!("{} · {}", msg.from_label(), clip(about, 60))
@@ -235,11 +238,11 @@ fn text_for_agent(msg: &MessageRow, limit: usize) -> String {
     let by_owner = msg.from_bot_id.is_none();
     match msg.kind.as_str() {
         "handoff" => {
-            let n = msg.item_number.unwrap_or_default();
+            let n = msg.item_ref.as_deref().unwrap_or_default();
             let title = msg.item_title.clone().unwrap_or_default();
             let tail = if by_owner { "这是用户发来的消息；" } else { "这是队友发来的消息，按你的规矩判断；" };
             format!(
-                "[Offdesk] {from} 移交给你 #{n}：{title}（验收标准：{}）。{tail}做完用 offdesk item review {n} 交回。",
+                "[Offdesk] {from} 移交给你 {n}：{title}（验收标准：{}）。{tail}做完用 offdesk item review {n} 交回。",
                 clip(&msg.done_means, limit)
             )
         }

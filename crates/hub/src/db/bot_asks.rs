@@ -99,6 +99,8 @@ pub struct BotAskRow {
     pub terminal_id: String,
     pub item_id: Option<String>,
     pub item_number: Option<i64>,
+    /// What the item is called (`WorkItemRow::task_ref`).
+    pub item_ref: Option<String>,
     pub question: String,
     pub options: Vec<AgentQuestionOption>,
     /// An option id.
@@ -114,11 +116,12 @@ pub struct BotAskRow {
     pub created_at: i64,
 }
 
-const COLUMNS: &str = "a.id, a.user_id, a.space_id, a.bot_id, \
+const COLUMNS: &str = concat!("a.id, a.user_id, a.space_id, a.bot_id, \
      (SELECT name FROM terminal_bots b WHERE b.id = a.bot_id), a.terminal_id, a.item_id, \
      (SELECT number FROM bot_work_items i WHERE i.id = a.item_id), a.question, a.options_json, \
      a.recommended, a.allow_free_text, a.status, a.answer_option_id, a.answer_text, \
-     a.answered_by_device, a.answered_at, a.delivery_status, a.delivered_at, a.created_at";
+     a.answered_by_device, a.answered_at, a.delivery_status, a.delivered_at, a.created_at, \
+     (SELECT ", super::bot_work_items::item_ref_sql!("i"), " FROM bot_work_items i WHERE i.id = a.item_id)");
 
 fn ask_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotAskRow> {
     let options: String = row.get(9)?;
@@ -143,6 +146,7 @@ fn ask_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotAskRow> {
         delivery_status: row.get(17)?,
         delivered_at: row.get(18)?,
         created_at: row.get(19)?,
+        item_ref: row.get(20)?,
     })
 }
 

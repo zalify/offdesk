@@ -184,6 +184,37 @@ server; it runs on the person's machine, locked down to what the share grants.
   member's own runs, only while the share is active and under its monthly limit, audited
   as `share:<bot>:<member>`. Answers are as for the plain commands.
 
+## Work items
+
+A Bot keeps its work as items (`offdesk item`, #51), each called `ODK-<n>` on the hub. Once
+the hub is connected they are tasks of the person's own list on its Offdesk Cloud, under the
+same ref when it's free there. Teams don't see them. Items go only to the hub's Offdesk Cloud
+(`OFFDESK_CLOUD_URL`), never to another server, only for Bots on machines the bridge reaches,
+and only at content level `notes` or `conversation`. Items closed before the first time they
+could be sent stay on the hub.
+
+One piece of work is one task: the first item a Bot adds in a conversation started on a Cloud
+task (`external_ref`) has `on`, that task's ref, and becomes that task instead of a new one.
+
+- The hub sends `{ "type": "items", "items": [...] }`, one message at a time: each item has
+  `id`, `number` (of its `ODK-<n>`), `on`, `title`, `body`, `done_means`, `status`, `machine`, `bot`
+  (`id`, `name`, `handle`) and `events`: the part of its log the server doesn't have (`seq`,
+  `kind`, `actor_kind`, `payload`, `at`; `asked` also has `ask` with its options). Long texts
+  are clipped and a diff is never sent. A progress report goes after a minute, once no other
+  is merged into it.
+- The server answers `{ "type": "items_ack", "items": [{ "id", "seq", "task_id", "ref" }] }`;
+  `gone: true` when the task was deleted (nothing more is sent), or `error` (offered again
+  after 10 minutes). Applying an event twice must do nothing.
+- What people do to the task comes as `{ "type": "item_change", "change_id", "item_id",
+  "change" }`, sent again until the hub answers `{ "type": "item_change_ack", "change_id",
+  "ok", "error"? }`. The hub applies each `change_id` once, in order:
+  - `{ "kind": "status", "status", "note"?, "byOwner"? }` (`not-started`, `in-progress`,
+    `in-review`, `done`, `canceled`) needs `runs:message`. With `byOwner` the Bot is told in its
+    terminal; a teammate's change is only written down.
+  - `{ "kind": "answer", "askId", "option"?, "text"? }` (the option's place, from 0) needs
+    `runs:answer` or `runs:approve`.
+  - Events these write carry `payload.via: "cloud"`.
+
 ## Revoking
 
 `offdesk bridges off <name>` or `rm <name>` (or Settings) hangs up at once; a removed

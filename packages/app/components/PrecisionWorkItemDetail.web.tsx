@@ -317,6 +317,7 @@ export function PrecisionWorkItemDetail({
                       </strong>
                     </span>
                   ) : null}
+                  {active.cloud_ref ? <Badge variant="mono">{active.cloud_ref}</Badge> : null}
                   {active.kind ? (
                     <Badge variant="mono">{active.kind}</Badge>
                   ) : null}

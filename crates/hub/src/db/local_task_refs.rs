@@ -44,6 +44,29 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalTaskRefRecord> {
     })
 }
 
+/// The next `ODK-*` number, taken: conversations and Bots' tasks share one count, so a ref
+/// names one thing. Runs inside the caller's transaction.
+pub(crate) fn take_seq(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "INSERT INTO local_task_ref_seq (prefix, last_seq)
+         VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM local_task_refs))
+         ON CONFLICT(prefix) DO UPDATE SET last_seq = MAX(last_seq + 1, excluded.last_seq)
+         RETURNING last_seq",
+        params![DEFAULT_LOCAL_TASK_PREFIX],
+        |r| r.get(0),
+    )
+}
+
+/// Cloud gave a task `ODK-<seq>`: nothing here is numbered that, or less, from now on.
+pub(crate) fn skip_to(conn: &Connection, seq: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO local_task_ref_seq (prefix, last_seq) VALUES (?1, ?2)
+         ON CONFLICT(prefix) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq)",
+        params![DEFAULT_LOCAL_TASK_PREFIX, seq],
+    )?;
+    Ok(())
+}
+
 /// Atomically returns the existing `ODK-*` record for `session_id`, or allocates
 /// the next sequential `ODK-<n>` reference and persists it.
 pub fn assign_or_get_local_task_ref(
@@ -79,33 +102,11 @@ pub fn assign_or_get_local_task_ref(
         return Ok(rec);
     }
 
-    let counter_max: i64 = tx
-        .query_row(
-            "SELECT last_seq FROM local_task_ref_seq WHERE prefix = ?1",
-            params![DEFAULT_LOCAL_TASK_PREFIX],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-
-    let table_max: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM local_task_refs",
-        [],
-        |r| r.get(0),
-    )?;
-
-    let next_seq = counter_max.max(table_max) + 1;
+    let next_seq = take_seq(&tx)?;
     let next_seq_u64 = next_seq as u64;
     let local_ref = LocalTaskRef::format_ref(DEFAULT_LOCAL_TASK_PREFIX, next_seq_u64);
     let clean_title = title.map(str::trim).unwrap_or("").to_string();
     let now = now_ms();
-
-    tx.execute(
-        "INSERT INTO local_task_ref_seq (prefix, last_seq)
-         VALUES (?1, ?2)
-         ON CONFLICT(prefix) DO UPDATE SET last_seq = excluded.last_seq",
-        params![DEFAULT_LOCAL_TASK_PREFIX, next_seq],
-    )?;
 
     tx.execute(
         "INSERT INTO local_task_refs

@@ -82,7 +82,7 @@ async fn open(state: &AppState, msg: &MessageRow) {
     let agent = engine_of(&bot);
     let text = bot_messages::opening_text(msg);
     let label = bot_messages::chat_label(msg);
-    let task_ref = msg.item_number.map(|n| format!("#{n}"));
+    let task_ref = msg.item_ref.clone();
     // Claude gets its dossier through its own hooks; the others are told to read it
     let prompt = if agent == RunAgent::Claude {
         text

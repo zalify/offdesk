@@ -128,6 +128,9 @@ export interface WorkItem {
   requested_by_bot_id?: string | null;
   requested_by_name?: string | null;
   requested_by_handle?: string | null;
+  /** Its task on Offdesk Cloud (`OFF-187`), when its Space syncs them. */
+  cloud_ref?: string | null;
+  cloud_task_id?: string | null;
 }
 
 export interface WorkItemEvent {

@@ -11,6 +11,7 @@ pub mod integrations;
 pub mod agent_sessions;
 pub mod bookmarks;
 pub mod bot_items;
+pub mod bot_item_cloud;
 pub mod bot_item_progress;
 pub mod bot_asks;
 pub mod bot_dossier;
@@ -872,9 +873,11 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     delete_empty_auto_tabs(conn)?;
     orchestrations::init_schema(conn)?;
     bot_items::init_schema(conn)?;
+    local_task_refs::init_schema(conn)?;
     terminal_bots::init_schema(conn)?;
     bot_asks::init_schema(conn)?;
     bot_item_progress::init_schema(conn)?;
+    bot_item_cloud::init_schema(conn)?;
     bot_dossier::init_schema(conn)?;
     bot_messages::init_schema(conn)?;
     bot_previews::init_schema(conn)?;
@@ -883,7 +886,6 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_shares::init_schema(conn)?;
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
-    local_task_refs::init_schema(conn)?;
     embed_sessions::init_schema(conn)?;
 
     // Startup recovery: mark all machines offline

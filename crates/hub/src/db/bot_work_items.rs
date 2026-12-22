@@ -3,6 +3,7 @@
 //! Rules live in small pure functions (`check_actor`, `check_transition`, `stale_info`)
 //! so they can be unit-tested without a database.
 
+use offdesk_protocol::{LocalTaskRef, DEFAULT_LOCAL_TASK_PREFIX};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::json;
@@ -32,6 +33,10 @@ pub fn is_open_status(status: &str) -> bool {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct WorkItemRow {
     pub id: String,
+    /// The ref people and Bots call it by: its Cloud task's (`OFF-187`), or `ODK-<n>`.
+    #[serde(rename = "ref")]
+    pub task_ref: String,
+    /// The old `#<number>`; still accepted, no longer shown.
     pub number: i64,
     pub user_id: String,
     /// `None` is the Default Space.
@@ -53,6 +58,9 @@ pub struct WorkItemRow {
     pub requested_by_bot_id: Option<String>,
     pub requested_by_name: Option<String>,
     pub requested_by_handle: Option<String>,
+    /// The person gave it out (made it, or it's the Cloud task they started the conversation
+    /// on): it's theirs to accept, so its Bot hands it back rather than closing it.
+    pub assigned: bool,
 }
 
 /// An item as the API shows it: the row plus derived staleness.
@@ -62,6 +70,11 @@ pub struct WorkItemView {
     pub item: WorkItemRow,
     pub stale: bool,
     pub waited_days: i64,
+    /// Its task on Offdesk Cloud (`OFF-187`), once it has one (`bot_item_cloud`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -88,10 +101,24 @@ pub struct WorkItemEvent {
     pub ask: Option<super::bot_asks::BotAskRow>,
 }
 
-const ITEM_COLUMNS: &str = "id, number, user_id, space_id, bot_id, title, body, done_means, status, \
+/// SQL for the ref (`WorkItemRow::task_ref`) of the item a query calls `$item`.
+macro_rules! item_ref_sql {
+    ($item:literal) => {
+        concat!(
+            "COALESCE((SELECT COALESCE(rc.task_ref, rc.on_ref) FROM bot_item_cloud rc WHERE rc.item_id = ", $item,
+            ".id AND rc.gone = 0), 'ODK-' || ", $item, ".ref_seq)"
+        )
+    };
+}
+pub(crate) use item_ref_sql;
+
+const ITEM_COLUMNS: &str = concat!("id, number, user_id, space_id, bot_id, title, body, done_means, status, \
      waiting_on, close_note, canceled_by_owner, created_at, updated_at, closed_at, kind, requested_by_bot_id, \
      (SELECT name FROM terminal_bots rb WHERE rb.id = bot_work_items.requested_by_bot_id), \
-     (SELECT handle FROM terminal_bots rb WHERE rb.id = bot_work_items.requested_by_bot_id)";
+     (SELECT handle FROM terminal_bots rb WHERE rb.id = bot_work_items.requested_by_bot_id), \
+     ", item_ref_sql!("bot_work_items"), ", \
+     (EXISTS (SELECT 1 FROM bot_item_cloud c WHERE c.item_id = bot_work_items.id AND c.on_ref IS NOT NULL) \
+      OR EXISTS (SELECT 1 FROM bot_work_item_events e WHERE e.item_id = bot_work_items.id AND e.kind = 'made' AND e.actor_kind = 'owner'))");
 
 fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkItemRow> {
     Ok(WorkItemRow {
@@ -114,6 +141,8 @@ fn item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkItemRow> {
         requested_by_bot_id: row.get(16)?,
         requested_by_name: row.get(17)?,
         requested_by_handle: row.get(18)?,
+        task_ref: row.get(19)?,
+        assigned: row.get(20)?,
     })
 }
 
@@ -161,6 +190,17 @@ pub fn check_requested_item_rules(
         )),
         _ => Ok(()),
     }
+}
+
+/// Work the person gave out is theirs to accept: a Bot hands it back for review. What a Bot
+/// took on by itself it may close by itself.
+pub fn check_assigned_item_rules(actor: &Actor, assigned: bool, from: &str, to: &str) -> Result<(), BotError> {
+    if matches!(actor, Actor::Bot(_)) && assigned && from != to && to == "done" {
+        return Err(BotError::Forbidden(
+            "the person gave you this task, so they accept it: hand it over with `offdesk item set <ref> --status review --note \"...\"` (or `offdesk item review <ref> --pr <url>`)".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Status transition rules. `waiting_on` is the value the item will have after the change.
@@ -302,8 +342,26 @@ pub fn list_events_for_view(conn: &Connection, item: &WorkItemRow) -> rusqlite::
 // --- queries -----------------------------------------------------------------------------
 
 /// Look an item up by uuid or by its per-user number (all digits).
+/// An item by its ref (`OFF-187`, `ODK-12`), its id, or the number it had (`12`, `#12`).
+/// Of several on one Cloud task, an open one, then the latest.
 pub fn find_item(conn: &Connection, user_id: &str, id_or_number: &str) -> rusqlite::Result<Option<WorkItemRow>> {
     let key = id_or_number.trim().trim_start_matches('#');
+    if let Some((prefix, seq)) = LocalTaskRef::parse_ref(&key.to_ascii_uppercase()) {
+        let own = (prefix == DEFAULT_LOCAL_TASK_PREFIX).then_some(seq as i64);
+        return conn
+            .query_row(
+                &format!(
+                    "SELECT {ITEM_COLUMNS} FROM bot_work_items
+                     LEFT JOIN bot_item_cloud cl ON cl.item_id = bot_work_items.id AND cl.gone = 0
+                     WHERE user_id = ?1 AND (COALESCE(cl.task_ref, cl.on_ref) = ?2 OR ref_seq = ?3)
+                     ORDER BY COALESCE(cl.task_ref, cl.on_ref) = ?2 DESC, status IN ('done', 'canceled'), created_at DESC
+                     LIMIT 1"
+                ),
+                params![user_id, LocalTaskRef::format_ref(&prefix, seq), own],
+                item_row,
+            )
+            .optional();
+    }
     if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(number) = key.parse::<i64>() {
             return conn
@@ -334,7 +392,8 @@ fn last_activity(conn: &Connection, item: &WorkItemRow) -> rusqlite::Result<i64>
 
 pub fn view_item(conn: &Connection, item: WorkItemRow, now: i64, stale_days: i64) -> rusqlite::Result<WorkItemView> {
     let (stale, waited_days) = stale_info(&item.status, last_activity(conn, &item)?, now, stale_days);
-    Ok(WorkItemView { item, stale, waited_days })
+    let (cloud_task_id, cloud_ref) = super::bot_item_cloud::task_of(conn, &item.id)?.unzip();
+    Ok(WorkItemView { item, stale, waited_days, cloud_ref: cloud_ref.flatten(), cloud_task_id })
 }
 
 #[derive(Default)]
@@ -480,14 +539,15 @@ pub(crate) fn insert_item(
         params![user_id],
         |r| r.get(0),
     )?;
+    let ref_seq = super::local_task_refs::take_seq(conn)?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     conn.execute(
         "INSERT INTO bot_work_items
             (id, number, user_id, space_id, bot_id, title, body, done_means, status, created_at, updated_at,
-             kind, requested_by_bot_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12)",
-        params![id, number, user_id, bot.space_id, bot.id, title, body, done_means, status, now, kind, extra.requested_by],
+             kind, requested_by_bot_id, ref_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
+        params![id, number, user_id, bot.space_id, bot.id, title, body, done_means, status, now, kind, extra.requested_by, ref_seq],
     )?;
     let mut payload = json!({ "status": status, "title": title });
     if !body.is_empty() {
@@ -525,6 +585,7 @@ pub fn update_item(
     check_actor(actor, &item.bot_id)?;
     if let Some(to) = patch.status.map(str::trim) {
         check_requested_item_rules(actor, item.requested_by_bot_id.as_deref(), &item.status, to)?;
+        check_assigned_item_rules(actor, item.assigned, &item.status, to)?;
     }
     apply_patch(conn, user_id, actor, item, patch)
 }
@@ -655,7 +716,7 @@ fn apply_patch(
             item.space_id.as_deref(),
             &item.bot_id,
             &item.id,
-            item.number,
+            &item.task_ref,
             &title,
             to,
             &note,
@@ -804,9 +865,9 @@ pub fn review_item(
         if let (Some(worker), Some(_)) = (live_bot(&tx, user_id, &item.bot_id)?, live_bot(&tx, user_id, requester)?) {
             let evidence_text = if pr.is_empty() { "附了 diff".to_string() } else { pr.clone() };
             let note_text = if note.is_empty() { String::new() } else { format!(" {}", clip(&note, NOTICE_CLIP)) };
-            let n = item.number;
+            let n = &item.task_ref;
             let text = format!(
-                "[Offdesk] @{} 交回 #{n} 待验收：{evidence_text}{note_text}。对照验收标准检查后用 offdesk item accept {n} --note \"…\" 或 offdesk item reject {n} --note \"…\"",
+                "[Offdesk] @{} 交回 {n} 待审核：{evidence_text}{note_text}。对照验收标准检查后用 offdesk item accept {n} --note \"…\" 或 offdesk item reject {n} --note \"…\"",
                 worker.handle
             );
             super::bot_messages::queue_notice(&tx, user_id, Some(&worker.id), requester, &item.id, &text)?;
@@ -850,7 +911,7 @@ fn notify_worker(conn: &Connection, user_id: &str, actor: &Actor, item: &WorkIte
             _ => Ok(()),
         });
     if let Err(error) = queued {
-        tracing::warn!("review notice for #{}: {error}", item.number);
+        tracing::warn!("review notice for {}: {error}", item.task_ref);
     }
 }
 
@@ -871,7 +932,7 @@ pub fn accept_item(
         item.clone(),
         &ItemPatch { status: Some("done"), note: Some(&note), ..Default::default() },
     )?;
-    notify_worker(conn, user_id, actor, &item, &format!("[Offdesk] #{} 已验收", item.number));
+    notify_worker(conn, user_id, actor, &item, &format!("[Offdesk] {} 已通过审核", item.task_ref));
     Ok(done)
 }
 
@@ -892,9 +953,9 @@ pub fn reject_item(
         &ItemPatch { status: Some("working"), note: Some(&note), ..Default::default() },
     )?;
     let text = format!(
-        "[Offdesk] #{n} 被退回，需要修改：{}。改完用 offdesk item review {n} 再次交回。",
+        "[Offdesk] {n} 被退回，需要修改：{}。改完用 offdesk item review {n} 再次交回。",
         clip(&note, NOTICE_CLIP),
-        n = item.number
+        n = item.task_ref
     );
     notify_worker(conn, user_id, actor, &item, &text);
     Ok(back)
