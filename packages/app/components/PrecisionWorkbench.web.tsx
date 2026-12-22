@@ -649,6 +649,8 @@ export function PrecisionWorkbench({
         machineName={resolvedRelay.machineName}
         onOpenThread={onOpenThread}
         onRenameThread={onRenameThread}
+        onDeleteThread={onDeleteThread}
+        onOpenArtifact={(draft) => useOdkUiStore.getState().focusDoc(draft.id)}
         onStartNewSession={async (targetAgent, opts) => {
           if (onStartAgentSession) {
             const created = await onStartAgentSession(targetAgent, opts);

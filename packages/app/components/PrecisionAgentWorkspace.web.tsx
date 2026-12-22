@@ -48,6 +48,11 @@ import {
   Button,
   CardFrame,
   CardPanel,
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   IconButton,
   Input,
   StatusDot,
@@ -98,6 +103,8 @@ export interface PrecisionAgentWorkspaceProps {
   onOpenThread: (record: LocalAgentTaskRecord) => void;
   /** Rename one of this Agent's conversations inline. */
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  /** Delete one of this Agent's conversations (destroys backing terminal). */
+  onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   /** Spawn a brand-new independent conversation (a new thread) under this Agent. */
   onStartNewSession: (
     agent: PrecisionAgentMember,
@@ -186,6 +193,7 @@ interface ThreadCardProps {
   onCommitRename: () => void;
   onCancelRename: () => void;
   onStartRename?: () => void;
+  onRequestDelete?: () => void;
   onOpen: () => void;
   onAnswer: (ask: BotAskInfo, payload: { option_id?: string }) => void;
 }
@@ -209,6 +217,7 @@ function ThreadCard({
   onCommitRename,
   onCancelRename,
   onStartRename,
+  onRequestDelete,
   onOpen,
   onAnswer,
 }: ThreadCardProps) {
@@ -385,6 +394,19 @@ function ThreadCard({
               <Pencil size={12} />
             </IconButton>
           ) : null}
+          {onRequestDelete && !renaming ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={onRequestDelete}
+              title={isZh ? "删除对话" : "Delete chat"}
+              aria-label={isZh ? "删除对话" : "Delete chat"}
+              data-testid={`agent-session-delete-${rec.id}`}
+              className="text-foreground-muted hover:text-destructive"
+            >
+              <Trash2 size={12} />
+            </IconButton>
+          ) : null}
           {!selected ? (
             <Button
               variant="outline"
@@ -416,6 +438,7 @@ export function PrecisionAgentWorkspace({
   onBack,
   onOpenThread,
   onRenameThread,
+  onDeleteThread,
   onStartNewSession,
   onAssignTask,
   onAgentUpdated,
@@ -435,6 +458,8 @@ export function PrecisionAgentWorkspace({
   const [showFinished, setShowFinished] = useState(false);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [deleteTargetThread, setDeleteTargetThread] =
+    useState<LocalAgentTaskRecord | null>(null);
   const [launching, setLaunching] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -580,6 +605,9 @@ export function PrecisionAgentWorkspace({
         onCommitRename={() => commitThreadRename(rec)}
         onCancelRename={cancelThreadRename}
         onStartRename={onRenameThread ? () => startRenamingThread(rec) : undefined}
+        onRequestDelete={
+          onDeleteThread ? () => setDeleteTargetThread(rec) : undefined
+        }
         onOpen={() => onOpenThread(rec)}
         onAnswer={(ask, payload) => void botAsks.answer(ask, payload)}
       />
@@ -1099,6 +1127,50 @@ export function PrecisionAgentWorkspace({
           agent={agent}
           onConfirmArchive={onArchiveAgent}
         />
+      ) : null}
+
+      {/* Delete individual conversation confirmation */}
+      {onDeleteThread ? (
+        <Dialog
+          open={Boolean(deleteTargetThread)}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTargetThread(null);
+          }}
+          maxWidth="sm"
+          aria-label={isZh ? "删除对话确认" : "Delete chat confirmation"}
+          data-testid="agent-session-delete-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle>{isZh ? "删除这个对话？" : "Delete this chat?"}</DialogTitle>
+            <DialogDescription>
+              {isZh
+                ? `将关闭并移除「${cleanConversationTitle(deleteTargetThread?.title ?? "", agent.name)}」及其关联终端，智能体本身和其他话题不受影响。`
+                : `This closes and removes "${cleanConversationTitle(deleteTargetThread?.title ?? "", agent.name)}" and its terminal. The Agent and its other threads stay intact.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteTargetThread(null)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              data-testid="agent-session-delete-confirm"
+              onClick={() => {
+                if (deleteTargetThread) {
+                  onDeleteThread(deleteTargetThread);
+                }
+                setDeleteTargetThread(null);
+              }}
+            >
+              {isZh ? "确认删除" : "Delete"}
+            </Button>
+          </DialogFooter>
+        </Dialog>
       ) : null}
     </div>
   );
