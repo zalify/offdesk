@@ -109,7 +109,7 @@ const zh: Strings = {
     why: {
       eyebrow: "为什么做 Offdesk",
       title: "AI 越用越多，项目却越来越难看清。",
-      p1: "Claude Code 在一个终端里改登录，Codex 在另一个窗口里调页面，谁做到哪一步全靠脑子记。",
+      p1: "Claude Code 在做一件事，Codex 在做另一件，进度全靠你自己记。",
       p2: "工作不该被工位限制。这推动我们开发了 Offdesk：AI 对话、任务、文档、表格和画布都在一个 App 里，电脑和手机上都能用。",
     },
 
@@ -156,7 +156,7 @@ const zh: Strings = {
         {
           tag: "早上 8:40 · 地铁上",
           title: "先定今天做什么",
-          body: "昨晚让 AI 看了 146 条客服消息，早上结论已经在对话里：31 个人提到导出不能选列。",
+          body: "昨晚让 AI 看了 146 条客服消息，早上结论已经在对话里：大家抱怨最多的是导出功能。",
           alt: "手机上与增长分析的对话：前一晚交代任务，早上收到 146 条客服消息里抱怨最多的三件事。",
           shot: "phone-growth",
         },
@@ -169,8 +169,8 @@ const zh: Strings = {
         },
         {
           tag: "晚上 7:20 · 下班路上",
-          title: "回一句，今晚 11 点部署",
-          body: "登录页修好了，42 个测试全过。AI 问什么时候部署，你回「今晚 11 点吧」。",
+          title: "回一句，今晚 11 点上线",
+          body: "登录页的问题修好了。AI 问什么时候上线，你回「今晚 11 点吧」。",
           alt: "手机上与工程搭档的对话：Safari 登录修好，42 个测试全过，用户回复「今晚 11 点吧」。",
           shot: "phone-eng",
         },
@@ -185,12 +185,12 @@ const zh: Strings = {
         {
           badge: "你的 AI",
           title: "登录一次，不用填 API Key",
-          body: "接入 Claude Code、Codex、Claude、ChatGPT，以及其他支持 OAuth 的 MCP 客户端。",
+          body: "接入 Claude Code、Codex、Claude、ChatGPT 等 AI。",
         },
         {
           badge: "你的电脑",
           title: "手机和电脑之间端到端加密",
-          body: "扫码配对。Hub、节点和 CLI 都是 MIT 开源，可以自己部署。",
+          body: "扫码配对。Hub 开源，可以自己部署。",
         },
       ],
     },

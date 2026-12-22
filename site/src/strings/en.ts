@@ -108,7 +108,7 @@ const en = {
     why: {
       eyebrow: "Why we built Offdesk",
       title: "More agents make it harder to see where the project stands.",
-      p1: "Claude Code is fixing sign-in in one terminal and Codex is adjusting a page in another. Who's done what lives in your head.",
+      p1: "Claude Code is working on one thing, Codex on another, and you're the one keeping track.",
       p2: "Work shouldn't be tied to a desk. That pushed us to build Offdesk: AI chats, tasks, docs, tables, and canvases in one app, on your computer and your phone.",
     },
 
@@ -155,7 +155,7 @@ const en = {
         {
           tag: "8:40 AM · On the subway",
           title: "Decide what comes first",
-          body: "Last night you had AI read 146 support messages. The answer is in the chat: 31 people can't choose columns when they export.",
+          body: "Last night you had AI read 146 support messages. The answer is in the chat: people complain most about exports.",
           alt: "A phone chat with the Growth analyst: a request sent the night before, and the top three complaints from 146 support messages posted in the morning.",
           shot: "phone-growth",
         },
@@ -168,8 +168,8 @@ const en = {
         },
         {
           tag: "7:20 PM · On the way home",
-          title: "One reply, deployed at 11",
-          body: "The sign-in page is fixed and all 42 tests pass. AI asks when to deploy. You reply \"11 tonight\".",
+          title: "One reply, live at 11",
+          body: "The sign-in page is fixed. AI asks when it should go live. You reply \"11 tonight\".",
           alt: "A phone chat with the Engineer: Safari sign-in is fixed, all 42 tests pass, and the user replies \"11 tonight\".",
           shot: "phone-eng",
         },
@@ -184,12 +184,12 @@ const en = {
         {
           badge: "Your AI",
           title: "Sign in once, no API keys to paste",
-          body: "Works with Claude Code, Codex, Claude, ChatGPT, and other MCP clients that support OAuth.",
+          body: "Works with Claude Code, Codex, Claude, ChatGPT, and more.",
         },
         {
           badge: "Your computers",
           title: "End-to-end encrypted to your phone",
-          body: "Scan a QR code to pair. The Hub, node, and CLI are MIT open source, so you can host them yourself.",
+          body: "Scan a QR code to pair. The Hub is open source, and you can host it yourself.",
         },
       ],
     },
