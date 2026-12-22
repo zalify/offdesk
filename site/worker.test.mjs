@@ -494,6 +494,20 @@ test("offdesk.so canonicalizes www, proxies /api/* & /.well-known/*, and redirec
     assert.equal(proxied[0].url, "https://app.offdesk.so/api/waitlist");
     assert.equal(proxied[0].headers?.origin, "https://offdesk.so");
 
+    // The email forms are limited per visitor; nothing goes upstream past the limit
+    const keys = [];
+    const limited = { ...env, FORM_LIMIT: { limit: async ({ key }) => (keys.push(key), { success: false }) } };
+    for (const path of ["/api/waitlist", "/api/download-link"]) {
+      const res = await worker.fetch(
+        new Request(`https://offdesk.so${path}`, { method: "POST", headers: { "cf-connecting-ip": "203.0.113.7" }, body: "{}" }),
+        limited,
+      );
+      assert.equal(res.status, 429);
+      assert.deepEqual(await res.json(), { error: "rate_limited" });
+    }
+    assert.deepEqual(keys, ["203.0.113.7", "203.0.113.7"]);
+    assert.equal(proxied.length, 1);
+
     // Legacy /api/* and /.well-known/* transparently proxied (preserving Authorization & WS Upgrade)
     const apiTasks = await worker.fetch(
       new Request("https://offdesk.so/api/v1/tasks?team=abc", {

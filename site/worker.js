@@ -342,6 +342,8 @@ const APP_PROXY_PREFIXES = [
   "/.well-known/",
 ];
 
+const EMAIL_FORMS = new Set(["/api/waitlist", "/api/download-link"]);
+
 /** The site's own page under /download/: how to install the Mac app. */
 export function isMacGuide(pathname) {
   return /^\/download\/mac\/?$/.test(pathname);
@@ -422,6 +424,18 @@ export default {
     // Canonicalize www.offdesk.so -> offdesk.so
     if (url.hostname === "www.offdesk.so") {
       return Response.redirect(`https://offdesk.so${url.pathname}${url.search}`, 301);
+    }
+
+    // Forms that send email: a few a minute from one visitor
+    if (request.method === "POST" && EMAIL_FORMS.has(url.pathname) && env?.FORM_LIMIT) {
+      const visitor = request.headers.get("cf-connecting-ip") ?? "unknown";
+      const { success } = await env.FORM_LIMIT.limit({ key: visitor });
+      if (!success) {
+        return new Response(JSON.stringify({ error: "rate_limited" }), {
+          status: 429,
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        });
+      }
     }
 
     // Same-origin waitlist form proxy to app.offdesk.so/api/waitlist
