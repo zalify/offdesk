@@ -1,0 +1,123 @@
+.doc-text .doc-embed[data-visual] {
+  max-width: 100%;
+  border: 0;
+  padding: 0;
+  margin-block: 1em;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.doc-text .doc-embed[data-size="small"] { width: 33.333%; --visual-share: calc(var(--doc-width, 672px) / 3); }
+.doc-text .doc-embed[data-size="medium"] { width: 50%; --visual-share: calc(var(--doc-width, 672px) / 2); }
+.doc-text .doc-embed[data-size="large"] { width: 75%; --visual-share: calc(var(--doc-width, 672px) * 0.75); }
+
+/*
+ * Across the whole page (width 1200): as wide as the room on both sides of the text allows, up to 1200 px, and centred
+ * on the text as far as the room on its left allows; the text's width when that gains less than 96 px. The room is
+ * what tables/plugin.ts measures for a table.
+ */
+@media screen {
+  .doc-text > .doc-embed[data-size="wide"],
+  .doc-text > figure > .doc-embed[data-size="wide"] {
+    --wide-text: var(--table-text, 100%);
+    --wide-room: min(1200px, calc(var(--table-room, 100%) + var(--table-left, 0px)));
+    --wide-gain: calc(var(--wide-room) - var(--wide-text));
+    --wide-width: calc(var(--wide-text) + max(0px, min(var(--wide-gain), calc((var(--wide-gain) - 96px) * 100000))));
+    width: var(--wide-width);
+    max-width: none;
+    margin-left: min(0px, calc(var(--table-room, 100%) - var(--wide-width)), max(calc(0px - var(--table-left, 0px)), calc((var(--wide-text) - var(--wide-width)) / 2)));
+  }
+}
+
+/*
+ * A page narrower than the text's own width does not shrink a drawing below the width it has there (up to its own
+ * width): the drawing scrolls sideways in its frame instead, as on a phone.
+ */
+.doc-visual-frame {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.doc-visual-frame > :is(svg, img) {
+  min-width: min(var(--visual-width, 0px), var(--visual-share, var(--doc-width, 672px)));
+}
+.doc-text .doc-embed[data-align="center"] { margin-inline: auto; }
+.doc-text .doc-embed[data-align="right"] { margin-inline-start: auto; }
+.doc-visual-frame { color: var(--doc-muted); font-size: .875em; }
+.doc-visual-frame > :is(svg, img) {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: white;
+  color: #252525;
+  border-radius: 4px;
+}
+.doc-visual-frame :is([data-pointed], [data-text-id]:hover, [data-row]:hover, [data-anchor]:hover) {
+  outline: 2px solid var(--doc-accent);
+  outline-offset: 2px;
+}
+.doc-embed[data-visual].doc-selected { outline: 2px solid var(--doc-accent); outline-offset: 3px; }
+.doc-embed[data-visual][data-sized-height] .doc-visual-frame > :is(svg, img) {
+  height: 100%;
+  object-fit: contain;
+}
+.doc-visual-caption {
+  display: block;
+  field-sizing: content;
+  width: 100%;
+  margin-top: .4em;
+  padding: 0;
+  border: none;
+  background: transparent;
+  resize: none;
+  font: inherit;
+  font-size: .8125em;
+  line-height: 1.4;
+  color: var(--doc-muted);
+  cursor: text;
+  user-select: text;
+}
+.doc-visual-caption[hidden] { display: none; }
+
+/* Drag handles on a selected embed (width on the right edge, height on the bottom edge). */
+.doc-embed-resize {
+  touch-action: none;
+  position: absolute;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.doc-embed-resize::after {
+  content: '';
+  border-radius: 9999px;
+  background: var(--doc-accent);
+  box-shadow: 0 0 0 1.5px var(--doc-page);
+  transition: transform 120ms ease;
+}
+.doc-embed-resize-width {
+  width: 14px;
+  cursor: ew-resize;
+}
+.doc-embed-resize-width::after {
+  width: 4px;
+  height: 32px;
+}
+.doc-embed-resize-height {
+  height: 14px;
+  cursor: ns-resize;
+}
+.doc-embed-resize-height::after {
+  width: 32px;
+  height: 4px;
+}
+.doc-embed-resize:hover::after,
+.doc-embed-resize:focus-visible::after {
+  transform: scale(1.18);
+}
+.doc-embed-resize:focus-visible {
+  outline: 2px solid var(--doc-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}

@@ -1,0 +1,27 @@
+/* The button after a heading's words that copies a link to it (HeadingLink.tsx). */
+.heading-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  outline: 0;
+  background: transparent;
+  color: var(--doc-muted);
+  cursor: pointer;
+  animation: heading-link-in 120ms ease;
+}
+
+@keyframes heading-link-in {
+  from { opacity: 0; }
+}
+
+.heading-link:hover {
+  color: var(--doc-text);
+  background: var(--doc-hover);
+}
+
+@media (hover: none), print {
+  .heading-link { display: none; }
+}

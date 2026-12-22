@@ -1,0 +1,19 @@
+{
+  "name": "design-system",
+  "title": "Design System",
+  "description": "Create a searchable brand book from code, a design file, brand assets or a blank project. Edit theme tokens, guidelines, previews and grouped assets in the page. Save local files that other artifacts can install.",
+  "when": "The person wants a brand or design system recorded for other work to use: colors, type, spacing, components and brand files, built from a codebase, a design file or brand assets.",
+  "version": "0.1.0",
+  "intents": ["design-system", "brand", "tokens"],
+  "skill": "SKILL.md",
+  "entry": {
+    "start": { "command": "node", "args": ["scripts/cli.mjs", "serve", "--type", "design-system"] },
+    "open": true,
+    "share": true,
+    "actions": true
+  },
+  "titleFrom": "project/design-system.json#/title",
+  "detect": ["project/design-system.json"],
+  "media": ["image", "transcript"],
+  "openArtifacts": { "style": "project", "projectDir": "project", "store": null, "comments": true }
+}

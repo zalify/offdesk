@@ -1181,6 +1181,95 @@ enum ArtifactAction {
         #[arg(long)]
         json: bool,
     },
+    /// Native Open Artifacts (slides, design, design-system, whiteboard, sheets, data, docs, motion, page)
+    #[command(visible_alias = "open-artifacts")]
+    Oa {
+        #[command(subcommand)]
+        action: OpenArtifactAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum OpenArtifactAction {
+    /// Create a new Open Artifact (slides|design|design-system|whiteboard|sheets|data|docs|motion|page)
+    Create {
+        /// Artifact type
+        #[arg(short = 'k', long = "type")]
+        kind: String,
+        /// Artifact title
+        #[arg(short = 't', long)]
+        title: String,
+        /// Optional Space name or id
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Optional local folder of initial files to upload immediately
+        #[arg(long)]
+        dir: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Open Artifacts
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Filter by artifact type
+        #[arg(short = 'k', long = "type")]
+        kind: Option<String>,
+        /// Filter by Space
+        #[arg(short, long)]
+        space: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Push a local folder of files to an Open Artifact (live-reloads open editors)
+    Push {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Local folder to publish
+        dir: String,
+        /// Optional version note
+        #[arg(long)]
+        note: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pull all files of an Open Artifact into a local folder
+    Pull {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Destination folder
+        dir: String,
+    },
+    /// Write a single relative file inside an Open Artifact
+    Write {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Artifact-relative path (e.g. `project/deck.json`, `db/board/meta.json`)
+        path: String,
+        /// Read content from a local file
+        #[arg(long)]
+        file: Option<String>,
+        /// Inline UTF-8 content
+        #[arg(long)]
+        content: Option<String>,
+    },
+    /// Read a single relative file from an Open Artifact
+    Read {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Artifact-relative path
+        path: String,
+    },
+    /// List comment threads on an Open Artifact
+    Comments {
+        /// Artifact id (`oa_...`)
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3406,6 +3495,73 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 )
                 .await
             }
+            ArtifactAction::Oa { action } => match action {
+                OpenArtifactAction::Create {
+                    kind,
+                    title,
+                    space,
+                    dir,
+                    json,
+                } => {
+                    commands::open_artifact::create(
+                        &hub_client,
+                        &kind,
+                        &title,
+                        space.as_deref(),
+                        dir.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                OpenArtifactAction::Ls { kind, space, json } => {
+                    commands::open_artifact::list(
+                        &hub_client,
+                        kind.as_deref(),
+                        space.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                OpenArtifactAction::Push {
+                    id,
+                    dir,
+                    note,
+                    json,
+                } => {
+                    commands::open_artifact::push_dir(
+                        &hub_client,
+                        &id,
+                        &dir,
+                        note.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                OpenArtifactAction::Pull { id, dir } => {
+                    commands::open_artifact::pull_dir(&hub_client, &id, &dir).await
+                }
+                OpenArtifactAction::Write {
+                    id,
+                    path,
+                    file,
+                    content,
+                } => {
+                    commands::open_artifact::write_single(
+                        &hub_client,
+                        &id,
+                        &path,
+                        file.as_deref(),
+                        content.as_deref(),
+                    )
+                    .await
+                }
+                OpenArtifactAction::Read { id, path } => {
+                    commands::open_artifact::read_single(&hub_client, &id, &path).await
+                }
+                OpenArtifactAction::Comments { id, json } => {
+                    commands::open_artifact::comments(&hub_client, &id, json).await
+                }
+            },
         },
         Commands::Draft { action } => match action {
             DraftAction::Add(args) => {

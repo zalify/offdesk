@@ -1,0 +1,51 @@
+{
+  "name": "@openartifactsai/data-editor",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "The Data artifact editor: dashboards and data pages built from connector queries, uploaded files and calculations, with sources, hand editing, drafts, history, read aloud and exports.",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@openartifactsai/data-core": "0.34.0",
+    "@openartifactsai/editor-kit": "0.34.0",
+    "@openartifactsai/export-kit": "0.34.0",
+    "@openartifactsai/live-store": "0.34.0",
+    "@openartifactsai/runtime": "0.34.0",
+    "@openartifactsai/ui": "0.34.0",
+    "@openartifactsai/wasm-export": "0.34.0",
+    "d3-array": "3.2.4",
+    "d3-axis": "3.0.0",
+    "d3-brush": "3.0.0",
+    "d3-chord": "3.0.1",
+    "d3-color": "3.1.0",
+    "d3-contour": "4.0.2",
+    "d3-delaunay": "6.0.4",
+    "d3-dispatch": "3.0.1",
+    "d3-drag": "3.0.0",
+    "d3-ease": "3.0.1",
+    "d3-force": "3.0.0",
+    "d3-format": "3.1.0",
+    "d3-geo": "3.1.1",
+    "d3-hierarchy": "3.1.2",
+    "d3-interpolate": "3.0.1",
+    "d3-path": "3.1.0",
+    "d3-quadtree": "3.0.1",
+    "d3-scale": "4.0.2",
+    "d3-scale-chromatic": "3.1.0",
+    "d3-selection": "3.0.0",
+    "d3-shape": "3.2.0",
+    "d3-time": "3.1.0",
+    "d3-time-format": "4.1.0",
+    "d3-timer": "3.0.1",
+    "d3-transition": "3.0.1",
+    "d3-zoom": "3.0.0",
+    "highlight.js": "11.11.1"
+  },
+  "devDependencies": {
+    "@types/d3": "7.4.3"
+  },
+  "license": "Apache-2.0"
+}

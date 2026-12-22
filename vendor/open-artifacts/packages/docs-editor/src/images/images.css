@@ -1,0 +1,385 @@
+/* A picture still uploading: a box its size, shimmering. */
+.doc-text .doc-image-pending {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--doc-hover) 0%, var(--doc-line) 40%, var(--doc-hover) 80%);
+  background-size: 300% 100%;
+  animation: doc-image-shimmer 1.4s ease-in-out infinite;
+}
+
+.doc-text .doc-image-replacing {
+  opacity: 0.45;
+  transition: opacity 150ms ease-out;
+}
+
+@keyframes doc-image-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-text .doc-image-pending {
+    animation: none;
+  }
+}
+
+/* The side handles that drag a picture's width. */
+.doc-image-handle {
+  position: absolute;
+  z-index: 25;
+  width: 16px;
+  transform: translate(-50%, -50%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.doc-image-handle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--doc-accent);
+  box-shadow: 0 0 0 2px var(--doc-page);
+}
+
+/* Crop mode: the whole picture, dimmed outside the part kept. */
+.doc-crop {
+  outline: none;
+  touch-action: none;
+}
+
+.doc-crop-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  user-select: none;
+  pointer-events: none;
+}
+
+.doc-crop-window {
+  position: absolute;
+  outline: 2px solid var(--doc-accent);
+  box-shadow: 0 0 0 200vmax color-mix(in srgb, var(--doc-page) 65%, transparent);
+}
+
+.doc-crop-handle {
+  position: absolute;
+  touch-action: none;
+}
+
+.doc-crop-handle-n,
+.doc-crop-handle-s {
+  left: 0;
+  right: 0;
+  height: 16px;
+  cursor: ns-resize;
+}
+
+.doc-crop-handle-n {
+  top: -8px;
+}
+
+.doc-crop-handle-s {
+  bottom: -8px;
+}
+
+.doc-crop-handle-w,
+.doc-crop-handle-e {
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  cursor: ew-resize;
+}
+
+.doc-crop-handle-w {
+  left: -8px;
+}
+
+.doc-crop-handle-e {
+  right: -8px;
+}
+
+.doc-crop-handle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--doc-accent);
+  box-shadow: 0 0 0 2px var(--doc-page);
+}
+
+.doc-crop-handle-n::after,
+.doc-crop-handle-s::after {
+  width: 32px;
+  height: 4px;
+}
+
+.doc-crop-handle-w::after,
+.doc-crop-handle-e::after {
+  width: 4px;
+  height: 32px;
+}
+
+.doc-crop-handle-nw,
+.doc-crop-handle-ne,
+.doc-crop-handle-sw,
+.doc-crop-handle-se {
+  width: 16px;
+  height: 16px;
+  z-index: 2;
+}
+
+.doc-crop-handle-nw { top: -8px; left: -8px; cursor: nwse-resize; }
+.doc-crop-handle-ne { top: -8px; right: -8px; cursor: nesw-resize; }
+.doc-crop-handle-sw { bottom: -8px; left: -8px; cursor: nesw-resize; }
+.doc-crop-handle-se { bottom: -8px; right: -8px; cursor: nwse-resize; }
+
+.doc-crop-handle-nw::after,
+.doc-crop-handle-ne::after,
+.doc-crop-handle-sw::after,
+.doc-crop-handle-se::after {
+  width: 10px;
+  height: 10px;
+}
+
+.doc-crop-zoom-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--doc-page);
+  border: 2px solid var(--doc-accent);
+  z-index: 3;
+  touch-action: none;
+}
+
+.doc-crop-zoom-nw { top: -18px; left: -18px; cursor: nwse-resize; }
+.doc-crop-zoom-ne { top: -18px; right: -18px; cursor: nesw-resize; }
+.doc-crop-zoom-sw { bottom: -18px; left: -18px; cursor: nesw-resize; }
+.doc-crop-zoom-se { bottom: -18px; right: -18px; cursor: nwse-resize; }
+
+/* A video's own controls: Play over the first frame, then a bar that fades while it plays. */
+.doc-video {
+  position: relative;
+  display: block;
+  line-height: 0;
+}
+
+.doc-video button {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+.doc-video button:focus-visible,
+.doc-video-seek:focus-visible {
+  outline: 2px solid var(--doc-accent);
+  outline-offset: 1px;
+}
+
+.doc-video .doc-video-start,
+.doc-video-bar {
+  color: var(--doc-text);
+  background: color-mix(in srgb, var(--doc-page, #fff) 60%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--doc-text) 20%, transparent), 0 1px 2px rgb(0 0 0 / 0.06);
+  backdrop-filter: blur(8px);
+}
+
+.doc-video .doc-video-start {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+.doc-video .doc-video-start:hover {
+  background: color-mix(in srgb, var(--doc-page, #fff) 70%, transparent);
+}
+
+.doc-video:not([data-state="rest"]) .doc-video-start,
+.doc-video[data-state="rest"] .doc-video-bar {
+  display: none;
+}
+
+.doc-video-bar {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  box-sizing: border-box;
+  height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font: 500 12px/1 var(--doc-sans, system-ui);
+  font-variant-numeric: tabular-nums;
+  transition: opacity 0.2s;
+}
+
+.doc-video[data-state="playing"]:not(:hover):not(:has(:focus-visible)) .doc-video-bar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s 1.2s;
+}
+
+@media (hover: none) {
+  .doc-video[data-state="playing"]:not(:hover):not(:has(:focus-visible)) .doc-video-bar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.doc-video .doc-video-button {
+  width: 28px;
+  height: 28px;
+}
+
+.doc-video .doc-video-button:hover {
+  background: color-mix(in srgb, var(--doc-text) 10%, transparent);
+}
+
+.doc-video .doc-video-button[data-muted="true"] svg {
+  opacity: 0.5;
+}
+
+.doc-video-time {
+  padding: 0 2px;
+  white-space: nowrap;
+}
+
+.doc-video-seek {
+  flex: 1;
+  min-width: 40px;
+  height: 16px;
+  margin: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+
+.doc-video-seek:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.doc-video-seek::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 / calc(var(--doc-video-at, 0) * (100% - 10px) + 5px) 100% no-repeat,
+    color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.doc-video-seek::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: currentColor;
+  appearance: none;
+}
+
+.doc-video-seek::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.doc-video-seek::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.doc-video-seek::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media print {
+  .doc-video .doc-video-start,
+  .doc-video-bar {
+    display: none;
+  }
+}
+
+/* A picture waiting for its new crop to be cut. */
+.doc-crop-waiting {
+  opacity: 0.6;
+  transition: opacity 120ms;
+}
+
+/* A YouTube video: its picture cropped to the frame, then YouTube's player over it. */
+.doc-hosted {
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  background: #0f0f0f;
+}
+
+.doc-text .doc-media .doc-hosted-still,
+.doc-hosted-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.doc-text .doc-media .doc-hosted-still {
+  object-fit: cover;
+}
+
+.doc-text .doc-media .doc-hosted-still[hidden] {
+  display: none;
+}
+
+/* Under the picture: seen when there is none. */
+.doc-hosted-words {
+  position: absolute;
+  inset: auto 12px 12px;
+  overflow: hidden;
+  color: #fff;
+  font: 500 13px/1.4 var(--doc-sans, system-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The player loads unseen: until it plays the picture stays, its button busy. */
+.doc-hosted[data-state="loading"] .doc-hosted-frame {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.doc-video.doc-hosted[data-state="loading"] .doc-video-start {
+  display: inline-flex;
+  opacity: 0.6;
+  cursor: progress;
+}

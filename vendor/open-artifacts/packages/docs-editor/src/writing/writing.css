@@ -1,0 +1,58 @@
+/* Ghost-text sentence endings & inline [blank] placeholder pills. */
+.doc-ending-ghost {
+  color: var(--doc-muted);
+  opacity: 0.7;
+  pointer-events: auto;
+  user-select: none;
+}
+
+.doc-ending-hint {
+  display: inline-block;
+  margin-inline-start: 0.4em;
+  padding: 0 0.35em;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  font-size: 0.7em;
+  line-height: 1.4;
+  vertical-align: baseline;
+  opacity: 0.8;
+}
+
+.doc-ending-off {
+  margin-inline-start: 0.45em;
+  border: 0;
+  background: transparent;
+  color: var(--doc-muted);
+  font-size: 0.72em;
+  text-decoration: underline;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.doc-ending-off:hover {
+  opacity: 1;
+}
+
+.doc-blank-pill {
+  background: color-mix(in srgb, var(--doc-accent) 14%, transparent);
+  color: var(--doc-accent);
+  border-radius: 4px;
+  padding: 0 3px;
+  cursor: pointer;
+}
+.doc-blank-pill:hover {
+  background: color-mix(in srgb, var(--doc-accent) 22%, transparent);
+}
+
+.doc-page[data-final-text] .doc-ending-ghost {
+  display: none;
+}
+@media print {
+  .doc-ending-ghost {
+    display: none;
+  }
+  .doc-blank-pill {
+    background: none;
+    color: inherit;
+    padding: 0;
+  }
+}

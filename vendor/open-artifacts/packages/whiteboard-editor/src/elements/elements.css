@@ -1,0 +1,1570 @@
+/*
+ * elements/elements.css: styles of the element views.
+ *
+ * Colors that depend on an element (fills, inks, section tints) are set
+ * inline as custom properties by the views; this sheet holds layout,
+ * typography and the few scheme-dependent touches (shadows, blend modes).
+ * Board-wide tokens (--wb-paper, --wb-ink, --wb-face, --wb-mono) come from
+ * the root stylesheet; chrome tokens (--wbc-*) style cards and chips.
+ */
+
+/* ---- Layer and shared ------------------------------------------------------ */
+
+.wb-elements {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+
+.wb-el {
+  position: absolute;
+  box-sizing: border-box;
+  outline: none;
+}
+
+/* Visually hidden, still read by screen readers. */
+.wb-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A face sticker's placer name above it; keeps its screen size at any zoom. */
+.wb-by-chip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px / var(--wb-zoom, 1));
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+  color: var(--wbc-fg);
+  font: 500 11px/1 var(--wb-face);
+  white-space: nowrap;
+  pointer-events: none;
+  scale: calc(1 / var(--wb-zoom, 1));
+  transform-origin: 0 100%;
+  rotate: calc(-1 * var(--wb-turn, 0deg));
+}
+
+/* ---- Rich text ------------------------------------------------------------- */
+
+.wb-el b,
+.wb-el strong {
+  font-weight: var(--wb-bold, 700);
+}
+
+.wb-el ul,
+.wb-el ol {
+  margin: 0;
+  padding: 0;
+}
+
+.wb-el li {
+  margin-inline-start: var(--wb-hang, 1.5em);
+}
+
+.wb-el li li {
+  margin-inline-start: 1.5em;
+}
+
+.wb-el ul {
+  list-style-type: "•  ";
+}
+
+.wb-el ul ul {
+  list-style-type: "◦  ";
+}
+
+.wb-el ul ul ul {
+  list-style-type: "▪︎  ";
+}
+
+.wb-el ol {
+  list-style-type: decimal;
+}
+
+.wb-el code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--wb-paper-chip, rgb(0 0 0 / 0.06));
+  font-family: var(--wb-mono);
+  font-size: 0.9em;
+}
+
+.wb-text-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: from-font;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+/* A mention of one of the board's pages: a pill with an @ and the page's name. */
+.wb-text-link[data-wb-mention] {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: clip;
+  padding: 0 0.4em 0 0.28em;
+  border-radius: 0.4em;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  line-height: 1.3;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-text-link[data-wb-mention]:hover {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.wb-at {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: 0.1em;
+  vertical-align: -0.15em;
+  opacity: 0.75;
+}
+
+/* A link to a page that was deleted. */
+.wb-text-link[data-wb-gone] {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+/* ---- In-place text editor --------------------------------------------------- */
+
+.wb-edit {
+  display: block;
+  min-width: 1ch;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  caret-color: currentColor;
+}
+
+.wb-edit[data-blank]::before {
+  content: attr(data-hint);
+  position: absolute;
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.wb-edit-mono {
+  height: 100%;
+  padding: 10px 12px;
+  overflow: auto;
+  background: var(--wbc-card);
+  color: var(--wbc-fg);
+  font: 12px/1.45 var(--wb-mono);
+  white-space: pre;
+  text-align: left;
+}
+
+/* ---- Sticky note ------------------------------------------------------------ */
+
+.wb-note {
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.wb-note-paper {
+  position: relative;
+  box-sizing: border-box;
+  padding: 16px 16px 12px;
+  background: var(--wb-note-fill);
+  color: var(--wb-paper-text);
+  box-shadow: var(--wb-note-shadow);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  transition: box-shadow 160ms ease;
+}
+
+.wb-note[data-wb-lifted] .wb-note-paper {
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.08), 0 12px 28px rgb(0 0 0 / 0.16);
+}
+
+/* Highlights drawn over a note, painted again on its paper under its words. */
+.wb-note-paper:has(> .wb-underlay) {
+  isolation: isolate;
+}
+
+.wb-underlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  z-index: -1;
+  pointer-events: none;
+}
+
+/* Items rising over the rest (a dragged note and what goes up with it, a note grown over something as typed). */
+.wb-el[data-wb-rising] {
+  z-index: 2;
+}
+
+/* Strokes a stylus's eraser swept (tools/eraser.ts), until it lifts. */
+.wb-el[data-wb-erasing] {
+  visibility: hidden;
+}
+
+/* Touch: an item picked up by a long press, or dragged by a finger, lifts
+   (TOUCH_LIFT_FEEDBACK in tools/touch.ts). Sections and arrows only fade. */
+.wb-surface[data-wb-touch-lift] .wb-el[data-wb-lifted] {
+  scale: 1.1;
+  opacity: 0.75;
+  transition:
+    scale 140ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.wb-surface[data-wb-touch-lift] :is(.wb-container, .wb-arrow)[data-wb-lifted] {
+  scale: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-surface[data-wb-touch-lift] .wb-el[data-wb-lifted] {
+    scale: none;
+    transition: none;
+  }
+}
+
+.wb-note-author {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 14px;
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 400;
+  opacity: 0.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Shape ------------------------------------------------------------------ */
+
+.wb-shape-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.wb-shape-label {
+  position: absolute;
+  display: flex;
+  align-items: safe center;
+  justify-content: var(--wb-justify, center);
+  text-align: var(--wb-align, center);
+  color: var(--wb-paper-text);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+
+.wb-shape-text {
+  max-width: 100%;
+  min-width: 1ch;
+}
+
+/*
+ * A shape shows as many lines as fit its text area (--wb-lines). One whose
+ * text does not fit (data-wb-cut) opens while it is selected alone or edited
+ * (data-wb-open) or is the current match of the focused find bar
+ * (data-wb-found): its text runs on below the shape on a card in the shape's
+ * fill and outline (--wb-card-*, set by shapeTextAreaStyle).
+ */
+.wb-shape > .wb-shape-label > .wb-shape-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--wb-lines);
+  overflow: clip;
+}
+
+.wb-shape:is([data-wb-open], body:has([data-wb-find]:focus-within) [data-wb-found]) > .wb-shape-label > .wb-shape-text {
+  display: block;
+  -webkit-line-clamp: none;
+  overflow: visible;
+}
+
+.wb-shape[data-wb-cut]:is([data-wb-open], body:has([data-wb-find]:focus-within) [data-wb-found]) {
+  z-index: 3;
+}
+
+.wb-shape[data-wb-cut]:is([data-wb-open], body:has([data-wb-find]:focus-within) [data-wb-found]) > .wb-shape-label {
+  overflow: visible;
+}
+
+.wb-shape[data-wb-cut]:is([data-wb-open], body:has([data-wb-find]:focus-within) [data-wb-found]) > .wb-shape-label > .wb-shape-text {
+  position: relative;
+  z-index: 0;
+  width: 100%;
+}
+
+.wb-shape[data-wb-cut]:is([data-wb-open], body:has([data-wb-find]:focus-within) [data-wb-found]) > .wb-shape-label > .wb-shape-text::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: var(--wb-card-left);
+  bottom: calc(-1 * var(--wb-card-foot));
+  width: var(--wb-card-width);
+  min-height: var(--wb-card-least);
+  box-sizing: border-box;
+  background: var(--wb-card-fill, var(--wb-paper));
+  border: var(--wb-card-edge);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+  pointer-events: none;
+}
+
+.wb-hollow {
+  pointer-events: none;
+}
+
+.wb-hollow .wb-shape-svg > path:first-child {
+  pointer-events: stroke;
+}
+
+.wb-hollow .wb-edit {
+  pointer-events: auto;
+}
+
+/* ---- Text ------------------------------------------------------------------- */
+
+.wb-text {
+  color: var(--wb-ink);
+  line-height: 1.35;
+  white-space: pre;
+}
+
+.wb-text-title,
+.wb-text-huge {
+  font-family: var(--wb-face-large);
+  letter-spacing: -0.01em;
+}
+
+.wb-text-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-text .wb-edit {
+  white-space: inherit;
+}
+
+/* An empty text's placeholder: laid out like its text, in the plain ink (faint), with a faint underline. */
+.wb-text-hint {
+  color: var(--wb-faint, currentColor);
+  opacity: 0.6;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-decoration-thickness: from-font;
+  text-underline-offset: 0.15em;
+  cursor: text;
+}
+
+.wb-text[data-wb-backdrop] .wb-text-hint {
+  opacity: 0.7;
+}
+
+/* While an empty text is typed into, the caret sits over its hint (which keeps the box's size). */
+.wb-text .wb-edit-over-hint {
+  position: absolute;
+  inset: 0;
+}
+
+@media (forced-colors: active) {
+  .wb-text-hint {
+    opacity: 1;
+    color: GrayText;
+  }
+}
+
+/* ---- Section ---------------------------------------------------------------- */
+
+.wb-container .wb-shape-svg path {
+  fill: var(--wb-fill);
+  stroke: var(--wb-line);
+  stroke-width: 1.25;
+}
+
+.wb-container-title {
+  position: absolute;
+  left: 4px;
+  bottom: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 8px);
+  height: 22px;
+  color: var(--wb-ink);
+  font: 400 16px/22px var(--wb-face);
+  white-space: nowrap;
+  text-shadow:
+    0 0 2px var(--wb-paper),
+    0 0 2px var(--wb-paper),
+    0 0 4px var(--wb-paper);
+  transform-origin: -4px calc(100% + 6px);
+}
+
+.wb-container-title[data-zoomed-out] {
+  bottom: calc(100% + var(--wb-title-lift, 4px));
+  transform-origin: -4px calc(100% + 2px);
+}
+
+.wb-container-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-container-title-text > div {
+  display: inline;
+}
+
+/* Being edited, the title is a box of its own (inline, an empty editor has no
+   size and no caret) on the paper. */
+.wb-container-title .wb-edit {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  min-width: 6ch;
+  min-height: 22px;
+  white-space: pre;
+}
+
+.wb-container-title .wb-edit > div {
+  display: block;
+}
+
+.wb-container-title.wb-editing {
+  background: var(--wb-paper);
+}
+
+.wb-container-lock {
+  flex: none;
+  opacity: 0.6;
+}
+
+.wb-container-hint {
+  opacity: 0.65;
+}
+
+/* The section under the pointer: its title in the accent. */
+.wb-container-title.wb-glowing {
+  color: var(--wb-accent-text);
+  transition: color 0.12s ease;
+}
+
+/* ---- Sketch ----------------------------------------------------------------- */
+
+.wb-stroke {
+  overflow: visible;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+.wb-stroke-ink {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.92;
+}
+
+/* A band of paper around a line lying over a styled drawing on a dark board (or drawn while one is on it). */
+.wb-line-edge {
+  fill: none;
+  stroke: var(--wb-paper);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wb-wet-ink-edge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Wet brush paint covers its vector paint; that shows only after a short wait for the wet paint, or where it cannot be laid. */
+.wb-wet-vector[data-wb-wet="painted"],
+.wb-wet-vector[data-wb-wet="drying"] {
+  visibility: hidden;
+}
+
+.wb-wet-vector[data-wb-wet="waits"] {
+  animation: wb-wet-waits 0.3s ease 0.7s both;
+}
+
+@keyframes wb-wet-waits {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Strokes being drawn in wet paint, one canvas each, in board units. */
+.wb-wet-ink {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+.wb-wet-ink-paint {
+  position: absolute;
+  mix-blend-mode: multiply;
+}
+
+/* The wide invisible path tools pick lines up by. */
+.wb-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: stroke;
+}
+
+/* A highlight takes no presses itself: they reach the words and links under it (tools find it by where it lies). */
+.wb-stroke[data-wb-brush="highlighter"] .wb-hit {
+  pointer-events: none;
+}
+
+/* ---- Arrow ------------------------------------------------------------------ */
+
+.wb-arrow {
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* A flowing line: its dashes travel one period (set inline from ARROW_FLOW) towards the head. */
+.wb-arrow-flow {
+  animation: wb-arrow-flow var(--wb-flow-time, 0.5s) linear infinite;
+}
+
+.wb-arrow-flow-back {
+  animation-direction: reverse;
+}
+
+@keyframes wb-arrow-flow {
+  to {
+    stroke-dashoffset: var(--wb-flow-offset, -16px);
+  }
+}
+
+/* "Animate lines" off in the zoom menu: plain dashes. */
+.wb-surface[data-wb-still-lines] .wb-arrow-flow {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-arrow-flow {
+    animation: none;
+  }
+}
+
+.wb-arrow-label {
+  font: 400 14px var(--wb-face);
+  paint-order: stroke;
+  stroke: var(--wb-paper);
+  stroke-width: 6px;
+  stroke-linejoin: round;
+  pointer-events: auto;
+}
+
+.wb-arrow-label[data-rtl]:not(.wb-arrow-label-under) {
+  stroke-width: 0;
+}
+
+.wb-arrow-label[data-rtl] tspan {
+  direction: rtl;
+  unicode-bidi: isolate;
+}
+
+.wb-arrow-label.wb-arrow-label-under {
+  fill: none;
+  pointer-events: none;
+}
+
+.wb-arrow-edit {
+  translate: -50% -50%;
+  min-width: 4ch;
+  padding: 0 4px;
+  background: var(--wb-paper);
+  color: var(--wb-ink);
+  font: 400 14px/18px var(--wb-face);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.wb-arrow-edit .wb-edit {
+  white-space: pre;
+}
+
+/* Each line of a label being typed reads in its own direction. */
+.wb-arrow-edit :is(.wb-edit, .wb-edit div) {
+  unicode-bidi: plaintext;
+}
+
+/* ---- Picture and video ------------------------------------------------------ */
+
+.wb-image {
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 14px rgb(0 0 0 / 0.1);
+}
+
+.wb-image-plain {
+  background: none;
+  box-shadow: none;
+}
+
+/* A screen sketch's words, in the board's fonts at the size it was drawn, scaled with the element. */
+.wb-sketch-words {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  color: var(--wb-ink);
+  pointer-events: none;
+  user-select: none;
+}
+
+.wb-sketch-word {
+  position: absolute;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* A screen sketch that could not be drawn: a grey card saying why, and what to ask for. */
+.wb-sketch-not-drawn {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px;
+  overflow: hidden;
+  border-radius: 8px;
+  font: 12px/1.35 var(--wb-face);
+  text-align: center;
+  color: color-mix(in srgb, var(--wb-ink) 62%, transparent);
+  background: color-mix(in srgb, var(--wb-ink) 7%, var(--wb-paper));
+  pointer-events: none;
+}
+
+.wb-sketch-not-drawn > span {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* An image's alt text: hidden, shown under the image while the find bar has focus and its current match is in it. */
+.wb-alt {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: 50%;
+  transform-origin: 0 0;
+  transform: rotate(calc(var(--wb-turn, 0deg) * -1)) translateY(var(--wb-alt-down, 0px)) scale(max(1, 1 / var(--wb-zoom, 1))) translate(-50%, 8px);
+  width: max-content;
+  max-width: 340px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font: 15px/1.35 var(--wb-face);
+  color: #ffffff;
+  background: #262626;
+  pointer-events: none;
+  user-select: none;
+}
+
+.wb-image:not(body:has([data-wb-find]:focus-within) [data-wb-found]) > .wb-alt {
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+body:has([data-wb-find]:focus-within) .wb-image[data-wb-found][style*='rotate'] {
+  z-index: 3;
+}
+
+.wb-image-clip {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.wb-image-clip.wb-under {
+  position: absolute;
+  inset: 0;
+}
+
+.wb-brushed {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.wb-image-plain:has(.wb-brushed) {
+  isolation: isolate;
+}
+
+.wb-brush-frame {
+  position: absolute;
+  inset: calc(-3px / var(--wb-zoom, 1));
+  border: calc(2px / var(--wb-zoom, 1)) solid var(--wb-select);
+  border-radius: calc(4px / var(--wb-zoom, 1));
+  pointer-events: none;
+}
+
+.wb-brush-frame-label {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px / var(--wb-zoom, 1));
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--wb-select);
+  color: #fff;
+  font: 500 12px/18px var(--wb-font-ui, system-ui, sans-serif);
+  white-space: nowrap;
+  transform-origin: 0 100%;
+  scale: calc(1 / var(--wb-zoom, 1));
+}
+
+.wb-brush-shape {
+  position: absolute;
+  inset: calc(3px / var(--wb-zoom, 1));
+  overflow: visible;
+}
+
+.wb-brush-shape path {
+  fill: none;
+  stroke: var(--wb-select);
+  stroke-width: calc(3px / var(--wb-zoom, 1));
+  vector-effect: non-scaling-stroke;
+  paint-order: stroke;
+}
+
+.wb-image img,
+.wb-image video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.wb-tape {
+  position: absolute;
+  top: -8px;
+  width: 46px;
+  height: 18px;
+  background: rgb(250 243 221 / 0.72);
+  box-shadow: 0 1px 1px rgb(0 0 0 / 0.06);
+  pointer-events: none;
+}
+
+.wb-tape-l {
+  left: -12px;
+  rotate: -38deg;
+}
+
+.wb-tape-r {
+  right: -12px;
+  rotate: 38deg;
+}
+
+.wb-image-link {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+}
+
+.wb-image-go {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 13px;
+  background: rgb(0 0 0 / 0.72);
+  color: #ffffff;
+  scale: calc(1 / max(var(--wb-zoom, 1), 0.5));
+  transform-origin: 100% 100%;
+}
+
+/* ---- Video: first frame, play button, one plays at a time (MediaViews.tsx) --- */
+
+/* The playing video covers its first frame (a crop's inline style places both alike). */
+.wb-image-clip > .wb-video {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+/* The play button's frame: the picture's area; the button keeps its screen size. */
+.wb-video-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.wb-video-play {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 9999px;
+  background: rgb(0 0 0 / 0.55);
+  box-shadow: 0 0 0 calc(1px / var(--wb-zoom, 1)) hsl(0 0% 100% / 0.35);
+  color: #ffffff;
+  pointer-events: none;
+  transition: opacity 120ms ease-out;
+}
+
+.wb-video-play > svg {
+  translate: 7% 0;
+}
+
+.wb-video-play[data-video-play='pressable'] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.wb-video-play[data-video-play='pressable']:hover {
+  background: rgb(0 0 0 / 0.7);
+}
+
+.wb-video-play[data-video-play='playing'] {
+  opacity: 0;
+  transition-duration: 200ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-video-play {
+    transition: none;
+  }
+}
+
+/* ---- Sticker ---------------------------------------------------------------- */
+
+.wb-sticker {
+  display: grid;
+  place-items: center;
+  user-select: none;
+}
+
+/* ---- Sticker flight and peel (ui/sticker-peel.ts) ---------------------------
+ * A sticker dragged out of the picker flies in `.wb-flyer`, a fixed box
+ * above the page sized to the art; `.wb-peel` is the folded-over flap of a
+ * peeling sticker, centered over its art (in the flyer, then on the board). */
+
+.wb-flyer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.wb-peel {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+
+/* ---- Link card -------------------------------------------------------------- */
+
+.al-face {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px 0 10px;
+  border-radius: 12px;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+  color: var(--wbc-fg);
+  text-decoration: none;
+}
+
+.al-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--wbc-hover);
+}
+
+.al-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.al-title,
+.al-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.al-title {
+  font: 500 14px/1.3 var(--wb-face);
+}
+
+.al-sub {
+  color: var(--wbc-muted);
+  font: 400 12px/1.3 var(--wb-face);
+}
+
+.al-go {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 14px;
+  color: var(--wbc-muted);
+  cursor: pointer;
+}
+
+.al-go:hover {
+  background: var(--wbc-hover);
+  color: var(--wbc-fg);
+}
+
+/* A card to an element of this board that is no longer on it. */
+.wb-link-gone .al-face {
+  box-shadow: none;
+  outline: 1px dashed var(--wbc-line);
+  outline-offset: -1px;
+}
+
+.wb-link-gone :is(.al-icon, .al-title, .al-go) {
+  opacity: 0.55;
+}
+
+/* A card of one of the board's pages: its picture over its name. */
+.al-face.wb-pcard {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.wb-pcard-picture {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 116px;
+  background: var(--wb-paper);
+  border-bottom: 1px solid var(--wbc-line);
+}
+
+.wb-pcard-foot {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-height: 0;
+  padding: 0 12px;
+}
+
+/* ---- Table ------------------------------------------------------------------ */
+
+.wb-table {
+  background: var(--wb-paper);
+  box-shadow: 0 0 0 1px var(--wb-table-line), 0 1px 3px rgb(0 0 0 / 0.06);
+  color: var(--wb-ink);
+}
+
+/* The grid clips to the rounded corners; the controls sit outside it. */
+.wb-table-frame {
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.wb-table table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.wb-table th,
+.wb-table td {
+  padding: var(--wb-cell-pad);
+  border: 1px solid var(--wb-table-line);
+  text-align: left;
+  vertical-align: top;
+  font-weight: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wb-table [data-wb-side='center'] {
+  text-align: center;
+}
+
+.wb-table [data-wb-side='right'] {
+  text-align: right;
+}
+
+/* The column the size fields work on. */
+.wb-table [data-wb-meant] {
+  box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--color-chrome-accent) 12%, transparent);
+}
+
+.wb-table tr:first-child > * {
+  border-top: 0;
+}
+
+.wb-table tr:last-child > * {
+  border-bottom: 0;
+}
+
+.wb-table tr > :first-child {
+  border-left: 0;
+}
+
+.wb-table tr > :last-child {
+  border-right: 0;
+}
+
+.wb-table-head > * {
+  --wb-paper-chip: var(--wb-table-head-chip);
+  background: var(--wb-table-head);
+  color: var(--wb-table-head-ink);
+  font-weight: var(--wb-table-head-weight);
+}
+
+/* Column resize edges and add buttons (TableControls); sized in screen pixels via --wb-ts (1 / zoom). */
+.wb-table-controls {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wb-table-controls > * {
+  pointer-events: auto;
+}
+
+.wb-table-edge {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  width: calc(9px * var(--wb-ts, 1));
+  translate: -50% 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.wb-table-edge::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: calc(2px * var(--wb-ts, 1));
+  translate: -50% 0;
+}
+
+.wb-table-edge:hover::after,
+.wb-table-edge[data-held]::after {
+  background: var(--wb-select);
+}
+
+@media (pointer: coarse) {
+  .wb-table-edge {
+    width: calc(40px * var(--wb-ts, 1));
+  }
+
+  .wb-table-edge-last {
+    translate: -100% 0;
+  }
+}
+
+.wb-table-add {
+  position: absolute;
+  z-index: 6;
+  width: var(--wb-table-plus, 24px);
+  height: var(--wb-table-plus, 24px);
+  scale: var(--wb-ts, 1);
+  transform-origin: 0 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--wbc-card) padding-box;
+  box-shadow: inset 0 0 0 0.75px var(--wb-select);
+  color: color-mix(in srgb, var(--wb-select) 72%, var(--wbc-card));
+  -webkit-text-stroke: 1.1px currentColor;
+}
+
+.wb-table-add:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wb-select) 14%, var(--wbc-card)) padding-box;
+  color: var(--wb-select);
+}
+
+.wb-table-add:disabled {
+  opacity: 0.5;
+}
+
+/* Row and column handles (TableLineHandles): board units, sized by --wb-ts. */
+.wb-table-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wb-table-lines-picked,
+.wb-table-line-mark,
+.wb-table-drop-line {
+  position: absolute;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.wb-table-lines-picked,
+.wb-table-line-mark[data-open] {
+  background: color-mix(in srgb, var(--wb-select) 12%, transparent);
+}
+
+.wb-table-lines-picked[data-untinted] {
+  background: none;
+}
+
+.wb-table-lines-picked[data-axis='rows'],
+.wb-table-line-mark[data-open][data-axis='rows'] {
+  box-shadow:
+    inset 0 calc(1px * var(--wb-ts, 1)) 0 var(--wb-select),
+    inset 0 calc(-1px * var(--wb-ts, 1)) 0 var(--wb-select);
+}
+
+.wb-table-lines-picked[data-axis='cols'],
+.wb-table-line-mark[data-open][data-axis='cols'] {
+  box-shadow:
+    inset calc(1px * var(--wb-ts, 1)) 0 0 var(--wb-select),
+    inset calc(-1px * var(--wb-ts, 1)) 0 0 var(--wb-select);
+}
+
+.wb-table-line-mark {
+  background: color-mix(in srgb, var(--wb-select) 6%, transparent);
+}
+
+.wb-table-drop-line {
+  z-index: 7;
+  border-radius: 999px;
+  background: var(--wb-select);
+}
+
+.wb-table-line-handle {
+  position: absolute;
+  z-index: 7;
+  padding: 0;
+  border: 0;
+  background: none;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.wb-table-line-handle:focus-visible {
+  outline: none;
+}
+
+/* The pill (its box and bar sizes set inline, in board units): three short bars on a rounded fill. */
+.wb-table-line-grip {
+  --wb-grip-fill: var(--wbc-card);
+  --wb-grip-ink: color-mix(in srgb, var(--wb-select) 58%, var(--wbc-card));
+  --wb-grip-lift: 0 1px 2px rgb(11 11 11 / 0.1), 0 2px 6px rgb(11 11 11 / 0.06);
+  position: absolute;
+  box-sizing: border-box;
+  border: calc(0.75px * var(--wb-ts, 1)) solid var(--wb-select);
+  border-radius: 999px;
+  background: var(--wb-grip-fill);
+  box-shadow: var(--wb-grip-lift);
+  pointer-events: none;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+  forced-color-adjust: none;
+}
+
+.wb-table-line-handle[data-state='over'] .wb-table-line-grip {
+  --wb-grip-fill: color-mix(in srgb, var(--wb-select) 14%, var(--wbc-card));
+  --wb-grip-ink: var(--wb-select);
+  --wb-grip-lift: 0 1px 2px rgb(11 11 11 / 0.16), 0 2px 6px rgb(11 11 11 / 0.1);
+}
+
+.wb-table-line-handle[data-state='picked'] .wb-table-line-grip {
+  --wb-grip-fill: var(--wb-select);
+  --wb-grip-ink: #ffffff;
+}
+
+.wb-table-line-grip::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 9px;
+  background: var(--wb-grip-ink);
+}
+
+.wb-table-line-grip[data-axis='rows']::after {
+  width: var(--wb-grip-line);
+  height: var(--wb-grip-weight);
+  box-shadow:
+    0 calc(-1 * var(--wb-grip-pitch)) 0 var(--wb-grip-ink),
+    0 var(--wb-grip-pitch) 0 var(--wb-grip-ink);
+}
+
+.wb-table-line-grip[data-axis='cols']::after {
+  width: var(--wb-grip-weight);
+  height: var(--wb-grip-line);
+  box-shadow:
+    calc(-1 * var(--wb-grip-pitch)) 0 0 var(--wb-grip-ink),
+    var(--wb-grip-pitch) 0 0 var(--wb-grip-ink);
+}
+
+.wb-table-add-col {
+  top: 0;
+  left: calc(100% + var(--wb-table-gap) * var(--wb-ts, 1));
+}
+
+.wb-table-add-row {
+  left: 0;
+  top: calc(100% + var(--wb-table-gap) * var(--wb-ts, 1));
+}
+
+/* ---- Timer ------------------------------------------------------------------ */
+
+.wb-timer {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px 12px;
+  border-radius: 14px;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+  color: var(--wbc-fg);
+}
+
+.wb-timer-face {
+  font: 600 44px/1.1 var(--wb-face);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.wb-timer[data-ended] .wb-timer-face {
+  color: #e5484d;
+}
+
+.wb-timer-sub {
+  margin-top: auto;
+  color: var(--wbc-muted);
+  font: 400 11.5px/1.3 var(--wb-face);
+}
+
+.wb-timer-actions {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  display: flex;
+  gap: 2px;
+}
+
+/* ---- HTML embed ------------------------------------------------------------- */
+
+.wb-html {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-html-tab {
+  flex: none;
+  align-self: flex-start;
+  box-sizing: border-box;
+  max-width: calc(100% - 16px);
+  height: 32px;
+  margin: 0 0 -8px 8px;
+  padding: 7px 10px 0;
+  border-radius: 8px 8px 0 0;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+  color: var(--wbc-muted);
+  font: 500 12px/1.4 var(--wb-face);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-html-card {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--wbc-line);
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: var(--wbc-card-shadow);
+}
+
+.wb-html-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+}
+
+.wb-html[data-wb-live] .wb-html-frame {
+  pointer-events: auto;
+}
+
+/* A file or link dragged in from outside passes over embeds to the board. */
+html[data-wb-file-drag] .wb-html-frame {
+  pointer-events: none !important;
+}
+
+.wb-html-stopped,
+.wb-html-empty {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  color: #5c5c5c;
+  font: 13px/1.45 var(--wb-face);
+  text-align: center;
+}
+
+/* The note over a frame that isn't responding (the frame stays, hidden, in case it answers again). */
+.wb-html-stopped[data-wb-over] {
+  position: absolute;
+  inset: 0;
+}
+
+/* ---- HTML embed: guarded frames (silent frames, Run it again) -------------- */
+
+/* A frame that stopped answering the heartbeat is hidden until it answers. */
+.wb-html-frame[data-wb-silent] {
+  visibility: hidden;
+}
+
+.wb-html-again {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid #d4d4d4;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f1f1f;
+  font: 500 12px/1.4 var(--wb-face);
+  cursor: pointer;
+}
+
+.wb-html-again:hover {
+  background: #f3f3f3;
+}
+
+.wb-html-again:focus-visible {
+  outline: 2px solid var(--color-chrome-accent);
+  outline-offset: 2px;
+}
+
+/* ---- Dark scheme ------------------------------------------------------------ */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .wb-stroke,
+  :root:not([data-theme="light"]) .wb-wet-ink-paint {
+    mix-blend-mode: normal;
+  }
+  :root:not([data-theme="light"]) .wb-image:not(.wb-image-plain) {
+    background: #2a2a2a;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.35);
+  }
+  :root:not([data-theme="light"]) .wb-tape {
+    background: rgb(214 206 182 / 0.55);
+  }
+  :root:not([data-theme="light"]) .wb-note[data-wb-lifted] .wb-note-paper {
+    box-shadow: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 28px rgb(0 0 0 / 0.45);
+  }
+  :root:not([data-theme="light"]) .wb-el code {
+    background: var(--wb-paper-chip, rgb(255 255 255 / 0.1));
+  }
+}
+
+:root[data-theme="dark"] .wb-stroke,
+:root[data-theme="dark"] .wb-wet-ink-paint {
+  mix-blend-mode: normal;
+}
+:root[data-theme="dark"] .wb-image:not(.wb-image-plain) {
+  background: #2a2a2a;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 14px rgb(0 0 0 / 0.35);
+}
+:root[data-theme="dark"] .wb-tape {
+  background: rgb(214 206 182 / 0.55);
+}
+:root[data-theme="dark"] .wb-note[data-wb-lifted] .wb-note-paper {
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 28px rgb(0 0 0 / 0.45);
+}
+:root[data-theme="dark"] .wb-el code {
+  background: var(--wb-paper-chip, rgb(255 255 255 / 0.1));
+}
+
+/* ---- Reduced motion --------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-note-paper {
+    transition: none;
+  }
+}
+
+.wb-link[data-wb-inline] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+}
+.wb-link[data-wb-inline] .al-face { height: 56px; flex: none; box-shadow: none; }
+.wb-linked-fallback, .wb-linked-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 1;
+  overflow: hidden;
+  color: var(--wbc-fg);
+  font-size: 14px;
+}
+.wb-linked-preview iframe {
+  position: absolute;
+  inset: 0;
+  width: 160%;
+  height: 160%;
+  border: 0;
+  transform-origin: 0 0;
+  transform: scale(.625);
+  pointer-events: none;
+}
+.wb-linked-preview[data-entered] iframe { pointer-events: auto; }
+.wb-linked-preview > button {
+  position: absolute;
+  inset-inline-end: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* A shown page that asks to read the board: the question covers it, above the enter button. */
+.wb-connect-ask {
+  position: absolute;
+  inset: 0 0 46px;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: color-mix(in srgb, var(--wbc-card) 92%, transparent);
+  pointer-events: auto;
+}
+.wb-connect-ask > div {
+  display: grid;
+  gap: 12px;
+  width: 280px;
+  text-align: center;
+}
+.wb-connect-ask p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.wb-connect-ask-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.wb-connect-ask-buttons button {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--wbc-line);
+  background: var(--wbc-card);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.wb-connect-ask-buttons button[data-primary] {
+  border-color: transparent;
+  background: var(--wbc-pressed);
+  color: var(--wbc-pressed-fg);
+}
+
+/* A shown page connected to the board says so in its corner. */
+.wb-connected {
+  position: absolute;
+  inset-inline-start: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--wbc-card);
+  box-shadow: var(--wbc-card-shadow);
+  font-size: 12px;
+}

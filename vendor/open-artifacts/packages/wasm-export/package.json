@@ -1,0 +1,11 @@
+{
+  "name": "@openartifactsai/wasm-export",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "crates/open-artifacts-export compiled to WebAssembly (generated/, built by scripts/build-wasm.mjs).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "Apache-2.0"
+}

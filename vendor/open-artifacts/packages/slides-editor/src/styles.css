@@ -1,0 +1,250 @@
+@import "@openartifactsai/ui/styles.css";
+@import "@openartifactsai/editor-kit/styles.css";
+@source "./";
+
+/*
+ * Editor chrome tokens: the rail, the floating cards and toolbar around the
+ * stage, their menus and tooltips, and the properties panel.
+ */
+@theme {
+  --color-chrome: var(--chrome-card);
+  --color-chrome-fg: var(--chrome-fg);
+  --color-chrome-muted: var(--chrome-muted);
+  --color-chrome-hover: var(--chrome-hover);
+  --color-chrome-pressed: var(--chrome-pressed);
+  --color-chrome-pressed-fg: var(--chrome-pressed-fg);
+  --color-chrome-line: var(--chrome-line);
+  --color-chrome-secondary: var(--chrome-secondary);
+  --color-chrome-selected: var(--chrome-selected);
+  --color-chrome-sep: var(--chrome-sep);
+  --color-chrome-field: var(--chrome-field);
+  --color-chrome-accent: #257de0;
+  /* Focus ring of the shared chrome controls (`@openartifactsai/editor-kit`). */
+  --color-chrome-focus: var(--color-chrome-accent);
+  --color-stage: var(--chrome-stage);
+  --color-tip: var(--chrome-tip);
+  --color-tip-fg: var(--chrome-tip-fg);
+  --shadow-chrome: var(--chrome-card-shadow);
+  --shadow-chrome-popup: var(--chrome-popup-shadow);
+  /* The slide on the stage, lifted off the canvas. */
+  --shadow-slide: var(--chrome-slide-shadow);
+  --font-weight-control: 435;
+}
+
+:root {
+  --chrome-card: #ffffff;
+  --chrome-fg: rgb(0 0 0 / 0.9);
+  --chrome-muted: rgb(0 0 0 / 0.465);
+  --chrome-hover: rgb(0 0 0 / 0.05);
+  --chrome-secondary: rgb(0 0 0 / 0.6);
+  --chrome-selected: rgb(0 0 0 / 0.1);
+  --chrome-sep: rgb(11 11 11 / 0.1);
+  --chrome-field: rgb(0 0 0 / 0.04);
+  --chrome-field-ring: transparent;
+  --chrome-field-ring-strong: rgb(11 11 11 / 0.14);
+  --chrome-pressed: rgb(37 125 224 / 0.12);
+  --chrome-pressed-fg: #1757ac;
+  --chrome-line: rgb(0 0 0 / 0.08);
+  --chrome-stage: #ebebeb;
+  --chrome-tip: #0b0b0b;
+  --chrome-tip-fg: #ffffff;
+  --chrome-card-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(11 11 11 / 0.08);
+  --chrome-popup-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.08);
+  --chrome-slide-shadow: 0 4px 8px 0 rgb(11 11 11 / 0.08), 0 12px 28px -2px rgb(11 11 11 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --chrome-card: #1f1f1f;
+    --chrome-fg: rgb(255 255 255 / 0.93);
+    --chrome-muted: rgb(255 255 255 / 0.4);
+    --chrome-hover: rgb(255 255 255 / 0.075);
+    --chrome-secondary: rgb(255 255 255 / 0.57);
+    --chrome-selected: rgb(255 255 255 / 0.15);
+    --chrome-sep: rgb(255 255 255 / 0.1);
+    --chrome-field: rgb(255 255 255 / 0.06);
+    --chrome-field-ring: transparent;
+    --chrome-field-ring-strong: rgb(255 255 255 / 0.2);
+    --chrome-pressed-fg: #6aabf1;
+    --chrome-line: rgb(255 255 255 / 0.06);
+    --chrome-stage: #141414;
+    --chrome-tip: #303030;
+    --chrome-tip-fg: rgb(255 255 255 / 0.93);
+    --chrome-card-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(0 0 0 / 0.24);
+    --chrome-popup-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
+    --chrome-slide-shadow: 0 4px 8px 0 rgb(11 11 11 / 0.08), 0 12px 28px -2px rgb(0 0 0 / 0.24);
+  }
+}
+:root[data-theme="dark"] {
+  --chrome-card: #1f1f1f;
+  --chrome-fg: rgb(255 255 255 / 0.93);
+  --chrome-muted: rgb(255 255 255 / 0.4);
+  --chrome-hover: rgb(255 255 255 / 0.075);
+  --chrome-secondary: rgb(255 255 255 / 0.57);
+  --chrome-selected: rgb(255 255 255 / 0.15);
+  --chrome-sep: rgb(255 255 255 / 0.1);
+  --chrome-field: rgb(255 255 255 / 0.06);
+  --chrome-field-ring: transparent;
+  --chrome-field-ring-strong: rgb(255 255 255 / 0.2);
+  --chrome-pressed-fg: #6aabf1;
+  --chrome-line: rgb(255 255 255 / 0.06);
+  --chrome-stage: #141414;
+  --chrome-tip: #303030;
+  --chrome-tip-fg: rgb(255 255 255 / 0.93);
+  --chrome-card-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 1px 2px 0 rgb(11 11 11 / 0.06), 0 2px 8px 0 rgb(0 0 0 / 0.24);
+  --chrome-popup-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
+  --chrome-slide-shadow: 0 4px 8px 0 rgb(11 11 11 / 0.08), 0 12px 28px -2px rgb(0 0 0 / 0.24);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--color-stage);
+}
+
+/* Keep the stage zoom menu compact. Longer platform shortcuts can widen it. */
+.slides-zoom-menu {
+  min-width: 150px;
+  font-size: 13px;
+  font-weight: normal;
+}
+
+.slides-zoom-menu [aria-keyshortcuts] > :last-child {
+  margin-inline-start: 0;
+}
+
+/* Creation progress: slides arriving while the agent writes, skeleton cells, rotating tips. */
+@keyframes oa-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+@keyframes oa-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.oa-arrive {
+  animation: oa-arrive 375ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.oa-cell-in {
+  animation: oa-fade-in 200ms ease-out both;
+}
+.oa-tip-in {
+  animation: oa-fade-in 120ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-arrive,
+  .oa-cell-in,
+  .oa-tip-in {
+    animation: none;
+  }
+}
+
+/* Space held over the stage: the hand shows over everything on it, handles included. */
+[data-open-artifacts-pan="ready"],
+[data-open-artifacts-pan="ready"] * {
+  cursor: grab !important;
+}
+[data-open-artifacts-pan="drag"],
+[data-open-artifacts-pan="drag"] * {
+  cursor: grabbing !important;
+}
+
+/* Distances on the stage: the format strip clears out of the way unless it has the focus or an open menu. */
+[data-open-artifacts-format-bar][data-measuring]:not(:focus-within):not(:has([aria-expanded="true"])) {
+  opacity: 0;
+}
+[data-open-artifacts-format-bar][data-measuring]:not(:focus-within):not(:has([aria-expanded="true"])) * {
+  pointer-events: none !important;
+}
+
+/* An editable card outside the pointer and tab order leaves the slide visible. */
+:root[data-slide-card="away"] [data-open-artifacts-toolbar] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Wrapping is measured by StageChrome so a second line always leaves space above the page. */
+[data-slide-header] :is([data-open-artifacts-start-card], [data-open-artifacts-end-row]),
+[data-open-artifacts-toolbar] {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-open-artifacts-toolbar] form {
+  min-width: 84px;
+  flex-shrink: 1;
+}
+[data-open-artifacts-foot-row] {
+  bottom: max(12px, env(safe-area-inset-bottom));
+}
+[data-slide-workspace][data-compact] {
+  flex-direction: column;
+}
+[data-slide-workspace][data-compact] > [data-open-artifacts-properties] {
+  width: 100%;
+  height: min(44%, 380px);
+  border-left: 0;
+  border-top: 1px solid var(--chrome-sep);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@media (max-height: 540px) {
+  [data-slide-workspace][data-compact] > [data-open-artifacts-properties] {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(320px, 94%);
+    height: 100%;
+    z-index: 20;
+    box-shadow: var(--shadow-chrome);
+  }
+}
+:is([data-slide-header], [data-open-artifacts-toolbar], [data-open-artifacts-format-bar]) :is(button, input):focus-visible {
+  outline: 2px solid var(--color-chrome-focus);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  [data-open-artifacts-toolbar] button:not(form button) {
+    min-height: 38px;
+    min-width: 36px;
+  }
+  [data-open-artifacts-toolbar] form:focus-within {
+    flex-shrink: 0;
+    width: min(260px, 72vw);
+  }
+}
+
+[data-slide-workspace] {
+  height: calc(100% - var(--slide-keyboard, 0px));
+}
+:is([role=dialog], [role=menu], [data-popup-open][data-side])[style*="--slide-popup-rise"] {
+  translate: 0 var(--slide-popup-rise);
+}
+
+[data-slide-band] {
+  position: fixed;
+  pointer-events: none;
+  z-index: 30;
+  border: 1px solid var(--color-chrome-accent);
+  background: color-mix(in srgb, var(--color-chrome-accent) 12%, transparent);
+}
+[data-open-artifacts-thumbs] [data-swept] {
+  outline: 2px solid var(--color-chrome-accent);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+[data-open-artifacts-thumbs] [data-slide-index] {
+  scroll-margin-block: 60px 8px;
+}
+
+[data-presenter-controls]:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}

@@ -1,0 +1,48 @@
+{
+  "name": "@openartifactsai/server-sdk",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared code for Open Artifacts type servers: the server skeleton, the Type API client, LAN sharing and a minimal WebSocket server.",
+  "bin": {
+    "open-artifacts-frame-host": "bin/frame-host.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./serve": "./src/serve.ts",
+    "./daemon": "./src/daemon.ts",
+    "./lan": "./src/lan.ts",
+    "./ws": "./src/ws.ts",
+    "./child": "./src/child.ts",
+    "./frame": "./src/frame/index.ts",
+    "./frame/imports": "./src/frame/page-imports.ts",
+    "./frame/page-api": "./src/frame/page-api.ts",
+    "./frame/core": "./src/frame/core.ts",
+    "./frame/env": "./src/frame/env.ts",
+    "./frame/sample-relay": "./src/frame/sample-relay.ts",
+    "./frame/media-relay": "./src/frame/media-relay.ts",
+    "./frame/media-provenance": "./src/frame/media-provenance.ts",
+    "./connectors": "./src/connectors/index.ts",
+    "./connectors/connectors": "./src/connectors/connectors.ts",
+    "./connectors/mcp-client": "./src/connectors/mcp-client.ts",
+    "./connectors/daemon": "./src/connectors/daemon-connectors.ts",
+    "./db": "./src/frame/db.ts",
+    "./comments": "./src/frame/comments.ts",
+    "./zip": "./src/zip.ts",
+    "./type-package": "./src/type-package.ts",
+    "./snapshot": "./src/snapshot.ts",
+    "./chrome": "./src/chrome.ts"
+  },
+  "dependencies": {
+    "@openartifactsai/protocol": "0.34.0"
+  },
+  "devDependencies": {
+    "@openartifactsai/editor-kit": "0.34.0",
+    "@openartifactsai/runtime": "0.34.0",
+    "@openartifactsai/ui": "0.34.0"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "license": "Apache-2.0"
+}

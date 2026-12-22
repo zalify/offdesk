@@ -1,0 +1,11 @@
+{
+  "name": "@openartifactsai/wasm-data-rules",
+  "version": "0.34.0",
+  "private": true,
+  "type": "module",
+  "description": "Data rule patterns compiled from crates/open-artifacts-data-rules to WebAssembly (generated/, built by scripts/build-wasm.mjs), loaded synchronously.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "Apache-2.0"
+}

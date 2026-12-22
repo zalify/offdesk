@@ -513,14 +513,23 @@ export function parseWorkItemHref(href: string): number | null {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
+/**
+ * Extract an Open Artifact id from an explicit `odk://open-artifact/<id>` href.
+ */
+export function parseOpenArtifactHref(href: string): string | null {
+  const m = /^odk:\/\/open-artifact\/(oa_[a-zA-Z0-9_-]{4,64})$/i.exec(href.trim());
+  return m ? m[1] : null;
+}
+
 const EXPLICIT_ODK_ITEM_URI_RE =
   /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
+const EXPLICIT_ODK_OA_URI_RE =
+  /(^|[\s([（【「，。：,:])(odk:\/\/open-artifact\/(oa_[a-zA-Z0-9_-]{4,64}))(?![\w-])/gi;
 
 /**
- * Turn bare explicit `odk://item/<n>` protocol URIs in Markdown text into clickable
- * `[#<n>](odk://item/<n>)` links, skipping fenced code blocks, inline code spans,
- * and existing Markdown links. Bare `#10` (e.g. `[Image #10]` or `PR #412`) is
- * deliberately NOT auto-linkified to prevent false positives.
+ * Turn bare explicit `odk://item/<n>` and `odk://open-artifact/<id>` protocol URIs
+ * in Markdown text into clickable links, skipping fenced code blocks, inline code
+ * spans, and existing Markdown links.
  */
 export function linkifyTaskRefsInMarkdown(markdown: string): string {
   if (!/odk(?:-item)?:\/\//i.test(markdown)) return markdown;
@@ -529,11 +538,17 @@ export function linkifyTaskRefsInMarkdown(markdown: string): string {
     .map((seg, idx) => {
       // Odd indices are protected code/link segments
       if (idx % 2 === 1) return seg;
-      return seg.replace(
-        EXPLICIT_ODK_ITEM_URI_RE,
-        (_match, lead: string, _uri: string, digits: string) =>
-          `${lead}[#${digits}](odk://item/${digits})`,
-      );
+      return seg
+        .replace(
+          EXPLICIT_ODK_ITEM_URI_RE,
+          (_match, lead: string, _uri: string, digits: string) =>
+            `${lead}[#${digits}](odk://item/${digits})`,
+        )
+        .replace(
+          EXPLICIT_ODK_OA_URI_RE,
+          (_match, lead: string, _uri: string, id: string) =>
+            `${lead}[Open Artifact · ${id.slice(0, 11)}](odk://open-artifact/${id})`,
+        );
     })
     .join("");
 }

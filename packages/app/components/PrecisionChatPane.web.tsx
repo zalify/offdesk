@@ -32,9 +32,11 @@ import {
   linkifyTaskRefsInMarkdown,
   parseFileHrefMachineId,
   parseFileHrefPath,
+  parseOpenArtifactHref,
   parseWorkItemHref,
   renderSafeMarkdownHtml,
 } from "@/lib/precisionChatMarkdown";
+import { OpenArtifactStage } from "./OpenArtifactStage.web";
 
 export {
   isCompactionSummaryMessage,
@@ -501,6 +503,8 @@ export function PrecisionChatPane({
     [fallbackMessages, isZh, latestPlanSteps, transcriptMessages],
   );
   const showStepsOrRecap = latestPlanSteps.length > 0 || Boolean(threadRecap);
+  const [activeOpenArtifactId, setActiveOpenArtifactId] = useState<string | null>(null);
+  const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
 
   // Only scroll to bottom once when opening a thread (after messages load)
   // or immediately after the user sends a message. Never fight native scroll
@@ -629,6 +633,12 @@ export function PrecisionChatPane({
       const workItemNum = parseWorkItemHref(href);
       if (workItemNum !== null) {
         onOpenWorkItemRef.current?.(workItemNum);
+        return;
+      }
+
+      const oaId = parseOpenArtifactHref(href);
+      if (oaId) {
+        setActiveOpenArtifactId(oaId);
         return;
       }
 
@@ -1583,7 +1593,33 @@ export function PrecisionChatPane({
       />
       </div>
 
-      {showStepsOrRecap ? (
+      {activeOpenArtifactId ? (
+        <div
+          data-testid="chat-open-artifact-split"
+          className={cn(
+            "flex h-full min-h-0 shrink-0 flex-col border-l border-border-outline bg-surface",
+            openArtifactExpanded
+              ? "w-[70%] min-w-[480px]"
+              : "w-[50%] min-w-[380px] max-w-[820px]",
+          )}
+        >
+          <OpenArtifactStage
+            artifactId={activeOpenArtifactId}
+            isZh={isZh}
+            expanded={openArtifactExpanded}
+            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+            onClose={() => {
+              setActiveOpenArtifactId(null);
+              setOpenArtifactExpanded(false);
+            }}
+            onSendToAgent={(text) => {
+              void handleComposerSend(text);
+            }}
+          />
+        </div>
+      ) : null}
+
+      {showStepsOrRecap && !activeOpenArtifactId ? (
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}

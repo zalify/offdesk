@@ -1,0 +1,1164 @@
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::now_ms;
+
+pub const VALID_TYPES: [&str; 9] = [
+    "slides",
+    "design",
+    "design-system",
+    "whiteboard",
+    "sheets",
+    "data",
+    "docs",
+    "motion",
+    "page",
+];
+
+pub fn is_valid_type(t: &str) -> bool {
+    VALID_TYPES.contains(&t)
+}
+
+pub fn init(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS open_artifacts (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id),
+            space_id TEXT,
+            terminal_id TEXT,
+            bot_id TEXT,
+            artifact_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            archived_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_open_artifacts_user ON open_artifacts(user_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_open_artifacts_space ON open_artifacts(user_id, space_id);
+        CREATE INDEX IF NOT EXISTS idx_open_artifacts_terminal ON open_artifacts(user_id, terminal_id);
+
+        CREATE TABLE IF NOT EXISTS open_artifact_files (
+            artifact_id TEXT NOT NULL REFERENCES open_artifacts(id) ON DELETE CASCADE,
+            path TEXT NOT NULL,
+            content BLOB NOT NULL,
+            sha256 TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (artifact_id, path)
+        );
+
+        CREATE TABLE IF NOT EXISTS open_artifact_blobs (
+            artifact_id TEXT NOT NULL REFERENCES open_artifacts(id) ON DELETE CASCADE,
+            id TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            data BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (artifact_id, id)
+        );
+
+        CREATE TABLE IF NOT EXISTS open_artifact_comments (
+            id TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL REFERENCES open_artifacts(id) ON DELETE CASCADE,
+            anchor_json TEXT NOT NULL,
+            resolved INTEGER NOT NULL DEFAULT 0,
+            messages_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_oa_comments_artifact ON open_artifact_comments(artifact_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS open_artifact_history (
+            id TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL REFERENCES open_artifacts(id) ON DELETE CASCADE,
+            rev INTEGER NOT NULL,
+            actor_name TEXT NOT NULL,
+            note TEXT,
+            files_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_oa_history_artifact ON open_artifact_history(artifact_id, rev DESC);
+        ",
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenArtifactRow {
+    pub id: String,
+    pub user_id: String,
+    pub space_id: Option<String>,
+    pub terminal_id: Option<String>,
+    pub bot_id: Option<String>,
+    pub artifact_type: String,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub archived_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenArtifactFileEntry {
+    pub path: String,
+    pub size: usize,
+    pub hash: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenArtifactCommentThread {
+    pub id: String,
+    pub anchor: Value,
+    pub resolved: bool,
+    pub messages: Vec<Value>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenArtifactHistoryEntry {
+    pub id: String,
+    pub rev: i64,
+    pub actor_name: String,
+    pub note: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct ListFilter<'a> {
+    pub space_id: Option<&'a str>,
+    pub artifact_type: Option<&'a str>,
+    pub terminal_id: Option<&'a str>,
+    pub bot_id: Option<&'a str>,
+    pub include_archived: bool,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// Strictly normalize an artifact-relative path, rejecting traversal (`..`),
+/// leading slashes, backslashes, NUL bytes, or empty segments.
+pub fn normalize_rel_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches("./");
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.bytes().any(|b| b == 0 || b < 0x20)
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn iso_now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Starter files for a brand-new Open Artifact of any of the 9 supported types.
+pub fn scaffold_files(artifact_type: &str, id: &str, title: &str) -> BTreeMap<String, Vec<u8>> {
+    let now = iso_now();
+    let mut files = BTreeMap::new();
+    match artifact_type {
+        "slides" => {
+            let deck = json!({
+                "v": 5,
+                "createdOnFiles": { "v": 1, "at": now },
+                "lists": "css",
+                "format": { "v": 1, "shared": ["project/deck.css"] },
+                "title": title,
+                "order": ["s1"],
+                "sections": {},
+                "faces": {},
+                "designSystems": [],
+                "attachments": {}
+            });
+            let css = ":root {\n  --slide-bg: #fafaf9;\n  --slide-ink: #18181b;\n  --slide-muted: #52525b;\n  --slide-accent: #2563eb;\n}\nbody {\n  margin: 0;\n  background: var(--slide-bg);\n  color: var(--slide-ink);\n  font-family: Inter, system-ui, -apple-system, sans-serif;\n}\n";
+            let esc_title = title
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let slide1 = format!(
+                "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<link rel=\"stylesheet\" href=\"../deck.css\" />\n<style>\n  .canvas {{ width: 1280px; height: 720px; display: flex; flex-direction: column; justify-content: center; padding: 80px 96px; box-sizing: border-box; }}\n  h1 {{ font-size: 64px; line-height: 1.1; margin: 0 0 20px; letter-spacing: -0.03em; }}\n  p {{ font-size: 24px; color: var(--slide-muted); margin: 0; }}\n</style>\n</head>\n<body>\n  <div class=\"canvas\">\n    <h1>{esc_title}</h1>\n    <p>Edit this slide directly or ask your Offdesk agent to build out the deck.</p>\n  </div>\n</body>\n</html>\n"
+            );
+            files.insert(
+                "project/deck.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&deck).unwrap()).into_bytes(),
+            );
+            files.insert("project/deck.css".into(), css.as_bytes().to_vec());
+            files.insert("project/slides/s1.html".into(), slide1.into_bytes());
+        }
+        "design" => {
+            let canvas = json!({
+                "v": 2,
+                "createdOnFiles": { "v": 1, "at": now },
+                "title": title,
+                "launch": { "view": "canvas" },
+                "pages": [],
+                "boards": {},
+                "order": [],
+                "notes": {},
+                "designSystems": []
+            });
+            files.insert(
+                "project/canvas.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&canvas).unwrap()).into_bytes(),
+            );
+        }
+        "design-system" => {
+            let ds = json!({
+                "v": 1,
+                "layout": "files",
+                "createdOnFiles": { "v": 1, "at": now },
+                "title": title,
+                "tokens": { "colors": {}, "spacing": {}, "radii": {} },
+                "textStyles": {},
+                "components": {},
+                "assets": {}
+            });
+            files.insert(
+                "project/design-system.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&ds).unwrap()).into_bytes(),
+            );
+        }
+        "whiteboard" => {
+            let meta = json!({ "v": 1, "title": title, "order": [] });
+            let inks = json!({ "colors": {} });
+            files.insert(
+                "db/board/meta.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&meta).unwrap()).into_bytes(),
+            );
+            files.insert(
+                "db/board/inks.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&inks).unwrap()).into_bytes(),
+            );
+        }
+        "data" => {
+            let meta = json!({ "v": 1, "title": title, "createdAt": now });
+            files.insert(
+                "db/meta.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&meta).unwrap()).into_bytes(),
+            );
+        }
+        "motion" => {
+            let meta = json!({
+                "v": 1,
+                "title": title,
+                "createdAt": now,
+                "fps": 30,
+                "width": 1920,
+                "height": 1080,
+                "order": []
+            });
+            files.insert(
+                "db/film/meta.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&meta).unwrap()).into_bytes(),
+            );
+        }
+        "docs" => {
+            let doc_manifest = json!({
+                "id": id,
+                "name": title,
+                "created": now,
+                "head": 1,
+                "updated": now,
+                "files": [{
+                    "id": "t1",
+                    "name": "Tab 1",
+                    "order": "a0",
+                    "rev": 1,
+                    "content": { "kind": "node", "id": "n_t1", "engine": "prose" }
+                }],
+                "enums": []
+            });
+            let tab = json!({
+                "rev": 1,
+                "blocks": [{
+                    "id": "init.1",
+                    "type": "paragraph",
+                    "attrs": {},
+                    "inline": []
+                }]
+            });
+            files.insert(
+                "doc/doc.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&doc_manifest).unwrap()).into_bytes(),
+            );
+            files.insert(
+                "doc/tabs/t1.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&tab).unwrap()).into_bytes(),
+            );
+        }
+        "sheets" => {
+            let meta = json!({
+                "id": id,
+                "createdAt": now,
+                "title": title
+            });
+            files.insert(
+                "sheet/sheet.json".into(),
+                format!("{}\n", serde_json::to_string_pretty(&meta).unwrap()).into_bytes(),
+            );
+            files.insert("sheet/edits.jsonl".into(), Vec::new());
+        }
+        _ => {
+            // Interactive standalone HTML page (`page`)
+            let esc_title = title
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let html = format!(
+                "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n<title>{esc_title}</title>\n<style>body {{ font-family: system-ui, sans-serif; max-width: 760px; margin: 48px auto; padding: 0 24px; color: #18181b; }}</style>\n</head>\n<body>\n  <h1>{esc_title}</h1>\n  <p>Interactive Open Artifact page ready for your Offdesk agent.</p>\n</body>\n</html>\n"
+            );
+            files.insert("project/index.html".into(), html.into_bytes());
+        }
+    }
+    files
+}
+
+fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpenArtifactRow> {
+    Ok(OpenArtifactRow {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        space_id: row.get(2)?,
+        terminal_id: row.get(3)?,
+        bot_id: row.get(4)?,
+        artifact_type: row.get(5)?,
+        title: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+        archived_at: row.get(9)?,
+    })
+}
+
+pub fn create(
+    conn: &Connection,
+    user_id: &str,
+    artifact_type: &str,
+    title: &str,
+    space_id: Option<&str>,
+    terminal_id: Option<&str>,
+    bot_id: Option<&str>,
+    initial_files: Option<&BTreeMap<String, Vec<u8>>>,
+) -> rusqlite::Result<OpenArtifactRow> {
+    let id = format!("oa_{}", uuid::Uuid::new_v4().simple());
+    let now = now_ms();
+    let clean_title = if title.trim().is_empty() {
+        "Untitled Artifact"
+    } else {
+        title.trim()
+    };
+
+    conn.execute(
+        "INSERT INTO open_artifacts (id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, NULL)",
+        params![
+            id,
+            user_id,
+            space_id,
+            terminal_id,
+            bot_id,
+            artifact_type,
+            clean_title,
+            now
+        ],
+    )?;
+
+    let mut files = scaffold_files(artifact_type, &id, clean_title);
+    if let Some(extra) = initial_files {
+        for (raw_path, bytes) in extra {
+            if let Some(norm) = normalize_rel_path(raw_path) {
+                files.insert(norm, bytes.clone());
+            }
+        }
+    }
+
+    for (path, bytes) in &files {
+        let hash = sha256_hex(bytes);
+        conn.execute(
+            "INSERT INTO open_artifact_files (artifact_id, path, content, sha256, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, path, bytes, hash, now],
+        )?;
+    }
+
+    Ok(OpenArtifactRow {
+        id,
+        user_id: user_id.to_string(),
+        space_id: space_id.map(ToOwned::to_owned),
+        terminal_id: terminal_id.map(ToOwned::to_owned),
+        bot_id: bot_id.map(ToOwned::to_owned),
+        artifact_type: artifact_type.to_string(),
+        title: clean_title.to_string(),
+        created_at: now,
+        updated_at: now,
+        archived_at: None,
+    })
+}
+
+pub fn get_for_user(
+    conn: &Connection,
+    user_id: &str,
+    id: &str,
+) -> rusqlite::Result<Option<OpenArtifactRow>> {
+    conn.query_row(
+        "SELECT id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at
+         FROM open_artifacts WHERE id = ?1 AND user_id = ?2",
+        params![id, user_id],
+        map_row,
+    )
+    .optional()
+}
+
+pub fn get_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<OpenArtifactRow>> {
+    conn.query_row(
+        "SELECT id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at
+         FROM open_artifacts WHERE id = ?1",
+        params![id],
+        map_row,
+    )
+    .optional()
+}
+
+pub fn list(
+    conn: &Connection,
+    user_id: &str,
+    filter: &ListFilter<'_>,
+) -> rusqlite::Result<Vec<OpenArtifactRow>> {
+    let mut sql = String::from(
+        "SELECT id, user_id, space_id, terminal_id, bot_id, artifact_type, title, created_at, updated_at, archived_at
+         FROM open_artifacts WHERE user_id = ?1",
+    );
+    let mut bind_vals: Vec<rusqlite::types::Value> = vec![user_id.to_string().into()];
+    if !filter.include_archived {
+        sql.push_str(" AND archived_at IS NULL");
+    }
+    if let Some(space) = filter.space_id {
+        bind_vals.push(space.to_string().into());
+        sql.push_str(&format!(" AND space_id = ?{}", bind_vals.len()));
+    }
+    if let Some(atype) = filter.artifact_type {
+        bind_vals.push(atype.to_string().into());
+        sql.push_str(&format!(" AND artifact_type = ?{}", bind_vals.len()));
+    }
+    if let Some(tid) = filter.terminal_id {
+        bind_vals.push(tid.to_string().into());
+        sql.push_str(&format!(" AND terminal_id = ?{}", bind_vals.len()));
+    }
+    if let Some(bid) = filter.bot_id {
+        bind_vals.push(bid.to_string().into());
+        sql.push_str(&format!(" AND bot_id = ?{}", bind_vals.len()));
+    }
+    sql.push_str(" ORDER BY updated_at DESC LIMIT 200");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals), map_row)?;
+    rows.collect()
+}
+
+pub fn update_meta(
+    conn: &Connection,
+    user_id: &str,
+    id: &str,
+    title: Option<&str>,
+    space_id: Option<Option<&str>>,
+    terminal_id: Option<Option<&str>>,
+    bot_id: Option<Option<&str>>,
+    archived: Option<bool>,
+) -> rusqlite::Result<Option<OpenArtifactRow>> {
+    let Some(mut row) = get_for_user(conn, user_id, id)? else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        row.title = t.to_string();
+    }
+    if let Some(s) = space_id {
+        row.space_id = s.map(ToOwned::to_owned);
+    }
+    if let Some(t) = terminal_id {
+        row.terminal_id = t.map(ToOwned::to_owned);
+    }
+    if let Some(b) = bot_id {
+        row.bot_id = b.map(ToOwned::to_owned);
+    }
+    if let Some(arch) = archived {
+        row.archived_at = if arch { Some(now) } else { None };
+    }
+    row.updated_at = now;
+    conn.execute(
+        "UPDATE open_artifacts SET title = ?1, space_id = ?2, terminal_id = ?3, bot_id = ?4, archived_at = ?5, updated_at = ?6
+         WHERE id = ?7 AND user_id = ?8",
+        params![
+            row.title,
+            row.space_id,
+            row.terminal_id,
+            row.bot_id,
+            row.archived_at,
+            row.updated_at,
+            id,
+            user_id
+        ],
+    )?;
+    Ok(Some(row))
+}
+
+pub fn delete(conn: &Connection, user_id: &str, id: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM open_artifacts WHERE id = ?1 AND user_id = ?2",
+        params![id, user_id],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn list_files(conn: &Connection, artifact_id: &str) -> rusqlite::Result<Vec<OpenArtifactFileEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, length(content), sha256, updated_at
+         FROM open_artifact_files WHERE artifact_id = ?1 ORDER BY path ASC",
+    )?;
+    let rows = stmt.query_map(params![artifact_id], |r| {
+        Ok(OpenArtifactFileEntry {
+            path: r.get(0)?,
+            size: r.get::<_, i64>(1)?.max(0) as usize,
+            hash: r.get(2)?,
+            updated_at: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn read_file(
+    conn: &Connection,
+    artifact_id: &str,
+    path: &str,
+) -> rusqlite::Result<Option<(Vec<u8>, String)>> {
+    let Some(norm) = normalize_rel_path(path) else {
+        return Ok(None);
+    };
+    conn.query_row(
+        "SELECT content, sha256 FROM open_artifact_files WHERE artifact_id = ?1 AND path = ?2",
+        params![artifact_id, norm],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn write_file(
+    conn: &Connection,
+    artifact_id: &str,
+    path: &str,
+    bytes: &[u8],
+) -> rusqlite::Result<Option<String>> {
+    let Some(norm) = normalize_rel_path(path) else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    let hash = sha256_hex(bytes);
+    conn.execute(
+        "INSERT INTO open_artifact_files (artifact_id, path, content, sha256, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(artifact_id, path) DO UPDATE SET
+           content = excluded.content,
+           sha256 = excluded.sha256,
+           updated_at = excluded.updated_at",
+        params![artifact_id, norm, bytes, hash, now],
+    )?;
+    conn.execute(
+        "UPDATE open_artifacts SET updated_at = ?1 WHERE id = ?2",
+        params![now, artifact_id],
+    )?;
+    Ok(Some(hash))
+}
+
+pub fn delete_file(conn: &Connection, artifact_id: &str, path: &str) -> rusqlite::Result<bool> {
+    let Some(norm) = normalize_rel_path(path) else {
+        return Ok(false);
+    };
+    let n = conn.execute(
+        "DELETE FROM open_artifact_files WHERE artifact_id = ?1 AND path = ?2",
+        params![artifact_id, norm],
+    )?;
+    if n > 0 {
+        let _ = conn.execute(
+            "UPDATE open_artifacts SET updated_at = ?1 WHERE id = ?2",
+            params![now_ms(), artifact_id],
+        );
+    }
+    Ok(n > 0)
+}
+
+pub fn publish_batch(
+    conn: &Connection,
+    artifact_id: &str,
+    writes: &BTreeMap<String, Vec<u8>>,
+    deletes: &[String],
+    actor_name: &str,
+    note: Option<&str>,
+    record_history: bool,
+) -> rusqlite::Result<BTreeMap<String, Option<String>>> {
+    let now = now_ms();
+    let mut hashes = BTreeMap::new();
+    for (raw_path, bytes) in writes {
+        if let Some(norm) = normalize_rel_path(raw_path) {
+            let hash = sha256_hex(bytes);
+            conn.execute(
+                "INSERT INTO open_artifact_files (artifact_id, path, content, sha256, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(artifact_id, path) DO UPDATE SET
+                   content = excluded.content,
+                   sha256 = excluded.sha256,
+                   updated_at = excluded.updated_at",
+                params![artifact_id, norm, bytes, hash, now],
+            )?;
+            hashes.insert(norm, Some(hash));
+        }
+    }
+    for raw_path in deletes {
+        if let Some(norm) = normalize_rel_path(raw_path) {
+            conn.execute(
+                "DELETE FROM open_artifact_files WHERE artifact_id = ?1 AND path = ?2",
+                params![artifact_id, norm],
+            )?;
+            hashes.insert(norm, None);
+        }
+    }
+    conn.execute(
+        "UPDATE open_artifacts SET updated_at = ?1 WHERE id = ?2",
+        params![now, artifact_id],
+    )?;
+
+    if record_history && (!writes.is_empty() || !deletes.is_empty()) {
+        let _ = save_history_snapshot(conn, artifact_id, actor_name, note);
+    }
+    Ok(hashes)
+}
+
+pub fn put_blob(
+    conn: &Connection,
+    artifact_id: &str,
+    mime_type: &str,
+    data: &[u8],
+) -> rusqlite::Result<String> {
+    let full_hash = sha256_hex(data);
+    let blob_id = full_hash[..32].to_string();
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO open_artifact_blobs (artifact_id, id, mime_type, data, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(artifact_id, id) DO NOTHING",
+        params![artifact_id, blob_id, mime_type, data, now],
+    )?;
+    Ok(blob_id)
+}
+
+pub fn get_blob(
+    conn: &Connection,
+    artifact_id: &str,
+    blob_id: &str,
+) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+    conn.query_row(
+        "SELECT mime_type, data FROM open_artifact_blobs WHERE artifact_id = ?1 AND id = ?2",
+        params![artifact_id, blob_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+// ---------------------------------------------------------------------------
+// Document store (`db/` capability for whiteboard, data, motion)
+// ---------------------------------------------------------------------------
+
+fn db_file_path(doc_path: &str) -> Option<String> {
+    let norm = normalize_rel_path(doc_path)?;
+    let stripped = norm.strip_prefix("db/").unwrap_or(&norm);
+    let stripped = stripped.strip_suffix(".json").unwrap_or(stripped);
+    Some(format!("db/{stripped}.json"))
+}
+
+pub fn db_get(conn: &Connection, artifact_id: &str, doc_path: &str) -> rusqlite::Result<Option<Value>> {
+    let Some(file_path) = db_file_path(doc_path) else {
+        return Ok(None);
+    };
+    let Some((bytes, _)) = read_file(conn, artifact_id, &file_path)? else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_slice::<Value>(&bytes).ok())
+}
+
+pub fn db_list(
+    conn: &Connection,
+    artifact_id: &str,
+    prefix: Option<&str>,
+) -> rusqlite::Result<Vec<(String, Value)>> {
+    let norm_prefix = prefix
+        .and_then(normalize_rel_path)
+        .map(|p| {
+            let s = p.strip_prefix("db/").unwrap_or(&p);
+            format!("db/{s}")
+        })
+        .unwrap_or_else(|| "db/".to_string());
+
+    let mut stmt = conn.prepare(
+        "SELECT path, content FROM open_artifact_files
+         WHERE artifact_id = ?1 AND path LIKE ?2 ORDER BY path ASC",
+    )?;
+    let pattern = format!("{norm_prefix}%");
+    let rows = stmt.query_map(params![artifact_id, pattern], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (path, bytes) = row?;
+        let Some(rel) = path.strip_prefix("db/").and_then(|s| s.strip_suffix(".json")) else {
+            continue;
+        };
+        if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+            out.push((rel.to_string(), val));
+        }
+    }
+    Ok(out)
+}
+
+fn json_merge_patch(target: &mut Value, patch: &Value) {
+    if let Value::Object(patch_map) = patch {
+        if !target.is_object() {
+            *target = Value::Object(serde_json::Map::new());
+        }
+        let target_map = target.as_object_mut().unwrap();
+        for (k, v) in patch_map {
+            if v.is_null() {
+                target_map.remove(k);
+            } else {
+                json_merge_patch(target_map.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+    } else {
+        *target = patch.clone();
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DbWriteOp {
+    pub op: String,
+    pub path: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+pub fn db_write(
+    conn: &Connection,
+    artifact_id: &str,
+    ops: &[DbWriteOp],
+) -> rusqlite::Result<Vec<String>> {
+    let mut changed = Vec::new();
+    for op in ops {
+        let Some(file_path) = db_file_path(&op.path) else {
+            continue;
+        };
+        let doc_key = file_path
+            .strip_prefix("db/")
+            .and_then(|s| s.strip_suffix(".json"))
+            .unwrap_or(&op.path)
+            .to_string();
+        match op.op.as_str() {
+            "set" => {
+                let bytes = format!("{}\n", serde_json::to_string_pretty(&op.data).unwrap_or_else(|_| "{}".into())).into_bytes();
+                write_file(conn, artifact_id, &file_path, &bytes)?;
+                changed.push(doc_key);
+            }
+            "update" | "merge" => {
+                let mut current = db_get(conn, artifact_id, &op.path)?
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                json_merge_patch(&mut current, &op.data);
+                let bytes = format!("{}\n", serde_json::to_string_pretty(&current).unwrap_or_else(|_| "{}".into())).into_bytes();
+                write_file(conn, artifact_id, &file_path, &bytes)?;
+                changed.push(doc_key);
+            }
+            "delete" | "remove" => {
+                delete_file(conn, artifact_id, &file_path)?;
+                changed.push(doc_key);
+            }
+            _ => {}
+        }
+    }
+    Ok(changed)
+}
+
+// ---------------------------------------------------------------------------
+// Comments (`comments` capability)
+// ---------------------------------------------------------------------------
+
+pub fn list_comments(
+    conn: &Connection,
+    artifact_id: &str,
+) -> rusqlite::Result<Vec<OpenArtifactCommentThread>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, anchor_json, resolved, messages_json, created_at, updated_at
+         FROM open_artifact_comments WHERE artifact_id = ?1 ORDER BY created_at ASC",
+    )?;
+    let rows = stmt.query_map(params![artifact_id], |r| {
+        let anchor_raw: String = r.get(1)?;
+        let msgs_raw: String = r.get(3)?;
+        Ok(OpenArtifactCommentThread {
+            id: r.get(0)?,
+            anchor: serde_json::from_str(&anchor_raw).unwrap_or(Value::Null),
+            resolved: r.get::<_, i64>(2)? != 0,
+            messages: serde_json::from_str(&msgs_raw).unwrap_or_default(),
+            created_at: r.get(4)?,
+            updated_at: r.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn create_comment(
+    conn: &Connection,
+    artifact_id: &str,
+    anchor: &Value,
+    author_id: &str,
+    author_name: &str,
+    text: &str,
+) -> rusqlite::Result<OpenArtifactCommentThread> {
+    let id = format!("c_{}", uuid::Uuid::new_v4().simple());
+    let msg_id = format!("m_{}", uuid::Uuid::new_v4().simple());
+    let now = now_ms();
+    let msg = json!({
+        "id": msg_id,
+        "by": author_id,
+        "name": author_name,
+        "text": text,
+        "at": iso_now(),
+        "reactions": {}
+    });
+    let messages = vec![msg];
+    conn.execute(
+        "INSERT INTO open_artifact_comments (id, artifact_id, anchor_json, resolved, messages_json, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?5)",
+        params![
+            id,
+            artifact_id,
+            serde_json::to_string(anchor).unwrap_or_else(|_| "{}".into()),
+            serde_json::to_string(&messages).unwrap_or_else(|_| "[]".into()),
+            now
+        ],
+    )?;
+    Ok(OpenArtifactCommentThread {
+        id,
+        anchor: anchor.clone(),
+        resolved: false,
+        messages,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+pub fn reply_comment(
+    conn: &Connection,
+    artifact_id: &str,
+    thread_id: &str,
+    author_id: &str,
+    author_name: &str,
+    text: &str,
+) -> rusqlite::Result<Option<OpenArtifactCommentThread>> {
+    let existing = list_comments(conn, artifact_id)?
+        .into_iter()
+        .find(|c| c.id == thread_id);
+    let Some(mut thread) = existing else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    thread.messages.push(json!({
+        "id": format!("m_{}", uuid::Uuid::new_v4().simple()),
+        "by": author_id,
+        "name": author_name,
+        "text": text,
+        "at": iso_now(),
+        "reactions": {}
+    }));
+    thread.updated_at = now;
+    conn.execute(
+        "UPDATE open_artifact_comments SET messages_json = ?1, updated_at = ?2 WHERE id = ?3 AND artifact_id = ?4",
+        params![
+            serde_json::to_string(&thread.messages).unwrap_or_else(|_| "[]".into()),
+            now,
+            thread_id,
+            artifact_id
+        ],
+    )?;
+    Ok(Some(thread))
+}
+
+pub fn update_comment(
+    conn: &Connection,
+    artifact_id: &str,
+    thread_id: &str,
+    resolved: Option<bool>,
+    anchor: Option<&Value>,
+    edit_message: Option<(&str, &str)>,
+) -> rusqlite::Result<Option<OpenArtifactCommentThread>> {
+    let existing = list_comments(conn, artifact_id)?
+        .into_iter()
+        .find(|c| c.id == thread_id);
+    let Some(mut thread) = existing else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    if let Some(r) = resolved {
+        thread.resolved = r;
+    }
+    if let Some(a) = anchor {
+        thread.anchor = a.clone();
+    }
+    if let Some((mid, new_text)) = edit_message {
+        for m in &mut thread.messages {
+            if m.get("id").and_then(Value::as_str) == Some(mid) {
+                if let Some(obj) = m.as_object_mut() {
+                    obj.insert("text".into(), Value::String(new_text.to_string()));
+                    obj.insert("editedAt".into(), Value::String(iso_now()));
+                }
+            }
+        }
+    }
+    thread.updated_at = now;
+    conn.execute(
+        "UPDATE open_artifact_comments SET anchor_json = ?1, resolved = ?2, messages_json = ?3, updated_at = ?4
+         WHERE id = ?5 AND artifact_id = ?6",
+        params![
+            serde_json::to_string(&thread.anchor).unwrap_or_else(|_| "{}".into()),
+            if thread.resolved { 1 } else { 0 },
+            serde_json::to_string(&thread.messages).unwrap_or_else(|_| "[]".into()),
+            now,
+            thread_id,
+            artifact_id
+        ],
+    )?;
+    Ok(Some(thread))
+}
+
+pub fn delete_comment(conn: &Connection, artifact_id: &str, thread_id: &str) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM open_artifact_comments WHERE id = ?1 AND artifact_id = ?2",
+        params![thread_id, artifact_id],
+    )?;
+    Ok(n > 0)
+}
+
+// ---------------------------------------------------------------------------
+// History snapshots (`history` capability)
+// ---------------------------------------------------------------------------
+
+pub fn save_history_snapshot(
+    conn: &Connection,
+    artifact_id: &str,
+    actor_name: &str,
+    note: Option<&str>,
+) -> rusqlite::Result<OpenArtifactHistoryEntry> {
+    let next_rev: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(rev), 0) + 1 FROM open_artifact_history WHERE artifact_id = ?1",
+            params![artifact_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+
+    let mut stmt = conn.prepare(
+        "SELECT path, content FROM open_artifact_files WHERE artifact_id = ?1 ORDER BY path ASC",
+    )?;
+    let rows = stmt.query_map(params![artifact_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let (path, bytes) = row?;
+        if let Ok(text) = String::from_utf8(bytes) {
+            map.insert(path, text);
+        }
+    }
+
+    let id = format!("h_{}", uuid::Uuid::new_v4().simple());
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO open_artifact_history (id, artifact_id, rev, actor_name, note, files_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            artifact_id,
+            next_rev,
+            actor_name,
+            note,
+            serde_json::to_string(&map).unwrap_or_else(|_| "{}".into()),
+            now
+        ],
+    )?;
+
+    // Keep at most 50 recent snapshots per artifact.
+    let _ = conn.execute(
+        "DELETE FROM open_artifact_history WHERE artifact_id = ?1 AND rev NOT IN (
+            SELECT rev FROM open_artifact_history WHERE artifact_id = ?1 ORDER BY rev DESC LIMIT 50
+        )",
+        params![artifact_id],
+    );
+
+    Ok(OpenArtifactHistoryEntry {
+        id,
+        rev: next_rev,
+        actor_name: actor_name.to_string(),
+        note: note.map(ToOwned::to_owned),
+        created_at: now,
+    })
+}
+
+pub fn list_history(
+    conn: &Connection,
+    artifact_id: &str,
+) -> rusqlite::Result<Vec<OpenArtifactHistoryEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, rev, actor_name, note, created_at
+         FROM open_artifact_history WHERE artifact_id = ?1 ORDER BY rev DESC LIMIT 50",
+    )?;
+    let rows = stmt.query_map(params![artifact_id], |r| {
+        Ok(OpenArtifactHistoryEntry {
+            id: r.get(0)?,
+            rev: r.get(1)?,
+            actor_name: r.get(2)?,
+            note: r.get(3)?,
+            created_at: r.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn get_history_files(
+    conn: &Connection,
+    artifact_id: &str,
+    rev: i64,
+) -> rusqlite::Result<Option<BTreeMap<String, String>>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT files_json FROM open_artifact_history WHERE artifact_id = ?1 AND rev = ?2",
+            params![artifact_id, rev],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+pub fn restore_history_rev(
+    conn: &Connection,
+    artifact_id: &str,
+    rev: i64,
+    actor_name: &str,
+) -> rusqlite::Result<bool> {
+    let Some(snapshot) = get_history_files(conn, artifact_id, rev)? else {
+        return Ok(false);
+    };
+    let current = list_files(conn, artifact_id)?;
+    let deletes: Vec<String> = current
+        .into_iter()
+        .map(|f| f.path)
+        .filter(|p| !snapshot.contains_key(p))
+        .collect();
+    let writes: BTreeMap<String, Vec<u8>> = snapshot
+        .into_iter()
+        .map(|(k, v)| (k, v.into_bytes()))
+        .collect();
+    publish_batch(
+        conn,
+        artifact_id,
+        &writes,
+        &deletes,
+        actor_name,
+        Some(&format!("Restored revision {rev}")),
+        true,
+    )?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY); INSERT INTO users (id) VALUES ('u1');",
+        )
+        .unwrap();
+        init(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn normalize_rel_path_rejects_traversal() {
+        assert_eq!(normalize_rel_path("project/deck.json").as_deref(), Some("project/deck.json"));
+        assert_eq!(normalize_rel_path("./db/board/meta.json").as_deref(), Some("db/board/meta.json"));
+        assert!(normalize_rel_path("../etc/passwd").is_none());
+        assert!(normalize_rel_path("/abs/path").is_none());
+        assert!(normalize_rel_path("a\\b").is_none());
+        assert!(normalize_rel_path("a/../b").is_none());
+    }
+
+    #[test]
+    fn scaffolds_and_crud_work_for_all_nine_types() {
+        let conn = mem_db();
+        for t in VALID_TYPES {
+            let row = create(&conn, "u1", t, &format!("Test {t}"), None, None, None, None).unwrap();
+            assert_eq!(row.artifact_type, t);
+            let files = list_files(&conn, &row.id).unwrap();
+            assert!(!files.is_empty(), "type {t} should scaffold at least one file");
+        }
+        let all = list(&conn, "u1", &ListFilter::default()).unwrap();
+        assert_eq!(all.len(), 9);
+    }
+
+    #[test]
+    fn db_merge_publish_history_and_comments_roundtrip() {
+        let conn = mem_db();
+        let row = create(&conn, "u1", "whiteboard", "Board", None, None, None, None).unwrap();
+        db_write(
+            &conn,
+            &row.id,
+            &[
+                DbWriteOp {
+                    op: "set".into(),
+                    path: "elements/n1".into(),
+                    data: json!({"type": "sticky", "text": "Hello"}),
+                },
+                DbWriteOp {
+                    op: "update".into(),
+                    path: "elements/n1".into(),
+                    data: json!({"color": "yellow"}),
+                },
+            ],
+        )
+        .unwrap();
+        let doc = db_get(&conn, &row.id, "elements/n1").unwrap().unwrap();
+        assert_eq!(doc["text"], "Hello");
+        assert_eq!(doc["color"], "yellow");
+
+        let c = create_comment(&conn, &row.id, &json!({"id": "n1"}), "u1", "Alice", "Fix title").unwrap();
+        let c2 = reply_comment(&conn, &row.id, &c.id, "u1", "Alice", "Looks good").unwrap().unwrap();
+        assert_eq!(c2.messages.len(), 2);
+
+        let mut writes = BTreeMap::new();
+        writes.insert("db/board/meta.json".into(), b"{\"v\":1,\"title\":\"V2\"}\n".to_vec());
+        publish_batch(&conn, &row.id, &writes, &[], "Alice", Some("v2"), true).unwrap();
+        let hist = list_history(&conn, &row.id).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert!(restore_history_rev(&conn, &row.id, hist[0].rev, "Alice").unwrap());
+    }
+}

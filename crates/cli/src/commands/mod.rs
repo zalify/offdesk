@@ -15,6 +15,7 @@ pub mod onepassword;
 pub mod machines;
 pub mod msg;
 pub mod open;
+pub mod open_artifact;
 pub mod orchestrate;
 pub mod queue;
 pub mod read;
