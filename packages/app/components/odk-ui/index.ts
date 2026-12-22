@@ -2,6 +2,8 @@ export * from "./brand";
 export * from "./controls";
 export * from "./surfaces";
 export * from "./overlays";
+export * from "./calendar";
+export * from "./date-time-pickers";
 export * from "./patterns";
 export * from "./usage";
 export * from "./html";

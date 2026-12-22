@@ -351,6 +351,11 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
       tasks.push(created);
       return json(created);
     }
+    if (p === "/api/tasks" && req.method() === "PUT") {
+      const { id, ...patch } = req.postDataJSON() as { id: string };
+      const task = tasks.find((t) => t.id === id);
+      return json(task ? Object.assign(task, patch) : {});
+    }
     if (p === "/api/tasks") {
       if (new URL(req.url()).searchParams.get("kind") === "doc") return json({ tasks: [] });
       const rows = tasks.filter((t) => (t.team?.id ?? null) === teamId);
@@ -371,6 +376,8 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
         settings: {
           locale: "zh-CN",
           "cloud.config": JSON.stringify({ baseUrl: "https://cloud.test", token: "t" }),
+          // The first-use hint opens by itself after a few seconds and takes the focus
+          "ui.feedbackHintSeen": "1",
         },
       }),
     }),
@@ -1187,6 +1194,68 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await expectSpace("Videos");
 
+    await context.close();
+  });
+
+  test("Task dates are picked in one calendar, by mouse and by keyboard (OFF-207)", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date(2026, 11, 22, 10, 0));
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const patches: unknown[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "PUT" && req.url() === "https://cloud.test/api/tasks") patches.push(req.postDataJSON());
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await page
+      .locator('[data-testid="precision-tasks-sidebar"]')
+      .getByRole("button", { name: /Offdesk/ })
+      .click();
+    await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+
+    const start = page.getByTestId("task-detail-dates-start");
+    const end = page.getByTestId("task-detail-dates-end");
+    const calendar = page.getByRole("dialog").locator('[data-slot="calendar"]').first();
+    const day = (date: string) => calendar.locator(`[data-date="${date}"]`);
+
+    // The start goes on to the end, on the same calendar
+    await start.click();
+    await expect(day("2026-12-22")).toHaveAttribute("aria-current", "date");
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/task-dates.png` });
+    await day("2026-12-24").click();
+    await expect(end).toBeFocused();
+    await day("2026-12-28").click();
+    await expect(calendar).toBeHidden();
+    await expect(start).toHaveValue("2026-12-24");
+    await expect(end).toHaveValue("2026-12-28");
+
+    // A start after the end takes the end along; Esc closes and keeps the task open
+    await start.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(day("2026-12-24")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(end).toHaveValue("2026-12-31");
+    await page.keyboard.press("Escape");
+    await expect(calendar).toBeHidden();
+    await expect(end).toBeFocused();
+    await expect(page.locator('[data-testid="task-detail-panel"]')).toContainText("Offdesk 任务 1");
+
+    // Clearing one end leaves the other
+    await start.fill("");
+    await start.press("Enter");
+    await expect(start).toHaveValue("");
+    await expect(end).toHaveValue("2026-12-31");
+
+    // Each save carries only the end that changed
+    expect(patches).toEqual([
+      { id: "task-OFF-1", startDate: "2026-12-24" },
+      { id: "task-OFF-1", dueDate: "2026-12-28" },
+      { id: "task-OFF-1", startDate: "2026-12-31", dueDate: "2026-12-31" },
+      { id: "task-OFF-1", startDate: null },
+    ]);
     await context.close();
   });
 });

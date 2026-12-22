@@ -97,6 +97,7 @@ import {
   CardFrameHeader,
   CardFrameTitle,
   CardPanel,
+  DateRangePicker,
   FileInput,
   IconButton,
   Input,
@@ -2474,51 +2475,24 @@ export function CloudMultiListView({
                 <Calendar size={12} />
                 <span>{isZh ? "排期" : "Dates"}</span>
               </span>
-              <div className="grid min-w-0 grid-cols-1 gap-1.5 @[460px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @[460px]:items-center">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="w-8 shrink-0 text-[11px] text-foreground-muted @[460px]:hidden">
-                    {isZh ? "开始" : "Start"}
-                  </span>
-                  <Input
-                    size="sm"
-                    type="date"
-                    value={editStartDate}
-                    disabled={!canEdit}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setEditStartDate(next);
-                      void onUpdateLocalTask?.(task.id, {
-                        startDate: next || null,
-                      });
-                    }}
-                    aria-label={isZh ? "开始日期" : "Start date"}
-                    className="w-full min-w-0 px-2 text-xs"
-                  />
-                </div>
-                <span className="hidden text-foreground-muted/70 @[460px]:inline">
-                  →
-                </span>
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="w-8 shrink-0 text-[11px] text-foreground-muted @[460px]:hidden">
-                    {isZh ? "截止" : "Due"}
-                  </span>
-                  <Input
-                    size="sm"
-                    type="date"
-                    value={editDueDate}
-                    disabled={!canEdit}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setEditDueDate(next);
-                      void onUpdateLocalTask?.(task.id, {
-                        dueDate: next || null,
-                      });
-                    }}
-                    aria-label={isZh ? "截止日期" : "Due date"}
-                    className="w-full min-w-0 px-2 text-xs"
-                  />
-                </div>
-              </div>
+              <DateRangePicker
+                size="sm"
+                data-testid="task-detail-dates"
+                startLabel={isZh ? "开始" : "Start"}
+                endLabel={isZh ? "截止" : "Due"}
+                placeholder={isZh ? "未设置" : "Not set"}
+                value={{ start: editStartDate || null, end: editDueDate || null }}
+                disabled={!canEdit}
+                onValueChange={({ start, end }) => {
+                  setEditStartDate(start ?? "");
+                  setEditDueDate(end ?? "");
+                  // Picking one end can move the other; write only what changed
+                  void onUpdateLocalTask?.(task.id, {
+                    ...(start !== (editStartDate || null) ? { startDate: start } : {}),
+                    ...(end !== (editDueDate || null) ? { dueDate: end } : {}),
+                  });
+                }}
+              />
 
               <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-foreground-muted">
                 <Repeat size={12} />
