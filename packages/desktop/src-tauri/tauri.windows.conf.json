@@ -3,7 +3,7 @@
   "bundle": {
     "windows": {
       "wix": {
-        "version": "26.12.2100"
+        "version": "26.12.2200"
       }
     }
   }
