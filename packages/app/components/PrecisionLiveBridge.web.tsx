@@ -231,6 +231,7 @@ import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
 import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
 import { PrecisionNewTaskDialog } from "./PrecisionNewTaskDialog.web";
+import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
 import { useAuth } from "@/lib/auth";
 import { defaultPreferredName } from "@/lib/preferredName";
@@ -3406,6 +3407,14 @@ export function PrecisionLiveBridge({
     [syncFromRealHub, unifiedSpaces],
   );
 
+  // The first run starts its task before this screen is up: show what was asked right away
+  const sentTurn = useOdkUiStore((state) => state.sentTurn);
+  useEffect(() => {
+    if (!sentTurn) return;
+    seedOptimisticTurn(sentTurn.threadId, sentTurn.text);
+    useOdkUiStore.getState().setSentTurn(null);
+  }, [seedOptimisticTurn, sentTurn]);
+
   const handleStartAgentSession = useCallback(
     async (
       agent: PrecisionAgentMember,
@@ -3583,6 +3592,8 @@ export function PrecisionLiveBridge({
         onAgentUpdated={updateAgent}
         onSwitchAgentRuntime={handleSwitchAgentRuntime}
         onStartAgentSession={handleStartAgentSession}
+        chatAside={<ConnectPhoneAside />}
+        sidebarNotice={<ConnectPhoneRow />}
         relay={relayStatus}
         onRelayClick={
           relayOverride?.onClick ?? (() => setConnectionDialogOpen(true))

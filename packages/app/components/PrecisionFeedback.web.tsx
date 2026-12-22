@@ -56,6 +56,7 @@ import {
   openFeedback,
   useFeedbackHintVisible,
 } from "@/lib/feedbackOpen";
+import { useConnectPhone } from "@/lib/useConnectPhone";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
@@ -735,7 +736,9 @@ export function FeedbackEntryButton({
   /** E.g. closing the drawer the button sits in. */
   onOpened?: () => void;
 }) {
-  const hintWanted = useFeedbackHintVisible(showHint);
+  // One thing at a time: not while the first run is asking for the phone
+  const phoneStepOpen = useConnectPhone().open;
+  const hintWanted = useFeedbackHintVisible(showHint) && !phoneStepOpen;
   // Wait for the app to settle before pointing at the button
   const [settled, setSettled] = useState(false);
   useEffect(() => {

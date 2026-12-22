@@ -8,6 +8,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { useSetupText } from "@/lib/setupText";
 import {
   Alert,
   AlertDescription,
@@ -50,6 +51,7 @@ export function SecurePairingPanel({
       legacy_routes_hidden: boolean;
     };
   } | null>(null);
+  const tr = useSetupText();
   const requestId = useRef(0);
   const [qr, setQr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -123,7 +125,7 @@ export function SecurePairingPanel({
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       })
-      .catch(() => setError("Could not copy the pairing link"));
+      .catch(() => setError(tr("Could not copy the pairing link", "无法复制配对链接")));
   };
 
   return (
@@ -136,7 +138,7 @@ export function SecurePairingPanel({
           <QrImage
             svg={qr}
             size={182}
-            label="Encrypted device pairing QR code"
+            label={tr("Encrypted device pairing QR code", "加密配对二维码")}
           />
         ) : (
           <span
@@ -144,7 +146,7 @@ export function SecurePairingPanel({
             className="flex flex-col items-center gap-2 text-xs text-neutral-600"
           >
             <Spinner className="size-4" />
-            <span>Creating a code…</span>
+            <span>{tr("Creating a code…", "正在生成二维码…")}</span>
           </span>
         )}
       </div>
@@ -152,14 +154,17 @@ export function SecurePairingPanel({
       <div className="flex min-w-0 flex-1 basis-[220px] flex-col gap-3">
         <div className="flex flex-col gap-1">
           <h3 className="m-0 text-base font-semibold tracking-tight text-foreground">
-            Scan it with the app
+            {tr("Scan it with the app", "用手机 App 扫码")}
           </h3>
           <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-            Open ODK on your phone and tap{" "}
+            {tr("Open Offdesk on your phone and tap ", "在手机上打开 Offdesk，点")}
             <strong className="font-medium text-foreground">
-              Scan the code
+              {tr("Scan the code", "「Scan the code」")}
             </strong>
-            . Use the app’s scanner, not the camera.
+            {tr(
+              ". Use the app’s scanner, not the camera.",
+              "（扫码）。请用 App 内的扫码，不要用系统相机。",
+            )}
           </p>
         </div>
 
@@ -177,13 +182,15 @@ export function SecurePairingPanel({
             <span className="inline-flex items-center gap-1.5 text-success-foreground">
               <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
               <span>
-                Hub verified · {pairing.connection_check.handshake_ms} ms
-                handshake
+                {tr(
+                  `Hub verified · ${pairing.connection_check.handshake_ms} ms handshake`,
+                  `Hub 已验证 · 握手 ${pairing.connection_check.handshake_ms} ms`,
+                )}
               </span>
             </span>
           ) : null}
           {pairing && !expired ? (
-            <span className="font-mono">New code in {clock}</span>
+            <span className="font-mono">{tr(`New code in ${clock}`, `${clock} 后自动更新`)}</span>
           ) : null}
         </div>
 
@@ -199,7 +206,7 @@ export function SecurePairingPanel({
                 variant="outline"
                 onClick={() => void generate()}
               >
-                Try again
+                {tr("Try again", "重试")}
               </Button>
             </div>
           </div>
@@ -214,7 +221,9 @@ export function SecurePairingPanel({
                 ) : (
                   <Copy aria-hidden="true" />
                 )}
-                <span>{copied ? "Copied" : "Copy pairing link"}</span>
+                <span>{copied
+                    ? tr("Copied", "已复制")
+                    : tr("Copy pairing link", "复制配对链接")}</span>
               </Button>
             </div>
 
@@ -224,7 +233,7 @@ export function SecurePairingPanel({
                   <UnstyledAction className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" />
                 }
               >
-                <span>Compare Hub identity</span>
+                <span>{tr("Compare Hub identity", "核对 Hub 身份")}</span>
                 <ChevronDown
                   className={cn(
                     "size-3.5 transition-transform",
@@ -239,8 +248,10 @@ export function SecurePairingPanel({
                     {new URL(pairing.pairing_uri).searchParams.get("key")}
                   </code>
                   <p className="m-0 text-xs text-muted-foreground">
-                    Check this identity on your phone before confirming the
-                    pairing.
+                    {tr(
+                      "Check this identity on your phone before confirming the pairing.",
+                      "在手机上确认配对前，请核对两边显示的身份一致。",
+                    )}
                   </p>
                 </div>
               </CollapsiblePanel>

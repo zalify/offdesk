@@ -199,6 +199,10 @@ export interface PrecisionWorkbenchProps {
   relay?: PrecisionRelayStatus;
   /** Called when the user clicks the bottom relay pill. */
   onRelayClick?: () => void;
+  /** Right of the chat while no stage is open (the first run's phone panel). */
+  chatAside?: React.ReactNode;
+  /** One row above the sidebar's footer. */
+  sidebarNotice?: React.ReactNode;
   /** Optional Cloud task lists override. */
   cloudLists?: CloudTaskList[];
   /** Optional Cloud tasks override. */
@@ -389,6 +393,8 @@ export function PrecisionWorkbench({
   onStartAgentSession,
   relay,
   onRelayClick,
+  chatAside,
+  sidebarNotice,
   cloudLists,
   cloudTasks,
   hubTodos,
@@ -1527,6 +1533,8 @@ export function PrecisionWorkbench({
         }
         accent={accent}
         onSelectAccent={setAccent}
+        chatAside={chatAside}
+        sidebarNotice={sidebarNotice}
         onOpenCommandPalette={onOpenCommandPalette}
         focusNavRequest={focusNavRequest}
         {...sharedSlots}

@@ -513,6 +513,10 @@ export interface PrecisionDesktopShellProps {
   onToggleTheme?: () => void;
   accent?: AccentPreset;
   onSelectAccent?: (accent: AccentPreset) => void;
+  /** Right of the chat while no stage is open (the first run's phone panel). */
+  chatAside?: React.ReactNode;
+  /** One row above the sidebar's footer. */
+  sidebarNotice?: React.ReactNode;
 
   /** Command palette (`⌘K`) trigger callback. */
   onOpenCommandPalette?: () => void;
@@ -617,6 +621,8 @@ export function PrecisionDesktopShell({
   onToggleTheme,
   accent = DEFAULT_ACCENT_PRESET,
   onSelectAccent,
+  chatAside,
+  sidebarNotice,
   onOpenCommandPalette,
   paletteTasks,
   renderChat,
@@ -1361,6 +1367,7 @@ export function PrecisionDesktopShell({
         onToggleTheme={onToggleTheme}
         accent={accent}
         onSelectAccent={onSelectAccent}
+        footerNotice={sidebarNotice}
       />
 
       {/* Rounded Main Panel (Coss UI surface elevation: distinct from recessed sidebar) */}
@@ -1774,7 +1781,9 @@ export function PrecisionDesktopShell({
                   {renderStageContent()}
                 </div>
               </section>
-            ) : null}
+            ) : (
+              chatAside
+            )}
           </div>
         ) : (
           <div

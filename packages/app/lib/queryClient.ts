@@ -55,6 +55,11 @@ export const odkQueryKeys = {
   feedbackHint: () => ["odk", "hub", "feedback-hint"] as const,
   /** The app shell's own version (Tauri getVersion). */
   appVersion: () => ["odk", "app-version"] as const,
+  /** What this desktop app is, Hub or Client (asked of its shell). */
+  desktopRole: () => ["odk", "desktop-role"] as const,
+  machines: () => ["odk", "hub", "machines"] as const,
+  /** Recent agent sessions on a machine that Offdesk didn't start. */
+  machineSessions: (machineId: string) => ["odk", "hub", "machine-sessions", machineId] as const,
   onboarding: () => ["odk", "hub", "onboarding"] as const,
   remoteFilesDir: (machineId: string, path: string, showHidden: boolean) =>
     ["odk", "hub", "remote-files-dir", machineId, path, showHidden] as const,

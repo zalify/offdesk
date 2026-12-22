@@ -10,7 +10,7 @@ import {
   updateSettings,
   type HubOnboarding,
 } from "./api";
-import { odkQueryKeys, setSharedQueryData } from "./queryClient";
+import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "./queryClient";
 
 export const PREFERRED_NAME_SETTING = "preferred_name";
 /** The Hub's limit, in characters. */
@@ -73,7 +73,7 @@ export function useHubOnboarding(enabled: boolean) {
     enabled,
     staleTime: 60_000,
     queryFn: getOnboarding,
-  });
+  }, odkQueryClient);
 }
 
 /** Save (an empty name clears it) and return what the Hub kept. */
