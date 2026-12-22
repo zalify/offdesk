@@ -13,14 +13,18 @@ import type {
   AgentBrowserDialog,
   AgentBrowserInfo,
   AgentBrowserInputEvent,
+  AgentBrowserView,
 } from "@offdesk/shared";
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Hand,
+  Keyboard,
   Loader2,
+  Monitor,
   RotateCw,
+  Smartphone,
   Square,
   X,
 } from "lucide-react";
@@ -31,6 +35,8 @@ import {
   IconButton,
   Input,
   NoticeBanner,
+  SegmentedControl,
+  SegmentedControlItem,
   StatusDot,
 } from "@/components/odk-ui";
 import {
@@ -40,14 +46,22 @@ import {
   keyEvent,
   mapClientPointToViewport,
   mouseEvent,
+  softInputAction,
+  softKeyEvents,
   stillComposing,
   textEvent,
+  viewportPerClientPx,
+  IDENTITY_VIEW_ZOOM,
   wheelEvent,
+  type SoftKeyName,
 } from "@/lib/agentBrowserInput";
 import { dialogText, normalizeBrowserUrl } from "@/lib/agentBrowserOverlay";
+import { AgentBrowserTouch } from "@/lib/agentBrowserTouch";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import { detectOS } from "@/lib/platform";
+import { useCoarsePointer, useIsPhone } from "@/lib/useIsPhone";
 import {
   reclaimNoticeText,
   useAgentBrowserReclaimNotice,
@@ -63,6 +77,15 @@ const IS_MAC = typeof navigator !== "undefined" && detectOS() === "macos";
 
 type WheelInput = Extract<AgentBrowserInputEvent, { kind: "wheel" }>;
 type NavAction = Extract<AgentBrowserInputEvent, { kind: "navigate" }>["action"];
+
+/** Keys a phone keyboard lacks or an empty field swallows. */
+const SOFT_KEYS: { name: SoftKeyName; zh: string; en: string }[] = [
+  { name: "Tab", zh: "下一项", en: "Tab" },
+  { name: "ArrowLeft", zh: "←", en: "←" },
+  { name: "ArrowRight", zh: "→", en: "→" },
+  { name: "Backspace", zh: "删除", en: "Delete" },
+  { name: "Enter", zh: "回车", en: "Enter" },
+];
 
 /** `host + path` of a page URL, without scheme, query or fragment. */
 function shortUrl(url: string): string {
@@ -295,12 +318,18 @@ export function AgentBrowserPane({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const browserId = browser.id;
+  const isPhone = useIsPhone();
+  // With a finger, typing is a separate step: the keyboard would cover half the
+  // page on every tap, so it opens from its own button.
+  const coarse = useCoarsePointer();
+  const setPickedView = useOdkUiStore((s) => s.setAgentBrowserView);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const addressRef = useRef<HTMLInputElement | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
+  const [typing, setTyping] = useState(false);
 
   const {
     deviceId,
@@ -366,8 +395,8 @@ export function AgentBrowserPane({
     [sendInput],
   );
   const focusPage = useCallback(() => {
-    if (mine) textareaRef.current?.focus({ preventScroll: true });
-  }, [mine]);
+    if (mine && !coarse) textareaRef.current?.focus({ preventScroll: true });
+  }, [coarse, mine]);
 
   const viewportPoint = useCallback(
     (clientX: number, clientY: number, clamp: boolean) => {
@@ -395,8 +424,8 @@ export function AgentBrowserPane({
   const composingRef = useRef(false);
 
   useEffect(() => {
-    if (mine) textareaRef.current?.focus({ preventScroll: true });
-  }, [mine]);
+    focusPage();
+  }, [focusPage]);
 
   const pendingMoveRef = useRef<AgentBrowserInputEvent | null>(null);
   const pendingWheelRef = useRef<WheelInput | null>(null);
@@ -431,8 +460,72 @@ export function AgentBrowserPane({
     }
   }, [mine]);
 
+  const queueWheel = useCallback(
+    (next: WheelInput) => {
+      const queued = pendingWheelRef.current;
+      pendingWheelRef.current = queued
+        ? {
+            ...next,
+            delta_x: (next.delta_x ?? 0) + (queued.delta_x ?? 0),
+            delta_y: (next.delta_y ?? 0) + (queued.delta_y ?? 0),
+          }
+        : next;
+      scheduleFlush();
+    },
+    [scheduleFlush],
+  );
+
+  // Fingers: tap, scroll and drag (lib/agentBrowserTouch.ts).
+  const touchRef = useRef<AgentBrowserTouch | null>(null);
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!mine || !body) return;
+    const touch = new AgentBrowserTouch({
+      toPage: viewportPoint,
+      pagePerClientPx: () => {
+        const canvas = canvasRef.current;
+        return canvas
+          ? viewportPerClientPx(
+              canvas.getBoundingClientRect(),
+              IDENTITY_VIEW_ZOOM,
+              canvas.width,
+              canvas.height,
+              metaRef.current,
+            )
+          : 1;
+      },
+      send: (event) => {
+        flushPending();
+        sendInput(event);
+      },
+      queue: (event) => {
+        if (event.kind === "wheel") queueWheel(event);
+        else {
+          pendingMoveRef.current = event;
+          scheduleFlush();
+        }
+      },
+    });
+    touchRef.current = touch;
+    // No emulated mouse events after a touch: they would click twice and take
+    // the focus (and with it the soft keyboard) from the text field.
+    const keepTouch = (event: TouchEvent) => event.preventDefault();
+    body.addEventListener("touchstart", keepTouch, { passive: false });
+    return () => {
+      body.removeEventListener("touchstart", keepTouch);
+      touch.cancel();
+      touchRef.current = null;
+    };
+  }, [flushPending, metaRef, mine, queueWheel, scheduleFlush, sendInput, viewportPoint]);
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!mine) return;
+    if (event.pointerType === "touch") {
+      if (touchRef.current?.down(event.pointerId, event.clientX, event.clientY)) {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }
+      return;
+    }
     textareaRef.current?.focus({ preventScroll: true });
     if (!event.isPrimary) return;
     const point = viewportPoint(event.clientX, event.clientY, false);
@@ -442,6 +535,10 @@ export function AgentBrowserPane({
     sendInput(mouseEvent("down", point, event));
   };
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "touch") {
+      touchRef.current?.move(event.pointerId, event.clientX, event.clientY);
+      return;
+    }
     if (!mine || !event.isPrimary) return;
     const captured = event.currentTarget.hasPointerCapture(event.pointerId);
     const point = viewportPoint(event.clientX, event.clientY, captured);
@@ -450,6 +547,11 @@ export function AgentBrowserPane({
     scheduleFlush();
   };
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "touch") {
+      if (event.type === "pointercancel") touchRef.current?.cancel();
+      else touchRef.current?.up(event.pointerId, event.clientX, event.clientY);
+      return;
+    }
     if (!mine || !event.isPrimary) return;
     const captured = event.currentTarget.hasPointerCapture(event.pointerId);
     const point = viewportPoint(event.clientX, event.clientY, captured);
@@ -466,18 +568,11 @@ export function AgentBrowserPane({
       const point = viewportPoint(event.clientX, event.clientY, false);
       if (!point) return;
       event.preventDefault();
-      const next = wheelEvent(point, event) as WheelInput;
-      const queued = pendingWheelRef.current;
-      if (queued) {
-        next.delta_x = (next.delta_x ?? 0) + (queued.delta_x ?? 0);
-        next.delta_y = (next.delta_y ?? 0) + (queued.delta_y ?? 0);
-      }
-      pendingWheelRef.current = next;
-      scheduleFlush();
+      queueWheel(wheelEvent(point, event) as WheelInput);
     };
     body.addEventListener("wheel", onWheel, { passive: false });
     return () => body.removeEventListener("wheel", onWheel);
-  }, [mine, viewportPoint, scheduleFlush]);
+  }, [mine, viewportPoint, queueWheel]);
 
   const justComposedRef = useRef(false);
   const isPasteShortcut = (event: {
@@ -543,6 +638,40 @@ export function AgentBrowserPane({
     if (text) sendInput(text);
   };
 
+  // Phone keyboards edit an empty field: what they delete or break never shows
+  // up as text, only as a `beforeinput`.
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!mine || !textarea) return;
+    const onBeforeInput = (event: InputEvent) => {
+      const action = softInputAction(
+        event.inputType,
+        event.data,
+        composingRef.current || event.isComposing,
+      );
+      if (action?.kind !== "key") return;
+      event.preventDefault();
+      for (const key of softKeyEvents(action.key)) sendInput(key);
+    };
+    textarea.addEventListener("beforeinput", onBeforeInput);
+    return () => textarea.removeEventListener("beforeinput", onBeforeInput);
+  }, [mine, sendInput]);
+
+  // Focus has to happen inside the tap, or the soft keyboard stays shut.
+  const toggleKeyboard = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (document.activeElement === textarea) textarea.blur();
+    else textarea.focus({ preventScroll: true });
+  };
+
+  const switchView = (view: AgentBrowserView) => {
+    if (view === browser.view) return;
+    setPickedView(view);
+    // Taking again with another viewport switches it (and keeps control).
+    void changeControl("take");
+  };
+
   const keepFocus = (event: { preventDefault: () => void }) =>
     event.preventDefault();
 
@@ -564,7 +693,7 @@ export function AgentBrowserPane({
           data-testid="agent-browser-header"
           className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-outline bg-background-secondary px-3 py-2"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 max-sm:basis-full">
             {nav ? (
               <>
                 <IconButton
@@ -654,7 +783,7 @@ export function AgentBrowserPane({
             />
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
             <Badge
               variant={mine ? "brand" : otherDevice ? "warning" : "neutral"}
               size="sm"
@@ -673,6 +802,50 @@ export function AgentBrowserPane({
                     ? "智能体在操作"
                     : "Agent driving"}
             </Badge>
+            <span className="flex-1 sm:hidden" />
+
+            {mine && browser.view && (isPhone || browser.view === "mobile") ? (
+              <SegmentedControl
+                aria-label={isZh ? "页面视图" : "Page view"}
+                data-testid="agent-browser-view"
+                data-view={browser.view}
+              >
+                <SegmentedControlItem
+                  data-testid="agent-browser-view-mobile"
+                  aria-pressed={browser.view === "mobile"}
+                  disabled={controlBusy}
+                  onMouseDown={keepFocus}
+                  onClick={() => switchView("mobile")}
+                >
+                  <Smartphone />
+                  {isZh ? "手机" : "Phone"}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  data-testid="agent-browser-view-desktop"
+                  aria-pressed={browser.view === "desktop"}
+                  disabled={controlBusy}
+                  onMouseDown={keepFocus}
+                  onClick={() => switchView("desktop")}
+                >
+                  <Monitor />
+                  {isZh ? "桌面" : "Desktop"}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            ) : null}
+
+            {mine && coarse ? (
+              <IconButton
+                variant="outline"
+                size="icon-xs"
+                data-testid="agent-browser-keyboard"
+                aria-label={isZh ? "键盘" : "Keyboard"}
+                aria-pressed={typing}
+                onMouseDown={keepFocus}
+                onClick={toggleKeyboard}
+              >
+                <Keyboard size={13} strokeWidth={1.85} />
+              </IconButton>
+            ) : null}
 
             <Button
               size="xs"
@@ -688,7 +861,9 @@ export function AgentBrowserPane({
               <span>
                 {mine
                   ? isZh
-                    ? "交还给智能体"
+                    ? isPhone
+                      ? "交还"
+                      : "交还给智能体"
                     : "Hand back"
                   : isZh
                     ? "接管操作"
@@ -795,7 +970,7 @@ export function AgentBrowserPane({
           tabIndex={mine ? 0 : -1}
           onFocus={() => {
             setInputFocused(true);
-            if (mine) textareaRef.current?.focus({ preventScroll: true });
+            focusPage();
           }}
           onBlur={() => setInputFocused(false)}
           onPointerDown={handlePointerDown}
@@ -806,7 +981,7 @@ export function AgentBrowserPane({
             if (mine) e.preventDefault();
           }}
           className={cn(
-            "relative min-h-0 min-w-0 flex-1 select-none bg-black outline-none",
+            "relative min-h-0 min-w-0 flex-1 select-none bg-background-secondary outline-none",
             mine ? "cursor-crosshair touch-none" : "cursor-default",
             mine && inputFocused && "ring-2 ring-inset ring-brand/60",
           )}
@@ -825,7 +1000,9 @@ export function AgentBrowserPane({
               composingRef.current = true;
             }}
             onCompositionEnd={handleCompositionEnd}
+            onFocus={() => setTyping(true)}
             onBlur={() => {
+              setTyping(false);
               composingRef.current = false;
             }}
             onInput={handleInput}
@@ -849,12 +1026,16 @@ export function AgentBrowserPane({
             </div>
           ) : null}
           {!readOnly && !mine && hasFrame ? (
-            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2">
+            <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
               <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-border-outline bg-surface/90 px-3 py-1.5 text-xs text-foreground shadow-lg backdrop-blur">
                 <span>
-                  {isZh
-                    ? "当前为只读预览，点击接管即可拖动滑块或输入"
-                    : "View only — take over to click, drag, or type"}
+                  {isPhone
+                    ? isZh
+                      ? "只读预览，接管后可操作"
+                      : "View only until you take over"
+                    : isZh
+                      ? "当前为只读预览，点击接管即可拖动滑块或输入"
+                      : "View only — take over to click, drag, or type"}
                 </span>
                 <Button
                   size="xs"
@@ -899,6 +1080,29 @@ export function AgentBrowserPane({
           />
         ) : null}
       </div>
+
+      {mine && coarse && typing ? (
+        <div
+          data-testid="agent-browser-soft-keys"
+          className="flex shrink-0 items-center gap-1.5 border-t border-border-outline bg-background-secondary px-3 py-2"
+        >
+          {SOFT_KEYS.map((key) => (
+            <Button
+              key={key.name}
+              size="xs"
+              variant="outline"
+              aria-label={key.name}
+              className="flex-1"
+              onMouseDown={keepFocus}
+              onClick={() => {
+                for (const event of softKeyEvents(key.name)) sendInput(event);
+              }}
+            >
+              {isZh ? key.zh : key.en}
+            </Button>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

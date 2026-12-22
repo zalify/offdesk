@@ -117,7 +117,10 @@ export interface DialogProps {
   children: React.ReactNode;
   maxWidth?: "sm" | "md" | "lg" | "xl";
   showCloseButton?: boolean;
+  /** Fill the whole screen, clear of the notch and the home indicator. */
+  fullscreen?: boolean;
   className?: string;
+  style?: React.CSSProperties;
   "aria-label"?: string;
   "data-testid"?: string;
 }
@@ -139,7 +142,9 @@ export function Dialog({
   children,
   maxWidth = "md",
   showCloseButton = true,
+  fullscreen = false,
   className,
+  style,
   "aria-label": ariaLabel,
   "data-testid": dataTestId,
 }: DialogProps): React.ReactElement {
@@ -149,7 +154,14 @@ export function Dialog({
         aria-label={ariaLabel}
         data-testid={dataTestId}
         showCloseButton={showCloseButton}
-        className={cn(DIALOG_WIDTH[maxWidth], className)}
+        data-fullscreen={fullscreen ? "" : undefined}
+        style={style}
+        className={cn(
+          DIALOG_WIDTH[maxWidth],
+          className,
+          fullscreen &&
+            "fixed inset-0 h-auto max-h-none w-auto max-w-none rounded-none border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] before:hidden max-sm:rounded-none max-sm:border-0 sm:max-w-none",
+        )}
       >
         {children}
       </DialogPopup>

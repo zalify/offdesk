@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { AgentBrowserInfo } from "@offdesk/shared";
-import { controlAgentBrowser, openAgentBrowser } from "@/lib/api";
+import { changeAgentBrowserControl } from "@/lib/agentBrowserControl";
+import { openAgentBrowser } from "@/lib/api";
 import {
   browserControlledBy,
   followPopups,
@@ -82,10 +83,9 @@ export function useAgentBrowserTabs({
     );
     if (popup && popup.controller !== "human" && drivingOpener && deviceId !== null) {
       // Best effort: its "Take over" button is still there if this fails.
-      void controlAgentBrowser(machineId, popup.id, {
-        action: "take",
-        device_id: deviceId,
-      }).catch(() => {});
+      void changeAgentBrowserControl(machineId, popup.id, deviceId, "take").catch(
+        () => {},
+      );
     }
   }, [browsers, selectedBrowserId, onSelect, deviceId, machineId]);
 

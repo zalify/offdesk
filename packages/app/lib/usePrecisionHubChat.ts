@@ -16,7 +16,7 @@ import {
   type LocalTaskRefStore,
 } from "./localTaskRefs";
 import { routeHubWsEvent, unwrapHubWsFrame } from "./hubEventRouter";
-import { openSocket } from "./secureTransport";
+import { isSecureConnection, openSocket, secureFetch } from "./secureTransport";
 import {
   emitMachineUpgradeProgress,
   type MachineUpgradeProgressEvent,
@@ -199,6 +199,22 @@ export interface UsePrecisionHubChatResult {
 
 // ── Internal Helpers ──────────────────────────────────────────────────────────
 
+/**
+ * The socket URL with its origin. A UI served by the Hub itself has no base URL,
+ * so its socket path is relative and belongs to the page's origin. Null when
+ * there is no http(s) origin to use.
+ */
+export function absoluteWsUrl(
+  url: string,
+  pageUrl: string | null = typeof window === "undefined"
+    ? null
+    : (window.location?.href ?? null),
+): string | null {
+  if (/^wss?:\/\//.test(url)) return url;
+  if (!url.startsWith("/") || !pageUrl || !/^https?:\/\//.test(pageUrl)) return null;
+  return new URL(url, pageUrl).href.replace(/^http/, "ws");
+}
+
 const DEFAULT_OFFLINE_STATUS: PrecisionHubStatus = {
   connected: false,
   machineId: null,
@@ -234,6 +250,18 @@ function resolveAuthToken(options?: HubRequestOptions): string | null {
 
 function resolveFetch(options?: HubRequestOptions): HubFetchLike | null {
   if (options?.fetchImpl) return options.fetchImpl;
+  // A paired phone reaches its Hub only through the encrypted channel; a plain
+  // fetch would fail, and the live event socket would never be opened.
+  if (options?.baseUrl === undefined && isSecureConnection()) {
+    const base = resolveBaseUrl(options);
+    return (input, init) =>
+      secureFetch(
+        init?.method ?? "GET",
+        input.startsWith(base) ? input.slice(base.length) : input,
+        typeof init?.body === "string" ? init.body : undefined,
+        init?.signal ?? undefined,
+      );
+  }
   if (typeof fetch === "function") return fetch;
   return null;
 }
@@ -1011,8 +1039,8 @@ export function usePrecisionHubChat(
 
     const connect = () => {
       if (disposed) return;
-      const url = buildWsUrl();
-      if (!url || !/^wss?:\/\//.test(url)) return;
+      const url = absoluteWsUrl(buildWsUrl());
+      if (!url) return;
 
       try {
         ws = webSocketFactory ? webSocketFactory(url) : openSocket(url);

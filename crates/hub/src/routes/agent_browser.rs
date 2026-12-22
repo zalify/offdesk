@@ -11,7 +11,9 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use offdesk_protocol::{AgentBrowserCommand, AgentBrowserController, AgentBrowserInfo};
+use offdesk_protocol::{
+    AgentBrowserCommand, AgentBrowserController, AgentBrowserInfo, AgentBrowserView,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -124,6 +126,10 @@ struct ControlBody {
     action: String,
     #[serde(default)]
     device_id: Option<String>,
+    /// `take` only: the viewport to use while in control. Taking again with
+    /// another one switches it.
+    #[serde(default)]
+    view: AgentBrowserView,
 }
 
 /// A person takes control of a browser or hands it back.
@@ -139,7 +145,10 @@ async fn change_control(
     let change = match body.action.as_str() {
         "take" => match body.device_id.filter(|d| !d.is_empty()) {
             Some(device_id) if device_id.chars().count() <= MAX_DEVICE_ID_CHARS => {
-                ControlChange::Take { device_id }
+                ControlChange::Take {
+                    device_id,
+                    view: body.view,
+                }
             }
             _ => return error_response(StatusCode::BAD_REQUEST, "take needs a device_id"),
         },

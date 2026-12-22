@@ -95,6 +95,8 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 
 export interface PrecisionWorkbenchProps {
+  /** The live browser button, for the phone's dock or the foldable's side rail. */
+  phoneDockAccessory?: ReactNode;
   /** Whether the user is signed in to Offdesk Cloud (or a self-hosted server). */
   cloudSignedIn?: boolean;
   /** Whether a remote or local Hub node is currently connected. */
@@ -346,6 +348,7 @@ function useViewportSize(): { width: number; height: number } {
  * - `< 680px`: Phone Chat-first single column + 4-tab bar + Multi-List bottom sheet (`FoldableWorkbench`)
  */
 export function PrecisionWorkbench({
+  phoneDockAccessory,
   cloudSignedIn = true,
   hubConnected = true,
   preferredNameSuggestion = "",
@@ -1434,6 +1437,7 @@ export function PrecisionWorkbench({
     return (
       <>
         <PrecisionMobileShell
+          dockAccessory={phoneDockAccessory}
           viewportWidth={width}
           viewportHeight={height}
           threads={threads ?? []}

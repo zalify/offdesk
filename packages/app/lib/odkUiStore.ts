@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { AgentBrowserView, LocalAgentTaskRecord } from "@offdesk/shared";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import type { SettingsSection } from "@/lib/settingsSections";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
@@ -200,6 +200,9 @@ export interface OdkUiState {
   activeSpaceId: string;
   /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
   phoneDockHiders: number;
+  /** The live browser viewport picked on this device; null follows the screen (phone page on a phone). */
+  agentBrowserView: AgentBrowserView | null;
+  setAgentBrowserView: (view: AgentBrowserView) => void;
   customOrgName: string | null;
   /** The page open in Settings; `null` is the list (phone) or 这台设备 (wide). */
   settingsSection: SettingsSection | null;
@@ -313,6 +316,7 @@ function createInitialDataState() {
     pinnedThreadIds: readInitialPinnedThreadIds(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
+    agentBrowserView: null as AgentBrowserView | null,
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
     settingsSection: null,
@@ -471,6 +475,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       return { pinnedThreadIds: normalized };
     }),
 
+  setAgentBrowserView: (view) => set({ agentBrowserView: view }),
+
   hidePhoneDock: () => {
     set((state) => ({ phoneDockHiders: state.phoneDockHiders + 1 }));
     let released = false;
@@ -627,6 +633,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       pinnedThreadIds: [],
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
       phoneDockHiders: 0,
+      agentBrowserView: null,
       customOrgName: null,
       focusedFileTarget: null,
       focusedTaskTarget: null,

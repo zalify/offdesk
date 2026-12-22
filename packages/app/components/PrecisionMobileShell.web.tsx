@@ -143,6 +143,8 @@ import {
 } from "./PrecisionWorkspaceLogo.web";
 
 export interface PrecisionMobileShellProps {
+  /** On top of the phone's dock (a row of its own) or in the foldable's side rail; it takes up room, so it covers nothing. */
+  dockAccessory?: ReactNode;
   viewportWidth: number;
   viewportHeight: number;
   threads: readonly LocalAgentTaskRecord[];
@@ -239,6 +241,7 @@ export interface PrecisionMobileShellProps {
 const NO_HIDDEN_THREADS: ReadonlySet<string> = new Set();
 
 export function PrecisionMobileShell({
+  dockAccessory,
   viewportWidth,
   viewportHeight,
   threads,
@@ -1873,6 +1876,7 @@ export function PrecisionMobileShell({
             })}
           </div>
           <div className="flex flex-col items-center gap-1">
+            {dockAccessory}
             <FeedbackEntryButton
               isZh={isZh}
               size="icon-lg"
@@ -2583,6 +2587,11 @@ export function PrecisionMobileShell({
               : "pb-[max(10px,env(safe-area-inset-bottom))]",
           )}
         >
+          {dockAccessory ? (
+            <div className="pointer-events-auto mx-auto flex max-w-md justify-end pb-1.5">
+              {dockAccessory}
+            </div>
+          ) : null}
           <div className="pointer-events-auto mx-auto grid max-w-md grid-cols-5 gap-0.5 rounded-full border bg-popover/88 p-1 not-dark:bg-clip-padding shadow-lg/5 backdrop-blur-xl dark:bg-input/32">
             {navItems.map(({ id, label, icon: Icon }) => {
               const active = activeNav === id;

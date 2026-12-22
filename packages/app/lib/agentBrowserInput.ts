@@ -144,6 +144,17 @@ export function buttonName(button: number): MouseButtonName {
 }
 
 /** The DOM `buttons` bitmask is the CDP one (left 1, right 2, middle 4). */
+/**
+ * The button of a move: the one held down. Chromium only treats a move as a
+ * drag (range sliders, text selection) when it names that button.
+ */
+export function heldButton(buttons: number): MouseButtonName {
+  if (buttons & 1) return "left";
+  if (buttons & 2) return "right";
+  if (buttons & 4) return "middle";
+  return "none";
+}
+
 export function mouseEvent(
   action: "move" | "down" | "up",
   point: { x: number; y: number },
@@ -154,7 +165,7 @@ export function mouseEvent(
     action,
     x: point.x,
     y: point.y,
-    button: action === "move" ? "none" : buttonName(event.button),
+    button: action === "move" ? heldButton(event.buttons) : buttonName(event.button),
     buttons: event.buttons,
     click_count: action === "move" ? 0 : Math.max(1, event.detail || 1),
     modifiers: modifiersOf(event),
