@@ -588,11 +588,6 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
   }, stateLabel);
 }
 
-const MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-if (!process.env.CI && process.platform === "darwin" && fs.existsSync(MAC_CHROME)) {
-  test.use({ launchOptions: { executablePath: MAC_CHROME } });
-}
-
 test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
   let server: http.Server | undefined;
   let baseUrl: string;
