@@ -13,6 +13,7 @@ import {
   Send,
   Sparkles,
 } from "lucide-react";
+import { isAndroidTauri } from "@/lib/artifactStage";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -169,6 +170,8 @@ function InfiniteCanvasViewport({
   presetZoom = 100,
   onPresetZoom,
 }: InfiniteCanvasViewportProps) {
+  // In the Android app a frame's scripts could reach the app's commands, so boards draw as static pages
+  const allowScripts = !isAndroidTauri();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState<CanvasView>({ x: 24, y: 24, z: 0.35 });
   const [interactiveMode, setInteractiveMode] = useState(true);
@@ -457,7 +460,10 @@ function InfiniteCanvasViewport({
                   <iframe
                     title={placed.board.label}
                     {...(placed.board.srcDoc
-                      ? { srcDoc: placed.board.srcDoc, sandbox: "allow-scripts" }
+                      ? {
+                          srcDoc: placed.board.srcDoc,
+                          sandbox: allowScripts ? "allow-scripts" : "",
+                        }
                       : {
                           src: placed.board.src,
                           // Same as the doc's inline canvas preview, so served boards load their own assets.

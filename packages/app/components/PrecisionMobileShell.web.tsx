@@ -2166,7 +2166,11 @@ export function PrecisionMobileShell({
   // outer "☰ 任务 / 产出" top bar.
   // An Agent's page owns its header too (back button, name, profile actions).
   const hidePhoneTopBar =
-    activeNav === "tasks" || activeNav === "docs" || showingBotsWorkspace;
+    activeNav === "tasks" ||
+    activeNav === "docs" ||
+    showingBotsWorkspace ||
+    // An artifact preview in full screen, which has its own toolbar
+    (showingConversation && phoneDockHidden);
 
   // On iOS WKWebView / mobile Safari, `100dvh` does not shrink when the soft
   // keyboard opens; instead iOS pans the visual viewport, pushing the header

@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,6 +43,7 @@ import type { DraftInfo } from "@/lib/api";
 import { OpenArtifactStage } from "./OpenArtifactStage.web";
 import { DraftArtifactStage } from "./DraftArtifactStage.web";
 import { hasStageableArtifact } from "@/lib/artifactStage";
+import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
 
 export {
   isCompactionSummaryMessage,
@@ -407,6 +409,11 @@ export interface PrecisionChatPaneProps {
   ) => Promise<void> | void;
 }
 
+/** From this pane width the artifact preview sits beside the chat; below it (phones) it covers it. */
+const ARTIFACT_SPLIT_MIN_WIDTH = 640;
+const ARTIFACT_SPLIT_CLASS =
+  "flex min-h-0 flex-col bg-surface @max-[640px]:absolute @max-[640px]:inset-0 @max-[640px]:z-20 @min-[640px]:h-full @min-[640px]:shrink-0 @min-[640px]:border-l @min-[640px]:border-border-outline";
+
 export function PrecisionChatPane({
   activeThread,
   displayRef,
@@ -570,6 +577,20 @@ export function PrecisionChatPane({
     [activeDraftStageId, hubDrafts],
   );
   const anySplitArtifactOpen = Boolean(activeOpenArtifactId || activeDraftStage);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const [previewCoversChat, setPreviewCoversChat] = useState(false);
+  useLayoutEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const measure = () =>
+      setPreviewCoversChat(el.clientWidth > 0 && el.clientWidth < ARTIFACT_SPLIT_MIN_WIDTH);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  // On a phone the preview already covers the chat, so 全屏 also takes the top bar and dock
+  useHidePhoneDock(anySplitArtifactOpen && openArtifactExpanded);
 
   // Reset split preview when switching conversations so another chat's prototype doesn't linger.
   useEffect(() => {
@@ -604,7 +625,9 @@ export function PrecisionChatPane({
         return oldUpdated === undefined || d.updated_at > oldUpdated;
       })
       .sort((a, b) => b.updated_at - a.updated_at)[0];
-    if (freshlyPushed) {
+    // Where the preview would cover the chat (phones), don't open it over someone reading or typing
+    const hasRoomBeside = (paneRef.current?.clientWidth ?? 0) >= ARTIFACT_SPLIT_MIN_WIDTH;
+    if (freshlyPushed && hasRoomBeside) {
       setActiveOpenArtifactId(null);
       setActiveDraftStageId(freshlyPushed.id);
     }
@@ -1300,8 +1323,17 @@ export function PrecisionChatPane({
 
   return (
     <>
-    <div className="@container flex h-full min-h-0 flex-row bg-surface font-sans text-foreground">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div
+      ref={paneRef}
+      className="@container relative flex h-full min-h-0 flex-row bg-surface font-sans text-foreground"
+    >
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col",
+          // Covered by the preview: keep the layout (and scroll position), drop paint and focus
+          anySplitArtifactOpen && "@max-[640px]:invisible",
+        )}
+      >
         {showStepsOrRecap ? (
           <PrecisionChatStepsPanel
             steps={latestPlanSteps}
@@ -1736,10 +1768,10 @@ export function PrecisionChatPane({
         <div
           data-testid="chat-open-artifact-split"
           className={cn(
-            "flex h-full min-h-0 shrink-0 flex-col border-l border-border-outline bg-surface",
+            ARTIFACT_SPLIT_CLASS,
             openArtifactExpanded
-              ? "w-[70%] min-w-[480px]"
-              : "w-[50%] min-w-[380px] max-w-[820px]",
+              ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
+              : "@min-[640px]:w-[50%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[820px]",
           )}
         >
           <OpenArtifactStage
@@ -1760,16 +1792,17 @@ export function PrecisionChatPane({
         <div
           data-testid="chat-draft-artifact-split"
           className={cn(
-            "flex h-full min-h-0 shrink-0 flex-col border-l border-border-outline bg-surface",
+            ARTIFACT_SPLIT_CLASS,
             openArtifactExpanded
-              ? "w-[70%] min-w-[480px]"
-              : "w-[52%] min-w-[380px] max-w-[860px]",
+              ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
+              : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
           <DraftArtifactStage
             draft={activeDraftStage}
             isZh={isZh}
             expanded={openArtifactExpanded}
+            compact={previewCoversChat}
             activeMachineId={machineId}
             onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
             onClose={() => {

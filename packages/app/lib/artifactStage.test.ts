@@ -4,6 +4,7 @@ import {
   extractStageArtifact,
   formatArtifactFeedback,
   hasStageableArtifact,
+  isCanvasDocument,
   injectArtifactBridge,
   parseArtifactBridgeMessage,
 } from "./artifactStage";
@@ -161,5 +162,15 @@ describe("buildSvgStageHtml & helpers", () => {
     ).toEqual({ type: "error", message: "ReferenceError: x" });
 
     expect(parseArtifactBridgeMessage("noise", "abc")).toBeNull();
+  });
+});
+
+describe("isCanvasDocument", () => {
+  it("is true only when the whole document is an HTML page or SVG", () => {
+    expect(isCanvasDocument("\n<!DOCTYPE html><html><body>x</body></html>")).toBe(true);
+    expect(isCanvasDocument('<html lang="zh"><body>x</body></html>')).toBe(true);
+    expect(isCanvasDocument('<svg viewBox="0 0 1 1"></svg>')).toBe(true);
+    expect(isCanvasDocument("")).toBe(false);
+    expect(isCanvasDocument("# Notes\n\n```html\n<html></html>\n```")).toBe(false);
   });
 });

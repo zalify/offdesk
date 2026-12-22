@@ -57,6 +57,7 @@ import {
   stripCloudCanvasEmbedsFromMarkdown,
   type CloudCanvasEmbedRef,
 } from "@/lib/canvasArtifacts";
+import { isCanvasDocument } from "@/lib/artifactStage";
 import { cn } from "@/lib/cn";
 import { subscribeDraftSyncEvents } from "@/lib/draftEvents";
 import {
@@ -413,7 +414,7 @@ export function PrecisionDocsCanvasWorkspace({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialDrafts?.[0]?.id ?? null,
   );
-  const [viewMode, setViewMode] = useState<DocViewMode>("preview");
+  const [pickedViewMode, setViewMode] = useState<DocViewMode>("preview");
   const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
   const [fullscreen, setFullscreen] = useState(false);
   const [mobileDocOpen, setMobileDocOpen] = useState(false);
@@ -1077,6 +1078,10 @@ export function PrecisionDocsCanvasWorkspace({
     );
   }, [scopedDrafts, search]);
 
+  // A pushed HTML / SVG page is a canvas file: it only shows as a canvas, with no 预览 / 编辑
+  const isCanvasFile = isCanvasDocument(selectedDoc?.content ?? "");
+  const viewMode: DocViewMode = isCanvasFile ? "canvas" : pickedViewMode;
+
   const selectedLocalDraft = useMemo(
     () =>
       selectedDoc && !isCloudOnlyDocId(selectedDoc.id)
@@ -1199,12 +1204,15 @@ export function PrecisionDocsCanvasWorkspace({
     const cloudBoards = (cloudCanvasesQuery.data ?? []).flatMap(
       cloudCanvasToArtboards,
     );
-    const inlineBoards = buildArtboardFromDoc(titleDraft, contentDraft);
+    const inlineBoards = buildArtboardFromDoc(
+      titleDraft,
+      viewingVersion ? viewingVersion.content : contentDraft,
+    );
     if (cloudBoards.length > 0) {
       return [...cloudBoards, ...inlineBoards];
     }
     return inlineBoards;
-  }, [cloudCanvasesQuery.data, contentDraft, titleDraft]);
+  }, [cloudCanvasesQuery.data, contentDraft, titleDraft, viewingVersion]);
 
   const isMobileNavReader =
     compact && surface === "nav" && workspaceMode === "docs" && mobileDocOpen;
@@ -1270,27 +1278,33 @@ export function PrecisionDocsCanvasWorkspace({
           ) : null}
 
           {/* Native Coss UI SegmentedControl for Preview / Edit / Canvas */}
-          <SegmentedControl size="sm" className="shrink-0">
-            {(
-              [
-                { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
-                { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
-                ...(showCanvasTab
-                  ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
-                  : []),
-              ] as const
-            ).map(({ id, icon: Icon, label }) => (
-              <SegmentedControlItem
-                key={id}
-                aria-pressed={viewMode === id}
-                onClick={() => setViewMode(id)}
-                className="gap-1 px-2 text-xs sm:gap-1.5 sm:px-2.5"
-              >
-                <Icon size={12} strokeWidth={1.8} />
-                <span>{label}</span>
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
+          {!isCanvasFile ? (
+            <SegmentedControl size="sm" className="shrink-0">
+              {(
+                [
+                  { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
+                  { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
+                  ...(showCanvasTab
+                    ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
+                    : []),
+                ] as const
+              ).map(({ id, icon: Icon, label }) => (
+                <SegmentedControlItem
+                  key={id}
+                  aria-pressed={viewMode === id}
+                  onClick={() => setViewMode(id)}
+                  className="gap-1 px-2 text-xs sm:gap-1.5 sm:px-2.5"
+                >
+                  <Icon size={12} strokeWidth={1.8} />
+                  <span>{label}</span>
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          ) : (
+            <span className="truncate text-[13px] font-medium text-foreground">
+              {titleDraft || (isZh ? "未命名画布" : "Untitled canvas")}
+            </span>
+          )}
 
           {surface === "stage" ? (
             <IconButton
