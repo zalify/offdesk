@@ -46,8 +46,6 @@ export default defineConfig({
   integrations: [cspCheck],
   vite: {
     plugins: [tailwindcss()],
-    // Scripts must be files: the strict CSP (script-src 'self') blocks inline ones
-    build: { assetsInlineLimit: 0 },
     resolve: {
       alias: {
         "@": new URL("./src", import.meta.url).pathname,

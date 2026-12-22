@@ -36,11 +36,6 @@
     document.documentElement.style.colorScheme = isDark ? "dark" : "light";
   } catch (e) {}
 
-  // Scroll-driven scenes (src/scripts/home.ts) only run when motion is welcome
-  if (!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
-    document.documentElement.classList.add("motion-ok");
-  }
-
   // A phone can't use a .dmg, so the hero offers to send the link instead. An iPad
   // says it's a Mac, but no Mac has a touch screen.
   var ua = navigator.userAgent || "";

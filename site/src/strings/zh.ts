@@ -4,8 +4,8 @@ import { legal } from "./legal";
 const zh: Strings = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk：移动式 vibe coding，手机上推进整个项目",
-    homeDescription: "Claude Code、Codex 和 Antigravity 在你的电脑上干活。派任务、改表格、看文档和设计稿，拿起手机就能做。",
+    homeTitle: "Offdesk：AI 同事不用坐在电脑前，你也不用",
+    homeDescription: "Claude Code、Codex 和 Antigravity 在你的电脑上干活，你在手机上派任务、看进度、收成果。",
     featuresTitle: "功能总览 — Offdesk",
     featuresDescription: "Offdesk 的任务、文档、画布、AI 队友、手机端、MCP 接入和各平台应用。",
     macTitle: "在 Mac 上安装 Offdesk",
@@ -14,7 +14,7 @@ const zh: Strings = {
     privacyDescription: "Offdesk 保存什么、为什么保存、由谁处理，以及如何删除你的账号。",
     termsTitle: "服务条款 — Offdesk",
     termsDescription: "使用 offdesk.so 与 Offdesk 各端应用的条款。",
-    ogAlt: "Offdesk：移动式 vibe coding，手机上推进整个项目",
+    ogAlt: "Offdesk：AI 同事不用坐在电脑前，你也不用",
   },
 
   chrome: {
@@ -23,12 +23,15 @@ const zh: Strings = {
     navLabel: "主导航",
     menu: "菜单",
     nav: {
-      features: "功能",
+      why: "为什么做它",
+      can: "能帮你做什么",
+      features: "功能总览",
+      cloud: "Offdesk Cloud",
     },
     signIn: "登录",
     getApp: "下载应用",
     footer: {
-      tagline: "移动式 vibe coding，手机上推进整个项目。",
+      tagline: "AI 同事不用坐在电脑前，你也不用。",
       product: "产品",
       why: "为什么做它",
       features: "全部功能",
@@ -83,49 +86,67 @@ const zh: Strings = {
 
   home: {
     hero: {
-      titleLine1: "移动式 vibe coding，",
+      titleLine1: "AI 同事不用坐在电脑前。",
+      titleLine2: "你也不用。",
+      lead: "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。",
       macCta: "下载 Mac 版",
-      learnCta: "了解更多",
-      also: "也有",
+      howCta: "安装手机 App",
+      macNote: "不用注册账号 · Apple 芯片和 Intel 通用",
+      macOthers: { before: "也有 ", windows: "Windows", between: " 和 ", linux: "Linux", after: " 版" },
       phoneLead: "先在电脑上安装，再用手机扫码连上。",
       phoneNote: "已经在电脑上装好了？",
       phoneLink: "安装手机 App",
-    },
-
-
-    scenes: {
-      heroLine2: "手机上推进整个项目。",
-      heroLead: "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。",
-      agentsTitle: "几个 AI，同时开工。",
-      agents: [["Claude Code", "在修登录页的问题"], ["Codex", "在写发布说明"], ["Antigravity", "在做两版首页"]],
-      dispatchTitle: "手机上说一句，电脑上就开工。",
-      phoneLabel: "你的手机",
-      computerLabel: "你的电脑",
-      bot: "工程搭档",
-      computer: "MacBook",
-      msg: ["登录页有人打不开，让", "在", "上修好，再告诉我。"],
-      steps: ["开始查原因", "修好了，更新了任务进度", "问你：什么时候上线？"],
-      reply: "今晚 11 点吧",
-      tasksTitle: "人和 AI 的活，排在一张表里。",
-      tasksAlt: ["手机上的任务表，人和 AI 的任务按日期排在一起。", "手机上的对话：AI 说问题修好了，问什么时候上线，用户回复「今晚 11 点吧」。"],
-      resultsTitle: "文档、表格、设计稿，打开就能看。",
-      results: [["文档", "AI 写的文档《夏季版发布说明》。"], ["表格", "表格《用户最想要的功能》，带人数、状态和负责人。"], ["画布", "画布上并排放着两版首页。"]],
-      statement: "AI 越用越多，项目却越来越难看清。工作不该被工位限制，这推动我们开发了 Offdesk：对话、任务、文档、表格和画布都在一个 App 里，电脑和手机上都能用。",
-      ctaTitle: "明天上班路上，先派一个活试试。",
       cloudNote: "团队使用？",
       cloudLink: "加入 Offdesk Cloud waitlist",
-      heroAlt: "电脑上的任务表，前面是手机上的同一张任务表。",
+      shots: [
+        { name: "tasks-small", label: "任务", alt: "手机上的任务列表：带编号的任务按今天、明天、本周排列，负责人里有同事也有 AI 队友。" },
+        { name: "phone-pm", label: "对话", alt: "手机上与产品搭档的对话：AI 问发布说明什么时候发，用户回复「周四早上吧」。" },
+        { name: "phone-table", label: "表格", alt: "手机上打开的表格《用户最想要的功能》，按提到的人数排序，带状态和负责人。" },
+      ],
     },
 
     why: {
       eyebrow: "为什么做 Offdesk",
-      title: "AI 越用越多，项目却越来越难看清。",
-      p1: "Claude Code 在做一件事，Codex 在做另一件，进度全靠你自己记。",
-      p2: "工作不该被工位限制。这推动我们开发了 Offdesk：AI 对话、任务、文档、表格和画布都在一个 App 里，电脑和手机上都能用。",
+      title: "AI 省下的时间，本来就该还给生活。",
+      p1: "AI 越来越能干，很多人却还守在电脑前等它出结果。",
+      p2: "AI 同事不需要工位，你也不该被锁在工位上。这推动我们开发了 Offdesk。",
     },
 
-
-
+    can: {
+      eyebrow: "能帮你做什么",
+      title: "把活派给 AI，随时看进度和成果。",
+      lead: "真实界面，示例内容。",
+      tabs: [
+        {
+          id: "chat",
+          label: "派活",
+          title: "派给合适的 AI",
+          caption: "每位 AI 队友可以用 Claude Code、Codex 或 Antigravity，模型也能换。需要你决定时，它会在对话里列出选项和推荐。",
+          shotAlt: "Offdesk 桌面端的对话：AI 做完 CSV 导出选列，列出两个默认选项并推荐其中一个，用户回复「全部勾上」。",
+        },
+        {
+          id: "tasks",
+          label: "排任务",
+          title: "任务直接派给 AI",
+          caption: "在任务里交给 AI，或在评论里 @ 它，它就开始做。进度会写回任务，做完交给你验收。本机就能用，团队共享任务表需要 Offdesk Cloud。",
+          shotAlt: "Offdesk 桌面端的任务列表：带编号的任务按今天、明天、本周排列，负责人里有同事也有 AI 队友。",
+        },
+        {
+          id: "results",
+          label: "看成果",
+          title: "文档、表格、画布，打开就能看",
+          caption: "电脑上开在对话旁边，手机上可以全屏。要改哪里，直接在对话里说。",
+          shotAlt: "成果在 Offdesk 里打开：电脑上是并排放着两版首页方案的画布，手机上是全屏的《夏季版发布说明》。",
+        },
+        {
+          id: "profile",
+          label: "立规则",
+          title: "规则写一次，以后都照办",
+          caption: "人设、规则和记忆都写在档案里，随时能改，新对话直接生效。",
+          shotAlt: "Offdesk 桌面端：对话旁边打开工程搭档的档案，列出「测试没过，不许部署」等四条规则。",
+        },
+      ],
+    },
 
     download: {
       eyebrow: "下载",
@@ -139,6 +160,10 @@ const zh: Strings = {
         { name: "Android", detail: "APK 安装包", action: "下载", href: "https://offdesk.so/apk" },
         { name: "网页版", detail: "app.offdesk.so", action: "登录", href: "https://app.offdesk.so/sign-in" },
       ],
+      closingTitle: "电脑留着干活，你先去过生活。",
+      closingLead: "先装 Mac 版，再用手机扫码连上。",
+      cloudTitle: "团队使用 Offdesk Cloud",
+      cloudLead: "共享任务表，每天早上 8 点收到昨天的总结。",
       selfHostSummary: "自己部署 Hub",
       selfHostLead: "不装桌面端，也可以在 Linux、NAS、Mac mini 或 Windows 电脑上单独运行 Hub：",
       selfHostCommand: "curl -fsSL https://offdesk.so/install | sh",

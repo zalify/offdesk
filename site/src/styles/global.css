@@ -59,9 +59,7 @@
   }
 }
 
-/* .stage: a part of the page that is always dark, whatever the theme */
-:root.dark,
-.stage {
+:root.dark {
   --background: #09090b;
   --foreground: #f4f4f5;
   --card: #111114;
@@ -292,94 +290,6 @@
   }
 
   /* Sleek hardware iPhone bezel for real mobile app screenshots */
-  /* Homepage scenes */
-  .stage {
-    background: var(--background);
-    color: var(--foreground);
-    color-scheme: dark;
-  }
-  /* A pinned scene: taller than the screen, its content stays put while the scroll plays it.
-     Without motion it is an ordinary section. */
-  .pin-inner {
-    padding-block: 6rem;
-  }
-  .motion-ok .pin {
-    height: var(--pin, 220svh);
-  }
-  .motion-ok .pin-inner {
-    position: sticky;
-    top: 3.5rem;
-    display: flex;
-    height: calc(100svh - 3.5rem);
-    flex-direction: column;
-    justify-content: center;
-    overflow: clip;
-    padding-block: 1.5rem;
-  }
-  /* The row of result cards: scroll drives it with motion, otherwise you swipe it yourself */
-  .track-frame {
-    overflow-x: auto;
-  }
-  .motion-ok .track-frame {
-    overflow-x: visible;
-  }
-  .scene-title {
-    font-size: clamp(2rem, 6.4vw, 4.75rem);
-    font-weight: 600;
-    line-height: 1.06;
-    letter-spacing: -0.045em;
-    color: var(--foreground);
-    text-wrap: balance;
-  }
-  .agent-tile {
-    display: flex;
-    width: min(100%, 14rem);
-    aspect-ratio: 1;
-    align-items: center;
-    justify-content: center;
-    border-radius: 26%;
-    background: linear-gradient(160deg, #2b2b31 0%, #121215 55%, #0b0b0d 100%);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.16),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.07),
-      0 30px 60px -20px rgba(0, 0, 0, 0.8);
-  }
-  .scene-card {
-    border-radius: 1.5rem;
-    border: 1px solid var(--border);
-    background: var(--card);
-    box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.7);
-  }
-  .scene-phone {
-    width: min(44vw, 19rem, calc((100svh - 16rem) / 2.15));
-  }
-  .scene-shot {
-    width: min(82vw, 46rem, calc((100svh - 17rem) * 1.1667));
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35em;
-    vertical-align: baseline;
-    border-radius: 0.6rem;
-    border: 1px solid var(--border);
-    background: var(--muted);
-    padding: 0 0.5rem;
-    white-space: nowrap;
-  }
-  .chip img {
-    width: 0.8em;
-    height: 0.8em;
-  }
-  /* Before home.ts takes over, the hero picture already lies tilted, so it doesn't jump */
-  .motion-ok .hero-stage {
-    transform: rotateX(34deg) scale(0.9);
-  }
-  [data-scroll],
-  [data-scroll-track] {
-    will-change: transform;
-  }
-
   .phone-bezel {
     border-radius: 2.35rem;
     background: #141417;

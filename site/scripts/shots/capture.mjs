@@ -110,7 +110,7 @@ const browser = await chromium.launch({ channel: "chrome" });
 // An emulated device scale draws the app's canvas frames at half size, so that shot gets a real 2x browser
 const realScale = await chromium.launch({ channel: "chrome", args: ["--force-device-scale-factor=2", "--window-size=1280,887"] });
 
-async function shoot(lang, name, { open, now, phone = false, frames = false, size, act, crop }) {
+async function shoot(lang, name, { open, now, phone = false, frames = false, size, act }) {
   if (only && !`${name}-${lang}`.includes(only)) return;
   const d = DATA[lang];
   const { hub, cloud } = answers(d, open, now);
@@ -135,15 +135,7 @@ async function shoot(lang, name, { open, now, phone = false, frames = false, siz
     await page.mouse.move(0, 0);
     await page.waitForTimeout(500);
     const png = path.join(tmp, `${name}-${lang}.png`);
-    // crop "main": everything right of the sidebar; crop "stage": the file open beside the chat
-    let clip = frames && !phone ? { x: 0, y: 0, ...size } : undefined;
-    if (crop === "stage") clip = await page.locator('[data-testid="draft-artifact-stage"]').boundingBox();
-    if (crop === "main") {
-      const nav = await page.locator('[data-testid="precision-nav-tasks"]').first().boundingBox();
-      const view = page.viewportSize() ?? size;
-      clip = { x: nav.x + nav.width + 12, y: 0, width: view.width - (nav.x + nav.width + 12), height: view.height };
-    }
-    await page.screenshot({ path: png, ...(clip ? { clip } : {}) });
+    await page.screenshot({ path: png, ...(frames && !phone ? { clip: { x: 0, y: 0, ...size } } : {}) });
     execFileSync("cwebp", ["-quiet", "-q", "86", png, "-o", path.join(out, `${name}-${lang}.webp`)]);
     console.log("ok", name, lang, png);
   } catch (error) {
@@ -169,37 +161,31 @@ const openFile = async (page, title) => {
   await page.locator('[data-testid="draft-artifact-stage"]').waitFor();
 };
 const DESK = { width: 1280, height: 800 };
-const SMALL = { width: 1120, height: 760 };
-const widen = (page) => page.getByRole("button", { name: /^(加宽预览|Expand)$/ }).first().click({ timeout: 2500 }).catch(() => {});
 const PHONE = { width: 390, height: 780 };
 
 await Promise.all(["zh", "en"].map(async (lang) => {
   const morning = at("08:30", 1);
   await Promise.all([
-    // Beside each phone: the part of the desktop window that matters, large enough to read
-    shoot(lang, "desk-work", { open: "csv", now: at("14:36"), size: SMALL, crop: "main" }),
-    shoot(lang, "desk-tasks", { open: "pm", now: at("19:44"), size: SMALL, crop: "main", act: (p) => p.locator('[data-testid="precision-nav-tasks"]').first().click() }),
-    shoot(lang, "desk-canvas", { open: "design", now: at("16:02"), frames: true, size: DESK, crop: "stage", act: async (p, d) => { await openFile(p, d.canvasTitle); await widen(p); } }),
-    shoot(lang, "desk-table", { open: "growth", now: at("18:40"), size: SMALL, crop: "main", act: async (p, d) => {
-      await p.locator('[data-testid^="precision-nav-"]').filter({ hasText: /^(产出|Artifacts)/ }).first().click();
-      await p.locator('[data-testid="artifacts-mode-tables"]').click();
-      await p.getByText(d.table.name).first().click();
-    } }),
-    shoot(lang, "desk-doc", { open: "pm", now: at("19:44"), size: SMALL, crop: "stage", act: async (p, d) => { await openFile(p, d.doc.title); await widen(p); } }),
-    shoot(lang, "desk-rules", { open: "eng", now: at("19:30"), size: SMALL, crop: "main", act: async (p) => {
+    shoot(lang, "results", { open: "design", now: at("16:02"), frames: true, size: DESK, act: (p, d) => openFile(p, d.canvasTitle) }),
+    shoot(lang, "profile", { open: "eng", now: at("19:30"), size: DESK, act: async (p) => {
       await p.locator('[data-testid="precision-stage-expand"]').first().click();
       await p.getByText(/^(规则|Rules) \(\d+\)$/).first().click();
     } }),
+    shoot(lang, "chat", { open: "csv", now: at("14:36"), size: DESK }),
+    shoot(lang, "tasks", { open: "pm", now: at("19:44"), size: DESK, act: (p) => p.locator('[data-testid="precision-nav-tasks"]').first().click() }),
+    // The same two screens for visitors on a phone, where the desktop ones are too small to read
+    shoot(lang, "chat-small", { open: "csv", now: at("14:36"), phone: true, size: PHONE }),
     shoot(lang, "tasks-small", { open: "pm", now: at("19:44"), phone: true, size: PHONE, act: (p) => p.locator('[data-testid="precision-mobile-dock"]').getByText(/^(任务|Tasks)$/).click() }),
-    shoot(lang, "phone-agents", { open: "eng", now: at("19:30"), phone: true, size: PHONE, act: (p) => p.locator('[data-testid="precision-mobile-dock"]').getByText(/^(智能体|Agents)$/).click() }),
+    shoot(lang, "phone-pm", { open: "pm", now: at("19:44"), phone: true, size: PHONE }),
     shoot(lang, "phone-eng", { open: "eng", now: at("19:22"), phone: true, size: PHONE }),
+    shoot(lang, "phone-growth", { open: "growth", now: at("06:30"), phone: true, size: PHONE }),
     shoot(lang, "phone-canvas", { open: "design", now: at("15:50"), phone: true, frames: true, size: PHONE, act: (p, d) => openFile(p, d.canvasTitle) }),
     shoot(lang, "phone-table", { open: "growth", now: at("18:40"), phone: true, size: PHONE, act: async (p, d) => {
       await p.locator('[data-testid="precision-mobile-dock"]').getByText(/^(产出|Outputs|Artifacts|Results|Work)$/).click();
       await p.getByRole("button", { name: /^(表格|Tables)/ }).first().click();
       await p.getByText(d.table.name).first().click();
     } }),
-    shoot(lang, "phone-doc", { open: "pm", now: at("08:30", 1), phone: true, size: PHONE, act: async (p, d) => { await openFile(p, d.doc.title); await widen(p); } }),
+    shoot(lang, "phone-doc", { open: "pm", now: morning, phone: true, size: PHONE, act: async (p, d) => { await openFile(p, d.doc.title); await p.getByRole("button", { name: /^(加宽预览|Expand)$/ }).click(); } }),
   ]);
 }));
 await browser.close();

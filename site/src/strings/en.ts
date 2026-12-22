@@ -3,8 +3,8 @@ import { legal } from "./legal";
 const en = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk: Mobile vibe coding for the whole project",
-    homeDescription: "Claude Code, Codex, and Antigravity run on your computer. Assign tasks, edit tables, and check docs and designs from your phone.",
+    homeTitle: "Offdesk: Your AI teammates don't sit at a desk. Neither should you.",
+    homeDescription: "Claude Code, Codex, and Antigravity work on your computer while you assign tasks, check progress, and review results from your phone.",
     featuresTitle: "Features — Offdesk",
     featuresDescription: "Everything in Offdesk: tasks, docs, canvases, AI teammates, the phone app, MCP, and apps for every platform.",
     macTitle: "Install Offdesk on your Mac",
@@ -13,7 +13,7 @@ const en = {
     privacyDescription: "What Offdesk stores, why, who processes it, and how to delete your account.",
     termsTitle: "Terms of service — Offdesk",
     termsDescription: "Terms for using Offdesk at offdesk.so and in the Offdesk apps.",
-    ogAlt: "Offdesk: mobile vibe coding, with the whole project in hand",
+    ogAlt: "Offdesk: Your AI teammates don't sit at a desk. Neither should you.",
   },
 
   chrome: {
@@ -22,12 +22,15 @@ const en = {
     navLabel: "Main navigation",
     menu: "Menu",
     nav: {
+      why: "Why Offdesk",
+      can: "What it does",
       features: "Features",
+      cloud: "Offdesk Cloud",
     },
     signIn: "Sign in",
     getApp: "Download",
     footer: {
-      tagline: "Mobile vibe coding, with the whole project in hand.",
+      tagline: "Your AI teammates don't sit at a desk. Neither should you.",
       product: "Product",
       why: "Why Offdesk",
       features: "All features",
@@ -82,49 +85,67 @@ const en = {
 
   home: {
     hero: {
-      titleLine1: "Mobile vibe coding,",
+      titleLine1: "Your AI teammates don't sit at a desk.",
+      titleLine2: "Neither should you.",
+      lead: "Your AI keeps working on your computer while you assign tasks, check progress, and review results from your phone.",
       macCta: "Download for Mac",
-      learnCta: "Learn more",
-      also: "Also on",
+      howCta: "Get the phone app",
+      macNote: "No account needed · Apple silicon and Intel",
+      macOthers: { before: "Also for ", windows: "Windows", between: " and ", linux: "Linux", after: "" },
       phoneLead: "Install it on your computer, then scan a QR code with your phone.",
       phoneNote: "Already have it on your computer?",
       phoneLink: "Get the phone app",
-    },
-
-
-    scenes: {
-      heroLine2: "with your whole project in hand.",
-      heroLead: "AI works on your computer. You assign tasks, check progress, and review results from your phone.",
-      agentsTitle: "Several AIs, working at once.",
-      agents: [["Claude Code", "fixing the sign-in page"], ["Codex", "writing the release notes"], ["Antigravity", "designing two homepages"]],
-      dispatchTitle: "Say it on your phone. Your computer starts working.",
-      phoneLabel: "Your phone",
-      computerLabel: "Your computer",
-      bot: "Engineer",
-      computer: "MacBook",
-      msg: ["Some people can't open the sign-in page, so have", "fix it on", "and tell me when it's done."],
-      steps: ["Looking into it", "Fixed. Updated the task", "Asks you: when should it go live?"],
-      reply: "11 tonight",
-      tasksTitle: "Your work and AI's work, on one list.",
-      tasksAlt: ["A task list on a phone, with people's and AI's tasks sorted by date.", "A chat on a phone: AI says the problem is fixed and asks when to go live. The user replies \"11 tonight\"."],
-      resultsTitle: "Docs, tables, and designs, ready to open.",
-      results: [["Docs", "A doc AI wrote: Summer release notes."], ["Tables", "A table, Most wanted features, with people, status and owner."], ["Canvas", "Two homepage versions side by side on a canvas."]],
-      statement: "The more AI you use, the harder it is to see where the project stands. Work shouldn't be tied to a desk. That pushed us to build Offdesk: chats, tasks, docs, tables, and canvases in one app, on your computer and your phone.",
-      ctaTitle: "Hand off one task on tomorrow's commute.",
       cloudNote: "For teams:",
       cloudLink: "join the Offdesk Cloud waitlist",
-      heroAlt: "A task list on a computer, with the same list on a phone in front of it.",
+      shots: [
+        { name: "tasks-small", label: "Tasks", alt: "The task list on a phone: numbered tasks grouped by today, tomorrow, and this week, owned by colleagues and AI teammates." },
+        { name: "phone-pm", label: "Chat", alt: "A phone chat with the Product PM: the agent asks when to publish the release notes, and the user replies \"Thursday morning\"." },
+        { name: "phone-table", label: "Tables", alt: "A table called Most wanted features open on a phone, sorted by how many people asked, with status and owner." },
+      ],
     },
 
     why: {
       eyebrow: "Why we built Offdesk",
-      title: "More agents make it harder to see where the project stands.",
-      p1: "Claude Code is working on one thing, Codex on another, and you're the one keeping track.",
-      p2: "Work shouldn't be tied to a desk. That pushed us to build Offdesk: AI chats, tasks, docs, tables, and canvases in one app, on your computer and your phone.",
+      title: "The upside of AI is more life, not more hours at a desk.",
+      p1: "AI can handle more real work every month, yet most of us still wait in front of a screen until it finishes.",
+      p2: "Your AI teammates don't need a desk, and you shouldn't be tied to one either. That's what led us to build Offdesk.",
     },
 
-
-
+    can: {
+      eyebrow: "What it can do for you",
+      title: "Hand off work and review what comes back.",
+      lead: "Real screens, sample content.",
+      tabs: [
+        {
+          id: "chat",
+          label: "Hand off",
+          title: "Pick the right AI for the job",
+          caption: "Each AI teammate can run on Claude Code, Codex, or Antigravity, and you can switch models. When it needs a decision, it lists the options and its pick in the chat.",
+          shotAlt: "An Offdesk chat on desktop: the agent finished column selection for CSV export, offers two defaults and recommends one, and the user replies \"All of them\".",
+        },
+        {
+          id: "tasks",
+          label: "Plan tasks",
+          title: "Assign a task straight to AI",
+          caption: "Hand a task to an AI teammate, or @mention it in a comment, and it starts working. It reports progress on the task and hands it back for review. This works on your own computer. Shared team lists need Offdesk Cloud.",
+          shotAlt: "The Offdesk task list on desktop: numbered tasks grouped by today, tomorrow, and this week, owned by colleagues and AI teammates.",
+        },
+        {
+          id: "results",
+          label: "Review",
+          title: "Open docs, tables, and canvases",
+          caption: "Beside the chat on your computer, full screen on your phone. Just say what to change.",
+          shotAlt: "Results open in Offdesk: on a computer, a canvas with two homepage versions side by side; on a phone, the Summer release notes full screen.",
+        },
+        {
+          id: "profile",
+          label: "Set rules",
+          title: "Write a rule once",
+          caption: "Soul, Rules, and Memory live in a profile you can edit. New chats follow it too.",
+          shotAlt: "Offdesk on desktop: the Engineer's profile open beside a chat, listing four rules such as \"Never deploy if tests fail\".",
+        },
+      ],
+    },
 
     download: {
       eyebrow: "Download",
@@ -138,6 +159,10 @@ const en = {
         { name: "Android", detail: "APK file", action: "Download", href: "https://offdesk.so/apk" },
         { name: "Web", detail: "app.offdesk.so", action: "Sign in", href: "https://app.offdesk.so/sign-in" },
       ],
+      closingTitle: "Let your computer keep working. Go enjoy your day.",
+      closingLead: "Install the Mac app, then scan a QR code with your phone.",
+      cloudTitle: "Offdesk Cloud for teams",
+      cloudLead: "A shared task list, and a summary of yesterday at 8 every morning.",
       selfHostSummary: "Host the Hub yourself",
       selfHostLead: "Run the Hub on Linux, a NAS, a Mac mini, or a Windows PC without the desktop app:",
       selfHostCommand: "curl -fsSL https://offdesk.so/install | sh",
