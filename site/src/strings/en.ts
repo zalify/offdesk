@@ -90,7 +90,7 @@ const en = {
       lead: "Your AI keeps working on your computer while you assign tasks, check progress, and review results from your phone.",
       macCta: "Download for Mac",
       howCta: "Get the phone app",
-      macNote: "No account needed · Apple silicon and Intel",
+      macNote: "Open source · Code stays on your computer · No account needed",
       macOthers: { before: "Also for ", windows: "Windows", between: " and ", linux: "Linux", after: "" },
       phoneLead: "Install it on your computer, then scan a QR code with your phone.",
       phoneNote: "Already have it on your computer?",
@@ -118,9 +118,9 @@ const en = {
       tabs: [
         {
           id: "chat",
-          label: "Hand off",
-          title: "Pick the right AI for the job",
-          caption: "Each AI teammate can run on Claude Code, Codex, or Antigravity, and you can switch models. When it needs a decision, it lists the options and its pick in the chat.",
+          label: "Teamwork",
+          title: "Let your AI teammates work together",
+          caption: "Each AI teammate can use a different AI or model. They hand off tasks and ask each other questions inside the same project. Every task is a chat, so you can open it anytime to follow along and keep talking.",
           shotAlt: "An Offdesk chat on desktop: the agent finished column selection for CSV export, offers two defaults and recommends one, and the user replies \"All of them\".",
         },
         {

@@ -91,7 +91,7 @@ const zh: Strings = {
       lead: "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。",
       macCta: "下载 Mac 版",
       howCta: "安装手机 App",
-      macNote: "不用注册账号 · Apple 芯片和 Intel 通用",
+      macNote: "开源 · 代码留在自己电脑上 · 不用注册",
       macOthers: { before: "也有 ", windows: "Windows", between: " 和 ", linux: "Linux", after: " 版" },
       phoneLead: "先在电脑上安装，再用手机扫码连上。",
       phoneNote: "已经在电脑上装好了？",
@@ -119,9 +119,9 @@ const zh: Strings = {
       tabs: [
         {
           id: "chat",
-          label: "派活",
-          title: "派给合适的 AI",
-          caption: "每位 AI 助手可以用 Claude Code、Codex 或 Antigravity，模型也能换。需要你决定时，它会在对话里列出选项并给出推荐方案。",
+          label: "分工合作",
+          title: "让几个 AI 助手一起干活",
+          caption: "每个 AI 助手都能用不同的 AI，在项目里互相派活，不用你来回复制粘贴。每个助手的活都是一条对话，过程随时看得见，点开就能接着聊。",
           shotAlt: "Offdesk 桌面端的对话：AI 做完 CSV 导出选列功能，列出两个默认选项并推荐其中一个，用户回复「全部勾上」。",
         },
         {
