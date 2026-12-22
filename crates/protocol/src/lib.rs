@@ -2506,6 +2506,20 @@ pub struct AgentBrowserInfo {
     /// A JavaScript dialog the page is waiting on. Set by the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<AgentBrowserDialog>,
+    /// The viewport the page is laid out for. Set by the node; absent from
+    /// older nodes, which only know the desktop one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<AgentBrowserView>,
+}
+
+/// How a page is laid out. `Mobile` only ever lasts while a person controls
+/// the browser: agents count on the desktop viewport.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentBrowserView {
+    #[default]
+    Desktop,
+    Mobile,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -2568,6 +2582,10 @@ pub struct AgentBrowserReclaim {
 /// CSS viewport of every agent browser; input coordinates live in it.
 pub const AGENT_BROWSER_VIEWPORT_WIDTH: u32 = 1280;
 pub const AGENT_BROWSER_VIEWPORT_HEIGHT: u32 = 800;
+/// CSS viewport of `AgentBrowserView::Mobile`. It fits inside the desktop one,
+/// so the window never has to grow and input clamping holds for both.
+pub const AGENT_BROWSER_MOBILE_VIEWPORT_WIDTH: u32 = 390;
+pub const AGENT_BROWSER_MOBILE_VIEWPORT_HEIGHT: u32 = 720;
 /// Longest `text` input event accepted.
 pub const AGENT_BROWSER_MAX_INPUT_TEXT: usize = 10_000;
 
@@ -3194,6 +3212,13 @@ pub enum HubToMachine {
     /// The hub (a viewer) has taken the last screencast frame.
     #[serde(rename = "agent_browser_frame_ack")]
     AgentBrowserFrameAck { browser_id: String },
+    /// Lay a page out for this viewport. Older nodes ignore it (and report no
+    /// `view` in their records).
+    #[serde(rename = "agent_browser_set_view")]
+    AgentBrowserSetView {
+        browser_id: String,
+        view: AgentBrowserView,
+    },
     /// A person's mouse / keyboard / text input for an agent browser. Sent
     /// only while a person controls it; the node applies them in order.
     #[serde(rename = "agent_browser_input")]

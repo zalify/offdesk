@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLocalTaskRefStore, createMemoryStorage } from "./localTaskRefs";
 import {
+  absoluteWsUrl,
   assignLocalTaskRefOnHub,
   dispatchHubChatMessage,
   isHubStateSyncEvent,
@@ -484,5 +485,25 @@ describe("resolveTranscriptRefetchInterval", () => {
         hasWaitingRun: false,
       }),
     ).toBe(4_000);
+  });
+});
+
+describe("absoluteWsUrl", () => {
+  it("puts a Hub-served page's relative socket path on the page's origin", () => {
+    expect(absoluteWsUrl("/ws/events?token=t", "http://10.0.0.2:4317/chat")).toBe(
+      "ws://10.0.0.2:4317/ws/events?token=t",
+    );
+    expect(absoluteWsUrl("/ws/events", "https://hub.example.com/")).toBe(
+      "wss://hub.example.com/ws/events",
+    );
+  });
+
+  it("keeps absolute sockets and refuses pages without a web origin", () => {
+    expect(absoluteWsUrl("wss://hub.example.com/ws/events", null)).toBe(
+      "wss://hub.example.com/ws/events",
+    );
+    expect(absoluteWsUrl("/ws/events", null)).toBeNull();
+    expect(absoluteWsUrl("/ws/events", "tauri://localhost/")).toBeNull();
+    expect(absoluteWsUrl("", "https://hub.example.com/")).toBeNull();
   });
 });

@@ -1,10 +1,11 @@
-import React from "react";
+import React, { useState } from "react";
 import type { AgentBrowserInfo, TerminalInfo } from "@offdesk/shared";
 import {
   Globe,
   Lock,
   Maximize2,
   Minimize2,
+  PictureInPicture2,
   Plus,
   X,
 } from "lucide-react";
@@ -27,7 +28,9 @@ import {
 } from "@/lib/agentBrowserOverlay";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useVisualViewport } from "@/lib/hooks";
 import { useAgentBrowserTabs } from "@/lib/useAgentBrowserTabs";
+import { useIsPhone } from "@/lib/useIsPhone";
 import { AgentBrowserPane } from "./AgentBrowserPane.web";
 
 export interface AgentBrowserOverlayProps {
@@ -65,6 +68,14 @@ export function AgentBrowserOverlay({
 }: AgentBrowserOverlayProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const isPhone = useIsPhone();
+  const [fullscreen, setFullscreen] = useState(false);
+  // iOS lays the soft keyboard over the page: keep the window above it.
+  const viewport = useVisualViewport();
+  const covered =
+    isPhone && viewport && viewport.scale === 1
+      ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+      : 0;
 
   const {
     selectedBrowserId,
@@ -157,13 +168,21 @@ export function AgentBrowserOverlay({
       showCloseButton={false}
       aria-label={isZh ? "智能体实时浏览器" : "Live Agent Browser"}
       data-testid="agent-browser-overlay"
-      className="flex h-[88vh] w-[94vw] max-w-[1280px] flex-col overflow-hidden p-0 sm:max-w-[1280px]"
+      fullscreen={fullscreen}
+      style={
+        covered > 0 && viewport
+          ? fullscreen
+            ? { top: viewport.offsetTop, bottom: covered }
+            : { marginBottom: covered, maxHeight: viewport.height }
+          : undefined
+      }
+      className="flex h-[88dvh] w-[94vw] max-w-[1280px] flex-col overflow-hidden p-0 max-sm:w-full sm:max-w-[1280px]"
     >
       {/* Top window chrome & tab strip */}
       <div className="flex shrink-0 items-center gap-2 border-b border-border-outline bg-background-secondary px-3 py-2">
         <div className="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-foreground-secondary">
           <Globe size={14} strokeWidth={1.85} className="text-brand" />
-          <span>{isZh ? "实时浏览器" : "Browser"}</span>
+          <span className="max-sm:sr-only">{isZh ? "实时浏览器" : "Browser"}</span>
           {machineName ? (
             <Badge variant="neutral" size="sm" className="hidden sm:inline-flex">
               {machineName}
@@ -242,7 +261,35 @@ export function AgentBrowserOverlay({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {selected ? (
+          <IconButton
+            variant="ghost"
+            size="icon-xs"
+            data-testid="agent-browser-fullscreen"
+            aria-pressed={fullscreen}
+            aria-label={
+              fullscreen
+                ? isZh
+                  ? "退出全屏"
+                  : "Exit full screen"
+                : isZh
+                  ? "全屏"
+                  : "Full screen"
+            }
+            title={
+              fullscreen
+                ? isZh
+                  ? "退出全屏"
+                  : "Exit full screen"
+                : isZh
+                  ? "全屏"
+                  : "Full screen"
+            }
+            onClick={() => setFullscreen((on) => !on)}
+          >
+            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </IconButton>
+          {/* A phone has no room for the mini window beside anything else */}
+          {selected && !isPhone ? (
             <IconButton
               variant="ghost"
               size="icon-xs"
@@ -251,7 +298,7 @@ export function AgentBrowserOverlay({
               title={isZh ? "最小化为右下角小窗" : "Minimize to mini window"}
               onClick={onMinimize}
             >
-              <Minimize2 size={14} />
+              <PictureInPicture2 size={14} />
             </IconButton>
           ) : null}
           <IconButton

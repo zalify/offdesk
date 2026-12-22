@@ -22,12 +22,13 @@ import {
   parseFrameMeta,
   type AgentBrowserFrameMeta,
 } from "@/lib/agentBrowserInput";
+import { changeAgentBrowserControl } from "@/lib/agentBrowserControl";
 import { getPersistentDeviceId } from "@/lib/deviceId";
 import { openSocket } from "@/lib/secureTransport";
 import { createTerminalReconnectController } from "@/lib/terminalReconnect";
 
-// The agent browser's viewport is fixed at 1280x800 on the node; the stream
-// is only ever downscaled to the view.
+// The agent browser's viewport is 1280x800 on the node, or 390x720 while a
+// person has the phone page; the stream is only ever downscaled to the view.
 export const MAX_STREAM_WIDTH = 1280;
 export const MAX_STREAM_HEIGHT = 800;
 const MIN_STREAM_SIZE = 200;
@@ -300,10 +301,7 @@ export function useAgentBrowserStream({
       setControlBusy(true);
       setError(null);
       try {
-        await controlAgentBrowser(machineId, browserId, {
-          action,
-          device_id: deviceId,
-        });
+        await changeAgentBrowserControl(machineId, browserId, deviceId, action);
       } catch (e) {
         setError(
           `Could not ${action === "take" ? "take over" : "hand back"}: ${e instanceof Error ? e.message : String(e)}`,

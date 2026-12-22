@@ -103,60 +103,31 @@ backdrop. The terminals underneath stay mounted and keep their connections.
 
 ### On the phone
 
-The mobile web UI (and the Android app, which wraps it) puts a **Browser** (globe)
-button in the title bar, next to **New terminal**, whenever the active machine is
-online. Like the desktop button it shows how many browser tabs the machine has and
-a warning dot while an agent is waiting for a person. Browsers are not in the
-session switcher, its chips, the swipe gestures or the long-press sheet.
+The phone shows the same overlay as the desktop, as a sheet from the bottom:
 
-Tapping it opens a full-screen surface over the terminal area (terminals stay
-mounted and connected underneath; tap the button again to close it):
-
-- **Top row.** A back button (returns to the terminal), a horizontally scrolling
-  tab strip with the same tabs as the desktop (page title or host, the opener
-  terminal's name, a `[private]` marker, a dot when the agent needs you, a "you" chip while this device controls it, an **x** that
-  closes that browser and hands control back first) and a **+**. The last tab you
-  looked at on a machine is remembered while the page stays open; the surface
-  lands on a tab with the same order as the desktop: asking for help, opened by
-  the focused terminal, last looked at, first.
-- **New tab.** **+** shows an address field with the same rules as the desktop
-  (bare hosts get `https://`, `localhost` and IPv4 get `http://`); the new tab is
-  selected once the browser exists. With no tabs the field is shown with the
-  empty state "No browser tabs on this machine".
-- **Body.** The selected tab: page title, who is in control, **Take over** /
-  **Hand back**, the connection state, the handoff banner and the notice that
-  the agent took control back. Closing a tab is done from the strip only.
-- **Handoffs.** A handoff also shows in the bar of sessions needing attention at
-  the top of the phone UI with its reason; tapping it opens the surface on that
-  tab. While the surface is closed, a new handoff also raises the same toast as
-  on the desktop, and so does the agent taking control back from this phone (both
-  name the opener terminal when it is known).
-- The phone app has no back-gesture mapping for its sheets, so the Android back
-  button does not close the surface; use the back button in its top row.
-
-- **Zoom** is local, a view aid that is never sent to the page. The page is
-  1280x800, so on a phone it is small: pinch to zoom 1x to 3x around your
-  fingers and drag with two fingers to pan. Double-tap toggles 1x and 2.5x at
-  the tap point while you are *not* in control (one finger also pans a zoomed
-  view then); a chip in the corner resets it.
-- **While you are in control** one finger is the mouse: a tap is a left click,
-  a one-finger drag scrolls the page (it follows your finger, like native
-  scrolling), and holding still for about half a second is a right click. Two
-  fingers are always zoom and pan and never reach the page.
-- **Keyboard.** The keyboard button in the bar under the page opens the soft
-  keyboard. Typed text and committed IME text are sent as text (a composition is
-  sent once, when you commit it), and the bar has Esc, Tab, arrows, Backspace
-  and Enter keys.
-- **Back, forward, reload.** While you are in control, the bar under the page
-  starts with back, forward and reload (stop while the page loads), dimmed when
-  there is nowhere to go. A thin bar runs along the top of the page while it
-  loads. The phone has no address field; open a page with **+**.
-- **Dialogs and new windows** work as on the desktop: a page's dialog is shown
-  over it (answered by the device in control), and a window the page opens
-  becomes a tab, comes to the front, and hands you back to its opener when it
-  closes itself.
-- The stream is sized to the view (times the device pixel ratio, at most
-  1280x800) at JPEG quality 50.
+- **Opening it.** While a machine has browser tabs, a "Live browser (n)" button
+  sits in a row of its own on top of the bottom dock, so it covers none of the
+  dock's tabs (on a foldable it is an icon in the side rail); it says "Browser needs you" while an agent is waiting. It goes
+  away with the dock (soft keyboard open, a full-screen document). A chat's
+  header has the globe button too.
+- **Full screen.** The button beside the **x** fills the screen and back, on the
+  desktop as well. There is no mini window on a phone; the **x** goes back to
+  the button on the dock.
+- **Phone or desktop page.** Taking over from a phone lays the page out in a
+  390x720 viewport, so responsive sites show their phone layout. **Phone /
+  Desktop** in the toolbar switches while you are in control, and the choice
+  holds for later take-overs until the app is reloaded. Only the viewport
+  changes: the user agent stays, because sign-ins and passed bot checks can be
+  tied to it, so a site that decides by user agent alone keeps its desktop page.
+  Watching never changes the page, and handing back (or Auto-release, or the
+  agent taking control back) restores 1280x800 before the agent's next command.
+  The switch is missing when the machine runs an older node.
+- **One finger is the mouse** while you are in control: a tap clicks, a swipe
+  that starts up or down scrolls, and one that starts sideways, or after holding
+  still for half a second, drags (sliders, captcha puzzles).
+- **Keyboard.** The keyboard button in the toolbar opens the soft keyboard, so
+  that a tap on the page does not cover half of it. While it is open, a bar has
+  Tab, left, right, Delete and Enter.
 
 ## Commands
 
@@ -327,7 +298,8 @@ polling.
 ### Hub API
 
 - `POST /api/machines/{machine}/agent-browser/{browser}/control`, body
-  `{"action": "take" | "release", "device_id": "..."}` (`device_id` required for
+  `{"action": "take" | "release", "device_id": "...", "view": "desktop" | "mobile"}`
+  (`view` is for `take`, default `desktop`; take again to switch; `device_id` required for
   `take`). `release` also clears a pending handoff. Returns the browser record.
 - `POST /api/machines/{machine}/agent-browser/{browser}/handoff`, body
   `{"reason": "..."}` (1 to 500 characters). Returns the browser record.
@@ -364,7 +336,8 @@ control) is dropped silently. Upstream JSON:
 {"type":"input","event":{"kind":"dialog","accept":true,"prompt_text":"only for a prompt"}}
 ```
 
-Coordinates are CSS pixels in the fixed 1280x800 viewport and are clamped to it;
+Coordinates are CSS pixels in the page's viewport (1280x800, or 390x720 while a
+person has the phone page) and are clamped to 1280x800;
 `modifiers` is the CDP bitmask (Alt 1, Ctrl 2, Meta 4, Shift 8); `text` events
 are at most 10000 characters. The node applies each browser's input in order
 on its own task, so it is never held up by screencast frames; a backlog of

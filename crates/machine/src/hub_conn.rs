@@ -1504,6 +1504,9 @@ async fn handle_hub_message(
         HubToMachine::AgentBrowserInput { browser_id, event } => {
             agent_browser.input(&browser_id, event);
         }
+        HubToMachine::AgentBrowserSetView { browser_id, view } => {
+            agent_browser.set_view(&browser_id, view);
+        }
         HubToMachine::AgentBrowserFrameAck { browser_id } => {
             agent_browser.frame_ack(&browser_id);
         }

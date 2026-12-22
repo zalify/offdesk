@@ -122,9 +122,14 @@ describe("events", () => {
       button: "middle",
     });
     expect(mouseEvent("move", point, { ...noMods, button: 0, buttons: 1, detail: 3 })).toMatchObject({
-      button: "none",
+      // Chromium only drags when the move names the held button.
+      button: "left",
       buttons: 1,
       click_count: 0,
+    });
+    expect(mouseEvent("move", point, { ...noMods, button: -1, buttons: 0, detail: 0 })).toMatchObject({
+      button: "none",
+      buttons: 0,
     });
   });
 

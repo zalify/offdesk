@@ -233,7 +233,12 @@ export interface AgentBrowserInfo {
   nav?: AgentBrowserNav
   /** A JavaScript dialog the page is waiting on. */
   dialog?: AgentBrowserDialog
+  /** The viewport the page is laid out for; absent from older nodes, which cannot change it. */
+  view?: AgentBrowserView
 }
+
+/** `mobile` lasts only while a person controls the browser. */
+export type AgentBrowserView = 'desktop' | 'mobile'
 
 export type AgentBrowserController = 'agent' | 'human'
 
@@ -271,6 +276,8 @@ export interface AgentBrowserControlRequest {
   action: 'take' | 'release'
   /** Required for `take`: the viewer's device id (same one as the viewer WebSocket's `device_id` query). */
   device_id?: string
+  /** `take` only: the viewport to use while in control (default desktop). Take again to switch. */
+  view?: AgentBrowserView
 }
 
 /**

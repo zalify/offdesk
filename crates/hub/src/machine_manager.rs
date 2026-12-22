@@ -19,7 +19,7 @@ pub use bot_hibernation::{
 };
 use offdesk_protocol::{
     AgentBrowserController, AgentBrowserHandoff, AgentBrowserInfo, AgentBrowserInputEvent,
-    AgentBrowserReclaim, AgentSessionInfo, MouseAction, BrowserEvent, BrowserEventEnvelope, BrowserStateSnapshot,
+    AgentBrowserReclaim, AgentBrowserView, AgentSessionInfo, MouseAction, BrowserEvent, BrowserEventEnvelope, BrowserStateSnapshot,
     ControlLeaseSnapshot, DirEntry, DraftInfo, HubToMachine, MachineInfo, MachineStatsSnapshot, MachineToHub,
     SpaceInfo, TerminalInfo, TerminalOpener, TodoInfo, WorkspaceGroupInfo, WorkspaceLayoutInfo,
     WorkspaceLayoutNode,
@@ -289,7 +289,10 @@ pub enum FsReadFailure {
 pub enum ControlChange {
     Take {
         device_id: String,
+        /// The viewport the person wants while in control.
+        view: AgentBrowserView,
     },
+    /// Also puts the page back in the desktop viewport.
     Release,
     /// The agent asks a person for help.
     Handoff {
@@ -2030,6 +2033,14 @@ impl MachineManager {
             }
             (conn.user_id.clone(), previous.is_some())
         };
+        // The phone viewport is a person's. Left over (the hub restarted, or a
+        // take and a release crossed), it would skew the agent's coordinates.
+        if browser.controller == AgentBrowserController::Agent
+            && browser.view == Some(AgentBrowserView::Mobile)
+        {
+            self.set_agent_browser_view(machine_id, &browser.id, AgentBrowserView::Desktop)
+                .await;
+        }
         self.send_event(
             user_id,
             if was_known {
@@ -2139,6 +2150,20 @@ impl MachineManager {
         }
     }
 
+    /// Ask the node to lay the page out for `view`.
+    async fn set_agent_browser_view(
+        &self,
+        machine_id: &str,
+        browser_id: &str,
+        view: AgentBrowserView,
+    ) {
+        let msg = HubToMachine::AgentBrowserSetView {
+            browser_id: browser_id.to_string(),
+            view,
+        };
+        let _ = self.send_to_machine(machine_id, msg).await;
+    }
+
     /// Apply a control change and tell the UIs. `None` when the browser is
     /// unknown. Taking is last-writer-wins between devices.
     pub async fn change_agent_browser_control(
@@ -2221,6 +2246,10 @@ impl MachineManager {
             }
             (user_id, browser.clone(), *browser != before)
         };
+        if info.view.is_some() {
+            self.set_agent_browser_view(machine_id, browser_id, AgentBrowserView::Desktop)
+                .await;
+        }
         if changed {
             self.send_event(
                 user_id,
@@ -2319,6 +2348,11 @@ impl MachineManager {
         change: ControlChange,
     ) -> Option<AgentBrowserInfo> {
         let now = now_ms();
+        let view = match &change {
+            ControlChange::Take { view, .. } => Some(*view),
+            ControlChange::Release => Some(AgentBrowserView::Desktop),
+            ControlChange::Handoff { .. } => None,
+        };
         let (user_id, info, changed) = {
             let mut machines = self.machines.lock().await;
             let conn = machines.get_mut(machine_id)?;
@@ -2326,7 +2360,7 @@ impl MachineManager {
             let browser = conn.agent_browsers.get_mut(browser_id)?;
             let before = browser.clone();
             match change {
-                ControlChange::Take { device_id } => {
+                ControlChange::Take { device_id, .. } => {
                     let same = browser.controller == AgentBrowserController::Human
                         && browser.controller_device_id.as_deref() == Some(device_id.as_str());
                     browser.controller = AgentBrowserController::Human;
@@ -2353,6 +2387,12 @@ impl MachineManager {
             }
             (user_id, browser.clone(), *browser != before)
         };
+        // Before the event, so an agent told that control is back finds the
+        // desktop viewport. Nodes that report no `view` cannot change it.
+        if let (Some(view), true) = (view, info.view.is_some()) {
+            self.set_agent_browser_view(machine_id, browser_id, view)
+                .await;
+        }
         if changed {
             self.send_event(
                 user_id,
@@ -8207,7 +8247,10 @@ mod tests {
             .change_agent_browser_control(
                 "machine-a",
                 "main-a",
-                ControlChange::Take { device_id: "dev-1".into() },
+                ControlChange::Take {
+                    device_id: "dev-1".into(),
+                    view: AgentBrowserView::Desktop,
+                },
             )
             .await
             .unwrap();
@@ -8308,7 +8351,81 @@ mod tests {
     fn take(device: &str) -> ControlChange {
         ControlChange::Take {
             device_id: device.to_string(),
+            view: AgentBrowserView::Desktop,
         }
+    }
+
+    fn sent_views(rx: &mut tokio::sync::mpsc::Receiver<HubToMachine>) -> Vec<AgentBrowserView> {
+        let mut views = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let HubToMachine::AgentBrowserSetView { browser_id, view } = msg {
+                assert_eq!(browser_id, "b1");
+                views.push(view);
+            }
+        }
+        views
+    }
+
+    async fn report_view(manager: &Arc<MachineManager>, view: AgentBrowserView) {
+        let mut info = browser("b1", "about:blank");
+        info.view = Some(view);
+        manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::AgentBrowserUpdated { browser: info },
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn the_phone_viewport_lasts_only_while_a_person_is_in_control() {
+        use AgentBrowserView::{Desktop, Mobile};
+        let (manager, mut rx) = manager_with_browser().await;
+        let take_mobile = || ControlChange::Take {
+            device_id: "phone".to_string(),
+            view: Mobile,
+        };
+        let change = |c| manager.change_agent_browser_control("machine-a", "b1", c);
+
+        // A node that reports no view is never asked to change it.
+        change(take_mobile()).await.unwrap();
+        change(ControlChange::Release).await.unwrap();
+        assert!(sent_views(&mut rx).is_empty());
+
+        report_view(&manager, Desktop).await;
+        change(take_mobile()).await.unwrap();
+        report_view(&manager, Mobile).await;
+        assert_eq!(sent_views(&mut rx), [Mobile]);
+        // Switching back and forth keeps control and its start time.
+        let since = manager
+            .agent_browser_info("machine-a", "b1")
+            .await
+            .unwrap()
+            .controller_since;
+        let info = change(ControlChange::Take {
+            device_id: "phone".to_string(),
+            view: Desktop,
+        })
+        .await
+        .unwrap();
+        assert_eq!(info.controller_since, since);
+        change(take_mobile()).await.unwrap();
+        assert_eq!(sent_views(&mut rx), [Desktop, Mobile]);
+
+        change(ControlChange::Release).await.unwrap();
+        assert_eq!(sent_views(&mut rx), [Desktop]);
+
+        change(take_mobile()).await.unwrap();
+        manager
+            .reclaim_agent_browser_control("machine-a", "b1", "done".to_string(), true)
+            .await
+            .unwrap();
+        assert_eq!(sent_views(&mut rx), [Mobile, Desktop]);
+
+        // A phone viewport reported while the agent drives is put right.
+        report_view(&manager, Desktop).await;
+        report_view(&manager, Mobile).await;
+        assert_eq!(sent_views(&mut rx), [Desktop]);
     }
 
     #[tokio::test]
@@ -8976,6 +9093,7 @@ mod tests {
     fn grace_take(device: &str) -> ControlChange {
         ControlChange::Take {
             device_id: device.to_string(),
+            view: AgentBrowserView::Desktop,
         }
     }
 

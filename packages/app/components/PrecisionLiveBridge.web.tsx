@@ -86,7 +86,7 @@ import {
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
 import { CheckCircle2, Globe } from "lucide-react";
-import { Button, NoticeBanner, StatusDot } from "@/components/odk-ui";
+import { Button, IconButton, NoticeBanner, StatusDot } from "@/components/odk-ui";
 import {
   browserNeedsPerson,
   findNewHandoffs,
@@ -95,6 +95,7 @@ import {
 } from "@/lib/agentBrowserOverlay";
 import { upsertAgentBrowser } from "@/lib/bootstrapState";
 import { AgentBrowserOverlay } from "./AgentBrowserOverlay.web";
+import { useFormFactor } from "@/lib/useIsPhone";
 import {
   cleanConversationTitle,
   resolveConversationAgent,
@@ -705,6 +706,7 @@ export function PrecisionLiveBridge({
     [resolvedMachines],
   );
 
+  const formFactor = useFormFactor();
   // Live Agent Browser overlay state (shared across Chat, Agents, Tasks, Artifacts & Computer)
   const allAgentBrowsers = useMemo<AgentBrowserInfo[]>(
     () => hubSnapshot?.agent_browsers ?? [],
@@ -800,6 +802,43 @@ export function PrecisionLiveBridge({
     [activeBrowserOverlayMachineId, allAgentBrowsers],
   );
   const browserOverlayDeviceId = getDeviceId() || null;
+  const showBrowserPill =
+    allAgentBrowsers.length > 0 && browserOverlayMode === "closed";
+  const browserPillLabel = anyBrowserNeedsPerson
+    ? isZh
+      ? "浏览器等你操作"
+      : "Browser needs you"
+    : isZh
+      ? `实时浏览器 (${allAgentBrowsers.length})`
+      : `Live browser (${allAgentBrowsers.length})`;
+  const browserPill = !showBrowserPill ? null : formFactor === "foldable" ? (
+    // The side rail has room for an icon only.
+    <IconButton
+      variant={anyBrowserNeedsPerson ? "primary" : "outline"}
+      size="icon"
+      data-testid="precision-browser-floating-pill"
+      aria-label={browserPillLabel}
+      title={browserPillLabel}
+      onClick={() => openAgentBrowserOverlay()}
+    >
+      <Globe size={16} strokeWidth={1.9} />
+    </IconButton>
+  ) : (
+    <Button
+      variant={anyBrowserNeedsPerson ? "primary" : "outline"}
+      size="sm"
+      data-testid="precision-browser-floating-pill"
+      onClick={() => openAgentBrowserOverlay()}
+      className={cn(
+        "gap-2 rounded-full shadow-lg/5 backdrop-blur",
+        !anyBrowserNeedsPerson && "bg-surface/95",
+      )}
+    >
+      <Globe size={14} strokeWidth={1.9} />
+      <span>{browserPillLabel}</span>
+      <StatusDot tone={anyBrowserNeedsPerson ? "err" : "online"} size="xs" />
+    </Button>
+  );
   const effectiveHubConnected =
     Boolean(hubSnapshot) || hubChat.hubStatus.connected;
 
@@ -3524,6 +3563,7 @@ export function PrecisionLiveBridge({
   return (
     <>
       <PrecisionWorkbench
+        phoneDockAccessory={browserPill}
         cloudSignedIn={cloudSignedIn}
         hubConnected={hubConnected}
         hubLoading={hubHydrating}
@@ -3746,34 +3786,8 @@ export function PrecisionLiveBridge({
           await handleSwitchThreadRuntime(switchRuntimeThread, options);
         }}
       />
-      {allAgentBrowsers.length > 0 && browserOverlayMode === "closed" ? (
-        <div className="fixed bottom-4 right-4 z-40">
-          <Button
-            variant={anyBrowserNeedsPerson ? "primary" : "outline"}
-            size="sm"
-            data-testid="precision-browser-floating-pill"
-            onClick={() => openAgentBrowserOverlay()}
-            className={cn(
-              "gap-2 rounded-full shadow-lg backdrop-blur",
-              !anyBrowserNeedsPerson && "bg-surface/95",
-            )}
-          >
-            <Globe size={14} strokeWidth={1.9} />
-            <span>
-              {anyBrowserNeedsPerson
-                ? isZh
-                  ? "浏览器等你操作"
-                  : "Browser needs you"
-                : isZh
-                  ? `实时浏览器 (${allAgentBrowsers.length})`
-                  : `Live browser (${allAgentBrowsers.length})`}
-            </span>
-            <StatusDot
-              tone={anyBrowserNeedsPerson ? "err" : "online"}
-              size="xs"
-            />
-          </Button>
-        </div>
+      {browserPill && formFactor === "desktop" ? (
+        <div className="fixed bottom-4 right-4 z-40">{browserPill}</div>
       ) : null}
 
       {activeBrowserOverlayMachineId ? (

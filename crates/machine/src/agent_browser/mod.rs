@@ -20,7 +20,7 @@ use bytes::Bytes;
 use cdp::CdpClient;
 use offdesk_protocol::{
     AgentBrowserCommand, AgentBrowserDialog, AgentBrowserDialogKind, AgentBrowserInfo,
-    AgentBrowserInputEvent, AgentBrowserNav, NavAction, UploadFile,
+    AgentBrowserInputEvent, AgentBrowserNav, AgentBrowserView, NavAction, UploadFile,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -149,6 +149,8 @@ struct PageState {
     title: String,
     nav: AgentBrowserNav,
     dialog: Option<AgentBrowserDialog>,
+    /// The viewport applied to the page.
+    view: AgentBrowserView,
 }
 
 struct Tab {
@@ -186,6 +188,10 @@ struct Tab {
     /// Where the agent's last click left the mouse, so the next one travels
     /// from there; `None` until the first click.
     mouse: Mutex<Option<(f64, f64)>>,
+    /// The viewport the hub last asked for; `settle_view` applies it.
+    wanted_view: Mutex<AgentBrowserView>,
+    /// Serializes viewport changes.
+    view_gate: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -317,6 +323,20 @@ impl AgentBrowserManager {
                 let _ = tab.input.send(event);
             }
         }
+    }
+
+    /// Lay a tab's page out for `view`. Call in the hub's order: the last one
+    /// wins. The change itself runs on its own.
+    pub fn set_view(&self, browser_id: &str, view: AgentBrowserView) {
+        let Some(tab) = self.tabs.get(browser_id) else {
+            return;
+        };
+        *tab.wanted_view.lock().unwrap() = view;
+        tokio::spawn(async move {
+            if let Err(error) = tab.settle_view().await {
+                tracing::warn!(browser = %tab.id, "agent browser viewport: {error}");
+            }
+        });
     }
 
     /// The hub connection is gone, so nobody is watching.
@@ -821,6 +841,8 @@ impl AgentBrowserManager {
     async fn page_tab(&self, browser_id: &str) -> Result<Arc<Tab>, String> {
         let tab = self.tab(browser_id).await?;
         tab.check_no_dialog()?;
+        // A command right after a hand back must not see the phone viewport.
+        tab.settle_view().await?;
         Ok(tab)
     }
 }
@@ -873,6 +895,29 @@ async fn probe_webgl(client: &CdpClient, new_window: bool) -> Result<Option<Stri
         return Ok(None);
     }
     Ok(result["result"]["value"].as_str().map(str::to_string))
+}
+
+/// The device metrics of a viewport. The phone one is a narrow window of the
+/// same browser: responsive pages switch to their phone layout, while the user
+/// agent and `mobile` stay as they are, because a login or a passed bot check
+/// can be tied to them and must survive handing back. The scale stays 1:
+/// Chromium's screencast sends CSS-sized frames whatever it is.
+fn view_metrics(view: AgentBrowserView) -> Value {
+    let (width, height) = match view {
+        AgentBrowserView::Desktop => (VIEWPORT_WIDTH, VIEWPORT_HEIGHT),
+        AgentBrowserView::Mobile => (
+            offdesk_protocol::AGENT_BROWSER_MOBILE_VIEWPORT_WIDTH,
+            offdesk_protocol::AGENT_BROWSER_MOBILE_VIEWPORT_HEIGHT,
+        ),
+    };
+    json!({
+        "width": width,
+        "height": height,
+        "deviceScaleFactor": 1,
+        "mobile": false,
+        "screenWidth": SCREEN_WIDTH,
+        "screenHeight": SCREEN_HEIGHT,
+    })
 }
 
 /// Best effort: make the window's content area exactly the viewport size.
@@ -1281,6 +1326,15 @@ impl Tab {
         for method in ["Page.enable", "DOM.enable", "Network.enable"] {
             client.call(Some(&session_id), method, json!({})).await?;
         }
+        // A tab nobody has focused passes a key its page did not take up to the
+        // browser window, and never answers another wheel event after that.
+        let _ = client
+            .call(
+                Some(&session_id),
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": true}),
+            )
+            .await;
         // Out-of-process iframes arrive as child sessions (see `frames`).
         let _ = client
             .call(
@@ -1297,14 +1351,7 @@ impl Tab {
             .call(
                 Some(&session_id),
                 "Emulation.setDeviceMetricsOverride",
-                json!({
-                    "width": VIEWPORT_WIDTH,
-                    "height": VIEWPORT_HEIGHT,
-                    "deviceScaleFactor": 1,
-                    "mobile": false,
-                    "screenWidth": SCREEN_WIDTH,
-                    "screenHeight": SCREEN_HEIGHT,
-                }),
+                view_metrics(AgentBrowserView::Desktop),
             )
             .await?;
         let input = input::spawn(client.clone(), session_id.clone());
@@ -1328,6 +1375,8 @@ impl Tab {
             cast_gate: tokio::sync::Mutex::new(0),
             input,
             mouse: Mutex::new(None),
+            wanted_view: Mutex::new(AgentBrowserView::Desktop),
+            view_gate: tokio::sync::Mutex::new(()),
         };
         // A popup may already have history, a load running or a dialog up.
         tab.refresh_nav().await;
@@ -1346,6 +1395,7 @@ impl Tab {
             private: self.context_id.is_some(),
             nav: Some(page.nav),
             dialog: page.dialog.clone(),
+            view: Some(page.view),
             ..Default::default()
         }
     }
@@ -1384,6 +1434,19 @@ impl Tab {
         let _ = self
             .events
             .send(AgentBrowserEvent::Updated(self.record(&page)));
+    }
+
+    /// Apply the viewport last asked for, if the page is not in it yet.
+    async fn settle_view(&self) -> Result<(), String> {
+        let _gate = self.view_gate.lock().await;
+        let wanted = *self.wanted_view.lock().unwrap();
+        if self.page.lock().unwrap().view == wanted {
+            return Ok(());
+        }
+        self.call("Emulation.setDeviceMetricsOverride", view_metrics(wanted))
+            .await?;
+        self.update(|page| page.view = wanted);
+        Ok(())
     }
 
     /// Re-read url/title and report them if they changed.
@@ -3671,6 +3734,102 @@ mod tests {
             .contains(&ctx1));
         assert_eq!(cookies(&mgr, &p1).await, "p=1");
 
+        mgr.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Backspace nothing on the page takes used to leave the tab's scrolling
+    /// stuck until it was closed.
+    #[tokio::test]
+    #[ignore]
+    async fn a_key_nothing_takes_does_not_stop_scrolling() {
+        if std::env::var("OFFDESK_CHROMIUM").is_err() {
+            eprintln!("OFFDESK_CHROMIUM not set; skipping");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("offdesk-agent-browser-{}", uuid::Uuid::new_v4()));
+        let mgr = AgentBrowserManager::with_dir(dir.clone());
+        let info = mgr
+            .execute(AgentBrowserCommand::Open {
+                url: Some("data:text/html,<body style='height:4000px'>Long</body>".to_string()),
+                opener_terminal_id: None,
+                private: false,
+            })
+            .await
+            .unwrap();
+        let id = info["id"].as_str().unwrap().to_string();
+        let tab = mgr.tabs.get(&id).unwrap();
+        let send = |event: Value| mgr.input(&id, serde_json::from_value(event).unwrap());
+        for action in ["down", "up"] {
+            send(json!({"kind": "key", "action": action, "key": "Backspace", "code": "Backspace"}));
+        }
+        send(json!({"kind": "wheel", "x": 200.0, "y": 400.0, "delta_x": 0.0, "delta_y": 300.0}));
+        let mut scrolled = json!(0);
+        for _ in 0..15 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            scrolled = tab.evaluate("Math.round(scrollY)").await.unwrap();
+            if scrolled == 300 {
+                break;
+            }
+        }
+        assert_eq!(scrolled, 300);
+        mgr.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The phone viewport lays a page out narrow and hands back the desktop
+    /// one before an agent's next command, whatever the order they arrive in.
+    #[tokio::test]
+    #[ignore]
+    async fn a_page_switches_to_the_phone_viewport_and_back() {
+        if std::env::var("OFFDESK_CHROMIUM").is_err() {
+            eprintln!("OFFDESK_CHROMIUM not set; skipping");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("offdesk-agent-browser-{}", uuid::Uuid::new_v4()));
+        let mgr = AgentBrowserManager::with_dir(dir.clone());
+        let info = mgr
+            .execute(AgentBrowserCommand::Open {
+                url: Some("data:text/html,<title>View</title>".to_string()),
+                opener_terminal_id: None,
+                private: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(info["view"], "desktop");
+        let id = info["id"].as_str().unwrap().to_string();
+        let tab = mgr.tabs.get(&id).unwrap();
+        const PAGE: &str = "[innerWidth, innerHeight, devicePixelRatio, navigator.userAgent].join('|')";
+        let desktop = tab.evaluate(PAGE).await.unwrap();
+        let agent = desktop.as_str().unwrap().rsplit('|').next().unwrap().to_string();
+        assert!(desktop.as_str().unwrap().starts_with("1280|800|1|"), "{desktop}");
+
+        let mut events = mgr.subscribe();
+        mgr.set_view(&id, AgentBrowserView::Mobile);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let AgentBrowserEvent::Updated(info) = events.recv().await.unwrap() {
+                    if info.view == Some(AgentBrowserView::Mobile) {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the phone viewport is reported");
+        // The user agent stays: sign-ins can be tied to it.
+        assert_eq!(tab.evaluate(PAGE).await.unwrap(), format!("390|720|1|{agent}"));
+
+        // No waiting: the command itself has to see the desktop page.
+        mgr.set_view(&id, AgentBrowserView::Desktop);
+        mgr.execute(AgentBrowserCommand::Snapshot {
+            browser_id: id.clone(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(tab.evaluate(PAGE).await.unwrap(), desktop);
         mgr.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
