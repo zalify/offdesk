@@ -85,6 +85,7 @@ import {
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
+import { isTaskImageFile, taskUploadErrorMessage } from "@/lib/taskAttachments";
 import { CheckCircle2, Globe } from "lucide-react";
 import { Button, IconButton, NoticeBanner, StatusDot } from "@/components/odk-ui";
 import {
@@ -1461,7 +1462,24 @@ export function PrecisionLiveBridge({
 
       focusTask(createdTaskId, input.projectGroup);
 
+      // Videos and files go straight onto the task; the local PM AI reads screenshots only
+      const uploadToTask = (files: readonly File[], taskId: string) => {
+        if (!isCloud) return;
+        for (const file of files) {
+          void cloudWorkspace.uploadAttachment(taskId, file).catch((err) => {
+            showNotice(taskUploadErrorMessage(file.name, err, isZh), {
+              tone: "error",
+            });
+          });
+        }
+      };
+      const aiImages = attachments.filter(isTaskImageFile);
+
       if (input.aiEnrich) {
+        uploadToTask(
+          attachments.filter((file) => !isTaskImageFile(file)),
+          createdTaskId,
+        );
         const pmBotId = getCachedTaskAiSettings().pmBotId;
         const pmBot = pmBotId
           ? hubBots.find((b) => b.id === pmBotId) ?? null
@@ -1493,7 +1511,7 @@ export function PrecisionLiveBridge({
           taskId: taskIdForClosure,
           originalTitle: input.title,
           originalNotes: input.notes ?? "",
-          attachments,
+          attachments: aiImages,
           machineId: targetMachineId,
           cwd: targetCwd,
           spaceName: activeUnifiedSpace?.name ?? input.projectGroup,
@@ -1549,15 +1567,8 @@ export function PrecisionLiveBridge({
             }
           },
         });
-      } else if (attachments.length > 0 && isCloud) {
-        const taskIdForClosure = createdTaskId;
-        void Promise.all(
-          attachments.map((file) =>
-            cloudWorkspace
-              .uploadAttachment(taskIdForClosure, file)
-              .catch(() => {}),
-          ),
-        );
+      } else {
+        uploadToTask(attachments, createdTaskId);
       }
 
       return createdTaskId;
@@ -1570,6 +1581,7 @@ export function PrecisionLiveBridge({
       cloudWorkspace,
       effectiveActiveThread?.cwd,
       hubBots,
+      isZh,
       locale,
       primaryMachine,
       recentCwds,

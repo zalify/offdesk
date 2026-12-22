@@ -79,6 +79,8 @@ export interface NewTaskDraftPlanInput {
   parsedTitle: string;
   rawNotes: string;
   imageCount: number;
+  /** Videos and files staged beside the screenshots (the AI doesn't read them); the first one's name */
+  firstFileName?: string | null;
   aiEnrich: boolean;
   aiEnrichTouched: boolean;
   isZh: boolean;
@@ -111,7 +113,8 @@ export function resolveNewTaskDraftPlan(
   const hasTitle = trimmedTitle.length > 0;
   const hasNotes = trimmedNotes.length > 0;
   const hasImages = input.imageCount > 0;
-  const canSubmit = hasTitle || hasNotes || hasImages;
+  const fileName = input.firstFileName?.trim() ?? "";
+  const canSubmit = hasTitle || hasNotes || hasImages || fileName.length > 0;
 
   const autoAiForBlankTitle =
     !hasTitle &&
@@ -121,7 +124,10 @@ export function resolveNewTaskDraftPlan(
 
   let resolvedTitle = trimmedTitle;
   if (!hasTitle) {
-    if (effectiveAiEnrich) {
+    if (!hasNotes && !hasImages) {
+      // Only a video or a file: nothing for the AI to read, so the task is named after it
+      resolvedTitle = fileName;
+    } else if (effectiveAiEnrich) {
       resolvedTitle = hasImages
         ? input.isZh
           ? "✨ 正在分析截图…"
