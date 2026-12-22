@@ -23,6 +23,7 @@ import {
   parseArtifactBridgeMessage,
   type ArtifactViewport,
 } from "@/lib/artifactStage";
+import { extractWireframeArtboardsFromMarkdown } from "@/lib/canvasArtifacts";
 import { cn } from "@/lib/cn";
 import { draftDisplayTitle } from "@/lib/draftTags";
 import { showNotice } from "@/lib/workspaceToast";
@@ -35,11 +36,14 @@ import {
   SegmentedControlItem,
 } from "@/components/odk-ui";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { LiveCanvasStage } from "./LiveCanvasStage.web";
 
 export interface DraftArtifactStageProps {
   draft: DraftInfo;
   isZh: boolean;
   expanded: boolean;
+  /** On a phone: a page made for a desktop shows on a pan-and-zoom canvas. */
+  compact?: boolean;
   activeMachineId?: string | null;
   onToggleExpanded: () => void;
   onClose: () => void;
@@ -83,6 +87,7 @@ export function DraftArtifactStage({
   draft,
   isZh,
   expanded,
+  compact = false,
   activeMachineId,
   onToggleExpanded,
   onClose,
@@ -100,7 +105,10 @@ export function DraftArtifactStage({
   );
   const title = draftDisplayTitle(draft) || (isZh ? "交互原型" : "Artifact");
   const shortId = draft.id.slice(0, 8);
-  const blockInlineHtml = isAndroidTauri();
+  const scriptsBlocked = isAndroidTauri();
+  // An HTML / SVG artifact is a canvas file: nothing to read as text or edit
+  const isCanvasFile = stage.kind === "html" || stage.kind === "svg";
+  const showCanvas = isCanvasFile && (compact || scriptsBlocked);
 
   useEffect(() => {
     setRuntimeError(null);
@@ -137,13 +145,20 @@ export function DraftArtifactStage({
     return null;
   }, [instanceId, stage.kind, stage.source]);
 
+  const canvasArtboards = useMemo(() => {
+    if (!iframeSrcDoc) return [];
+    const [board] = extractWireframeArtboardsFromMarkdown(draft.content, title);
+    // The bridged document, so `window.offdesk.sendPrompt` works from the canvas too
+    return [{ ...(board ?? { id: draft.id, label: title }), srcDoc: iframeSrcDoc }];
+  }, [draft.content, draft.id, iframeSrcDoc, title]);
+
   const viewportWidth = ARTIFACT_VIEWPORTS[viewport].width;
 
   return (
     <div
       data-testid="draft-artifact-stage"
       data-draft-id={draft.id}
-      className="flex h-full min-h-0 flex-col bg-surface text-foreground"
+      className="@container flex h-full min-h-0 flex-col bg-surface text-foreground"
     >
       {/* Top bar */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2">
@@ -152,13 +167,13 @@ export function DraftArtifactStage({
           <span className="truncate text-[13px] font-semibold" title={title}>
             {title}
           </span>
-          <Badge variant="outline" size="sm" className="shrink-0 font-mono">
+          <Badge variant="outline" size="sm" className="hidden shrink-0 font-mono @min-[480px]:inline-flex">
             {shortId}
           </Badge>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {stage.kind === "html" && view === "preview" ? (
+          {stage.kind === "html" && !showCanvas ? (
             <SegmentedControl size="sm" className="hidden sm:inline-flex">
               <SegmentedControlItem
                 aria-pressed={viewport === "desktop"}
@@ -190,26 +205,32 @@ export function DraftArtifactStage({
             </SegmentedControl>
           ) : null}
 
-          <SegmentedControl size="sm">
-            <SegmentedControlItem
-              aria-pressed={view === "preview"}
-              onClick={() => setView("preview")}
-              data-testid="draft-artifact-stage-preview"
-              className="gap-1 px-2 text-xs"
-            >
-              <Eye size={12} />
-              <span>{isZh ? "预览" : "Preview"}</span>
-            </SegmentedControlItem>
-            <SegmentedControlItem
-              aria-pressed={view === "source"}
-              onClick={() => setView("source")}
-              data-testid="draft-artifact-stage-source"
-              className="gap-1 px-2 text-xs"
-            >
-              <Code2 size={12} />
-              <span>{isZh ? "源码" : "Source"}</span>
-            </SegmentedControlItem>
-          </SegmentedControl>
+          {!isCanvasFile ? (
+            <SegmentedControl size="sm">
+              <SegmentedControlItem
+                aria-pressed={view === "preview"}
+                onClick={() => setView("preview")}
+                aria-label={isZh ? "预览" : "Preview"}
+                title={isZh ? "预览" : "Preview"}
+                data-testid="draft-artifact-stage-preview"
+                className="gap-1 px-2 text-xs"
+              >
+                <Eye size={12} />
+                <span className="hidden @min-[480px]:inline">{isZh ? "预览" : "Preview"}</span>
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                aria-pressed={view === "source"}
+                onClick={() => setView("source")}
+                aria-label={isZh ? "源码" : "Source"}
+                title={isZh ? "源码" : "Source"}
+                data-testid="draft-artifact-stage-source"
+                className="gap-1 px-2 text-xs"
+              >
+                <Code2 size={12} />
+                <span className="hidden @min-[480px]:inline">{isZh ? "源码" : "Source"}</span>
+              </SegmentedControlItem>
+            </SegmentedControl>
+          ) : null}
 
           {onOpenInArtifacts ? (
             <IconButton
@@ -278,44 +299,41 @@ export function DraftArtifactStage({
 
       {/* Main stage body */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-        {view === "source" ? (
+        {showCanvas ? (
+          <LiveCanvasStage
+            key={draft.id}
+            version={draft.project_group || undefined}
+            artboards={canvasArtboards}
+            hideFullscreenButton
+          />
+        ) : view === "source" && !isCanvasFile ? (
           <div className="min-h-0 flex-1 overflow-auto p-3.5">
             <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs leading-[19px] text-foreground">
               {stage.source}
             </pre>
           </div>
-        ) : stage.kind === "html" || stage.kind === "svg" ? (
-          blockInlineHtml ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-foreground-muted">
-              <p className="m-0 max-w-[320px]">
-                {isZh
-                  ? "Android 端出于安全隔离限制不直接内嵌运行 HTML 脚本，请切到「源码」查看或在桌面端/浏览器预览。"
-                  : "Inline HTML scripts are isolated on Android WebView. Switch to Source or view on Desktop/Browser."}
-              </p>
-            </div>
-          ) : (
-            <div
+        ) : isCanvasFile ? (
+          <div
+            className={cn(
+              "flex min-h-0 flex-1 overflow-auto bg-background-secondary/50",
+              viewportWidth ? "justify-center p-3" : "flex-col",
+            )}
+          >
+            <iframe
+              key={`${draft.id}:${draft.updated_at}`}
+              title={title}
+              sandbox="allow-scripts allow-forms allow-popups allow-modals"
+              srcDoc={iframeSrcDoc ?? ""}
+              data-testid="draft-artifact-stage-iframe"
               className={cn(
-                "flex min-h-0 flex-1 overflow-auto bg-background-secondary/50",
-                viewportWidth ? "justify-center p-3" : "flex-col",
+                "border-0 bg-white",
+                viewportWidth
+                  ? "h-full rounded-xl border border-border-outline shadow-md"
+                  : "h-full w-full flex-1",
               )}
-            >
-              <iframe
-                key={`${draft.id}:${draft.updated_at}`}
-                title={title}
-                sandbox="allow-scripts allow-forms allow-popups allow-modals"
-                srcDoc={iframeSrcDoc ?? ""}
-                data-testid="draft-artifact-stage-iframe"
-                className={cn(
-                  "border-0 bg-white",
-                  viewportWidth
-                    ? "h-full rounded-xl border border-border-outline shadow-md"
-                    : "h-full w-full flex-1",
-                )}
-                style={viewportWidth ? { width: viewportWidth, maxWidth: "100%" } : undefined}
-              />
-            </div>
-          )
+              style={viewportWidth ? { width: viewportWidth, maxWidth: "100%" } : undefined}
+            />
+          </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             <DraftArtifactPreview

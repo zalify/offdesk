@@ -212,8 +212,9 @@ function buildMockFixture() {
   };
 }
 
-async function setupApiMocks(page: Page) {
+async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] = []) {
   const f = buildMockFixture();
+  f.drafts.unshift(...(extraDrafts as typeof f.drafts));
   await page.route("**/api/**", async (route) => {
     const p = new URL(route.request().url()).pathname;
     const json = (data: unknown) =>
@@ -412,6 +413,8 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
         el.tagName === "TABLE" ||
         el.getAttribute("role") === "tablist" ||
         style.textOverflow === "ellipsis" ||
+        // Markdown tables scroll sideways in their own box (lib/markdownTables.ts)
+        el.classList.contains("odk-md-table-scroll") ||
         /\b(overflow-x-auto|truncate)\b/.test(clsStr);
       if (isIntentionalHScroll) continue;
 
@@ -715,6 +718,122 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(dock).toBeVisible();
     await context.close();
   });
+
+  for (const width of [360, 390]) {
+    test(`Artifact preview opened from a phone chat fits the screen at ${width}px (OFF-204)`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const page = await context.newPage();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const base = {
+        status: "active",
+        user_id: "u1",
+        project_group: "ODK",
+        // The conversation the phone opens on (the latest active one)
+        source_terminal_id: "term-11",
+        pinned: false,
+        archived: false,
+        tags: [],
+        created_at: nowSec - 100,
+        updated_at: nowSec - 50,
+      };
+      await setupApiMocks(page, [
+        {
+          ...base,
+          id: "6c95cb42-doc",
+          title: "OFF-187 第二步：任务统一，PM 和巡检怎么分工",
+          content:
+            "# OFF-187 第二步：任务统一，PM 和巡检怎么分工\n\n方向已定：长期希望用户用 Cloud，本地模式功能可以少一些。\n\n| 能力 | 在哪跑 | 用 AI 吗 | 说明 | 备注 |\n| --- | --- | --- | --- | --- |\n| 每日报告、周报 | Cloud，每个列表当地早上 8 点 | 否 | 按列表统计，成员都能看到 | 保留 |\n",
+        },
+        {
+          ...base,
+          id: "eae4c2aa-canvas",
+          title: "方案 C：Agent 页做成话题群",
+          content:
+            "<!DOCTYPE html><html><head><title>方案 C</title></head><body style='margin:0'><div style='width:1180px;height:600px;background:#eaf2ff'>话题群线稿</div></body></html>",
+        },
+      ]);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.waitForTimeout(800);
+
+      const stage = page.locator('[data-testid="draft-artifact-stage"]');
+      const openFromChat = async (title: string) => {
+        const bar = page.locator('[data-testid="precision-chat-steps-bar"]');
+        if ((await bar.getByRole("button").count()) < 2) await bar.getByRole("button").first().click();
+        await bar.getByRole("button").filter({ hasText: title }).last().click();
+        await expect(stage).toBeVisible();
+        await page.waitForTimeout(400);
+      };
+      const shot = async (name: string) => {
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({
+            path: path.join(process.env.LAYOUT_SHOTS, `phone-${width}-${name}.png`),
+          });
+        }
+      };
+      const expectFits = async () => {
+        const box = (await stage.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(Math.round(box.width)).toBe(width);
+        for (const button of await stage.getByRole("button").all()) {
+          const b = await button.boundingBox();
+          if (!b) continue;
+          expect(b.x).toBeGreaterThanOrEqual(0);
+          expect(b.x + b.width).toBeLessThanOrEqual(width);
+        }
+      };
+      const findings: LayoutFinding[] = [];
+
+      // A document: text wraps, the table scrolls in its own box, every control is on screen
+      await openFromChat("OFF-187 第二步");
+      await expectFits();
+      findings.push(...(await auditLayout(page, `phone-${width}/artifact-doc`)));
+      const table = await stage.locator(".odk-md-table-scroll").evaluate((el) => ({
+        scrolls: el.scrollWidth > el.clientWidth,
+        right: el.getBoundingClientRect().right,
+      }));
+      expect(table.scrolls).toBe(true);
+      expect(table.right).toBeLessThanOrEqual(width);
+      await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeHidden();
+      await shot("artifact-doc");
+
+      // 全屏 takes the app's top bar and dock too, and gives them back
+      const dock = page.locator('[data-testid="precision-mobile-dock"]');
+      await stage.getByRole("button", { name: /^(加宽预览|Expand)$/ }).click();
+      await expect(dock).toHaveCount(0);
+      expect((await stage.boundingBox())!.height).toBeGreaterThan(780);
+      await shot("artifact-doc-full");
+      await stage.getByRole("button", { name: /^(还原宽度|Restore width)$/ }).click();
+      await expect(dock).toBeVisible();
+      await page.locator('[data-testid="draft-artifact-stage-close"]').click();
+      await expect(stage).toHaveCount(0);
+      await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeVisible();
+
+      // An HTML page is a canvas file: only the canvas, no 预览 / 源码
+      await openFromChat("方案 C");
+      await expectFits();
+      await expect(stage.locator('[data-testid="live-canvas-stage"] iframe')).toBeVisible();
+      await expect(page.locator('[data-testid="draft-artifact-stage-source"]')).toHaveCount(0);
+      findings.push(...(await auditLayout(page, `phone-${width}/artifact-canvas`)));
+      await shot("artifact-canvas");
+
+      // Same in 产出: straight to the canvas, no 预览 / 编辑
+      await page.locator('[data-testid="draft-artifact-stage-open-full"]').click();
+      await expect(page.locator('[data-testid="live-canvas-stage"]').first()).toBeVisible();
+      await expect(page.getByRole("button", { name: /^(编辑|Edit)$/ })).toHaveCount(0);
+      await page.waitForTimeout(400);
+      findings.push(...(await auditLayout(page, `phone-${width}/docs-canvas`)));
+      await shot("docs-canvas");
+
+      await context.close();
+      expect(findings).toEqual([]);
+    });
+  }
 
   test("Foldable (768x960, pointer:coarse touch) has zero overflow or overlap bugs", async ({
     browser,

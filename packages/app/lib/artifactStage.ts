@@ -96,6 +96,14 @@ export function extractStageArtifact(content: string): StageArtifact {
 }
 
 /**
+ * True when the whole document is one HTML page or SVG (`offdesk artifact push`).
+ * Nobody edits these by hand, so they only ever show as a canvas.
+ */
+export function isCanvasDocument(content: string): boolean {
+  return /^(?:<!doctype\s+html|<html[\s>]|<svg[\s>])/i.test(content.trimStart());
+}
+
+/**
  * Returns true when a Note/Draft contains at least one renderable HTML, SVG,
  * or Mermaid artifact block (used to surface "Open in Stage" triggers cleanly).
  */

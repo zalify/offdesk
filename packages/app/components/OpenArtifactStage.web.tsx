@@ -231,23 +231,25 @@ export function OpenArtifactStage({
     <div
       data-testid="open-artifact-stage"
       className={cn(
-        "flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface",
+        "@container flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface",
         className,
       )}
     >
       {/* Top Bar */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           {typeMeta ? (
             <Badge variant="outline" size="sm">
               <OpenArtifactTypeIcon type={typeMeta.id} size={12} />
-              <span>{isZh ? typeMeta.labelZh : typeMeta.labelEn}</span>
+              <span className="hidden @min-[480px]:inline">
+                {isZh ? typeMeta.labelZh : typeMeta.labelEn}
+              </span>
             </Badge>
           ) : null}
 
           {session ? (
             editingTitle ? (
-              <div className="w-56">
+              <div className="w-56 min-w-0 shrink">
                 <Input
                   size="sm"
                   value={titleDraft}
@@ -269,7 +271,7 @@ export function OpenArtifactStage({
                 size="xs"
                 onClick={() => setEditingTitle(true)}
                 title={isZh ? "点击重命名" : "Click to rename"}
-                className="max-w-[240px] truncate font-medium text-foreground"
+                className="min-w-0 max-w-[240px] shrink truncate font-medium text-foreground"
               >
                 <span className="truncate">{session.artifact.title}</span>
               </Button>
@@ -277,13 +279,13 @@ export function OpenArtifactStage({
           ) : null}
 
           {chrome.saved === "saving" || chrome.saved === "dirty" ? (
-            <span className="text-[11px] text-foreground-muted">
+            <span className="shrink-0 text-[11px] text-foreground-muted">
               {isZh ? "保存中…" : "Saving…"}
             </span>
           ) : chrome.saved === "saved" ? (
-            <span className="inline-flex items-center gap-1 text-[11px] text-foreground-muted">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-foreground-muted">
               <Check size={11} />
-              <span>{isZh ? "已保存" : "Saved"}</span>
+              <span className="hidden @min-[480px]:inline">{isZh ? "已保存" : "Saved"}</span>
             </span>
           ) : null}
         </div>
@@ -293,9 +295,16 @@ export function OpenArtifactStage({
             <Popover open={askOpen} onOpenChange={setAskOpen}>
               <PopoverTrigger
                 render={
-                  <Button variant="outline" size="xs">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    aria-label={isZh ? "发给 Agent 修改" : "Ask Agent"}
+                  >
                     <Sparkles size={12} />
-                    <span>{isZh ? "发给 Agent 修改" : "Ask Agent"}</span>
+                    <span className="hidden @min-[480px]:inline">
+                      {isZh ? "发给 Agent 修改" : "Ask Agent"}
+                    </span>
+                    <span className="@min-[480px]:hidden">{isZh ? "修改" : "Ask"}</span>
                   </Button>
                 }
               />
