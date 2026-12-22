@@ -90,7 +90,7 @@ function answers(d, open, now) {
     if (p in fixed) return fixed[p];
     return /\/(todos|bots|asks|bot-asks|usage|models|agents|comments|history|versions|channels|vault|devices|integrations|tokens|shares|agent-sessions|local-task-refs|orchestrations|work-items|mcp-servers)$/.test(p) ? [] : {};
   };
-  const org = { id: "org-1", name: d.org, slug: "studio", logo: null };
+  const org = { id: "org-1", name: d.org, slug: "acme", logo: null };
   const teams = d.spaces.map((name, i) => ({ id: `team-${i}`, name, slug: `space-${i}`, key: ["OFF", "GRO", "OPS"][i], org }));
   const tasks = d.tasks.map(([n, name, status, who, due]) => ({
     id: `task-${n}`, ref: `OFF-${n}`, kind: "task", name, description: "", version: 1, status, tags: [], startDate: null, dueDate: due, dueHasTime: due.includes("T"),

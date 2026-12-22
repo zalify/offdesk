@@ -72,6 +72,22 @@ export const zhCN = {
   "settings.accent.orange": "活力橙",
   "settings.accent.crimson": "绯红",
   "settings.accent.violet": "紫罗兰",
+
+  // Date and time pickers (odk-ui)
+  "dateTime.previousMonth": "上个月",
+  "dateTime.nextMonth": "下个月",
+  "dateTime.openCalendar": "选择日期",
+  "dateTime.openTime": "选择时间",
+  "dateTime.today": "今天",
+  "dateTime.now": "现在",
+  "dateTime.clear": "清除",
+  "dateTime.clearNamed": "清除{name}",
+  "dateTime.done": "完成",
+  "dateTime.start": "开始",
+  "dateTime.end": "结束",
+  "dateTime.hour": "时",
+  "dateTime.minute": "分",
+  "dateTime.second": "秒",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

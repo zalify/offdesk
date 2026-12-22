@@ -56,10 +56,10 @@ function buildMockFixture() {
   const terminals = [
     { id: "term-1", machine_id: "m1", title: "OFF-173 盘点旧组件与遗留样式彻底清理", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 120_000, created_at: nowSec - 3600 },
     { id: "term-2", machine_id: "m1", title: "ODK重构", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 660_000, created_at: nowSec - 7200 },
-    { id: "term-3", machine_id: "m1", title: "ZAL-363 广州胖思贸易有限公司独立站增长方案", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 1_300_000, created_at: nowSec - 9000 },
+    { id: "term-3", machine_id: "m1", title: "ZAL-363 Acme 独立站增长方案", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 1_300_000, created_at: nowSec - 9000 },
     { id: "term-4", machine_id: "m1", title: "CAN-45 提取视频提示词与多镜头分镜脚本", cwd: "/Users/dev/workspaces/Canva", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 2_700_000, created_at: nowSec - 10000 },
     { id: "term-5", machine_id: "m1", title: "这里升级的时候会报404需要排查原因", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 3_600_000, created_at: nowSec - 11000 },
-    { id: "term-6", machine_id: "m1", title: "horow theme update and cart drawer styling", cwd: "/Users/dev/workspaces/Horow", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 7_200_000, created_at: nowSec - 12000 },
+    { id: "term-6", machine_id: "m1", title: "acme theme update and cart drawer styling", cwd: "/Users/dev/workspaces/Acme", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 7_200_000, created_at: nowSec - 12000 },
     { id: "term-7", machine_id: "m1", title: "ZAL-365 排查 flow 编辑器 show panel 异常", cwd: "/Users/dev/workspaces/Zalify", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 10_800_000, created_at: nowSec - 13000 },
     { id: "term-8", machine_id: "m1", title: "MOG-42 重新设计 onboarding 引导流程与埋点", cwd: "/Users/dev/workspaces/Mogiu", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 14_400_000, created_at: nowSec - 14000 },
     { id: "term-9", machine_id: "m1", title: "请检查 MCP 工具的连接状态并修复认证超时", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 18_000_000, created_at: nowSec - 15000 },
@@ -351,6 +351,11 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
       tasks.push(created);
       return json(created);
     }
+    if (p === "/api/tasks" && req.method() === "PUT") {
+      const { id, ...patch } = req.postDataJSON() as { id: string };
+      const task = tasks.find((t) => t.id === id);
+      return json(task ? Object.assign(task, patch) : {});
+    }
     if (p === "/api/tasks") {
       if (new URL(req.url()).searchParams.get("kind") === "doc") return json({ tasks: [] });
       const rows = tasks.filter((t) => (t.team?.id ?? null) === teamId);
@@ -371,6 +376,8 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
         settings: {
           locale: "zh-CN",
           "cloud.config": JSON.stringify({ baseUrl: "https://cloud.test", token: "t" }),
+          // The first-use hint opens by itself after a few seconds and takes the focus
+          "ui.feedbackHintSeen": "1",
         },
       }),
     }),
@@ -579,11 +586,6 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
 
     return findings;
   }, stateLabel);
-}
-
-const MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-if (!process.env.CI && process.platform === "darwin" && fs.existsSync(MAC_CHROME)) {
-  test.use({ launchOptions: { executablePath: MAC_CHROME } });
 }
 
 test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
@@ -1187,6 +1189,68 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await expectSpace("Videos");
 
+    await context.close();
+  });
+
+  test("Task dates are picked in one calendar, by mouse and by keyboard (OFF-207)", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date(2026, 11, 22, 10, 0));
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const patches: unknown[] = [];
+    page.on("request", (req) => {
+      if (req.method() === "PUT" && req.url() === "https://cloud.test/api/tasks") patches.push(req.postDataJSON());
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await page
+      .locator('[data-testid="precision-tasks-sidebar"]')
+      .getByRole("button", { name: /Offdesk/ })
+      .click();
+    await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+
+    const start = page.getByTestId("task-detail-dates-start");
+    const end = page.getByTestId("task-detail-dates-end");
+    const calendar = page.getByRole("dialog").locator('[data-slot="calendar"]').first();
+    const day = (date: string) => calendar.locator(`[data-date="${date}"]`);
+
+    // The start goes on to the end, on the same calendar
+    await start.click();
+    await expect(day("2026-12-22")).toHaveAttribute("aria-current", "date");
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/task-dates.png` });
+    await day("2026-12-24").click();
+    await expect(end).toBeFocused();
+    await day("2026-12-28").click();
+    await expect(calendar).toBeHidden();
+    await expect(start).toHaveValue("2026-12-24");
+    await expect(end).toHaveValue("2026-12-28");
+
+    // A start after the end takes the end along; Esc closes and keeps the task open
+    await start.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(day("2026-12-24")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(end).toHaveValue("2026-12-31");
+    await page.keyboard.press("Escape");
+    await expect(calendar).toBeHidden();
+    await expect(end).toBeFocused();
+    await expect(page.locator('[data-testid="task-detail-panel"]')).toContainText("Offdesk 任务 1");
+
+    // Clearing one end leaves the other
+    await start.fill("");
+    await start.press("Enter");
+    await expect(start).toHaveValue("");
+    await expect(end).toHaveValue("2026-12-31");
+
+    // Each save carries only the end that changed
+    expect(patches).toEqual([
+      { id: "task-OFF-1", startDate: "2026-12-24" },
+      { id: "task-OFF-1", dueDate: "2026-12-28" },
+      { id: "task-OFF-1", startDate: "2026-12-31", dueDate: "2026-12-31" },
+      { id: "task-OFF-1", startDate: null },
+    ]);
     await context.close();
   });
 });

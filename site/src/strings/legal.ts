@@ -12,7 +12,7 @@ export const legal = {
         items: [
           "Your account: your name and email address, and your profile picture if you sign in with Google. If you sign up with email and a password, we store the password only as a one-way hash.",
           "What you put in Offdesk: tasks, docs, comments, images and other attachments, teams and the people you invite.",
-          "Email addresses you give us on offdesk.so: when you ask for the download link we email it to you and keep your address; when you join the waitlist we keep it to send your invite.",
+          "Email addresses you give us on offdesk.so: when you ask for the download link we email it to you and keep your address; when you join the waitlist we email you a confirmation and keep it to send your invite.",
           "Sessions: when you sign in we keep a session with the IP address and browser or app it came from, so you stay signed in and we can spot misuse.",
           "Connected agents and computers: the agents you authorize (for example Claude Code or Codex over MCP) and the computers you pair, with the access you granted them.",
           "Devices for notifications: if you allow notifications in the mobile apps, a push token for that device.",

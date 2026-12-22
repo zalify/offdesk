@@ -12,14 +12,14 @@ h4{font-size:13px;margin-bottom:10px;color:#52525b}.p{border-radius:16px;overflo
 .h{padding:34px 16px;flex:1}.h h1{font-size:25px;line-height:1.15;letter-spacing:-.02em}.h p{margin:12px 0 20px;opacity:.7}.btn{display:inline-block;padding:9px 16px;border-radius:9px;font-size:13px;font-weight:600;background:#18181b;color:#fff}.b .btn{background:#cfe8a9;color:#17201b}.l{display:block;margin-top:12px;font-size:12px;opacity:.7}
 .g{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0 14px 16px}.g div{border-radius:10px;padding:46px 8px 8px;font-size:10px;line-height:1.3;font-weight:600;background:#f4f4f5}.b .g div{background:#24312a}
 .a .h{text-align:center}</style></head><body>
-<div><h4>${c.a}</h4><div class="p a"><div class="n">Summer<i><span>—</span><span>—</span></i></div><div class="h"><h1>${c.ta}</h1><p>${c.sa}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span></div><div class="g">${c.f.map((x) => `<div>${x}</div>`).join("")}</div></div></div>
-<div><h4>${c.b}</h4><div class="p b"><div class="n">Summer<i><span>—</span><span>—</span></i></div><div class="h"><h1>${c.tb}</h1><p>${c.sb}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span></div><div class="g">${c.f.map((x) => `<div>${x}</div>`).join("")}</div></div></div>
+<div><h4>${c.a}</h4><div class="p a"><div class="n">Acme<i><span>—</span><span>—</span></i></div><div class="h"><h1>${c.ta}</h1><p>${c.sa}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span></div><div class="g">${c.f.map((x) => `<div>${x}</div>`).join("")}</div></div></div>
+<div><h4>${c.b}</h4><div class="p b"><div class="n">Acme<i><span>—</span><span>—</span></i></div><div class="h"><h1>${c.tb}</h1><p>${c.sb}</p><span class="btn">${c.cta}</span><span class="l">${c.more}</span></div><div class="g">${c.f.map((x) => `<div>${x}</div>`).join("")}</div></div></div>
 </body></html>`;
 };
 
 const zh = {
   locale: "zh-CN",
-  org: "星辰工作室",
+  org: "Acme",
   me: "林晓",
   machine: "Mac Studio",
   spaces: ["夏季发布", "客户增长", "日常运营"],
@@ -86,7 +86,7 @@ const zh = {
 
 const en = {
   locale: "en",
-  org: "Northstar Studio",
+  org: "Acme",
   me: "Robin Lin",
   machine: "Mac Studio",
   spaces: ["Summer launch", "Growth", "Operations"],

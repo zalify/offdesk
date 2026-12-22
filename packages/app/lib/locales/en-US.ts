@@ -74,4 +74,20 @@ export const enUS: LocaleMessages = {
   "settings.accent.orange": "Orange",
   "settings.accent.crimson": "Crimson",
   "settings.accent.violet": "Violet",
+
+  // Date and time pickers (odk-ui)
+  "dateTime.previousMonth": "Previous month",
+  "dateTime.nextMonth": "Next month",
+  "dateTime.openCalendar": "Choose a date",
+  "dateTime.openTime": "Choose a time",
+  "dateTime.today": "Today",
+  "dateTime.now": "Now",
+  "dateTime.clear": "Clear",
+  "dateTime.clearNamed": "Clear {name}",
+  "dateTime.done": "Done",
+  "dateTime.start": "Start",
+  "dateTime.end": "End",
+  "dateTime.hour": "Hour",
+  "dateTime.minute": "Minute",
+  "dateTime.second": "Second",
 };
