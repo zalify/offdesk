@@ -1,7 +1,6 @@
 ---
 import Base from "../../layouts/Base.astro";
 import PhoneDownload from "../PhoneDownload.astro";
-import WaitlistForm from "../WaitlistForm.astro";
 import { localePath, strings, type Lang } from "../../strings";
 
 interface Props {
@@ -11,326 +10,102 @@ interface Props {
 const { lang } = Astro.props;
 const t = strings(lang);
 const h = t.home;
-// On a phone these tabs show the app's phone screen instead of the desktop one
-const smallShots: Record<string, string> = { chat: "chat-small", tasks: "tasks-small", results: "phone-doc" };
-const [mac, , , iphone, android] = h.download.platforms;
 const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
+const others = h.download.platforms.slice(1);
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- ═══ ACT 1 · HERO: The Thesis + Real Desktop & Pocket View ═══ -->
-  <section class="relative overflow-x-clip px-4 pb-20 pt-14 sm:px-6 sm:pb-28 sm:pt-20">
-    <div class="mx-auto max-w-6xl">
-      <div class="mx-auto max-w-3xl text-center">
-        <h1 class="text-[2rem] lg:-mx-16 font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
+  <!-- One screen: what it is, how to get it, and one picture that changes between three examples -->
+  <section class="overflow-x-clip px-4 sm:px-6">
+    <div class="mx-auto grid max-w-7xl items-center gap-12 py-12 lg:min-h-[calc(100svh-3.6rem)] lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14 lg:py-10">
+      <div class="text-center lg:text-left">
+        <h1 class="text-[2rem] font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[2.75rem] lg:text-[3rem]">
           {h.hero.titleLine1}
           <span class="block text-ink-muted">{h.hero.titleLine2}</span>
         </h1>
 
-        <p class="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.125rem] sm:leading-[1.65]">
+        <p class="mx-auto mt-5 max-w-xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem] lg:mx-0">
           {h.hero.lead}
         </p>
 
         <!-- On a computer: the Mac app. theme.js puts data-device="phone" on <html>. -->
         <div class="on-computer">
-          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
+          <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5 lg:justify-start">
             <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">
               {h.hero.macCta}
             </a>
-            <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
-              {h.hero.howCta}
+            <a href={localePath(lang, "/features")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
+              {h.hero.learnCta}
             </a>
           </div>
-          <p class="mt-4 text-sm text-ink-muted">
-            {h.hero.macNote} · {h.hero.macOthers.before}<a href="/windows" class="underline underline-offset-4 hover:text-ink">{h.hero.macOthers.windows}</a>{h.hero.macOthers.between}<a href="/linux" class="underline underline-offset-4 hover:text-ink">{h.hero.macOthers.linux}</a>{h.hero.macOthers.after}
-          </p>
+          <p class="mt-4 text-sm text-ink-muted">{h.hero.macNote}</p>
         </div>
 
         <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
         <div class="on-phone">
           <p class="mt-6 text-base text-ink-muted">{h.hero.phoneLead}</p>
           <PhoneDownload lang={lang} id="hero-link" />
-          <p class="mt-4 text-sm text-ink-muted">
-            {h.hero.phoneNote}{" "}
-            <a href={localePath(lang, "/#download")} class="font-medium text-ink underline underline-offset-4">{h.hero.phoneLink}</a>
-          </p>
         </div>
 
         <p class="mt-2 text-sm text-ink-muted">
-          {h.hero.cloudNote}{" "}
-          <a href={localePath(lang, "/#waitlist")} class="font-medium text-ink underline underline-offset-4 hover:opacity-80">{h.hero.cloudLink}</a>
-        </p>
-      </div>
-
-      <!-- The project on a phone: tasks, chat, tables. A narrow screen swipes through them. -->
-      <ul class="-mx-4 mt-12 flex snap-x snap-mandatory gap-5 overflow-x-auto px-[calc(50%-130px)] pb-4 sm:mx-0 sm:mt-16 sm:justify-center sm:gap-6 sm:overflow-visible sm:px-0 lg:gap-10" tabindex="0" aria-label={h.hero.howCta}>
-        {
-          h.hero.shots.map((item, idx) => (
-            <li class:list={["w-[260px] shrink-0 snap-center sm:w-auto sm:max-w-[296px] sm:shrink sm:basis-1/3", idx !== 1 && "sm:pt-12"]}>
-              <div class="phone-bezel">
-                <div class="phone-screen">
-                  <img src={shot(item.name)} alt={item.alt} width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : undefined} class="block h-auto w-full" />
-                </div>
-              </div>
-              <p class="mt-4 text-center text-sm font-medium text-ink-muted">{item.label}</p>
-            </li>
-          ))
-        }
-      </ul>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 2 · WHY WE STILL BUILT THIS ═══ -->
-  <section id="why" class="border-y border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
-    <div class="mx-auto max-w-5xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.why.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.why.title}
-        </h2>
-        <div class="mt-6 space-y-4 text-base leading-[1.75] text-ink-muted sm:text-[1.0625rem]">
-          <p>{h.why.p1}</p>
-          <p class="font-medium text-ink">{h.why.p2}</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 3 · WHAT IT CAN DO FOR YOU: one real screen per job ═══ -->
-  <section id="can" class="px-4 py-20 sm:px-6 sm:py-28">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.can.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.can.title}
-        </h2>
-        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
-          {h.can.lead}
-        </p>
-      </div>
-
-      <div data-coss-tabs class="mt-10">
-        <div role="tablist" aria-label={h.can.eyebrow} class="coss-tabs-list w-full sm:w-auto">
+          {h.hero.also}{" "}
           {
-            h.can.tabs.map((tab, idx) => (
-              <button
-                type="button"
-                role="tab"
-                id={`can-tab-${tab.id}`}
-                aria-controls={`can-${tab.id}`}
-                data-tab={tab.id}
-                aria-selected={idx === 0 ? "true" : "false"}
-                tabindex={idx === 0 ? "0" : "-1"}
-                class="coss-tab flex-1 whitespace-nowrap !px-2 sm:flex-initial sm:!px-4"
-              >
-                {tab.label}
-              </button>
+            others.map((p, idx) => (
+              <>
+                {idx > 0 && " · "}
+                <a href={p.href} class="underline underline-offset-4 hover:text-ink">{p.name}</a>
+              </>
             ))
           }
-        </div>
+        </p>
+        <p class="mt-2 text-sm text-ink-muted">
+          {h.hero.cloudNote}{" "}
+          <a href={localePath(lang, "/features#waitlist")} class="font-medium text-ink underline underline-offset-4 hover:opacity-80">{h.hero.cloudLink}</a>
+        </p>
+      </div>
 
-        <div class="mt-7">
-          {
-            h.can.tabs.map((tab, idx) => (
-              <div role="tabpanel" id={`can-${tab.id}`} aria-labelledby={`can-tab-${tab.id}`} data-panel={tab.id} hidden={idx !== 0}>
-                <div class="mb-7 grid gap-2 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)] md:gap-10">
-                  <h3 class="text-lg font-semibold leading-snug text-ink sm:text-xl">{tab.title}</h3>
-                  <p class="text-sm leading-relaxed text-ink-muted sm:text-base">{tab.caption}</p>
-                </div>
-                <div class="coss-frame-lg">
-                  <!-- On a phone: the app's own phone screen, or the part of the desktop one that matters -->
+      <div data-coss-tabs data-autoplay class="min-w-0">
+        {
+          h.demos.items.map((demo, idx) => (
+            <div role="tabpanel" id={`demo-${demo.id}`} aria-labelledby={`demo-tab-${demo.id}`} data-panel={demo.id} hidden={idx !== 0}>
+              <div class="relative sm:pb-10 sm:pl-10">
+                <div class="coss-frame-lg hidden sm:block">
                   <div class="coss-panel-lg overflow-hidden bg-white">
-                    <picture>
-                      {smallShots[tab.id] && (
-                        <source media="(max-width: 639px)" srcset={shot(smallShots[tab.id])} width="780" height="1560" />
-                      )}
-                      <img
-                        src={shot(tab.id)}
-                        alt={tab.shotAlt}
-                        width="2560"
-                        height="1600"
-                        loading="lazy"
-                        decoding="async"
-                        class:list={["block w-full sm:h-auto", smallShots[tab.id] ? "h-auto" : "h-[26rem] object-cover object-right-top"]}
-                      />
-                    </picture>
+                    <img src={shot(demo.desk)} alt={demo.alt} width="2560" height="1600" decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block h-auto w-full" />
+                  </div>
+                </div>
+                <div class="mx-auto w-[250px] sm:absolute sm:bottom-0 sm:left-0 sm:w-[168px] lg:w-[184px]">
+                  <div class="phone-bezel">
+                    <div class="phone-screen">
+                      <img src={shot(demo.phone)} alt="" width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block h-auto w-full" />
+                    </div>
                   </div>
                 </div>
               </div>
-            ))
-          }
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 4 · WHAT IT FEELS LIKE: three moments of a day, on the phone ═══ -->
-  <section id="scenes" class="border-y border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
-    <div class="mx-auto max-w-6xl">
-      <div class="mx-auto max-w-3xl text-center">
-        <p class="eyebrow">{h.scenes.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.scenes.title}
-        </h2>
-      </div>
-
-      <div class="mt-14 grid gap-14 md:grid-cols-3 md:gap-7">
-        {
-          h.scenes.cards.map((card) => (
-            <div class="flex flex-col items-center">
-              <div class="phone-bezel w-[272px] md:w-full md:max-w-[290px]">
-                <div class="phone-screen">
-                  <img
-                    src={shot(card.shot)}
-                    alt={card.alt}
-                    width="780"
-                    height="1560"
-                    loading="lazy"
-                    decoding="async"
-                    class="block h-auto w-full"
-                  />
-                </div>
-              </div>
-              <div class="mt-7 max-w-[20rem]">
-                <span class="coss-badge">{card.tag}</span>
-                <h3 class="mt-3 text-lg font-semibold leading-snug text-ink">{card.title}</h3>
-                <p class="mt-2 text-sm leading-relaxed text-ink-muted">{card.body}</p>
-              </div>
             </div>
           ))
         }
-      </div>
-    </div>
-  </section>
 
-  <!-- ═══ ACT 5 · YOUR AI, YOUR COMPUTERS ═══ -->
-  <section class="px-4 py-20 sm:px-6 sm:py-28">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.connect.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.connect.title}
-        </h2>
-        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
-          {h.connect.lead}
-        </p>
-      </div>
-
-      <div class="mt-10 grid gap-5 md:grid-cols-2">
-        {
-          h.connect.pillars.map((pillar) => (
-            <div class="coss-frame">
-              <div class="coss-panel h-full p-6 sm:p-7">
-                <span class="coss-badge">{pillar.badge}</span>
-                <h3 class="mt-3 text-lg font-semibold text-ink">{pillar.title}</h3>
-                <p class="mt-2 text-sm leading-relaxed text-ink-muted">{pillar.body}</p>
-              </div>
-            </div>
-          ))
-        }
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 6 · ALL PLATFORMS + CLOSING MANIFESTO + COLLAPSED SELF-HOST ═══ -->
-  <section id="download" class="border-t border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.download.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.download.title}
-        </h2>
-        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
-          {h.download.lead}
-        </p>
-      </div>
-
-      <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {
-          h.download.platforms.map((p) => (
-            <a href={p.href.startsWith("/") ? localePath(lang, p.href) : p.href} class="coss-frame group block transition-transform hover:-translate-y-0.5">
-              <div class="coss-panel flex h-full items-center justify-between gap-4 p-5">
-                <div>
-                  <div class="text-base font-semibold text-ink">{p.name}</div>
-                  <div class="mt-1 text-xs text-ink-muted">{p.detail}</div>
-                </div>
-                <span class="coss-btn coss-btn-outline !min-h-8 !px-3 text-xs group-hover:bg-muted">
-                  {p.action}
-                </span>
-              </div>
-            </a>
-          ))
-        }
-      </div>
-
-      <!-- Closing Manifesto Card + Waitlist -->
-      <div class="mt-16 coss-frame-lg">
-        <div class="coss-panel-lg px-6 py-12 text-center sm:px-12 sm:py-16">
-          <h2 class="mx-auto max-w-2xl text-[1.75rem] font-semibold leading-[1.18] text-ink sm:text-[2.625rem]">
-            {h.download.closingTitle}
-          </h2>
-          <p class="mx-auto mt-4 max-w-xl text-base text-ink-muted sm:text-lg">
-            {h.download.closingLead}
-          </p>
-          <div class="on-phone">
-            <PhoneDownload lang={lang} id="closing-link" />
-          </div>
-          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
-            <div class="on-computer">
-              <a href={localePath(lang, mac.href)} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">{h.hero.macCta}</a>
-            </div>
-            <a href={iphone.href} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{iphone.name}</a>
-            <a href={android.href} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{android.name}</a>
-          </div>
-
-          <div class="mx-auto mt-12 max-w-2xl border-t border-line pt-10">
-            <h3 class="text-lg font-semibold text-ink sm:text-xl">{h.download.cloudTitle}</h3>
-            <p class="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-ink-muted">{h.download.cloudLead}</p>
-            <div class="mt-6">
-              <WaitlistForm lang={lang} id="waitlist" />
-            </div>
+        <div class="mt-6 flex justify-center">
+          <div role="tablist" aria-label={h.demos.label} class="coss-tabs-list">
+            {
+              h.demos.items.map((demo, idx) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`demo-tab-${demo.id}`}
+                  aria-controls={`demo-${demo.id}`}
+                  data-tab={demo.id}
+                  aria-selected={idx === 0 ? "true" : "false"}
+                  tabindex={idx === 0 ? "0" : "-1"}
+                  class="coss-tab whitespace-nowrap"
+                >
+                  {demo.label}
+                </button>
+              ))
+            }
           </div>
         </div>
-      </div>
-
-      <!-- Quiet Collapsed Self-Host Disclosure for Technical Teams -->
-      <div class="mx-auto mt-10 max-w-3xl">
-        <details class="coss-frame group">
-          <summary class="coss-panel flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3.5 text-sm font-medium text-ink-muted transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
-            <span>{h.download.selfHostSummary}</span>
-            <svg class="size-4 shrink-0 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.168l3.71-3.938a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z" clip-rule="evenodd" />
-            </svg>
-          </summary>
-          <div class="px-5 pb-5 pt-4 text-sm text-ink-muted">
-            <p>{h.download.selfHostLead}</p>
-            {[
-              { label: h.download.selfHostCommandLabel, command: h.download.selfHostCommand },
-              { label: h.download.selfHostWindowsLabel, command: h.download.selfHostWindowsCommand },
-            ].map((row) => (
-              <div class="mt-3">
-                <p class="mb-1.5 text-xs font-medium text-ink">{row.label}</p>
-                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-bg px-4 py-2.5 font-mono text-xs text-ink">
-                  <code class="overflow-x-auto">{row.command}</code>
-                  <button
-                    type="button"
-                    data-copy={row.command}
-                    data-copy-label={h.download.copyLabel}
-                    data-copied-label={h.download.copiedLabel}
-                    class="coss-btn coss-btn-outline !min-h-7 !px-2.5 text-xs"
-                  >
-                    {h.download.copyLabel}
-                  </button>
-                </div>
-              </div>
-            ))}
-            <div class="mt-3">
-              <a href="https://github.com/zalify/Offdesk" class="text-xs font-medium text-ink underline underline-offset-4 hover:opacity-80">
-                {h.download.githubLabel}
-              </a>
-            </div>
-          </div>
-        </details>
       </div>
     </div>
   </section>

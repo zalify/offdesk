@@ -11,11 +11,9 @@ interface Props {
 const { lang, otherLang, otherPath } = Astro.props;
 const t = strings(lang);
 const nav = [
-  { href: localePath(lang, "/#why"), label: t.chrome.nav.why },
-  { href: localePath(lang, "/#can"), label: t.chrome.nav.can },
-  { href: localePath(lang, "/#scenes"), label: t.chrome.nav.scenes },
+  { href: localePath(lang, "/features#why"), label: t.chrome.nav.why },
   { href: localePath(lang, "/features"), label: t.chrome.nav.features },
-  { href: localePath(lang, "/#waitlist"), label: t.chrome.nav.cloud },
+  { href: localePath(lang, "/features#waitlist"), label: t.chrome.nav.cloud },
 ];
 ---
 
@@ -65,7 +63,7 @@ const nav = [
       <a href="https://app.offdesk.so/sign-in" class="coss-btn coss-btn-ghost hidden !min-h-9 !px-3 text-sm sm:inline-flex">
         {t.chrome.signIn}
       </a>
-      <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-primary !min-h-9 !px-3.5 text-sm">
+      <a href={localePath(lang, "/features#download")} class="coss-btn coss-btn-primary !min-h-9 !px-3.5 text-sm">
         {t.chrome.getApp}
       </a>
 

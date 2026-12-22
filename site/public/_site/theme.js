@@ -65,6 +65,29 @@
     }, 1800);
   }
 
+  // A tab group with data-autoplay moves to its next tab every few seconds, until the
+  // visitor points at it, focuses it or picks a tab. Not with reduced motion.
+  function autoplayTabs(group) {
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    var paused = false;
+    var timer = setInterval(function () {
+      if (paused || document.hidden) return;
+      var tabs = Array.prototype.slice.call(group.querySelectorAll('[role="tab"]'));
+      var at = tabs.findIndex(function (tab) { return tab.getAttribute("aria-selected") === "true"; });
+      activateTab(group, tabs[(at + 1) % tabs.length].getAttribute("data-tab"));
+    }, 5000);
+    group.addEventListener("pointerenter", function () { paused = true; });
+    group.addEventListener("pointerleave", function () { paused = false; });
+    ["pointerdown", "keydown", "focusin"].forEach(function (name) {
+      group.addEventListener(name, function () { clearInterval(timer); });
+    });
+  }
+  function startAutoplay() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-coss-tabs][data-autoplay]"), autoplayTabs);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startAutoplay);
+  else startAutoplay();
+
   function activateTab(group, tabId) {
     var tabs = group.querySelectorAll('[role="tab"]');
     var panels = group.querySelectorAll('[role="tabpanel"]');

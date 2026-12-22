@@ -23,8 +23,6 @@ const en = {
     menu: "Menu",
     nav: {
       why: "Why Offdesk",
-      can: "What it does",
-      scenes: "A day with Offdesk",
       features: "Features",
       cloud: "Offdesk Cloud",
     },
@@ -90,18 +88,23 @@ const en = {
       titleLine2: "with the whole project in hand.",
       lead: "Claude Code, Codex, and Antigravity run on your computer. Assign tasks, edit tables, and check docs and designs from your phone.",
       macCta: "Download for Mac",
-      howCta: "Get the phone app",
+      learnCta: "Learn more",
       macNote: "No account needed · Apple silicon and Intel",
-      macOthers: { before: "Also for ", windows: "Windows", between: " and ", linux: "Linux", after: "" },
+      also: "Also on",
       phoneLead: "Install it on your computer, then scan a QR code with your phone.",
       phoneNote: "Already have it on your computer?",
       phoneLink: "Get the phone app",
       cloudNote: "For teams:",
       cloudLink: "join the Offdesk Cloud waitlist",
-      shots: [
-        { name: "tasks-small", label: "Tasks", alt: "The task list on a phone: numbered tasks grouped by today, tomorrow, and this week, owned by colleagues and AI teammates." },
-        { name: "phone-pm", label: "Chat", alt: "A phone chat with the Product PM: the agent asks when to publish the release notes, and the user replies \"Thursday morning\"." },
-        { name: "phone-table", label: "Tables", alt: "A table called Most wanted features open on a phone, sorted by how many people asked, with status and owner." },
+    },
+
+
+    demos: {
+      label: "Examples",
+      items: [
+        { id: "tasks", label: "Assign tasks", desk: "tasks", phone: "phone-eng", alt: "A task list on a computer with people and AI teammates on it. On the phone, AI says the sign-in page is fixed and asks when to go live, and the user replies \"11 tonight\"." },
+        { id: "design", label: "Review designs", desk: "results", phone: "phone-canvas", alt: "On a computer, a canvas beside the chat shows two homepage versions. The same canvas is open on the phone." },
+        { id: "table", label: "Edit tables", desk: "table", phone: "phone-table", alt: "The same table, Most wanted features, open on a computer and a phone, sorted by people, with status and owner." },
       ],
     },
 
@@ -112,87 +115,8 @@ const en = {
       p2: "Work shouldn't be tied to a desk. That pushed us to build Offdesk: AI chats, tasks, docs, tables, and canvases in one app, on your computer and your phone.",
     },
 
-    can: {
-      eyebrow: "What it can do for you",
-      title: "Hand off work and review what comes back.",
-      lead: "Real screens, sample content.",
-      tabs: [
-        {
-          id: "chat",
-          label: "Hand off",
-          title: "Pick the right AI for the job",
-          caption: "Each AI teammate can run on Claude Code, Codex, or Antigravity, and you can switch models. When it needs a decision, it lists the options and its pick in the chat.",
-          shotAlt: "An Offdesk chat on desktop: the agent finished column selection for CSV export, offers two defaults and recommends one, and the user replies \"All of them\".",
-        },
-        {
-          id: "tasks",
-          label: "Plan tasks",
-          title: "Assign a task straight to AI",
-          caption: "Hand a task to an AI teammate, or @mention it in a comment, and it starts working. It reports progress on the task and hands it back for review. This works on your own computer. Shared team lists need Offdesk Cloud.",
-          shotAlt: "The Offdesk task list on desktop: numbered tasks grouped by today, tomorrow, and this week, owned by colleagues and AI teammates.",
-        },
-        {
-          id: "results",
-          label: "Review",
-          title: "Open docs, tables, and canvases",
-          caption: "Beside the chat on your computer, full screen on your phone. Just say what to change.",
-          shotAlt: "Results open in Offdesk: on a computer, a canvas with two homepage versions side by side; on a phone, the Summer release notes full screen.",
-        },
-        {
-          id: "profile",
-          label: "Set rules",
-          title: "Write a rule once",
-          caption: "Soul, Rules, and Memory live in a profile you can edit. New chats follow it too.",
-          shotAlt: "Offdesk on desktop: the Engineer's profile open beside a chat, listing four rules such as \"Never deploy if tests fail\".",
-        },
-      ],
-    },
 
-    scenes: {
-      eyebrow: "A day with Offdesk",
-      title: "Keep the project moving on the subway and between meetings.",
-      cards: [
-        {
-          tag: "8:40 AM · On the subway",
-          title: "Decide what comes first",
-          body: "Last night you had AI read 146 support messages. The answer is in the chat: people complain most about exports.",
-          alt: "A phone chat with the Growth analyst: a request sent the night before, and the top three complaints from 146 support messages posted in the morning.",
-          shot: "phone-growth",
-        },
-        {
-          tag: "3:50 PM · Between meetings",
-          title: "Two homepages, pick one",
-          body: "Both are on one canvas. Zoom in, compare, and reply \"Go with B. Make the button bigger.\"",
-          alt: "A canvas open on a phone with two homepage versions side by side, one white and one dark.",
-          shot: "phone-canvas",
-        },
-        {
-          tag: "7:20 PM · On the way home",
-          title: "One reply, live at 11",
-          body: "The sign-in page is fixed. AI asks when it should go live. You reply \"11 tonight\".",
-          alt: "A phone chat with the Engineer: Safari sign-in is fixed, all 42 tests pass, and the user replies \"11 tonight\".",
-          shot: "phone-eng",
-        },
-      ],
-    },
 
-    connect: {
-      eyebrow: "Your AI, your computers",
-      title: "Use the AI you have. Keep your code on your computer.",
-      lead: "Keep the computer on and online. You can connect more than one.",
-      pillars: [
-        {
-          badge: "Your AI",
-          title: "Sign in once, no API keys to paste",
-          body: "Works with Claude Code, Codex, Claude, ChatGPT, and more.",
-        },
-        {
-          badge: "Your computers",
-          title: "End-to-end encrypted to your phone",
-          body: "Scan a QR code to pair. The Hub is open source, and you can host it yourself.",
-        },
-      ],
-    },
 
     download: {
       eyebrow: "Download",
@@ -206,10 +130,6 @@ const en = {
         { name: "Android", detail: "APK file", action: "Download", href: "https://offdesk.so/apk" },
         { name: "Web", detail: "app.offdesk.so", action: "Sign in", href: "https://app.offdesk.so/sign-in" },
       ],
-      closingTitle: "Hand off one task on tomorrow's commute.",
-      closingLead: "Install the Mac app, then scan a QR code with your phone.",
-      cloudTitle: "Offdesk Cloud for teams",
-      cloudLead: "A shared task list, and a summary of yesterday at 8 every morning.",
       selfHostSummary: "Host the Hub yourself",
       selfHostLead: "Run the Hub on Linux, a NAS, a Mac mini, or a Windows PC without the desktop app:",
       selfHostCommand: "curl -fsSL https://offdesk.so/install | sh",
