@@ -34,6 +34,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.94.0",
+    "motion": "^15.0.3",
     "react": "~19.2.9",
     "react-dom": "~19.2.9",
     "tailwind-merge": "^3.7.3"

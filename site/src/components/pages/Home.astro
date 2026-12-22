@@ -10,107 +10,235 @@ interface Props {
 const { lang } = Astro.props;
 const t = strings(lang);
 const h = t.home;
-const demos = h.demos.items;
+const s = h.scenes;
 const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
 const others = h.download.platforms.slice(1);
+const kf = (value: Record<string, unknown>) => JSON.stringify(value);
+// Chinese lights up character by character, English word by word
+const pieces = lang === "zh" ? Array.from(s.statement) : s.statement.split(/(?<= )/);
+const agentIcons = [
+  "M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4",
+  "m7 8 4 4-4 4M13 16h4",
+  "M4 19 12 5l8 14M8.5 12h7",
+];
+const agentFrom = [
+  { x: [40, 0], y: [170, 0], rotate: [-16, 0], scale: [1.25, 1] },
+  { x: [0, 0], y: [250, 0], rotate: [9, 0], scale: [1.4, 1] },
+  { x: [-40, 0], y: [170, 0], rotate: [18, 0], scale: [1.25, 1] },
+];
+const resultShots = ["desk-doc", "desk-table", "desk-canvas"];
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- One screen. The second headline line, the sentence under it and the picture change together. -->
-  <section class="overflow-x-clip px-4 sm:px-6">
-    <div
-      data-coss-tabs
-      data-autoplay
-      class="mx-auto grid max-w-7xl items-center gap-10 py-10 lg:min-h-[calc(100svh-3.6rem)] lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14"
-    >
-      <div class="text-center lg:text-left">
-        <h1 class="text-[2rem] font-semibold leading-[1.14] tracking-[-0.035em] text-ink sm:text-[2.75rem] lg:text-[2.5rem] xl:text-[3rem]">
-          {h.hero.titleLine1}
-          <span class="swap text-ink-muted">
-            {demos.map((demo, idx) => <span data-panel={demo.id} data-off={idx !== 0 ? "" : undefined} inert={idx !== 0 ? true : undefined}>{demo.line2}</span>)}
-          </span>
-        </h1>
+  <!-- 1. Hero: the picture lies tilted and stands up as you scroll -->
+  <section data-scene class="overflow-x-clip px-4 sm:px-6">
+    <div class="mx-auto flex max-w-5xl flex-col items-center pt-14 text-center sm:pt-20">
+      <h1 class="text-[2.25rem] font-semibold leading-[1.1] tracking-[-0.04em] text-ink sm:text-6xl lg:text-7xl">
+        {h.hero.titleLine1}
+        <span class="block text-ink-muted">{s.heroLine2}</span>
+      </h1>
+      <p class="mt-5 max-w-xl text-base leading-relaxed text-ink-muted sm:text-lg">{s.heroLead}</p>
 
-        <div class="swap mx-auto mt-5 max-w-md text-base leading-relaxed text-ink-muted sm:text-[1.0625rem] lg:mx-0">
-          {demos.map((demo, idx) => <p data-panel={demo.id} data-off={idx !== 0 ? "" : undefined} inert={idx !== 0 ? true : undefined}>{demo.lead}</p>)}
+      <!-- On a computer: the Mac app. theme.js puts data-device="phone" on <html>. -->
+      <div class="on-computer">
+        <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">{h.hero.macCta}</a>
+          <a href={localePath(lang, "/features")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{h.hero.learnCta}</a>
         </div>
-
-        <!-- On a computer: the Mac app. theme.js puts data-device="phone" on <html>. -->
-        <div class="on-computer">
-          <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5 lg:justify-start">
-            <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">
-              {h.hero.macCta}
-            </a>
-            <a href={localePath(lang, "/features")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
-              {h.hero.learnCta}
-            </a>
-          </div>
-        </div>
-
-        <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
-        <div class="on-phone">
-          <p class="mt-6 text-base text-ink-muted">{h.hero.phoneLead}</p>
-          <PhoneDownload lang={lang} id="hero-link" />
-        </div>
-
-        <p class="mt-4 text-sm text-ink-muted">
-          {h.hero.also}{" "}
-          {
-            others.map((p, idx) => (
-              <>
-                {idx > 0 && " · "}
-                <a href={p.href} class="underline underline-offset-4 hover:text-ink">{p.name}</a>
-              </>
-            ))
-          }
-        </p>
       </div>
+      <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
+      <div class="on-phone">
+        <p class="mt-6 text-base text-ink-muted">{h.hero.phoneLead}</p>
+        <PhoneDownload lang={lang} id="hero-link" />
+      </div>
+      <p class="mt-4 text-sm text-ink-muted">
+        {h.hero.also}{" "}
+        {
+          others.map((p, idx) => (
+            <>
+              {idx > 0 && " · "}
+              <a href={p.href} class="underline underline-offset-4 hover:text-ink">{p.name}</a>
+            </>
+          ))
+        }
+      </p>
 
-      <div class="flex min-w-0 flex-col-reverse gap-6 lg:flex-col">
-        <div class="swap mx-auto w-full lg:max-w-[min(100%,calc((100svh-15.5rem)*1.1667))]">
-          {
-            demos.map((demo, idx) => (
-              <div role="tabpanel" id={`demo-${demo.id}`} aria-labelledby={`demo-tab-${demo.id}`} data-panel={demo.id} data-off={idx !== 0 ? "" : undefined} inert={idx !== 0 ? true : undefined}>
-                <div class="relative sm:pb-8 sm:pl-[15%]">
-                  <div class="coss-frame-lg hidden sm:block">
-                    <div class="coss-panel-lg aspect-[7/6] overflow-hidden bg-white">
-                      <img src={shot(demo.desk)} alt={demo.alt} decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block size-full object-cover object-left-top" />
-                    </div>
-                  </div>
-                  <div class="demo-phone mx-auto w-[250px] sm:absolute sm:bottom-0 sm:left-0 sm:w-[29%]">
-                    <div class="phone-bezel">
-                      <div class="phone-screen">
-                        <img src={shot(demo.phone)} alt="" width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : "low"} class="block h-auto w-full" />
-                      </div>
-                    </div>
-                  </div>
-                </div>
+      <div class="mt-12 w-full [perspective:1600px] sm:mt-16">
+        <div
+          class="hero-stage relative mx-auto max-w-4xl origin-top pb-10 sm:pl-[12%]"
+          data-scroll={kf({ rotateX: [34, 0, 0], scale: [0.9, 1, 1], y: [0, 0, -40], times: [0, 0.55, 1] })}
+          data-offset="start start,end start"
+        >
+          <div class="coss-frame-lg hidden sm:block">
+            <div class="coss-panel-lg aspect-[7/6] overflow-hidden bg-white">
+              <img src={shot("desk-tasks")} alt={s.heroAlt} fetchpriority="high" decoding="async" class="block size-full object-cover object-left-top" />
+            </div>
+          </div>
+          <div
+            class="mx-auto w-[240px] sm:absolute sm:bottom-0 sm:left-0 sm:w-[27%]"
+            data-scroll={kf({ y: [70, 0, 0], times: [0, 0.6, 1] })}
+            data-offset="start start,end start"
+          >
+            <div class="phone-bezel">
+              <div class="phone-screen">
+                <img src={shot("tasks-small")} alt="" width="780" height="1560" fetchpriority="high" decoding="async" class="block h-auto w-full" />
               </div>
-            ))
-          }
-        </div>
-
-        <div class="flex justify-center">
-          <div role="tablist" aria-label={h.demos.label} class="coss-tabs-list max-w-full flex-wrap justify-center">
-            {
-              demos.map((demo, idx) => (
-                <button
-                  type="button"
-                  role="tab"
-                  id={`demo-tab-${demo.id}`}
-                  aria-controls={`demo-${demo.id}`}
-                  data-tab={demo.id}
-                  aria-selected={idx === 0 ? "true" : "false"}
-                  tabindex={idx === 0 ? "0" : "-1"}
-                  class="coss-tab whitespace-nowrap !px-3 text-sm"
-                >
-                  {demo.label}
-                </button>
-              ))
-            }
+            </div>
           </div>
         </div>
       </div>
     </div>
   </section>
+
+  <!-- 2. Several AIs: the tiles rise in, tilted and oversized, and settle into a row -->
+  <section class="overflow-x-clip px-4 py-24 sm:px-6 sm:py-40">
+    <div data-scene class="mx-auto max-w-4xl">
+      <h2 class="scene-title text-center">{s.agentsTitle}</h2>
+      <ul class="mt-14 grid grid-cols-3 gap-3 sm:mt-20 sm:gap-8">
+        {
+          s.agents.map(([name, doing], idx) => (
+            <li data-scroll={kf(agentFrom[idx])} class="flex flex-col items-center text-center">
+              <span class="agent-tile">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-[46%]">
+                  <path d={agentIcons[idx]} />
+                </svg>
+              </span>
+              <span class="mt-4 text-sm font-semibold text-ink sm:text-lg">{name}</span>
+              <span class="mt-1 inline-flex items-center gap-1.5 text-xs text-ink-muted sm:text-sm">
+                <span class="size-1.5 shrink-0 rounded-full bg-emerald-500"></span>
+                {doing}
+              </span>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <!-- 3. Say it on the phone, the computer starts: the line grows, then the steps appear one by one -->
+  <section class="border-y border-line bg-subtle px-4 py-24 sm:px-6 sm:py-40">
+    <div data-scene class="mx-auto max-w-2xl">
+      <h2 class="scene-title">{s.dispatchTitle}</h2>
+
+      <p class="mt-12 flex items-center gap-2 text-sm font-medium text-ink-muted">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5" /><path d="M11 18h2" stroke-linecap="round" /></svg>
+        {s.phoneLabel}
+      </p>
+      <div class="coss-frame mt-3">
+        <div class="coss-panel p-5 sm:p-7">
+          <p class="text-xl font-medium leading-[1.6] text-ink sm:text-[1.7rem]">
+            {s.msg[0]} <span class="chip">{s.bot}</span> {s.msg[1]} <span class="chip">{s.computer}</span> {s.msg[2]}
+          </p>
+          <div class="mt-6 flex items-center justify-between text-sm text-ink-muted">
+            <span>Opus 5.5 · High</span>
+            <span class="flex size-9 items-center justify-center rounded-full bg-ink text-bg">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ml-8 h-16 w-px origin-top bg-ink/40 sm:h-20" data-scroll={kf({ scaleY: [0, 0, 1, 1], times: [0, 0.12, 0.34, 1] })} data-offset="start center,end center"></div>
+
+      <div class="coss-frame">
+        <div class="coss-panel p-5 sm:p-7">
+          <p class="flex items-center gap-2 text-sm font-medium text-ink-muted">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" stroke-linecap="round" /></svg>
+            {s.computerLabel} · {s.computer}
+          </p>
+          <ol class="mt-5 space-y-4">
+            {
+              s.steps.map((step, idx) => (
+                <li
+                  class="flex items-center gap-3"
+                  data-scroll={kf({ opacity: [0.12, 0.12, 1, 1], x: [-12, -12, 0, 0], times: [0, 0.34 + idx * 0.14, 0.44 + idx * 0.14, 1] })}
+                  data-offset="start center,end center"
+                >
+                  <span class="agent-tile !size-10 !rounded-xl">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="size-5" aria-hidden="true"><path d={agentIcons[0]} /></svg>
+                  </span>
+                  <span>
+                    <span class="block text-sm font-semibold text-ink">{s.bot}</span>
+                    <span class="block text-base text-ink-muted sm:text-lg">{step}</span>
+                  </span>
+                </li>
+              ))
+            }
+          </ol>
+          <p class="mt-5 flex justify-end" data-scroll={kf({ opacity: [0, 0, 1, 1], scale: [0.9, 0.9, 1, 1], times: [0, 0.8, 0.9, 1] })} data-offset="start center,end center">
+            <span class="rounded-2xl bg-muted px-4 py-2 text-base text-ink sm:text-lg">{s.reply}</span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. One list: two phones swing in -->
+  <section class="overflow-x-clip px-4 py-24 sm:px-6 sm:py-40">
+    <div data-scene class="mx-auto max-w-4xl">
+      <h2 class="scene-title text-center">{s.tasksTitle}</h2>
+      <div class="mt-14 flex items-start justify-center gap-4 [perspective:1600px] sm:mt-20 sm:gap-12">
+        <div class="w-[46%] max-w-[300px]" data-scroll={kf({ rotate: [-14, -3], y: [140, 0], rotateY: [24, 0] })}>
+          <div class="phone-bezel"><div class="phone-screen"><img src={shot("tasks-small")} alt={s.tasksAlt[0]} width="780" height="1560" loading="lazy" decoding="async" class="block h-auto w-full" /></div></div>
+        </div>
+        <div class="mt-10 w-[46%] max-w-[300px] sm:mt-20" data-scroll={kf({ rotate: [16, 3], y: [220, 0], x: [120, 0], rotateY: [-24, 0] })}>
+          <div class="phone-bezel"><div class="phone-screen"><img src={shot("phone-eng")} alt={s.tasksAlt[1]} width="780" height="1560" loading="lazy" decoding="async" class="block h-auto w-full" /></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Results: a row of cards slides sideways as you scroll -->
+  <section class="border-y border-line bg-subtle py-24 sm:py-40">
+    <div data-scene>
+      <h2 class="scene-title mx-auto max-w-4xl px-4 sm:px-6">{s.resultsTitle}</h2>
+      <div class="mt-12 overflow-x-clip px-4 sm:mt-16 sm:px-[max(1.5rem,calc((100vw-56rem)/2))]">
+        <ul data-scroll-track class="flex w-max gap-4 sm:gap-8">
+          {
+            s.results.map(([label, alt], idx) => (
+              <li class="w-[78vw] max-w-[620px]">
+                <div class="coss-frame-lg">
+                  <div class="coss-panel-lg aspect-[7/6] overflow-hidden bg-white">
+                    <img src={shot(resultShots[idx])} alt={alt} loading="lazy" decoding="async" class="block size-full object-cover object-left-top" />
+                  </div>
+                </div>
+                <p class="mt-4 text-base font-semibold text-ink sm:text-lg">{label}</p>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Why: the text lights up as you read down -->
+  <section id="why" class="px-4 py-28 sm:px-6 sm:py-48">
+    <p data-scroll-words class="mx-auto max-w-4xl text-[1.7rem] font-semibold leading-[1.35] tracking-[-0.02em] text-ink sm:text-5xl sm:leading-[1.25]">
+      {pieces.map((piece) => <span data-w>{piece}</span>)}
+    </p>
+  </section>
+
+  <!-- 7. Get it -->
+  <section id="download" class="px-4 pb-24 sm:px-6 sm:pb-32">
+    <div data-scene class="mx-auto max-w-4xl">
+      <div class="coss-frame-lg" data-scroll={kf({ scale: [0.9, 1], opacity: [0.4, 1] })}>
+        <div class="coss-panel-lg px-6 py-14 text-center sm:px-12 sm:py-20">
+          <h2 class="scene-title">{s.ctaTitle}</h2>
+          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
+            {
+              h.download.platforms.slice(0, 5).map((p, idx) => (
+                <a href={p.href.startsWith("/") ? localePath(lang, p.href) : p.href} class={`coss-btn ${idx === 0 ? "coss-btn-primary" : "coss-btn-outline"} !min-h-11 !px-5 text-sm`}>{p.name}</a>
+              ))
+            }
+          </div>
+          <p class="mt-6 text-sm text-ink-muted">
+            {s.cloudNote}{" "}
+            <a href={localePath(lang, "/features#waitlist")} class="font-medium text-ink underline underline-offset-4 hover:opacity-80">{s.cloudLink}</a>
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="../../scripts/home.ts"></script>
 </Base>

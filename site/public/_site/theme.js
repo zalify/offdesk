@@ -36,6 +36,11 @@
     document.documentElement.style.colorScheme = isDark ? "dark" : "light";
   } catch (e) {}
 
+  // Scroll-driven scenes (src/scripts/home.ts) only run when motion is welcome
+  if (!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+    document.documentElement.classList.add("motion-ok");
+  }
+
   // A phone can't use a .dmg, so the hero offers to send the link instead. An iPad
   // says it's a Mac, but no Mac has a touch screen.
   var ua = navigator.userAgent || "";
@@ -65,36 +70,9 @@
     }, 1800);
   }
 
-  // A tab group with data-autoplay moves to its next tab when the selected tab's progress bar
-  // (a CSS animation, paused while the pointer is over the group) runs out. It stops for good
-  // once the visitor picks a tab or uses the keyboard. Not with reduced motion.
-  function autoplayTabs(group) {
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    group.setAttribute("data-playing", "");
-    group.addEventListener("animationend", function (event) {
-      if (event.animationName !== "tab-progress" || !group.hasAttribute("data-playing")) return;
-      var tabs = Array.prototype.slice.call(group.querySelectorAll('[role="tab"]'));
-      var at = tabs.indexOf(event.target);
-      if (at >= 0) activateTab(group, tabs[(at + 1) % tabs.length].getAttribute("data-tab"));
-    });
-    ["pointerdown", "keydown"].forEach(function (name) {
-      group.addEventListener(name, function (event) {
-        if (name === "keydown" || (event.target instanceof Element && event.target.closest('[role="tab"]'))) {
-          group.removeAttribute("data-playing");
-        }
-      });
-    });
-  }
-  function startAutoplay() {
-    Array.prototype.forEach.call(document.querySelectorAll("[data-coss-tabs][data-autoplay]"), autoplayTabs);
-  }
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startAutoplay);
-  else startAutoplay();
-
   function activateTab(group, tabId) {
     var tabs = group.querySelectorAll('[role="tab"]');
-    // Everything that belongs to one tab: its panel, and any text that changes with it
-    var panels = group.querySelectorAll("[data-panel]");
+    var panels = group.querySelectorAll('[role="tabpanel"]');
     for (var i = 0; i < tabs.length; i++) {
       var t = tabs[i];
       var active = t.getAttribute("data-tab") === tabId;
@@ -104,13 +82,7 @@
     for (var j = 0; j < panels.length; j++) {
       var p = panels[j];
       var show = p.getAttribute("data-panel") === tabId;
-      // In a .swap stack the others stay in place, invisible, so the change can be animated
-      if (p.parentElement && p.parentElement.classList.contains("swap")) {
-        p.toggleAttribute("data-off", !show);
-        p.toggleAttribute("inert", !show);
-      } else {
-        p.hidden = !show;
-      }
+      p.hidden = !show;
     }
   }
 

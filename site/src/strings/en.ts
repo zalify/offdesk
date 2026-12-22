@@ -92,16 +92,28 @@ const en = {
     },
 
 
-    demos: {
-      label: "Examples",
-      items: [
-        { id: "tasks", label: "Assign tasks", line2: "assign work to AI.", lead: "Give AI a task and it works on your computer, writing progress back to the task.", desk: "desk-tasks", phone: "tasks-small", alt: "The same task list on a computer and a phone, with people and AI teammates on it." },
-        { id: "agents", label: "Several AIs", line2: "several AIs at work.", lead: "See at a glance what Claude Code, Codex, and Antigravity are each working on.", desk: "desk-rules", phone: "phone-agents", alt: "The phone lists four AI teammates and what each is doing. The computer shows a chat with one of them and the rules you gave it." },
-        { id: "reply", label: "Answer AI", line2: "answer AI in a line.", lead: "When unsure, AI asks in the chat with options and a recommendation, then keeps going once you choose.", desk: "desk-work", phone: "phone-eng", alt: "In the chat, AI lists two options and says which it recommends. The user replies and AI carries on." },
-        { id: "design", label: "Review designs", line2: "pick designs anywhere.", lead: "AI puts its designs side by side on a canvas so you can pick one from your phone.", desk: "desk-canvas", phone: "phone-canvas", alt: "Two homepage versions side by side on a canvas, with the same canvas open on a phone." },
-        { id: "table", label: "Edit tables", line2: "edit tables anywhere.", lead: "Tables AI puts together are the same on your computer and phone, ready to edit on either.", desk: "desk-table", phone: "phone-table", alt: "The same table, Most wanted features, on a computer and a phone, with people, status and owner." },
-        { id: "doc", label: "Read docs", line2: "read docs right away.", lead: "Docs AI writes open right in the app, so you can read them away from your computer.", desk: "desk-doc", phone: "phone-doc", alt: "The same doc, Summer release notes, open on a computer and a phone." },
-      ],
+    scenes: {
+      heroLine2: "with your whole project in hand.",
+      heroLead: "AI works on your computer. You assign tasks, check progress, and review results from your phone.",
+      agentsTitle: "Several AIs, working at once.",
+      agents: [["Claude Code", "fixing the sign-in page"], ["Codex", "writing the release notes"], ["Antigravity", "designing two homepages"]],
+      dispatchTitle: "Say it on your phone. Your computer starts working.",
+      phoneLabel: "Your phone",
+      computerLabel: "Your computer",
+      bot: "Engineer",
+      computer: "MacBook",
+      msg: ["Some people can't open the sign-in page, so have", "fix it on", "and tell me when it's done."],
+      steps: ["Looking into it", "Fixed. Updated the task", "Asks you: when should it go live?"],
+      reply: "11 tonight",
+      tasksTitle: "Your work and AI's work, on one list.",
+      tasksAlt: ["A task list on a phone, with people's and AI's tasks sorted by date.", "A chat on a phone: AI says the problem is fixed and asks when to go live. The user replies \"11 tonight\"."],
+      resultsTitle: "Docs, tables, and designs, ready to open.",
+      results: [["Docs", "A doc AI wrote: Summer release notes."], ["Tables", "A table, Most wanted features, with people, status and owner."], ["Canvas", "Two homepage versions side by side on a canvas."]],
+      statement: "The more AI you use, the harder it is to see where the project stands. Work shouldn't be tied to a desk. That pushed us to build Offdesk: chats, tasks, docs, tables, and canvases in one app, on your computer and your phone.",
+      ctaTitle: "Hand off one task on tomorrow's commute.",
+      cloudNote: "For teams:",
+      cloudLink: "join the Offdesk Cloud waitlist",
+      heroAlt: "A task list on a computer, with the same list on a phone in front of it.",
     },
 
     why: {
