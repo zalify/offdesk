@@ -70,6 +70,22 @@ const zh: Strings = {
     downloadLink: "直接下载桌面端",
   },
 
+  phoneDownload: {
+    label: "你的邮箱",
+    placeholder: "输入你的邮箱地址",
+    submit: "把下载链接发到邮箱",
+    loading: "发送中…",
+    success: "已发送到 {email}。在 Mac 上打开邮件即可安装。没收到？请检查垃圾邮件。",
+    invalidEmail: "请输入有效的邮箱地址。",
+    limit: "已经发送过几次了。请检查垃圾邮件，或复制下方链接。",
+    error: "邮件发送失败。请重试，或复制下方链接。",
+    or: "或者自己发到电脑",
+    share: "分享",
+    copy: "复制链接",
+    copied: "已复制",
+    shareTitle: "在 Mac 上安装 Offdesk",
+  },
+
   home,
 
   macGuide: {

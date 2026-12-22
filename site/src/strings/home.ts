@@ -59,10 +59,6 @@ export interface HomeCopy {
     macNote: string;
     macOthers: { before: string; windows: string; between: string; linux: string; after: string };
     phoneLead: string;
-    sendCta: string;
-    copyCta: string;
-    copiedCta: string;
-    shareTitle: string;
     phoneNote: string;
     phoneLink: string;
     stream: {

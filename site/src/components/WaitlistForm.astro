@@ -14,7 +14,7 @@ const w = strings(lang).waitlist;
 
 <div id={id} class="mx-auto w-full max-w-xl">
   <form
-    data-waitlist-form
+    data-email-form="/api/waitlist"
     data-lang={lang}
     data-msg-loading={w.loading}
     data-msg-success={w.success}
@@ -46,7 +46,7 @@ const w = strings(lang).waitlist;
     />
     <button
       type="submit"
-      data-waitlist-submit
+      data-email-submit
       data-default-label={w.submit}
       class:list={["btn min-h-11 w-full shrink-0 px-5 sm:min-h-10 sm:w-auto", secondary ? "btn-outline" : "btn-primary"]}
     >
@@ -55,7 +55,7 @@ const w = strings(lang).waitlist;
   </form>
 
   <p
-    data-waitlist-status
+    data-email-status
     role="status"
     aria-live="polite"
     hidden

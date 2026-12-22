@@ -17,6 +17,8 @@ const expectedFiles = [
   "sitemap.xml",
   "robots.txt",
   "install",
+  // Every Offdesk email shows it from this address (offdesk-cloud, src/email-templates.ts)
+  "logo/offdesk-lockup.png",
 ];
 
 const problems = [];

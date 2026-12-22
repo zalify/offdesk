@@ -1,6 +1,7 @@
 ---
 import Base from "../../layouts/Base.astro";
 import Logo from "../Logo.astro";
+import PhoneDownload from "../PhoneDownload.astro";
 import { localePath, strings, type Lang } from "../../strings";
 
 interface Props {
@@ -35,17 +36,7 @@ const g = t.macGuide;
 
         <div class="on-phone">
           <p class="mt-4 text-base text-ink-muted">{t.home.hero.phoneLead}</p>
-          <div class="mx-auto mt-5 max-w-sm">
-            <button
-              type="button"
-              data-share={`https://offdesk.so${localePath(lang, "/download/mac")}`}
-              data-share-title={t.home.hero.shareTitle}
-              data-copied-label={t.home.hero.copiedCta}
-              class="btn btn-primary btn-lg w-full"
-            >
-              {t.home.hero.sendCta}
-            </button>
-          </div>
+          <PhoneDownload lang={lang} id="guide-link" class="mx-auto" />
         </div>
       </div>
 

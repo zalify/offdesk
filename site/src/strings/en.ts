@@ -69,6 +69,22 @@ const en = {
     downloadLink: "Download desktop app",
   },
 
+  phoneDownload: {
+    label: "Your email",
+    placeholder: "Enter your email address",
+    submit: "Email me the download link",
+    loading: "Sending…",
+    success: "Sent to {email}. Open it on your Mac to install Offdesk. Can't find it? Check your spam folder.",
+    invalidEmail: "Please enter a valid email address.",
+    limit: "We've already sent this a few times. Check your spam folder, or copy the link below.",
+    error: "Couldn't send the email. Try again, or copy the link below.",
+    or: "Or send it yourself",
+    share: "Share",
+    copy: "Copy link",
+    copied: "Copied",
+    shareTitle: "Install Offdesk on your Mac",
+  },
+
   home,
 
   macGuide: {

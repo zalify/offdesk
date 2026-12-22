@@ -39,10 +39,6 @@ const home: HomeCopy = {
       after: ""
     },
     phoneLead: "Offdesk goes on your computer first. Your phone then connects by scanning a code.",
-    sendCta: "Send the link to your Mac",
-    copyCta: "Copy link",
-    copiedCta: "Copied",
-    shareTitle: "Install Offdesk on your Mac",
     phoneNote: "Already have it on your computer?",
     phoneLink: "Get the phone app",
     stream: {

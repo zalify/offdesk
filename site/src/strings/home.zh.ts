@@ -39,10 +39,6 @@ const home: HomeCopy = {
       after: " 版"
     },
     phoneLead: "Offdesk 先装在电脑上，手机随后扫码连上。",
-    sendCta: "把下载链接发到电脑",
-    copyCta: "复制链接",
-    copiedCta: "已复制",
-    shareTitle: "在 Mac 上安装 Offdesk",
     phoneNote: "已经在电脑上装好了？",
     phoneLink: "安装手机 App",
     stream: {

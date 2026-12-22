@@ -1,0 +1,69 @@
+---
+import { localePath, strings, type Lang } from "../strings";
+
+interface Props {
+  lang: Lang;
+  id: string;
+  class?: string;
+}
+
+// On a phone a .dmg is no use: email its link, or hand it over with the share sheet.
+const { lang, id, class: className } = Astro.props;
+const d = strings(lang).phoneDownload;
+const link = `https://offdesk.so${localePath(lang, "/download/mac")}`;
+---
+
+<div class:list={["mt-6 max-w-sm", className]}>
+  <form
+    data-email-form="/api/download-link"
+    data-lang={lang}
+    data-msg-loading={d.loading}
+    data-msg-success={d.success}
+    data-msg-invalid={d.invalidEmail}
+    data-msg-limit={d.limit}
+    data-msg-error={d.error}
+    novalidate
+    class="flex flex-col gap-2.5"
+  >
+    <label class="sr-only" for={`${id}-email`}>{d.label}</label>
+    <input
+      id={`${id}-email`}
+      type="email"
+      name="email"
+      required
+      autocomplete="email"
+      inputmode="email"
+      placeholder={d.placeholder}
+      class="h-12 w-full min-w-0 scroll-mt-28 rounded-lg border border-line-strong bg-panel px-3.5 text-base text-ink placeholder:text-ink-muted"
+    />
+    <!-- Invisible honeypot for bots -->
+    <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden" />
+    <button type="submit" data-email-submit data-default-label={d.submit} class="btn btn-primary btn-lg w-full">
+      {d.submit}
+    </button>
+  </form>
+
+  <p data-email-status role="status" aria-live="polite" hidden class="mt-3 text-sm font-medium"></p>
+
+  <p class="mt-4 text-[0.8125rem] text-ink-muted">{d.or}</p>
+  <div class="mt-2 grid grid-cols-2 gap-2.5">
+    <button
+      type="button"
+      data-share={link}
+      data-share-title={d.shareTitle}
+      data-copied-label={d.copied}
+      class="btn btn-outline min-h-11 w-full"
+    >
+      {d.share}
+    </button>
+    <button
+      type="button"
+      data-copy={link}
+      data-copy-label={d.copy}
+      data-copied-label={d.copied}
+      class="btn btn-outline min-h-11 w-full"
+    >
+      {d.copy}
+    </button>
+  </div>
+</div>

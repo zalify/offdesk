@@ -1,5 +1,6 @@
 ---
 import Base from "../../layouts/Base.astro";
+import PhoneDownload from "../PhoneDownload.astro";
 import WaitlistForm from "../WaitlistForm.astro";
 import Stream from "../home/Stream.astro";
 import AssignStage from "../home/AssignStage.astro";
@@ -45,29 +46,10 @@ const status = { ask: h.hero.stream.needs, work: h.hero.stream.working, done: h.
           </p>
         </div>
 
-        <!-- On a phone: a .dmg is no use here, so hand the link to the computer. -->
+        <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
         <div class="on-phone">
-          <div class="mt-6 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              data-share={`https://offdesk.so${macGuide}`}
-              data-share-title={h.hero.shareTitle}
-              data-copied-label={h.hero.copiedCta}
-              class="btn btn-primary btn-lg"
-            >
-              {h.hero.sendCta}
-            </button>
-            <button
-              type="button"
-              data-copy={`https://offdesk.so${macGuide}`}
-              data-copy-label={h.hero.copyCta}
-              data-copied-label={h.hero.copiedCta}
-              class="btn btn-outline btn-lg"
-            >
-              {h.hero.copyCta}
-            </button>
-          </div>
-          <p class="mt-3 text-[0.8125rem] leading-relaxed text-ink-muted">
+          <PhoneDownload lang={lang} id="hero-link" />
+          <p class="mt-4 text-[0.8125rem] leading-relaxed text-ink-muted">
             {h.hero.phoneLead} {h.hero.phoneNote} <a href="#download" class="link">{h.hero.phoneLink}</a>
           </p>
         </div>
@@ -205,15 +187,7 @@ const status = { ask: h.hero.stream.needs, work: h.hero.stream.working, done: h.
         <p class="mt-3 text-xs text-ink-muted">{h.closing.micro}</p>
       </div>
       <div class="on-phone mt-8">
-        <button
-          type="button"
-          data-share={`https://offdesk.so${macGuide}`}
-          data-share-title={h.hero.shareTitle}
-          data-copied-label={h.hero.copiedCta}
-          class="btn btn-primary btn-lg"
-        >
-          {h.hero.sendCta}
-        </button>
+        <a href="#hero-link-email" class="btn btn-primary btn-lg">{t.phoneDownload.submit}</a>
       </div>
 
       <div class="mx-auto mt-12 max-w-xl border-t border-line pt-9 md:mt-16">
