@@ -40,6 +40,8 @@ import {
 } from "@/lib/precisionChatMarkdown";
 import type { DraftInfo } from "@/lib/api";
 import { OpenArtifactStage } from "./OpenArtifactStage.web";
+import { DraftArtifactStage } from "./DraftArtifactStage.web";
+import { hasStageableArtifact } from "@/lib/artifactStage";
 
 export {
   isCompactionSummaryMessage,
@@ -557,7 +559,56 @@ export function PrecisionChatPane({
     Boolean(threadRecap) ||
     effectiveRelatedDrafts.length > 0;
   const [activeOpenArtifactId, setActiveOpenArtifactId] = useState<string | null>(null);
+  const [activeDraftStageId, setActiveDraftStageId] = useState<string | null>(null);
   const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
+
+  const activeDraftStage = useMemo(
+    () =>
+      activeDraftStageId
+        ? (hubDrafts.find((d) => d.id === activeDraftStageId) ?? null)
+        : null,
+    [activeDraftStageId, hubDrafts],
+  );
+  const anySplitArtifactOpen = Boolean(activeOpenArtifactId || activeDraftStage);
+
+  // Reset split preview when switching conversations so another chat's prototype doesn't linger.
+  useEffect(() => {
+    setActiveDraftStageId(null);
+    setActiveOpenArtifactId(null);
+    setOpenArtifactExpanded(false);
+  }, [threadKey]);
+
+  // Auto-open the side-by-side Artifact Stage whenever the active conversation freshly pushes
+  // a live HTML/SVG/Mermaid artifact (`offdesk artifact push`), so "推送到右侧 Artifact Stage"
+  // immediately materializes right next to the chat.
+  const seenThreadArtifactUpdatedRef = useRef<Map<string, number> | null>(null);
+  useEffect(() => {
+    seenThreadArtifactUpdatedRef.current = null;
+  }, [threadKey]);
+  useEffect(() => {
+    if (!activeThread?.id) return;
+    const threadStageable = hubDrafts.filter(
+      (d) =>
+        !d.archived &&
+        d.source_terminal_id === activeThread.id &&
+        (hasStageableArtifact(d.content) ||
+          d.tags?.some((t) => t.toLowerCase() === "#artifact" || t.toLowerCase() === "artifact")),
+    );
+    const prev = seenThreadArtifactUpdatedRef.current;
+    const nextMap = new Map(threadStageable.map((d) => [d.id, d.updated_at]));
+    seenThreadArtifactUpdatedRef.current = nextMap;
+    if (prev === null) return;
+    const freshlyPushed = threadStageable
+      .filter((d) => {
+        const oldUpdated = prev.get(d.id);
+        return oldUpdated === undefined || d.updated_at > oldUpdated;
+      })
+      .sort((a, b) => b.updated_at - a.updated_at)[0];
+    if (freshlyPushed) {
+      setActiveOpenArtifactId(null);
+      setActiveDraftStageId(freshlyPushed.id);
+    }
+  }, [activeThread?.id, hubDrafts]);
 
   // Only scroll to bottom once when opening a thread (after messages load)
   // or immediately after the user sends a message. Never fight native scroll
@@ -695,6 +746,7 @@ export function PrecisionChatPane({
 
       const oaId = parseOpenArtifactHref(href);
       if (oaId) {
+        setActiveDraftStageId(null);
         setActiveOpenArtifactId(oaId);
         return;
       }
@@ -707,7 +759,8 @@ export function PrecisionChatPane({
             d.id.toLowerCase() === lower || d.id.toLowerCase().startsWith(lower),
         );
         if (found) {
-          onOpenDraftRef.current?.(found);
+          setActiveOpenArtifactId(null);
+          setActiveDraftStageId(found.id);
         }
         return;
       }
@@ -1254,7 +1307,10 @@ export function PrecisionChatPane({
             steps={latestPlanSteps}
             recap={threadRecap}
             drafts={effectiveRelatedDrafts}
-            onOpenDraft={onOpenDraft}
+            onOpenDraft={(draft) => {
+              setActiveOpenArtifactId(null);
+              setActiveDraftStageId(draft.id);
+            }}
             isZh={isZh}
             variant="bar"
           />
@@ -1700,14 +1756,43 @@ export function PrecisionChatPane({
             }}
           />
         </div>
+      ) : activeDraftStage ? (
+        <div
+          data-testid="chat-draft-artifact-split"
+          className={cn(
+            "flex h-full min-h-0 shrink-0 flex-col border-l border-border-outline bg-surface",
+            openArtifactExpanded
+              ? "w-[70%] min-w-[480px]"
+              : "w-[52%] min-w-[380px] max-w-[860px]",
+          )}
+        >
+          <DraftArtifactStage
+            draft={activeDraftStage}
+            isZh={isZh}
+            expanded={openArtifactExpanded}
+            activeMachineId={machineId}
+            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+            onClose={() => {
+              setActiveDraftStageId(null);
+              setOpenArtifactExpanded(false);
+            }}
+            onOpenInArtifacts={onOpenDraft}
+            onSendToAgent={(text) => {
+              void handleComposerSend(text);
+            }}
+          />
+        </div>
       ) : null}
 
-      {showStepsOrRecap && !activeOpenArtifactId ? (
+      {showStepsOrRecap && !anySplitArtifactOpen ? (
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}
           drafts={effectiveRelatedDrafts}
-          onOpenDraft={onOpenDraft}
+          onOpenDraft={(draft) => {
+            setActiveOpenArtifactId(null);
+            setActiveDraftStageId(draft.id);
+          }}
           isZh={isZh}
           variant="rail"
         />

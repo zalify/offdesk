@@ -34,6 +34,7 @@ import {
   type RemoteFilePreview,
 } from "@/lib/usePrecisionRemoteFiles";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
+import { isAndroidTauri } from "@/lib/artifactStage";
 import {
   Button,
   CodeEditorTextarea,
@@ -42,9 +43,11 @@ import {
   HtmlContent,
 } from "@/components/odk-ui";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
+import { HtmlPreviewFrame } from "./DraftArtifactStage.web";
 import "./PrecisionChatPane.css";
 
 const MARKDOWN_FILE_RE = /\.(md|markdown|mdx)$/i;
+const HTML_FILE_RE = /\.html?$/i;
 
 export interface PrecisionRemoteFilePreviewProps {
   machineId: string;
@@ -471,11 +474,20 @@ export function PrecisionRemoteFilePreview({
       ? preview.content.split("\n")
       : null;
 
-  // Markdown opens rendered; 源码 shows the numbered source.
+  // Markdown & HTML open rendered; 源码 shows the numbered source.
   const isMarkdown = MARKDOWN_FILE_RE.test(path);
+  const isHtmlFile = HTML_FILE_RE.test(path);
   const [markdownView, setMarkdownView] = useState<"preview" | "source">("preview");
   const markdownContent =
     isMarkdown && preview && !preview.isBinary && typeof preview.content === "string"
+      ? preview.content
+      : null;
+  const htmlFileContent =
+    isHtmlFile &&
+    !isAndroidTauri() &&
+    preview &&
+    !preview.isBinary &&
+    typeof preview.content === "string"
       ? preview.content
       : null;
   const markdownHtml = useMemo(
@@ -483,6 +495,9 @@ export function PrecisionRemoteFilePreview({
     [markdownContent],
   );
   const showMarkdownPreview = markdownView === "preview" && markdownHtml !== "";
+  const showHtmlFilePreview = markdownView === "preview" && htmlFileContent !== null;
+  const canToggleRenderedPreview =
+    markdownContent !== null || htmlFileContent !== null;
 
   const pdfBlobUrl =
     (inlineMedia?.mime === "application/pdf" ? inlineMedia.blobUrl : null) ||
@@ -617,7 +632,7 @@ export function PrecisionRemoteFilePreview({
         title={path}
       >
         <span className="min-w-0 truncate">{path}</span>
-        {markdownContent !== null && !isEditing ? (
+        {canToggleRenderedPreview && !isEditing ? (
           <SegmentedControl size="sm" className="shrink-0 font-sans">
             {(["preview", "source"] as const).map((view) => (
               <SegmentedControlItem
@@ -907,6 +922,13 @@ export function PrecisionRemoteFilePreview({
               data-testid="precision-file-editor-textarea"
             />
           </div>
+        ) : showHtmlFilePreview ? (
+          <HtmlPreviewFrame
+            key={`${path}:${preview?.sha256 ?? ""}`}
+            title={fileName}
+            srcDoc={htmlFileContent ?? ""}
+            testId="precision-file-html-rendered"
+          />
         ) : showMarkdownPreview ? (
           <HtmlContent
             className="coss-chat-prose px-4 py-3"
