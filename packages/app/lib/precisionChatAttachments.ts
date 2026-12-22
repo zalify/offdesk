@@ -13,7 +13,12 @@ export interface StagedChatAttachment {
 }
 
 export const MAX_ATTACHMENTS = 8;
-export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+/**
+ * Files up to this size are eagerly snapshotted into RAM before resetting the
+ * file input so WKWebView does not drop the OS security-scoped handle. Larger
+ * files stream directly in 2 MiB chunks without buffering the entire file in JS RAM.
+ */
+export const MAX_IN_MEMORY_SNAPSHOT_BYTES = 100 * 1024 * 1024;
 const FILE_ATTACH_RE = /\[Attached (?:image|file): ([^\]]+)\]/g;
 
 export function formatAttachmentSize(bytes: number): string {
