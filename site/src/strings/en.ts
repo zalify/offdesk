@@ -127,8 +127,8 @@ const en = {
         {
           id: "tasks",
           label: "Plan tasks",
-          title: "One list for people and AI",
-          caption: "Every task has a number, an owner, and a due date. Shared lists need Offdesk Cloud.",
+          title: "Assign a task straight to AI",
+          caption: "Hand a task to an AI teammate, or @mention it in a comment, and it starts working. It reports progress on the task and hands it back for review. This works on your own computer. Shared team lists need Offdesk Cloud.",
           shotAlt: "The Offdesk task list on desktop: numbered tasks grouped by today, tomorrow, and this week, owned by colleagues and AI teammates.",
         },
         {

@@ -128,8 +128,8 @@ const zh: Strings = {
         {
           id: "tasks",
           label: "排任务",
-          title: "人和 AI 共用一张任务表",
-          caption: "每件事都有编号、负责人和截止日期。共享任务表需要 Offdesk Cloud。",
+          title: "任务直接派给 AI",
+          caption: "在任务里交给 AI，或在评论里 @ 它，它就开始做。进度会写回任务，做完交给你验收。本机就能用，团队共享任务表需要 Offdesk Cloud。",
           shotAlt: "Offdesk 桌面端的任务列表：带编号的任务按今天、明天、本周排列，负责人里有同事也有 AI 队友。",
         },
         {
