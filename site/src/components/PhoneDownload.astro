@@ -1,0 +1,68 @@
+---
+import { localePath, strings, type Lang } from "../strings";
+
+interface Props {
+  lang: Lang;
+  id: string;
+}
+
+// On a phone a .dmg is no use: email its link, or hand it over with the share sheet.
+const { lang, id } = Astro.props;
+const d = strings(lang).phoneDownload;
+const link = `https://offdesk.so${localePath(lang, "/download/mac")}`;
+---
+
+<div class="mx-auto mt-5 max-w-sm" data-email-wrap>
+  <form
+    data-email-form="/api/download-link"
+    data-lang={lang}
+    data-msg-loading={d.loading}
+    data-msg-success={d.success}
+    data-msg-invalid={d.invalidEmail}
+    data-msg-limit={d.limit}
+    data-msg-error={d.error}
+    novalidate
+    class="flex flex-col gap-2.5"
+  >
+    <label class="sr-only" for={`${id}-email`}>{d.label}</label>
+    <input
+      id={`${id}-email`}
+      type="email"
+      name="email"
+      required
+      autocomplete="email"
+      inputmode="email"
+      placeholder={d.placeholder}
+      class="h-12 w-full min-w-0 rounded-xl border border-line-strong bg-panel px-4 text-base text-ink shadow-xs placeholder:text-ink-subtle focus:border-ink/40 focus:outline-none focus:ring-2 focus:ring-ink/10"
+    />
+    <!-- Invisible honeypot for bots -->
+    <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="hidden" />
+    <button type="submit" data-email-submit data-default-label={d.submit} class="coss-btn coss-btn-primary !min-h-12 w-full text-base">
+      {d.submit}
+    </button>
+  </form>
+
+  <p data-email-status role="status" aria-live="polite" hidden class="mt-3 text-sm font-medium"></p>
+
+  <p class="mt-5 text-sm text-ink-muted">{d.or}</p>
+  <div class="mt-2.5 grid grid-cols-2 gap-2.5">
+    <button
+      type="button"
+      data-share={link}
+      data-share-title={d.shareTitle}
+      data-copied-label={d.copied}
+      class="coss-btn coss-btn-outline !min-h-11 w-full text-sm"
+    >
+      {d.share}
+    </button>
+    <button
+      type="button"
+      data-copy={link}
+      data-copy-label={d.copy}
+      data-copied-label={d.copied}
+      class="coss-btn coss-btn-outline !min-h-11 w-full text-sm"
+    >
+      {d.copy}
+    </button>
+  </div>
+</div>
