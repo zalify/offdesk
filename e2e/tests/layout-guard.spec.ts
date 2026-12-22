@@ -311,6 +311,72 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
   });
 }
 
+/** Offdesk Cloud with four Spaces, each with its own tasks; creating a task adds it. */
+async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => number = () => 0) {
+  const org = { id: "org-1", name: "Zalify", slug: "zalify", logo: null };
+  const teams = [
+    { id: "team-mog", name: "Mogiu", slug: "mogiu", key: "MOG", org },
+    { id: "team-off", name: "Offdesk", slug: "offdesk", key: "OFF", org },
+    { id: "team-vid", name: "Videos", slug: "videos", key: "VID", org },
+  ];
+  const now = new Date().toISOString();
+  const makeTask = (team: (typeof teams)[number] | null, n: number, name: string) => ({
+    id: `task-${team?.key ?? "RYA"}-${n}`, ref: `${team?.key ?? "RYA"}-${n}`, kind: "task", name,
+    description: `${name}的说明`, version: 1, status: "not-started", tags: [], startDate: null, dueDate: null,
+    dueHasTime: false, assignee: null, team: team ? { id: team.id, name: team.name } : null, path: "",
+    commentCount: 0, attachmentCount: 0, publicToken: null, source: null, doneAt: null, archivedAt: null,
+    createdAt: now, updatedAt: now,
+  });
+  const tasks = [
+    ...teams.flatMap((team) => [1, 2, 3].map((n) => makeTask(team, n, `${team.name} 任务 ${n}`))),
+    makeTask(null, 1, "个人任务 1"),
+  ];
+  await page.route("https://cloud.test/api/**", async (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "*, authorization, content-type, x-offdesk-team",
+      "access-control-allow-methods": "*",
+    };
+    const json = (data: unknown) =>
+      route.fulfill({ status: 200, headers, contentType: "application/json", body: JSON.stringify(data) });
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    const teamId = req.headers()["x-offdesk-team"] ?? null;
+    if (p === "/api/me") return json({ user: { id: "cu1", name: "Dev" }, personalKey: "RYA" });
+    if (p === "/api/teams") return json({ teams });
+    if (p === "/api/tasks" && req.method() === "POST") {
+      const team = teams.find((t) => t.id === teamId) ?? null;
+      const created = makeTask(team, 90 + tasks.length, (req.postDataJSON() as { name: string }).name);
+      tasks.push(created);
+      return json(created);
+    }
+    if (p === "/api/tasks") {
+      if (new URL(req.url()).searchParams.get("kind") === "doc") return json({ tasks: [] });
+      const rows = tasks.filter((t) => (t.team?.id ?? null) === teamId);
+      await new Promise((resolve) => setTimeout(resolve, delayMs(teamId)));
+      return json({ tasks: rows });
+    }
+    return json({});
+  });
+  // Hub to-dos and drafts would be moved to this Cloud over and over (the mock Hub forgets it)
+  await page.route(/\/api\/(todos|drafts)(\?|$)/, (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
+  );
+  await page.route("**/api/settings", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        settings: {
+          locale: "zh-CN",
+          "cloud.config": JSON.stringify({ baseUrl: "https://cloud.test", token: "t" }),
+        },
+      }),
+    }),
+  );
+}
+
 interface LayoutFinding {
   type:
     | "ERROR_BOUNDARY"
@@ -1036,5 +1102,91 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await context.close();
     expect(allFindings).toEqual([]);
+  });
+
+  test("Tasks list follows the Space after a task was created or opened (OFF-208)", async ({ browser }) => {
+    test.setTimeout(90_000);
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      locale: "zh-CN",
+      ...(process.env.LAYOUT_SHOTS
+        ? { recordVideo: { dir: process.env.LAYOUT_SHOTS, size: { width: 1440, height: 900 } } }
+        : {}),
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    // Offdesk answers last, so a late answer lands after the user has moved on
+    await setupCloudMocks(page, (teamId) => (teamId === "team-off" ? 700 : 50));
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+
+    const sidebar = page.locator('[data-testid="precision-tasks-sidebar"]');
+    const row = (name: string) => sidebar.getByRole("button", { name: new RegExp(name) });
+    const space = page.locator('[data-testid="precision-org-space-trigger"]');
+    const spaces: Record<string, string> = { Mogiu: "MOG", Offdesk: "OFF", Videos: "VID" };
+    const refs = async () => [
+      ...new Set((await page.locator('[data-testid="cloud-multi-list-view"]').innerText()).match(/\b(MOG|OFF|VID|RYA)-\d+\b/g)),
+    ];
+    /** The switcher, the list and the open task all belong to `name`. */
+    const expectSpace = async (name: string) => {
+      await expect(space).toContainText(name);
+      await expect(page.getByText(`${name} 任务 1`, { exact: true }).first()).toBeVisible();
+      await expect
+        .poll(async () => (await refs()).filter((ref) => !ref.startsWith(`${spaces[name]}-`)))
+        .toEqual([]);
+      if (process.env.LAYOUT_SHOTS) await page.waitForTimeout(900);
+    };
+
+    await row("Offdesk").click();
+    await expectSpace("Offdesk");
+    // Creating a task opens it
+    const quickAdd = page.locator('[data-testid="tasks-quick-add-input"]');
+    await quickAdd.fill("新建的任务");
+    await quickAdd.press("Enter");
+    const detail = page.locator('[data-testid="task-detail-panel"]');
+    await expect(detail).toContainText("新建的任务");
+    if (process.env.LAYOUT_SHOTS) await page.waitForTimeout(900);
+
+    // From the sidebar, away and back
+    await row("Videos").click();
+    await expectSpace("Videos");
+    await row("Offdesk").click();
+    await expectSpace("Offdesk");
+
+    // From the Space switcher
+    const pick = async (name: string) => {
+      await space.click();
+      await page.locator('[data-testid="precision-org-space-popover"]').getByText(name, { exact: true }).click();
+    };
+    await pick("Mogiu");
+    await expectSpace("Mogiu");
+    // Personal belongs to no Space; picking the same Space again goes back to its list
+    await row("RYA").click();
+    await expect(page.getByText("个人任务 1", { exact: true }).first()).toBeVisible();
+    await pick("Mogiu");
+    await expectSpace("Mogiu");
+
+    // Fast switching settles on the last one, also once the slow answers are in
+    for (const name of ["Offdesk", "Videos", "Mogiu", "Offdesk", "Videos"]) await row(name).click();
+    await expectSpace("Videos");
+    await page.waitForTimeout(1200);
+    await expectSpace("Videos");
+
+    // Opening another Space's task moves the Space, the list and the task together
+    await page.keyboard.press("Meta+f");
+    await page.locator('[data-testid="precision-command-palette"]').waitFor();
+    await page.keyboard.type("MOG-2");
+    await page.locator('[data-testid="precision-command-palette"]').getByText("Mogiu 任务 2").first().click();
+    await expect(detail).toContainText("Mogiu 任务 2");
+    await expectSpace("Mogiu");
+    await row("Videos").click();
+    await expectSpace("Videos");
+
+    // Leaving Tasks and coming back doesn't reopen the task opened earlier
+    await page.locator('[data-testid="precision-nav-bots"]').click();
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await expectSpace("Videos");
+
+    await context.close();
   });
 });
