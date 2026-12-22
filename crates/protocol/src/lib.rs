@@ -75,6 +75,13 @@ pub struct TerminalInfo {
     /// reports it, and from older nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_ms: Option<i64>,
+    /// When the last message of the terminal's agent conversation was written, in ms
+    /// since the epoch, from the agent's own transcript. This is what conversation lists
+    /// show and sort by. Kept by the hub in SQLite, so restarting the hub, the node or
+    /// tmux never changes it. Absent for a plain shell, and until a node that reports it
+    /// (`MachineToHub::TerminalLastMessage`) has seen the terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_ms: Option<i64>,
     /// User-defined manual display title; hub-authoritative and synced across
     /// all devices. Never overwritten by OSC or process title updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3734,6 +3741,11 @@ pub enum MachineToHub {
     /// moves by `TERMINAL_ACTIVITY_STEP_MS` or more.
     #[serde(rename = "terminal_activity")]
     TerminalActivity { terminal_id: String, at_ms: i64 },
+    /// When the last message in a terminal's agent transcript was written (the message's
+    /// own time, not when it was seen). Sent for every such terminal after a reconnect,
+    /// then as it moves. Older hubs ignore it.
+    #[serde(rename = "terminal_last_message")]
+    TerminalLastMessage { terminal_id: String, at_ms: i64 },
     #[serde(rename = "terminal_attention")]
     TerminalAttention {
         terminal_id: String,

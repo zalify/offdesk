@@ -19,6 +19,8 @@ use crate::codex_title::{find_named_descendants, open_files, Process};
 
 /// The most read from the end of a file when there's no `after`.
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+/// Where looking for the last message's time starts from; grows up to `TAIL_BYTES`.
+const LAST_MESSAGE_TAIL_BYTES: u64 = 64 * 1024;
 /// The most read after `after` (a long gap: the rest comes on the next call).
 const AFTER_BYTES: u64 = 8 * 1024 * 1024;
 /// The most messages returned.
@@ -179,6 +181,29 @@ pub fn read(
     limit: usize,
 ) -> std::io::Result<Vec<AgentMessage>> {
     read_with_usage(format, path, after, limit).map(|(messages, _)| messages)
+}
+
+/// When the last message in `path` was written: the message's own time. The file's mtime
+/// won't do, since agents also write to it without a message (on resume, a new title).
+/// Reads back from the end only as far as it needs to.
+pub fn last_message_ms(format: Format, path: &Path) -> std::io::Result<Option<i64>> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut window = LAST_MESSAGE_TAIL_BYTES;
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        (&mut file).take(window).read_to_end(&mut bytes)?;
+        let latest = parse(format, &bytes, start, start > 0)
+            .iter()
+            .filter_map(|message| message.at_ms)
+            .max();
+        if latest.is_some() || start == 0 || window >= TAIL_BYTES {
+            return Ok(latest);
+        }
+        window = (window * 8).min(TAIL_BYTES);
+    }
 }
 
 /// Messages plus live model / token / context-window usage summary from `path`.
@@ -1076,6 +1101,25 @@ mod tests {
             bytes.push(b'\n');
         }
         bytes
+    }
+
+    #[test]
+    fn last_message_time_is_the_messages_own_not_the_files() {
+        let dir = std::env::temp_dir().join(format!("offdesk-last-message-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-19T10:00:00Z").unwrap().timestamp_millis();
+        let said = serde_json::json!({"type": "user", "timestamp": "2026-11-19T10:00:00Z", "message": {"role": "user", "content": "Fix the login bug"}});
+        // What a resume appends, more than the first window reads: the file is new, the message isn't
+        let noise = serde_json::json!({"type": "permission-mode", "timestamp": "2026-12-22T07:23:38Z", "mode": "x".repeat(1000)});
+        let mut values = vec![said];
+        values.extend(std::iter::repeat_n(noise, 200));
+        std::fs::write(&path, lines(&values)).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > LAST_MESSAGE_TAIL_BYTES);
+        assert_eq!(last_message_ms(Format::Claude, &path).unwrap(), Some(at));
+        std::fs::write(&path, lines(&values[1..])).unwrap();
+        assert_eq!(last_message_ms(Format::Claude, &path).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

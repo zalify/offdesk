@@ -27,6 +27,10 @@ export interface TerminalInfo {
   /** When it last had output, ms since the epoch, in 30-second steps;
    *  absent until the node reports it, and from older nodes. */
   last_activity_ms?: number | null
+  /** When the last message of its agent conversation was written, ms since the epoch.
+   *  Stored by the hub, so restarts never change it; conversation lists show and sort by
+   *  it. Absent for a plain shell, and from older hubs and nodes. */
+  last_message_ms?: number | null
   /** User-defined manual display title; hub-authoritative and synced across devices. */
   custom_title?: string | null
 }
