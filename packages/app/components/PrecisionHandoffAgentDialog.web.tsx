@@ -1,3 +1,4 @@
+import { AgentPortrait } from "./AgentPortrait.web";
 import React, { useMemo, useState } from "react";
 import { Check, UserCheck, UserPlus } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
@@ -162,8 +163,8 @@ export function PrecisionHandoffAgentDialog({
                             : "border-border-outline bg-background hover:bg-surface-hover/60",
                         )}
                       >
-                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-soft text-xs font-semibold text-brand">
-                          {(agent.name.trim()[0] ?? "A").toUpperCase()}
+                        <span className="inline-flex h-7 w-7 shrink-0 overflow-hidden rounded-lg">
+                          <AgentPortrait agent={agent} />
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
