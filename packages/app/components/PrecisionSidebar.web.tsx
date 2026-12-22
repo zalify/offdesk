@@ -1,3 +1,4 @@
+import { AgentPortrait } from "./AgentPortrait.web";
 import React, {
   useCallback,
   useEffect,
@@ -1304,7 +1305,6 @@ export function PrecisionSidebar({
                 const isActive = selectedAgentId
                   ? selectedAgentId === agent.id
                   : activeThread?.id === agent.terminalId;
-                const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
                 const runningCount = agent.runningCount ?? 0;
                 return (
                   <NavRow
@@ -1333,8 +1333,10 @@ export function PrecisionSidebar({
                     }}
                     title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
                     leading={
-                      <span className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border-outline bg-surface text-xs font-semibold text-foreground">
-                        {initial}
+                      <span className="relative inline-flex h-7 w-7 shrink-0">
+                        <span className="size-full overflow-hidden rounded-full">
+                          <AgentPortrait agent={agent} />
+                        </span>
                         <StatusDot
                           tone={AGENT_PRESENCE_TONES[agent.status]}
                           size="sm"

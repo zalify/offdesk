@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore, type OdkActionState } from "@/lib/odkUiStore";
 import { Button, type ButtonProps } from "./controls";
@@ -227,6 +228,160 @@ export const UnstyledAction = React.forwardRef<
   />
 ));
 UnstyledAction.displayName = "OdkUnstyledAction";
+
+/**
+ * ODK ChatEventCard — the outlined card for system events in a conversation
+ * (tool calls, context compaction, session hand-offs). One frame, one header
+ * layout, so every event card lines up the same way.
+ */
+export const ChatEventCard = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
+>(({ className, ...props }, ref) => (
+  <div
+    ref={ref}
+    data-slot="odk-chat-event-card"
+    className={cn(
+      "flex min-w-0 flex-col overflow-hidden rounded-[10px] border border-border-outline bg-background",
+      className,
+    )}
+    {...props}
+  />
+));
+ChatEventCard.displayName = "OdkChatEventCard";
+
+export interface ChatEventRowProps
+  extends Omit<React.HTMLAttributes<HTMLSpanElement>, "title"> {
+  /** Short label that never wraps or shrinks (keep it to a few words). */
+  label?: React.ReactNode;
+  /** Secondary text; takes the remaining width and ends in an ellipsis. */
+  detail?: React.ReactNode;
+  /** Full text of `detail`, shown as a tooltip when it is cut off. */
+  detailTitle?: string;
+  /** Monospace row, for tool names and their arguments. */
+  mono?: boolean;
+  /** Right-aligned time; always one line. */
+  time?: React.ReactNode;
+  timeTitle?: string;
+  /** Right-most slot, e.g. the disclosure chevron. */
+  trailing?: React.ReactNode;
+}
+
+/**
+ * ODK ChatEventRow — dot · label · detail … time · trailing, on a single line.
+ * Only `detail` gives way when space runs out: the label, time and trailing
+ * slot keep their width, so a narrow screen never folds the time in two.
+ */
+export function ChatEventRow({
+  label,
+  detail,
+  detailTitle,
+  mono = false,
+  time,
+  timeTitle,
+  trailing,
+  className,
+  ...props
+}: ChatEventRowProps) {
+  return (
+    <span
+      data-slot="odk-chat-event-row"
+      className={cn(
+        "flex min-w-0 items-center gap-2 px-3 text-left text-foreground-muted",
+        mono ? "py-1.5 font-mono text-xs" : "py-[7px] text-[13px] font-medium",
+        className,
+      )}
+      {...props}
+    >
+      <span
+        className="inline-block size-1.5 shrink-0 rounded-full bg-foreground-muted/70"
+        aria-hidden="true"
+      />
+      {label ? (
+        <span
+          className={cn(
+            "max-w-[70%] shrink-0 truncate",
+            mono && "font-semibold text-foreground-secondary",
+          )}
+        >
+          {label}
+        </span>
+      ) : null}
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          !mono && "font-normal",
+        )}
+        title={detailTitle}
+      >
+        {detail}
+      </span>
+      {time ? (
+        <span
+          className="shrink-0 whitespace-nowrap font-mono text-[11px] font-normal tabular-nums"
+          title={timeTitle}
+        >
+          {time}
+        </span>
+      ) : null}
+      {trailing ? (
+        <span className="inline-flex shrink-0 items-center">{trailing}</span>
+      ) : null}
+    </span>
+  );
+}
+
+export interface ChatEventDisclosureProps
+  extends Pick<
+    ChatEventRowProps,
+    "label" | "detail" | "detailTitle" | "time" | "timeTitle"
+  > {
+  open: boolean;
+  onToggle: () => void;
+  /** Body shown under the header while open. */
+  children?: React.ReactNode;
+  className?: string;
+  "data-testid"?: string;
+}
+
+/**
+ * ODK ChatEventDisclosure — a ChatEventCard whose header row expands a body.
+ * The whole header is the hit target, at least 44px tall on touch screens.
+ */
+export function ChatEventDisclosure({
+  label,
+  detail,
+  detailTitle,
+  time,
+  timeTitle,
+  open,
+  onToggle,
+  children,
+  className,
+  "data-testid": testId,
+}: ChatEventDisclosureProps) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <ChatEventCard className={className} data-testid={testId}>
+      <UnstyledAction
+        className="block w-full transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground focus-visible:ring-inset"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <ChatEventRow
+          className="pointer-coarse:min-h-11"
+          label={label}
+          detail={detail}
+          detailTitle={detailTitle}
+          time={time}
+          timeTitle={timeTitle}
+          trailing={<Chevron size={14} strokeWidth={1.75} aria-hidden="true" />}
+        />
+      </UnstyledAction>
+      {open ? children : null}
+    </ChatEventCard>
+  );
+}
 
 export type NoticeBannerTone = "brand" | "neutral" | "success" | "danger";
 

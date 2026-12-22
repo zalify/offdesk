@@ -5,10 +5,11 @@
  * `@handle`) and hands the task to every mentioned Bot.
  */
 import React, { useMemo, useRef, useState } from "react";
-import { Send } from "lucide-react";
+import { Loader2, Paperclip, Send } from "lucide-react";
 import {
   Badge,
   Button,
+  FileInput,
   Input,
   StatusDot,
   UnstyledAction,
@@ -22,6 +23,8 @@ import {
 } from "@/lib/commentMentions";
 import { applyAgentMention } from "@/lib/composerAgentMention";
 import { isImeComposingEvent } from "@/lib/imeGuard";
+import { MAX_COMMENT_FILES, extractTransferFiles } from "@/lib/taskAttachments";
+import { StagedTaskFileList, type StagedTaskFiles } from "./TaskFileChips.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 const AGENT_TONE: Record<PrecisionAgentMember["status"], "run" | "wa" | "ok" | "idle"> = {
@@ -39,6 +42,7 @@ export function TaskCommentComposer({
   agents,
   members,
   isZh,
+  files,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -49,7 +53,12 @@ export function TaskCommentComposer({
   /** Teammates of the task's Cloud team (empty: a personal or local task). */
   members: readonly MentionableMember[];
   isZh: boolean;
+  /** Images, videos and files to post with the comment (absent: a local task, text only). */
+  files?: StagedTaskFiles;
 }) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileCount = files?.items.length ?? 0;
   const fieldRef = useRef<HTMLInputElement | null>(null);
   const [caret, setCaret] = useState(value.length);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -131,7 +140,47 @@ export function TaskCommentComposer({
           : "Add a comment…";
 
   return (
-    <div className="relative flex items-center gap-2 pt-1">
+    <div
+      className={cn(
+        "flex flex-col gap-2 rounded-lg pt-1 transition-colors",
+        dragging && "bg-brand/5 ring-1 ring-brand/40",
+      )}
+      onDragOver={
+        files
+          ? (e) => {
+              e.preventDefault();
+              if (!dragging) setDragging(true);
+            }
+          : undefined
+      }
+      onDragLeave={files ? () => setDragging(false) : undefined}
+      onDrop={
+        files
+          ? (e) => {
+              e.preventDefault();
+              setDragging(false);
+              const dropped = Array.from(e.dataTransfer.files ?? []);
+              if (dropped.length > 0) void files.add(dropped);
+            }
+          : undefined
+      }
+    >
+      {files ? (
+        <>
+          <FileInput
+            inputRef={fileInputRef}
+            multiple
+            data-testid="task-comment-file-input"
+            onChange={(e) => {
+              const picked = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = "";
+              if (picked.length > 0) void files.add(picked);
+            }}
+          />
+          <StagedTaskFileList staged={files} isZh={isZh} disabled={busy} />
+        </>
+      ) : null}
+    <div className="relative flex items-center gap-2">
       {open ? (
         <div
           data-testid="task-comment-mention-menu"
@@ -208,6 +257,25 @@ export function TaskCommentComposer({
           })}
         </div>
       ) : null}
+      {files ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0 px-2.5"
+          disabled={busy || fileCount >= MAX_COMMENT_FILES}
+          onClick={() => fileInputRef.current?.click()}
+          aria-label={isZh ? "添加图片、视频或文件" : "Attach images, videos or files"}
+          title={
+            isZh
+              ? "添加图片、视频或文件（单个最大 25 MB，也可以粘贴或拖入）"
+              : "Attach images, videos or files (up to 25 MB each; paste or drop works too)"
+          }
+          data-testid="task-comment-attach"
+        >
+          <Paperclip size={13} />
+        </Button>
+      ) : null}
       <div className="min-w-0 flex-1">
         <Input
           size="sm"
@@ -224,6 +292,17 @@ export function TaskCommentComposer({
           onSelect={(e) => track(e.currentTarget)}
           onKeyDown={onKeyDown}
           onBlur={() => setDismissedAt(null)}
+          onPaste={
+            files
+              ? (e) => {
+                  const pasted = extractTransferFiles(e.clipboardData);
+                  if (pasted.length > 0) {
+                    e.preventDefault();
+                    void files.add(pasted);
+                  }
+                }
+              : undefined
+          }
           placeholder={hint}
         />
       </div>
@@ -232,12 +311,13 @@ export function TaskCommentComposer({
         variant="default"
         size="sm"
         className="shrink-0 px-2.5"
-        disabled={busy || !value.trim()}
+        disabled={busy || (!value.trim() && fileCount === 0)}
         onClick={onSubmit}
         aria-label={isZh ? "发送评论" : "Send comment"}
       >
-        <Send size={13} />
+        {busy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
       </Button>
+    </div>
     </div>
   );
 }

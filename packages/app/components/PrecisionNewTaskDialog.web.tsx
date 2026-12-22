@@ -1,15 +1,16 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { CloudTaskList } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ImagePlus, Loader2, Plus, Sparkles, X } from "lucide-react";
+import { Loader2, Paperclip, Plus, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
-import { extractClipboardImageFiles } from "@/lib/assistantAttach";
+import { resolveNewTaskDraftPlan } from "@/lib/taskAiEnrich";
 import {
-  cloneFileToMemory,
-  resolveNewTaskDraftPlan,
-} from "@/lib/taskAiEnrich";
+  MAX_NEW_TASK_FILES,
+  extractTransferFiles,
+  isTaskImageFile,
+} from "@/lib/taskAttachments";
 import {
   ActionChip,
   Button,
@@ -28,8 +29,8 @@ import {
   SelectTrigger,
   SelectValue,
   Textarea,
-  UnstyledAction,
 } from "@/components/odk-ui";
+import { StagedTaskFileList, useStagedTaskFiles } from "./TaskFileChips.web";
 import { parseQuickAddInput } from "./CloudMultiListView.web";
 
 export interface NewTaskSubmitPayload {
@@ -47,12 +48,6 @@ export interface PrecisionNewTaskDialogProps {
   lists?: readonly CloudTaskList[];
   defaultListKey?: string | null;
   onCreate: (payload: NewTaskSubmitPayload) => Promise<string | void> | void;
-}
-
-interface StagedImage {
-  id: string;
-  file: File;
-  previewUrl: string;
 }
 
 export function PrecisionNewTaskDialog({
@@ -90,7 +85,14 @@ export function PrecisionNewTaskDialog({
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [targetListKey, setTargetListKey] = useState(resolvedDefaultKey);
-  const [images, setImages] = useState<StagedImage[]>([]);
+  // Screenshots, videos and files; the local PM AI reads the screenshots only
+  const staged = useStagedTaskFiles(MAX_NEW_TASK_FILES, isZh);
+  const images = useMemo(
+    () => staged.items.filter((item) => isTaskImageFile(item.file)),
+    [staged.items],
+  );
+  const firstOtherFile =
+    staged.items.find((item) => !isTaskImageFile(item.file))?.file.name ?? null;
   const [aiEnrich, setAiEnrich] = useState(false);
   const [aiEnrichTouched, setAiEnrichTouched] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -99,24 +101,11 @@ export function PrecisionNewTaskDialog({
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const revokeAll = useCallback((list: StagedImage[]) => {
-    for (const item of list) {
-      try {
-        URL.revokeObjectURL(item.previewUrl);
-      } catch {
-        // ignore
-      }
-    }
-  }, []);
-
   useDialogOpenInit(open, null, () => {
     setTitle("");
     setNotes("");
     setTargetListKey(resolvedDefaultKey);
-    setImages((prev) => {
-      revokeAll(prev);
-      return [];
-    });
+    staged.clear();
     setAiEnrich(false);
     setAiEnrichTouched(false);
     setDragging(false);
@@ -127,35 +116,26 @@ export function PrecisionNewTaskDialog({
     return () => window.clearTimeout(timer);
   });
 
-  const addImageFiles = useCallback(
+  const stagedAdd = staged.add;
+  const addFiles = useCallback(
     async (rawFiles: File[]) => {
-      const imageFiles = rawFiles.filter(
-        (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name),
-      );
-      if (imageFiles.length === 0) return;
-      const cloned = await Promise.all(imageFiles.slice(0, 4).map(cloneFileToMemory));
-      const nextItems: StagedImage[] = cloned.map((file, i) => ({
-        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-      }));
-      setImages((prev) => [...prev, ...nextItems].slice(0, 4));
-      if (!aiEnrichTouched) {
+      const added = await stagedAdd(rawFiles);
+      if (!aiEnrichTouched && added.some((item) => isTaskImageFile(item.file))) {
         setAiEnrich(true);
       }
     },
-    [aiEnrichTouched],
+    [aiEnrichTouched, stagedAdd],
   );
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
-      const pasted = extractClipboardImageFiles(e.clipboardData);
+      const pasted = extractTransferFiles(e.clipboardData);
       if (pasted.length > 0) {
         e.preventDefault();
-        void addImageFiles(pasted);
+        void addFiles(pasted);
       }
     },
-    [addImageFiles],
+    [addFiles],
   );
 
   const parsed = parseQuickAddInput(title);
@@ -163,6 +143,7 @@ export function PrecisionNewTaskDialog({
     parsedTitle: parsed.title,
     rawNotes: notes,
     imageCount: images.length,
+    firstFileName: firstOtherFile,
     aiEnrich,
     aiEnrichTouched,
     isZh,
@@ -180,7 +161,8 @@ export function PrecisionNewTaskDialog({
         notes: notes.trim() || undefined,
         projectGroup: targetListKey || undefined,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
-        attachments: images.length > 0 ? images.map((i) => i.file) : undefined,
+        attachments:
+          staged.items.length > 0 ? staged.items.map((i) => i.file) : undefined,
         aiEnrich: effectiveAiEnrich,
       });
       onOpenChange(false);
@@ -210,8 +192,8 @@ export function PrecisionNewTaskDialog({
         <DialogTitle>{isZh ? "新建任务" : "New Task"}</DialogTitle>
         <DialogDescription>
           {isZh
-            ? "输入标题或补充说明即可创建（截图可选，支持 ⌘V 粘贴）；开启本机 PM AI 后，纯文字也能自动整理标题、描述、标签与排期。"
-            : "Enter a title or notes (screenshots optional via ⌘V). Local PM AI enriches details from text alone or with screenshots."}
+            ? "输入标题或补充说明即可创建，可附图片、视频和文件（支持 ⌘V 粘贴或拖入）；开启本机 PM AI 后，纯文字也能自动整理标题、描述、标签与排期。"
+            : "Enter a title or notes; attach images, videos and files (⌘V or drop). Local PM AI enriches details from text alone or with screenshots."}
         </DialogDescription>
       </DialogHeader>
 
@@ -230,17 +212,17 @@ export function PrecisionNewTaskDialog({
           e.preventDefault();
           setDragging(false);
           const dropped = Array.from(e.dataTransfer.files ?? []);
-          if (dropped.length > 0) void addImageFiles(dropped);
+          if (dropped.length > 0) void addFiles(dropped);
         }}
       >
         <FileInput
           inputRef={fileInputRef}
           multiple
-          accept="image/*"
+          data-testid="precision-new-task-file-input"
           onChange={(e) => {
             const picked = Array.from(e.currentTarget.files ?? []);
             e.currentTarget.value = "";
-            if (picked.length > 0) void addImageFiles(picked);
+            if (picked.length > 0) void addFiles(picked);
           }}
         />
 
@@ -362,20 +344,20 @@ export function PrecisionNewTaskDialog({
               type="button"
               variant="outline"
               size="xs"
-              disabled={submitting || images.length >= 4}
+              disabled={submitting || staged.items.length >= MAX_NEW_TASK_FILES}
               onClick={() => fileInputRef.current?.click()}
               className="gap-1.5"
               data-testid="precision-new-task-add-image"
             >
-              <ImagePlus size={12} strokeWidth={1.9} />
+              <Paperclip size={12} strokeWidth={1.9} />
               <span>
                 {isZh
-                  ? images.length > 0
-                    ? `添加截图 (${images.length}/4)`
-                    : "添加截图 / ⌘V 粘贴"
-                  : images.length > 0
-                    ? `Add screenshot (${images.length}/4)`
-                    : "Add screenshot / ⌘V"}
+                  ? staged.items.length > 0
+                    ? `添加附件 (${staged.items.length}/${MAX_NEW_TASK_FILES})`
+                    : "添加图片 / 视频 / 文件"
+                  : staged.items.length > 0
+                    ? `Add attachment (${staged.items.length}/${MAX_NEW_TASK_FILES})`
+                    : "Add image / video / file"}
               </span>
             </Button>
 
@@ -400,35 +382,13 @@ export function PrecisionNewTaskDialog({
             </ActionChip>
           </div>
 
-          {images.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {images.map((item) => (
-                <div
-                  key={item.id}
-                  className="group relative size-16 overflow-hidden rounded-lg border border-border-outline bg-background"
-                >
-                  <img
-                    src={item.previewUrl}
-                    alt={item.file.name}
-                    className="size-full object-cover"
-                  />
-                  <UnstyledAction
-                    onClick={() => {
-                      try {
-                        URL.revokeObjectURL(item.previewUrl);
-                      } catch {
-                        // ignore
-                      }
-                      setImages((prev) => prev.filter((x) => x.id !== item.id));
-                    }}
-                    aria-label={isZh ? "移除截图" : "Remove screenshot"}
-                    className="absolute top-0.5 right-0.5 flex size-5 items-center justify-center rounded-full bg-black/65 text-white transition-opacity hover:bg-black/85"
-                  >
-                    <X size={11} />
-                  </UnstyledAction>
-                </div>
-              ))}
-            </div>
+          <StagedTaskFileList staged={staged} isZh={isZh} disabled={submitting} />
+          {staged.items.length > 0 ? (
+            <span className="text-[11px] text-foreground-muted">
+              {isZh
+                ? "单个文件最大 25 MB；本机 PM AI 只读取其中的图片。"
+                : "Up to 25 MB per file; local PM AI reads the images only."}
+            </span>
           ) : null}
         </div>
 

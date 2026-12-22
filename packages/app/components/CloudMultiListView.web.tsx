@@ -1,12 +1,19 @@
+import { AgentPortrait } from "./AgentPortrait.web";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cloudHostLabel } from "@/lib/cloudEndpoints";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { extractClipboardImageFiles } from "@/lib/assistantAttach";
+import {
+  MAX_COMMENT_FILES,
+  MAX_NEW_TASK_FILES,
+  extractTransferFiles,
+  isTaskImageFile,
+  selectTaskFiles,
+  taskUploadErrorMessage,
+} from "@/lib/taskAttachments";
 import {
   clearTaskAiError,
   clearTaskAiRewrite,
-  cloneFileToMemory,
   isPlaceholderAiTitle,
   resolveNewTaskDraftPlan,
   useEnrichingTaskMap,
@@ -31,7 +38,6 @@ import {
   Film,
   FolderInput,
   Globe,
-  ImagePlus,
   KeyRound,
   Laptop,
   Loader2,
@@ -81,11 +87,17 @@ import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import { TaskCommentComposer } from "./TaskCommentComposer.web";
+import {
+  PostedAttachmentList,
+  StagedTaskFileList,
+  useStagedTaskFiles,
+} from "./TaskFileChips.web";
 import { mentionableMembers, mentionedAgents } from "@/lib/commentMentions";
 import { resolveAgentHandle } from "@/lib/composerAgentMention";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
 import {
   classifyAttachmentKind,
+  resolveAttachmentMime,
   TaskAttachmentPreviewDialog,
 } from "./TaskAttachmentPreviewDialog.web";
 import {
@@ -1004,6 +1016,9 @@ export interface CloudMultiListViewProps {
   className?: string;
 }
 
+/** A task comment as shown: a local one (Hub) or a Cloud one, which can carry attachments. */
+type TaskCommentRow = ItemCommentInfo & { attachments?: CloudAttachmentItem[] };
+
 // Module-level blob URL cache for Cloud task attachments so thumbnails and
 // full-resolution previews survive background polling and task switches without flickering.
 const cloudAttachmentBlobCache = new Map<string, string>();
@@ -1080,9 +1095,12 @@ export function CloudMultiListView({
   const [newTitle, setNewTitle] = useState("");
   const [newNotes, setNewNotes] = useState("");
   const [newTargetListKey, setNewTargetListKey] = useState<string>("");
-  const [newImages, setNewImages] = useState<
-    Array<{ id: string; file: File; previewUrl: string }>
-  >([]);
+  // Screenshots, videos and files for the new task; the local PM AI reads screenshots only
+  const newFiles = useStagedTaskFiles(MAX_NEW_TASK_FILES, isZh);
+  const newImages = useMemo(
+    () => newFiles.items.filter((item) => isTaskImageFile(item.file)),
+    [newFiles.items],
+  );
   const [newAiEnrich, setNewAiEnrich] = useState(false);
   const [newAiEnrichTouched, setNewAiEnrichTouched] = useState(false);
   const newImageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1098,7 +1116,10 @@ export function CloudMultiListView({
   const [editRecurrence, setEditRecurrence] = useState<string>("");
   const [editTags, setEditTags] = useState<string[]>([]);
   const [newTagInput, setNewTagInput] = useState("");
-  const [taskComments, setTaskComments] = useState<ItemCommentInfo[]>([]);
+  const [taskComments, setTaskComments] = useState<TaskCommentRow[]>([]);
+  // Images, videos and files going out with the comment being written (Cloud tasks)
+  const commentFiles = useStagedTaskFiles(MAX_COMMENT_FILES, isZh);
+  const clearCommentFiles = commentFiles.clear;
   const [commentDraft, setCommentDraft] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
   // A Bot @-mentioned in a comment that couldn't be handed the task
@@ -1110,7 +1131,13 @@ export function CloudMultiListView({
   const [previewAttachmentIndex, setPreviewAttachmentIndex] = useState<
     number | null
   >(null);
+  // A comment's attachments when one of them is open; null: the task's own
+  const [previewCommentAttachments, setPreviewCommentAttachments] = useState<
+    CloudAttachmentItem[] | null
+  >(null);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  // A file that was too large or failed to upload onto the task
+  const [attachmentProblem, setAttachmentProblem] = useState<string | null>(null);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const cloudWorkspaceRef = useRef(cloudWorkspace);
   cloudWorkspaceRef.current = cloudWorkspace;
@@ -1388,28 +1415,18 @@ export function CloudMultiListView({
     }
   };
 
-  const addNewCreateImages = React.useCallback(
+  const addNewFiles = newFiles.add;
+  const addNewCreateFiles = React.useCallback(
     async (rawFiles: File[]) => {
-      const imageFiles = rawFiles.filter(
-        (f) =>
-          f.type.startsWith("image/") ||
-          /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name),
-      );
-      if (imageFiles.length === 0) return;
-      const cloned = await Promise.all(
-        imageFiles.slice(0, 4).map(cloneFileToMemory),
-      );
-      const staged = cloned.map((file, i) => ({
-        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-      }));
-      setNewImages((prev) => [...prev, ...staged].slice(0, 4));
-      if (!newAiEnrichTouched) {
+      const added = await addNewFiles(rawFiles);
+      if (
+        !newAiEnrichTouched &&
+        added.some((item) => isTaskImageFile(item.file))
+      ) {
         setNewAiEnrich(true);
       }
     },
-    [newAiEnrichTouched],
+    [addNewFiles, newAiEnrichTouched],
   );
 
   const createParsed = parseQuickAddInput(newTitle);
@@ -1417,6 +1434,8 @@ export function CloudMultiListView({
     parsedTitle: createParsed.title,
     rawNotes: newNotes,
     imageCount: newImages.length,
+    firstFileName:
+      newFiles.items.find((item) => !isTaskImageFile(item.file))?.file.name ?? null,
     aiEnrich: newAiEnrich,
     aiEnrichTouched: newAiEnrichTouched,
     isZh,
@@ -1435,19 +1454,14 @@ export function CloudMultiListView({
         tags: createParsed.tags.length > 0 ? createParsed.tags : undefined,
         projectGroup: effectiveTargetKey,
         attachments:
-          newImages.length > 0 ? newImages.map((i) => i.file) : undefined,
+          newFiles.items.length > 0
+            ? newFiles.items.map((i) => i.file)
+            : undefined,
         aiEnrich: createDraftPlan.effectiveAiEnrich,
       });
-      for (const img of newImages) {
-        try {
-          URL.revokeObjectURL(img.previewUrl);
-        } catch {
-          // ignore
-        }
-      }
       setNewTitle("");
       setNewNotes("");
-      setNewImages([]);
+      newFiles.clear();
       setNewAiEnrich(false);
       setNewAiEnrichTouched(false);
       setCreateOpen(false);
@@ -1502,7 +1516,10 @@ export function CloudMultiListView({
     setShareCopied(false);
     setEditingTitle(false);
     setPreviewAttachmentIndex(null);
-  }, [selectedTaskKey]);
+    setPreviewCommentAttachments(null);
+    setAttachmentProblem(null);
+    clearCommentFiles();
+  }, [selectedTaskKey, clearCommentFiles]);
 
   // Hydrate task comments (Cloud API when connected & cloud task; local Hub SQLite otherwise)
   useEffect(() => {
@@ -1526,6 +1543,7 @@ export function CloudMultiListView({
               author_name: r.authorName,
               via: r.via,
               created_at: r.createdAt,
+              attachments: r.attachments,
             })),
           );
         })
@@ -1624,10 +1642,20 @@ export function CloudMultiListView({
     files: FileList | null,
   ) => {
     if (!files || files.length === 0 || !cloudWorkspace) return;
+    const picked = selectTaskFiles(0, Array.from(files), 50, isZh);
+    const problems = picked.problem ? [picked.problem] : [];
+    setAttachmentProblem(picked.problem);
     setUploadingAttachment(true);
     try {
-      for (const file of Array.from(files)) {
-        const created = await cloudWorkspace.uploadAttachment(task.id, file);
+      for (const file of picked.accepted) {
+        let created: CloudAttachmentItem;
+        try {
+          created = await cloudWorkspace.uploadAttachment(task.id, file);
+        } catch (err) {
+          problems.push(taskUploadErrorMessage(file.name, err, isZh));
+          setAttachmentProblem(problems.join(isZh ? "；" : "; "));
+          continue;
+        }
         setTaskAttachments((prev) => [...prev, created]);
         if (classifyAttachmentKind(created) === "image") {
           const blobUrl = URL.createObjectURL(file);
@@ -1657,6 +1685,7 @@ export function CloudMultiListView({
     if (!cloudWorkspace) return;
     setTaskAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
     setPreviewAttachmentIndex(null);
+    setPreviewCommentAttachments(null);
     evictCloudAttachmentBlob(cloudBaseUrl, attachmentId);
     await cloudWorkspace.deleteAttachment(task.id, attachmentId).catch(() => {});
   };
@@ -1670,7 +1699,39 @@ export function CloudMultiListView({
       if (!cw) {
         throw new Error("Cloud workspace unavailable");
       }
-      const url = await cw.fetchAttachmentBlobUrl(att.url);
+      let url = await cw.fetchAttachmentBlobUrl(att.url);
+      // Cloud serves a video or a recording uploaded as a file as a plain download; give
+      // the copy its real type (from its name) so the player accepts it
+      const kind = classifyAttachmentKind(att);
+      if (kind === "video" || kind === "audio") {
+        try {
+          const blob = await (await fetch(url)).blob();
+          const mime = resolveAttachmentMime(att);
+          if (blob.type !== mime) {
+            const typed = URL.createObjectURL(new Blob([blob], { type: mime }));
+            URL.revokeObjectURL(url);
+            url = typed;
+          }
+        } catch {
+          // Keep the copy as served
+        }
+      }
+      cloudAttachmentBlobCache.set(cacheKey, url);
+      return url;
+    },
+    [cloudBaseUrl],
+  );
+
+  const resolveTaskAttachmentThumbBlobUrl = useCallback(
+    async (att: CloudAttachmentItem): Promise<string> => {
+      const cacheKey = `${cloudBaseUrl}:${att.id}:thumb`;
+      const cached = cloudAttachmentBlobCache.get(cacheKey);
+      if (cached) return cached;
+      const cw = cloudWorkspaceRef.current;
+      if (!cw) {
+        throw new Error("Cloud workspace unavailable");
+      }
+      const url = await cw.fetchAttachmentBlobUrl(att.thumbUrl || att.url);
       cloudAttachmentBlobCache.set(cacheKey, url);
       return url;
     },
@@ -1717,16 +1778,65 @@ export function CloudMultiListView({
 
   const handleSubmitTaskComment = async (task: CloudTaskItem) => {
     const trimmed = commentDraft.trim();
-    if (!trimmed || commentBusy) return;
-    setCommentBusy(true);
     const localTodo = hubTodoById.get(task.id) ?? null;
     const isCloudTask =
       !localTodo &&
       !isPromotableLocalTask(task) &&
       cloudWorkspace?.status === "connected";
+    const staged = isCloudTask ? commentFiles.items : [];
+    if ((!trimmed && staged.length === 0) || commentBusy) return;
+    setCommentBusy(true);
+    commentFiles.setProblem(null);
     try {
       if (isCloudTask && cloudWorkspace) {
-        const created = await cloudWorkspace.addComment(task.id, trimmed);
+        // The files upload as the comment's drafts, then the comment posts with them
+        const uploaded: CloudAttachmentItem[] = [];
+        for (const item of staged) {
+          try {
+            uploaded.push(
+              await cloudWorkspace.uploadAttachment(task.id, item.file, {
+                draft: true,
+              }),
+            );
+          } catch (err) {
+            // Nothing was posted: take back what did upload, keep the comment to retry
+            for (const done of uploaded) {
+              void cloudWorkspace.deleteAttachment(task.id, done.id).catch(() => {});
+            }
+            commentFiles.setProblem(
+              taskUploadErrorMessage(item.file.name, err, isZh),
+            );
+            return;
+          }
+        }
+        let created;
+        try {
+          created = await cloudWorkspace.addComment(
+            task.id,
+            trimmed,
+            uploaded.map((a) => a.id),
+          );
+        } catch (err) {
+          for (const done of uploaded) {
+            void cloudWorkspace.deleteAttachment(task.id, done.id).catch(() => {});
+          }
+          commentFiles.setProblem(
+            isZh
+              ? `评论没有发出：${err instanceof Error ? err.message : String(err)}`
+              : `The comment wasn't posted: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return;
+        }
+        // Pictures just sent show at once, from the copies on this device
+        staged.forEach((item, i) => {
+          const sent = uploaded[i];
+          if (!sent || !item.previewUrl) return;
+          const key = `${cloudBaseUrl}:${sent.id}:thumb`;
+          if (!cloudAttachmentBlobCache.has(key)) {
+            cloudAttachmentBlobCache.set(key, URL.createObjectURL(item.file));
+          }
+        });
+        commentFiles.clear();
         setTaskComments((prev) => [
           ...prev,
           {
@@ -1737,6 +1847,8 @@ export function CloudMultiListView({
             author_name: created.authorName,
             via: created.via,
             created_at: created.createdAt,
+            attachments:
+              created.attachments.length > 0 ? created.attachments : uploaded,
           },
         ]);
       } else {
@@ -2766,6 +2878,13 @@ export function CloudMultiListView({
                   <span>{isZh ? "上传附件" : "Upload"}</span>
                 </Button>
               </div>
+              {attachmentProblem ? (
+                <NoticeBanner
+                  tone="danger"
+                  title={attachmentProblem}
+                  data-testid="task-attachment-problem-banner"
+                />
+              ) : null}
               {taskAttachments.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {taskAttachments.map((att, attIdx) => {
@@ -2779,7 +2898,10 @@ export function CloudMultiListView({
                         className="group relative flex items-center gap-2 rounded-lg border border-border-outline bg-surface px-2 py-1.5 text-xs transition-colors hover:border-border-strong hover:bg-surface-hover"
                       >
                         <UnstyledAction
-                          onClick={() => setPreviewAttachmentIndex(attIdx)}
+                          onClick={() => {
+                            setPreviewCommentAttachments(null);
+                            setPreviewAttachmentIndex(attIdx);
+                          }}
                           className="flex min-w-0 cursor-pointer items-center gap-2 text-left"
                           aria-label={
                             isZh
@@ -2853,8 +2975,8 @@ export function CloudMultiListView({
               ) : (
                 <span className="text-[11.5px] text-foreground-muted">
                   {isZh
-                    ? "暂无附件，支持上传图片、PDF、文档等文件"
-                    : "No attachments yet. Upload images, PDFs, or files."}
+                    ? "暂无附件，可上传图片、视频和文件（单个最大 25 MB）"
+                    : "No attachments yet. Upload images, videos or files (up to 25 MB each)."}
                 </span>
               )}
             </div>
@@ -3144,13 +3266,27 @@ export function CloudMultiListView({
                           </UnstyledAction>
                         </div>
                         <div className="mt-1">
-                          <CloudMarkdownWithCanvases
-                            markdown={c.body}
-                            cloudWorkspace={cloudWorkspace}
-                            isZh={isZh}
-                            className="coss-comment-prose"
-                            mentionHandles={commentMentionHandles}
-                          />
+                          {c.body ? (
+                            <CloudMarkdownWithCanvases
+                              markdown={c.body}
+                              cloudWorkspace={cloudWorkspace}
+                              isZh={isZh}
+                              className="coss-comment-prose"
+                              mentionHandles={commentMentionHandles}
+                            />
+                          ) : null}
+                          {c.attachments && c.attachments.length > 0 ? (
+                            <PostedAttachmentList
+                              attachments={c.attachments}
+                              loadThumb={resolveTaskAttachmentThumbBlobUrl}
+                              isZh={isZh}
+                              className={c.body ? "mt-2" : undefined}
+                              onOpen={(index) => {
+                                setPreviewCommentAttachments(c.attachments ?? null);
+                                setPreviewAttachmentIndex(index);
+                              }}
+                            />
+                          ) : null}
                         </div>
                       </div>
                     </div>
@@ -3178,6 +3314,13 @@ export function CloudMultiListView({
               agents={onAssignTaskToBot ? (agents ?? []) : []}
               members={commentMembers}
               isZh={isZh}
+              files={
+                !localTodo &&
+                !promotable &&
+                cloudWorkspace?.status === "connected"
+                  ? commentFiles
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -3450,22 +3593,28 @@ export function CloudMultiListView({
             <div
               className="border-b border-border-outline/70 bg-background-secondary/45 px-3 py-2.5 sm:px-4"
               onPaste={(e) => {
-                const pasted = extractClipboardImageFiles(e.clipboardData);
+                const pasted = extractTransferFiles(e.clipboardData);
                 if (pasted.length > 0) {
                   e.preventDefault();
-                  void addNewCreateImages(pasted);
+                  void addNewCreateFiles(pasted);
                 }
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dropped = Array.from(e.dataTransfer.files ?? []);
+                if (dropped.length > 0) void addNewCreateFiles(dropped);
               }}
             >
             <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-surface p-3 shadow-2xs">
               <FileInput
                 inputRef={newImageInputRef}
                 multiple
-                accept="image/*"
+                data-testid="tasks-create-file-input"
                 onChange={(e) => {
                   const picked = Array.from(e.currentTarget.files ?? []);
                   e.currentTarget.value = "";
-                  if (picked.length > 0) void addNewCreateImages(picked);
+                  if (picked.length > 0) void addNewCreateFiles(picked);
                 }}
               />
               <Input
@@ -3479,6 +3628,7 @@ export function CloudMultiListView({
                     void handleCreateSubmit();
                   }
                 }}
+                data-testid="tasks-create-title"
                 placeholder={
                   createDraftPlan.effectiveAiEnrich || newImages.length > 0
                     ? newImages.length > 0
@@ -3489,8 +3639,8 @@ export function CloudMultiListView({
                         ? "可留空，直接写下方描述，由本机 PM AI 自动生成标题…"
                         : "Optional — write notes below and local PM AI will draft title…"
                     : isZh
-                      ? "输入任务标题或 ⌘V 粘贴截图，按回车创建..."
-                      : "Task title or ⌘V screenshot, press Enter..."
+                      ? "输入任务标题，可 ⌘V 粘贴图片或文件，按回车创建..."
+                      : "Task title, or ⌘V an image or file, press Enter..."
                 }
               />
               <Textarea
@@ -3517,38 +3667,11 @@ export function CloudMultiListView({
                 }
                 className="text-xs"
               />
-              {newImages.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {newImages.map((img) => (
-                    <div
-                      key={img.id}
-                      className="relative size-14 overflow-hidden rounded-lg border border-border-outline bg-surface"
-                    >
-                      <img
-                        src={img.previewUrl}
-                        alt={img.file.name}
-                        className="size-full object-cover"
-                      />
-                      <UnstyledAction
-                        onClick={() => {
-                          try {
-                            URL.revokeObjectURL(img.previewUrl);
-                          } catch {
-                            // ignore
-                          }
-                          setNewImages((prev) =>
-                            prev.filter((x) => x.id !== img.id),
-                          );
-                        }}
-                        aria-label={isZh ? "移除截图" : "Remove screenshot"}
-                        className="absolute top-0.5 right-0.5 flex size-4 items-center justify-center rounded-full bg-black/65 text-white"
-                      >
-                        <X size={10} />
-                      </UnstyledAction>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
+              <StagedTaskFileList
+                staged={newFiles}
+                isZh={isZh}
+                disabled={creating}
+              />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {cloudTeamLists.length > 0 ? (
@@ -3599,19 +3722,26 @@ export function CloudMultiListView({
                     type="button"
                     variant="outline"
                     size="xs"
-                    disabled={creating || newImages.length >= 4}
+                    disabled={
+                      creating || newFiles.items.length >= MAX_NEW_TASK_FILES
+                    }
                     onClick={() => newImageInputRef.current?.click()}
                     className="gap-1"
+                    title={
+                      isZh
+                        ? "图片、视频或文件，单个最大 25 MB"
+                        : "Images, videos or files, up to 25 MB each"
+                    }
                   >
-                    <ImagePlus size={12} strokeWidth={1.9} />
+                    <Paperclip size={12} strokeWidth={1.9} />
                     <span>
                       {isZh
-                        ? newImages.length > 0
-                          ? `截图 (${newImages.length}/4)`
-                          : "添加截图"
-                        : newImages.length > 0
-                          ? `Images (${newImages.length}/4)`
-                          : "Screenshot"}
+                        ? newFiles.items.length > 0
+                          ? `附件 (${newFiles.items.length}/${MAX_NEW_TASK_FILES})`
+                          : "添加附件"
+                        : newFiles.items.length > 0
+                          ? `Attachments (${newFiles.items.length}/${MAX_NEW_TASK_FILES})`
+                          : "Attach"}
                     </span>
                   </Button>
                   <ActionChip
@@ -3640,7 +3770,7 @@ export function CloudMultiListView({
                       setCreateOpen(false);
                       setNewTitle("");
                       setNewNotes("");
-                      setNewImages([]);
+                      newFiles.clear();
                       setNewAiEnrich(false);
                       setNewAiEnrichTouched(false);
                     }}
@@ -3653,6 +3783,7 @@ export function CloudMultiListView({
                     size="xs"
                     disabled={!createDraftPlan.canSubmit || creating}
                     onClick={() => void handleCreateSubmit()}
+                    data-testid="tasks-create-submit"
                   >
                     {creating ? (
                       <Loader2 size={12} className="animate-spin" />
@@ -3858,6 +3989,13 @@ export function CloudMultiListView({
                               (localTodo?.source_terminal_id &&
                                 a.terminalId === localTodo.source_terminal_id),
                           ) ?? null;
+                        // An assignee who is one of this machine's Agents shows its portrait.
+                        const assigneeName = task.assigneeName?.trim().toLowerCase();
+                        const assigneeAgent = assigneeName
+                          ? ((agents ?? []).find(
+                              (a) => a.name.trim().toLowerCase() === assigneeName,
+                            ) ?? null)
+                          : null;
 
                         return (
                           <div
@@ -3957,7 +4095,13 @@ export function CloudMultiListView({
                                         : `Assignee: ${task.assigneeName}`
                                     }
                                   >
-                                    <User size={9.5} className="shrink-0 opacity-75" />
+                                    {assigneeAgent ? (
+                                      <span className="inline-flex size-3.5 shrink-0 overflow-hidden rounded-full">
+                                        <AgentPortrait agent={assigneeAgent} />
+                                      </span>
+                                    ) : (
+                                      <User size={9.5} className="shrink-0 opacity-75" />
+                                    )}
                                     <span className="max-w-[72px] truncate">
                                       {task.assigneeName}
                                     </span>
@@ -4087,6 +4231,11 @@ export function CloudMultiListView({
                                       }
                                       size="sm"
                                     />
+                                    <span className="inline-flex size-4 shrink-0 overflow-hidden rounded-full">
+                                      <AgentPortrait
+                                        agent={rowAgent ?? { name: task.agentName ?? "" }}
+                                      />
+                                    </span>
                                     <span className="max-w-[96px] truncate">
                                       {rowAgent?.name ?? task.agentName}
                                     </span>
@@ -4182,9 +4331,12 @@ export function CloudMultiListView({
       <TaskAttachmentPreviewDialog
         open={previewAttachmentIndex !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setPreviewAttachmentIndex(null);
+          if (!nextOpen) {
+            setPreviewAttachmentIndex(null);
+            setPreviewCommentAttachments(null);
+          }
         }}
-        attachments={taskAttachments}
+        attachments={previewCommentAttachments ?? taskAttachments}
         activeIndex={previewAttachmentIndex ?? -1}
         onSelectIndex={(idx) => setPreviewAttachmentIndex(idx)}
         resolveBlobUrl={resolveTaskAttachmentFullBlobUrl}

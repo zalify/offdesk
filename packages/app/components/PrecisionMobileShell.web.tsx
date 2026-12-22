@@ -1,3 +1,4 @@
+import { AgentPortrait } from "./AgentPortrait.web";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftRight,
@@ -14,7 +15,7 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
-  PanelRight,
+  Terminal,
   Pencil,
   Monitor,
   Plus,
@@ -1126,7 +1127,6 @@ export function PrecisionMobileShell({
                 const active = selectedAgentId
                   ? selectedAgentId === agent.id
                   : activeThread?.id === agent.terminalId;
-                const initial = (agent.name.trim()[0] ?? "B").toUpperCase();
                 return (
                   <NavRow
                     key={agent.id}
@@ -1152,8 +1152,10 @@ export function PrecisionMobileShell({
                       setDrawerOpen(false);
                     }}
                     leading={
-                      <span className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border-outline bg-surface text-xs font-semibold text-foreground">
-                        {initial}
+                      <span className="relative inline-flex h-7 w-7 shrink-0">
+                        <span className="size-full overflow-hidden rounded-full">
+                          <AgentPortrait agent={agent} />
+                        </span>
                         <StatusDot
                           tone={
                             agent.status === "working"
@@ -2339,6 +2341,8 @@ export function PrecisionMobileShell({
               size="icon-sm"
               onClick={() => handleOpenStageTab("agent")}
               aria-label={isZh ? "档案与记忆" : "Profile"}
+              title={isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"}
+              data-testid="precision-mobile-header-profile-btn"
             >
               <SlidersHorizontal size={15} strokeWidth={1.8} />
             </IconButton>
@@ -2455,10 +2459,12 @@ export function PrecisionMobileShell({
             <IconButton
               variant="outline"
               size="icon-sm"
-              onClick={() => setStageSheetOpen(true)}
-              aria-label={isZh ? "打开工具抽屉" : "Open stage"}
+              onClick={() => handleOpenStageTab("terminal")}
+              aria-label={isZh ? "打开终端" : "Open terminal"}
+              title={isZh ? "打开终端" : "Open terminal"}
+              data-testid="precision-mobile-header-terminal-btn"
             >
-              <PanelRight size={15} strokeWidth={1.8} />
+              <Terminal size={15} strokeWidth={1.8} />
             </IconButton>
           ) : null}
         </div>
