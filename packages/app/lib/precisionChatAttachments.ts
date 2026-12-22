@@ -8,6 +8,12 @@ export interface StagedChatAttachment {
   isImage: boolean;
   previewUrl?: string;
   state: "uploading" | "done" | "error";
+  /** Lifecycle sub-phase while `state === "uploading"`. */
+  phase?: "preparing" | "uploading";
+  /** Bytes acknowledged by the target machine so far. */
+  uploadedBytes?: number;
+  /** Integer 0..100 upload completion percentage. */
+  progress?: number;
   remotePath?: string;
   error?: string;
 }
@@ -20,6 +26,24 @@ export const MAX_ATTACHMENTS = 8;
  */
 export const MAX_IN_MEMORY_SNAPSHOT_BYTES = 100 * 1024 * 1024;
 const FILE_ATTACH_RE = /\[Attached (?:image|file): ([^\]]+)\]/g;
+
+/**
+ * Picks an adaptive chunk size for chat attachment uploads (all <= 2 MiB max
+ * accepted by `FsUploads` positional parallel mode) so screenshots and medium
+ * images report smooth incremental progress while large files keep max throughput.
+ */
+export function chooseChatUploadChunkBytes(fileSize: number): number {
+  if (!Number.isFinite(fileSize) || fileSize <= 512 * 1024) {
+    return 128 * 1024;
+  }
+  if (fileSize <= 4 * 1024 * 1024) {
+    return 256 * 1024;
+  }
+  if (fileSize <= 16 * 1024 * 1024) {
+    return 512 * 1024;
+  }
+  return 2 * 1024 * 1024;
+}
 
 export function formatAttachmentSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

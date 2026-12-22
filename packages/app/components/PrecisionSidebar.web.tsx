@@ -32,6 +32,7 @@ import {
   Hash,
   Lightbulb,
   List,
+  Loader2,
   MessageSquare,
   MessageSquarePlus,
   Moon,
@@ -197,6 +198,7 @@ export interface PrecisionSidebarProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
 
   agents: readonly PrecisionAgentMember[];
+  hubLoading?: boolean;
   selectedAgentId?: string | null;
   isPixelOfficeOpen?: boolean;
   onOpenPixelOffice?: () => void;
@@ -273,6 +275,7 @@ export function PrecisionSidebar({
   onSelectSpace,
   onCreateSpace,
   agents,
+  hubLoading = false,
   selectedAgentId,
   isPixelOfficeOpen = false,
   onOpenPixelOffice,
@@ -1238,8 +1241,23 @@ export function PrecisionSidebar({
             ) : null}
 
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
-              <span className="font-sans text-xs font-medium text-foreground-muted">
-                {isZh ? `智能体 (${agents.length})` : `Agents (${agents.length})`}
+              <span className="inline-flex items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">
+                <span>
+                  {hubLoading && agents.length === 0
+                    ? isZh
+                      ? "智能体"
+                      : "Agents"
+                    : isZh
+                      ? `智能体 (${agents.length})`
+                      : `Agents (${agents.length})`}
+                </span>
+                {hubLoading && agents.length === 0 ? (
+                  <Loader2
+                    size={11}
+                    className="animate-spin text-foreground-muted"
+                    aria-hidden="true"
+                  />
+                ) : null}
               </span>
               {onNewAgent ? (
                 <IconButton
@@ -1256,11 +1274,31 @@ export function PrecisionSidebar({
             </div>
 
             {agents.length === 0 ? (
-              <div className="px-2.5 py-4 text-xs leading-relaxed text-foreground-muted">
-                {isZh
-                  ? "还没有智能体。点击上方「新建智能体」，或在临时对话上右键选择「升格为智能体」。"
-                  : "No Agents yet. Click New above, or right-click a chat to promote it."}
-              </div>
+              hubLoading ? (
+                <div
+                  className="flex flex-col gap-1.5 px-2.5 py-2"
+                  data-testid="precision-sidebar-agents-loading"
+                >
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="flex h-10 items-center gap-2.5 rounded-lg px-1.5"
+                    >
+                      <span className="h-7 w-7 shrink-0 animate-pulse rounded-full bg-surface-hover" />
+                      <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                        <span className="h-2.5 w-24 animate-pulse rounded bg-surface-hover" />
+                        <span className="h-2 w-16 animate-pulse rounded bg-surface-hover/70" />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-2.5 py-4 text-xs leading-relaxed text-foreground-muted">
+                  {isZh
+                    ? "还没有智能体。点击上方「新建智能体」，或在临时对话上右键选择「升格为智能体」。"
+                    : "No Agents yet. Click New above, or right-click a chat to promote it."}
+                </div>
+              )
             ) : (
               agents.map((agent) => {
                 const isActive = selectedAgentId

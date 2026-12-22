@@ -2,6 +2,63 @@ import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
 export type HubSyncDomain = "hub" | "transcript";
 
+/**
+ * Granular Hub REST refresh scopes so high-frequency terminal/agent/bot WS
+ * events never re-download multi-megabyte `/api/drafts` or full `/api/todos`
+ * payloads on every tick.
+ */
+export interface HubSyncScope {
+  /** Bootstrap snapshot, TerminalBots, Spaces, and local task refs (fast, ~15 KB). */
+  core?: boolean;
+  /** Open interactive Bot asks (lightweight). */
+  botAsks?: boolean;
+  /** Full local Todos list. */
+  todos?: boolean;
+  /** Full Scratchpad Drafts / Artifacts list (can be several MB of HTML/Markdown). */
+  drafts?: boolean;
+}
+
+export const FULL_HUB_SYNC_SCOPE: Readonly<HubSyncScope> = {
+  core: true,
+  botAsks: true,
+  todos: true,
+  drafts: true,
+};
+
+export function mergeHubSyncScope(
+  a: HubSyncScope | null | undefined,
+  b: HubSyncScope | null | undefined,
+): HubSyncScope {
+  return {
+    core: Boolean(a?.core || b?.core),
+    botAsks: Boolean(a?.botAsks || b?.botAsks),
+    todos: Boolean(a?.todos || b?.todos),
+    drafts: Boolean(a?.drafts || b?.drafts),
+  };
+}
+
+/**
+ * Maps a `/ws/events` event type to the minimal Hub REST domains that actually
+ * changed, preventing multi-megabyte draft payloads from flooding the tunnel on
+ * unrelated terminal/agent activity.
+ */
+export function hubSyncScopeForEvent(
+  eventType: string | null | undefined,
+): HubSyncScope {
+  if (!eventType) return { ...FULL_HUB_SYNC_SCOPE };
+  if (eventType.startsWith("draft_")) return { drafts: true };
+  if (eventType.startsWith("todo_")) return { todos: true };
+  if (eventType.startsWith("bot_ask_")) return { core: true, botAsks: true };
+  if (
+    eventType.startsWith("bot_") ||
+    eventType.startsWith("agent_") ||
+    eventType.startsWith("run_")
+  ) {
+    return { core: true, botAsks: true };
+  }
+  return { core: true };
+}
+
 export interface UnwrappedHubEvent {
   seq: number | null;
   eventType: string | null;

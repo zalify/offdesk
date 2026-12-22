@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  FULL_HUB_SYNC_SCOPE,
   HubSeqTracker,
+  hubSyncScopeForEvent,
+  mergeHubSyncScope,
   routeHubWsEvent,
   unwrapHubWsFrame,
 } from "./hubEventRouter";
@@ -88,6 +91,33 @@ describe("unwrapHubWsFrame & routeHubWsEvent", () => {
     expect(routeHubWsEvent({ type: "pong", t: 123 }).kind).toBe("ignore");
     expect(routeHubWsEvent({ type: "machine_stats" }).kind).toBe("ignore");
     expect(routeHubWsEvent({ type: "terminal_output" }).kind).toBe("ignore");
+  });
+
+  it("scopes Hub sync requests by event domain so heavy drafts never refetch on terminal/agent chatter", () => {
+    expect(hubSyncScopeForEvent("terminal_updated")).toEqual({ core: true });
+    expect(hubSyncScopeForEvent("agent_run_updated")).toEqual({
+      core: true,
+      botAsks: true,
+    });
+    expect(hubSyncScopeForEvent("bot_ask_created")).toEqual({
+      core: true,
+      botAsks: true,
+    });
+    expect(hubSyncScopeForEvent("draft_created")).toEqual({ drafts: true });
+    expect(hubSyncScopeForEvent("todo_updated")).toEqual({ todos: true });
+    expect(hubSyncScopeForEvent(null)).toEqual(FULL_HUB_SYNC_SCOPE);
+
+    expect(
+      mergeHubSyncScope(
+        hubSyncScopeForEvent("terminal_updated"),
+        hubSyncScopeForEvent("draft_updated"),
+      ),
+    ).toEqual({
+      core: true,
+      botAsks: false,
+      todos: false,
+      drafts: true,
+    });
   });
 });
 

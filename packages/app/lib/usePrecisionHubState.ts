@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import {
+  FULL_HUB_SYNC_SCOPE,
+  mergeHubSyncScope,
+  type HubSyncScope,
+} from "@/lib/hubEventRouter";
 import {
   formatOdkRef,
   isOdkRef,
@@ -963,303 +968,450 @@ export function usePrecisionHubState({
     purgeStaleMockSeedRecords(taskRefStore);
   }, [seedIfEmpty, taskRefStore]);
 
-  // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts
-  const syncInFlightRef = useRef(false);
-  const syncPendingRef = useRef(false);
+  // Hydrate real data from the connected Mac mini / remote Hub via authenticated api.ts.
+  // Core shell data (bootstrap, bots, spaces, task refs) runs on an independent fast
+  // lane and commits progressively as each response arrives, so multi-megabyte `/api/drafts`
+  // or `/api/todos` payloads never block initial Agents/Chat rendering or saturate the
+  // encrypted tunnel on unrelated WS updates.
+  const [hubHydrating, setHubHydrating] = useState<boolean>(
+    () =>
+      !odkQueryClient.getQueryData<BrowserStateSnapshot | null>(
+        odkQueryKeys.hubBootstrap(),
+      ),
+  );
+  const coreInFlightRef = useRef(false);
+  const corePendingScopeRef = useRef<HubSyncScope | null>(null);
+  const draftsInFlightRef = useRef(false);
+  const draftsPendingRef = useRef(false);
+  const todosInFlightRef = useRef(false);
+  const todosPendingRef = useRef(false);
+  const lastDraftsSyncAtRef = useRef(0);
+  const lastTodosSyncAtRef = useRef(0);
   const retryTimerRef = useRef<number | null>(null);
-  const syncFromRealHub = useCallback(async () => {
-    if (syncInFlightRef.current) {
-      // Never drop a sync requested during an in-flight fetch (e.g. right after
-      // answering/skipping a bot ask or receiving `bot_ask_updated` over WS).
-      syncPendingRef.current = true;
+
+  const syncDraftsFromHub = useCallback(async () => {
+    if (draftsInFlightRef.current) {
+      draftsPendingRef.current = true;
       return;
     }
-    syncInFlightRef.current = true;
-    const botAskSeqAtStart = botAskMutationSeqRef.current;
-    const sessionSeqAtStart = sessionMutationSeqRef.current;
+    draftsInFlightRef.current = true;
     try {
-      const [snapshot, todos, drafts, bots, hubRefs, spaces, botAsks] = await Promise.all([
-        getBootstrap(getDeviceId()).catch(() => null),
-        listTodos({ view: "all" }).catch(() => null as TodoInfo[] | null),
-        listDrafts().catch(() => null as DraftInfo[] | null),
-        listTerminalBots({ kind: "all" }).catch(
-          () => null as TerminalBot[] | null,
-        ),
-        listLocalTaskRefs().catch(() => null as HubLocalTaskRefRecord[] | null),
-        listSpaces().catch(() => null as SpaceInfo[] | null),
-        listOpenBotAsks().catch(() => null as BotAskInfo[] | null),
-      ]);
-
-      const sessionStateMutatedInFlight =
-        sessionMutationSeqRef.current !== sessionSeqAtStart;
-      if (sessionStateMutatedInFlight) {
-        // An optimistic session/bot mutation (e.g. clicking `+ New` to start a
-        // new Agent chat) happened while this sync was in flight. Skip applying
-        // pre-mutation snapshot/bots/reconcile so we never wipe the newly
-        // created thread out of `taskRefStore` and bounce back to a prior chat;
-        // queue a fresh follow-up sync instead.
-        syncPendingRef.current = true;
-      }
-
-      if (snapshot && !sessionStateMutatedInFlight) {
-        setSharedQueryData<BrowserStateSnapshot | null>(
-          odkQueryKeys.hubBootstrap(),
-          snapshot,
-          null,
-        );
-        const existingById = new Map(
-          taskRefStore.list().map((r) => [r.id, r]),
-        );
-        const effectiveBots =
-          bots ??
-          odkQueryClient.getQueryData<TerminalBot[]>(odkQueryKeys.hubBots()) ??
-          null;
-        const { liveItems, lastActivityByTerminalId } =
-          buildLiveItemsFromSnapshot({
-            snapshot,
-            bots: effectiveBots,
-            existingById,
-          });
-
-        if (hubRefs !== null) {
-          const refBySession = new Map<string, HubLocalTaskRefRecord>();
-          for (const r of hubRefs) {
-            refBySession.set(r.session_id, r);
-          }
-
-          // Assign permanent Hub-side ODK-* refs for any newly created sessions
-          for (const item of liveItems) {
-            if (!refBySession.has(item.id)) {
-              const assigned = await assignLocalTaskRef(
-                item.id,
-                item.title,
-              ).catch(() => null);
-              if (assigned) {
-                refBySession.set(assigned.session_id, assigned);
-              }
-            }
-          }
-
-          // Re-check mutation sequence AFTER async `assignLocalTaskRef` calls:
-          // if the user created/renamed/switched a session while refs were being
-          // assigned, do NOT clobber `taskRefStore` with pre-mutation data.
-          if (sessionMutationSeqRef.current !== sessionSeqAtStart) {
-            syncPendingRef.current = true;
-          } else {
-            const nowMs = Date.now();
-            const reconciled: LocalAgentTaskRecord[] = [];
-            for (const item of liveItems) {
-              const hubRec = refBySession.get(item.id);
-              const fallbackExisting = existingById.get(item.id);
-              const resolvedRef =
-                hubRec && isOdkRef(hubRec.local_ref)
-                  ? hubRec.local_ref
-                  : fallbackExisting && isOdkRef(fallbackExisting.ref)
-                    ? fallbackExisting.ref
-                    : taskRefStore.allocate({
-                        sessionId: item.id,
-                        title: item.title || "",
-                        cwd: item.cwd,
-                        machineId: item.machineId,
-                        agentKind: item.agentKind,
-                        status: item.status,
-                      }).ref;
-              const createdAt =
-                hubRec?.created_at ||
-                fallbackExisting?.createdAt ||
-                item.createdAt ||
-                nowMs;
-              const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
-              const freshestActivity =
-                liveActivity > 0
-                  ? liveActivity
-                  : Math.max(
-                      fallbackExisting?.updatedAt ?? 0,
-                      hubRec?.updated_at ?? 0,
-                      createdAt,
-                    );
-              const resolvedCloudBinding =
-                hubRec?.promoted_cloud_ref && hubRec?.promoted_list_id
-                  ? {
-                      cloudRef: hubRec.promoted_cloud_ref,
-                      listKey: hubRec.promoted_list_id,
-                      taskId: item.id,
-                    }
-                  : item.cloudBinding;
-              reconciled.push({
-                id: item.id,
-                ref: resolvedRef,
-                title: item.title || hubRec?.title || fallbackExisting?.title || "",
-                cwd: item.cwd,
-                machineId: item.machineId,
-                agentKind: item.agentKind,
-                status: readLocalTaskStatusOverride(item.id) ?? item.status,
-                createdAt,
-                updatedAt: freshestActivity || nowMs,
-                spaceId: item.spaceId,
-                groupId: item.groupId,
-                ...(resolvedCloudBinding
-                  ? { cloudBinding: resolvedCloudBinding }
-                  : null),
-              });
-            }
-            const transientEmptySnapshot =
-              reconciled.length === 0 &&
-              existingById.size > 0 &&
-              (snapshot.machines.length === 0 ||
-                snapshot.machines.every(
-                  (m) => !(m as { online?: boolean }).online,
-                ));
-            const finalReconciled = mergeProtectedThreadsIntoReconciled({
-              reconciled,
-              protectedEntries: protectedSessionsRef.current,
-              existingById,
-              activeThreadId: activeThreadIdRef.current,
-              transientEmptySnapshot,
-              nowMs,
-            });
-            // Clear protected records once confirmed in Hub's reconciled list
-            const hubConfirmedIds = new Set(reconciled.map((r) => r.id));
-            for (const id of hubConfirmedIds) {
-              const entry = protectedSessionsRef.current.get(id);
-              if (entry && !entry.botId) {
-                protectedSessionsRef.current.delete(id);
-              }
-            }
-            taskRefStore.reconcile(finalReconciled);
-          }
-        } else if (liveItems.length > 0) {
-          // Fallback for older Hubs without /api/local-task-refs: deterministic order across devices
-          const nowMs = Date.now();
-          const fallback: LocalAgentTaskRecord[] = liveItems.map(
-            (item, idx) => {
-              const createdAt = item.createdAt || nowMs;
-              const liveActivity = lastActivityByTerminalId.get(item.id) ?? 0;
-              const freshestActivity =
-                liveActivity > 0
-                  ? liveActivity
-                  : Math.max(
-                      existingById.get(item.id)?.updatedAt ?? 0,
-                      item.createdAt || 0,
-                    );
-              return {
-                id: item.id,
-                ref: formatOdkRef(idx + 1),
-                title: item.title,
-                cwd: item.cwd,
-                machineId: item.machineId,
-                agentKind: item.agentKind,
-                status: readLocalTaskStatusOverride(item.id) ?? item.status,
-                createdAt,
-                updatedAt: freshestActivity || nowMs,
-                spaceId: item.spaceId,
-                groupId: item.groupId,
-                ...(item.cloudBinding ? { cloudBinding: item.cloudBinding } : null),
-              };
-            },
-          );
-          taskRefStore.reconcile(
-            mergeProtectedThreadsIntoReconciled({
-              reconciled: fallback,
-              protectedEntries: protectedSessionsRef.current,
-              existingById,
-              activeThreadId: activeThreadIdRef.current,
-              nowMs,
-            }),
-          );
-        }
-      }
-
-      if (todos !== null && Array.isArray(todos)) {
-        setHubTodos(todos);
-      }
+      const drafts = await listDrafts().catch(() => null as DraftInfo[] | null);
       if (drafts !== null && Array.isArray(drafts)) {
+        lastDraftsSyncAtRef.current = Date.now();
         setHubDrafts(drafts);
       }
-      if (
-        bots !== null &&
-        Array.isArray(bots) &&
-        sessionMutationSeqRef.current === sessionSeqAtStart
-      ) {
-        const liveBots = bots.filter((b) => !b.archived_at);
-        const nowMs = Date.now();
-        // Clear protected bot-session entries once Hub confirms the link
-        for (const bot of liveBots) {
-          for (const link of bot.sessions ?? []) {
-            const entry = protectedSessionsRef.current.get(link.terminal_id);
-            if (entry && entry.botId === bot.id) {
-              protectedSessionsRef.current.delete(link.terminal_id);
-            }
-          }
-        }
-        setSharedQueryData<TerminalBot[]>(
-          odkQueryKeys.hubBots(),
-          mergeProtectedBotSessions(
-            liveBots,
-            protectedSessionsRef.current,
-            nowMs,
-          ),
-          EMPTY_BOTS,
-        );
-      }
-      if (spaces !== null && Array.isArray(spaces)) {
-        setHubSpaces(
-          [...spaces].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)),
-        );
-      }
-      if (botAsks !== null && Array.isArray(botAsks)) {
-        // Only apply fetched botAsks if no optimistic answer/skip mutated them
-        // after this sync started; otherwise let the queued follow-up sync apply
-        // the authoritative post-mutation list so answered cards never resurrect.
-        if (botAskMutationSeqRef.current === botAskSeqAtStart) {
-          setSharedQueryData<BotAskInfo[]>(
-            odkQueryKeys.hubBotAsks(),
-            botAsks.filter((a) => a.status === "open"),
-            EMPTY_BOT_ASKS,
-          );
-        } else {
-          syncPendingRef.current = true;
-        }
-      }
-      // If any core Hub query failed transiently (e.g. during WLAN/Relay switch
-      // or app resume before encrypted transport finishes re-handshaking), retry
-      // quickly instead of leaving stale/empty lists for 30s.
-      if (
-        (snapshot === null || bots === null) &&
-        typeof window !== "undefined" &&
-        !retryTimerRef.current
-      ) {
-        retryTimerRef.current = window.setTimeout(() => {
-          retryTimerRef.current = null;
-          void syncFromRealHub();
-        }, 2_500);
-      }
-    } catch {
-      // Non-fatal: Hub may be offline or not configured yet
     } finally {
-      syncInFlightRef.current = false;
-      if (syncPendingRef.current) {
-        syncPendingRef.current = false;
-        void syncFromRealHub();
+      draftsInFlightRef.current = false;
+      if (draftsPendingRef.current) {
+        draftsPendingRef.current = false;
+        void syncDraftsFromHub();
       }
     }
-  }, [taskRefStore]);
+  }, [setHubDrafts]);
+
+  const syncTodosFromHub = useCallback(async () => {
+    if (todosInFlightRef.current) {
+      todosPendingRef.current = true;
+      return;
+    }
+    todosInFlightRef.current = true;
+    try {
+      const todos = await listTodos({ view: "all" }).catch(
+        () => null as TodoInfo[] | null,
+      );
+      if (todos !== null && Array.isArray(todos)) {
+        lastTodosSyncAtRef.current = Date.now();
+        setHubTodos(todos);
+      }
+    } finally {
+      todosInFlightRef.current = false;
+      if (todosPendingRef.current) {
+        todosPendingRef.current = false;
+        void syncTodosFromHub();
+      }
+    }
+  }, [setHubTodos]);
+
+  const syncCoreFromHub = useCallback(
+    async (wantCore: boolean, wantBotAsks: boolean) => {
+      if (!wantCore && !wantBotAsks) return;
+      if (coreInFlightRef.current) {
+        corePendingScopeRef.current = mergeHubSyncScope(
+          corePendingScopeRef.current,
+          { core: wantCore, botAsks: wantBotAsks },
+        );
+        return;
+      }
+      coreInFlightRef.current = true;
+      const botAskSeqAtStart = botAskMutationSeqRef.current;
+      const sessionSeqAtStart = sessionMutationSeqRef.current;
+      try {
+        const snapshotPromise = wantCore
+          ? getBootstrap(getDeviceId()).catch(() => null)
+          : Promise.resolve(null as BrowserStateSnapshot | null);
+        const botsPromise = wantCore
+          ? listTerminalBots({ kind: "all" })
+              .then((bots) => {
+                // Commit live bots immediately as soon as the lightweight list lands,
+                // without waiting for bootstrap or task-ref assignment.
+                if (
+                  Array.isArray(bots) &&
+                  sessionMutationSeqRef.current === sessionSeqAtStart
+                ) {
+                  const liveBots = bots.filter((b) => !b.archived_at);
+                  const nowMs = Date.now();
+                  for (const bot of liveBots) {
+                    for (const link of bot.sessions ?? []) {
+                      const entry = protectedSessionsRef.current.get(
+                        link.terminal_id,
+                      );
+                      if (entry && entry.botId === bot.id) {
+                        protectedSessionsRef.current.delete(link.terminal_id);
+                      }
+                    }
+                  }
+                  setSharedQueryData<TerminalBot[]>(
+                    odkQueryKeys.hubBots(),
+                    mergeProtectedBotSessions(
+                      liveBots,
+                      protectedSessionsRef.current,
+                      nowMs,
+                    ),
+                    EMPTY_BOTS,
+                  );
+                  setHubHydrating(false);
+                }
+                return bots;
+              })
+              .catch(() => null as TerminalBot[] | null)
+          : Promise.resolve(null as TerminalBot[] | null);
+        const spacesPromise = wantCore
+          ? listSpaces()
+              .then((spaces) => {
+                if (Array.isArray(spaces)) {
+                  setHubSpaces(
+                    [...spaces].sort(
+                      (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
+                    ),
+                  );
+                }
+                return spaces;
+              })
+              .catch(() => null as SpaceInfo[] | null)
+          : Promise.resolve(null as SpaceInfo[] | null);
+        const hubRefsPromise = wantCore
+          ? listLocalTaskRefs().catch(
+              () => null as HubLocalTaskRefRecord[] | null,
+            )
+          : Promise.resolve(null as HubLocalTaskRefRecord[] | null);
+        const botAsksPromise = wantBotAsks
+          ? listOpenBotAsks()
+              .then((botAsks) => {
+                if (Array.isArray(botAsks)) {
+                  if (botAskMutationSeqRef.current === botAskSeqAtStart) {
+                    setSharedQueryData<BotAskInfo[]>(
+                      odkQueryKeys.hubBotAsks(),
+                      botAsks.filter((a) => a.status === "open"),
+                      EMPTY_BOT_ASKS,
+                    );
+                  } else {
+                    corePendingScopeRef.current = mergeHubSyncScope(
+                      corePendingScopeRef.current,
+                      { botAsks: true },
+                    );
+                  }
+                }
+                return botAsks;
+              })
+              .catch(() => null as BotAskInfo[] | null)
+          : Promise.resolve(null as BotAskInfo[] | null);
+
+        const [snapshot, bots, hubRefs] = await Promise.all([
+          snapshotPromise,
+          botsPromise,
+          hubRefsPromise,
+          spacesPromise,
+          botAsksPromise,
+        ]);
+
+        if (wantCore) {
+          const sessionStateMutatedInFlight =
+            sessionMutationSeqRef.current !== sessionSeqAtStart;
+          if (sessionStateMutatedInFlight) {
+            corePendingScopeRef.current = mergeHubSyncScope(
+              corePendingScopeRef.current,
+              { core: true },
+            );
+          }
+
+          if (snapshot && !sessionStateMutatedInFlight) {
+            setSharedQueryData<BrowserStateSnapshot | null>(
+              odkQueryKeys.hubBootstrap(),
+              snapshot,
+              null,
+            );
+            setHubHydrating(false);
+            const existingById = new Map(
+              taskRefStore.list().map((r) => [r.id, r]),
+            );
+            const effectiveBots =
+              bots ??
+              odkQueryClient.getQueryData<TerminalBot[]>(
+                odkQueryKeys.hubBots(),
+              ) ??
+              null;
+            const { liveItems, lastActivityByTerminalId } =
+              buildLiveItemsFromSnapshot({
+                snapshot,
+                bots: effectiveBots,
+                existingById,
+              });
+
+            if (hubRefs !== null) {
+              const refBySession = new Map<string, HubLocalTaskRefRecord>();
+              for (const r of hubRefs) {
+                refBySession.set(r.session_id, r);
+              }
+
+              // Assign permanent Hub-side ODK-* refs in parallel for any newly
+              // created sessions instead of awaiting them serially one by one.
+              const missingRefItems = liveItems.filter(
+                (item) => !refBySession.has(item.id),
+              );
+              if (missingRefItems.length > 0) {
+                const assignedList = await Promise.all(
+                  missingRefItems.map((item) =>
+                    assignLocalTaskRef(item.id, item.title).catch(() => null),
+                  ),
+                );
+                for (const assigned of assignedList) {
+                  if (assigned) {
+                    refBySession.set(assigned.session_id, assigned);
+                  }
+                }
+              }
+
+              // Re-check mutation sequence AFTER async `assignLocalTaskRef` calls:
+              // if the user created/renamed/switched a session while refs were being
+              // assigned, do NOT clobber `taskRefStore` with pre-mutation data.
+              if (sessionMutationSeqRef.current !== sessionSeqAtStart) {
+                corePendingScopeRef.current = mergeHubSyncScope(
+                  corePendingScopeRef.current,
+                  { core: true },
+                );
+              } else {
+                const nowMs = Date.now();
+                const reconciled: LocalAgentTaskRecord[] = [];
+                for (const item of liveItems) {
+                  const hubRec = refBySession.get(item.id);
+                  const fallbackExisting = existingById.get(item.id);
+                  const resolvedRef =
+                    hubRec && isOdkRef(hubRec.local_ref)
+                      ? hubRec.local_ref
+                      : fallbackExisting && isOdkRef(fallbackExisting.ref)
+                        ? fallbackExisting.ref
+                        : taskRefStore.allocate({
+                            sessionId: item.id,
+                            title: item.title || "",
+                            cwd: item.cwd,
+                            machineId: item.machineId,
+                            agentKind: item.agentKind,
+                            status: item.status,
+                          }).ref;
+                  const createdAt =
+                    hubRec?.created_at ||
+                    fallbackExisting?.createdAt ||
+                    item.createdAt ||
+                    nowMs;
+                  const liveActivity =
+                    lastActivityByTerminalId.get(item.id) ?? 0;
+                  const freshestActivity =
+                    liveActivity > 0
+                      ? liveActivity
+                      : Math.max(
+                          fallbackExisting?.updatedAt ?? 0,
+                          hubRec?.updated_at ?? 0,
+                          createdAt,
+                        );
+                  const resolvedCloudBinding =
+                    hubRec?.promoted_cloud_ref && hubRec?.promoted_list_id
+                      ? {
+                          cloudRef: hubRec.promoted_cloud_ref,
+                          listKey: hubRec.promoted_list_id,
+                          taskId: item.id,
+                        }
+                      : item.cloudBinding;
+                  reconciled.push({
+                    id: item.id,
+                    ref: resolvedRef,
+                    title:
+                      item.title ||
+                      hubRec?.title ||
+                      fallbackExisting?.title ||
+                      "",
+                    cwd: item.cwd,
+                    machineId: item.machineId,
+                    agentKind: item.agentKind,
+                    status: readLocalTaskStatusOverride(item.id) ?? item.status,
+                    createdAt,
+                    updatedAt: freshestActivity || nowMs,
+                    spaceId: item.spaceId,
+                    groupId: item.groupId,
+                    ...(resolvedCloudBinding
+                      ? { cloudBinding: resolvedCloudBinding }
+                      : null),
+                  });
+                }
+                const transientEmptySnapshot =
+                  reconciled.length === 0 &&
+                  existingById.size > 0 &&
+                  (snapshot.machines.length === 0 ||
+                    snapshot.machines.every(
+                      (m) => !(m as { online?: boolean }).online,
+                    ));
+                const finalReconciled = mergeProtectedThreadsIntoReconciled({
+                  reconciled,
+                  protectedEntries: protectedSessionsRef.current,
+                  existingById,
+                  activeThreadId: activeThreadIdRef.current,
+                  transientEmptySnapshot,
+                  nowMs,
+                });
+                const hubConfirmedIds = new Set(reconciled.map((r) => r.id));
+                for (const id of hubConfirmedIds) {
+                  const entry = protectedSessionsRef.current.get(id);
+                  if (entry && !entry.botId) {
+                    protectedSessionsRef.current.delete(id);
+                  }
+                }
+                taskRefStore.reconcile(finalReconciled);
+              }
+            } else if (liveItems.length > 0) {
+              const nowMs = Date.now();
+              const fallback: LocalAgentTaskRecord[] = liveItems.map(
+                (item, idx) => {
+                  const createdAt = item.createdAt || nowMs;
+                  const liveActivity =
+                    lastActivityByTerminalId.get(item.id) ?? 0;
+                  const freshestActivity =
+                    liveActivity > 0
+                      ? liveActivity
+                      : Math.max(
+                          existingById.get(item.id)?.updatedAt ?? 0,
+                          item.createdAt || 0,
+                        );
+                  return {
+                    id: item.id,
+                    ref: formatOdkRef(idx + 1),
+                    title: item.title,
+                    cwd: item.cwd,
+                    machineId: item.machineId,
+                    agentKind: item.agentKind,
+                    status: readLocalTaskStatusOverride(item.id) ?? item.status,
+                    createdAt,
+                    updatedAt: freshestActivity || nowMs,
+                    spaceId: item.spaceId,
+                    groupId: item.groupId,
+                    ...(item.cloudBinding
+                      ? { cloudBinding: item.cloudBinding }
+                      : null),
+                  };
+                },
+              );
+              taskRefStore.reconcile(
+                mergeProtectedThreadsIntoReconciled({
+                  reconciled: fallback,
+                  protectedEntries: protectedSessionsRef.current,
+                  existingById,
+                  activeThreadId: activeThreadIdRef.current,
+                  nowMs,
+                }),
+              );
+            }
+          }
+
+          // If any core Hub query failed transiently (e.g. during WLAN/Relay switch
+          // or app resume before encrypted transport finishes re-handshaking), retry
+          // quickly instead of leaving stale/empty lists for 30s.
+          if (snapshot === null || bots === null) {
+            if (typeof window !== "undefined" && !retryTimerRef.current) {
+              retryTimerRef.current = window.setTimeout(() => {
+                retryTimerRef.current = null;
+                void syncCoreFromHub(true, true);
+              }, 2_500);
+            }
+          } else {
+            setHubHydrating(false);
+          }
+        }
+      } catch {
+        // Non-fatal: Hub may be offline or not configured yet
+      } finally {
+        coreInFlightRef.current = false;
+        const pending = corePendingScopeRef.current;
+        if (pending && (pending.core || pending.botAsks)) {
+          corePendingScopeRef.current = null;
+          void syncCoreFromHub(Boolean(pending.core), Boolean(pending.botAsks));
+        }
+      }
+    },
+    [setHubSpaces, taskRefStore],
+  );
+
+  const syncFromRealHub = useCallback(
+    async (scope?: HubSyncScope) => {
+      const effective: HubSyncScope = scope ?? FULL_HUB_SYNC_SCOPE;
+      const tasks: Promise<void>[] = [];
+      if (effective.core || effective.botAsks) {
+        tasks.push(
+          syncCoreFromHub(Boolean(effective.core), Boolean(effective.botAsks)),
+        );
+      }
+      if (effective.todos) {
+        const todoTask = syncTodosFromHub();
+        if (!effective.core && !effective.botAsks) {
+          tasks.push(todoTask);
+        }
+      }
+      if (effective.drafts) {
+        const draftTask = syncDraftsFromHub();
+        // Drafts can be multi-megabyte HTML/Markdown; only await when explicitly
+        // syncing drafts alone so core UI hydration & mutations stay instant.
+        if (!effective.core && !effective.botAsks && !effective.todos) {
+          tasks.push(draftTask);
+        }
+      }
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
+    },
+    [syncCoreFromHub, syncDraftsFromHub, syncTodosFromHub],
+  );
 
   useEffect(() => {
-    void syncFromRealHub();
+    void syncFromRealHub(FULL_HUB_SYNC_SCOPE);
     if (typeof window === "undefined") return;
     // Event-driven revalidation only (WS `/ws/events` handles live updates;
-    // refocus / visibility / online revalidates stale client cache without timer polling).
-    const onFocusOrOnline = () => {
-      void syncFromRealHub();
+    // refocus / visibility / online revalidates core immediately and only
+    // refreshes heavy drafts/todos when stale so tab switches stay lightweight).
+    const SECONDARY_STALE_MS = 60_000;
+    const revalidateOnActive = () => {
+      const now = Date.now();
+      void syncFromRealHub({
+        core: true,
+        botAsks: true,
+        todos: now - lastTodosSyncAtRef.current >= SECONDARY_STALE_MS,
+        drafts: now - lastDraftsSyncAtRef.current >= SECONDARY_STALE_MS,
+      });
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        void syncFromRealHub();
+        revalidateOnActive();
       }
     };
-    window.addEventListener("focus", onFocusOrOnline);
-    window.addEventListener("online", onFocusOrOnline);
+    window.addEventListener("focus", revalidateOnActive);
+    window.addEventListener("online", revalidateOnActive);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
@@ -1268,8 +1420,8 @@ export function usePrecisionHubState({
         window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
       }
-      window.removeEventListener("focus", onFocusOrOnline);
-      window.removeEventListener("online", onFocusOrOnline);
+      window.removeEventListener("focus", revalidateOnActive);
+      window.removeEventListener("online", revalidateOnActive);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
@@ -1939,6 +2091,7 @@ export function usePrecisionHubState({
 
   return {
     hubSnapshot,
+    hubHydrating,
     setHubSnapshot,
     hubTodos,
     hubDrafts,

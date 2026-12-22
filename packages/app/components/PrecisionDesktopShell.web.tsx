@@ -446,6 +446,8 @@ export interface PrecisionDesktopShellProps {
 
   /** Slack-style AI Members (Hub TerminalBots) displayed above regular threads. */
   agents?: readonly PrecisionAgentMember[];
+  /** True while the initial Hub bootstrap/agents sync is still in flight. */
+  hubLoading?: boolean;
   /** Live per-thread AI activity map (working/waiting/error) for sidebar loaders & tickers. */
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
@@ -586,6 +588,7 @@ export function PrecisionDesktopShell({
   artifactsMode,
   onNewAgent,
   agents = [],
+  hubLoading = false,
   threadLiveActivityById,
   threadForks,
   spaces = [],
@@ -1323,6 +1326,7 @@ export function PrecisionDesktopShell({
         onSelectSpace={handleSelectOfficeSpace}
         onCreateSpace={onCreateSpace}
         agents={scopedAgents}
+        hubLoading={hubLoading}
         selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
         isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}
         onOpenPixelOffice={() => {
@@ -1459,6 +1463,7 @@ export function PrecisionDesktopShell({
         ) : activeNav === "bots" && (agentViewMode === "office" || !workspaceAgent) ? (
           <PrecisionPixelOffice
             agents={agents}
+            hubLoading={hubLoading}
             spaces={spaces}
             unifiedSpaces={unifiedSpaces}
             orgName={orgName}

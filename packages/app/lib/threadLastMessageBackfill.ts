@@ -16,9 +16,11 @@ import {
  * time of its last few messages once. Real times only, forward only (OFF-177).
  */
 const TAIL = 5;
-const CONCURRENCY = 3;
-/** Most recent first, so the top of the list settles first. */
-const MAX_PER_PASS = 80;
+const CONCURRENCY = 2;
+/** Most recent first, so the top of the list settles first without flooding startup. */
+const MAX_PER_PASS = 30;
+/** Let initial Hub bootstrap, active chat transcript, and user uploads go first. */
+const STARTUP_DELAY_MS = 1_500;
 
 export function latestMessageAt(
   messages: readonly Pick<TerminalTranscriptMessage, "at_ms">[],
@@ -76,22 +78,30 @@ export function useThreadLastMessageBackfill(
     if (!enabled || runningRef.current) return;
     const targets = backfillTargets(records, lastTranscriptMessageAt, triedRef.current);
     if (targets.length === 0) return;
-    for (const t of targets) triedRef.current.add(t.id);
-    runningRef.current = true;
-    let next = 0;
-    const worker = async () => {
-      while (next < targets.length) {
-        const t = targets[next++];
-        try {
-          const res = await getTerminalTranscript(t.machineId, t.id, { limit: TAIL });
-          recordLastTranscriptMessageAt(t.id, latestMessageAt(res.messages));
-        } catch {
-          // Offline machine, ended session, older Hub: keep the Hub's own stamp.
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || runningRef.current) return;
+      for (const t of targets) triedRef.current.add(t.id);
+      runningRef.current = true;
+      let next = 0;
+      const worker = async () => {
+        while (!cancelled && next < targets.length) {
+          const t = targets[next++];
+          try {
+            const res = await getTerminalTranscript(t.machineId, t.id, { limit: TAIL });
+            recordLastTranscriptMessageAt(t.id, latestMessageAt(res.messages));
+          } catch {
+            // Offline machine, ended session, older Hub: keep the Hub's own stamp.
+          }
         }
-      }
+      };
+      void Promise.all(Array.from({ length: CONCURRENCY }, worker)).finally(() => {
+        runningRef.current = false;
+      });
+    }, STARTUP_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
     };
-    void Promise.all(Array.from({ length: CONCURRENCY }, worker)).finally(() => {
-      runningRef.current = false;
-    });
   }, [records, enabled]);
 }
