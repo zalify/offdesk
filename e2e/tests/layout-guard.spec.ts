@@ -359,8 +359,8 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
     }
     return json({});
   });
-  // Hub to-dos would be moved to this Cloud over and over (it doesn't keep the Hub's side)
-  await page.route("**/api/todos", (route) =>
+  // Hub to-dos and drafts would be moved to this Cloud over and over (the mock Hub forgets it)
+  await page.route(/\/api\/(todos|drafts)(\?|$)/, (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
   );
   await page.route("**/api/settings", (route) =>
@@ -1108,6 +1108,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     test.setTimeout(90_000);
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
+      locale: "zh-CN",
       ...(process.env.LAYOUT_SHOTS
         ? { recordVideo: { dir: process.env.LAYOUT_SHOTS, size: { width: 1440, height: 900 } } }
         : {}),
