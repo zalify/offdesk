@@ -112,6 +112,7 @@ const en = {
       title: "You have more agents than ever, and less idea where the project stands.",
       p1: "You may know this setup. Claude Code is fixing sign-in in one terminal, and Codex is adjusting a page in another. Who has what, and how far it got, lives in your head. Then you go to a meeting. Your phone can pick up one of those chats at best, and the rest waits until you're back at your computer.",
       p2: "Plenty of tools already put one agent's chat on your phone. A project takes more than chat: tasks to plan, docs to read, tables to check, designs to pick. So we still built Offdesk. It puts all of that in one app and makes your phone a real place to work.",
+      p3: "Most people still work at a computer today, and so do we. But the way we'd like to work isn't tied to a desk: wherever you are, the project can move forward. That's what we're building Offdesk toward.",
       beforeLabel: "Now",
       beforeTitle: "More chats, all tracked in your head",
       beforePoints: [
@@ -167,7 +168,7 @@ const en = {
     scenes: {
       eyebrow: "What it feels like",
       title: "On the subway or between meetings, move the project along from your phone.",
-      lead: "A few minutes in the morning, afternoon, and evening.",
+      lead: "Most work still happens at a computer. Moments like these don't have to wait until you're back at one.",
       cards: [
         {
           tag: "8:40 AM · On the subway",
