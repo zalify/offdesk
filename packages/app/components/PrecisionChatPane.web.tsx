@@ -30,12 +30,15 @@ import { ChatFileMediaStrip } from "./ChatFileMediaStrip.web";
 import {
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
+  parseDraftHref,
   parseFileHrefMachineId,
   parseFileHrefPath,
   parseOpenArtifactHref,
   parseWorkItemHref,
   renderSafeMarkdownHtml,
+  type KnownDraftRef,
 } from "@/lib/precisionChatMarkdown";
+import type { DraftInfo } from "@/lib/api";
 import { OpenArtifactStage } from "./OpenArtifactStage.web";
 
 export {
@@ -271,18 +274,24 @@ function formatClock(ms?: number): string {
 
 const MarkdownBubble = React.memo(function MarkdownBubble({
   text,
+  knownDrafts,
   onClick,
   className,
 }: {
   text: string;
+  knownDrafts?: readonly KnownDraftRef[];
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   className?: string;
 }) {
   // Files a message names render as inline links (`odk-file-link`) that open
   // in the file panel; no thumbnails under the text (OFF-195).
   const html = useMemo(
-    () => renderSafeMarkdownHtml(text, { linkifyFilePaths: true }),
-    [text],
+    () =>
+      renderSafeMarkdownHtml(text, {
+        linkifyFilePaths: true,
+        knownDrafts,
+      }),
+    [knownDrafts, text],
   );
   return (
     <HtmlContent
@@ -342,6 +351,12 @@ export interface PrecisionChatPaneProps {
   onOpenFileLink?: (filePath: string, machineId: string) => void;
   /** Called when the user clicks a `#N` Hub work-item reference inside chat. */
   onOpenWorkItem?: (itemNumber: number) => void;
+  /** All active Hub drafts/docs so `odk://draft/<id>` & 8-char doc IDs become clickable. */
+  hubDrafts?: readonly DraftInfo[];
+  /** Drafts/docs owned by this conversation or its Agent, surfaced in the right rail. */
+  relatedDrafts?: readonly DraftInfo[];
+  /** Called when the user clicks a draft/doc link in chat prose or the right-hand Artifacts panel. */
+  onOpenDraft?: (draft: DraftInfo) => void;
   answeredQuestions: Record<string, string>;
   answeredQuestionAt?: Record<string, number>;
   questionErrorByMsgId?: Record<string, string | null>;
@@ -417,6 +432,9 @@ export function PrecisionChatPane({
   onNudgeQuestionConfirm,
   onOpenFileLink,
   onOpenWorkItem,
+  hubDrafts = [],
+  relatedDrafts = [],
+  onOpenDraft,
   answeredQuestions,
   answeredQuestionAt,
   questionErrorByMsgId,
@@ -502,7 +520,42 @@ export function PrecisionChatPane({
       ),
     [fallbackMessages, isZh, latestPlanSteps, transcriptMessages],
   );
-  const showStepsOrRecap = latestPlanSteps.length > 0 || Boolean(threadRecap);
+  const knownDraftRefs = useMemo<readonly KnownDraftRef[]>(
+    () =>
+      hubDrafts
+        .filter((d) => !d.archived)
+        .map((d) => ({ id: d.id, title: d.title })),
+    [hubDrafts],
+  );
+  const effectiveRelatedDrafts = useMemo<readonly DraftInfo[]>(() => {
+    const byId = new Map<string, DraftInfo>();
+    for (const d of relatedDrafts) {
+      if (!d.archived) byId.set(d.id, d);
+    }
+    if (
+      hubDrafts.length > 0 &&
+      (transcriptMessages.length > 0 || fallbackMessages.length > 0)
+    ) {
+      const corpus = [
+        ...transcriptMessages.map((m) => m.text ?? ""),
+        ...fallbackMessages.map((m) => m.text ?? ""),
+      ]
+        .join("\n")
+        .toLowerCase();
+      for (const d of hubDrafts) {
+        if (d.archived || byId.has(d.id)) continue;
+        const shortId = d.id.slice(0, 8).toLowerCase();
+        if (shortId.length === 8 && corpus.includes(shortId)) {
+          byId.set(d.id, d);
+        }
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
+  }, [fallbackMessages, hubDrafts, relatedDrafts, transcriptMessages]);
+  const showStepsOrRecap =
+    latestPlanSteps.length > 0 ||
+    Boolean(threadRecap) ||
+    effectiveRelatedDrafts.length > 0;
   const [activeOpenArtifactId, setActiveOpenArtifactId] = useState<string | null>(null);
   const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
 
@@ -560,6 +613,10 @@ export function PrecisionChatPane({
   onOpenFileLinkRef.current = onOpenFileLink;
   const onOpenWorkItemRef = useRef(onOpenWorkItem);
   onOpenWorkItemRef.current = onOpenWorkItem;
+  const onOpenDraftRef = useRef(onOpenDraft);
+  onOpenDraftRef.current = onOpenDraft;
+  const hubDraftsRef = useRef(hubDrafts);
+  hubDraftsRef.current = hubDrafts;
   const onSubmitQuestionsRef = useRef(onSubmitQuestions);
   onSubmitQuestionsRef.current = onSubmitQuestions;
   const onNudgeQuestionConfirmRef = useRef(onNudgeQuestionConfirm);
@@ -639,6 +696,19 @@ export function PrecisionChatPane({
       const oaId = parseOpenArtifactHref(href);
       if (oaId) {
         setActiveOpenArtifactId(oaId);
+        return;
+      }
+
+      const draftId = parseDraftHref(href);
+      if (draftId) {
+        const lower = draftId.toLowerCase();
+        const found = hubDraftsRef.current.find(
+          (d) =>
+            d.id.toLowerCase() === lower || d.id.toLowerCase().startsWith(lower),
+        );
+        if (found) {
+          onOpenDraftRef.current?.(found);
+        }
         return;
       }
 
@@ -903,6 +973,7 @@ export function PrecisionChatPane({
                         {parsedAskDelivery.answer ? (
                           <MarkdownBubble
                             text={parsedAskDelivery.answer}
+                            knownDrafts={knownDraftRefs}
                             onClick={handleProseClick}
                             className="!w-auto !leading-[1.55]"
                           />
@@ -912,6 +983,7 @@ export function PrecisionChatPane({
                       <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
                         <MarkdownBubble
                           text={cleanText}
+                          knownDrafts={knownDraftRefs}
                           onClick={handleProseClick}
                           className="!w-auto !leading-[1.55]"
                         />
@@ -1002,7 +1074,11 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
+                  <MarkdownBubble
+                    text={msg.text}
+                    knownDrafts={knownDraftRefs}
+                    onClick={handleProseClick}
+                  />
                   {timeStr ? (
                     <span
                       className="px-0.5 font-mono text-[11px] text-foreground-muted"
@@ -1021,6 +1097,7 @@ export function PrecisionChatPane({
                   <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
                     <MarkdownBubble
                       text={msg.text}
+                      knownDrafts={knownDraftRefs}
                       onClick={handleProseClick}
                       className="!w-auto !leading-[1.55]"
                     />
@@ -1034,7 +1111,11 @@ export function PrecisionChatPane({
                   key={msg.id}
                   className="flex w-full flex-col items-start gap-1"
                 >
-                  <MarkdownBubble text={msg.text} onClick={handleProseClick} />
+                  <MarkdownBubble
+                    text={msg.text}
+                    knownDrafts={knownDraftRefs}
+                    onClick={handleProseClick}
+                  />
                   <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
                     {msg.timestamp}
                   </span>
@@ -1172,6 +1253,8 @@ export function PrecisionChatPane({
           <PrecisionChatStepsPanel
             steps={latestPlanSteps}
             recap={threadRecap}
+            drafts={effectiveRelatedDrafts}
+            onOpenDraft={onOpenDraft}
             isZh={isZh}
             variant="bar"
           />
@@ -1623,6 +1706,8 @@ export function PrecisionChatPane({
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}
+          drafts={effectiveRelatedDrafts}
+          onOpenDraft={onOpenDraft}
           isZh={isZh}
           variant="rail"
         />

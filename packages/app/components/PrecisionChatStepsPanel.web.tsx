@@ -1,5 +1,13 @@
 import React, { useState } from "react";
-import { ChevronDown, ChevronRight, ListChecks, Sparkles } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  ListChecks,
+  Sparkles,
+} from "lucide-react";
+import type { DraftInfo } from "@/lib/api";
 import type { TerminalPlanStep } from "@/lib/terminalTranscriptApi";
 import type { ThreadRecap } from "@/lib/threadTitleAndRecap";
 import { cn } from "@/lib/cn";
@@ -8,9 +16,70 @@ import { Badge, UnstyledAction } from "@/components/odk-ui";
 export interface PrecisionChatStepsPanelProps {
   steps: readonly TerminalPlanStep[];
   recap?: ThreadRecap | null;
+  drafts?: readonly DraftInfo[];
+  onOpenDraft?: (draft: DraftInfo) => void;
   isZh: boolean;
   /** Desktop right-rail card vs compact mobile/narrow top bar. */
   variant: "rail" | "bar";
+}
+
+function DraftsBlock({
+  drafts,
+  onOpenDraft,
+  isZh,
+  showLabel,
+}: {
+  drafts: readonly DraftInfo[];
+  onOpenDraft?: (draft: DraftInfo) => void;
+  isZh: boolean;
+  showLabel: boolean;
+}) {
+  return (
+    <div
+      className="flex flex-col gap-1.5"
+      data-testid="precision-chat-artifacts-block"
+    >
+      {showLabel ? (
+        <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
+          {isZh ? `产出文档 (${drafts.length})` : `Artifacts (${drafts.length})`}
+        </span>
+      ) : null}
+      <div className="flex flex-col gap-1">
+        {drafts.slice(0, 8).map((draft) => {
+          const title =
+            draft.title?.trim() ||
+            (isZh ? `未命名文档 · ${draft.id.slice(0, 8)}` : `Untitled · ${draft.id.slice(0, 8)}`);
+          return (
+            <UnstyledAction
+              key={draft.id}
+              data-testid={`precision-chat-artifact-${draft.id}`}
+              onClick={() => onOpenDraft?.(draft)}
+              className="group flex w-full items-start gap-2 rounded-lg border border-border-outline/70 bg-surface px-2.5 py-2 text-left transition-colors hover:border-brand/50 hover:bg-surface-hover/50"
+            >
+              <FileText
+                size={13}
+                strokeWidth={1.8}
+                className="mt-0.5 shrink-0 text-brand"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="line-clamp-2 text-[12px] font-medium leading-snug text-foreground">
+                  {title}
+                </div>
+                <div className="mt-0.5 font-mono text-[10.5px] text-foreground-muted">
+                  {draft.id.slice(0, 8)}
+                </div>
+              </div>
+              <ArrowUpRight
+                size={12}
+                strokeWidth={1.8}
+                className="mt-0.5 shrink-0 text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100"
+              />
+            </UnstyledAction>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function StepRow({ step }: { step: TerminalPlanStep }) {
@@ -88,6 +157,8 @@ function RecapBlock({
 export function PrecisionChatStepsPanel({
   steps,
   recap = null,
+  drafts = [],
+  onOpenDraft,
   isZh,
   variant,
 }: PrecisionChatStepsPanelProps) {
@@ -95,8 +166,9 @@ export function PrecisionChatStepsPanel({
 
   const hasSteps = steps.length > 0;
   const hasRecap = Boolean(recap?.summary);
+  const hasDrafts = drafts.length > 0;
 
-  if (!hasSteps && !hasRecap) return null;
+  if (!hasSteps && !hasRecap && !hasDrafts) return null;
 
   const completedCount = steps.filter((s) => s.status === "completed").length;
   const activeStep =
@@ -114,9 +186,11 @@ export function PrecisionChatStepsPanel({
         ? activeStep?.title
         : hasRecap
           ? recap!.summary
-          : isZh
-            ? "所有步骤已完成"
-            : "All steps completed";
+          : hasDrafts
+            ? drafts[0]?.title?.trim() || (isZh ? "产出文档" : "Artifacts")
+            : isZh
+              ? "所有步骤已完成"
+              : "All steps completed";
 
     return (
       <div
@@ -178,17 +252,31 @@ export function PrecisionChatStepsPanel({
 
         {expanded ? (
           <div className="mt-2.5 flex flex-col gap-3 border-t border-border-outline pt-2.5">
+            {hasDrafts ? (
+              <DraftsBlock
+                drafts={drafts}
+                onOpenDraft={onOpenDraft}
+                isZh={isZh}
+                showLabel
+              />
+            ) : null}
             {hasRecap && recap ? (
-              <RecapBlock recap={recap} isZh={isZh} showLabel={hasSteps} />
+              <div className={cn(hasDrafts && "border-t border-border-outline pt-2.5")}>
+                <RecapBlock
+                  recap={recap}
+                  isZh={isZh}
+                  showLabel={hasSteps || hasDrafts}
+                />
+              </div>
             ) : null}
             {hasSteps ? (
               <div
                 className={cn(
                   "flex flex-col gap-2",
-                  hasRecap && "border-t border-border-outline pt-2.5",
+                  (hasRecap || hasDrafts) && "border-t border-border-outline pt-2.5",
                 )}
               >
-                {hasRecap ? (
+                {hasRecap || hasDrafts ? (
                   <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
                     {isZh ? "执行步骤" : "Steps"}
                   </span>
@@ -213,9 +301,13 @@ export function PrecisionChatStepsPanel({
         ? isZh
           ? "执行步骤"
           : "Steps"
-        : isZh
-          ? "进展摘要"
-          : "Recap";
+        : hasRecap
+          ? isZh
+            ? "进展摘要"
+            : "Recap"
+          : isZh
+            ? "产出文档"
+            : "Artifacts";
 
   return (
     <aside
@@ -293,17 +385,31 @@ export function PrecisionChatStepsPanel({
 
         {expanded ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
+            {hasDrafts ? (
+              <DraftsBlock
+                drafts={drafts}
+                onOpenDraft={onOpenDraft}
+                isZh={isZh}
+                showLabel={hasRecap || hasSteps}
+              />
+            ) : null}
             {hasRecap && recap ? (
-              <RecapBlock recap={recap} isZh={isZh} showLabel={hasSteps} />
+              <div className={cn(hasDrafts && "border-t border-border-outline pt-3")}>
+                <RecapBlock
+                  recap={recap}
+                  isZh={isZh}
+                  showLabel={hasSteps || hasDrafts}
+                />
+              </div>
             ) : null}
             {hasSteps ? (
               <div
                 className={cn(
                   "flex flex-col gap-2.5",
-                  hasRecap && "border-t border-border-outline pt-3",
+                  (hasRecap || hasDrafts) && "border-t border-border-outline pt-3",
                 )}
               >
-                {hasRecap ? (
+                {hasRecap || hasDrafts ? (
                   <span className="text-[11px] font-semibold tracking-[0.04em] text-foreground-muted uppercase">
                     {isZh ? "执行步骤" : "Steps"}
                   </span>

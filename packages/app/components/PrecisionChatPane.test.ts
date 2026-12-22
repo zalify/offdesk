@@ -157,6 +157,32 @@ describe("PrecisionChatPane helpers", () => {
     expect(parseWorkItemHref("https://example.com")).toBeNull();
   });
 
+  it("linkifies explicit odk://draft/<id> URIs and known 8-char draft IDs (even in parentheses/backticks)", async () => {
+    const { parseDraftHref } = await import("@/lib/precisionChatMarkdown");
+    const known = [
+      {
+        id: "b7add352-1111-2222-3333-444455556666",
+        title: "尊行者新站英文品牌起名与域名核查方案",
+      },
+    ];
+    expect(parseDraftHref("odk://draft/b7add352")).toBe("b7add352");
+    expect(parseDraftHref("odk://doc/b7add352-1111")).toBe("b7add352-1111");
+    expect(parseDraftHref("odk://item/9")).toBeNull();
+
+    const prose =
+      "已写入 Offdesk 文档「尊行者新站英文品牌起名与域名核查方案」（b7add352），另见 `b7add352` 和 odk://draft/b7add352。";
+    const linked = linkifyTaskRefsInMarkdown(prose, known);
+    expect(linked).toContain(
+      "（[b7add352](odk://draft/b7add352-1111-2222-3333-444455556666)）",
+    );
+    expect(linked).toContain(
+      "[b7add352](odk://draft/b7add352-1111-2222-3333-444455556666)",
+    );
+    expect(linked).toContain(
+      "[尊行者新站英文品牌起名与域名核查方案](odk://draft/b7add352-1111-2222-3333-444455556666)",
+    );
+  });
+
   it("renders CJK bold around full-width punctuation without corrupting code spans", () => {
     const html = renderSafeMarkdownHtml(
       "**再讲还能做得更多的地方。**广告只在大促期间投。\n\n**最后讲测试和账怎么算（第 2-3 页）。**USD 20,000，保留 `**not bold**`",

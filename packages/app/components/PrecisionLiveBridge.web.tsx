@@ -3243,6 +3243,25 @@ export function PrecisionLiveBridge({
                   setFocusedWorkItemNumber(itemNumber);
                   onSelectStageTab("task");
                 }}
+                hubDrafts={hubDrafts}
+                relatedDrafts={hubDrafts.filter((d) => {
+                  if (d.archived || !d.source_terminal_id) return false;
+                  if (activeThread && d.source_terminal_id === activeThread.id) {
+                    return true;
+                  }
+                  if (activeAgent) {
+                    if (d.source_terminal_id === activeAgent.terminalId) {
+                      return true;
+                    }
+                    if (activeAgent.sessionIds?.includes(d.source_terminal_id)) {
+                      return true;
+                    }
+                  }
+                  return false;
+                })}
+                onOpenDraft={(draft) => {
+                  useOdkUiStore.getState().focusDoc(draft.id);
+                }}
                 waitingRun={activeWaitingRun}
                 answeringRequestId={answeringRequestId}
                 answerRequestError={
@@ -3333,6 +3352,7 @@ export function PrecisionLiveBridge({
       handleSendMessage,
       handleSkipBotAsk,
       hubBotAsks,
+      hubDrafts,
       interruptThread,
       isDark,
       isZh,
