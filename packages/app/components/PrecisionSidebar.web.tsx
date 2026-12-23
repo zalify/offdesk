@@ -636,16 +636,32 @@ export function PrecisionSidebar({
 
   useEffect(() => () => hoverDwellRef.current?.cancel(), []);
 
-  // If a thread or agent vanishes from under a stationary pointer (e.g. deleted),
+  // If threads or agents reorder, appear, or vanish under a stationary pointer
+  // (e.g. a background thread bubbles to the top of Recent or gets deleted),
   // hold hover-switching until the user actually moves the pointer again.
-  const prevThreadIdsRef = useRef<string[]>(regularThreads.map((r) => r.id));
+  const prevThreadOrderRef = useRef<string[]>(
+    orderedFlatThreads.map((r) => r.id),
+  );
   useLayoutEffect(() => {
-    const nextIds = regularThreads.map((r) => r.id);
-    const nextSet = new Set(nextIds);
-    const removed = prevThreadIdsRef.current.some((id) => !nextSet.has(id));
-    prevThreadIdsRef.current = nextIds;
-    if (removed) holdHoverSwitch();
-  }, [regularThreads, holdHoverSwitch]);
+    const nextIds = orderedFlatThreads.map((r) => r.id);
+    const prev = prevThreadOrderRef.current;
+    const changed =
+      nextIds.length !== prev.length ||
+      nextIds.some((id, idx) => id !== prev[idx]);
+    prevThreadOrderRef.current = nextIds;
+    if (changed) holdHoverSwitch();
+  }, [orderedFlatThreads, holdHoverSwitch]);
+
+  const prevAgentOrderRef = useRef<string[]>(agents.map((a) => a.id));
+  useLayoutEffect(() => {
+    const nextIds = agents.map((a) => a.id);
+    const prev = prevAgentOrderRef.current;
+    const changed =
+      nextIds.length !== prev.length ||
+      nextIds.some((id, idx) => id !== prev[idx]);
+    prevAgentOrderRef.current = nextIds;
+    if (changed) holdHoverSwitch();
+  }, [agents, holdHoverSwitch]);
 
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const [contextMenuSize, setContextMenuSize] = useState<{
@@ -806,16 +822,12 @@ export function PrecisionSidebar({
     });
 
   const resolvedOrgName = orgName?.trim() || (isZh ? "我的总部" : "My HQ");
-  const orgInitial = Array.from(resolvedOrgName)[0]?.toUpperCase() || "O";
   const activeSpace =
     activeSpaceId === ORG_OVERVIEW_SCOPE_ID
       ? null
       : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null);
   const isOrgOverview = !activeSpace;
   const spaceCopy = spaceSwitcherCopy(orgLayer, isZh);
-  const showSpaceRail = Boolean(onSelectSpace && unifiedSpaces.length > 0);
-  const railAgents = allAgents ?? agents;
-  const totalUnreadAllSpaces = railAgents.filter((a) => a.unread).length;
   const unreadAgentsInScope = agents.filter((a) => a.unread);
   const unreadAgentCount = unreadAgentsInScope.length;
   const effectiveUnreadOnly = agentsUnreadOnly && unreadAgentCount > 0;
@@ -823,234 +835,15 @@ export function PrecisionSidebar({
 
   return (
     <>
-      {/* 46px Slack/Discord-style Far-Left Vertical Space Rail */}
-      {showSpaceRail && onSelectSpace ? (
-        <nav
-          aria-label={isZh ? "空间切换栏" : "Spaces"}
-          data-testid="precision-space-rail"
-          onWheel={handleSpaceTriggerWheel}
-          className="box-border flex min-h-0 w-[46px] shrink-0 select-none flex-col items-center gap-2 border-r border-border-outline/60 pt-2 pb-1"
-        >
-          {isMacTauri ? (
-            <div
-              className="-mt-1 -mb-1 h-[18px] w-full shrink-0"
-              style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
-              data-tauri-drag-region
-              aria-hidden="true"
-            />
-          ) : null}
-
-          {/* All Spaces / Org Overview tile */}
-          <div
-            className="group/rail relative flex w-full shrink-0 items-center justify-center"
-            style={noDragRegionStyle}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "pointer-events-none absolute top-1/2 left-0 w-[3px] -translate-y-1/2 rounded-r-full transition-all duration-150",
-                isOrgOverview
-                  ? "h-5 bg-brand"
-                  : "h-2.5 bg-foreground-muted/45 opacity-0 group-hover/rail:opacity-100",
-              )}
-            />
-            <UnstyledAction
-              onClick={() => {
-                cancelSpaceHoverSwitch();
-                onSelectSpace(ORG_OVERVIEW_SCOPE_ID);
-              }}
-              onMouseEnter={() =>
-                scheduleHoverSelectSpace(ORG_OVERVIEW_SCOPE_ID)
-              }
-              onMouseLeave={cancelSpaceHoverSwitch}
-              aria-label={`${resolvedOrgName} (${spaceCopy.overviewBadge})${totalUnreadAllSpaces > 0 ? ` · ${totalUnreadAllSpaces} ${isZh ? "未读" : "unread"}` : ""}`}
-              aria-current={isOrgOverview ? "page" : undefined}
-              title={
-                totalUnreadAllSpaces > 0
-                  ? `${resolvedOrgName} · ${spaceCopy.overviewBadge} · ${isZh ? `${totalUnreadAllSpaces} 个智能体有未读` : `${totalUnreadAllSpaces} unread`}`
-                  : `${resolvedOrgName} · ${spaceCopy.overviewBadge}`
-              }
-              data-testid="precision-space-rail-all"
-              className={cn(
-                "relative flex size-8 shrink-0 items-center justify-center rounded-[10px] border text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                isOrgOverview
-                  ? "border-brand/50 bg-foreground text-background shadow-xs ring-2 ring-brand/25"
-                  : "border-border-outline bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
-              )}
-            >
-              {orgLogo ? (
-                <img
-                  src={orgLogo}
-                  alt={resolvedOrgName}
-                  className="size-full rounded-[9px] object-cover"
-                />
-              ) : (
-                <span aria-hidden="true">{orgInitial}</span>
-              )}
-              {totalUnreadAllSpaces > 0 ? (
-                <span
-                  aria-hidden="true"
-                  data-testid="precision-space-rail-unread-all"
-                  className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9.5px] font-semibold leading-none text-white ring-2 ring-sidebar"
-                >
-                  {totalUnreadAllSpaces > 9 ? "9+" : totalUnreadAllSpaces}
-                </span>
-              ) : null}
-            </UnstyledAction>
-          </div>
-
-          <div
-            className="h-px w-5 shrink-0 bg-border-outline/80"
-            aria-hidden="true"
-          />
-
-          {/* Space tiles */}
-          <div
-            className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            style={noDragRegionStyle}
-          >
-            {unifiedSpaces.map((sp) => {
-              const isSelected = activeSpaceId === sp.id;
-              const initial =
-                Array.from(sp.name.trim())[0]?.toUpperCase() || "S";
-              const isShared =
-                sp.role === "member" || (sp.memberCount ?? 0) > 0;
-              const spaceUnreadCount = sp.localSpaceId
-                ? railAgents.filter(
-                    (a) => a.unread && a.spaceId === sp.localSpaceId,
-                  ).length
-                : 0;
-              const baseTitle =
-                sp.role === "member"
-                  ? `${sp.name} · ${isZh ? "受邀空间" : "Shared space"}`
-                  : sp.memberCount && sp.memberCount > 0
-                    ? `${sp.name} · ${isZh ? `${sp.memberCount} 位成员` : `${sp.memberCount} members`}`
-                    : sp.name;
-              const railTitle =
-                spaceUnreadCount > 0
-                  ? `${baseTitle} · ${isZh ? `${spaceUnreadCount} 未读` : `${spaceUnreadCount} unread`}`
-                  : baseTitle;
-              const tileColor = sp.color || "#2563eb";
-              return (
-                <div
-                  key={sp.id}
-                  className="group/rail relative flex w-full shrink-0 items-center justify-center"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "pointer-events-none absolute top-1/2 left-0 w-[3px] -translate-y-1/2 rounded-r-full transition-all duration-150",
-                      isSelected
-                        ? "h-5 bg-brand"
-                        : "h-2.5 bg-foreground-muted/45 opacity-0 group-hover/rail:opacity-100",
-                    )}
-                  />
-                  <UnstyledAction
-                    onClick={() => {
-                      cancelSpaceHoverSwitch();
-                      onSelectSpace(sp.id);
-                    }}
-                    onMouseEnter={() => scheduleHoverSelectSpace(sp.id)}
-                    onMouseLeave={cancelSpaceHoverSwitch}
-                    aria-label={railTitle}
-                    aria-current={isSelected ? "page" : undefined}
-                    title={railTitle}
-                    data-testid={`precision-space-rail-item-${sp.id}`}
-                    style={
-                      sp.logo
-                        ? undefined
-                        : {
-                            backgroundColor: isSelected
-                              ? tileColor
-                              : `${tileColor}1f`,
-                            color: isSelected ? "#ffffff" : tileColor,
-                            borderColor: isSelected
-                              ? tileColor
-                              : `${tileColor}48`,
-                          }
-                    }
-                    className={cn(
-                      "relative flex size-8 shrink-0 items-center justify-center rounded-[10px] border text-[13px] font-semibold leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      sp.logo &&
-                        (isSelected
-                          ? "border-brand/60 shadow-xs ring-2 ring-brand/25"
-                          : "border-border-outline hover:border-border"),
-                      !sp.logo &&
-                        (isSelected
-                          ? "shadow-xs ring-2 ring-brand/25"
-                          : "hover:brightness-95 dark:hover:brightness-110"),
-                    )}
-                  >
-                    {sp.logo ? (
-                      <img
-                        src={sp.logo}
-                        alt={sp.name}
-                        className="size-full rounded-[9px] object-cover"
-                      />
-                    ) : (
-                      <span aria-hidden="true">{initial}</span>
-                    )}
-                    {spaceUnreadCount > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid={`precision-space-rail-unread-${sp.id}`}
-                        className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9.5px] font-semibold leading-none text-white ring-2 ring-sidebar"
-                      >
-                        {spaceUnreadCount > 9 ? "9+" : spaceUnreadCount}
-                      </span>
-                    ) : null}
-                    {isShared ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid={`precision-space-rail-shared-${sp.id}`}
-                        className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
-                      />
-                    ) : null}
-                  </UnstyledAction>
-                </div>
-              );
-            })}
-          </div>
-
-          {onCreateSpace ? (
-            <div className="shrink-0 pt-1" style={noDragRegionStyle}>
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                data-testid="precision-space-rail-new"
-                aria-label={isZh ? "新建空间" : "New Space"}
-                title={isZh ? "新建空间（Space）" : "New Space"}
-                onMouseEnter={cancelSpaceHoverSwitch}
-                onClick={() => {
-                  setNewSpaceName("");
-                  setNewSpaceColor("#2563eb");
-                  setNewSpaceError(null);
-                  setNewSpaceOpen(true);
-                }}
-                className="size-8 rounded-[10px] border border-dashed border-border-outline text-foreground-muted transition-colors hover:border-border hover:bg-surface hover:text-foreground"
-              >
-                <Plus size={14} strokeWidth={2} />
-              </IconButton>
-            </div>
-          ) : null}
-        </nav>
-      ) : null}
-
       {/* 236px Inset Sidebar */}
       <aside
-        className={cn(
-          "box-border flex min-h-0 w-[236px] shrink-0 select-none flex-col gap-2.5 pt-2 pr-2.5 pb-1",
-          showSpaceRail ? "pl-2.5" : "pl-3",
-        )}
+        className="box-border flex min-h-0 w-[236px] shrink-0 select-none flex-col gap-2.5 pt-2 pr-2.5 pb-1 pl-3"
         aria-label="Primary navigation"
         data-testid="precision-sidebar"
       >
         {isMacTauri ? (
           <div
-            className={cn(
-              "-mt-1 -mr-2.5 -mb-1 h-[18px] shrink-0",
-              showSpaceRail ? "-ml-2.5" : "-ml-3",
-            )}
+            className="-mt-1 -mr-2.5 -mb-1 -ml-3 h-[18px] shrink-0"
             style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
             data-tauri-drag-region
             aria-hidden="true"
@@ -2175,7 +1968,10 @@ export function PrecisionSidebar({
                                       </span>
                                     )}
                                   </span>
-                                  <span className="hidden items-center gap-0.5 group-hover/agent-thread:inline-flex">
+                                  <span
+                                    className="hidden items-center gap-0.5 group-hover/agent-thread:inline-flex"
+                                    onMouseEnter={cancelHoverSwitch}
+                                  >
                                     {onRenameThread ? (
                                       <IconButton
                                         variant="ghost"

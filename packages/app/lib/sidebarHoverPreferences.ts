@@ -24,7 +24,7 @@ export interface SidebarHoverPreferences {
 }
 
 const DEFAULT_PREFERENCES: SidebarHoverPreferences = {
-  hoverSwitch: false,
+  hoverSwitch: true,
 };
 
 function parseBool(raw: string | null | undefined, fallback: boolean): boolean {
