@@ -112,7 +112,6 @@ const zh: Strings = {
       title: "每个岗位，配一个专属 Agent。",
       lead: "开发助手用 Claude Code（Opus 5.5），产品助手用 Codex（GPT-6.3-Astra），设计助手用 Antigravity（Gemini 4 Neon）——每个 Agent 独立选引擎，各有各的对话和产出。",
       shotAlt: "Offdesk 桌面端智能体页面：左侧列出各位带角色头像的 Agent，中间是与开发助手的实时对话，右侧展示相关产出。",
-      castCaption: "内置 20 个角色头像，按名字和职责自动匹配，谁在干什么一眼分得清：",
     },
 
     chat: {
