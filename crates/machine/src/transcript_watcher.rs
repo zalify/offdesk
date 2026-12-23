@@ -1,0 +1,848 @@
+//! Event-driven incremental byte-offset `TranscriptWatcher` for active agent terminals.
+//!
+//! Instead of walking `/proc` + `open_files` and re-parsing up to 4 MiB on every HTTP poll:
+//! - Caches `{ terminal_id, pane_pid, format, path, inode, byte_offset, last_resolved_at }`
+//!   for up to `MAX_WATCHED_TERMINALS` (24) active agent terminals.
+//! - Re-resolves `(format, path)` via `agent_transcript::locate_with_hint` ONLY when
+//!   uncached, the file disappears, invalidated (e.g. rewind), or lazily every 15s.
+//! - Every 250ms, checks ONLY `std::fs::metadata(&path)` (inode + len). When unchanged:
+//!   **0 bytes read, 0 JSON parsed, 0 `/proc` walks**.
+//! - When `len > byte_offset`: seeks directly to `byte_offset`, reads ONLY newly appended
+//!   bytes (capped per tick), parses ONLY new complete lines, advances `byte_offset`, and
+//!   emits `MachineToHub::AgentTranscriptDelta { terminal_id, messages, found: true, reset: false, usage }`.
+//! - When `len < byte_offset` or `inode` changed: resets offset, re-reads tail cleanly,
+//!   and emits with `reset: true`.
+//! - Exposes `TranscriptPathCache` so on-demand `HubToMachine::AgentTranscript` requests
+//!   reuse the cached `(format, path)` with zero `/proc` walks when still valid.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use offdesk_protocol::{AgentMessage, MachineToHub, SessionUsageSummary};
+
+use crate::agent_transcript::{self, Format, MAX_MESSAGES};
+use crate::pty::PtyManager;
+
+/// Metadata poll cadence for active agent transcript files.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Minimum interval between lazy `locate_with_hint` (`/proc` / `open_files`) re-resolutions.
+pub const RESOLVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Hard cap on concurrently watched active terminals.
+pub const MAX_WATCHED_TERMINALS: usize = 24;
+/// Maximum newly-appended bytes read per terminal per 250ms tick.
+pub const MAX_DELTA_READ_BYTES: u64 = 512 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct CachedTranscriptLocation {
+    pub format: Format,
+    pub path: PathBuf,
+    pub resolved_at: Instant,
+}
+
+/// Lock-light shared cache of `(Format, PathBuf)` per `terminal_id` so on-demand
+/// `HubToMachine::AgentTranscript` requests avoid `/proc` walks and `tmux list-panes`.
+#[derive(Debug, Default)]
+pub struct TranscriptPathCache {
+    entries: RwLock<HashMap<String, CachedTranscriptLocation>>,
+}
+
+impl TranscriptPathCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return a cached `(Format, PathBuf)` if it was resolved within `RESOLVE_INTERVAL`.
+    pub fn get_fresh(&self, terminal_id: &str) -> Option<(Format, PathBuf)> {
+        let guard = self.entries.read().ok()?;
+        let entry = guard.get(terminal_id)?;
+        if entry.resolved_at.elapsed() < RESOLVE_INTERVAL {
+            Some((entry.format, entry.path.clone()))
+        } else {
+            None
+        }
+    }
+
+    pub fn insert(&self, terminal_id: String, format: Format, path: PathBuf) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(
+                terminal_id,
+                CachedTranscriptLocation {
+                    format,
+                    path,
+                    resolved_at: Instant::now(),
+                },
+            );
+        }
+    }
+
+    pub fn invalidate(&self, terminal_id: &str) {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.remove(terminal_id);
+        }
+    }
+
+    pub fn retain<F>(&self, mut keep: F)
+    where
+        F: FnMut(&str) -> bool,
+    {
+        if let Ok(mut guard) = self.entries.write() {
+            guard.retain(|k, _| keep(k));
+        }
+    }
+}
+
+/// Control messages sent from `hub_conn` to the background `TranscriptWatcher` task.
+pub enum WatcherCommand {
+    /// Client explicitly subscribed to `terminal_id` (with optional `after` cursor).
+    Subscribe {
+        terminal_id: String,
+        after: Option<String>,
+    },
+    /// Client unsubscribed from `terminal_id`.
+    Unsubscribe { terminal_id: String },
+    /// Invalidate cached path & offset (e.g. after `RewindAgent` switches session files).
+    Invalidate { terminal_id: String },
+}
+
+/// Per-terminal tailing state cached by `TranscriptWatcher`.
+#[derive(Debug, Clone)]
+pub struct WatchedTerminal {
+    pub terminal_id: String,
+    pub pane_pid: Option<u32>,
+    pub format: Option<Format>,
+    pub path: Option<PathBuf>,
+    pub inode: u64,
+    pub byte_offset: u64,
+    /// Last `metadata.len()` observed so a stagnant partial trailing line (no `\n`)
+    /// does not trigger repeated disk reads on every 250ms tick.
+    pub last_seen_len: u64,
+    pub last_resolved_at: Option<Instant>,
+    /// Cumulative bytes read from disk for this entry (diagnostics & unit tests).
+    pub total_bytes_read: u64,
+}
+
+impl WatchedTerminal {
+    fn new(terminal_id: String) -> Self {
+        Self {
+            terminal_id,
+            pane_pid: None,
+            format: None,
+            path: None,
+            inode: 0,
+            byte_offset: 0,
+            last_seen_len: 0,
+            last_resolved_at: None,
+            total_bytes_read: 0,
+        }
+    }
+
+    fn clear_location(&mut self) {
+        self.format = None;
+        self.path = None;
+        self.inode = 0;
+        self.byte_offset = 0;
+        self.last_seen_len = 0;
+        self.last_resolved_at = None;
+    }
+}
+
+/// One incremental (or reset) transcript update ready to send to the Hub.
+#[derive(Debug, Clone)]
+pub struct TranscriptDelta {
+    pub terminal_id: String,
+    pub messages: Vec<AgentMessage>,
+    pub reset: bool,
+    pub usage: Option<SessionUsageSummary>,
+}
+
+impl TranscriptDelta {
+    pub fn into_machine_msg(self) -> MachineToHub {
+        MachineToHub::AgentTranscriptDelta {
+            terminal_id: self.terminal_id,
+            messages: self.messages,
+            found: true,
+            reset: self.reset,
+            usage: self.usage,
+        }
+    }
+}
+
+/// Bounded, cached incremental transcript tailer.
+pub struct TranscriptWatcher {
+    entries: HashMap<String, WatchedTerminal>,
+    subscribed: HashSet<String>,
+    path_cache: Arc<TranscriptPathCache>,
+    max_watched: usize,
+    resolve_interval: Duration,
+    max_delta_read_bytes: u64,
+    /// False on the very first sync tick so already-running terminals attach at EOF
+    /// instead of flooding the Hub with historical messages on daemon connect.
+    seeded: bool,
+}
+
+impl TranscriptWatcher {
+    pub fn new(path_cache: Arc<TranscriptPathCache>) -> Self {
+        Self {
+            entries: HashMap::new(),
+            subscribed: HashSet::new(),
+            path_cache,
+            max_watched: MAX_WATCHED_TERMINALS,
+            resolve_interval: RESOLVE_INTERVAL,
+            max_delta_read_bytes: MAX_DELTA_READ_BYTES,
+            seeded: false,
+        }
+    }
+
+    /// Directly register a file for tailing (used in unit tests and synthetic setups).
+    /// When `start_at_eof` is true, attaches at the current file length (0 bytes read).
+    #[cfg(test)]
+    pub fn watch_file(
+        &mut self,
+        terminal_id: impl Into<String>,
+        format: Format,
+        path: PathBuf,
+        start_at_eof: bool,
+    ) -> std::io::Result<()> {
+        let terminal_id = terminal_id.into();
+        let meta = std::fs::metadata(&path)?;
+        let inode = file_inode(&meta);
+        let len = meta.len();
+        let (byte_offset, last_seen_len) = if start_at_eof { (len, len) } else { (0, 0) };
+        self.path_cache
+            .insert(terminal_id.clone(), format, path.clone());
+        self.entries.insert(
+            terminal_id.clone(),
+            WatchedTerminal {
+                terminal_id,
+                pane_pid: None,
+                format: Some(format),
+                path: Some(path),
+                inode,
+                byte_offset,
+                last_seen_len,
+                last_resolved_at: Some(Instant::now()),
+                total_bytes_read: 0,
+            },
+        );
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn entry(&self, terminal_id: &str) -> Option<&WatchedTerminal> {
+        self.entries.get(terminal_id)
+    }
+
+    #[cfg(test)]
+    pub fn watched_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn set_subscribed(&mut self, terminal_id: String, is_subscribed: bool) {
+        if is_subscribed {
+            self.subscribed.insert(terminal_id);
+        } else {
+            self.subscribed.remove(&terminal_id);
+        }
+    }
+
+    pub fn invalidate(&mut self, terminal_id: &str) {
+        self.path_cache.invalidate(terminal_id);
+        if let Some(entry) = self.entries.get_mut(terminal_id) {
+            entry.clear_location();
+        }
+    }
+
+    /// Handle an explicit `SubscribeTranscript` request: returns an immediate catch-up
+    /// `MachineToHub::AgentTranscriptDelta` and syncs the watcher's byte offset so the
+    /// next 250ms tick does not duplicate those messages.
+    pub fn subscribe_catchup(
+        &mut self,
+        pty: &PtyManager,
+        terminal_id: &str,
+        after: Option<&str>,
+    ) -> MachineToHub {
+        self.subscribed.insert(terminal_id.to_string());
+        self.ensure_capacity_for(terminal_id);
+
+        let loc = self
+            .path_cache
+            .get_fresh(terminal_id)
+            .filter(|(_, p)| p.is_file())
+            .or_else(|| {
+                let resolved = pty.locate_agent_transcript(terminal_id);
+                if let Some((fmt, ref path)) = resolved {
+                    self.path_cache
+                        .insert(terminal_id.to_string(), fmt, path.clone());
+                }
+                resolved
+            });
+
+        if let Some((format, path)) = loc {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let inode = file_inode(&meta);
+                let len = meta.len();
+                let read = agent_transcript::read_with_usage(format, &path, after, MAX_MESSAGES);
+                let entry = self
+                    .entries
+                    .entry(terminal_id.to_string())
+                    .or_insert_with(|| WatchedTerminal::new(terminal_id.to_string()));
+                entry.format = Some(format);
+                entry.path = Some(path.clone());
+                entry.inode = inode;
+                // Advance byte_offset to current complete line boundary at EOF so we
+                // never re-emit messages already included in this catch-up reply.
+                let synced_offset = last_newline_boundary(&path, len).unwrap_or(len);
+                entry.byte_offset = synced_offset;
+                entry.last_seen_len = len;
+                entry.last_resolved_at = Some(Instant::now());
+
+                if let Ok((messages, usage)) = read {
+                    return MachineToHub::AgentTranscriptDelta {
+                        terminal_id: terminal_id.to_string(),
+                        messages,
+                        found: true,
+                        reset: false,
+                        usage,
+                    };
+                }
+            }
+        }
+
+        // Offline fallback (e.g. hibernated terminal) or no agent transcript yet.
+        match pty.agent_transcript_with_usage(terminal_id, after, MAX_MESSAGES) {
+            Ok(Some((messages, usage))) => MachineToHub::AgentTranscriptDelta {
+                terminal_id: terminal_id.to_string(),
+                messages,
+                found: true,
+                reset: false,
+                usage,
+            },
+            _ => MachineToHub::AgentTranscriptDelta {
+                terminal_id: terminal_id.to_string(),
+                messages: Vec::new(),
+                found: false,
+                reset: false,
+                usage: None,
+            },
+        }
+    }
+
+    /// Poll a single watched terminal using ONLY `std::fs::metadata(&path)` first.
+    /// Returns `None` with 0 bytes read when inode and length are unchanged.
+    pub fn poll_terminal(&mut self, terminal_id: &str) -> Option<TranscriptDelta> {
+        let entry = self.entries.get_mut(terminal_id)?;
+        let (Some(format), Some(path)) = (entry.format, entry.path.clone()) else {
+            return None;
+        };
+
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                // File disappeared: clear cached path so the next resolve pass re-locates it.
+                entry.clear_location();
+                self.path_cache.invalidate(terminal_id);
+                return None;
+            }
+        };
+
+        let inode = file_inode(&meta);
+        let len = meta.len();
+
+        // Fast path: completely unchanged -> 0 bytes read, 0 JSON parsed!
+        if inode == entry.inode && len == entry.last_seen_len {
+            return None;
+        }
+
+        // Truncated or replaced (new inode): reset offset and re-read tail cleanly.
+        if inode != entry.inode || len < entry.byte_offset {
+            entry.inode = inode;
+            entry.byte_offset = 0;
+            entry.last_seen_len = len;
+            match agent_transcript::read_tail_with_offset(format, &path, MAX_MESSAGES) {
+                Ok(res) => {
+                    entry.byte_offset = res.next_offset;
+                    entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
+                    return Some(TranscriptDelta {
+                        terminal_id: entry.terminal_id.clone(),
+                        messages: res.messages,
+                        reset: true,
+                        usage: res.usage,
+                    });
+                }
+                Err(_) => {
+                    entry.clear_location();
+                    self.path_cache.invalidate(terminal_id);
+                    return None;
+                }
+            }
+        }
+
+        // File shrank back to byte_offset (e.g. an uncommitted partial line vanished).
+        if len == entry.byte_offset {
+            entry.last_seen_len = len;
+            return None;
+        }
+
+        // Incremental growth: seek directly to `byte_offset`, read ONLY newly appended bytes.
+        match agent_transcript::read_incremental(
+            format,
+            &path,
+            entry.byte_offset,
+            self.max_delta_read_bytes,
+            MAX_MESSAGES,
+        ) {
+            Ok(res) => {
+                entry.byte_offset = res.next_offset;
+                entry.last_seen_len = len;
+                entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
+                if res.messages.is_empty() && res.usage.is_none() {
+                    None
+                } else {
+                    Some(TranscriptDelta {
+                        terminal_id: entry.terminal_id.clone(),
+                        messages: res.messages,
+                        reset: false,
+                        usage: res.usage,
+                    })
+                }
+            }
+            Err(_) => {
+                entry.clear_location();
+                self.path_cache.invalidate(terminal_id);
+                None
+            }
+        }
+    }
+
+    /// Poll all currently watched entries with a resolved path.
+    pub fn poll_all(&mut self) -> Vec<TranscriptDelta> {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|(id, e)| e.path.as_ref().map(|_| id.clone()))
+            .collect();
+        let mut deltas = Vec::new();
+        for id in ids {
+            if let Some(delta) = self.poll_terminal(&id) {
+                deltas.push(delta);
+            }
+        }
+        deltas
+    }
+
+    /// One 250ms tick against live `PtyManager` terminals:
+    /// - Prunes destroyed terminals.
+    /// - Runs `try_pane_infos` + `snapshot_processes` + `locate_with_hint` ONLY for
+    ///   terminals that are uncached, whose file disappeared, or whose 15s TTL expired.
+    /// - Checks ONLY `std::fs::metadata` on all watched active terminals (capped at 24).
+    pub fn sync_and_poll(&mut self, pty: &PtyManager) -> Vec<TranscriptDelta> {
+        let live_ids: HashSet<String> = pty.list_terminal_ids().into_iter().collect();
+
+        // Prune dead terminals from watcher, subscription set, and shared path cache.
+        self.entries.retain(|id, _| live_ids.contains(id));
+        self.subscribed.retain(|id| live_ids.contains(id));
+        self.path_cache.retain(|id| live_ids.contains(id));
+
+        let now = Instant::now();
+        let needs_resolve: Vec<String> = live_ids
+            .iter()
+            .filter(|id| match self.entries.get(*id) {
+                None => self.entries.len() < self.max_watched || self.subscribed.contains(*id),
+                Some(entry) => match entry.last_resolved_at {
+                    None => true,
+                    Some(at) => now.saturating_duration_since(at) >= self.resolve_interval,
+                },
+            })
+            .cloned()
+            .collect();
+
+        let mut deltas = Vec::new();
+
+        if !needs_resolve.is_empty() {
+            if let Ok(pane_infos) = pty.try_pane_infos() {
+                let processes = crate::codex_title::snapshot_processes();
+
+                // Select up to `max_watched` candidates when live terminals exceed cap.
+                let mut candidates = needs_resolve;
+                if self.entries.len() + candidates.len() > self.max_watched {
+                    candidates.sort_by(|a, b| {
+                        let rank = |id: &str| {
+                            let sub = u8::from(self.subscribed.contains(id));
+                            let has_path =
+                                u8::from(self.entries.get(id).is_some_and(|e| e.path.is_some()));
+                            let activity = pane_infos
+                                .get(id)
+                                .and_then(|p| p.activity_ms)
+                                .unwrap_or(0);
+                            (sub, has_path, activity)
+                        };
+                        rank(b).cmp(&rank(a))
+                    });
+                }
+
+                for tid in candidates {
+                    if !self.entries.contains_key(&tid) {
+                        if self.entries.len() >= self.max_watched {
+                            if self.subscribed.contains(&tid) {
+                                self.ensure_capacity_for(&tid);
+                            } else {
+                                continue;
+                            }
+                        }
+                        self.entries
+                            .insert(tid.clone(), WatchedTerminal::new(tid.clone()));
+                    }
+
+                    let pane = pane_infos.get(&tid);
+                    let pane_pid = pane.and_then(|p| p.pid);
+                    let title_hint = pane.and_then(|p| p.title.as_deref());
+                    let located = pane_pid.and_then(|pid| {
+                        agent_transcript::locate_with_hint(pid, title_hint, &processes)
+                    });
+
+                    let Some(entry) = self.entries.get_mut(&tid) else {
+                        continue;
+                    };
+                    entry.pane_pid = pane_pid;
+                    entry.last_resolved_at = Some(now);
+
+                    match located {
+                        Some((fmt, path)) => {
+                            let same_file =
+                                entry.format == Some(fmt) && entry.path.as_ref() == Some(&path);
+                            self.path_cache.insert(tid.clone(), fmt, path.clone());
+                            if same_file {
+                                continue;
+                            }
+
+                            let had_prev_path = entry.path.is_some();
+                            let Ok(meta) = std::fs::metadata(&path) else {
+                                entry.clear_location();
+                                self.path_cache.invalidate(&tid);
+                                continue;
+                            };
+                            let inode = file_inode(&meta);
+                            let len = meta.len();
+                            entry.format = Some(fmt);
+                            entry.path = Some(path.clone());
+                            entry.inode = inode;
+
+                            if had_prev_path {
+                                // Session file rotated (e.g. Claude `/clear` or `/resume`):
+                                // emit tail with `reset: true`.
+                                entry.last_seen_len = len;
+                                if let Ok(res) =
+                                    agent_transcript::read_tail_with_offset(fmt, &path, MAX_MESSAGES)
+                                {
+                                    entry.byte_offset = res.next_offset;
+                                    entry.total_bytes_read =
+                                        entry.total_bytes_read.saturating_add(res.bytes_read);
+                                    deltas.push(TranscriptDelta {
+                                        terminal_id: tid.clone(),
+                                        messages: res.messages,
+                                        reset: true,
+                                        usage: res.usage,
+                                    });
+                                }
+                            } else if !self.seeded {
+                                // Initial startup seed: attach at current EOF with 0 bytes read
+                                // so existing idle conversations do not flood the Hub on reconnect.
+                                entry.byte_offset = len;
+                                entry.last_seen_len = len;
+                            } else {
+                                // Newly discovered transcript file while running: read from 0.
+                                entry.byte_offset = 0;
+                                entry.last_seen_len = 0;
+                            }
+                        }
+                        None => {
+                            entry.format = None;
+                            entry.path = None;
+                            entry.inode = 0;
+                            entry.byte_offset = 0;
+                            entry.last_seen_len = 0;
+                            self.path_cache.invalidate(&tid);
+                        }
+                    }
+                }
+            }
+        }
+
+        self.seeded = true;
+        deltas.extend(self.poll_all());
+        deltas
+    }
+
+    fn ensure_capacity_for(&mut self, keep_id: &str) {
+        if self.entries.contains_key(keep_id) || self.entries.len() < self.max_watched {
+            return;
+        }
+        // Evict one non-subscribed entry (preferring one without a resolved path).
+        let victim = self
+            .entries
+            .iter()
+            .filter(|(id, _)| id.as_str() != keep_id && !self.subscribed.contains(id.as_str()))
+            .min_by_key(|(_, e)| (e.path.is_some(), e.last_resolved_at))
+            .map(|(id, _)| id.clone());
+        if let Some(victim) = victim {
+            self.entries.remove(&victim);
+            self.path_cache.invalidate(&victim);
+        }
+    }
+}
+
+/// Find the byte offset right after the last `\n` at or near the end of `path`.
+/// Reads at most 1 byte when the file already ends with `\n` (the common JSONL case).
+fn last_newline_boundary(path: &Path, len: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    if len == 0 {
+        return Ok(0);
+    }
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    if last[0] == b'\n' {
+        return Ok(len);
+    }
+    // Partial line at EOF: scan backward up to 64 KiB for the previous newline.
+    let window = len.min(64 * 1024);
+    let start = len - window;
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0u8; window as usize];
+    file.read_exact(&mut buf)?;
+    match buf.iter().rposition(|b| *b == b'\n') {
+        Some(rel) => Ok(start + rel as u64 + 1),
+        None => Ok(start),
+    }
+}
+
+#[cfg(unix)]
+fn file_inode(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+
+#[cfg(not(unix))]
+fn file_inode(meta: &std::fs::Metadata) -> u64 {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn claude_line(text: &str) -> Vec<u8> {
+        let mut v = serde_json::to_vec(&serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": format!("msg-{text}"),
+                "model": "claude-sonnet-4-6",
+                "role": "assistant",
+                "content": [{"type": "text", "text": text}],
+                "usage": {
+                    "input_tokens": 100,
+                    "cache_read_input_tokens": 500,
+                    "cache_creation_input_tokens": 0,
+                    "output_tokens": 25
+                }
+            }
+        }))
+        .unwrap();
+        v.push(b'\n');
+        v
+    }
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "offdesk-watcher-{}-{}.jsonl",
+            name,
+            uuid::Uuid::new_v4()
+        ))
+    }
+
+    #[test]
+    fn appending_jsonl_emits_only_new_messages_without_rereading_earlier_bytes() {
+        let path = temp_path("append");
+        let line1 = claude_line("first");
+        std::fs::write(&path, &line1).unwrap();
+
+        let cache = Arc::new(TranscriptPathCache::new());
+        let mut watcher = TranscriptWatcher::new(cache.clone());
+        watcher
+            .watch_file("t1", Format::Claude, path.clone(), false)
+            .unwrap();
+
+        // First poll reads line1 only
+        let delta1 = watcher.poll_terminal("t1").expect("initial delta");
+        assert!(!delta1.reset);
+        assert_eq!(delta1.messages.len(), 1);
+        assert_eq!(delta1.messages[0].text, "first");
+        assert_eq!(
+            delta1.usage.as_ref().and_then(|u| u.model.as_deref()),
+            Some("claude-sonnet-4-6")
+        );
+        let bytes_after_1 = watcher.entry("t1").unwrap().total_bytes_read;
+        assert_eq!(bytes_after_1, line1.len() as u64);
+        assert_eq!(watcher.entry("t1").unwrap().byte_offset, line1.len() as u64);
+
+        // Append line2 and line3
+        let line2 = claude_line("second");
+        let line3 = claude_line("third");
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&line2).unwrap();
+            f.write_all(&line3).unwrap();
+            f.flush().unwrap();
+        }
+
+        let delta2 = watcher.poll_terminal("t1").expect("incremental delta");
+        assert!(!delta2.reset);
+        let texts: Vec<&str> = delta2.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, vec!["second", "third"]);
+        // Incremental Claude slice drops cumulative totals while keeping live context/model
+        let usage2 = delta2.usage.as_ref().expect("live usage");
+        assert_eq!(usage2.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(usage2.context_tokens, Some(600));
+        assert_eq!(usage2.total_input_tokens, None);
+        assert_eq!(usage2.total_output_tokens, None);
+
+        // Verify ONLY the newly appended bytes were read (never re-read line1!)
+        let bytes_after_2 = watcher.entry("t1").unwrap().total_bytes_read;
+        assert_eq!(
+            bytes_after_2 - bytes_after_1,
+            (line2.len() + line3.len()) as u64
+        );
+        assert_eq!(
+            watcher.entry("t1").unwrap().byte_offset,
+            (line1.len() + line2.len() + line3.len()) as u64
+        );
+
+        // Shared path cache serves the cached location without /proc walks
+        assert_eq!(watcher.watched_count(), 1);
+        assert_eq!(cache.get_fresh("t1"), Some((Format::Claude, path.clone())));
+        watcher.invalidate("t1");
+        assert_eq!(cache.get_fresh("t1"), None);
+        assert!(watcher.entry("t1").unwrap().path.is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unchanged_file_emits_nothing_and_reads_zero_bytes() {
+        let path = temp_path("unchanged");
+        let line1 = claude_line("steady");
+        std::fs::write(&path, &line1).unwrap();
+
+        let mut watcher = TranscriptWatcher::new(Arc::new(TranscriptPathCache::new()));
+        // Start at EOF (as on startup seed) -> 0 bytes read even on attach
+        watcher
+            .watch_file("t1", Format::Claude, path.clone(), true)
+            .unwrap();
+        assert_eq!(watcher.entry("t1").unwrap().total_bytes_read, 0);
+
+        for _ in 0..10 {
+            assert!(watcher.poll_terminal("t1").is_none());
+        }
+        assert_eq!(watcher.entry("t1").unwrap().total_bytes_read, 0);
+
+        // Partial line (no trailing `\n`): read once, then subsequent unchanged polls do 0 work
+        let line2 = claude_line("split-line");
+        let split_at = line2.len() / 2;
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&line2[..split_at]).unwrap();
+        }
+        assert!(watcher.poll_terminal("t1").is_none());
+        let bytes_after_partial = watcher.entry("t1").unwrap().total_bytes_read;
+        assert_eq!(bytes_after_partial, split_at as u64);
+
+        // Repeated polls while partial line sits unchanged read 0 additional bytes
+        for _ in 0..5 {
+            assert!(watcher.poll_terminal("t1").is_none());
+        }
+        assert_eq!(
+            watcher.entry("t1").unwrap().total_bytes_read,
+            bytes_after_partial
+        );
+
+        // Finish writing the partial line -> emitted cleanly with no loss
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&line2[split_at..]).unwrap();
+        }
+        let delta = watcher.poll_terminal("t1").expect("completed split line");
+        assert!(!delta.reset);
+        assert_eq!(delta.messages.len(), 1);
+        assert_eq!(delta.messages[0].text, "split-line");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn truncation_and_atomic_replacement_emit_reset_and_recover_cleanly() {
+        let path = temp_path("truncate");
+        let mut initial = claude_line("old-1");
+        initial.extend_from_slice(&claude_line("old-2"));
+        initial.extend_from_slice(&claude_line("old-3"));
+        std::fs::write(&path, &initial).unwrap();
+
+        let mut watcher = TranscriptWatcher::new(Arc::new(TranscriptPathCache::new()));
+        watcher
+            .watch_file("t1", Format::Claude, path.clone(), false)
+            .unwrap();
+
+        let d0 = watcher.poll_terminal("t1").expect("initial");
+        assert!(!d0.reset);
+        assert_eq!(d0.messages.len(), 3);
+
+        // Case 1: In-place truncation (shorter file, same inode)
+        let fresh = claude_line("after-truncate");
+        std::fs::write(&path, &fresh).unwrap();
+        let d_trunc = watcher.poll_terminal("t1").expect("truncation reset delta");
+        assert!(d_trunc.reset);
+        assert_eq!(d_trunc.messages.len(), 1);
+        assert_eq!(d_trunc.messages[0].text, "after-truncate");
+        assert!(watcher.poll_terminal("t1").is_none());
+
+        // Appending after truncation resumes normal incremental tailing (`reset: false`)
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&claude_line("after-truncate-2")).unwrap();
+        }
+        let d_inc = watcher.poll_terminal("t1").expect("post-truncate append");
+        assert!(!d_inc.reset);
+        assert_eq!(d_inc.messages.len(), 1);
+        assert_eq!(d_inc.messages[0].text, "after-truncate-2");
+
+        // Case 2: Atomic replacement via rename (new inode, even with LARGER size)
+        #[cfg(unix)]
+        {
+            let replacement_path = temp_path("replacement");
+            let mut replaced = claude_line("replaced-1");
+            replaced.extend_from_slice(&claude_line("replaced-2"));
+            replaced.extend_from_slice(&claude_line("replaced-3"));
+            replaced.extend_from_slice(&claude_line("replaced-4"));
+            std::fs::write(&replacement_path, &replaced).unwrap();
+            std::fs::rename(&replacement_path, &path).unwrap();
+
+            let d_rep = watcher.poll_terminal("t1").expect("inode change reset delta");
+            assert!(d_rep.reset);
+            let texts: Vec<&str> = d_rep.messages.iter().map(|m| m.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                vec!["replaced-1", "replaced-2", "replaced-3", "replaced-4"]
+            );
+            assert!(watcher.poll_terminal("t1").is_none());
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+}

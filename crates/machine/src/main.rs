@@ -33,6 +33,7 @@ mod service;
 mod session_watcher;
 mod stats;
 mod task_draft;
+mod transcript_watcher;
 mod upload;
 
 use std::sync::Arc;
