@@ -1926,4 +1926,102 @@ mod tests {
         let timeout = upload_reply_frame("u", Err(UploadFailure::Timeout));
         assert!(timeout.contains(r#""code":"timeout""#) && timeout.contains(r#""upload_id":"u""#));
     }
+
+    #[tokio::test]
+    async fn agent_transcript_delta_is_relayed_to_owner_events_ws_and_not_other_users() {
+        let pool = crate::db::create_pool(":memory:").unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+        }
+        let manager = crate::machine_manager::MachineManager::new(pool);
+
+        let info = offdesk_protocol::MachineInfo {
+            id: "m-1".into(),
+            name: "workstation".into(),
+            os: "linux".into(),
+            home_dir: "/home/dev".into(),
+            production: false,
+        };
+        let (_conn_id, _cmd_rx) = manager
+            .register_machine_with_capabilities(info, Some("user-a".into()), vec![])
+            .await;
+
+        let mut owner_sub = manager.subscribe_events_after("user-a", 0);
+        let mut other_sub = manager.subscribe_events_after("user-b", 0);
+
+        // Also subscribe via explicit `subscribe_transcript` to verify backward-compat delivery.
+        let (tx_sub, mut rx_sub) = mpsc::channel::<String>(8);
+        let sub_id = manager
+            .subscribe_transcript(Some("user-a"), "m-1", "term-1", None, tx_sub)
+            .await
+            .expect("owner can subscribe");
+
+        let msg = offdesk_protocol::AgentMessage {
+            id: "64:0".into(),
+            role: offdesk_protocol::AgentMessageRole::Agent,
+            text: "Delta push works".into(),
+            at_ms: Some(1_735_000_000_000),
+            tool_name: None,
+            questions: None,
+            plan: None,
+        };
+        let usage = offdesk_protocol::SessionUsageSummary {
+            model: Some("claude-sonnet-4-6".into()),
+            context_tokens: Some(12_000),
+            context_window: Some(1_000_000),
+            context_percent: Some(1.2),
+            ..Default::default()
+        };
+
+        manager
+            .handle_machine_message(
+                "m-1",
+                MachineToHub::AgentTranscriptDelta {
+                    terminal_id: "term-1".into(),
+                    messages: vec![msg.clone()],
+                    found: true,
+                    reset: false,
+                    usage: Some(usage.clone()),
+                },
+            )
+            .await;
+
+        // Owning user receives the event envelope that `/ws/events` serializes directly.
+        let envelope = tokio::time::timeout(Duration::from_secs(1), owner_sub.receiver.recv())
+            .await
+            .expect("owner receives event")
+            .expect("channel open");
+        assert_eq!(envelope.target_user_id.as_deref(), Some("user-a"));
+        let wire = serde_json::to_value(&BrowserEventEnvelope {
+            seq: envelope.seq,
+            event: envelope.event,
+        })
+        .unwrap();
+        assert_eq!(wire["event"]["type"], "agent_transcript_delta");
+        assert_eq!(wire["event"]["machine_id"], "m-1");
+        assert_eq!(wire["event"]["terminal_id"], "term-1");
+        assert_eq!(wire["event"]["reset"], false);
+        assert_eq!(wire["event"]["messages"][0]["text"], "Delta push works");
+        assert_eq!(wire["event"]["usage"]["model"], "claude-sonnet-4-6");
+
+        // Explicit `subscribe_transcript` channel also receives the backward-compatible delta.
+        let sub_json = tokio::time::timeout(Duration::from_secs(1), rx_sub.recv())
+            .await
+            .expect("sub receives delta")
+            .expect("sub channel open");
+        let sub_val: serde_json::Value = serde_json::from_str(&sub_json).unwrap();
+        assert_eq!(sub_val["type"], "transcript_delta");
+        assert_eq!(sub_val["terminal_id"], "term-1");
+        assert_eq!(sub_val["messages"][0]["text"], "Delta push works");
+
+        // Other user's `/ws/events` loop filters out envelopes whose target_user_id != user-b.
+        let other_env = tokio::time::timeout(Duration::from_secs(1), other_sub.receiver.recv())
+            .await
+            .expect("broadcast delivers envelope")
+            .expect("channel open");
+        assert_ne!(other_env.target_user_id.as_deref(), Some("user-b"));
+
+        manager.unsubscribe_transcript("m-1", "term-1", sub_id).await;
+    }
 }

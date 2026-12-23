@@ -5,9 +5,9 @@ use axum::{
     body::{to_bytes, Body},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, State,
+        Path, RawQuery, State,
     },
-    http::{Request as HttpRequest, StatusCode},
+    http::{header::HeaderName, HeaderValue, Request as HttpRequest, StatusCode},
     response::{IntoResponse, Response as HttpResponse},
     routing::{delete, get, post},
     Json, Router,
@@ -258,11 +258,19 @@ async fn revoke_device(
         Err(StatusCode::NOT_FOUND)
     }
 }
-async fn upgrade(State(state): State<SecureState>, ws: WebSocketUpgrade) -> HttpResponse {
+async fn upgrade(
+    State(state): State<SecureState>,
+    RawQuery(raw_query): RawQuery,
+    ws: WebSocketUpgrade,
+) -> HttpResponse {
     let Ok(permit) = state.handshakes.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    ws.max_frame_size(MAX_RECORD)
+    let compress = raw_query.as_deref().is_some_and(|q| {
+        url::form_urlencoded::parse(q.as_bytes()).any(|(k, v)| k == "compress" && v == "1")
+    });
+    let mut response = ws
+        .max_frame_size(MAX_RECORD)
         .max_message_size(MAX_RECORD)
         .on_upgrade(move |socket| async move {
             let mut socket = socket;
@@ -271,9 +279,16 @@ async fn upgrade(State(state): State<SecureState>, ws: WebSocketUpgrade) -> Http
                     .await;
             drop(permit);
             if let Ok(Ok((channel, device, public_key))) = authenticated {
-                serve(socket, state, channel, device, public_key).await;
+                serve(socket, state, channel, device, public_key, compress).await;
             }
-        })
+        });
+    if compress {
+        response.headers_mut().insert(
+            HeaderName::from_static(offdesk_secure::wire::COMPRESS_HEADER),
+            HeaderValue::from_static("1"),
+        );
+    }
+    response
 }
 async fn binary(socket: &mut WebSocket) -> Result<Vec<u8>, String> {
     match socket.next().await {
@@ -367,10 +382,12 @@ async fn serve(
     channel: Channel,
     device: store::Device,
     key: [u8; 32],
+    compress: bool,
 ) {
     let (writer, mut reader) = socket.split();
     let channel = Arc::new(Mutex::new(channel));
     let (out_tx, out_rx) = offdesk_secure::outbound::queue();
+    let out_tx = out_tx.with_compression(compress);
     let write_channel = channel.clone();
     let mut write_task = tokio::spawn(async move {
         let _ = out_rx.run(writer, write_channel, |record| Message::Binary(record.into())).await;
@@ -1150,6 +1167,276 @@ mod tests {
             .unwrap();
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
 
+        drop(pool);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn secure_sessions_support_both_legacy_uncompressed_and_negotiated_compressed_wire() {
+        use offdesk_secure::wire::{WireMessage, COMPRESS_HEADER};
+        use tokio_tungstenite::tungstenite::Message as ClientWsMessage;
+
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-secure-compress-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let database = root.join("hub.db");
+        let database_str = database.to_str().unwrap();
+        let pool = crate::db::create_pool(database_str).unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(
+                &conn,
+                "compress-owner",
+                "test",
+                "compress-owner",
+                "Compress Owner",
+                None,
+                "admin",
+            )
+            .unwrap();
+        }
+        let state = AppState {
+            manager: Arc::new(crate::machine_manager::MachineManager::new(pool.clone())),
+            router: Arc::new(crate::attach_router::HubRouter::new()),
+            db: pool.clone(),
+            jwt_secret: "compress-integration-test".into(),
+            base_url: "https://remote.example".into(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        };
+
+        let large_payload = serde_json::to_string(
+            &(0..80)
+                .map(|i| {
+                    serde_json::json!({
+                        "id": format!("terminal-session-{i:03}"),
+                        "machine": "workstation-macbook-pro",
+                        "title": format!("cargo test --workspace pane {i}"),
+                        "cwd": "/Users/dev/projects/webmux/crates/secure",
+                        "status": "running",
+                        "cols": 160,
+                        "rows": 48,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(large_payload.len() > 10_000);
+        let get_payload = large_payload.clone();
+
+        let inner = crate::routes::router()
+            .route(
+                "/api/test/large-json",
+                get(move || {
+                    let body = get_payload.clone();
+                    async move { (StatusCode::OK, body) }
+                })
+                .post(|body: String| async move { (StatusCode::OK, body) }),
+            )
+            .with_state(state.clone());
+
+        let encrypted = router(state, inner, database_str).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, encrypted).await.unwrap();
+        });
+
+        let hub = store::load_identity(database_str).unwrap();
+        let endpoint = Endpoint {
+            hub_url: base.clone(),
+            public_key: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hub.public()),
+        };
+        let (descriptor, _) = store::mint(
+            &pool.get().unwrap(),
+            "compress-owner",
+            &base,
+            &hub,
+            crate::db::now_ms(),
+        )
+        .unwrap();
+        let device = Identity::generate().unwrap();
+
+        // 1. Modern Client::connect negotiates ?compress=1 + x-offdesk-compress: 1 end-to-end.
+        let (client, _device_id) = Client::connect(
+            &endpoint,
+            &device,
+            Authenticate::Pair {
+                code: descriptor.code,
+                device_name: "Compressed Client".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            client.compression_enabled(),
+            "Client::connect to updated Hub must negotiate compression"
+        );
+        match client
+            .request("GET".into(), "/api/test/large-json".into(), None)
+            .await
+            .unwrap()
+        {
+            Response::Http { status, body, .. } => {
+                assert_eq!(status, 200);
+                assert_eq!(body, large_payload);
+            }
+            _ => panic!("expected Http response"),
+        }
+        match client
+            .request(
+                "POST".into(),
+                "/api/test/large-json".into(),
+                Some(large_payload.clone()),
+            )
+            .await
+            .unwrap()
+        {
+            Response::Http { status, body, .. } => {
+                assert_eq!(status, 200);
+                assert_eq!(body, large_payload);
+            }
+            _ => panic!("expected Http response"),
+        }
+        client.close();
+
+        // Helper to run a raw Noise session and inspect exact decrypted wire bytes.
+        async fn raw_session_round_trip(
+            ws_url: &str,
+            hub_pub: &[u8; 32],
+            device: &Identity,
+            send_compressed: bool,
+            post_body: &str,
+        ) -> (Option<String>, Vec<u8>) {
+            let (mut socket, upgrade_resp) =
+                tokio_tungstenite::connect_async(ws_url).await.unwrap();
+            let header = upgrade_resp
+                .headers()
+                .get(COMPRESS_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_owned());
+
+            let mut handshake = device.initiator(hub_pub).unwrap();
+            let mut wire = vec![0; MAX_RECORD];
+            let n = handshake.write_message(&[], &mut wire).unwrap();
+            wire.truncate(n);
+            socket
+                .send(ClientWsMessage::Binary(wire.into()))
+                .await
+                .unwrap();
+            let hello = match socket.next().await.unwrap().unwrap() {
+                ClientWsMessage::Binary(b) => b,
+                other => panic!("unexpected handshake message: {other:?}"),
+            };
+            assert_eq!(
+                handshake.read_message(&hello, &mut [0; MAX_RECORD]).unwrap(),
+                0
+            );
+            let mut channel = Channel::new(handshake.into_transport_mode().unwrap());
+
+            let auth = serde_json::to_vec(&Authenticate::Resume).unwrap();
+            for rec in channel.encode(&auth).unwrap() {
+                socket
+                    .send(ClientWsMessage::Binary(rec.into()))
+                    .await
+                    .unwrap();
+            }
+            let auth_reply = match socket.next().await.unwrap().unwrap() {
+                ClientWsMessage::Binary(b) => b,
+                other => panic!("unexpected auth message: {other:?}"),
+            };
+            let auth_msgs = channel.decode(&auth_reply).unwrap();
+            assert!(matches!(
+                serde_json::from_slice::<AuthenticationResult>(&auth_msgs[0]).unwrap(),
+                AuthenticationResult::Ready { .. }
+            ));
+
+            let req = Request::Http {
+                id: "wire-check".into(),
+                method: "POST".into(),
+                path: "/api/test/large-json".into(),
+                body: Some(post_body.to_owned()),
+            };
+            let req_wire = req.encode_with(send_compressed).unwrap();
+            assert_eq!(req_wire[0], if send_compressed { 2 } else { 0 });
+            for rec in channel.encode(&req_wire).unwrap() {
+                socket
+                    .send(ClientWsMessage::Binary(rec.into()))
+                    .await
+                    .unwrap();
+            }
+
+            let response_wire = loop {
+                let frame = match socket.next().await.unwrap().unwrap() {
+                    ClientWsMessage::Binary(b) => b,
+                    ClientWsMessage::Ping(_) | ClientWsMessage::Pong(_) => continue,
+                    other => panic!("unexpected response frame: {other:?}"),
+                };
+                let mut msgs = channel.decode(&frame).unwrap();
+                if let Some(msg) = msgs.pop() {
+                    break msg;
+                }
+            };
+            (header, response_wire)
+        }
+
+        // 2. Legacy session (NO ?compress=1): Hub MUST NOT set x-offdesk-compress and MUST
+        //    emit uncompressed tag 0 even for >10 KiB JSON responses.
+        let legacy_url = endpoint.websocket_url().unwrap();
+        let (legacy_header, legacy_wire) =
+            raw_session_round_trip(&legacy_url, hub.public(), &device, false, &large_payload).await;
+        assert_eq!(legacy_header, None);
+        assert_eq!(
+            legacy_wire[0], 0,
+            "legacy session without ?compress=1 must receive tag 0"
+        );
+        match offdesk_secure::wire::response(&legacy_wire).unwrap() {
+            Response::Http { status, body, .. } => {
+                assert_eq!(status, 200);
+                assert_eq!(body, large_payload);
+            }
+            _ => panic!("expected Http response"),
+        }
+
+        // 3. Compressed session (?compress=1): Hub MUST echo x-offdesk-compress: 1, accept
+        //    compressed tag 2 requests, and emit compressed tag 2 responses (>= 5x smaller).
+        let compressed_url = format!("{legacy_url}?compress=1");
+        let (compressed_header, compressed_wire) =
+            raw_session_round_trip(&compressed_url, hub.public(), &device, true, &large_payload)
+                .await;
+        assert_eq!(compressed_header.as_deref(), Some("1"));
+        assert_eq!(
+            compressed_wire[0], 2,
+            "compressed session with ?compress=1 must receive tag 2"
+        );
+        let ratio = legacy_wire.len() as f64 / compressed_wire.len() as f64;
+        eprintln!(
+            "hub secure end-to-end JSON: legacy={}B compressed={}B ratio={ratio:.2}x",
+            legacy_wire.len(),
+            compressed_wire.len()
+        );
+        assert!(
+            ratio >= 5.0,
+            "expected >= 5x wire compression ratio, got {ratio:.2}x (raw={}, compressed={})",
+            legacy_wire.len(),
+            compressed_wire.len()
+        );
+        match offdesk_secure::wire::response(&compressed_wire).unwrap() {
+            Response::Http { status, body, .. } => {
+                assert_eq!(status, 200);
+                assert_eq!(body, large_payload);
+            }
+            _ => panic!("expected Http response"),
+        }
+
+        serving.abort();
+        let _ = serving.await;
         drop(pool);
         std::fs::remove_dir_all(root).unwrap();
     }

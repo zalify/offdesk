@@ -51,17 +51,20 @@ pub mod workspace_layouts;
 pub type DbPool = Pool<SqliteConnectionManager>;
 
 pub fn create_pool(path: &str) -> Result<DbPool, Box<dyn std::error::Error>> {
-    // busy_timeout, synchronous, foreign_keys, and temp_store are per-connection,
-    // so configure them on every pooled connection via with_init.
+    // busy_timeout, synchronous, foreign_keys, temp_store, cache_size, and
+    // mmap_size are per-connection, so configure them on every pooled
+    // connection via with_init.
     let manager = SqliteConnectionManager::file(path).with_init(|c| {
         c.execute_batch(
             "PRAGMA busy_timeout = 5000;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA temp_store = MEMORY;",
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -64000;
+             PRAGMA mmap_size = 268435456;",
         )
     });
-    let pool = Pool::builder().max_size(8).build(manager)?;
+    let pool = Pool::builder().max_size(16).build(manager)?;
     let conn = pool.get()?;
     conn.execute_batch("PRAGMA journal_mode = WAL;")?;
     Ok(pool)
@@ -1338,5 +1341,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.title, "New 0.37 todo");
+    }
+
+    #[test]
+    fn create_pool_applies_high_throughput_pragmas_and_pool_size() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-hub-pool-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("hub.db");
+        let pool = create_pool(db_path.to_str().unwrap()).unwrap();
+        assert_eq!(pool.max_size(), 16);
+
+        let conn = pool.get().unwrap();
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -64000);
+        let mmap_size: i64 = conn
+            .query_row("PRAGMA mmap_size;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mmap_size, 268_435_456);
+        let journal_mode: String = conn
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        drop(conn);
+        drop(pool);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

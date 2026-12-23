@@ -393,4 +393,64 @@ describe("pushLocalDraftEditsToCloud (OFF-182)", () => {
     expect(cloud.calls.map((c) => c.method)).toEqual(["GET"]);
     expect(stamped).toEqual([]);
   });
+
+  it("hydrates summary_only drafts before migrating or pushing edits and skips oversized summaries", async () => {
+    const cloud = fakeCloud();
+    const ctx = { baseUrl: "https://cloud.test", token: "tok", fetchImpl: cloud.fetchImpl };
+    const fullBody = "# Real Spec\n\nFull markdown body fetched on demand.";
+    const hub = fakeHub(makeDraft({ id: "draft-summary-1", title: "Real Spec", content: fullBody }));
+    const loadDraft = vi.fn(async () => hub.get());
+    const hubAdapters = {
+      stampDraft: hub.stampDraft,
+      stampTodo: async () => undefined,
+      loadDraft,
+    };
+
+    const summaryDraft = makeDraft({
+      id: "draft-summary-1",
+      title: "Real Spec",
+      content: "",
+      summary_only: true,
+      content_bytes: fullBody.length,
+      content_preview: fullBody.slice(0, 240),
+    });
+    const oversizedSummary = makeDraft({
+      id: "draft-summary-huge",
+      title: "Huge Screenshot Doc",
+      content: "",
+      summary_only: true,
+      content_bytes: 250_000,
+      content_preview: "data:image/png;base64,...",
+    });
+
+    const migrated = await migrateLocalDataToCloud({
+      cloud: ctx,
+      drafts: [summaryDraft, oversizedSummary],
+      todos: [],
+      hubAdapters,
+    });
+    expect(migrated.migratedDrafts).toBe(1);
+    expect(loadDraft).toHaveBeenCalledTimes(1);
+    expect(cloud.docs.get("draft-summary-1")?.description).toBe(fullBody);
+    expect(cloud.docs.has("draft-summary-huge")).toBe(false);
+
+    // Edit locally, pass summary_only representation into pushLocalDraftEditsToCloud
+    const updatedBody = "# Real Spec\n\nUpdated body after hydration.";
+    hub.edit({ content: updatedBody });
+    const editedSummary = {
+      ...hub.get(),
+      content: "",
+      summary_only: true,
+      content_bytes: updatedBody.length,
+      content_preview: updatedBody.slice(0, 240),
+    };
+    const pushed = await pushLocalDraftEditsToCloud({
+      cloud: ctx,
+      drafts: [editedSummary],
+      hubAdapters,
+    });
+    expect(pushed.pushed).toBe(1);
+    expect(loadDraft).toHaveBeenCalledTimes(2);
+    expect(cloud.docs.get("draft-summary-1")?.description).toBe(updatedBody);
+  });
 });

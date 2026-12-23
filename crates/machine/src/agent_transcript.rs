@@ -206,6 +206,157 @@ pub fn last_message_ms(format: Format, path: &Path) -> std::io::Result<Option<i6
     }
 }
 
+/// Result of reading a byte slice from a transcript file.
+#[derive(Debug, Clone)]
+pub struct IncrementalRead {
+    pub messages: Vec<AgentMessage>,
+    pub usage: Option<SessionUsageSummary>,
+    /// Next byte offset in the file (aligned to the last complete `\n` consumed).
+    pub next_offset: u64,
+    /// Number of bytes actually read from disk in this call.
+    pub bytes_read: u64,
+}
+
+/// Seek directly to `start_offset` and read at most `max_bytes` of newly appended data,
+/// parsing only complete `\n`-terminated JSONL lines. Never re-reads bytes prior to
+/// `start_offset`.
+pub fn read_incremental(
+    format: Format,
+    path: &Path,
+    start_offset: u64,
+    max_bytes: u64,
+    limit: usize,
+) -> std::io::Result<IncrementalRead> {
+    let limit = limit.clamp(1, MAX_MESSAGES);
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if start_offset >= len || max_bytes == 0 {
+        return Ok(IncrementalRead {
+            messages: Vec::new(),
+            usage: None,
+            next_offset: start_offset.min(len),
+            bytes_read: 0,
+        });
+    }
+
+    let to_read = (len - start_offset).min(max_bytes);
+    file.seek(SeekFrom::Start(start_offset))?;
+    let mut bytes = Vec::with_capacity(to_read.min(256 * 1024) as usize);
+    (&mut file).take(to_read).read_to_end(&mut bytes)?;
+    let mut bytes_read = bytes.len() as u64;
+
+    let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
+        // If we hit EOF without a newline, the trailing line is still being written:
+        // keep `start_offset` unchanged so it is picked up once `\n` is flushed.
+        if start_offset.saturating_add(bytes_read) >= len {
+            return Ok(IncrementalRead {
+                messages: Vec::new(),
+                usage: None,
+                next_offset: start_offset,
+                bytes_read,
+            });
+        }
+        // Single JSONL line exceeds `max_bytes` (e.g. an oversized base64 tool_result).
+        // Scan forward in bounded chunks to find the line's terminating `\n` so the
+        // tailer never stalls permanently at this offset.
+        let mut cursor = start_offset.saturating_add(bytes_read);
+        let mut buf = [0u8; 64 * 1024];
+        while cursor < len {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            bytes_read = bytes_read.saturating_add(n as u64);
+            if let Some(rel) = buf[..n].iter().position(|b| *b == b'\n') {
+                return Ok(IncrementalRead {
+                    messages: Vec::new(),
+                    usage: None,
+                    next_offset: cursor.saturating_add(rel as u64 + 1),
+                    bytes_read,
+                });
+            }
+            cursor = cursor.saturating_add(n as u64);
+        }
+        return Ok(IncrementalRead {
+            messages: Vec::new(),
+            usage: None,
+            next_offset: start_offset,
+            bytes_read,
+        });
+    };
+
+    let consumed = last_nl + 1;
+    let slice = &bytes[..consumed];
+    let mut messages = parse(format, slice, start_offset, false);
+    let mut usage = extract_usage(format, slice, false);
+    // For Claude, incremental reads only scan a tail slice starting after byte 0.
+    // Drop cumulative totals so clients never overwrite full-session totals with
+    // a single-turn slice, while keeping live `model` and `context_*` fresh.
+    if start_offset > 0 && matches!(format, Format::Claude) {
+        if let Some(u) = usage.as_mut() {
+            u.total_input_tokens = None;
+            u.cache_read_tokens = None;
+            u.total_output_tokens = None;
+        }
+    }
+    if messages.len() > limit {
+        messages.drain(..messages.len() - limit);
+    }
+    Ok(IncrementalRead {
+        messages,
+        usage,
+        next_offset: start_offset.saturating_add(consumed as u64),
+        bytes_read,
+    })
+}
+
+/// Read the tail of `path` (up to `TAIL_BYTES`) and return the messages, usage, and
+/// exact consumed byte offset for resuming incremental tailing (used on reset / rotation).
+pub fn read_tail_with_offset(
+    format: Format,
+    path: &Path,
+    limit: usize,
+) -> std::io::Result<IncrementalRead> {
+    let limit = limit.clamp(1, MAX_MESSAGES);
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(IncrementalRead {
+            messages: Vec::new(),
+            usage: None,
+            next_offset: 0,
+            bytes_read: 0,
+        });
+    }
+    let start = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
+    let bytes_read = bytes.len() as u64;
+    let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
+        return Ok(IncrementalRead {
+            messages: Vec::new(),
+            usage: None,
+            next_offset: start,
+            bytes_read,
+        });
+    };
+    let consumed = last_nl + 1;
+    let skip_first = start > 0;
+    let slice = &bytes[..consumed];
+    let mut messages = parse(format, slice, start, skip_first);
+    let usage = extract_usage(format, slice, skip_first);
+    if messages.len() > limit {
+        messages.drain(..messages.len() - limit);
+    }
+    Ok(IncrementalRead {
+        messages,
+        usage,
+        next_offset: start.saturating_add(consumed as u64),
+        bytes_read,
+    })
+}
+
 /// Messages plus live model / token / context-window usage summary from `path`.
 pub fn read_with_usage(
     format: Format,

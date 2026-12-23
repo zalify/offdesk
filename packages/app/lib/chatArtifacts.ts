@@ -177,8 +177,9 @@ export function collectChatArtifacts(
   }
 
   for (const d of draftsById.values()) {
+    const contentSample = d.summary_only ? (d.content_preview ?? d.content) : d.content;
     const isInteractive =
-      hasStageableArtifact(d.content) ||
+      hasStageableArtifact(contentSample) ||
       Boolean(
         d.tags?.some(
           (t) => t.toLowerCase() === "#artifact" || t.toLowerCase() === "artifact",

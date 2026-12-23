@@ -39,6 +39,7 @@ struct ListDraftsQuery {
     sort: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
+    summary_only: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -155,6 +156,19 @@ fn parse_sort(sort: Option<&str>) -> Result<DraftSort, ApiErr> {
     }
 }
 
+fn parse_bool_flag(raw: Option<&str>, name: &str) -> Result<bool, ApiErr> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    match val.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(true),
+        "0" | "false" | "no" => Ok(false),
+        other => Err(bad_req(format!(
+            "invalid {name} '{other}' (expected true, false, 1, or 0)"
+        ))),
+    }
+}
+
 async fn list_drafts(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -162,6 +176,7 @@ async fn list_drafts(
 ) -> Result<Json<Vec<DraftRow>>, ApiErr> {
     let archived = parse_archived_filter(query.archived.as_deref(), query.include_archived)?;
     let sort = parse_sort(query.sort.as_deref())?;
+    let summary_only = parse_bool_flag(query.summary_only.as_deref(), "summary_only")?;
     let tags: Vec<String> = query
         .tag
         .as_deref()
@@ -173,26 +188,45 @@ async fn list_drafts(
         })
         .unwrap_or_default();
 
-    let conn = state.db.get().map_err(db_err)?;
-    let rows = db::drafts::list_drafts_filtered(
-        &conn,
-        &auth_user.user_id,
-        &DraftListFilter {
-            project_group: query.project.as_deref(),
-            space_id: query.space_id.as_deref(),
-            include_unscoped: query.include_unscoped.unwrap_or(false),
-            archived: Some(archived),
-            q: query.q.as_deref(),
-            tags,
-            untagged: query.untagged.unwrap_or(false),
-            since: query.since,
-            until: query.until,
-            sort: Some(sort),
-            limit: query.limit,
-            offset: query.offset,
-        },
-    )
+    let pool = state.db.clone();
+    let user_id = auth_user.user_id;
+    let project = query.project;
+    let space_id = query.space_id;
+    let include_unscoped = query.include_unscoped.unwrap_or(false);
+    let q = query.q;
+    let untagged = query.untagged.unwrap_or(false);
+    let since = query.since;
+    let until = query.until;
+    let limit = query.limit;
+    let offset = query.offset;
+
+    let rows = tokio::task::spawn_blocking(move || -> Result<Vec<DraftRow>, String> {
+        let conn = pool.get().map_err(|e| e.to_string())?;
+        db::drafts::list_drafts_filtered(
+            &conn,
+            &user_id,
+            &DraftListFilter {
+                project_group: project.as_deref(),
+                space_id: space_id.as_deref(),
+                include_unscoped,
+                archived: Some(archived),
+                q: q.as_deref(),
+                tags,
+                untagged,
+                since,
+                until,
+                sort: Some(sort),
+                limit,
+                offset,
+                summary_only,
+            },
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
     .map_err(db_err)?;
+
     Ok(Json(rows))
 }
 
@@ -202,16 +236,28 @@ async fn draft_stats(
     Query(query): Query<DraftStatsQuery>,
 ) -> Result<Json<DraftStats>, ApiErr> {
     let days = query.days.unwrap_or(90).clamp(1, 365);
-    let conn = state.db.get().map_err(db_err)?;
-    let stats = db::drafts::draft_stats(
-        &conn,
-        &auth_user.user_id,
-        query.project.as_deref(),
-        query.space_id.as_deref(),
-        query.include_unscoped.unwrap_or(false),
-        days,
-    )
+    let pool = state.db.clone();
+    let user_id = auth_user.user_id;
+    let project = query.project;
+    let space_id = query.space_id;
+    let include_unscoped = query.include_unscoped.unwrap_or(false);
+
+    let stats = tokio::task::spawn_blocking(move || -> Result<DraftStats, String> {
+        let conn = pool.get().map_err(|e| e.to_string())?;
+        db::drafts::draft_stats(
+            &conn,
+            &user_id,
+            project.as_deref(),
+            space_id.as_deref(),
+            include_unscoped,
+            days,
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
     .map_err(db_err)?;
+
     Ok(Json(stats))
 }
 
@@ -260,15 +306,21 @@ async fn get_draft(
     auth_user: AuthUser,
     Path(draft_id): Path<String>,
 ) -> Result<Json<DraftRow>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let row = db::drafts::get_draft(&conn, &auth_user.user_id, &draft_id)
-        .map_err(db_err)?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "draft not found"})),
-            )
-        })?;
+    let pool = state.db.clone();
+    let user_id = auth_user.user_id;
+    let row = tokio::task::spawn_blocking(move || -> Result<Option<DraftRow>, String> {
+        let conn = pool.get().map_err(|e| e.to_string())?;
+        db::drafts::get_draft(&conn, &user_id, &draft_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "draft not found"})),
+        )
+    })?;
     Ok(Json(row))
 }
 
@@ -897,5 +949,85 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn summary_only_query_param_omits_body_and_supports_search() {
+        let state = test_state();
+        let big_body = format!(
+            "# Performance Design\n\nLead paragraph.\n\n{}\n\nMAGIC_TAIL_TOKEN_42\n",
+            "x".repeat(16 * 1024)
+        );
+        let (st, created) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/drafts",
+            Some(json!({
+                "title": "Perf Doc",
+                "content": big_body,
+                "project_group": "webmux",
+                "tags": ["perf", "db"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let id = created["id"].as_str().unwrap();
+
+        // Both summary_only=1 and summary_only=true omit body and include summary metadata.
+        for qs in ["summary_only=1", "summary_only=true"] {
+            let (st, rows) = call(&state, "u1", "GET", &format!("/api/drafts?{qs}"), None).await;
+            assert_eq!(st, StatusCode::OK);
+            let arr = rows.as_array().unwrap();
+            assert_eq!(arr.len(), 1);
+            assert_eq!(arr[0]["id"], id);
+            assert_eq!(arr[0]["title"], "Perf Doc");
+            assert_eq!(arr[0]["content"], "");
+            assert_eq!(arr[0]["summary_only"], true);
+            assert_eq!(arr[0]["content_bytes"], big_body.len());
+            assert_eq!(
+                arr[0]["content_preview"].as_str().unwrap().chars().count(),
+                240
+            );
+            assert_eq!(arr[0]["tags"], json!(["perf", "db"]));
+        }
+
+        // Default and summary_only=0 return full content and omit summary_only fields.
+        for uri in ["/api/drafts", "/api/drafts?summary_only=0", "/api/drafts?summary_only=false"] {
+            let (st, rows) = call(&state, "u1", "GET", uri, None).await;
+            assert_eq!(st, StatusCode::OK);
+            let arr = rows.as_array().unwrap();
+            assert_eq!(arr.len(), 1);
+            assert_eq!(arr[0]["content"], big_body);
+            assert!(arr[0].get("summary_only").is_none());
+            assert!(arr[0].get("content_bytes").is_none());
+        }
+
+        // Full-content search `q` combined with summary_only=1 matches deep body and returns summary.
+        let (st, searched) = call(
+            &state,
+            "u1",
+            "GET",
+            "/api/drafts?summary_only=1&q=MAGIC_TAIL_TOKEN_42",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let arr = searched.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["id"], id);
+        assert_eq!(arr[0]["content"], "");
+        assert_eq!(arr[0]["summary_only"], true);
+        assert_eq!(arr[0]["content_bytes"], big_body.len());
+
+        // GET /api/drafts/{id} hydrates full content on demand.
+        let (st, full) = call(&state, "u1", "GET", &format!("/api/drafts/{id}"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(full["content"], big_body);
+        assert!(full.get("summary_only").is_none());
+
+        // Invalid summary_only -> 400.
+        let (st, _) = call(&state, "u1", "GET", "/api/drafts?summary_only=maybe", None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 }

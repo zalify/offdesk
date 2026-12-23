@@ -3,8 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import {
   FULL_HUB_SYNC_SCOPE,
   mergeHubSyncScope,
+  unwrapHubWsFrame,
   type HubSyncScope,
 } from "@/lib/hubEventRouter";
+import type { SessionUsageSummary } from "@/lib/composerEngineControls";
+import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import {
   formatOdkRef,
   isOdkRef,
@@ -29,6 +32,7 @@ import {
   destroyTerminal,
   getBootstrap,
   getDeviceId,
+  getDraft,
   listDrafts,
   listLocalTaskRefs,
   listSpaces,
@@ -156,6 +160,87 @@ export function subscribeLastTranscriptMessageAt(
   return () => {
     lastTranscriptMsgAtListeners.delete(listener);
   };
+}
+
+export interface AgentTranscriptDeltaEvent {
+  type: "agent_transcript_delta";
+  machine_id: string;
+  terminal_id: string;
+  messages: TerminalTranscriptMessage[];
+  reset?: boolean;
+  usage?: SessionUsageSummary | null;
+}
+
+const agentTranscriptDeltaListeners = new Set<
+  (event: AgentTranscriptDeltaEvent) => void
+>();
+
+export function isAgentTranscriptDeltaEvent(
+  raw: unknown,
+): raw is AgentTranscriptDeltaEvent {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.type === "agent_transcript_delta" &&
+    typeof obj.terminal_id === "string" &&
+    obj.terminal_id.length > 0 &&
+    Array.isArray(obj.messages)
+  );
+}
+
+/** Publish a live `agent_transcript_delta` WS event to subscribed transcript consumers. */
+export function emitAgentTranscriptDelta(
+  event: AgentTranscriptDeltaEvent,
+): void {
+  for (const listener of agentTranscriptDeltaListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Isolate subscriber errors so one consumer never blocks others.
+    }
+  }
+}
+
+/** Subscribe to live `agent_transcript_delta` WS events pushed from Hub / Machine Daemon. */
+export function subscribeAgentTranscriptDelta(
+  listener: (event: AgentTranscriptDeltaEvent) => void,
+): () => void {
+  agentTranscriptDeltaListeners.add(listener);
+  return () => {
+    agentTranscriptDeltaListeners.delete(listener);
+  };
+}
+
+/**
+ * Inspect a raw `/ws/events` frame (direct or `{ seq, event }` envelope) and
+ * dispatch `agent_transcript_delta` events to the lightweight pub/sub bus.
+ * Returns `true` when the frame was an `agent_transcript_delta`.
+ */
+export function dispatchAgentTranscriptDeltaFrame(
+  raw: Record<string, unknown>,
+): boolean {
+  const unwrapped = unwrapHubWsFrame(raw);
+  if (unwrapped.eventType !== "agent_transcript_delta") return false;
+  const payload = unwrapped.payload;
+  if (
+    typeof payload.terminal_id !== "string" ||
+    !payload.terminal_id ||
+    !Array.isArray(payload.messages)
+  ) {
+    return false;
+  }
+  const event: AgentTranscriptDeltaEvent = {
+    type: "agent_transcript_delta",
+    machine_id: typeof payload.machine_id === "string" ? payload.machine_id : "",
+    terminal_id: payload.terminal_id,
+    messages: payload.messages as TerminalTranscriptMessage[],
+    ...(typeof payload.reset === "boolean" ? { reset: payload.reset } : null),
+    ...(payload.usage !== undefined
+      ? { usage: (payload.usage as SessionUsageSummary | null) ?? null }
+      : null),
+  };
+  emitAgentTranscriptDelta(event);
+  return true;
 }
 
 export function buildLiveItemsFromSnapshot(params: {
@@ -790,6 +875,106 @@ const EMPTY_BOTS: TerminalBot[] = [];
 const EMPTY_SPACES: SpaceInfo[] = [];
 const EMPTY_BOT_ASKS: BotAskInfo[] = [];
 
+/**
+ * Merges incoming `summary_only` draft rows with any already-hydrated drafts in
+ * local state so background list refreshes never discard cached full bodies
+ * whose `updated_at` and `title` have not changed.
+ */
+export function mergeSummaryDraftsWithHydrated(
+  prev: readonly DraftInfo[],
+  incoming: readonly DraftInfo[],
+): DraftInfo[] {
+  if (prev.length === 0) return [...incoming];
+  const prevById = new Map<string, DraftInfo>();
+  for (const d of prev) {
+    if (!d.summary_only) prevById.set(d.id, d);
+  }
+  if (prevById.size === 0) return [...incoming];
+  return incoming.map((d) => {
+    if (!d.summary_only) return d;
+    const cached = prevById.get(d.id);
+    if (
+      cached &&
+      cached.updated_at === d.updated_at &&
+      cached.title === d.title
+    ) {
+      return {
+        ...d,
+        content: cached.content,
+        summary_only: false,
+        content_bytes: undefined,
+        content_preview: undefined,
+      };
+    }
+    return d;
+  });
+}
+
+/**
+ * Stores a full hydrated draft back into the shared TanStack Query cache so
+ * reopening the draft from any stage or workspace is instant.
+ */
+export function cacheHydratedDraft(fullDraft: DraftInfo): void {
+  const normalized: DraftInfo = {
+    ...fullDraft,
+    summary_only: false,
+    content_bytes: undefined,
+    content_preview: undefined,
+  };
+  setSharedQueryData<DraftInfo[]>(
+    odkQueryKeys.hubDrafts(),
+    (prev) => {
+      const idx = prev.findIndex((d) => d.id === normalized.id);
+      if (idx === -1) return prev;
+      const next = [...prev];
+      next[idx] = normalized;
+      return next;
+    },
+    EMPTY_DRAFTS,
+  );
+}
+
+const inflightDraftHydrations = new Map<string, Promise<DraftInfo>>();
+
+/**
+ * Transparently hydrates a `summary_only` draft via `GET /api/drafts/:id`,
+ * deduplicating concurrent requests and caching the full body back into
+ * `hubDrafts`. Already-hydrated drafts resolve immediately without network I/O.
+ */
+export async function hydrateDraft(draft: DraftInfo): Promise<DraftInfo> {
+  if (!draft.summary_only) return draft;
+  const cached = odkQueryClient
+    .getQueryData<DraftInfo[]>(odkQueryKeys.hubDrafts())
+    ?.find(
+      (d) =>
+        d.id === draft.id &&
+        !d.summary_only &&
+        d.updated_at === draft.updated_at,
+    );
+  if (cached) return cached;
+
+  const inflightKey = `${draft.id}:${draft.updated_at}`;
+  let pending = inflightDraftHydrations.get(inflightKey);
+  if (!pending) {
+    pending = getDraft(draft.id)
+      .then((full) => {
+        const normalized: DraftInfo = {
+          ...full,
+          summary_only: false,
+          content_bytes: undefined,
+          content_preview: undefined,
+        };
+        cacheHydratedDraft(normalized);
+        return normalized;
+      })
+      .finally(() => {
+        inflightDraftHydrations.delete(inflightKey);
+      });
+    inflightDraftHydrations.set(inflightKey, pending);
+  }
+  return pending;
+}
+
 export function usePrecisionHubState({
   taskRefStore,
   seedIfEmpty,
@@ -1021,10 +1206,12 @@ export function usePrecisionHubState({
     }
     draftsInFlightRef.current = true;
     try {
-      const drafts = await listDrafts().catch(() => null as DraftInfo[] | null);
+      const drafts = await listDrafts({ summaryOnly: true }).catch(
+        () => null as DraftInfo[] | null,
+      );
       if (drafts !== null && Array.isArray(drafts)) {
         lastDraftsSyncAtRef.current = Date.now();
-        setHubDrafts(drafts);
+        setHubDrafts((prev) => mergeSummaryDraftsWithHydrated(prev, drafts));
       }
     } finally {
       draftsInFlightRef.current = false;

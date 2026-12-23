@@ -40,17 +40,24 @@ impl Client {
         authenticate: Authenticate,
     ) -> Result<(Self, String), String> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let url = endpoint.websocket_url()?;
+        let mut url =
+            url::Url::parse(&endpoint.websocket_url()?).map_err(|_| "Invalid Hub address")?;
+        url.query_pairs_mut().append_pair("compress", "1");
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_RECORD))
             .max_frame_size(Some(MAX_RECORD));
-        let (mut socket, _) = tokio::time::timeout(
+        let (mut socket, upgrade_response) = tokio::time::timeout(
             Duration::from_secs(15),
-            tokio_tungstenite::connect_async_with_config(url, Some(config), true),
+            tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), true),
         )
         .await
         .map_err(|_| "Could not reach the Hub")?
         .map_err(|_| "Could not open the encrypted connection")?;
+        let compress = upgrade_response
+            .headers()
+            .get(crate::wire::COMPRESS_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim() == "1");
         let mut handshake = identity
             .initiator(&endpoint.key()?)
             .map_err(|e| e.to_string())?;
@@ -104,13 +111,25 @@ impl Client {
             AuthenticationResult::Ready { device_id } => device_id,
             AuthenticationResult::Rejected { message } => return Err(message),
         };
-        Ok((Self::start(socket, channel), device_id))
+        Ok((Self::start_with_compression(socket, channel, compress), device_id))
     }
+    #[cfg(test)]
     fn start<S>(socket: tokio_tungstenite::WebSocketStream<S>, channel: Channel) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
+        Self::start_with_compression(socket, channel, false)
+    }
+    fn start_with_compression<S>(
+        socket: tokio_tungstenite::WebSocketStream<S>,
+        channel: Channel,
+        compress: bool,
+    ) -> Self
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let (outbound, outgoing) = crate::outbound::queue();
+        let outbound = outbound.with_compression(compress);
         let (stop, mut write_stop) = watch::channel(false);
         let inner = Arc::new(Inner {
             outbound,
@@ -262,6 +281,10 @@ impl Client {
     /// Includes queued and partially transmitted upload fragments.
     pub fn outgoing_idle(&self) -> bool {
         self.inner.outbound.is_idle()
+    }
+    /// Whether outbound deflate compression was negotiated for this session.
+    pub fn compression_enabled(&self) -> bool {
+        self.inner.outbound.compression_enabled()
     }
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
@@ -589,6 +612,79 @@ mod tests {
             "authenticated heartbeats must pass throughout the upload"
         );
         eprintln!("2 Mbps virtual uplink + 800ms replies: upload={image_elapsed:?}, other-terminal key={key_elapsed:?}, HTTP={http_elapsed:?}, authenticated heartbeats={pings}");
+        client.close();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn client_negotiates_compression_only_when_hub_echoes_upgrade_header() {
+        // Legacy Hub: accepts /ws/secure?compress=1 without echoing x-offdesk-compress: 1.
+        // Client MUST keep outbound compression disabled and send tag 0 even for large JSON.
+        let hub = Identity::generate().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint {
+            hub_url: format!("http://{}", listener.local_addr().unwrap()),
+            public_key: URL_SAFE_NO_PAD.encode(hub.public()),
+        };
+        let (tag_tx, tag_rx) = oneshot::channel::<u8>();
+        let server = tokio::spawn(async move {
+            let (io, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(io).await.unwrap();
+            let mut handshake = hub.responder().unwrap();
+            let first = socket.next().await.unwrap().unwrap().into_data();
+            handshake
+                .read_message(&first, &mut [0; MAX_RECORD])
+                .unwrap();
+            let mut hello = [0; MAX_RECORD];
+            let n = handshake.write_message(&[], &mut hello).unwrap();
+            socket
+                .send(Message::Binary(hello[..n].to_vec().into()))
+                .await
+                .unwrap();
+            let mut channel = Channel::new(handshake.into_transport_mode().unwrap());
+            let auth = socket.next().await.unwrap().unwrap().into_data();
+            channel.decode(&auth).unwrap();
+            for record in channel
+                .encode(br#"{"type":"ready","device_id":"legacy-hub"}"#)
+                .unwrap()
+            {
+                socket.send(Message::Binary(record.into())).await.unwrap();
+            }
+            while let Some(Ok(Message::Binary(record))) = socket.next().await {
+                for message in channel.decode(&record).unwrap() {
+                    if let Ok(Request::Http { id, .. }) = crate::wire::request(&message) {
+                        let _ = tag_tx.send(message[0]);
+                        let reply = Response::Http {
+                            id,
+                            status: 200,
+                            body: "ok".into(),
+                        };
+                        let encoded = crate::wire::WireMessage::encode(reply).unwrap();
+                        for r in channel.encode(&encoded).unwrap() {
+                            socket.send(Message::Binary(r.into())).await.unwrap();
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+
+        let (client, device_id) = Client::connect(
+            &endpoint,
+            &Identity::generate().unwrap(),
+            Authenticate::Resume,
+        )
+        .await
+        .unwrap();
+        assert_eq!(device_id, "legacy-hub");
+        assert!(!client.compression_enabled());
+        let large_body = serde_json::json!({ "payload": "z".repeat(4096) }).to_string();
+        let resp = client
+            .request("POST".into(), "/api/test".into(), Some(large_body))
+            .await
+            .unwrap();
+        assert!(matches!(resp, Response::Http { status: 200, .. }));
+        assert_eq!(tag_rx.await.unwrap(), 0, "must emit tag 0 to legacy Hub");
         client.close();
         server.abort();
     }
