@@ -853,6 +853,19 @@ impl HubConnection {
             }
         });
 
+        // Unified background incremental transcript tailer (250ms metadata-only
+        // poll, 15s lazy path resolution, capped at 24 active terminals).
+        // Shares `transcript_path_cache` with on-demand `AgentTranscript` calls.
+        let transcript_path_cache = Arc::new(crate::transcript_watcher::TranscriptPathCache::new());
+        let (transcript_cmd_tx, transcript_cmd_rx) =
+            mpsc::unbounded_channel::<crate::transcript_watcher::WatcherCommand>();
+        let mut transcript_watcher_task = spawn_transcript_watcher_task(
+            pty.clone(),
+            send_tx.clone(),
+            transcript_path_cache.clone(),
+            transcript_cmd_rx,
+        );
+
         // Task: receive Hub messages with read timeout
         let pty_recv = pty.clone();
         let agent_browser_recv = self.agent_browser.clone();
@@ -861,10 +874,8 @@ impl HubConnection {
         let upload_mgr_recv = upload_mgr.clone();
         let acp_manager_recv = acp_manager.clone();
         let agent_signals_recv = self.agent_signals.clone();
-        let transcript_watchers: Arc<
-            tokio::sync::Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
-        > = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
-        let transcript_watchers_recv = transcript_watchers.clone();
+        let transcript_path_cache_recv = transcript_path_cache.clone();
+        let transcript_cmd_tx_recv = transcript_cmd_tx.clone();
         let mut recv_task = tokio::spawn(async move {
             loop {
                 match tokio::time::timeout(Duration::from_secs(90), ws_rx.next()).await {
@@ -880,7 +891,8 @@ impl HubConnection {
                                     &agent_browser_recv,
                                     &upload_mgr_recv,
                                     &agent_signals_recv,
-                                    &transcript_watchers_recv,
+                                    &transcript_path_cache_recv,
+                                    &transcript_cmd_tx_recv,
                                 )
                                 .await;
                             }
@@ -911,6 +923,7 @@ impl HubConnection {
             _ = &mut agent_browser_task => {},
             _ = &mut agent_signal_task => {},
             _ = &mut upload_reap_task => {},
+            _ = &mut transcript_watcher_task => {},
         }
 
         // Abort all tasks to ensure full cleanup
@@ -923,9 +936,7 @@ impl HubConnection {
         agent_browser_task.abort();
         agent_signal_task.abort();
         upload_reap_task.abort();
-        for (_, handle) in transcript_watchers.lock().await.drain() {
-            handle.abort();
-        }
+        transcript_watcher_task.abort();
         // Nobody is watching once the hub connection is gone.
         self.agent_browser.stop_all_screencasts().await;
 
@@ -979,9 +990,8 @@ async fn handle_hub_message(
     agent_browser: &Arc<AgentBrowserManager>,
     upload_mgr: &Arc<UploadManager>,
     agent_signals: &tokio::sync::broadcast::Sender<MachineToHub>,
-    transcript_watchers: &Arc<
-        tokio::sync::Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
-    >,
+    transcript_path_cache: &Arc<crate::transcript_watcher::TranscriptPathCache>,
+    transcript_cmd_tx: &mpsc::UnboundedSender<crate::transcript_watcher::WatcherCommand>,
 ) {
     match msg {
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
@@ -1203,7 +1213,9 @@ async fn handle_hub_message(
                     .await;
             });
         }
-        // The conversation of the agent in a terminal, from its session file
+        // The conversation of the agent in a terminal, from its session file.
+        // Reuses the TranscriptWatcher's cached (format, path) when fresh to
+        // skip /proc walks and tmux pane listings on hot polls.
         HubToMachine::AgentTranscript {
             request_id,
             terminal_id,
@@ -1212,8 +1224,20 @@ async fn handle_hub_message(
         } => {
             let pty = pty.clone();
             let send_tx = send_tx.clone();
+            let path_cache = transcript_path_cache.clone();
             tokio::spawn(async move {
                 let read = tokio::task::spawn_blocking(move || {
+                    if let Some((format, path)) = path_cache.get_fresh(&terminal_id) {
+                        match crate::agent_transcript::read_with_usage(
+                            format,
+                            &path,
+                            after.as_deref(),
+                            limit as usize,
+                        ) {
+                            Ok(result) => return Ok(Some(result)),
+                            Err(_) => path_cache.invalidate(&terminal_id),
+                        }
+                    }
                     pty.agent_transcript_with_usage(&terminal_id, after.as_deref(), limit as usize)
                 })
                 .await
@@ -1237,12 +1261,9 @@ async fn handle_hub_message(
             });
         }
         HubToMachine::SubscribeTranscript { terminal_id, after } => {
-            let handle =
-                spawn_transcript_watcher(pty.clone(), send_tx.clone(), terminal_id.clone(), after);
-            let mut watchers = transcript_watchers.lock().await;
-            if let Some(prev) = watchers.insert(terminal_id, handle) {
-                prev.abort();
-            }
+            let _ = transcript_cmd_tx.send(
+                crate::transcript_watcher::WatcherCommand::Subscribe { terminal_id, after },
+            );
         }
         // 撤回: restart the agent on a copy of its session cut before the message
         HubToMachine::RewindAgent {
@@ -1253,7 +1274,8 @@ async fn handle_hub_message(
         } => {
             let pty = pty.clone();
             let send_tx = send_tx.clone();
-            let transcript_watchers = transcript_watchers.clone();
+            let path_cache = transcript_path_cache.clone();
+            let transcript_cmd_tx = transcript_cmd_tx.clone();
             tokio::spawn(async move {
                 let pty_rewind = pty.clone();
                 let tid = terminal_id.clone();
@@ -1264,19 +1286,14 @@ async fn handle_hub_message(
                 .unwrap_or_else(|e| Err(format!("rewind task failed: {e}")));
                 let reply = match result {
                     Ok(outcome) => {
-                        // A live watcher still follows the old session file: start it
-                        // over so it finds the new one once the agent is back.
-                        let mut watchers = transcript_watchers.lock().await;
-                        if let Some(prev) = watchers.remove(&terminal_id) {
-                            prev.abort();
-                            let handle = spawn_transcript_watcher(
-                                pty.clone(),
-                                send_tx.clone(),
-                                terminal_id.clone(),
-                                None,
-                            );
-                            watchers.insert(terminal_id.clone(), handle);
-                        }
+                        // Invalidate cached location so the watcher immediately re-locates
+                        // the new rewound session file and emits `reset: true`.
+                        path_cache.invalidate(&terminal_id);
+                        let _ = transcript_cmd_tx.send(
+                            crate::transcript_watcher::WatcherCommand::Invalidate {
+                                terminal_id: terminal_id.clone(),
+                            },
+                        );
                         MachineToHub::AgentRewound {
                             request_id,
                             terminal_id,
@@ -1291,9 +1308,9 @@ async fn handle_hub_message(
             });
         }
         HubToMachine::UnsubscribeTranscript { terminal_id } => {
-            if let Some(prev) = transcript_watchers.lock().await.remove(&terminal_id) {
-                prev.abort();
-            }
+            let _ = transcript_cmd_tx.send(
+                crate::transcript_watcher::WatcherCommand::Unsubscribe { terminal_id },
+            );
         }
         HubToMachine::LocalSessions {
             request_id,
@@ -2129,113 +2146,70 @@ async fn handle_hub_message(
     }
 }
 
-/// Push a terminal's transcript as its agent's session file grows
-/// (`HubToMachine::SubscribeTranscript`).
-fn spawn_transcript_watcher(
+/// Run the unified bounded incremental `TranscriptWatcher` for this Hub connection.
+/// Checks `std::fs::metadata` every 250ms (0 bytes read when unchanged), lazily
+/// re-resolves transcript paths every 15s, and handles `SubscribeTranscript` /
+/// `UnsubscribeTranscript` / `Invalidate` commands without spawning per-terminal loops.
+fn spawn_transcript_watcher_task(
     pty: Arc<PtyManager>,
     send_tx: mpsc::Sender<OutboundHubMessage>,
-    tid: String,
-    after: Option<String>,
+    path_cache: Arc<crate::transcript_watcher::TranscriptPathCache>,
+    mut cmd_rx: mpsc::UnboundedReceiver<crate::transcript_watcher::WatcherCommand>,
 ) -> tokio::task::JoinHandle<()> {
+    use crate::transcript_watcher::{TranscriptWatcher, WatcherCommand, POLL_INTERVAL};
     tokio::spawn(async move {
-        let mut cursor = after;
-        let mut cached_loc: Option<(crate::agent_transcript::Format, std::path::PathBuf)> = None;
-        let mut last_len: Option<u64> = None;
-
-        // Initial catch-up read (always emits one delta so the client knows WS push is live)
-        let pty_init = pty.clone();
-        let tid_init = tid.clone();
-        let after_init = cursor.clone();
-        let init_res = tokio::task::spawn_blocking(move || {
-            let loc = pty_init.locate_agent_transcript(&tid_init);
-            let read = pty_init.agent_transcript(&tid_init, after_init.as_deref(), 200);
-            (loc, read)
-        })
-        .await;
-        if let Ok((loc, Ok(found_msgs))) = init_res {
-            if let Some((fmt, path)) = loc {
-                last_len = std::fs::metadata(&path).ok().map(|m| m.len());
-                cached_loc = Some((fmt, path));
-            }
-            let found = found_msgs.is_some();
-            let messages = found_msgs.unwrap_or_default();
-            if let Some(last) = messages.last() {
-                cursor = Some(last.id.clone());
-            }
-            if send_tx
-                .send(OutboundHubMessage::Json(
-                    MachineToHub::AgentTranscriptDelta {
-                        terminal_id: tid.clone(),
-                        found,
-                        messages,
-                    },
-                ))
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
-
-        let mut interval = tokio::time::interval(Duration::from_millis(200));
+        let watcher = Arc::new(std::sync::Mutex::new(TranscriptWatcher::new(path_cache)));
+        let mut interval = tokio::time::interval(POLL_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut ticks: u32 = 0;
+
         loop {
-            interval.tick().await;
-            ticks = ticks.wrapping_add(1);
-
-            // Re-locate every ~2s if no session file was open yet (e.g. booting CLI)
-            if cached_loc.is_none() && ticks % 10 == 0 {
-                let pty_loc = pty.clone();
-                let tid_loc = tid.clone();
-                if let Ok(Some((fmt, path))) =
-                    tokio::task::spawn_blocking(move || pty_loc.locate_agent_transcript(&tid_loc))
-                        .await
-                {
-                    cached_loc = Some((fmt, path));
-                    last_len = None;
-                }
-            }
-
-            let Some((fmt, ref path)) = cached_loc else {
-                continue;
-            };
-            let cur_len = match std::fs::metadata(path) {
-                Ok(m) => m.len(),
-                Err(_) => {
-                    cached_loc = None;
-                    last_len = None;
-                    continue;
-                }
-            };
-            if last_len == Some(cur_len) {
-                continue;
-            }
-            last_len = Some(cur_len);
-
-            let path_clone = path.clone();
-            let cursor_clone = cursor.clone();
-            let read_res = tokio::task::spawn_blocking(move || {
-                crate::agent_transcript::read(fmt, &path_clone, cursor_clone.as_deref(), 200)
-            })
-            .await;
-            if let Ok(Ok(messages)) = read_res {
-                if !messages.is_empty() {
-                    if let Some(last) = messages.last() {
-                        cursor = Some(last.id.clone());
+            tokio::select! {
+                Some(cmd) = cmd_rx.recv() => {
+                    match cmd {
+                        WatcherCommand::Subscribe { terminal_id, after } => {
+                            let w = watcher.clone();
+                            let p = pty.clone();
+                            let reply = tokio::task::spawn_blocking(move || {
+                                let mut guard = w.lock().unwrap();
+                                guard.subscribe_catchup(&p, &terminal_id, after.as_deref())
+                            })
+                            .await;
+                            if let Ok(msg) = reply {
+                                if send_tx.send(OutboundHubMessage::Json(msg)).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        WatcherCommand::Unsubscribe { terminal_id } => {
+                            if let Ok(mut guard) = watcher.lock() {
+                                guard.set_subscribed(terminal_id, false);
+                            }
+                        }
+                        WatcherCommand::Invalidate { terminal_id } => {
+                            if let Ok(mut guard) = watcher.lock() {
+                                guard.invalidate(&terminal_id);
+                            }
+                        }
                     }
-                    if send_tx
-                        .send(OutboundHubMessage::Json(
-                            MachineToHub::AgentTranscriptDelta {
-                                terminal_id: tid.clone(),
-                                found: true,
-                                messages,
-                            },
-                        ))
-                        .await
-                        .is_err()
-                    {
-                        break;
+                }
+                _ = interval.tick() => {
+                    let w = watcher.clone();
+                    let p = pty.clone();
+                    let deltas = tokio::task::spawn_blocking(move || {
+                        let mut guard = w.lock().unwrap();
+                        guard.sync_and_poll(&p)
+                    })
+                    .await;
+                    if let Ok(deltas) = deltas {
+                        for delta in deltas {
+                            if send_tx
+                                .send(OutboundHubMessage::Json(delta.into_machine_msg()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
                     }
                 }
             }

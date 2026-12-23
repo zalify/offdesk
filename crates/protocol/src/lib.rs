@@ -158,6 +158,10 @@ fn default_reachable() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalTitleSource {
@@ -3537,12 +3541,18 @@ pub enum MachineToHub {
     },
     #[serde(rename = "agent_rewind_error")]
     AgentRewindError { request_id: String, error: String },
-    /// Live incremental transcript push triggered by `SubscribeTranscript`.
+    /// Live incremental transcript push (from the machine's background
+    /// `TranscriptWatcher` or `SubscribeTranscript`).
     #[serde(rename = "agent_transcript_delta")]
     AgentTranscriptDelta {
         terminal_id: String,
         messages: Vec<AgentMessage>,
+        #[serde(default = "default_true")]
         found: bool,
+        #[serde(default)]
+        reset: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<SessionUsageSummary>,
     },
     /// The end of a `RunRoutine`: `output` is the final answer (at most 16 KB) or, when
     /// `ok` is false, why it failed.
@@ -3979,6 +3989,17 @@ pub enum BrowserEvent {
         bot_id: String,
         action: String,
     },
+    /// Live incremental transcript delta pushed by a machine's `TranscriptWatcher`.
+    #[serde(rename = "agent_transcript_delta")]
+    AgentTranscriptDelta {
+        machine_id: String,
+        terminal_id: String,
+        messages: Vec<AgentMessage>,
+        #[serde(default)]
+        reset: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<SessionUsageSummary>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4021,6 +4042,10 @@ pub struct BrowserTranscriptDelta {
     pub terminal_id: String,
     pub messages: Vec<AgentMessage>,
     pub found: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsageSummary>,
 }
 
 /// Magic byte at the head of every per-attach binary frame. Originally
@@ -5941,6 +5966,133 @@ mod login_command_tests {
         // Older hubs and nodes leave it out entirely
         let json = serde_json::to_value(AgentStart { fork_of: None, agent: RunAgent::Claude, ..start }).unwrap();
         assert!(json.get("fork_of").is_none());
+    }
+
+    #[test]
+    fn agent_transcript_delta_round_trips_and_stays_backward_compatible() {
+        use super::{
+            AgentMessage, AgentMessageRole, BrowserEvent, BrowserTranscriptDelta, MachineToHub,
+            SessionUsageSummary,
+        };
+
+        let msg = AgentMessage {
+            id: "128:0".into(),
+            role: AgentMessageRole::Agent,
+            text: "Hello from incremental tailer".into(),
+            at_ms: Some(1_735_000_000_000),
+            tool_name: None,
+            questions: None,
+            plan: None,
+        };
+        let usage = SessionUsageSummary {
+            model: Some("claude-sonnet-4-6".into()),
+            context_tokens: Some(42_000),
+            context_window: Some(1_000_000),
+            context_percent: Some(4.2),
+            ..Default::default()
+        };
+
+        // Full MachineToHub::AgentTranscriptDelta round-trip
+        let delta = MachineToHub::AgentTranscriptDelta {
+            terminal_id: "term-1".into(),
+            messages: vec![msg.clone()],
+            found: true,
+            reset: true,
+            usage: Some(usage.clone()),
+        };
+        let wire = serde_json::to_value(&delta).unwrap();
+        assert_eq!(wire["type"], "agent_transcript_delta");
+        assert_eq!(wire["terminal_id"], "term-1");
+        assert_eq!(wire["reset"], true);
+        assert_eq!(wire["usage"]["model"], "claude-sonnet-4-6");
+        let decoded: MachineToHub = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            decoded,
+            MachineToHub::AgentTranscriptDelta {
+                terminal_id,
+                messages,
+                found: true,
+                reset: true,
+                usage: Some(u),
+            } if terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage
+        ));
+
+        // Older nodes omit `reset` and `usage`
+        let legacy_wire = serde_json::json!({
+            "type": "agent_transcript_delta",
+            "terminal_id": "term-legacy",
+            "messages": [],
+            "found": true,
+        });
+        let legacy_decoded: MachineToHub = serde_json::from_value(legacy_wire).unwrap();
+        assert!(matches!(
+            legacy_decoded,
+            MachineToHub::AgentTranscriptDelta {
+                terminal_id,
+                messages,
+                found: true,
+                reset: false,
+                usage: None,
+            } if terminal_id == "term-legacy" && messages.is_empty()
+        ));
+
+        // Wire payload omitting `found` defaults `found` to true
+        let minimal_wire = serde_json::json!({
+            "type": "agent_transcript_delta",
+            "terminal_id": "term-min",
+            "messages": [msg.clone()],
+        });
+        let minimal_decoded: MachineToHub = serde_json::from_value(minimal_wire).unwrap();
+        assert!(matches!(
+            minimal_decoded,
+            MachineToHub::AgentTranscriptDelta {
+                found: true,
+                reset: false,
+                usage: None,
+                ..
+            }
+        ));
+
+        // BrowserEvent::AgentTranscriptDelta round-trip
+        let evt = BrowserEvent::AgentTranscriptDelta {
+            machine_id: "m-1".into(),
+            terminal_id: "term-1".into(),
+            messages: vec![msg.clone()],
+            reset: false,
+            usage: Some(usage.clone()),
+        };
+        let evt_wire = serde_json::to_value(&evt).unwrap();
+        assert_eq!(evt_wire["type"], "agent_transcript_delta");
+        assert_eq!(evt_wire["machine_id"], "m-1");
+        assert_eq!(evt_wire["terminal_id"], "term-1");
+        assert_eq!(evt_wire["reset"], false);
+        assert_eq!(evt_wire["usage"]["contextTokens"], 42_000);
+        let evt_decoded: BrowserEvent = serde_json::from_value(evt_wire).unwrap();
+        assert!(matches!(
+            evt_decoded,
+            BrowserEvent::AgentTranscriptDelta {
+                machine_id,
+                terminal_id,
+                messages,
+                reset: false,
+                usage: Some(u),
+            } if machine_id == "m-1" && terminal_id == "term-1" && messages == vec![msg.clone()] && u == usage
+        ));
+
+        // BrowserTranscriptDelta backward compatibility
+        let btd = BrowserTranscriptDelta {
+            machine_id: "m-1".into(),
+            terminal_id: "term-1".into(),
+            messages: vec![msg],
+            found: true,
+            reset: false,
+            usage: Some(usage),
+        };
+        let btd_wire = serde_json::to_value(&btd).unwrap();
+        assert_eq!(btd_wire["type"], "transcript_delta");
+        assert!(btd_wire.get("reset").is_none());
+        let btd_decoded: BrowserTranscriptDelta = serde_json::from_value(btd_wire).unwrap();
+        assert_eq!(btd_decoded, btd);
     }
 
 }

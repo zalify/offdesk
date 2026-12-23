@@ -3673,16 +3673,21 @@ impl MachineManager {
                 terminal_id,
                 messages,
                 found,
+                reset,
+                usage,
             } => {
+                // 1. Forward to explicit `/ws/events` `subscribe_transcript` subscribers.
                 let payload = offdesk_protocol::BrowserTranscriptDelta {
                     machine_id: machine_id.to_string(),
                     terminal_id: terminal_id.clone(),
-                    messages,
+                    messages: messages.clone(),
                     found,
+                    reset,
+                    usage: usage.clone(),
                 };
                 if let Ok(json) = serde_json::to_string(&payload) {
                     let mut subs = self.transcript_subs.lock().unwrap();
-                    let key = (machine_id.to_string(), terminal_id);
+                    let key = (machine_id.to_string(), terminal_id.clone());
                     if let Some(list) = subs.get_mut(&key) {
                         list.retain(|(_, tx)| match tx.try_send(json.clone()) {
                             Ok(()) => true,
@@ -3693,6 +3698,25 @@ impl MachineManager {
                             subs.remove(&key);
                         }
                     }
+                }
+                // 2. Broadcast user-scoped `agent_transcript_delta` event to all
+                //    connected browser WS clients for this machine's owner whenever
+                //    there are new messages, a reset, or fresh live usage.
+                if !messages.is_empty() || reset || usage.is_some() {
+                    let target_user_id = {
+                        let machines = self.machines.lock().await;
+                        machines.get(machine_id).and_then(|c| c.user_id.clone())
+                    };
+                    self.send_event(
+                        target_user_id,
+                        BrowserEvent::AgentTranscriptDelta {
+                            machine_id: machine_id.to_string(),
+                            terminal_id,
+                            messages,
+                            reset,
+                            usage,
+                        },
+                    );
                 }
             }
             MachineToHub::LocalSessionsResult {
