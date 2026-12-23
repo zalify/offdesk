@@ -269,7 +269,7 @@ export function PrecisionMcpServersView({
                 }}
               >
                 <SelectTrigger
-                  className="w-full @md:w-64"
+                  className="min-w-44 flex-1 @3xl:max-w-64"
                   data-testid="precision-mcp-machine"
                 >
                   <SelectValue>{machine?.label ?? ""}</SelectValue>

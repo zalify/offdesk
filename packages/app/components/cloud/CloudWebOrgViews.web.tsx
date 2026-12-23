@@ -198,9 +198,9 @@ export function CloudWebOrgPeopleView({
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="mx-auto w-full max-w-4xl space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="m-0 text-lg font-semibold text-foreground">
             {orgDetail ? `${orgDetail.org.name} · ${isZh ? "成员管理" : "People"}` : isZh ? "成员管理" : "People"}
           </h2>
@@ -384,9 +384,9 @@ export function CloudWebOrgSettingsView({
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="mx-auto w-full max-w-2xl space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="m-0 text-lg font-semibold text-foreground">
             {detail ? `${detail.org.name} · ${isZh ? "组织设置" : "Organization settings"}` : isZh ? "组织设置" : "Organization settings"}
           </h2>
@@ -480,8 +480,9 @@ export function CloudWebOrgSettingsView({
                 <div key={team.id} className="flex items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0">
                     <div className="truncate text-sm font-medium text-foreground">{team.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle} · {team.members} {isZh ? "位成员" : "members"}
+                    <div className="flex text-xs text-muted-foreground">
+                      <span className="truncate">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle}</span>
+                      <span className="shrink-0 whitespace-pre"> · {team.members} {isZh ? "位成员" : "members"}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -574,7 +575,7 @@ export function CloudWebTeamMembersView({
 
   if (!team) {
     return (
-      <div className="mx-auto max-w-2xl">
+      <div className="mx-auto w-full max-w-2xl">
         <EmptyState>
           <EmptyHeader>
             <EmptyTitle>{isZh ? "未找到这个 Space" : "Space not found"}</EmptyTitle>
@@ -629,9 +630,9 @@ export function CloudWebTeamMembersView({
   };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="mx-auto w-full max-w-3xl space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="m-0 text-lg font-semibold text-foreground">
             {team.name} · {isZh ? "Space 成员" : "Members"}
           </h2>
@@ -666,7 +667,7 @@ export function CloudWebTeamMembersView({
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
               placeholder={isZh ? "同事邮箱或用户名…" : "Email or username…"}
-              className="min-w-[200px] flex-1"
+              className="basis-full @lg:flex-1"
             />
             <Select
               value={inviteRole}
@@ -675,7 +676,7 @@ export function CloudWebTeamMembersView({
                 if (v === "member" || v === "admin") setInviteRole(v);
               }}
             >
-              <SelectTrigger className="w-28 shrink-0">
+              <SelectTrigger className="w-28 flex-1 @lg:flex-none">
                 <SelectValue>{inviteRoleItems[inviteRole]}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -884,7 +885,7 @@ export function CloudWebTeamSettingsView({
 
   if (!team) {
     return (
-      <div className="mx-auto max-w-2xl">
+      <div className="mx-auto w-full max-w-2xl">
         <EmptyState>
           <EmptyHeader>
             <EmptyTitle>{isZh ? "未找到这个 Space" : "Space not found"}</EmptyTitle>
@@ -952,9 +953,9 @@ export function CloudWebTeamSettingsView({
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="mx-auto w-full max-w-2xl space-y-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="m-0 text-lg font-semibold text-foreground">
             {team.name} · {isZh ? "Space 设置" : "Space settings"}
           </h2>
@@ -1006,14 +1007,14 @@ export function CloudWebTeamSettingsView({
           </div>
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-foreground">{isZh ? "Space 链接" : "Space URL"}</label>
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="max-w-full truncate font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/</span>
               <Input
                 value={handle}
                 disabled={!canManage}
                 onChange={(e) => setHandle(asHandle(e.target.value))}
                 required
-                className="font-mono"
+                className="min-w-48 flex-1 font-mono"
               />
             </div>
           </div>

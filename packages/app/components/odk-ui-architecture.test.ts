@@ -241,6 +241,20 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("keeps centered Settings pages at full width (mx-auto max-w-* without w-full shrinks to content in a flex column)", () => {
+    const violations: string[] = [];
+    for (const file of ["cloud/CloudWebOrgViews.web.tsx", "cloud/CloudWebSettingsViews.web.tsx"]) {
+      const src: string = fs.readFileSync(path.join(COMPONENTS_DIR, file), "utf8");
+      for (const [, classes] of src.matchAll(/className="([^"]*)"/g)) {
+        const names = classes.split(/\s+/);
+        if (names.includes("mx-auto") && names.some((n) => n.startsWith("max-w-")) && !names.includes("w-full")) {
+          violations.push(`${file}: ${classes}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("forbids legacy Primitives imports across all web components and routes", () => {
     const violations: string[] = [];
     const legacyPrimitivesImport = /Primitives\.(web|css)/;

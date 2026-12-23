@@ -185,7 +185,7 @@ export function CloudWebAccountView({
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="mx-auto w-full max-w-2xl space-y-5">
       <CardFrame>
         <CardPanel className="flex items-center gap-4 p-5">
           <Avatar className="size-12">
@@ -453,7 +453,7 @@ export function CloudWebInvitesView({ client }: { client: CloudWebClient }) {
   const available = invites?.slots.filter((s) => s.state === "available" || s.state === "expired").length ?? 0;
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="mx-auto w-full max-w-2xl space-y-5">
       {error && (
         <Alert variant="warning">
           <AlertDescription>{error}</AlertDescription>
@@ -723,7 +723,7 @@ export function CloudWebNotificationsView({
   const activeTz = settings?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="mx-auto w-full max-w-2xl space-y-5">
       {error && (
         <Alert variant="error">
           <AlertDescription>{error}</AlertDescription>
@@ -799,7 +799,7 @@ export function CloudWebMcpView({ apiOrigin }: { apiOrigin: string }) {
   const copiedLabel = isZh ? "已复制" : "Copied";
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="mx-auto w-full max-w-2xl space-y-5">
       <SectionCard
         title={isZh ? "Offdesk MCP 服务地址" : "Offdesk MCP server"}
         description={
@@ -931,7 +931,7 @@ export function CloudWebApiKeysView({
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="mx-auto w-full max-w-2xl space-y-5">
       {error && (
         <Alert variant="error">
           <AlertDescription>{error}</AlertDescription>
