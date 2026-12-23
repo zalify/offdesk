@@ -615,7 +615,7 @@ export function CloudWebShell() {
       ? isZh
         ? "个人空间"
         : "Personal"
-      : activeTeam?.name ?? (isZh ? "团队空间" : "Space");
+      : activeTeam?.name ?? "Space";
 
   const isWorkspaceRoute = route.kind === "workspace";
   const activeScopeBase = activeTeam?.org?.slug
@@ -651,9 +651,9 @@ export function CloudWebShell() {
       case "org-settings":
         return isZh ? "组织设置" : "Organization settings";
       case "team-members":
-        return isZh ? "空间成员" : "Space members";
+        return isZh ? "Space 成员" : "Space members";
       case "team-settings":
-        return isZh ? "空间设置" : "Space settings";
+        return isZh ? "Space 设置" : "Space settings";
       case "design-systems":
       case "design-system-detail":
         return isZh ? "设计系统" : "Design systems";
@@ -841,14 +841,14 @@ export function CloudWebShell() {
               leading={<Users className="size-4" />}
               onClick={() => navigate(`/${settingsTeam.org!.slug}/${settingsTeam.handle ?? settingsTeam.slug}/members`)}
             >
-              {isZh ? "空间成员" : "Members"}
+              {isZh ? "Space 成员" : "Members"}
             </NavRow>
             <NavRow
               active={route.kind === "team-settings"}
               leading={<Settings className="size-4" />}
               onClick={() => navigate(`/${settingsTeam.org!.slug}/${settingsTeam.handle ?? settingsTeam.slug}/settings`)}
             >
-              {isZh ? "空间设置" : "General"}
+              {isZh ? "Space 设置" : "General"}
             </NavRow>
             <NavRow
               active={route.kind === "design-systems" || route.kind === "design-system-detail"}

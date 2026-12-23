@@ -224,6 +224,7 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
       "PrecisionUiUpdateCard.web.tsx",
       "cloud/CloudWebOrgViews.web.tsx",
       "cloud/CloudWebSettingsViews.web.tsx",
+      "cloud/CloudWebSpaceImSync.web.tsx",
     ];
     for (const file of [...settingsCardFiles, "PrecisionWorkbench.web.tsx", "PrecisionFeedback.web.tsx"]) {
       const src: string = fs.readFileSync(path.join(COMPONENTS_DIR, file), "utf8");

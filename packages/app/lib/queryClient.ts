@@ -40,6 +40,15 @@ export const odkQueryKeys = {
   /** One work item with its activity log. */
   hubWorkItem: (id: string) => ["odk", "hub", "work-item", id] as const,
   cloudInvitations: () => ["odk", "cloud", "my-invitations"] as const,
+  /** 同步到 IM: the group a Space posts to; also the prefix of what's under it. */
+  spaceChats: (origin: string) => ["odk", "cloud", "space-chat", origin] as const,
+  spaceChat: (origin: string, teamId: string) => ["odk", "cloud", "space-chat", origin, teamId] as const,
+  spaceChatGroups: (origin: string, teamId: string) =>
+    ["odk", "cloud", "space-chat-groups", origin, teamId] as const,
+  spaceChatPeople: (origin: string, teamId: string) =>
+    ["odk", "cloud", "space-chat-people", origin, teamId] as const,
+  /** The org's Feishu app and this person's role in the org. */
+  orgFeishu: (origin: string, org: string) => ["odk", "cloud", "org-feishu", origin, org] as const,
   taskAiSettings: () => ["odk", "hub", "task-ai-settings"] as const,
   workspaceLogos: () => ["odk", "hub", "workspace-logos"] as const,
   threadForks: () => ["odk", "hub", "thread-forks"] as const,

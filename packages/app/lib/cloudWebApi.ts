@@ -135,6 +135,48 @@ export interface CloudPendingInvitation {
   expiresAt: string;
 }
 
+/** Feishu (feishu.cn) or its international edition, Lark (larksuite.com). */
+export type CloudFeishuDomain = "feishu" | "lark";
+
+/** An org's Feishu app. Its secrets are never sent back. */
+export interface CloudFeishuApp {
+  provider: "feishu";
+  appId: string;
+  domain: CloudFeishuDomain;
+  botName: string | null;
+  connectedAt: string;
+  /** Where Feishu sends the groups' messages, and whether Offdesk takes them. */
+  events?: { url: string; on: boolean; encrypted: boolean };
+}
+
+/** The group a Space posts its tasks' activity to. */
+export interface CloudChatChannel {
+  provider: "feishu";
+  id: string;
+  name: string;
+  includeComments: boolean;
+  includePm: boolean;
+  /** Feishu refused the group (bot removed, secret revoked): `error` says why. */
+  disconnected: boolean;
+  error: string | null;
+}
+
+export interface CloudTeamChat {
+  connection: { provider: "feishu"; botName: string | null } | null;
+  channel: CloudChatChannel | null;
+}
+
+export interface CloudChatGroup {
+  id: string;
+  name: string;
+}
+
+/** Who the people in a Space's group are on Offdesk (`manual`: linked by hand, not by email). */
+export interface CloudChatPeople {
+  people: Array<{ id: string; name: string; userId: string | null; manual: boolean }>;
+  members: Array<{ id: string; name: string }>;
+}
+
 export interface CloudConnectRequest {
   code: string;
   hubIdentity: string;
@@ -934,6 +976,60 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
 
     deleteTeam: (teamId: string, name: string) =>
       request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}`, { name }),
+
+    // 同步到 IM: the org's Feishu app (its owners and admins), and the group a Space posts to
+    async getOrgFeishu(org: string): Promise<CloudFeishuApp | null> {
+      const res = await request<{ feishu?: CloudFeishuApp | null }>("GET", `/api/orgs/${encodeURIComponent(org)}/chat`);
+      return res.feishu ?? null;
+    },
+
+    async connectOrgFeishu(
+      org: string,
+      data: { appId: string; appSecret: string; domain: CloudFeishuDomain },
+    ): Promise<CloudFeishuApp> {
+      return (await request<{ feishu: CloudFeishuApp }>("PUT", `/api/orgs/${encodeURIComponent(org)}/chat/feishu`, data)).feishu;
+    },
+
+    /** An empty token stops taking messages from Feishu. */
+    async setOrgFeishuEvents(
+      org: string,
+      data: { verificationToken: string; encryptKey: string },
+    ): Promise<CloudFeishuApp> {
+      return (await request<{ feishu: CloudFeishuApp }>("PUT", `/api/orgs/${encodeURIComponent(org)}/chat/feishu/events`, data)).feishu;
+    },
+
+    disconnectOrgFeishu: (org: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/orgs/${encodeURIComponent(org)}/chat/feishu`),
+
+    getTeamChat: (teamId: string) =>
+      request<CloudTeamChat>("GET", `/api/teams/${encodeURIComponent(teamId)}/chat`),
+
+    async listTeamChatGroups(teamId: string): Promise<CloudChatGroup[]> {
+      const res = await request<{ groups?: CloudChatGroup[] }>("GET", `/api/teams/${encodeURIComponent(teamId)}/chat/groups`);
+      return res.groups ?? [];
+    },
+
+    /** What's left out keeps its value; without `chatId` the group stays. */
+    async connectTeamChat(
+      teamId: string,
+      data: { chatId?: string; includeComments?: boolean; includePm?: boolean },
+    ): Promise<CloudChatChannel> {
+      return (await request<{ channel: CloudChatChannel }>("PUT", `/api/teams/${encodeURIComponent(teamId)}/chat`, data)).channel;
+    },
+
+    disconnectTeamChat: (teamId: string) =>
+      request<Record<string, unknown>>("DELETE", `/api/teams/${encodeURIComponent(teamId)}/chat`),
+
+    listTeamChatPeople: (teamId: string) =>
+      request<CloudChatPeople>("GET", `/api/teams/${encodeURIComponent(teamId)}/chat/people`),
+
+    /** `userId` null unlinks. */
+    linkTeamChatPerson: (teamId: string, personId: string, userId: string | null) =>
+      request<CloudChatPeople>(
+        "PUT",
+        `/api/teams/${encodeURIComponent(teamId)}/chat/people/${encodeURIComponent(personId)}`,
+        { userId },
+      ),
 
     getConnectRequest: (code: string) =>
       request<CloudConnectRequest>("GET", `/api/connect/${encodeURIComponent(code)}`),
