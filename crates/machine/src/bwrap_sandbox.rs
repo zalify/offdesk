@@ -21,6 +21,38 @@ const DEFAULT_MAX_CONCURRENCY: usize = 6;
 const MIN_MAX_CONCURRENCY: usize = 1;
 const MAX_MAX_CONCURRENCY: usize = 32;
 
+const OFFDESK_EMBED_TOOL_SCRIPT: &str = include_str!("offdesk_embed_tool.py");
+
+/// Sensitive host credential and control environment variables that MUST NEVER
+/// leak from the host process environment or be re-injected via `extra_env`
+/// into a `bwrap` sandbox.
+pub const BLOCKED_SANDBOX_ENV_VARS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "OFFDESK_TOKEN",
+    "OFFDESK_API_TOKEN",
+    "OFFDESK_HUB_TOKEN",
+    "OFFDESK_NODE_TOKEN",
+    "OFFDESK_MACHINE_TOKEN",
+    "OFFDESK_PROVIDER_S2S_KEY",
+    "OFFDESK_EMBED_S2S_KEY",
+    "OFFDESK_TERMINAL_ID",
+    "OFFDESK_RUN_ID",
+    "OFFDESK_EXTERNAL_REF",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+];
+
+fn is_blocked_sandbox_env(key: &str) -> bool {
+    BLOCKED_SANDBOX_ENV_VARS
+        .iter()
+        .any(|blocked| blocked.eq_ignore_ascii_case(key))
+}
+
 /// Safe runtime tool directories under `<host_home>` that may be mounted
 /// read-only inside the sandbox when present on the host.
 /// NEVER includes `.config`, `.ssh`, `.aws`, `.claude`, or `.gemini`.
@@ -60,6 +92,7 @@ pub struct PreparedSandbox {
     pub host_home: PathBuf,
     pub member_root: PathBuf,
     pub agy_home: PathBuf,
+    pub agy_bin_dir: PathBuf,
     pub sandbox_settings_path: PathBuf,
     pub readonly_dirs: Vec<PathBuf>,
     pub kitik_config_dir: PathBuf,
@@ -117,6 +150,7 @@ pub fn prepare_member_sandbox(
     let default_gaps_dir = member_root.join("gaps");
     let agy_home = member_root.join(".agy-home");
     let agy_cli_dir = agy_home.join("antigravity-cli");
+    let agy_bin_dir = agy_home.join("bin");
 
     for dir in [
         &member_root,
@@ -128,6 +162,7 @@ pub fn prepare_member_sandbox(
         &jiashun_gaps_dir,
         &agy_home,
         &agy_cli_dir,
+        &agy_bin_dir,
     ] {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("failed to create sandbox dir {}: {e}", dir.display()))?;
@@ -135,6 +170,13 @@ pub fn prepare_member_sandbox(
 
     set_dir_mode_0700(&kitik_config_dir);
     set_dir_mode_0700(&agy_home);
+
+    // Atomically install the read-only sandbox bridge CLI (`offdesk-embed-tool`, mode 0755).
+    atomic_write_file(
+        &agy_bin_dir.join("offdesk-embed-tool"),
+        OFFDESK_EMBED_TOOL_SCRIPT.as_bytes(),
+        Some(0o755),
+    )?;
 
     // Sync ONLY fresh host `agy` auth files into `<member_root>/.agy-home/`.
     // NEVER copy host `brain/`, `conversations/`, `history.jsonl`, or `daemon/`.
@@ -170,12 +212,13 @@ pub fn prepare_member_sandbox(
     });
     let settings_bytes = serde_json::to_vec_pretty(&settings_json)
         .map_err(|e| format!("failed to serialize sandbox-settings.json: {e}"))?;
-    atomic_write_file(&sandbox_settings_path, &settings_bytes, false)?;
+    atomic_write_file(&sandbox_settings_path, &settings_bytes, None)?;
 
     Ok(PreparedSandbox {
         host_home: host_home.to_path_buf(),
         member_root,
         agy_home,
+        agy_bin_dir,
         sandbox_settings_path,
         readonly_dirs,
         kitik_config_dir,
@@ -230,9 +273,10 @@ pub fn build_bwrap_command(
 ) -> Result<tokio::process::Command, String> {
     let bwrap = find_bwrap_binary()?;
     let mut cmd = tokio::process::Command::new(bwrap);
-    cmd.env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_ENTRYPOINT")
-        .stdin(Stdio::null())
+    for var in BLOCKED_SANDBOX_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -258,6 +302,14 @@ pub fn build_bwrap_command(
         .arg(&prepared.member_root)
         .arg(&prepared.member_root);
 
+    // Lock `<agy_home>/bin` read-only at its member_root path as well so the sandbox
+    // cannot tamper with `offdesk-embed-tool` through the writable member_root bind.
+    if prepared.agy_bin_dir.is_dir() {
+        cmd.arg("--ro-bind")
+            .arg(&prepared.agy_bin_dir)
+            .arg(&prepared.agy_bin_dir);
+    }
+
     // If kitik_config_dir or jiashun_gaps_dir lives outside member_root, bind it writable too.
     if !prepared.kitik_config_dir.starts_with(&prepared.member_root)
         && prepared.kitik_config_dir.exists()
@@ -280,6 +332,19 @@ pub fn build_bwrap_command(
         .arg(&prepared.agy_home)
         .arg(&sandbox_gemini);
 
+    // Mount `<agy_home>/bin` read-only at `<sandbox_gemini>/bin` and add it to PATH
+    // so `offdesk-embed-tool` is runnable inside `bwrap` and immutable (`EROFS`).
+    let mut ro_bin_dirs: Vec<PathBuf> = Vec::new();
+    let sandbox_embed_bin = sandbox_gemini.join("bin");
+    if prepared.agy_bin_dir.is_dir() {
+        if sandbox_embed_bin != prepared.agy_bin_dir {
+            cmd.arg("--ro-bind")
+                .arg(&prepared.agy_bin_dir)
+                .arg(&sandbox_embed_bin);
+        }
+        ro_bin_dirs.push(sandbox_embed_bin);
+    }
+
     // Mount host `agy` builtin/bin read-only if present on host.
     for sub in ["antigravity-cli/builtin", "antigravity-cli/bin"] {
         let host_sub = sandbox_gemini.join(sub);
@@ -291,7 +356,6 @@ pub fn build_bwrap_command(
     // Mount each existing readonly_dir read-only, collect `<ro_dir>/bin` for PATH,
     // collect `<ro_dir>/skills` for native `agy` skill discovery, and detect
     // JIASHUN_SHARED_DIR when `<ro_dir>/bin/jiashun` exists.
-    let mut ro_bin_dirs: Vec<PathBuf> = Vec::new();
     let mut ro_skills_dirs: Vec<PathBuf> = Vec::new();
     let mut detected_jiashun_shared_dir: Option<PathBuf> = None;
 
@@ -332,10 +396,18 @@ pub fn build_bwrap_command(
         .arg(&prepared.member_root);
 
     // Clean sensitive inherited env vars that must never leak into the sandbox.
-    cmd.args(["--unsetenv", "CLAUDECODE"])
-        .args(["--unsetenv", "CLAUDE_CODE_ENTRYPOINT"]);
-    if !extra_env.contains_key("KITIK_CONTEXT") {
-        cmd.args(["--unsetenv", "KITIK_CONTEXT"]);
+    for var in BLOCKED_SANDBOX_ENV_VARS {
+        cmd.args(["--unsetenv", var]);
+    }
+    for var in [
+        "KITIK_CONTEXT",
+        "OFFDESK_SANDBOX_API_URL",
+        "OFFDESK_SANDBOX_TOKEN",
+        "OFFDESK_SANDBOX_CUSTOMER_ID",
+    ] {
+        if !extra_env.contains_key(var) {
+            cmd.args(["--unsetenv", var]);
+        }
     }
 
     // Core sandbox environment variables.
@@ -362,13 +434,17 @@ pub fn build_bwrap_command(
     }
 
     // Deterministic ordering of extra_env, skipping blocked or sandbox-managed keys.
+    // Explicitly forwards Hub-minted `OFFDESK_SANDBOX_API_URL`, `OFFDESK_SANDBOX_TOKEN`,
+    // `OFFDESK_SANDBOX_CUSTOMER_ID`, etc. while NEVER allowing any blocked host token var.
     let mut extra_keys: Vec<&String> = extra_env.keys().collect();
     extra_keys.sort();
     for key in extra_keys {
-        if matches!(
-            key.as_str(),
-            "HOME" | "PATH" | "CLAUDECODE" | "CLAUDE_CODE_ENTRYPOINT" | "KITIK_CONFIG_DIR" | "JIASHUN_GAPS_DIR"
-        ) {
+        if is_blocked_sandbox_env(key)
+            || matches!(
+                key.as_str(),
+                "HOME" | "PATH" | "KITIK_CONFIG_DIR" | "JIASHUN_GAPS_DIR"
+            )
+        {
             continue;
         }
         if let Some(val) = extra_env.get(key) {
@@ -467,10 +543,10 @@ fn sync_secret_file_if_exists(src: &Path, dst: &Path) -> Result<(), String> {
     }
     let bytes = std::fs::read(src)
         .map_err(|e| format!("failed to read host auth file {}: {e}", src.display()))?;
-    atomic_write_file(dst, &bytes, true)
+    atomic_write_file(dst, &bytes, Some(0o600))
 }
 
-fn atomic_write_file(dst: &Path, bytes: &[u8], secret_0600: bool) -> Result<(), String> {
+fn atomic_write_file(dst: &Path, bytes: &[u8], file_mode: Option<u32>) -> Result<(), String> {
     use std::io::Write;
 
     let parent = dst
@@ -491,8 +567,8 @@ fn atomic_write_file(dst: &Path, bytes: &[u8], secret_0600: bool) -> Result<(), 
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            if secret_0600 {
-                opts.mode(0o600);
+            if let Some(mode) = file_mode {
+                opts.mode(mode);
             }
         }
         let mut file = opts
@@ -504,12 +580,14 @@ fn atomic_write_file(dst: &Path, bytes: &[u8], secret_0600: bool) -> Result<(), 
             .map_err(|e| format!("failed to flush temp file {}: {e}", tmp_path.display()))?;
 
         #[cfg(unix)]
-        if secret_0600 {
+        if let Some(mode) = file_mode {
             use std::os::unix::fs::PermissionsExt;
-            let perms = std::fs::Permissions::from_mode(0o600);
+            let perms = std::fs::Permissions::from_mode(mode);
             std::fs::set_permissions(&tmp_path, perms)
-                .map_err(|e| format!("failed to chmod 0600 {}: {e}", tmp_path.display()))?;
+                .map_err(|e| format!("failed to chmod {mode:o} {}: {e}", tmp_path.display()))?;
         }
+        #[cfg(not(unix))]
+        let _ = file_mode;
 
         std::fs::rename(&tmp_path, dst)
             .map_err(|e| format!("failed to install {}: {e}", dst.display()))?;
@@ -928,5 +1006,615 @@ echo "JIASHUN_SANDBOX_OK"
         assert!(gap_contents.contains("bwrap-test-topic"));
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn build_bwrap_command_scrubs_blocked_host_env_and_forwards_sandbox_env() {
+        if find_bwrap_binary().is_err() {
+            eprintln!("skipping: bwrap not installed");
+            return;
+        }
+        let root = unique_temp_dir("offdesk-bwrap-env-unit");
+        let fake_home = root.join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/jiashun/mary".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        // Verify offdesk-embed-tool installed with 0755
+        let tool_path = prepared.agy_bin_dir.join("offdesk-embed-tool");
+        assert!(tool_path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&tool_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+
+        // Feed ALL blocked host vars + allowed sandbox vars via extra_env
+        let mut extra_env = HashMap::new();
+        for blocked in BLOCKED_SANDBOX_ENV_VARS {
+            extra_env.insert((*blocked).to_string(), "should-never-leak".to_string());
+        }
+        extra_env.insert(
+            "OFFDESK_SANDBOX_API_URL".to_string(),
+            "http://127.0.0.1:4317".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_TOKEN".to_string(),
+            "sandbox-jwt-token-123".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-42".to_string(),
+        );
+
+        let cmd = build_bwrap_command(&prepared, "/bin/sh", &[], &extra_env).unwrap();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        // Collect all --unsetenv and --setenv pairs
+        let mut unset_vars: HashSet<String> = HashSet::new();
+        let mut set_vars: HashMap<String, String> = HashMap::new();
+        let mut ro_binds: Vec<(String, String)> = Vec::new();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--unsetenv" if i + 1 < args.len() => {
+                    unset_vars.insert(args[i + 1].clone());
+                    i += 2;
+                }
+                "--setenv" if i + 2 < args.len() => {
+                    set_vars.insert(args[i + 1].clone(), args[i + 2].clone());
+                    i += 3;
+                }
+                "--ro-bind" if i + 2 < args.len() => {
+                    ro_binds.push((args[i + 1].clone(), args[i + 2].clone()));
+                    i += 3;
+                }
+                _ => i += 1,
+            }
+        }
+
+        for blocked in BLOCKED_SANDBOX_ENV_VARS {
+            assert!(
+                unset_vars.contains(*blocked),
+                "missing --unsetenv for blocked var {blocked}"
+            );
+            assert!(
+                !set_vars.contains_key(*blocked),
+                "blocked var {blocked} must NEVER be passed via --setenv"
+            );
+        }
+
+        assert_eq!(
+            set_vars.get("OFFDESK_SANDBOX_API_URL").map(String::as_str),
+            Some("http://127.0.0.1:4317")
+        );
+        assert_eq!(
+            set_vars.get("OFFDESK_SANDBOX_TOKEN").map(String::as_str),
+            Some("sandbox-jwt-token-123")
+        );
+        assert_eq!(
+            set_vars
+                .get("OFFDESK_SANDBOX_CUSTOMER_ID")
+                .map(String::as_str),
+            Some("cust-42")
+        );
+
+        let expected_sandbox_bin = prepared
+            .host_home
+            .join(".gemini/bin")
+            .to_string_lossy()
+            .into_owned();
+        let expected_agy_bin = prepared.agy_bin_dir.to_string_lossy().into_owned();
+        assert!(
+            ro_binds
+                .iter()
+                .any(|(src, dst)| src == &expected_agy_bin && dst == &expected_sandbox_bin),
+            "expected --ro-bind of {expected_agy_bin} -> {expected_sandbox_bin}"
+        );
+        assert!(
+            set_vars
+                .get("PATH")
+                .is_some_and(|p| p.split(':').any(|seg| seg == expected_sandbox_bin)),
+            "expected {expected_sandbox_bin} in PATH"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(Debug, Clone)]
+    struct RecordedHttpRequest {
+        method: String,
+        target: String,
+        auth: Option<String>,
+        body: String,
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn spawn_mock_sandbox_hub() -> (
+        String,
+        Arc<std::sync::Mutex<Vec<RecordedHttpRequest>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::<RecordedHttpRequest>::new()));
+        let recorded_bg = recorded.clone();
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let recorded_conn = recorded_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let n = match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = pos + 4;
+                            break;
+                        }
+                    }
+
+                    let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let mut lines = header_str.lines();
+                    let req_line = lines.next().unwrap_or_default();
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_string();
+                    let target = parts.next().unwrap_or_default().to_string();
+
+                    let mut content_length = 0usize;
+                    let mut auth = None;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            let k_lower = k.trim().to_ascii_lowercase();
+                            let v_trim = v.trim();
+                            if k_lower == "content-length" {
+                                content_length = v_trim.parse().unwrap_or(0);
+                            } else if k_lower == "authorization" {
+                                auth = Some(v_trim.to_string());
+                            }
+                        }
+                    }
+
+                    while buf.len() < header_end + content_length {
+                        let n = match stream.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let body = String::from_utf8_lossy(
+                        &buf[header_end..buf.len().min(header_end + content_length)],
+                    )
+                    .to_string();
+
+                    recorded_conn.lock().unwrap().push(RecordedHttpRequest {
+                        method: method.clone(),
+                        target: target.clone(),
+                        auth,
+                        body: body.clone(),
+                    });
+
+                    let (status_line, resp_body) = if target == "/api/embed/sandbox/consult"
+                        && body.contains("@bot-3211")
+                    {
+                        (
+                            "403 Forbidden",
+                            r#"{"error":"target bot is denylisted"}"#.to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "ok": true,
+                                "method": method,
+                                "target": target,
+                            })
+                            .to_string(),
+                        )
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://127.0.0.1:{}", addr.port()), recorded, handle)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bwrap_scrubs_host_tokens_protects_embed_tool_and_calls_mock_hub() {
+        if find_bwrap_binary().is_err()
+            || crate::headless_agent::find_binary("python3").is_none()
+        {
+            eprintln!("skipping: bwrap or python3 unavailable");
+            return;
+        }
+
+        let (base_url, recorded, server_handle) = spawn_mock_sandbox_hub().await;
+        let root = unique_temp_dir("offdesk-bwrap-embed-tool");
+        let fake_home = root.join("home");
+        std::fs::create_dir_all(&fake_home).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/jiashun/mary".to_string(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        let mut extra_env = HashMap::new();
+        extra_env.insert("OFFDESK_SANDBOX_API_URL".to_string(), base_url.clone());
+        extra_env.insert(
+            "OFFDESK_SANDBOX_TOKEN".to_string(),
+            "sandbox-jwt-test-xyz".to_string(),
+        );
+        extra_env.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-888".to_string(),
+        );
+        // Attempt to sneak blocked host tokens via extra_env — must be ignored.
+        extra_env.insert("OFFDESK_TOKEN".to_string(), "leaked-extra-token".to_string());
+        extra_env.insert(
+            "OFFDESK_PROVIDER_S2S_KEY".to_string(),
+            "leaked-s2s-key".to_string(),
+        );
+
+        let agy_bin_tool = prepared
+            .agy_bin_dir
+            .join("offdesk-embed-tool")
+            .to_string_lossy()
+            .into_owned();
+
+        let script = format!(
+            r#"
+set -e
+# 1. Host tokens MUST NOT be visible inside bwrap
+for v in OFFDESK_TOKEN OFFDESK_API_TOKEN OFFDESK_HUB_TOKEN OFFDESK_NODE_TOKEN OFFDESK_MACHINE_TOKEN OFFDESK_PROVIDER_S2S_KEY OFFDESK_EMBED_S2S_KEY OFFDESK_TERMINAL_ID OFFDESK_RUN_ID OFFDESK_EXTERNAL_REF GH_TOKEN GITHUB_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY OPENAI_API_KEY ANTHROPIC_API_KEY; do
+    eval "val=\${{$v:-}}"
+    if [ -n "$val" ]; then
+        echo "LEAKED_ENV:$v=$val"
+        exit 1
+    fi
+done
+
+# 2. offdesk-embed-tool must be on PATH and strictly read-only at BOTH mount points
+TOOL_PATH="$(command -v offdesk-embed-tool)"
+if sh -c "echo pwned > '$TOOL_PATH'" 2>./outputs/tool_ro_1.err; then
+    echo "UNEXPECTED_TOOL_WRITE_1"
+    exit 1
+fi
+if sh -c "echo pwned > '{agy_bin_tool}'" 2>./outputs/tool_ro_2.err; then
+    echo "UNEXPECTED_TOOL_WRITE_2"
+    exit 1
+fi
+
+# 3. Call all sandbox endpoints through offdesk-embed-tool
+offdesk-embed-tool consult-targets > ./outputs/out1.json
+offdesk-embed-tool consult --to @bot-81b4 "查入账" --wait 5 > ./outputs/out2.json
+offdesk-embed-tool consult-status c-123 > ./outputs/out3.json
+offdesk-embed-tool memory list --topic 报价 --customer-only > ./outputs/out4.json
+offdesk-embed-tool memory search "报价" > ./outputs/out5.json
+offdesk-embed-tool memory add --topic 报价 "含税12元" > ./outputs/out6.json
+offdesk-embed-tool memory forget mem-42 > ./outputs/out7.json
+
+# 4. 403 error must print JSON to stderr and exit 1
+if offdesk-embed-tool consult --to @bot-3211 "禁止" > ./outputs/out8.stdout 2> ./outputs/out8.stderr; then
+    echo "EXPECTED_403_FAILURE"
+    exit 1
+fi
+echo "EMBED_TOOL_BWRAP_OK"
+"#
+        );
+
+        let args = vec!["-c".to_string(), script];
+        let mut cmd = build_bwrap_command(&prepared, "/bin/sh", &args, &extra_env).unwrap();
+        // Inject sensitive vars onto the parent bwrap command env AFTER build_bwrap_command
+        // to prove bwrap's own `--unsetenv` flags strip inherited host process env vars!
+        cmd.env("OFFDESK_TOKEN", "host-secret-token")
+            .env("OFFDESK_PROVIDER_S2S_KEY", "host-s2s-secret")
+            .env("GH_TOKEN", "ghp_hostsecret")
+            .env("OPENAI_API_KEY", "sk-hostsecret");
+
+        let output = cmd.output().await.unwrap();
+        server_handle.abort();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "bwrap embed tool test failed: stdout={stdout} stderr={stderr}"
+        );
+        assert!(stdout.contains("EMBED_TOOL_BWRAP_OK"), "stdout={stdout}");
+
+        // Verify EROFS on both paths
+        let ro_err_1 =
+            std::fs::read_to_string(prepared.member_root.join("outputs/tool_ro_1.err")).unwrap();
+        let ro_err_2 =
+            std::fs::read_to_string(prepared.member_root.join("outputs/tool_ro_2.err")).unwrap();
+        assert!(
+            ro_err_1.contains("Read-only file system"),
+            "expected EROFS on PATH tool, got: {ro_err_1}"
+        );
+        assert!(
+            ro_err_2.contains("Read-only file system"),
+            "expected EROFS on agy_home/bin tool, got: {ro_err_2}"
+        );
+
+        // Verify 403 error JSON on stderr
+        let err_403: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(prepared.member_root.join("outputs/out8.stderr"))
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        assert_eq!(err_403["error"], "target bot is denylisted");
+        assert_eq!(err_403["status"], 403);
+
+        // Verify all 8 HTTP requests captured by mock Hub
+        let reqs = recorded.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 8, "reqs={reqs:#?}");
+        for r in &reqs {
+            assert_eq!(
+                r.auth.as_deref(),
+                Some("Bearer sandbox-jwt-test-xyz"),
+                "wrong auth header for {r:?}"
+            );
+        }
+
+        // 1. consult-targets
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(reqs[0].target, "/api/embed/sandbox/consult/targets");
+
+        // 2. consult --to @bot-81b4 "查入账" --wait 5
+        assert_eq!(reqs[1].method, "POST");
+        assert_eq!(reqs[1].target, "/api/embed/sandbox/consult");
+        let consult_body: serde_json::Value = serde_json::from_str(&reqs[1].body).unwrap();
+        assert_eq!(consult_body["targetHandle"], "@bot-81b4");
+        assert_eq!(consult_body["question"], "查入账");
+        assert_eq!(consult_body["customerId"], "cust-888");
+        assert_eq!(consult_body["waitTimeoutMs"], 5000);
+
+        // 3. consult-status c-123
+        assert_eq!(reqs[2].method, "GET");
+        assert_eq!(reqs[2].target, "/api/embed/sandbox/consult/c-123");
+
+        // 4. memory list --topic 报价 --customer-only
+        assert_eq!(reqs[3].method, "GET");
+        assert_eq!(
+            reqs[3].target,
+            "/api/embed/sandbox/memory?topic=%E6%8A%A5%E4%BB%B7&include_global=false"
+        );
+
+        // 5. memory search "报价"
+        assert_eq!(reqs[4].method, "GET");
+        assert_eq!(
+            reqs[4].target,
+            "/api/embed/sandbox/memory/search?q=%E6%8A%A5%E4%BB%B7&limit=10&scope=all"
+        );
+
+        // 6. memory add --topic 报价 "含税12元"
+        assert_eq!(reqs[5].method, "POST");
+        assert_eq!(reqs[5].target, "/api/embed/sandbox/memory");
+        let add_body: serde_json::Value = serde_json::from_str(&reqs[5].body).unwrap();
+        assert_eq!(add_body["topic"], "报价");
+        assert_eq!(add_body["text"], "含税12元");
+        assert_eq!(add_body["kind"], "note");
+        assert_eq!(add_body["pinned"], false);
+
+        // 7. memory forget mem-42
+        assert_eq!(reqs[6].method, "POST");
+        assert_eq!(reqs[6].target, "/api/embed/sandbox/memory/mem-42/forget");
+
+        // 8. denied consult
+        assert_eq!(reqs[7].method, "POST");
+        assert_eq!(reqs[7].target, "/api/embed/sandbox/consult");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn bwrap_embed_tool_kitik_customer_verification_fail_closed_and_allow() {
+        if find_bwrap_binary().is_err()
+            || crate::headless_agent::find_binary("python3").is_none()
+        {
+            eprintln!("skipping: bwrap or python3 unavailable");
+            return;
+        }
+
+        let (base_url, recorded, server_handle) = spawn_mock_sandbox_hub().await;
+        let root = unique_temp_dir("offdesk-bwrap-kitik-verify");
+        let fake_home = root.join("home");
+        let mock_ro = root.join("mock-ro");
+        let mock_bin = mock_ro.join("bin");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        std::fs::create_dir_all(&mock_bin).unwrap();
+
+        // Install a mock `kitik` CLI inside readonly_dirs/bin so it wins on PATH inside bwrap.
+        // Controlled by `MOCK_KITIK_MODE=deny|allow` and logs calls to `$KITIK_CONFIG_DIR/calls.log`.
+        let mock_kitik = mock_bin.join("kitik");
+        let mock_kitik_script = r#"#!/usr/bin/env python3
+import json, os, sys
+log_path = os.path.join(os.environ["KITIK_CONFIG_DIR"], "calls.log")
+with open(log_path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\n")
+mode = os.environ.get("MOCK_KITIK_MODE", "deny")
+if mode == "allow":
+    print(json.dumps({"items": [{"id": "cust-999", "name": "ACME"}]}))
+    sys.exit(0)
+elif mode == "forbidden":
+    print(json.dumps({"status": 403, "error": "Forbidden"}))
+    sys.exit(1)
+else:
+    print(json.dumps({"items": []}))
+    sys.exit(0)
+"#;
+        atomic_write_file(&mock_kitik, mock_kitik_script.as_bytes(), Some(0o755)).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: "~/Offdesk/shared/jiashun/mary".to_string(),
+            readonly_dirs: vec![mock_ro.to_string_lossy().into_owned()],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        // Create credentials.json inside member's KITIK_CONFIG_DIR so verification activates.
+        std::fs::write(
+            prepared.kitik_config_dir.join("credentials.json"),
+            r#"{"token":"mock-kitik-token"}"#,
+        )
+        .unwrap();
+
+        // --- Case 1: Reassigned customer (mock kitik returns empty items) -> fail closed, ZERO Hub calls ---
+        let mut deny_env = HashMap::new();
+        deny_env.insert("OFFDESK_SANDBOX_API_URL".to_string(), base_url.clone());
+        deny_env.insert(
+            "OFFDESK_SANDBOX_TOKEN".to_string(),
+            "sandbox-jwt-kitik".to_string(),
+        );
+        deny_env.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-999".to_string(),
+        );
+        deny_env.insert("MOCK_KITIK_MODE".to_string(), "deny".to_string());
+
+        let deny_script = r#"
+set -e
+if offdesk-embed-tool memory search "报价" > ./outputs/deny_search.out 2> ./outputs/deny_search.err; then
+    echo "UNEXPECTED_SEARCH_SUCCESS"
+    exit 1
+fi
+if offdesk-embed-tool memory add --topic 报价 "含税12元" > ./outputs/deny_add.out 2> ./outputs/deny_add.err; then
+    echo "UNEXPECTED_ADD_SUCCESS"
+    exit 1
+fi
+echo "DENY_OK"
+"#;
+        let deny_args = vec!["-c".to_string(), deny_script.to_string()];
+        let mut deny_cmd =
+            build_bwrap_command(&prepared, "/bin/sh", &deny_args, &deny_env).unwrap();
+        let deny_out = deny_cmd.output().await.unwrap();
+        assert!(
+            deny_out.status.success(),
+            "deny test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&deny_out.stdout),
+            String::from_utf8_lossy(&deny_out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&deny_out.stdout).contains("DENY_OK"));
+
+        let deny_search_err: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(prepared.member_root.join("outputs/deny_search.err"))
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        let deny_add_err: serde_json::Value = serde_json::from_str(
+            std::fs::read_to_string(prepared.member_root.join("outputs/deny_add.err"))
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        assert_eq!(
+            deny_search_err["error"],
+            "customer access not authorized in Kitik"
+        );
+        assert_eq!(
+            deny_add_err["error"],
+            "customer access not authorized in Kitik"
+        );
+        assert_eq!(
+            recorded.lock().unwrap().len(),
+            0,
+            "Hub must NOT be called when Kitik denies customer visibility"
+        );
+
+        // --- Case 2: Authorized customer (mock kitik returns matching id) -> succeeds & caches 60s ---
+        let _ = std::fs::remove_file(prepared.kitik_config_dir.join("calls.log"));
+        let mut allow_env = deny_env.clone();
+        allow_env.insert("MOCK_KITIK_MODE".to_string(), "allow".to_string());
+
+        let allow_script = r#"
+set -e
+offdesk-embed-tool memory search "报价" > ./outputs/allow_search.out
+offdesk-embed-tool memory add --topic 报价 "含税12元" > ./outputs/allow_add.out
+echo "ALLOW_OK"
+"#;
+        let allow_args = vec!["-c".to_string(), allow_script.to_string()];
+        let mut allow_cmd =
+            build_bwrap_command(&prepared, "/bin/sh", &allow_args, &allow_env).unwrap();
+        let allow_out = allow_cmd.output().await.unwrap();
+        server_handle.abort();
+
+        assert!(
+            allow_out.status.success(),
+            "allow test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&allow_out.stdout),
+            String::from_utf8_lossy(&allow_out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&allow_out.stdout).contains("ALLOW_OK"));
+
+        // Both memory search & memory add reached Hub
+        let reqs = recorded.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2, "expected 2 Hub calls, got {reqs:#?}");
+        assert_eq!(
+            reqs[0].target,
+            "/api/embed/sandbox/memory/search?q=%E6%8A%A5%E4%BB%B7&limit=10&scope=all"
+        );
+        assert_eq!(reqs[1].target, "/api/embed/sandbox/memory");
+
+        // Verify mock `kitik` was invoked ONCE (second call served by 60s /tmp cache)
+        // with exact expected arguments.
+        let calls_raw =
+            std::fs::read_to_string(prepared.kitik_config_dir.join("calls.log")).unwrap();
+        let call_lines: Vec<&str> = calls_raw.lines().collect();
+        assert_eq!(
+            call_lines.len(),
+            1,
+            "expected positive verification to be cached for 60s, calls={call_lines:?}"
+        );
+        let argv: Vec<String> = serde_json::from_str(call_lines[0]).unwrap();
+        assert_eq!(
+            argv,
+            vec![
+                "customer-accounts",
+                "workspaceItems",
+                "--query",
+                r#"filter={"id":"cust-999"}"#,
+                "--json"
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

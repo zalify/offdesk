@@ -394,10 +394,54 @@ async fn sso_redeem(
     Ok(Json(resp))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoRevokeCustomerRequest {
+    tenant_id: String,
+    external_user_id: String,
+    customer_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SsoRevokeCustomerResponse {
+    ok: bool,
+    archived_sessions: usize,
+}
+
+async fn sso_revoke_customer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SsoRevokeCustomerRequest>,
+) -> Result<Json<SsoRevokeCustomerResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let _owner_user_id = authorize_sso_mint(&headers, &state)?;
+    let tenant_id = req.tenant_id.trim();
+    let external_user_id = req.external_user_id.trim();
+    let customer_id = req.customer_id.trim();
+    if tenant_id.is_empty() || external_user_id.is_empty() || customer_id.is_empty() {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "tenantId, externalUserId, and customerId are required",
+        ));
+    }
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let archived_sessions =
+        db::embed_sessions::revoke_customer_access(&conn, tenant_id, external_user_id, customer_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    Ok(Json(SsoRevokeCustomerResponse {
+        ok: true,
+        archived_sessions,
+    }))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/auth/sso/mint", post(sso_mint))
         .route("/api/auth/sso/redeem", post(sso_redeem))
+        .route("/api/auth/sso/revoke-customer", post(sso_revoke_customer))
 }
 
 #[cfg(test)]

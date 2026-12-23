@@ -1403,6 +1403,7 @@ mod tests {
             api_token_name: None,
             access: None,
             embed: None,
+            sandbox: None,
         };
 
         // 1. Status mail -> always suppressed as status_never_wakes
@@ -1474,6 +1475,7 @@ mod tests {
             api_token_name: None,
             access: None,
             embed: None,
+            sandbox: None,
         };
         let send = |kind, from: Option<&str>, to: Option<&str>| {
             post_mail(

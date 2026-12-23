@@ -77,6 +77,7 @@ fn caller(user_id: &str, shared: &Shared) -> AuthUser {
             max_answers_per_hour: Some(ANSWERS_PER_HOUR),
         }),
         embed: None,
+        sandbox: None,
     }
 }
 

@@ -93,8 +93,10 @@ export interface JournalRow {
 }
 
 export interface TeamRules {
+  space_id?: string | null;
   text: string;
   updated_at: number;
+  bumped_bots?: number;
 }
 
 export interface Dossier {
@@ -137,11 +139,36 @@ export const confirmRule = (botId: string, ruleId: string) =>
 export const rejectRule = (botId: string, ruleId: string) =>
   orchRequest<RuleRow>("POST", `${bot(botId)}/rules/${encodeURIComponent(ruleId)}/reject`);
 
-// Team rules: one text per user, shared by every Bot
-export const getTeamRules = (signal?: AbortSignal) =>
-  orchRequest<TeamRules>("GET", "/api/team-rules", undefined, signal);
-export const putTeamRules = (text: string) =>
-  orchRequest<TeamRules>("PUT", "/api/team-rules", { text });
+// Team rules: per-Space or global default, shared by Bots in that Space
+export function getTeamRules(
+  spaceIdOrSignal?: string | null | AbortSignal,
+  signal?: AbortSignal,
+): Promise<TeamRules> {
+  const isSignal =
+    spaceIdOrSignal !== null &&
+    typeof spaceIdOrSignal === "object" &&
+    "aborted" in spaceIdOrSignal;
+  const resolvedSpaceId =
+    !isSignal && typeof spaceIdOrSignal === "string"
+      ? spaceIdOrSignal.trim()
+      : "";
+  const resolvedSignal = isSignal ? spaceIdOrSignal : signal;
+  const path = resolvedSpaceId
+    ? `/api/spaces/${encodeURIComponent(resolvedSpaceId)}/team-rules`
+    : "/api/team-rules";
+  return orchRequest<TeamRules>("GET", path, undefined, resolvedSignal);
+}
+
+export function putTeamRules(
+  text: string,
+  spaceId?: string | null,
+): Promise<TeamRules> {
+  const trimmedSpaceId = spaceId?.trim() ?? "";
+  const path = trimmedSpaceId
+    ? `/api/spaces/${encodeURIComponent(trimmedSpaceId)}/team-rules`
+    : "/api/team-rules";
+  return orchRequest<TeamRules>("PUT", path, { text });
+}
 
 // Memory (forget is a soft delete the owner can undo)
 export const listMemories = (botId: string, includeForgotten = false, signal?: AbortSignal) =>

@@ -586,6 +586,7 @@ mod tests {
             api_token_id: token.map(String::from),
             access: None,
             embed: None,
+            sandbox: None,
         };
         let (a, b, other_user) = (
             person(Some("a"), "u"),

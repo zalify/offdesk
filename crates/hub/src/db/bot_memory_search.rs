@@ -371,6 +371,32 @@ pub fn search_memories(
     limit: usize,
     now: i64,
 ) -> rusqlite::Result<Vec<MemoryRow>> {
+    search_memories_with_space(
+        conn,
+        bot_id,
+        None,
+        scope_filter,
+        preferred_scope,
+        raw_query,
+        limit,
+        now,
+    )
+}
+
+/// Same as `search_memories`, but when `same_space_owner_and_space` is `Some((owner_user_id, space_id))`,
+/// scoped customer memories (`scope_key = sk`) written by any non-archived Bot in the exact same
+/// Space are also readable (while global memories `scope_key IS NULL` stay restricted to `bot_id`).
+#[allow(clippy::too_many_arguments)]
+pub fn search_memories_with_space(
+    conn: &Connection,
+    bot_id: &str,
+    same_space_owner_and_space: Option<(&str, &str)>,
+    scope_filter: SearchScopeFilter<'_>,
+    preferred_scope: Option<&str>,
+    raw_query: &str,
+    limit: usize,
+    now: i64,
+) -> rusqlite::Result<Vec<MemoryRow>> {
     let plan = build_search_plan(raw_query);
     if plan.identifiers.is_empty() && plan.fts_query.is_none() {
         return Ok(Vec::new());
@@ -409,10 +435,6 @@ pub fn search_memories(
     let next_idx = |vals: &[rusqlite::types::Value]| vals.len() + 1;
 
     // Hard SQL filters BEFORE LIMIT:
-    let bot_p = next_idx(&param_values);
-    sql.push_str(&format!(" AND m.bot_id = ?{bot_p}"));
-    param_values.push(rusqlite::types::Value::Text(bot_id.to_string()));
-
     sql.push_str(" AND m.forgotten_at IS NULL");
 
     let now_p = next_idx(&param_values);
@@ -421,22 +443,56 @@ pub fn search_memories(
     ));
     param_values.push(rusqlite::types::Value::Integer(now));
 
-    match scope_filter {
-        SearchScopeFilter::All => {}
-        SearchScopeFilter::GlobalOnly => {
-            sql.push_str(" AND m.scope_key IS NULL");
+    match (scope_filter, same_space_owner_and_space) {
+        (SearchScopeFilter::All, _) => {
+            let bot_p = next_idx(&param_values);
+            sql.push_str(&format!(" AND m.bot_id = ?{bot_p}"));
+            param_values.push(rusqlite::types::Value::Text(bot_id.to_string()));
         }
-        SearchScopeFilter::ExactScope(sk) => {
+        (SearchScopeFilter::GlobalOnly, _) => {
+            let bot_p = next_idx(&param_values);
+            sql.push_str(&format!(" AND m.bot_id = ?{bot_p} AND m.scope_key IS NULL"));
+            param_values.push(rusqlite::types::Value::Text(bot_id.to_string()));
+        }
+        (SearchScopeFilter::ExactScope(sk), None) => {
+            let bot_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(bot_id.to_string()));
             let p = next_idx(&param_values);
-            sql.push_str(&format!(" AND m.scope_key = ?{p}"));
             param_values.push(rusqlite::types::Value::Text(sk.to_string()));
+            sql.push_str(&format!(" AND m.bot_id = ?{bot_p} AND m.scope_key = ?{p}"));
         }
-        SearchScopeFilter::GlobalAndScope(sk) => {
-            let p = next_idx(&param_values);
+        (SearchScopeFilter::ExactScope(sk), Some((owner_uid, space_id))) => {
+            let owner_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(owner_uid.to_string()));
+            let space_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(space_id.to_string()));
+            let sk_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(sk.to_string()));
             sql.push_str(&format!(
-                " AND (m.scope_key IS NULL OR m.scope_key = ?{p})"
+                " AND m.scope_key = ?{sk_p} AND m.bot_id IN (SELECT id FROM terminal_bots WHERE user_id = ?{owner_p} AND archived_at IS NULL AND space_id = ?{space_p})"
             ));
+        }
+        (SearchScopeFilter::GlobalAndScope(sk), None) => {
+            let bot_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(bot_id.to_string()));
+            let p = next_idx(&param_values);
             param_values.push(rusqlite::types::Value::Text(sk.to_string()));
+            sql.push_str(&format!(
+                " AND m.bot_id = ?{bot_p} AND (m.scope_key IS NULL OR m.scope_key = ?{p})"
+            ));
+        }
+        (SearchScopeFilter::GlobalAndScope(sk), Some((owner_uid, space_id))) => {
+            let bot_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(bot_id.to_string()));
+            let owner_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(owner_uid.to_string()));
+            let space_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(space_id.to_string()));
+            let sk_p = next_idx(&param_values);
+            param_values.push(rusqlite::types::Value::Text(sk.to_string()));
+            sql.push_str(&format!(
+                " AND ((m.bot_id = ?{bot_p} AND m.scope_key IS NULL) OR (m.scope_key = ?{sk_p} AND m.bot_id IN (SELECT id FROM terminal_bots WHERE user_id = ?{owner_p} AND archived_at IS NULL AND space_id = ?{space_p})))"
+            ));
         }
     }
 
@@ -557,7 +613,13 @@ pub fn detect_scope_leak(
 ) -> Option<String> {
     let combined = nfkc_lowercase(&format!("{topic}\n{text}"));
     let mut needles: Vec<String> = Vec::new();
-    let slug = scope_key.strip_prefix("c:").unwrap_or(scope_key);
+    let slug = if scope_key.len() >= 9 && scope_key[..9].eq_ignore_ascii_case("customer:") {
+        &scope_key[9..]
+    } else if scope_key.len() >= 2 && scope_key[..2].eq_ignore_ascii_case("c:") {
+        &scope_key[2..]
+    } else {
+        scope_key
+    };
     for raw in std::iter::once(label)
         .chain(aliases.iter().map(String::as_str))
         .chain(std::iter::once(slug))

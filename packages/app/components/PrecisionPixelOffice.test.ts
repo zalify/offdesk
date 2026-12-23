@@ -147,6 +147,7 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     expect(html).toContain('data-testid="pixel-office-space-all"');
     expect(html).toContain('data-testid="pixel-office-space-space-odk"');
     expect(html).toContain('data-testid="pixel-office-space-space-zalify"');
+    expect(html).toContain('data-testid="pixel-office-ops-toggle"');
     expect(html).toContain('data-testid="agents-workbench-roster"');
     expect(html).toContain('data-testid="agents-workbench-divider"');
     expect(html).toContain('data-testid="agents-workbench-detail"');
@@ -172,6 +173,7 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     );
 
     expect(html).toContain('data-testid="pixel-office-roster-bot-pm"');
+    expect(html).toContain('data-testid="pixel-office-ops-toggle"');
     expect(html).not.toContain('data-testid="agents-workbench-detail"');
   });
 

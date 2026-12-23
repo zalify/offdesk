@@ -639,6 +639,12 @@ impl HeadlessActor {
 
     fn redact(&self, mut text: String) -> String {
         for (name, secret) in &self.env_vars {
+            if matches!(
+                name.as_str(),
+                "OFFDESK_SANDBOX_API_URL" | "OFFDESK_SANDBOX_CUSTOMER_ID"
+            ) {
+                continue;
+            }
             if secret.len() >= 8 && text.contains(secret.as_str()) {
                 text = text.replace(secret.as_str(), &format!("[REDACTED:{name}]"));
             }

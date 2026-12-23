@@ -96,6 +96,13 @@ export interface MemoryScopeOption {
   count: number;
 }
 
+export function stripMemoryScopePrefix(scopeKey: string): string {
+  const trimmed = scopeKey.trim();
+  if (/^customer:/i.test(trimmed)) return trimmed.slice(9);
+  if (/^c:/i.test(trimmed)) return trimmed.slice(2);
+  return trimmed;
+}
+
 export function buildMemoryScopeOptions(
   scopes: readonly BotMemoryScope[],
   activeMemories: readonly MemoryRow[],
@@ -113,7 +120,7 @@ export function buildMemoryScopeOptions(
     if (!key) continue;
     byKey.set(key, {
       scopeKey: key,
-      label: scope.label.trim() || key,
+      label: scope.label.trim() || stripMemoryScopePrefix(key),
       count: counts.get(key) ?? scope.memory_count ?? 0,
     });
   }
@@ -121,7 +128,7 @@ export function buildMemoryScopeOptions(
     if (!byKey.has(key)) {
       byKey.set(key, {
         scopeKey: key,
-        label: key.startsWith("c:") ? key.slice(2) : key,
+        label: stripMemoryScopePrefix(key),
         count,
       });
     }
@@ -363,9 +370,7 @@ export function PrecisionAgentDossierPanel({
       scopeLabel:
         fromAgent.scopeLabel ??
         scopeLabelByKey.get(fromAgent.scopeKey) ??
-        (fromAgent.scopeKey.startsWith("c:")
-          ? fromAgent.scopeKey.slice(2)
-          : fromAgent.scopeKey),
+        stripMemoryScopePrefix(fromAgent.scopeKey),
     };
   }, [agent.sessionScopes, boundScopeOverrides, scopeLabelByKey, targetTerminalId]);
 
@@ -977,9 +982,12 @@ export function PrecisionAgentDossierPanel({
             ) : (
               displayedMemories.map((mem) => {
                 const scopeKey = mem.scope_key?.trim() || null;
+                const isCustomerScope = Boolean(
+                  scopeKey && /^customer:/i.test(scopeKey),
+                );
                 const scopeBadgeLabel = scopeKey
                   ? scopeLabelByKey.get(scopeKey) ??
-                    (scopeKey.startsWith("c:") ? scopeKey.slice(2) : scopeKey)
+                    stripMemoryScopePrefix(scopeKey)
                   : isZh
                     ? "通用"
                     : "Global";
@@ -1004,6 +1012,15 @@ export function PrecisionAgentDossierPanel({
                         >
                           {scopeBadgeLabel}
                         </Badge>
+                        {isCustomerScope ? (
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            data-testid="memory-customer-scope-badge"
+                          >
+                            {isZh ? "客户记忆" : "Customer"}
+                          </Badge>
+                        ) : null}
                         {isExtracted ? (
                           <Badge
                             variant="warning"

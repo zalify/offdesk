@@ -457,6 +457,8 @@ pub struct MachineManager {
     event_tx: broadcast::Sender<EventEnvelope>,
     /// Live per-session agent event/status broadcast for SSE listeners (embed chat).
     agent_session_event_tx: broadcast::Sender<AgentSessionLiveEvent>,
+    /// Broadcast channel waking up waiting embed consult requests with `consultation_id`.
+    embed_consult_reply_tx: broadcast::Sender<String>,
     /// Pending `EmbedKitikAuthStatus` / `EmbedKitikAuthStart` RPCs keyed by `request_id`.
     pending_embed_kitik_auth: Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<EmbedKitikAuthReply>>>>,
     event_history: Arc<std::sync::Mutex<VecDeque<EventEnvelope>>>,
@@ -574,6 +576,7 @@ impl MachineManager {
 
         let (event_tx, _) = broadcast::channel(256);
         let (agent_session_event_tx, _) = broadcast::channel(512);
+        let (embed_consult_reply_tx, _) = broadcast::channel(128);
         Self {
             machines: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -587,6 +590,7 @@ impl MachineManager {
             agent_browser_activity: Arc::new(std::sync::Mutex::new(HashMap::new())),
             event_tx,
             agent_session_event_tx,
+            embed_consult_reply_tx,
             pending_embed_kitik_auth: Arc::new(std::sync::Mutex::new(HashMap::new())),
             event_history: Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
                 EVENT_HISTORY_LIMIT,
@@ -632,6 +636,16 @@ impl MachineManager {
     /// Subscribe to live agent session events & status updates (for SSE streams).
     pub fn subscribe_agent_session_events(&self) -> broadcast::Receiver<AgentSessionLiveEvent> {
         self.agent_session_event_tx.subscribe()
+    }
+
+    /// Subscribe to embed consultation reply notifications (carries `consultation_id`).
+    pub fn subscribe_embed_consult_replies(&self) -> broadcast::Receiver<String> {
+        self.embed_consult_reply_tx.subscribe()
+    }
+
+    /// Wake waiting embed consultation callers when a target Bot replies.
+    pub fn notify_embed_consult_replied(&self, consult_id: &str) {
+        let _ = self.embed_consult_reply_tx.send(consult_id.to_string());
     }
 
     /// Broadcast a status change to live agent session SSE subscribers.
