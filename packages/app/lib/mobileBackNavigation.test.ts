@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vitest";
+import {
+  EXIT_CONFIRM_WINDOW_MS,
+  decideMobileBackAction,
+  hasRegisteredMobileBackHandler,
+  invokeTopMobileBackHandler,
+  recordNavHistoryTransition,
+  registerMobileBackHandler,
+  type MobileBackSnapshot,
+} from "./mobileBackNavigation";
+
+function baseSnapshot(
+  overrides: Partial<MobileBackSnapshot> = {},
+): MobileBackSnapshot {
+  return {
+    openShellModal: null,
+    hasOpenChildOverlay: false,
+    hasSubViewHandler: false,
+    drawerOpen: false,
+    stageOpen: false,
+    activeNav: "chat",
+    botChatOpen: false,
+    agentWorkspaceOpen: false,
+    navHistory: [],
+    homeNav: "chat",
+    lastRootBackAtMs: null,
+    nowMs: 10_000,
+    ...overrides,
+  };
+}
+
+describe("decideMobileBackAction", () => {
+  it("enforces strict top-down overlay priority", () => {
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          openShellModal: "delete_confirm",
+          hasOpenChildOverlay: true,
+          hasSubViewHandler: true,
+          drawerOpen: true,
+          stageOpen: true,
+          activeNav: "bots",
+          botChatOpen: true,
+        }),
+      ),
+    ).toEqual({ type: "close_shell_modal", modal: "delete_confirm" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          hasOpenChildOverlay: true,
+          hasSubViewHandler: true,
+          drawerOpen: true,
+          stageOpen: true,
+        }),
+      ),
+    ).toEqual({ type: "close_child_overlay" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          hasSubViewHandler: true,
+          drawerOpen: true,
+          stageOpen: true,
+        }),
+      ),
+    ).toEqual({ type: "run_subview_handler" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          drawerOpen: true,
+          stageOpen: true,
+          activeNav: "bots",
+          botChatOpen: true,
+        }),
+      ),
+    ).toEqual({ type: "close_drawer" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          stageOpen: true,
+          activeNav: "bots",
+          botChatOpen: true,
+        }),
+      ),
+    ).toEqual({ type: "close_stage" });
+  });
+
+  it("exits Agent chat/workspace back to Agents list before changing tabs", () => {
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          activeNav: "bots",
+          botChatOpen: true,
+          navHistory: ["chat"],
+        }),
+      ),
+    ).toEqual({ type: "exit_bot_chat" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          activeNav: "bots",
+          agentWorkspaceOpen: true,
+          navHistory: ["chat"],
+        }),
+      ),
+    ).toEqual({ type: "exit_bot_chat" });
+  });
+
+  it("pops tab history before falling back to home tab", () => {
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          activeNav: "settings",
+          navHistory: ["chat", "bots"],
+        }),
+      ),
+    ).toEqual({ type: "pop_nav_history", targetNav: "bots" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          activeNav: "tasks",
+          navHistory: [],
+        }),
+      ),
+    ).toEqual({ type: "go_home_nav", targetNav: "chat" });
+  });
+
+  it("requires double-back within window at root before exiting", () => {
+    expect(decideMobileBackAction(baseSnapshot())).toEqual({
+      type: "warn_exit",
+    });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          lastRootBackAtMs: 10_000,
+          nowMs: 10_000 + EXIT_CONFIRM_WINDOW_MS - 1,
+        }),
+      ),
+    ).toEqual({ type: "allow_exit" });
+
+    expect(
+      decideMobileBackAction(
+        baseSnapshot({
+          lastRootBackAtMs: 10_000,
+          nowMs: 10_000 + EXIT_CONFIRM_WINDOW_MS + 1,
+        }),
+      ),
+    ).toEqual({ type: "warn_exit" });
+  });
+});
+
+describe("recordNavHistoryTransition", () => {
+  it("records transitions without duplicates and stays bounded", () => {
+    let h: ReturnType<typeof recordNavHistoryTransition> = [];
+    h = recordNavHistoryTransition(h, "chat", "bots");
+    expect(h).toEqual(["chat"]);
+    h = recordNavHistoryTransition(h, "bots", "tasks");
+    expect(h).toEqual(["chat", "bots"]);
+    // Revisiting an earlier tab removes duplicates so Back never loops.
+    h = recordNavHistoryTransition(h, "tasks", "chat");
+    expect(h).toEqual(["bots", "tasks"]);
+    // No-op when staying on the same tab.
+    expect(recordNavHistoryTransition(h, "chat", "chat")).toEqual([
+      "bots",
+      "tasks",
+    ]);
+  });
+});
+
+describe("sub-view back handler LIFO stack", () => {
+  it("invokes the most recently registered handler and cleans up on release", () => {
+    const calls: string[] = [];
+    expect(hasRegisteredMobileBackHandler()).toBe(false);
+
+    const releaseOuter = registerMobileBackHandler(() => calls.push("outer"));
+    const releaseInner = registerMobileBackHandler(() => calls.push("inner"));
+
+    expect(hasRegisteredMobileBackHandler()).toBe(true);
+    expect(invokeTopMobileBackHandler()).toBe(true);
+    expect(calls).toEqual(["inner"]);
+
+    releaseInner();
+    expect(invokeTopMobileBackHandler()).toBe(true);
+    expect(calls).toEqual(["inner", "outer"]);
+
+    releaseOuter();
+    expect(hasRegisteredMobileBackHandler()).toBe(false);
+    expect(invokeTopMobileBackHandler()).toBe(false);
+  });
+});

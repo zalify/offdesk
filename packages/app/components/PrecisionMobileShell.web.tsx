@@ -88,6 +88,10 @@ import {
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
 import {
+  useMobileBackNavigation,
+  type MobileShellModalKind,
+} from "@/lib/mobileBackNavigation";
+import {
   formatThreadActivityAge,
   resolveStableActiveThread,
   resolveThreadAgent,
@@ -858,6 +862,83 @@ export function PrecisionMobileShell({
     { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
     { id: "files", label: isZh ? "电脑" : "Computer", icon: Monitor },
   ];
+
+  // Unified Android/mobile Back button & edge-swipe priority stack.
+  const openShellModal: MobileShellModalKind | null = editOrgOpen
+    ? "edit_org"
+    : editingSpaceId !== null
+      ? "edit_space"
+      : deleteConfirmThread !== null
+        ? "delete_confirm"
+        : threadActionTarget !== null
+          ? "thread_action"
+          : drawerSpaceSwitcherOpen
+            ? "drawer_space_switcher"
+            : null;
+
+  const handleCloseShellModal = useCallback((modal: MobileShellModalKind) => {
+    switch (modal) {
+      case "edit_org":
+        setEditOrgOpen(false);
+        break;
+      case "edit_space":
+        setEditingSpaceId(null);
+        break;
+      case "delete_confirm":
+        setDeleteConfirmThread(null);
+        break;
+      case "thread_action":
+        setThreadActionTarget(null);
+        break;
+      case "drawer_space_switcher":
+        setDrawerSpaceSwitcherOpen(false);
+        break;
+    }
+  }, []);
+
+  const { exitHintVisible } = useMobileBackNavigation({
+    openShellModal,
+    onCloseShellModal: handleCloseShellModal,
+    drawerOpen,
+    onCloseDrawer: () => setDrawerOpen(false),
+    stageOpen: isFoldable ? foldableStageOpen : stageSheetOpen,
+    onCloseStage: () => {
+      if (isFoldable) {
+        setFoldableStageOpen(false);
+      } else {
+        setStageSheetOpen(false);
+      }
+    },
+    activeNav,
+    onSelectNav: handleSelectNav,
+    botChatOpen,
+    agentWorkspaceOpen,
+    onExitBotChat: () => {
+      setBotChatOpen(false);
+      setAgentWorkspaceOpen(false);
+    },
+    homeNav: "chat",
+  });
+
+  const exitHintToast = exitHintVisible ? (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="precision-mobile-exit-hint"
+      className={cn(
+        "pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4",
+        isFoldable
+          ? "bottom-6"
+          : nativeSafeAreaHandled
+            ? "bottom-20"
+            : "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]",
+      )}
+    >
+      <div className="rounded-full border border-border-outline bg-popover/95 px-4 py-2 text-xs font-medium text-foreground shadow-lg backdrop-blur-md">
+        {isZh ? "再按一次返回退出 Offdesk" : "Press back again to exit Offdesk"}
+      </div>
+    </div>
+  ) : null;
 
   // Slide-over drawer backed by official Coss UI Sheet (native slide motion + Esc + backdrop blur)
   const drawerOverlay = (
@@ -2320,6 +2401,7 @@ export function PrecisionMobileShell({
         </main>
 
         {drawerOverlay}
+        {exitHintToast}
       </div>
     );
   }
@@ -2794,6 +2876,7 @@ export function PrecisionMobileShell({
       </Sheet>
 
       {drawerOverlay}
+      {exitHintToast}
     </div>
   );
 }
