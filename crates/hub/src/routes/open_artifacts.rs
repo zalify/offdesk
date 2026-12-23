@@ -176,24 +176,41 @@ struct ListQuery {
     include_archived: bool,
 }
 
+async fn run_db<T, F>(pool: &crate::db::DbPool, f: F) -> Result<T, StatusCode>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, StatusCode> + Send + 'static,
+{
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
 async fn list_artifacts(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Value>, StatusCode> {
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let items = open_artifacts::list(
-        &conn,
-        &auth.user_id,
-        &ListFilter {
-            space_id: q.space_id.as_deref(),
-            artifact_type: q.artifact_type.as_deref(),
-            terminal_id: q.terminal_id.as_deref(),
-            bot_id: q.bot_id.as_deref(),
-            include_archived: q.include_archived,
-        },
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let items = run_db(&state.db, move |conn| {
+        open_artifacts::list(
+            conn,
+            &user_id,
+            &ListFilter {
+                space_id: q.space_id.as_deref(),
+                artifact_type: q.artifact_type.as_deref(),
+                terminal_id: q.terminal_id.as_deref(),
+                bot_id: q.bot_id.as_deref(),
+                include_archived: q.include_archived,
+            },
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     Ok(Json(json!({ "artifacts": items })))
 }
 
@@ -220,51 +237,58 @@ async fn create_artifact(
             Json(json!({ "error": format!("Unsupported artifact_type '{}'", req.artifact_type) })),
         ));
     }
-    let conn = state.db.get().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Database unavailable" })),
-        )
-    })?;
+    let pool = state.db.clone();
+    let user_id = auth.user_id;
     let initial: Option<BTreeMap<String, Vec<u8>>> = req.files.map(|m| {
         m.into_iter()
             .map(|(k, v)| (k, v.into_bytes()))
             .collect()
     });
-    let row = open_artifacts::create(
-        &conn,
-        &auth.user_id,
-        &req.artifact_type,
-        &req.title,
-        req.space_id.as_deref(),
-        req.terminal_id.as_deref(),
-        req.bot_id.as_deref(),
-        initial.as_ref(),
-    )
-    .map_err(|e| {
+    let row = tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Database unavailable" })),
+            )
+        })?;
+        open_artifacts::create(
+            &conn,
+            &user_id,
+            &req.artifact_type,
+            &req.title,
+            req.space_id.as_deref(),
+            req.terminal_id.as_deref(),
+            req.bot_id.as_deref(),
+            initial.as_ref(),
+        )
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })
+    })
+    .await
+    .map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
+            Json(json!({ "error": "Database task failed" })),
         )
-    })?;
+    })??;
     Ok((StatusCode::CREATED, Json(json!({ "artifact": row }))))
 }
 
-fn require_artifact(
-    state: &AppState,
+fn require_artifact_conn(
+    conn: &rusqlite::Connection,
     user_id: &str,
     id: &str,
 ) -> Result<OpenArtifactRow, StatusCode> {
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    open_artifacts::get_for_user(&conn, user_id, id)
+    open_artifacts::get_for_user(conn, user_id, id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)
 }
 
-fn user_display_name(state: &AppState, user_id: &str) -> String {
-    let Ok(conn) = state.db.get() else {
-        return "Owner".to_string();
-    };
+fn user_display_name_conn(conn: &rusqlite::Connection, user_id: &str) -> String {
     conn.query_row(
         "SELECT display_name FROM users WHERE id = ?1",
         [user_id],
@@ -280,9 +304,14 @@ async fn get_artifact(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    let row = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let files = open_artifacts::list_files(&conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let (row, files) = run_db(&state.db, move |conn| {
+        let row = require_artifact_conn(conn, &user_id, &id)?;
+        let files =
+            open_artifacts::list_files(conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok((row, files))
+    })
+    .await?;
     Ok(Json(json!({ "artifact": row, "files": files })))
 }
 
@@ -304,19 +333,22 @@ async fn patch_artifact(
     Path(id): Path<String>,
     Json(req): Json<PatchRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let updated = open_artifacts::update_meta(
-        &conn,
-        &auth.user_id,
-        &id,
-        req.title.as_deref(),
-        req.space_id.as_ref().map(|o| o.as_deref()),
-        req.terminal_id.as_ref().map(|o| o.as_deref()),
-        req.bot_id.as_ref().map(|o| o.as_deref()),
-        req.archived,
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let user_id = auth.user_id;
+    let updated = run_db(&state.db, move |conn| {
+        open_artifacts::update_meta(
+            conn,
+            &user_id,
+            &id,
+            req.title.as_deref(),
+            req.space_id.as_ref().map(|o| o.as_deref()),
+            req.terminal_id.as_ref().map(|o| o.as_deref()),
+            req.bot_id.as_ref().map(|o| o.as_deref()),
+            req.archived,
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)
+    })
+    .await?;
     Ok(Json(json!({ "artifact": updated })))
 }
 
@@ -325,9 +357,11 @@ async fn delete_artifact(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let deleted = open_artifacts::delete(&conn, &auth.user_id, &id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let deleted = run_db(&state.db, move |conn| {
+        open_artifacts::delete(conn, &user_id, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     if !deleted {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -339,13 +373,19 @@ async fn issue_frame_token(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    let row = require_artifact(&state, &auth.user_id, &id)?;
-    let token = sign_frame_token(&state.jwt_secret, &auth.user_id, &row.id)?;
-    let display_name = user_display_name(&state, &auth.user_id);
+    let user_id = auth.user_id;
+    let uid_for_db = user_id.clone();
+    let (row, display_name) = run_db(&state.db, move |conn| {
+        let row = require_artifact_conn(conn, &uid_for_db, &id)?;
+        let display_name = user_display_name_conn(conn, &uid_for_db);
+        Ok((row, display_name))
+    })
+    .await?;
+    let token = sign_frame_token(&state.jwt_secret, &user_id, &row.id)?;
     Ok(Json(json!({
         "token": token,
         "artifact": row,
-        "actor": { "id": auth.user_id, "name": display_name },
+        "actor": { "id": user_id, "name": display_name },
         "editor_url": format!("/oa/{}/{}/", row.artifact_type, row.id)
     })))
 }
@@ -355,9 +395,12 @@ async fn list_files(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let files = open_artifacts::list_files(&conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let files = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::list_files(conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     Ok(Json(json!({ "files": files })))
 }
 
@@ -372,14 +415,17 @@ async fn read_file(
     Path(id): Path<String>,
     Query(q): Query<FilePathQuery>,
 ) -> Result<Response, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some((bytes, hash)) =
-        open_artifacts::read_file(&conn, &id, &q.path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        return Err(StatusCode::NOT_FOUND);
-    };
-    let mime = guess_mime(&q.path);
+    let user_id = auth.user_id;
+    let path = q.path;
+    let path_for_db = path.clone();
+    let (bytes, hash) = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::read_file(conn, &id, &path_for_db)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)
+    })
+    .await?;
+    let mime = guess_mime(&path);
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -401,16 +447,19 @@ async fn write_file(
     Query(q): Query<FilePathQuery>,
     body: Bytes,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
     let Some(norm) = normalize_rel_path(&q.path) else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some(hash) = open_artifacts::write_file(&conn, &id, &norm, &body)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        return Err(StatusCode::BAD_REQUEST);
-    };
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let norm_for_db = norm.clone();
+    let hash = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        open_artifacts::write_file(conn, &id_for_db, &norm_for_db, &body)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::BAD_REQUEST)
+    })
+    .await?;
     broadcast_artifact_event(&id, "files", json!({ "changed": [norm] }));
     Ok(Json(json!({ "path": norm, "hash": hash })))
 }
@@ -421,13 +470,18 @@ async fn delete_file(
     Path(id): Path<String>,
     Query(q): Query<FilePathQuery>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
     let Some(norm) = normalize_rel_path(&q.path) else {
         return Err(StatusCode::BAD_REQUEST);
     };
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let deleted = open_artifacts::delete_file(&conn, &id, &norm)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let norm_for_db = norm.clone();
+    let deleted = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        open_artifacts::delete_file(conn, &id_for_db, &norm_for_db)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     if deleted {
         broadcast_artifact_event(&id, "files", json!({ "changed": [norm] }));
     }
@@ -456,28 +510,35 @@ async fn publish_files(
     Path(id): Path<String>,
     Json(req): Json<PublishRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let actor = user_display_name(&state, &auth.user_id);
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let record_history = req.record_history;
     let writes: BTreeMap<String, Vec<u8>> = req
         .writes
         .into_iter()
         .map(|(k, v)| (k, v.into_bytes()))
         .collect();
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let hashes = open_artifacts::publish_batch(
-        &conn,
-        &id,
-        &writes,
-        &req.deletes,
-        &actor,
-        req.note.as_deref(),
-        req.record_history,
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let deletes = req.deletes;
+    let note = req.note;
+    let hashes = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let actor = user_display_name_conn(conn, &user_id);
+        open_artifacts::publish_batch(
+            conn,
+            &id_for_db,
+            &writes,
+            &deletes,
+            &actor,
+            note.as_deref(),
+            record_history,
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     let changed: Vec<String> = hashes.keys().cloned().collect();
     if !changed.is_empty() {
         broadcast_artifact_event(&id, "files", json!({ "changed": changed }));
-        if req.record_history {
+        if record_history {
             broadcast_artifact_event(&id, "history", json!({ "changed": true }));
         }
     }
@@ -510,21 +571,26 @@ async fn upload_blob(
     body: Bytes,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = resolve_artifact_user(&state, auth, q.oa_t.as_deref(), &id)?;
-    let _ = require_artifact(&state, &user_id, &id)?;
-    if body.is_empty() || body.len() > 25 * 1024 * 1024 {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
+    let body_len = body.len();
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let blob_id = open_artifacts::put_blob(&conn, &id, mime, &body)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let mime_for_db = mime.clone();
+    let blob_id = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        if body.is_empty() || body.len() > 25 * 1024 * 1024 {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        open_artifacts::put_blob(conn, &id, &mime_for_db, &body)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     Ok(Json(json!({
         "id": blob_id,
         "url": format!("./_blob/{blob_id}"),
-        "size": body.len(),
+        "size": body_len,
         "mime": mime
     })))
 }
@@ -534,13 +600,14 @@ async fn get_blob(
     auth: AuthUser,
     Path((id, blob_id)): Path<(String, String)>,
 ) -> Result<Response, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some((mime, data)) = open_artifacts::get_blob(&conn, &id, &blob_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        return Err(StatusCode::NOT_FOUND);
-    };
+    let user_id = auth.user_id;
+    let (mime, data) = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::get_blob(conn, &id, &blob_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)
+    })
+    .await?;
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -564,11 +631,16 @@ async fn db_get_handler(
     Path(id): Path<String>,
     Json(req): Json<DbGetRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let data = open_artifacts::db_get(&conn, &id, &req.path)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(json!({ "path": req.path, "data": data })))
+    let user_id = auth.user_id;
+    let path = req.path;
+    let path_for_db = path.clone();
+    let data = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::db_get(conn, &id, &path_for_db)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
+    Ok(Json(json!({ "path": path, "data": data })))
 }
 
 #[derive(Deserialize, Default)]
@@ -582,10 +654,14 @@ async fn db_list_handler(
     Path(id): Path<String>,
     Json(req): Json<DbListRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let entries = open_artifacts::db_list(&conn, &id, req.prefix.as_deref())
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let prefix = req.prefix;
+    let entries = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::db_list(conn, &id, prefix.as_deref())
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     let docs: Vec<Value> = entries
         .into_iter()
         .map(|(path, data)| json!({ "path": path, "data": data }))
@@ -604,10 +680,15 @@ async fn db_write_handler(
     Path(id): Path<String>,
     Json(req): Json<DbWriteRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let changed = open_artifacts::db_write(&conn, &id, &req.writes)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let writes = req.writes;
+    let changed = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        open_artifacts::db_write(conn, &id_for_db, &writes)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     if !changed.is_empty() {
         broadcast_artifact_event(&id, "db", json!({ "paths": changed }));
     }
@@ -619,10 +700,12 @@ async fn list_comments(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let threads = open_artifacts::list_comments(&conn, &id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let threads = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::list_comments(conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     Ok(Json(json!({ "threads": threads })))
 }
 
@@ -639,12 +722,24 @@ async fn create_comment(
     Path(id): Path<String>,
     Json(req): Json<CreateCommentRequest>,
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let name = user_display_name(&state, &auth.user_id);
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let thread = open_artifacts::create_comment(&conn, &id, &req.anchor, &auth.user_id, &name, &req.text)
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let (thread, threads) = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let name = user_display_name_conn(conn, &user_id);
+        let thread = open_artifacts::create_comment(
+            conn,
+            &id_for_db,
+            &req.anchor,
+            &user_id,
+            &name,
+            &req.text,
+        )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+        let threads = open_artifacts::list_comments(conn, &id_for_db).unwrap_or_default();
+        Ok((thread, threads))
+    })
+    .await?;
     broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
     Ok((StatusCode::CREATED, Json(json!({ "thread": thread }))))
 }
@@ -660,13 +755,25 @@ async fn reply_comment(
     Path((id, cid)): Path<(String, String)>,
     Json(req): Json<ReplyCommentRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let name = user_display_name(&state, &auth.user_id);
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let thread = open_artifacts::reply_comment(&conn, &id, &cid, &auth.user_id, &name, &req.text)
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let (thread, threads) = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let name = user_display_name_conn(conn, &user_id);
+        let thread = open_artifacts::reply_comment(
+            conn,
+            &id_for_db,
+            &cid,
+            &user_id,
+            &name,
+            &req.text,
+        )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+        let threads = open_artifacts::list_comments(conn, &id_for_db).unwrap_or_default();
+        Ok((thread, threads))
+    })
+    .await?;
     broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
     Ok(Json(json!({ "thread": thread })))
 }
@@ -685,23 +792,28 @@ async fn update_comment(
     Path((id, cid)): Path<(String, String)>,
     Json(req): Json<UpdateCommentRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let edit_msg = match (req.message_id.as_deref(), req.text.as_deref()) {
-        (Some(mid), Some(txt)) => Some((mid, txt)),
-        _ => None,
-    };
-    let thread = open_artifacts::update_comment(
-        &conn,
-        &id,
-        &cid,
-        req.resolved,
-        req.anchor.as_ref(),
-        edit_msg,
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::NOT_FOUND)?;
-    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let (thread, threads) = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let edit_msg = match (req.message_id.as_deref(), req.text.as_deref()) {
+            (Some(mid), Some(txt)) => Some((mid, txt)),
+            _ => None,
+        };
+        let thread = open_artifacts::update_comment(
+            conn,
+            &id_for_db,
+            &cid,
+            req.resolved,
+            req.anchor.as_ref(),
+            edit_msg,
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+        let threads = open_artifacts::list_comments(conn, &id_for_db).unwrap_or_default();
+        Ok((thread, threads))
+    })
+    .await?;
     broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
     Ok(Json(json!({ "thread": thread })))
 }
@@ -711,14 +823,18 @@ async fn delete_comment(
     auth: AuthUser,
     Path((id, cid)): Path<(String, String)>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let deleted = open_artifacts::delete_comment(&conn, &id, &cid)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !deleted {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let threads = open_artifacts::list_comments(&conn, &id).unwrap_or_default();
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let threads = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let deleted = open_artifacts::delete_comment(conn, &id_for_db, &cid)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !deleted {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        Ok(open_artifacts::list_comments(conn, &id_for_db).unwrap_or_default())
+    })
+    .await?;
     broadcast_artifact_event(&id, "comments", json!({ "threads": threads }));
     Ok(Json(json!({ "ok": true })))
 }
@@ -736,9 +852,11 @@ async fn send_to_agent(
     Path(id): Path<String>,
     Json(req): Json<SendToAgentRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let row = require_artifact(&state, &auth.user_id, &id).map_err(|s| {
-        (s, Json(json!({ "error": "Artifact not found" })))
-    })?;
+    let user_id = auth.user_id;
+    let uid_for_db = user_id.clone();
+    let row = run_db(&state.db, move |conn| require_artifact_conn(conn, &uid_for_db, &id))
+        .await
+        .map_err(|s| (s, Json(json!({ "error": "Artifact not found" }))))?;
     let target_terminal = req
         .terminal_id
         .as_deref()
@@ -769,7 +887,7 @@ async fn send_to_agent(
     state
         .manager
         .send_terminal_keys(
-            &auth.user_id,
+            &user_id,
             target_terminal,
             vec![AgentKey::Text(safe_line), AgentKey::Enter],
             req.device_id.as_deref(),
@@ -789,10 +907,12 @@ async fn list_history(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let entries = open_artifacts::list_history(&conn, &id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let entries = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::list_history(conn, &id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     Ok(Json(json!({ "entries": entries })))
 }
 
@@ -801,11 +921,14 @@ async fn get_history_rev(
     auth: AuthUser,
     Path((id, rev)): Path<(String, i64)>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let files = open_artifacts::get_history_files(&conn, &id, rev)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let user_id = auth.user_id;
+    let files = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id)?;
+        open_artifacts::get_history_files(conn, &id, rev)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)
+    })
+    .await?;
     Ok(Json(json!({ "rev": rev, "files": files })))
 }
 
@@ -814,11 +937,15 @@ async fn restore_history_rev(
     auth: AuthUser,
     Path((id, rev)): Path<(String, i64)>,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
-    let actor = user_display_name(&state, &auth.user_id);
-    let conn = state.db.get().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let ok = open_artifacts::restore_history_rev(&conn, &id, rev, &actor)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = auth.user_id;
+    let id_for_db = id.clone();
+    let ok = run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        let actor = user_display_name_conn(conn, &user_id);
+        open_artifacts::restore_history_rev(conn, &id_for_db, rev, &actor)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })
+    .await?;
     if !ok {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -833,7 +960,12 @@ async fn events_sse(
     Query(q): Query<FrameQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
     let user_id = resolve_artifact_user(&state, auth, q.oa_t.as_deref(), &id)?;
-    let _ = require_artifact(&state, &user_id, &id)?;
+    let id_for_db = id.clone();
+    run_db(&state.db, move |conn| {
+        let _ = require_artifact_conn(conn, &user_id, &id_for_db)?;
+        Ok(())
+    })
+    .await?;
     let rx = subscribe_artifact(&id);
     let initial = futures::stream::once(async { Ok(Event::default().event("ready").data("{}")) });
     let updates = futures::stream::unfold(rx, |mut rx| async move {
@@ -993,23 +1125,32 @@ async fn serve_oa_index(
         let Some((uid, _)) = &auth_info else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let Ok(conn) = st.hub.db.get() else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        let Ok(Some(row)) = open_artifacts::get_for_user(&conn, uid, &id) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if row.artifact_type != "page" {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        match open_artifacts::read_file(&conn, &id, "project/index.html") {
-            Ok(Some((bytes, _))) => (
+        let uid = uid.clone();
+        let id_for_db = id.clone();
+        let page_res = run_db(&st.hub.db, move |conn| {
+            let Some(row) = open_artifacts::get_for_user(conn, &uid, &id_for_db)
+                .ok()
+                .flatten()
+            else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            if row.artifact_type != "page" {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            match open_artifacts::read_file(conn, &id_for_db, "project/index.html") {
+                Ok(Some((bytes, _))) => Ok(bytes),
+                _ => Err(StatusCode::NOT_FOUND),
+            }
+        })
+        .await;
+        match page_res {
+            Ok(bytes) => (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
                 bytes,
             )
                 .into_response(),
-            _ => StatusCode::NOT_FOUND.into_response(),
+            Err(status) => status.into_response(),
         }
     } else {
         let index_path = st.assets_dir.join("editors").join(&artifact_type).join("index.html");
@@ -1048,14 +1189,23 @@ async fn serve_oa_subpath(
         let Some((uid, _)) = check_frame_auth(&st, &headers, &q, &id) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let Ok(conn) = st.hub.db.get() else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        if open_artifacts::get_for_user(&conn, &uid, &id).ok().flatten().is_none() {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        return match open_artifacts::get_blob(&conn, &id, blob_id) {
-            Ok(Some((mime, data))) => (
+        let blob_id = blob_id.to_string();
+        let res = run_db(&st.hub.db, move |conn| {
+            if open_artifacts::get_for_user(conn, &uid, &id)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            match open_artifacts::get_blob(conn, &id, &blob_id) {
+                Ok(Some(blob)) => Ok(blob),
+                _ => Err(StatusCode::NOT_FOUND),
+            }
+        })
+        .await;
+        return match res {
+            Ok((mime, data)) => (
                 StatusCode::OK,
                 [
                     (
@@ -1071,7 +1221,7 @@ async fn serve_oa_subpath(
                 data,
             )
                 .into_response(),
-            _ => StatusCode::NOT_FOUND.into_response(),
+            Err(status) => status.into_response(),
         };
     }
 
@@ -1080,14 +1230,23 @@ async fn serve_oa_subpath(
         let Some((uid, _)) = check_frame_auth(&st, &headers, &q, &id) else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
-        let Ok(conn) = st.hub.db.get() else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        if open_artifacts::get_for_user(&conn, &uid, &id).ok().flatten().is_none() {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        return match open_artifacts::read_file(&conn, &id, &norm) {
-            Ok(Some((bytes, _))) => (
+        let norm_for_db = norm.clone();
+        let res = run_db(&st.hub.db, move |conn| {
+            if open_artifacts::get_for_user(conn, &uid, &id)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            match open_artifacts::read_file(conn, &id, &norm_for_db) {
+                Ok(Some((bytes, _))) => Ok(bytes),
+                _ => Err(StatusCode::NOT_FOUND),
+            }
+        })
+        .await;
+        return match res {
+            Ok(bytes) => (
                 StatusCode::OK,
                 [(
                     header::CONTENT_TYPE,
@@ -1097,7 +1256,7 @@ async fn serve_oa_subpath(
                 bytes,
             )
                 .into_response(),
-            _ => StatusCode::NOT_FOUND.into_response(),
+            Err(status) => status.into_response(),
         };
     }
 
