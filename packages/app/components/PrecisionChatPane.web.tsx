@@ -305,6 +305,69 @@ export function bottomWaitingRequest(
   return request;
 }
 
+export const INITIAL_VISIBLE_TURNS = 40;
+export const VISIBLE_TURNS_STEP = 60;
+const TAIL_NO_CONTENT_VISIBILITY_COUNT = 6;
+const AUTO_LOAD_EARLIER_SCROLL_TOP_PX = 120;
+
+export interface VisibleMessageWindow {
+  startIndex: number;
+  visibleCount: number;
+  hiddenCount: number;
+}
+
+/**
+ * Compute the trailing visible window slice for progressive message rendering.
+ * Always keeps the latest `visibleLimit` turns mounted while deferring older
+ * turns until the user scrolls near the top or clicks "Show earlier messages".
+ */
+export function computeVisibleMessageWindow(
+  totalCount: number,
+  visibleLimit: number,
+): VisibleMessageWindow {
+  const safeTotal = Math.max(0, Math.floor(totalCount));
+  const safeLimit = Math.max(0, Math.floor(visibleLimit));
+  if (safeTotal === 0 || safeLimit >= safeTotal) {
+    return {
+      startIndex: 0,
+      visibleCount: safeTotal,
+      hiddenCount: 0,
+    };
+  }
+  const startIndex = safeTotal - safeLimit;
+  return {
+    startIndex,
+    visibleCount: safeLimit,
+    hiddenCount: startIndex,
+  };
+}
+
+const OFF_TAIL_ROW_STYLE: React.CSSProperties = {
+  contentVisibility: "auto",
+  containIntrinsicSize: "auto 96px",
+};
+
+const WorkingElapsedBadge = React.memo(function WorkingElapsedBadge({
+  startedAtMs,
+}: {
+  startedAtMs: number;
+}) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [startedAtMs]);
+
+  const elapsedSec = Math.max(1, Math.floor((nowMs - startedAtMs) / 1000));
+  return (
+    <span className="shrink-0 font-mono text-[11.5px] text-foreground-muted">
+      {elapsedSec}s
+    </span>
+  );
+});
+
 function formatClock(ms?: number): string {
   if (!ms) return "";
   return new Date(ms).toLocaleTimeString([], {
@@ -342,6 +405,464 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
     />
   );
 });
+
+interface ToolGroupRowProps {
+  id: string;
+  tools: readonly TerminalTranscriptMessage[];
+  open: boolean;
+  isZh: boolean;
+  isTail: boolean;
+  onToggle: (id: string) => void;
+}
+
+function areToolGroupRowPropsEqual(
+  prev: ToolGroupRowProps,
+  next: ToolGroupRowProps,
+): boolean {
+  if (
+    prev.id !== next.id ||
+    prev.open !== next.open ||
+    prev.isZh !== next.isZh ||
+    prev.isTail !== next.isTail ||
+    prev.onToggle !== next.onToggle ||
+    prev.tools.length !== next.tools.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.tools.length; i++) {
+    const a = prev.tools[i];
+    const b = next.tools[i];
+    if (
+      a !== b &&
+      (a.id !== b.id || a.tool_name !== b.tool_name || a.text !== b.text)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const ToolGroupRow = React.memo(function ToolGroupRow({
+  id,
+  tools,
+  open,
+  isZh,
+  isTail,
+  onToggle,
+}: ToolGroupRowProps) {
+  const uniqueNames = useMemo(
+    () => Array.from(new Set(tools.map((tItem) => tItem.tool_name).filter(Boolean))),
+    [tools],
+  );
+  const handleToggle = useCallback(() => onToggle(id), [id, onToggle]);
+  return (
+    <div style={isTail ? undefined : OFF_TAIL_ROW_STYLE}>
+      <ChatEventDisclosure
+        open={open}
+        onToggle={handleToggle}
+        label={
+          isZh
+            ? `${tools.length} 次工具调用`
+            : `${tools.length} tool calls`
+        }
+        detail={
+          uniqueNames.length > 0 ? (
+            <span className="font-mono text-[11.5px]">
+              {uniqueNames.slice(0, 3).join(", ")}
+            </span>
+          ) : null
+        }
+      >
+        <div className="flex flex-col border-t border-border-outline bg-surface">
+          {tools.map((toolMsg) => {
+            const arg = cleanToolDisplayText(toolMsg.tool_name, toolMsg.text);
+            return (
+              <ChatEventRow
+                key={toolMsg.id}
+                mono
+                className="border-b border-border-outline last:border-b-0"
+                label={toolMsg.tool_name || undefined}
+                detail={arg}
+              />
+            );
+          })}
+        </div>
+      </ChatEventDisclosure>
+    </div>
+  );
+}, areToolGroupRowPropsEqual);
+
+interface TranscriptMessageRowProps {
+  msg: TerminalTranscriptMessage;
+  isZh: boolean;
+  machineId: string;
+  activeThreadCwd?: string;
+  knownDraftRefs: readonly KnownDraftRef[];
+  onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+  compactionOpen: boolean;
+  onToggleCompaction: (id: string) => void;
+  hasRecallHandler: boolean;
+  recallDisabled: boolean;
+  isRecalling: boolean;
+  onRecallMessage: (msg: TerminalTranscriptMessage) => void;
+  onOpenSentPreview: (paths: string[], index: number) => void;
+  answeredQuestions?: Record<string, string>;
+  answeredAt?: number;
+  deliveryError?: string | null;
+  questionResolved: boolean;
+  onSubmitQuestions: (
+    messageId: string,
+    questions: readonly TerminalTranscriptQuestion[],
+    answers: QuestionAnswerSelection[],
+  ) => Promise<void> | void;
+  hasNudgeQuestionConfirm: boolean;
+  onNudgeQuestionConfirm: () => Promise<void> | void;
+  isTail: boolean;
+}
+
+function areTranscriptMessageRowPropsEqual(
+  prev: TranscriptMessageRowProps,
+  next: TranscriptMessageRowProps,
+): boolean {
+  if (
+    prev.isZh !== next.isZh ||
+    prev.machineId !== next.machineId ||
+    prev.activeThreadCwd !== next.activeThreadCwd ||
+    prev.knownDraftRefs !== next.knownDraftRefs ||
+    prev.onProseClick !== next.onProseClick ||
+    prev.compactionOpen !== next.compactionOpen ||
+    prev.onToggleCompaction !== next.onToggleCompaction ||
+    prev.hasRecallHandler !== next.hasRecallHandler ||
+    prev.recallDisabled !== next.recallDisabled ||
+    prev.isRecalling !== next.isRecalling ||
+    prev.onRecallMessage !== next.onRecallMessage ||
+    prev.onOpenSentPreview !== next.onOpenSentPreview ||
+    prev.answeredQuestions !== next.answeredQuestions ||
+    prev.answeredAt !== next.answeredAt ||
+    prev.deliveryError !== next.deliveryError ||
+    prev.questionResolved !== next.questionResolved ||
+    prev.onSubmitQuestions !== next.onSubmitQuestions ||
+    prev.hasNudgeQuestionConfirm !== next.hasNudgeQuestionConfirm ||
+    prev.onNudgeQuestionConfirm !== next.onNudgeQuestionConfirm ||
+    prev.isTail !== next.isTail
+  ) {
+    return false;
+  }
+  if (prev.msg === next.msg) return true;
+  return (
+    prev.msg.id === next.msg.id &&
+    prev.msg.role === next.msg.role &&
+    prev.msg.text === next.msg.text &&
+    prev.msg.at_ms === next.msg.at_ms &&
+    prev.msg.tool_name === next.msg.tool_name &&
+    prev.msg.questions === next.msg.questions
+  );
+}
+
+const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
+  msg,
+  isZh,
+  machineId,
+  activeThreadCwd,
+  knownDraftRefs,
+  onProseClick,
+  compactionOpen,
+  onToggleCompaction,
+  hasRecallHandler,
+  recallDisabled,
+  isRecalling,
+  onRecallMessage,
+  onOpenSentPreview,
+  answeredQuestions,
+  answeredAt,
+  deliveryError,
+  questionResolved,
+  onSubmitQuestions,
+  hasNudgeQuestionConfirm,
+  onNudgeQuestionConfirm,
+  isTail,
+}: TranscriptMessageRowProps) {
+  const rowStyle = isTail ? undefined : OFF_TAIL_ROW_STYLE;
+  const timeStr = chatBubbleTimeLabel(msg.at_ms, isZh);
+  const timeTitle = chatBubbleFullTime(msg.at_ms, isZh);
+
+  if (msg.role === "user") {
+    if (isCompactionSummaryMessage(msg.text)) {
+      return (
+        <div style={rowStyle}>
+          <ChatEventDisclosure
+            data-testid="precision-compaction-card"
+            open={compactionOpen}
+            onToggle={() => onToggleCompaction(msg.id)}
+            label={isZh ? "上下文已压缩" : "Context compacted"}
+            detail={isZh ? "已续接前序对话" : "Continued from earlier session"}
+            time={timeStr || undefined}
+            timeTitle={timeTitle}
+          >
+            <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
+              {msg.text}
+            </div>
+          </ChatEventDisclosure>
+        </div>
+      );
+    }
+
+    const { text: cleanText, paths } = extractAllAttachments(msg.text);
+    const userImageMedia = machineId
+      ? paths
+          .filter((p) => isImageAttachmentPath(p))
+          .map((path) => ({
+            kind: "image" as const,
+            path,
+            machineId,
+          }))
+      : [];
+    const chipPaths = machineId
+      ? paths.filter((p) => !isImageAttachmentPath(p))
+      : paths;
+    const parsedAskDelivery = cleanText
+      ? parseBotAskDeliveryMessage(cleanText)
+      : null;
+    const canRecall =
+      hasRecallHandler &&
+      !msg.id.startsWith("optimistic-") &&
+      !parsedAskDelivery &&
+      Boolean(cleanText || paths.length > 0);
+
+    return (
+      <div className="flex flex-col items-end gap-1" style={rowStyle}>
+        {userImageMedia.length > 0 ? (
+          <div className="mb-1 flex max-w-[min(82%,600px)] justify-end">
+            <ChatFileMediaStrip
+              items={userImageMedia}
+              machineId={machineId}
+              cwd={activeThreadCwd}
+              isZh={isZh}
+              align="end"
+            />
+          </div>
+        ) : null}
+        {chipPaths.length > 0 ? (
+          <div className="mb-1 flex flex-wrap justify-end gap-1.5">
+            {chipPaths.map((p) => {
+              const index = paths.indexOf(p);
+              return (
+                <UnstyledAction
+                  key={p}
+                  className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary hover:bg-surface-hover hover:text-foreground"
+                  title={p}
+                  aria-label={
+                    isZh
+                      ? `查看附件 ${sentAttachmentName(p)}`
+                      : `View attachment ${sentAttachmentName(p)}`
+                  }
+                  data-testid="precision-sent-attachment"
+                  onClick={() => onOpenSentPreview(paths, index)}
+                >
+                  {isImageAttachmentPath(p) ? (
+                    <ImageIcon size={12} strokeWidth={1.8} />
+                  ) : (
+                    <Paperclip size={12} strokeWidth={1.8} />
+                  )}
+                  <span className="truncate">{sentAttachmentName(p)}</span>
+                </UnstyledAction>
+              );
+            })}
+          </div>
+        ) : null}
+        {parsedAskDelivery ? (
+          <div
+            className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground"
+            data-testid="precision-bot-ask-reply-bubble"
+          >
+            <div className="border-l-2 border-brand/50 pl-2 text-xs text-foreground-muted">
+              {parsedAskDelivery.kind === "skipped"
+                ? isZh
+                  ? `已跳过：${parsedAskDelivery.question}`
+                  : `Skipped: ${parsedAskDelivery.question}`
+                : isZh
+                  ? `已答复：${parsedAskDelivery.question}`
+                  : `Replied: ${parsedAskDelivery.question}`}
+            </div>
+            {parsedAskDelivery.answer ? (
+              <MarkdownBubble
+                text={parsedAskDelivery.answer}
+                knownDrafts={knownDraftRefs}
+                onClick={onProseClick}
+                className="!w-auto !leading-[1.55]"
+              />
+            ) : null}
+          </div>
+        ) : cleanText ? (
+          <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+            <MarkdownBubble
+              text={cleanText}
+              knownDrafts={knownDraftRefs}
+              onClick={onProseClick}
+              className="!w-auto !leading-[1.55]"
+            />
+          </div>
+        ) : null}
+        {timeStr || canRecall ? (
+          <div className="flex items-center gap-2">
+            {canRecall ? (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="precision-recall-message"
+                disabled={recallDisabled}
+                title={
+                  isZh
+                    ? "撤回这条消息和之后的对话，文字放回输入框"
+                    : "Recall this message and what came after; its text goes back to the composer"
+                }
+                onClick={() => onRecallMessage(msg)}
+              >
+                {isRecalling
+                  ? isZh
+                    ? "撤回中…"
+                    : "Recalling…"
+                  : isZh
+                    ? "撤回"
+                    : "Recall"}
+              </Button>
+            ) : null}
+            {timeStr ? (
+              <span
+                className="px-0.5 font-mono text-[11px] text-foreground-muted"
+                title={timeTitle}
+              >
+                {timeStr}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (msg.role === "tool") {
+    const arg = cleanToolDisplayText(msg.tool_name, msg.text);
+    return (
+      <div className="flex flex-col gap-2" style={rowStyle}>
+        {arg || msg.tool_name ? (
+          <ChatEventCard>
+            <ChatEventRow
+              mono
+              label={msg.tool_name || undefined}
+              detail={arg}
+            />
+          </ChatEventCard>
+        ) : null}
+
+        {msg.questions && msg.questions.length > 0 ? (
+          <PrecisionQuestionCard
+            messageId={msg.id}
+            questions={msg.questions}
+            answeredQuestions={answeredQuestions ?? {}}
+            answeredAt={answeredAt}
+            deliveryError={deliveryError ?? null}
+            resolved={questionResolved}
+            onSubmitQuestions={onSubmitQuestions}
+            onNudgeConfirm={
+              hasNudgeQuestionConfirm ? onNudgeQuestionConfirm : undefined
+            }
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  // Agent Markdown prose
+  return (
+    <div
+      className="flex w-full flex-col items-start gap-1"
+      style={rowStyle}
+    >
+      <MarkdownBubble
+        text={msg.text}
+        knownDrafts={knownDraftRefs}
+        onClick={onProseClick}
+      />
+      {timeStr ? (
+        <span
+          className="px-0.5 font-mono text-[11px] text-foreground-muted"
+          title={timeTitle}
+        >
+          {timeStr}
+        </span>
+      ) : null}
+    </div>
+  );
+}, areTranscriptMessageRowPropsEqual);
+
+interface FallbackMessageRowProps {
+  msg: HubChatMessage;
+  knownDraftRefs: readonly KnownDraftRef[];
+  onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+  isTail: boolean;
+}
+
+function areFallbackMessageRowPropsEqual(
+  prev: FallbackMessageRowProps,
+  next: FallbackMessageRowProps,
+): boolean {
+  if (
+    prev.knownDraftRefs !== next.knownDraftRefs ||
+    prev.onProseClick !== next.onProseClick ||
+    prev.isTail !== next.isTail
+  ) {
+    return false;
+  }
+  if (prev.msg === next.msg) return true;
+  return (
+    prev.msg.id === next.msg.id &&
+    prev.msg.role === next.msg.role &&
+    prev.msg.text === next.msg.text &&
+    prev.msg.timestamp === next.msg.timestamp
+  );
+}
+
+const FallbackMessageRow = React.memo(function FallbackMessageRow({
+  msg,
+  knownDraftRefs,
+  onProseClick,
+  isTail,
+}: FallbackMessageRowProps) {
+  const rowStyle = isTail ? undefined : OFF_TAIL_ROW_STYLE;
+  if (msg.role === "user") {
+    return (
+      <div className="flex flex-col items-end gap-1" style={rowStyle}>
+        <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+          <MarkdownBubble
+            text={msg.text}
+            knownDrafts={knownDraftRefs}
+            onClick={onProseClick}
+            className="!w-auto !leading-[1.55]"
+          />
+        </div>
+        <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+          {msg.timestamp}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className="flex w-full flex-col items-start gap-1"
+      style={rowStyle}
+    >
+      <MarkdownBubble
+        text={msg.text}
+        knownDrafts={knownDraftRefs}
+        onClick={onProseClick}
+      />
+      <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
+        {msg.timestamp}
+      </span>
+    </div>
+  );
+}, areFallbackMessageRowPropsEqual);
 
 // ── Component ──────────────────────────────────────────────────────────────
 
@@ -519,27 +1040,34 @@ export function PrecisionChatPane({
   const endRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledThreadIdRef = useRef<string | null>(null);
   const forceScrollBottomRef = useRef<boolean>(false);
+  const pendingInitialScrollRef = useRef<boolean>(false);
+  const pendingPrependScrollRef = useRef<{
+    threadKey: string;
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
     Record<string, boolean>
   >({});
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
-  const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [botAsksExpanded, setBotAsksExpanded] = useState(false);
   const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
     Record<string, string>
   >({});
 
-  useEffect(() => {
-    if (!agentActivity?.busy) return;
-    setNowTick(Date.now());
-    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [agentActivity?.busy]);
-
   const threadKey = activeThread?.id ?? "__new__";
   const machineId = activeThread?.machineId || "";
+
+  const [visibleTurnsState, setVisibleTurnsState] = useState<{
+    threadKey: string;
+    limit: number;
+  }>(() => ({ threadKey, limit: INITIAL_VISIBLE_TURNS }));
+  const visibleTurnLimit =
+    visibleTurnsState.threadKey === threadKey
+      ? visibleTurnsState.limit
+      : INITIAL_VISIBLE_TURNS;
 
   useEffect(() => {
     setBotAsksExpanded(false);
@@ -562,6 +1090,33 @@ export function PrecisionChatPane({
     () => groupTranscriptBlocks(transcriptMessages),
     [transcriptMessages],
   );
+  const blockWindow = useMemo(
+    () => computeVisibleMessageWindow(blocks.length, visibleTurnLimit),
+    [blocks.length, visibleTurnLimit],
+  );
+  const visibleBlocks = useMemo(
+    () =>
+      blockWindow.startIndex === 0
+        ? blocks
+        : blocks.slice(blockWindow.startIndex),
+    [blockWindow.startIndex, blocks],
+  );
+  const fallbackWindow = useMemo(
+    () =>
+      computeVisibleMessageWindow(fallbackMessages.length, visibleTurnLimit),
+    [fallbackMessages.length, visibleTurnLimit],
+  );
+  const visibleFallbackMessages = useMemo(
+    () =>
+      fallbackWindow.startIndex === 0
+        ? fallbackMessages
+        : fallbackMessages.slice(fallbackWindow.startIndex),
+    [fallbackMessages, fallbackWindow.startIndex],
+  );
+  const hiddenTurnCount =
+    blocks.length > 0 ? blockWindow.hiddenCount : fallbackWindow.hiddenCount;
+  const hiddenTurnCountRef = useRef(hiddenTurnCount);
+  hiddenTurnCountRef.current = hiddenTurnCount;
   const latestPlanSteps = useMemo(
     () => extractLatestPlanSteps(transcriptMessages),
     [transcriptMessages],
@@ -913,6 +1468,38 @@ export function PrecisionChatPane({
     }
   }, [activeThread?.id, hubDrafts]);
 
+  // Preserve viewport scroll position when prepending earlier turns at the top.
+  useLayoutEffect(() => {
+    const pending = pendingPrependScrollRef.current;
+    if (!pending) return;
+    pendingPrependScrollRef.current = null;
+    if (pending.threadKey !== threadKey) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - pending.prevScrollHeight;
+    if (delta > 0) {
+      el.scrollTop = pending.prevScrollTop + delta;
+    }
+  }, [visibleTurnLimit, threadKey]);
+
+  const handleLoadEarlierTurns = useCallback(() => {
+    if (hiddenTurnCountRef.current <= 0) return;
+    if (pendingPrependScrollRef.current !== null) return;
+    const el = scrollRef.current;
+    if (el) {
+      pendingPrependScrollRef.current = {
+        threadKey,
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+    }
+    setVisibleTurnsState((prev) => {
+      const base =
+        prev.threadKey === threadKey ? prev.limit : INITIAL_VISIBLE_TURNS;
+      return { threadKey, limit: base + VISIBLE_TURNS_STEP };
+    });
+  }, [threadKey]);
+
   // Only scroll to bottom once when opening a thread (after messages load)
   // or immediately after the user sends a message. Never fight native scroll
   // with ResizeObserver / visualViewport / touch-gesture pinning listeners.
@@ -928,16 +1515,20 @@ export function PrecisionChatPane({
     if (isNewThread && hasMessages) {
       lastScrolledThreadIdRef.current = threadId;
       forceScrollBottomRef.current = false;
+      pendingInitialScrollRef.current = true;
       requestAnimationFrame(() => {
         scrollToBottom();
+        pendingInitialScrollRef.current = false;
       });
       return;
     }
 
     if (forceScrollBottomRef.current) {
       forceScrollBottomRef.current = false;
+      pendingInitialScrollRef.current = true;
       requestAnimationFrame(() => {
         scrollToBottom();
+        pendingInitialScrollRef.current = false;
       });
     }
   }, [
@@ -952,7 +1543,16 @@ export function PrecisionChatPane({
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     setShowJumpLatest(distFromBottom > 240);
-  }, []);
+    if (
+      el.scrollTop < AUTO_LOAD_EARLIER_SCROLL_TOP_PX &&
+      hiddenTurnCountRef.current > 0 &&
+      el.scrollHeight > el.clientHeight &&
+      !pendingInitialScrollRef.current &&
+      !forceScrollBottomRef.current
+    ) {
+      handleLoadEarlierTurns();
+    }
+  }, [handleLoadEarlierTurns]);
 
   const handleComposerSend = useCallback(
     (finalText: string) => {
@@ -1112,420 +1712,209 @@ export function PrecisionChatPane({
     [isZh, machineId],
   );
 
+  const onRecallMessageRef = useRef(onRecallMessage);
+  onRecallMessageRef.current = onRecallMessage;
+  const handleRecallMessageStable = useCallback(
+    (msg: TerminalTranscriptMessage) => {
+      onRecallMessageRef.current?.(msg);
+    },
+    [],
+  );
+  const handleToggleExpandedGroup = useCallback((id: string) => {
+    setExpandedToolGroups((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  }, []);
+  const handleOpenSentPreview = useCallback((paths: string[], index: number) => {
+    setSentPreview({ paths, index });
+  }, []);
+
+  const hasRecallHandler = Boolean(onRecallMessage);
+  const recallDisabled = Boolean(recallingMessageId);
+  const hasNudgeQuestionConfirm = Boolean(onNudgeQuestionConfirm);
+
   const renderedMessages = useMemo(
     () =>
       isLoadingTranscript && blocks.length === 0 ? (
         <div className="px-0.5 py-4 text-[13.5px] text-foreground-muted">
           {isZh ? "正在同步终端对话记录…" : "Syncing terminal conversation…"}
         </div>
-      ) : blocks.length > 0 ? (
-        blocks.map((block, blockIdx) => {
+      ) : visibleBlocks.length > 0 ? (
+        visibleBlocks.map((block, localIdx) => {
+          const isTail =
+            localIdx >=
+            visibleBlocks.length - TAIL_NO_CONTENT_VISIBILITY_COUNT;
           if (block.kind === "tool-group") {
-            const open = Boolean(expandedToolGroups[block.id]);
-            const uniqueNames = Array.from(
-              new Set(
-                block.tools
-                  .map((tItem) => tItem.tool_name)
-                  .filter(Boolean),
-              ),
-            );
             return (
-                  <ChatEventDisclosure
-                    key={block.id}
-                    open={open}
-                    onToggle={() =>
-                      setExpandedToolGroups((prev) => ({
-                        ...prev,
-                        [block.id]: !prev[block.id],
-                      }))
-                    }
-                    label={
-                      isZh
-                        ? `${block.tools.length} 次工具调用`
-                        : `${block.tools.length} tool calls`
-                    }
-                    detail={
-                      uniqueNames.length > 0 ? (
-                        <span className="font-mono text-[11.5px]">
-                          {uniqueNames.slice(0, 3).join(", ")}
-                        </span>
-                      ) : null
-                    }
-                  >
-                      <div className="flex flex-col border-t border-border-outline bg-surface">
-                        {block.tools.map((toolMsg) => {
-                          const arg = cleanToolDisplayText(
-                            toolMsg.tool_name,
-                            toolMsg.text,
-                          );
-                          return (
-                            <ChatEventRow
-                              key={toolMsg.id}
-                              mono
-                              className="border-b border-border-outline last:border-b-0"
-                              label={toolMsg.tool_name || undefined}
-                              detail={arg}
-                            />
-                          );
-                        })}
-                      </div>
-                  </ChatEventDisclosure>
-                );
+              <ToolGroupRow
+                key={block.id}
+                id={block.id}
+                tools={block.tools}
+                open={Boolean(expandedToolGroups[block.id])}
+                isZh={isZh}
+                isTail={isTail}
+                onToggle={handleToggleExpandedGroup}
+              />
+            );
+          }
+
+          const msg = block.message;
+          const hasQuestions =
+            msg.role === "tool" && Boolean(msg.questions && msg.questions.length > 0);
+          const globalIdx = blockWindow.startIndex + localIdx;
+          return (
+            <TranscriptMessageRow
+              key={msg.id}
+              msg={msg}
+              isZh={isZh}
+              machineId={machineId}
+              activeThreadCwd={activeThread?.cwd}
+              knownDraftRefs={knownDraftRefs}
+              onProseClick={handleProseClick}
+              compactionOpen={Boolean(expandedToolGroups[msg.id])}
+              onToggleCompaction={handleToggleExpandedGroup}
+              hasRecallHandler={hasRecallHandler}
+              recallDisabled={recallDisabled}
+              isRecalling={recallingMessageId === msg.id}
+              onRecallMessage={handleRecallMessageStable}
+              onOpenSentPreview={handleOpenSentPreview}
+              answeredQuestions={hasQuestions ? answeredQuestions : undefined}
+              answeredAt={hasQuestions ? answeredQuestionAt?.[msg.id] : undefined}
+              deliveryError={
+                hasQuestions ? (questionErrorByMsgId?.[msg.id] ?? null) : null
               }
-
-              const msg = block.message;
-              const timeStr = chatBubbleTimeLabel(msg.at_ms, isZh);
-              const timeTitle = chatBubbleFullTime(msg.at_ms, isZh);
-
-              if (msg.role === "user") {
-                if (isCompactionSummaryMessage(msg.text)) {
-                  const open = Boolean(expandedToolGroups[msg.id]);
-                  return (
-                    <ChatEventDisclosure
-                      key={msg.id}
-                      data-testid="precision-compaction-card"
-                      open={open}
-                      onToggle={() =>
-                        setExpandedToolGroups((prev) => ({
-                          ...prev,
-                          [msg.id]: !prev[msg.id],
-                        }))
-                      }
-                      label={isZh ? "上下文已压缩" : "Context compacted"}
-                      detail={
-                        isZh ? "已续接前序对话" : "Continued from earlier session"
-                      }
-                      time={timeStr || undefined}
-                      timeTitle={timeTitle}
-                    >
-                      <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
-                        {msg.text}
-                      </div>
-                    </ChatEventDisclosure>
-                  );
-                }
-
-                const { text: cleanText, paths } = extractAllAttachments(
-                  msg.text,
-                );
-                const userImageMedia = machineId
-                  ? paths
-                      .filter((p) => isImageAttachmentPath(p))
-                      .map((path) => ({
-                        kind: "image" as const,
-                        path,
-                        machineId,
-                      }))
-                  : [];
-                const chipPaths = machineId
-                  ? paths.filter((p) => !isImageAttachmentPath(p))
-                  : paths;
-                const parsedAskDelivery = cleanText
-                  ? parseBotAskDeliveryMessage(cleanText)
-                  : null;
-                const canRecall =
-                  Boolean(onRecallMessage) &&
-                  !msg.id.startsWith("optimistic-") &&
-                  !parsedAskDelivery &&
-                  Boolean(cleanText || paths.length > 0);
-                return (
-                  <div key={msg.id} className="flex flex-col items-end gap-1">
-                    {userImageMedia.length > 0 ? (
-                      <div className="mb-1 flex max-w-[min(82%,600px)] justify-end">
-                        <ChatFileMediaStrip
-                          items={userImageMedia}
-                          machineId={machineId}
-                          cwd={activeThread?.cwd}
-                          isZh={isZh}
-                          align="end"
-                        />
-                      </div>
-                    ) : null}
-                    {chipPaths.length > 0 ? (
-                      <div className="mb-1 flex flex-wrap justify-end gap-1.5">
-                        {chipPaths.map((p) => {
-                          const index = paths.indexOf(p);
-                          return (
-                            <UnstyledAction
-                              key={p}
-                              className="inline-flex h-[26px] max-w-[240px] items-center gap-1.5 rounded-lg border border-border-outline bg-surface px-[9px] text-xs font-medium text-foreground-secondary hover:bg-surface-hover hover:text-foreground"
-                              title={p}
-                              aria-label={
-                                isZh
-                                  ? `查看附件 ${sentAttachmentName(p)}`
-                                  : `View attachment ${sentAttachmentName(p)}`
-                              }
-                              data-testid="precision-sent-attachment"
-                              onClick={() => setSentPreview({ paths, index })}
-                            >
-                              {isImageAttachmentPath(p) ? (
-                                <ImageIcon size={12} strokeWidth={1.8} />
-                              ) : (
-                                <Paperclip size={12} strokeWidth={1.8} />
-                              )}
-                              <span className="truncate">{sentAttachmentName(p)}</span>
-                            </UnstyledAction>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                    {parsedAskDelivery ? (
-                      <div
-                        className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground"
-                        data-testid="precision-bot-ask-reply-bubble"
-                      >
-                        <div className="border-l-2 border-brand/50 pl-2 text-xs text-foreground-muted">
-                          {parsedAskDelivery.kind === "skipped"
-                            ? isZh
-                              ? `已跳过：${parsedAskDelivery.question}`
-                              : `Skipped: ${parsedAskDelivery.question}`
-                            : isZh
-                              ? `已答复：${parsedAskDelivery.question}`
-                              : `Replied: ${parsedAskDelivery.question}`}
-                        </div>
-                        {parsedAskDelivery.answer ? (
-                          <MarkdownBubble
-                            text={parsedAskDelivery.answer}
-                            knownDrafts={knownDraftRefs}
-                            onClick={handleProseClick}
-                            className="!w-auto !leading-[1.55]"
-                          />
-                        ) : null}
-                      </div>
-                    ) : cleanText ? (
-                      <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-                        <MarkdownBubble
-                          text={cleanText}
-                          knownDrafts={knownDraftRefs}
-                          onClick={handleProseClick}
-                          className="!w-auto !leading-[1.55]"
-                        />
-                      </div>
-                    ) : null}
-                    {timeStr || canRecall ? (
-                      <div className="flex items-center gap-2">
-                        {canRecall ? (
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            data-testid="precision-recall-message"
-                            disabled={Boolean(recallingMessageId)}
-                            title={
-                              isZh
-                                ? "撤回这条消息和之后的对话，文字放回输入框"
-                                : "Recall this message and what came after; its text goes back to the composer"
-                            }
-                            onClick={() => onRecallMessage?.(msg)}
-                          >
-                            {recallingMessageId === msg.id
-                              ? isZh
-                                ? "撤回中…"
-                                : "Recalling…"
-                              : isZh
-                                ? "撤回"
-                                : "Recall"}
-                          </Button>
-                        ) : null}
-                        {timeStr ? (
-                          <span
-                            className="px-0.5 font-mono text-[11px] text-foreground-muted"
-                            title={timeTitle}
-                          >
-                            {timeStr}
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                );
+              questionResolved={
+                hasQuestions ? isQuestionBlockResolved(blocks, globalIdx) : false
               }
+              onSubmitQuestions={handleSubmitQuestionsStable}
+              hasNudgeQuestionConfirm={hasNudgeQuestionConfirm}
+              onNudgeQuestionConfirm={handleNudgeQuestionConfirmStable}
+              isTail={isTail}
+            />
+          );
+        })
+      ) : visibleFallbackMessages.length > 0 ? (
+        visibleFallbackMessages.map((msg, localIdx) => (
+          <FallbackMessageRow
+            key={msg.id}
+            msg={msg}
+            knownDraftRefs={knownDraftRefs}
+            onProseClick={handleProseClick}
+            isTail={
+              localIdx >=
+              visibleFallbackMessages.length - TAIL_NO_CONTENT_VISIBILITY_COUNT
+            }
+          />
+        ))
+      ) : (
+        <div
+          className="flex min-h-[46vh] flex-col items-center justify-center gap-4 px-4 py-10 text-center"
+          data-testid="precision-chat-empty-state"
+        >
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border-outline bg-background shadow-xs">
+            {activeBotName ? (
+              <span className="text-base font-semibold text-foreground">
+                {(activeBotName.trim()[0] ?? "B").toUpperCase()}
+              </span>
+            ) : (
+              <ConversationAgentLogo
+                agent={resolveConversationAgent({
+                  agentKind: activeThread?.agentKind,
+                  title: activeThread?.title,
+                })}
+                size={22}
+              />
+            )}
+          </div>
 
-              if (msg.role === "tool") {
-                const arg = cleanToolDisplayText(msg.tool_name, msg.text);
-                return (
-                  <div key={msg.id} className="flex flex-col gap-2">
-                    {arg || msg.tool_name ? (
-                      <ChatEventCard>
-                        <ChatEventRow
-                          mono
-                          label={msg.tool_name || undefined}
-                          detail={arg}
-                        />
-                      </ChatEventCard>
-                    ) : null}
-
-                    {msg.questions && msg.questions.length > 0 ? (
-                      <PrecisionQuestionCard
-                        messageId={msg.id}
-                        questions={msg.questions}
-                        answeredQuestions={answeredQuestions}
-                        answeredAt={answeredQuestionAt?.[msg.id]}
-                        deliveryError={questionErrorByMsgId?.[msg.id] ?? null}
-                        resolved={isQuestionBlockResolved(blocks, blockIdx)}
-                        onSubmitQuestions={handleSubmitQuestionsStable}
-                        onNudgeConfirm={
-                          onNudgeQuestionConfirm
-                            ? handleNudgeQuestionConfirmStable
-                            : undefined
-                        }
-                      />
-                    ) : null}
-                  </div>
-                );
-              }
-
-              // Agent Markdown prose
-              return (
-                <div
-                  key={msg.id}
-                  className="flex w-full flex-col items-start gap-1"
-                >
-                  <MarkdownBubble
-                    text={msg.text}
-                    knownDrafts={knownDraftRefs}
-                    onClick={handleProseClick}
-                  />
-                  {timeStr ? (
-                    <span
-                      className="px-0.5 font-mono text-[11px] text-foreground-muted"
-                      title={timeTitle}
-                    >
-                      {timeStr}
-                    </span>
-                  ) : null}
-                </div>
-              );
-            })
-          ) : fallbackMessages.length > 0 ? (
-            fallbackMessages.map((msg) =>
-              msg.role === "user" ? (
-                <div key={msg.id} className="flex flex-col items-end gap-1">
-                  <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
-                    <MarkdownBubble
-                      text={msg.text}
-                      knownDrafts={knownDraftRefs}
-                      onClick={handleProseClick}
-                      className="!w-auto !leading-[1.55]"
-                    />
-                  </div>
-                  <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
-                    {msg.timestamp}
-                  </span>
-                </div>
-              ) : (
-                <div
-                  key={msg.id}
-                  className="flex w-full flex-col items-start gap-1"
-                >
-                  <MarkdownBubble
-                    text={msg.text}
-                    knownDrafts={knownDraftRefs}
-                    onClick={handleProseClick}
-                  />
-                  <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
-                    {msg.timestamp}
-                  </span>
-                </div>
-              ),
-            )
-          ) : (
-            <div
-              className="flex min-h-[46vh] flex-col items-center justify-center gap-4 px-4 py-10 text-center"
-              data-testid="precision-chat-empty-state"
-            >
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border-outline bg-background shadow-xs">
-                {activeBotName ? (
-                  <span className="text-base font-semibold text-foreground">
-                    {(activeBotName.trim()[0] ?? "B").toUpperCase()}
-                  </span>
-                ) : (
-                  <ConversationAgentLogo
-                    agent={resolveConversationAgent({
-                      agentKind: activeThread?.agentKind,
-                      title: activeThread?.title,
-                    })}
-                    size={22}
-                  />
-                )}
-              </div>
-
-              <div className="flex max-w-[360px] flex-col items-center gap-1.5">
-                <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
-                  {activeBotName
-                    ? isZh
-                      ? `向 ${activeBotName} 发起对话`
-                      : `Message ${activeBotName}`
-                    : isZh
-                      ? "开始新对话"
-                      : "Start a new chat"}
-                </h3>
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  <Badge variant="outline" size="sm" className="font-mono">
-                    {displayRef}
-                  </Badge>
-                  {activeThread?.cwd ? (
-                    <span className="max-w-[240px] truncate rounded-md border border-border-outline bg-background px-2 py-0.5 font-mono text-[11px] text-foreground-muted">
-                      {activeThread.cwd.replace(/^\/Users\/[^/]+/, "~")}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="flex max-w-[440px] flex-wrap items-center justify-center gap-2 pt-1">
-                {(activeBotName
-                  ? isZh
-                    ? [
-                        "汇报一下当前进展",
-                        "梳理接下来的待办",
-                        "帮我起草一份方案",
-                      ]
-                    : [
-                        "Give me a status update",
-                        "Review open tasks",
-                        "Draft a plan",
-                      ]
-                  : isZh
-                    ? [
-                        "概览当前目录结构",
-                        "查看最近代码改动",
-                        "帮我排查一个问题",
-                      ]
-                    : [
-                        "Explore this workspace",
-                        "Review recent git changes",
-                        "Help me debug an issue",
-                      ]
-                ).map((prompt) => (
-                  <ActionChip
-                    key={prompt}
-                    onClick={() => handleComposerSend(prompt)}
-                    className="h-auto rounded-full px-3 py-1.5 text-xs font-normal text-foreground-secondary hover:text-foreground"
-                  >
-                    {prompt}
-                  </ActionChip>
-                ))}
-              </div>
+          <div className="flex max-w-[360px] flex-col items-center gap-1.5">
+            <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
+              {activeBotName
+                ? isZh
+                  ? `向 ${activeBotName} 发起对话`
+                  : `Message ${activeBotName}`
+                : isZh
+                  ? "开始新对话"
+                  : "Start a new chat"}
+            </h3>
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <Badge variant="outline" size="sm" className="font-mono">
+                {displayRef}
+              </Badge>
+              {activeThread?.cwd ? (
+                <span className="max-w-[240px] truncate rounded-md border border-border-outline bg-background px-2 py-0.5 font-mono text-[11px] text-foreground-muted">
+                  {activeThread.cwd.replace(/^\/Users\/[^/]+/, "~")}
+                </span>
+              ) : null}
             </div>
-          ),
+          </div>
+
+          <div className="flex max-w-[440px] flex-wrap items-center justify-center gap-2 pt-1">
+            {(activeBotName
+              ? isZh
+                ? [
+                    "汇报一下当前进展",
+                    "梳理接下来的待办",
+                    "帮我起草一份方案",
+                  ]
+                : [
+                    "Give me a status update",
+                    "Review open tasks",
+                    "Draft a plan",
+                  ]
+              : isZh
+                ? [
+                    "概览当前目录结构",
+                    "查看最近代码改动",
+                    "帮我排查一个问题",
+                  ]
+                : [
+                    "Explore this workspace",
+                    "Review recent git changes",
+                    "Help me debug an issue",
+                  ]
+            ).map((prompt) => (
+              <ActionChip
+                key={prompt}
+                onClick={() => handleComposerSend(prompt)}
+                className="h-auto rounded-full px-3 py-1.5 text-xs font-normal text-foreground-secondary hover:text-foreground"
+              >
+                {prompt}
+              </ActionChip>
+            ))}
+          </div>
+        </div>
+      ),
     [
       activeBotName,
       activeThread?.agentKind,
       activeThread?.cwd,
-      onRecallMessage,
-      recallingMessageId,
       activeThread?.title,
       answeredQuestions,
       answeredQuestionAt,
-      questionErrorByMsgId,
+      blockWindow.startIndex,
       blocks,
       displayRef,
       expandedToolGroups,
-      fallbackMessages,
-      handleSubmitQuestionsStable,
       handleComposerSend,
+      handleNudgeQuestionConfirmStable,
+      handleOpenSentPreview,
       handleProseClick,
+      handleRecallMessageStable,
+      handleSubmitQuestionsStable,
+      handleToggleExpandedGroup,
+      hasNudgeQuestionConfirm,
+      hasRecallHandler,
       isLoadingTranscript,
       isZh,
+      knownDraftRefs,
+      machineId,
+      questionErrorByMsgId,
+      recallDisabled,
+      recallingMessageId,
+      visibleBlocks,
+      visibleFallbackMessages,
     ],
   );
 
@@ -1591,6 +1980,21 @@ export function PrecisionChatPane({
           onScroll={handleScroll}
         >
           <div className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
+            {hiddenTurnCount > 0 ? (
+              <div className="flex justify-center py-1">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  data-testid="chat-load-earlier-turns"
+                  className="rounded-full"
+                  onClick={handleLoadEarlierTurns}
+                >
+                  {isZh
+                    ? `显示更早的 ${hiddenTurnCount} 条消息`
+                    : `Show ${hiddenTurnCount} earlier messages`}
+                </Button>
+              </div>
+            ) : null}
             {renderedMessages}
 
             {agentActivity?.busy ? (
@@ -1630,9 +2034,9 @@ export function PrecisionChatPane({
                 {!agentActivity.sending &&
                 !agentActivity.stopping &&
                 agentActivity.startedAtMs ? (
-                  <span className="shrink-0 font-mono text-[11.5px] text-foreground-muted">
-                    {Math.max(1, Math.floor((nowTick - agentActivity.startedAtMs) / 1000))}s
-                  </span>
+                  <WorkingElapsedBadge
+                    startedAtMs={agentActivity.startedAtMs}
+                  />
                 ) : null}
               </div>
             ) : agentActivity?.interruptedAtMs ? (
