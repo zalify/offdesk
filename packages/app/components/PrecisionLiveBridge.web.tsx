@@ -409,6 +409,7 @@ export function PrecisionLiveBridge({
     submitAdoptThread,
     archiveAgent,
     updateAgent,
+    setAgentGroup,
     launchNewChat,
     launchNewTerminal,
     startAgentSession,
@@ -3611,6 +3612,19 @@ export function PrecisionLiveBridge({
     [syncFromRealHub, unifiedSpaces],
   );
 
+  const handleUpdateBotGroupOrder = useCallback(
+    async (spaceId: string, order: string[]) => {
+      const target = unifiedSpaces.find(
+        (s) => s.id === spaceId || s.localSpaceId === spaceId,
+      );
+      const localSpaceId = target?.localSpaceId ?? null;
+      if (!localSpaceId) return;
+      await updateSpace(localSpaceId, { bot_group_order: order });
+      await syncFromRealHub();
+    },
+    [syncFromRealHub, unifiedSpaces],
+  );
+
   // The first run starts its task before this screen is up: show what was asked right away
   const sentTurn = useOdkUiStore((state) => state.sentTurn);
   useEffect(() => {
@@ -3774,6 +3788,8 @@ export function PrecisionLiveBridge({
         onOpenSpaceMembers={setSpaceMembersTarget}
         hideStageTerminal={isSharedMemberContext}
         onMoveAgentToSpace={handleMoveAgentToSpace}
+        onSetAgentGroup={setAgentGroup}
+        onUpdateBotGroupOrder={handleUpdateBotGroupOrder}
         onPromoteSpaceToCloud={handlePromoteSpaceToCloud}
         onUpdateSpace={handleUpdateSpace}
         onDeleteSpace={handleDeleteSpace}

@@ -216,7 +216,7 @@ pub fn list_joined_spaces(conn: &Connection, user_id: &str) -> rusqlite::Result<
     let mut stmt = conn.prepare(
         "SELECT s.id, s.user_id, s.name, s.icon, s.color, s.default_cwd, s.sort_order,
                 s.created_at, s.updated_at, s.cloud_list_id, s.cloud_key, s.cloud_org_id,
-                s.cloud_org_name, u.display_name,
+                s.cloud_org_name, s.bot_group_order_json, u.display_name,
                 (SELECT COUNT(*) FROM space_members sm2 WHERE sm2.space_id = s.id)
          FROM space_members sm
          JOIN spaces s ON s.id = sm.space_id
@@ -240,9 +240,10 @@ pub fn list_joined_spaces(conn: &Connection, user_id: &str) -> rusqlite::Result<
                 cloud_key: row.get(10)?,
                 cloud_org_id: row.get(11)?,
                 cloud_org_name: row.get(12)?,
+                bot_group_order: super::spaces::parse_bot_group_order(row.get(13)?),
             },
-            owner_name: row.get(13)?,
-            member_count: row.get::<_, i64>(14)? as u32,
+            owner_name: row.get(14)?,
+            member_count: row.get::<_, i64>(15)? as u32,
         })
     })?;
     rows.collect()

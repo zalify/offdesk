@@ -123,6 +123,7 @@ pub async fn rename(
                 icon: None,
                 color: None,
                 default_cwd: None,
+                bot_group_order: None,
             },
         )
         .await?;
@@ -134,6 +135,41 @@ pub async fn rename(
             short_id(&updated.id),
             space.name,
             updated.name
+        ));
+    }
+    Ok(())
+}
+
+/// `offdesk spaces group-order <id-or-name> [GROUPS...] [--json]`
+pub async fn group_order(
+    client: &HubClient,
+    query: &str,
+    groups: &[String],
+    json: bool,
+) -> Result<(), CliError> {
+    let spaces = client.spaces().await?;
+    let space = resolve_space(query, &spaces)?;
+    let updated = client
+        .update_space(
+            &space.id,
+            &UpdateSpaceRequest {
+                name: None,
+                icon: None,
+                color: None,
+                default_cwd: None,
+                bot_group_order: Some(groups),
+            },
+        )
+        .await?;
+    if json {
+        super::out_line(&super::json_pretty(&updated)?);
+    } else if updated.bot_group_order.is_empty() {
+        super::out_line(&format!("cleared bot group order for {}", updated.name));
+    } else {
+        super::out_line(&format!(
+            "updated bot group order for {}: {}",
+            updated.name,
+            updated.bot_group_order.join(" > ")
         ));
     }
     Ok(())
@@ -167,6 +203,7 @@ mod tests {
             role: None,
             owner_name: None,
             member_count: None,
+            bot_group_order: Vec::new(),
             sort_order: 0,
             created_at: 0,
             updated_at: 0,

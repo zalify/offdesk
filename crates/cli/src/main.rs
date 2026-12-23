@@ -1624,6 +1624,16 @@ enum SpacesAction {
         #[arg(long)]
         json: bool,
     },
+    /// Set custom Bot sidebar group display order for a space (pass no groups to clear)
+    GroupOrder {
+        /// Space id, unique prefix, or name
+        space: String,
+        /// Ordered group names
+        groups: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Delete a space (unassigns its groups and drafts without deleting them)
     Rm {
         /// Space id, unique prefix, or name
@@ -3039,6 +3049,11 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 new_name,
                 json,
             } => commands::spaces::rename(&hub_client, &space, &new_name, json).await,
+            SpacesAction::GroupOrder {
+                space,
+                groups,
+                json,
+            } => commands::spaces::group_order(&hub_client, &space, &groups, json).await,
             SpacesAction::Rm { space } => commands::spaces::rm(&hub_client, &space).await,
         },
         Commands::Machines { action, json, all } => match action {
@@ -4161,7 +4176,7 @@ mod tests {
         let cli = parse(&["bot", "adopt", "--name", "Atlas", "--role", "infra", "--space", "default"]).unwrap();
         assert!(matches!(
             cli.command,
-            Commands::Bot { action: BotAction::Adopt { terminal: None, ref name, ref role, handle: None, ref space, manager: false, json: false } }
+            Commands::Bot { action: BotAction::Adopt { terminal: None, ref name, ref role, handle: None, group: None, ref space, manager: false, json: false } }
                 if name == "Atlas" && role.as_deref() == Some("infra") && space.as_deref() == Some("default")
         ));
         assert!(parse(&["bot", "adopt"]).is_err(), "--name is required");
@@ -4178,18 +4193,33 @@ mod tests {
             Commands::Bot { action: BotAction::Archive { bot: None } }
         ));
         assert!(matches!(
-            parse(&["bot", "set", "@atlas", "--name", "Atlas 2"]).unwrap().command,
+            parse(&["bot", "set", "@atlas", "--name", "Atlas 2", "--group", "核心中台", "--handle", "atlas-2"]).unwrap().command,
             Commands::Bot {
                 action: BotAction::Set {
                     ref bot,
                     ref name,
+                    ref handle,
+                    ref group,
                     role: None,
                     space: None,
                     manager: false,
                     no_manager: false,
                     ..
                 }
-            } if bot.as_deref() == Some("@atlas") && name.as_deref() == Some("Atlas 2")
+            } if bot.as_deref() == Some("@atlas")
+                && name.as_deref() == Some("Atlas 2")
+                && handle.as_deref() == Some("atlas-2")
+                && group.as_deref() == Some("核心中台")
+        ));
+        assert!(matches!(
+            parse(&["spaces", "group-order", "建站运营", "核心中台", "已上线运营"]).unwrap().command,
+            Commands::Spaces {
+                action: SpacesAction::GroupOrder {
+                    ref space,
+                    ref groups,
+                    json: false,
+                }
+            } if space == "建站运营" && groups == &["核心中台", "已上线运营"]
         ));
         assert!(matches!(
             parse(&[

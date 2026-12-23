@@ -1960,6 +1960,7 @@ export function usePrecisionHubState({
       patch: {
         name: string;
         role: string;
+        group?: string | null;
         keepAwake?: boolean;
         isManager?: boolean;
       },
@@ -1973,6 +1974,7 @@ export function usePrecisionHubState({
               ...b,
               name: patch.name,
               role: patch.role,
+              ...(patch.group !== undefined ? { group: patch.group } : {}),
               ...(patch.keepAwake !== undefined
                 ? { keep_awake: patch.keepAwake }
                 : {}),
@@ -1994,6 +1996,7 @@ export function usePrecisionHubState({
         const updated = await patchTerminalBot(agentId, {
           name: patch.name,
           role: patch.role,
+          ...(patch.group !== undefined ? { group: patch.group } : {}),
           ...(patch.keepAwake !== undefined
             ? { keep_awake: patch.keepAwake }
             : {}),
@@ -2012,6 +2015,25 @@ export function usePrecisionHubState({
             }
             return b;
           }),
+        );
+      } catch (err) {
+        void syncFromRealHub();
+        throw err;
+      }
+    },
+    [syncFromRealHub],
+  );
+
+  const setAgentGroup = useCallback(
+    async (agentId: string, group: string | null) => {
+      const normalized = group?.trim() ? group.trim() : null;
+      setHubBots((prev) =>
+        prev.map((b) => (b.id === agentId ? { ...b, group: normalized } : b)),
+      );
+      try {
+        const updated = await patchTerminalBot(agentId, { group: normalized });
+        setHubBots((prev) =>
+          prev.map((b) => (b.id === updated.id ? updated : b)),
         );
       } catch (err) {
         void syncFromRealHub();
@@ -2451,6 +2473,7 @@ export function usePrecisionHubState({
     submitAdoptThread,
     archiveAgent,
     updateAgent,
+    setAgentGroup,
     launchNewChat,
     launchNewTerminal,
     startAgentSession,

@@ -66,6 +66,7 @@ pub(crate) fn space_info(row: SpaceRow) -> SpaceInfo {
         role: Some(db::space_members::ROLE_OWNER.to_string()),
         owner_name: None,
         member_count: None,
+        bot_group_order: row.bot_group_order,
         sort_order: row.sort_order,
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -139,6 +140,8 @@ struct UpdateSpaceRequest {
     cloud_org_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     cloud_org_name: Option<Option<String>>,
+    #[serde(default)]
+    bot_group_order: Option<Vec<String>>,
     #[serde(default)]
     sort_order: Option<i64>,
 }
@@ -222,6 +225,7 @@ async fn update_space(
                 cloud_key: req.cloud_key.as_ref().map(|v| v.as_deref()),
                 cloud_org_id: req.cloud_org_id.as_ref().map(|v| v.as_deref()),
                 cloud_org_name: req.cloud_org_name.as_ref().map(|v| v.as_deref()),
+                bot_group_order: req.bot_group_order.as_deref(),
                 sort_order: req.sort_order,
             },
         )
@@ -380,18 +384,23 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert!(list_b.as_array().unwrap().is_empty());
 
-        // Patch invalidates cache immediately.
+        // Patch invalidates cache immediately (including bot_group_order).
         let (st, updated) = call(
             &state_a,
             Method::PATCH,
             &format!("/api/spaces/{id}"),
-            Some(json!({"name": "Beta"})),
+            Some(json!({
+                "name": "Beta",
+                "bot_group_order": ["核心中台", "已上线运营", "核心中台", "  "]
+            })),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(updated["name"], "Beta");
+        assert_eq!(updated["bot_group_order"], json!(["核心中台", "已上线运营"]));
         let (_, list) = call(&state_a, Method::GET, "/api/spaces", None).await;
         assert_eq!(list[0]["name"], "Beta");
+        assert_eq!(list[0]["bot_group_order"], json!(["核心中台", "已上线运营"]));
 
         // Delete invalidates cache immediately.
         let (st, _) = call(&state_a, Method::DELETE, &format!("/api/spaces/{id}"), None).await;

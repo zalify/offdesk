@@ -20,6 +20,7 @@ import {
   Monitor,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Shapes,
   SlidersHorizontal,
@@ -39,6 +40,17 @@ import {
   filterThreadsByUnifiedScope,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import {
+  BOT_GROUP_COLLAPSED_PREF_KEY,
+  BOT_GROUP_ORDER_PREF_KEY,
+  BOT_QUICK_FILTER_THRESHOLD,
+  filterAgentsByQuery,
+  groupAgentsForSidebar,
+  hasAnyBotGroup,
+  parseBotGroupCollapsedMap,
+  parseBotGroupOrderMap,
+  setBotGroupCollapsedInJson,
+} from "@/lib/botSidebarGrouping";
 import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
@@ -174,6 +186,8 @@ export interface PrecisionMobileShellProps {
   onSelectSpace?: (spaceId: string) => void;
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void>;
+  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void>;
   cloudSignedIn?: boolean;
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   cloudTeamMembers?: readonly CloudTeamMember[];
@@ -269,6 +283,8 @@ export function PrecisionMobileShell({
   onSelectSpace,
   onCreateSpace,
   onMoveAgentToSpace,
+  onSetAgentGroup: _onSetAgentGroup,
+  onUpdateBotGroupOrder: _onUpdateBotGroupOrder,
   cloudSignedIn = false,
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
@@ -407,6 +423,14 @@ export function PrecisionMobileShell({
   // Both are preferences in the Hub's settings: the same on every device
   const [savedThreadViewMode, saveThreadViewMode] = useHubPref(SIDEBAR_THREAD_VIEW_STORAGE_KEY);
   const [savedThreadSortMode, saveThreadSortMode] = useHubPref(SIDEBAR_THREAD_SORT_STORAGE_KEY);
+  const [savedBotGroupsCollapsed, saveBotGroupsCollapsed] = useHubPref(
+    BOT_GROUP_COLLAPSED_PREF_KEY,
+  );
+  const [savedBotGroupOrder] = useHubPref(BOT_GROUP_ORDER_PREF_KEY);
+  const [mobileAgentQuery, setMobileAgentQuery] = useState("");
+  useEffect(() => {
+    setMobileAgentQuery("");
+  }, [activeOfficeSpaceId]);
   const threadViewMode: SidebarThreadViewMode =
     savedThreadViewMode === "project" ? "project" : "recent";
   const threadSortMode: SidebarThreadSortMode = savedThreadSortMode === "ref" ? "ref" : "recent";
@@ -468,6 +492,62 @@ export function PrecisionMobileShell({
   const scopedAgents = useMemo(
     () => filterAgentsByUnifiedScope(agents, activeOfficeSpaceId, unifiedSpaces),
     [activeOfficeSpaceId, agents, unifiedSpaces],
+  );
+  const mobileBotScopeKey = activeOfficeSpaceId || ORG_OVERVIEW_SCOPE_ID;
+  const mobileCollapsedBotGroups = useMemo(
+    () =>
+      parseBotGroupCollapsedMap(savedBotGroupsCollapsed)[mobileBotScopeKey] ??
+      {},
+    [savedBotGroupsCollapsed, mobileBotScopeKey],
+  );
+  const mobileBotGroupOrder = useMemo(() => {
+    if (
+      activeSpaceObj?.botGroupOrder &&
+      activeSpaceObj.botGroupOrder.length > 0
+    ) {
+      return activeSpaceObj.botGroupOrder;
+    }
+    return parseBotGroupOrderMap(savedBotGroupOrder)[mobileBotScopeKey] ?? [];
+  }, [activeSpaceObj?.botGroupOrder, savedBotGroupOrder, mobileBotScopeKey]);
+  const mobileIsGroupedBotList = useMemo(
+    () => hasAnyBotGroup(scopedAgents),
+    [scopedAgents],
+  );
+  const mobileShowAgentQuickFilter =
+    scopedAgents.length > BOT_QUICK_FILTER_THRESHOLD ||
+    mobileAgentQuery.trim().length > 0;
+  const mobileFilteredAgents = useMemo(
+    () => filterAgentsByQuery(scopedAgents, mobileAgentQuery),
+    [scopedAgents, mobileAgentQuery],
+  );
+  const mobileBotGroups = useMemo(
+    () =>
+      mobileIsGroupedBotList
+        ? groupAgentsForSidebar(mobileFilteredAgents, {
+            groupOrder: mobileBotGroupOrder,
+            isZh,
+          })
+        : [],
+    [mobileIsGroupedBotList, mobileFilteredAgents, mobileBotGroupOrder, isZh],
+  );
+  const toggleMobileBotGroupCollapsed = useCallback(
+    (groupId: string) => {
+      const nextCollapsed = !Boolean(mobileCollapsedBotGroups[groupId]);
+      saveBotGroupsCollapsed(
+        setBotGroupCollapsedInJson(
+          savedBotGroupsCollapsed,
+          mobileBotScopeKey,
+          groupId,
+          nextCollapsed,
+        ),
+      );
+    },
+    [
+      mobileBotScopeKey,
+      mobileCollapsedBotGroups,
+      saveBotGroupsCollapsed,
+      savedBotGroupsCollapsed,
+    ],
   );
   const regularThreads = useMemo(
     () =>
@@ -1081,14 +1161,49 @@ export function PrecisionMobileShell({
                 ? `智能体 (${scopedAgents.length})`
                 : `Agents (${scopedAgents.length})`}
             </div>
+            {mobileShowAgentQuickFilter ? (
+              <div className="relative px-1.5 pb-1.5">
+                <Search
+                  size={12}
+                  className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-foreground-muted"
+                  aria-hidden="true"
+                />
+                <Input
+                  size="sm"
+                  value={mobileAgentQuery}
+                  onChange={(e) => setMobileAgentQuery(e.target.value)}
+                  placeholder={
+                    isZh ? "筛选名字 / @handle / 角色…" : "Filter name / @handle…"
+                  }
+                  aria-label={isZh ? "快速筛选智能体" : "Quick filter Agents"}
+                  data-testid="precision-mobile-agents-quick-filter"
+                  className="pl-6 pr-6 text-xs"
+                />
+                {mobileAgentQuery ? (
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => setMobileAgentQuery("")}
+                    aria-label={isZh ? "清空筛选" : "Clear filter"}
+                    className="absolute top-1/2 right-2.5 h-5 w-5 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+                  >
+                    <X size={11} />
+                  </IconButton>
+                ) : null}
+              </div>
+            ) : null}
             {scopedAgents.length === 0 ? (
               <div className="px-2 py-4 text-xs leading-relaxed text-foreground-muted">
                 {isZh
                   ? "当前空间暂无智能体。点击上方「新建智能体」或切换其他空间。"
                   : "No Agents in this Space yet."}
               </div>
-            ) : (
-              scopedAgents.map((agent) => {
+            ) : mobileFilteredAgents.length === 0 ? (
+              <div className="px-2 py-4 text-xs leading-relaxed text-foreground-muted">
+                {isZh ? "没有匹配的智能体。" : "No matching Agents."}
+              </div>
+            ) : (() => {
+              const renderMobileAgentRow = (agent: PrecisionAgentMember) => {
                 const active = selectedAgentId
                   ? selectedAgentId === agent.id
                   : activeThread?.id === agent.terminalId;
@@ -1137,13 +1252,28 @@ export function PrecisionMobileShell({
                       </span>
                     }
                     trailing={
-                      agent.unread ? (
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+                      (agent.waitingCount ?? 0) > 0 ? (
+                        <Badge
+                          variant="warning"
+                          size="sm"
+                          className="shrink-0 font-mono text-[10px]"
+                        >
+                          {agent.waitingCount}
+                        </Badge>
+                      ) : agent.unread ? (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20" />
                       ) : undefined
                     }
                   >
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-[13px] font-medium text-foreground">
+                      <span
+                        className={cn(
+                          "truncate text-[13px]",
+                          agent.unread
+                            ? "font-semibold text-foreground"
+                            : "font-medium text-foreground",
+                        )}
+                      >
                         {agent.name}
                       </span>
                       {agent.role ? (
@@ -1154,8 +1284,79 @@ export function PrecisionMobileShell({
                     </span>
                   </NavRow>
                 );
-              })
-            )}
+              };
+
+              if (!mobileIsGroupedBotList) {
+                return mobileFilteredAgents.map(renderMobileAgentRow);
+              }
+
+              return mobileBotGroups.map((group) => {
+                const isCollapsed =
+                  !mobileAgentQuery.trim() &&
+                  Boolean(mobileCollapsedBotGroups[group.id]);
+                return (
+                  <div
+                    key={group.id}
+                    className="mb-1 flex flex-col gap-0.5"
+                    data-testid={`precision-mobile-bot-group-${group.id}`}
+                  >
+                    <UnstyledAction
+                      onClick={() => toggleMobileBotGroupCollapsed(group.id)}
+                      aria-expanded={!isCollapsed}
+                      data-testid={`precision-mobile-bot-group-toggle-${group.id}`}
+                      className="flex min-h-[30px] w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs font-medium text-foreground-secondary transition-colors hover:bg-surface-hover/60 hover:text-foreground"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight
+                          size={12}
+                          strokeWidth={2}
+                          className="shrink-0 text-foreground-muted"
+                        />
+                      ) : (
+                        <ChevronDown
+                          size={12}
+                          strokeWidth={2}
+                          className="shrink-0 text-foreground-muted"
+                        />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">
+                        {group.label}
+                      </span>
+                      {isCollapsed &&
+                      (group.waitingCount > 0 || group.waitingAgentCount > 0) ? (
+                        <span
+                          data-testid={`precision-mobile-bot-group-waiting-${group.id}`}
+                          className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center gap-0.5 rounded-full bg-amber-500/15 px-1 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-400"
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                          <span>
+                            {group.waitingCount > 0
+                              ? group.waitingCount
+                              : group.waitingAgentCount}
+                          </span>
+                        </span>
+                      ) : null}
+                      {isCollapsed && group.unreadCount > 0 ? (
+                        <span
+                          data-testid={`precision-mobile-bot-group-unread-${group.id}`}
+                          className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                        >
+                          {group.unreadCount > 99 ? "99+" : group.unreadCount}
+                        </span>
+                      ) : null}
+                      <span className="shrink-0 font-mono text-[10.5px] text-foreground-muted">
+                        ({group.totalCount})
+                      </span>
+                    </UnstyledAction>
+                    {!isCollapsed ? (
+                      <div className="flex flex-col gap-0.5">
+                        {group.agents.map(renderMobileAgentRow)}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              });
+            })()}
           </div>
         ) : activeNav === "chat" ? (
           /* Chats list */

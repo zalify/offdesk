@@ -118,6 +118,7 @@ export interface PrecisionAgentWorkspaceProps {
     patch: {
       name: string;
       role: string;
+      group?: string | null;
       keepAwake?: boolean;
       isManager?: boolean;
     },

@@ -421,6 +421,7 @@ export function deriveAgentMembers(
         name: bot.name,
         handle: bot.handle,
         role: bot.role,
+        group: bot.group ?? null,
         engine: bot.engine,
         isManager: Boolean(bot.is_manager),
         keepAwake: Boolean(bot.keep_awake),
@@ -477,6 +478,7 @@ function agentMemberEqual(
     a.name === b.name &&
     a.handle === b.handle &&
     a.role === b.role &&
+    a.group === b.group &&
     a.engine === b.engine &&
     a.isManager === b.isManager &&
     a.keepAwake === b.keepAwake &&

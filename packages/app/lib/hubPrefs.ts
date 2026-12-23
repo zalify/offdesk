@@ -42,6 +42,8 @@ export const HUB_PREF_KEYS: readonly string[] = [
   "offdesk:sidebar-thread-view",
   "offdesk:sidebar-thread-sort",
   "offdesk:sidebar-hover-switch",
+  "offdesk:bot-group-collapsed",
+  "offdesk:bot-group-order",
   "offdesk:terminal-always-dark",
   "offdesk.terminalViewMode.v1",
   "offdesk.files.pinned.",

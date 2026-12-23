@@ -45,6 +45,8 @@ export interface TerminalBot {
   name: string;
   handle: string;
   role: string;
+  /** Optional 1-level sidebar group within its Space (e.g. "核心中台"). */
+  group?: string | null;
   engine?: string | null;
   created_at: number;
   updated_at: number;
@@ -153,6 +155,8 @@ export interface AdoptBotInput {
   role?: string;
   /** Compact <=6-char lowercase handle (e.g. "odk", "app", "sales"). */
   handle?: string;
+  /** Optional 1-level sidebar group within the Space. */
+  group?: string;
   /** Omit for the Default Space. */
   space_id?: string | null;
   /** Make it the Space's manager; the current manager becomes a regular Bot. */
@@ -161,7 +165,11 @@ export interface AdoptBotInput {
 
 export interface PatchBotInput {
   name?: string;
+  /** Update the Bot's unique @handle (1-32 chars of a-z, 0-9, '-'). */
+  handle?: string;
   role?: string;
+  /** Optional 1-level sidebar group within its Space; null or "" clears it. */
+  group?: string | null;
   /** null moves the Bot to the Default Space; omit to keep it. */
   space_id?: string | null;
   /** true makes it the Space's manager (the old one loses the flag); false clears it. A manager cannot move into a Space that already has one (409). */
