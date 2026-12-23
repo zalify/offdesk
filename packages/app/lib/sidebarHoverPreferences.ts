@@ -120,7 +120,8 @@ export function useSidebarHoverPreferences(): SidebarHoverPreferences {
 
 /**
  * Whether hovering may open or switch anything right now: 鼠标悬停自动切换 is on and there is
- * a mouse. Every hover-to-open or hover-to-switch control asks this, never the pointer alone.
+ * a mouse. Every hover-to-open or hover-to-switch control asks this, never the pointer alone;
+ * so does switching with the wheel, which also needs no click.
  */
 export function canHoverSwitch(): boolean {
   return isFineMousePointer() && readSidebarHoverPreferences().hoverSwitch;

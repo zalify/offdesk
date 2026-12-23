@@ -45,6 +45,7 @@ import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
+  canHoverSwitch,
   createHoverDwellController,
   useSidebarHoverPreferences,
   type HoverDwellController,
@@ -908,6 +909,7 @@ export function PrecisionDesktopShell({
 
   const handleTopSpaceWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!canHoverSwitch()) return;
       if (!onSelectSpace || unifiedSpaces.length === 0) return;
       const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
       if (Math.abs(delta) < 6) return;
