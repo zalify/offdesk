@@ -56,6 +56,32 @@ pub(super) fn db_err(e: impl std::fmt::Display) -> ApiErr {
     err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
 }
 
+pub(super) async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ApiErr> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(db_err)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
+}
+
+fn check_owner(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    headers: &HeaderMap,
+    denied: &str,
+) -> Result<(), ApiErr> {
+    match actor_from_headers(conn, user_id, headers)? {
+        Actor::Bot(_) => Err(err_resp(StatusCode::FORBIDDEN, denied)),
+        _ => Ok(()),
+    }
+}
+
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
@@ -123,63 +149,65 @@ async fn adopt_bot(
     headers: HeaderMap,
     Json(body): Json<AdoptBody>,
 ) -> Result<(StatusCode, Json<TerminalBotView>), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    // A plain (non-Bot) terminal may promote *itself* into a regular Agent when asked by
-    // the user (e.g. via `promote_to_agent` MCP tool or `offdesk bot adopt`), but may never
-    // appoint itself as a Space manager or adopt a different terminal.
-    let caller_terminal = header_str(&headers, TERMINAL_ID_HEADER)
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
-    let is_self_promote = match caller_terminal {
-        Some(tid) if tid == body.terminal_id.trim() => {
-            terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, tid)
-                .map_err(db_err)?
-                .is_none()
-        }
-        _ => false,
-    };
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        // A plain (non-Bot) terminal may promote *itself* into a regular Agent when asked by
+        // the user (e.g. via `promote_to_agent` MCP tool or `offdesk bot adopt`), but may never
+        // appoint itself as a Space manager or adopt a different terminal.
+        let caller_terminal = header_str(&headers, TERMINAL_ID_HEADER)
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let is_self_promote = match caller_terminal {
+            Some(tid) if tid == body.terminal_id.trim() => {
+                terminal_bots::find_bot_for_terminal(conn, &user_id, tid)
+                    .map_err(db_err)?
+                    .is_none()
+            }
+            _ => false,
+        };
 
-    let space_id = if is_self_promote {
-        if body.is_manager {
-            return Err(err_resp(
-                StatusCode::FORBIDDEN,
-                "a terminal cannot promote itself as a Space manager",
-            ));
-        }
-        body.space_id.clone()
-    } else {
-        // Only the user (UI, no terminal id) may appoint a manager; a Bot actor gets 403
-        // and any other terminal id is `not a bot terminal`.
-        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-        if body.is_manager {
-            terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
-        }
-        // A Bot adopts only as its Space's manager (it just started a worker), into that Space.
-        match &actor {
-            Actor::Bot(id) => terminal_bots::check_spawn_actor(
-                &conn,
-                &auth_user.user_id,
-                id,
-                body.space_id.as_deref(),
-            )
-            .map_err(bot_err)?,
-            _ => body.space_id.clone(),
-        }
-    };
-    let bot = terminal_bots::adopt_terminal(
-        &conn,
-        &auth_user.user_id,
-        &AdoptRequest {
-            terminal_id: &body.terminal_id,
-            name: &body.name,
-            role: body.role.as_deref(),
-            handle: body.handle.as_deref(),
-            space_id: space_id.as_deref(),
-            is_manager: body.is_manager,
-        },
-    )
-    .map_err(bot_err)?;
-    drop(conn);
+        let space_id = if is_self_promote {
+            if body.is_manager {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    "a terminal cannot promote itself as a Space manager",
+                ));
+            }
+            body.space_id.clone()
+        } else {
+            // Only the user (UI, no terminal id) may appoint a manager; a Bot actor gets 403
+            // and any other terminal id is `not a bot terminal`.
+            let actor = actor_from_headers(conn, &user_id, &headers)?;
+            if body.is_manager {
+                terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
+            }
+            // A Bot adopts only as its Space's manager (it just started a worker), into that Space.
+            match &actor {
+                Actor::Bot(id) => terminal_bots::check_spawn_actor(
+                    conn,
+                    &user_id,
+                    id,
+                    body.space_id.as_deref(),
+                )
+                .map_err(bot_err)?,
+                _ => body.space_id.clone(),
+            }
+        };
+        terminal_bots::adopt_terminal(
+            conn,
+            &user_id,
+            &AdoptRequest {
+                terminal_id: &body.terminal_id,
+                name: &body.name,
+                role: body.role.as_deref(),
+                handle: body.handle.as_deref(),
+                space_id: space_id.as_deref(),
+                is_manager: body.is_manager,
+            },
+        )
+        .map_err(bot_err)
+    })
+    .await?;
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -195,8 +223,11 @@ async fn adopt_bot(
 pub(super) async fn view_one(state: &AppState, user_id: &str, bot: TerminalBotRow) -> Result<TerminalBotView, ApiErr> {
     let live = live_terminals(state, user_id).await;
     let online = online_machines(state, user_id).await;
-    let conn = state.db.get().map_err(db_err)?;
-    let mut views = terminal_bots::bot_views(&conn, user_id, vec![bot], &live, &online).map_err(db_err)?;
+    let uid = user_id.to_string();
+    let mut views = db_blocking(state, move |conn| {
+        terminal_bots::bot_views(conn, &uid, vec![bot], &live, &online).map_err(db_err)
+    })
+    .await?;
     views.pop().ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "bot view missing"))
 }
 
@@ -228,17 +259,22 @@ async fn list_bots(
     auth_user: AuthUser,
     Query(query): Query<SpaceQuery>,
 ) -> Result<Json<Vec<TerminalBotView>>, ApiErr> {
-    let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
-    let bots = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::list_bots(&conn, &auth_user.user_id, scope).map_err(bot_err)?
-    };
+    let user_id = auth_user.user_id.clone();
+    let bots = db_blocking(&state, move |conn| {
+        let scope =
+            SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
+        terminal_bots::list_bots(conn, &user_id, scope).map_err(bot_err)
+    })
+    .await?;
     // Bots without a recent preview are read in the background; the list never waits
     crate::bot_previews::refresh_stale_in_background(&state.manager);
     let live = live_terminals(&state, &auth_user.user_id).await;
     let online = online_machines(&state, &auth_user.user_id).await;
-    let conn = state.db.get().map_err(db_err)?;
-    let views = terminal_bots::bot_views(&conn, &auth_user.user_id, bots, &live, &online).map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let views = db_blocking(&state, move |conn| {
+        terminal_bots::bot_views(conn, &user_id, bots, &live, &online).map_err(db_err)
+    })
+    .await?;
     Ok(Json(views))
 }
 
@@ -262,7 +298,11 @@ async fn say_to_bot(
     Path(id): Path<String>,
     Json(body): Json<SayBody>,
 ) -> Result<Json<SayResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人对 Bot 说话")?;
+    let user_id = auth_user.user_id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人对 Bot 说话")
+    })
+    .await?;
     let text = super::dispatcher::clean_message(&body.text).map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
     match super::dispatcher::queue_owner_line(&state, &auth_user.user_id, &id, &text).await? {
         Some(message_id) => Ok(Json(SayResponse { queued: true, message_id })),
@@ -277,13 +317,16 @@ async fn mark_bot_seen(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人标记已读")?;
-    let conn = state.db.get().map_err(db_err)?;
-    terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
-        .map_err(db_err)?
-        .filter(|b| b.archived_at.is_none())
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?;
-    let seen_at = crate::db::bot_previews::mark_seen(&conn, &auth_user.user_id, &id, now_ms()).map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let seen_at = db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人标记已读")?;
+        terminal_bots::get_bot(conn, &user_id, &id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?;
+        crate::db::bot_previews::mark_seen(conn, &user_id, &id, now_ms()).map_err(db_err)
+    })
+    .await?;
     Ok(Json(serde_json::json!({ "seen_at": seen_at })))
 }
 
@@ -327,34 +370,44 @@ async fn patch_bot(
     Path(id): Path<String>,
     Json(body): Json<PatchBotBody>,
 ) -> Result<Json<TerminalBotView>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    require_self_or_owner(&actor, &id)?;
-    if body.is_manager.is_some() {
-        terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
-    }
-    if body.dossier_notices.is_some() && matches!(actor, Actor::Bot(_)) {
-        return Err(err_resp(StatusCode::FORBIDDEN, "a bot cannot change its dossier notice setting"));
-    }
-    if (body.keep_awake.is_some() || body.idle_ttl_minutes.is_some()) && matches!(actor, Actor::Bot(_)) {
-        return Err(err_resp(StatusCode::FORBIDDEN, "only the owner can change bot hibernation settings"));
-    }
-    let bot = terminal_bots::update_bot(
-        &conn,
-        &auth_user.user_id,
-        &id,
-        &BotPatch {
-            name: body.name.as_deref(),
-            role: body.role.as_deref(),
-            space_id: body.space_id.as_ref().map(|s| s.as_deref()),
-            is_manager: body.is_manager,
-            dossier_notices: body.dossier_notices,
-            keep_awake: body.keep_awake,
-            idle_ttl_minutes: body.idle_ttl_minutes,
-        },
-    )
-    .map_err(bot_err)?;
-    drop(conn);
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        require_self_or_owner(&actor, &id)?;
+        if body.is_manager.is_some() {
+            terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
+        }
+        if body.dossier_notices.is_some() && matches!(actor, Actor::Bot(_)) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "a bot cannot change its dossier notice setting",
+            ));
+        }
+        if (body.keep_awake.is_some() || body.idle_ttl_minutes.is_some())
+            && matches!(actor, Actor::Bot(_))
+        {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can change bot hibernation settings",
+            ));
+        }
+        terminal_bots::update_bot(
+            conn,
+            &user_id,
+            &id,
+            &BotPatch {
+                name: body.name.as_deref(),
+                role: body.role.as_deref(),
+                space_id: body.space_id.as_ref().map(|s| s.as_deref()),
+                is_manager: body.is_manager,
+                dossier_notices: body.dossier_notices,
+                keep_awake: body.keep_awake,
+                idle_ttl_minutes: body.idle_ttl_minutes,
+            },
+        )
+        .map_err(bot_err)
+    })
+    .await?;
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -372,11 +425,13 @@ async fn archive_bot(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<TerminalBotRow>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    require_self_or_owner(&actor, &id)?;
-    let bot = terminal_bots::archive_bot(&conn, &auth_user.user_id, &id).map_err(bot_err)?;
-    drop(conn);
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        require_self_or_owner(&actor, &id)?;
+        terminal_bots::archive_bot(conn, &user_id, &id).map_err(bot_err)
+    })
+    .await?;
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -399,7 +454,11 @@ async fn hibernate_bot(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<BotActionResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人让 Bot 休眠")?;
+    let user_id = auth_user.user_id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人让 Bot 休眠")
+    })
+    .await?;
     state
         .manager
         .hibernate_bot(&auth_user.user_id, &id)
@@ -411,13 +470,14 @@ async fn hibernate_bot(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
-    let bot = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::get_bot(conn, &user_id, &id)
             .map_err(db_err)?
             .filter(|b| b.archived_at.is_none())
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?
-    };
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))
+    })
+    .await?;
     let view = view_one(&state, &auth_user.user_id, bot).await?;
     Ok(Json(BotActionResponse { bot: view }))
 }
@@ -430,14 +490,17 @@ async fn wake_bot(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<BotActionResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人唤醒 Bot")?;
-    {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+    let user_id = auth_user.user_id.clone();
+    let bot_id = id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人唤醒 Bot")?;
+        terminal_bots::get_bot(conn, &user_id, &bot_id)
             .map_err(db_err)?
             .filter(|b| b.archived_at.is_none())
             .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?;
-    }
+        Ok(())
+    })
+    .await?;
     state
         .manager
         .ensure_bot_awake(&id)
@@ -453,13 +516,14 @@ async fn wake_bot(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
-    let bot = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::get_bot(conn, &user_id, &id)
             .map_err(db_err)?
             .filter(|b| b.archived_at.is_none())
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?
-    };
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))
+    })
+    .await?;
     let view = view_one(&state, &auth_user.user_id, bot).await?;
     Ok(Json(BotActionResponse { bot: view }))
 }
@@ -474,7 +538,11 @@ async fn upgrade_bot_hooks(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<BotActionResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人热升级 Bot 钩子")?;
+    let user_id = auth_user.user_id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人热升级 Bot 钩子")
+    })
+    .await?;
     state
         .manager
         .upgrade_bot_hooks(&auth_user.user_id, &id)
@@ -486,13 +554,14 @@ async fn upgrade_bot_hooks(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
-    let bot = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::get_bot(conn, &user_id, &id)
             .map_err(db_err)?
             .filter(|b| b.archived_at.is_none())
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?
-    };
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))
+    })
+    .await?;
     let view = view_one(&state, &auth_user.user_id, bot).await?;
     Ok(Json(BotActionResponse { bot: view }))
 }
@@ -528,7 +597,11 @@ async fn switch_bot_runtime(
     Path(id): Path<String>,
     Json(body): Json<SwitchRuntimeBody>,
 ) -> Result<Json<SwitchRuntimeResponse>, ApiErr> {
-    super::dispatcher::require_owner(&state, &auth_user, &headers, "仅限用户本人切换 Bot 引擎")?;
+    let user_id = auth_user.user_id.clone();
+    db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人切换 Bot 引擎")
+    })
+    .await?;
     let outcome = state
         .manager
         .switch_bot_runtime(
@@ -556,13 +629,14 @@ async fn switch_bot_runtime(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
-    let bot = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::get_bot(conn, &user_id, &id)
             .map_err(db_err)?
             .filter(|b| b.archived_at.is_none())
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?
-    };
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))
+    })
+    .await?;
     let view = view_one(&state, &auth_user.user_id, bot).await?;
     Ok(Json(SwitchRuntimeResponse {
         bot: view,
@@ -581,10 +655,11 @@ async fn bot_by_terminal(
     auth_user: AuthUser,
     Path(terminal_id): Path<String>,
 ) -> Result<Json<ByTerminalResponse>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let bot = terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &terminal_id)
-        .map_err(db_err)?;
-    drop(conn);
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
+        terminal_bots::find_bot_for_terminal(conn, &user_id, &terminal_id).map_err(db_err)
+    })
+    .await?;
     let bot = match bot {
         Some(bot) => Some(view_one(&state, &auth_user.user_id, bot).await?),
         None => None,
@@ -668,24 +743,30 @@ async fn create_item(
     headers: HeaderMap,
     Json(body): Json<CreateItemBody>,
 ) -> Result<(StatusCode, Json<WorkItemView>), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    let item = bot_work_items::create_item_with(
-        &conn,
-        &auth_user.user_id,
-        &actor,
-        body.bot_id.as_deref(),
-        &NewItem {
-            title: &body.title,
-            body: &body.body,
-            done_means: &body.done_means,
-            status: body.status.as_deref(),
-        },
-        &ItemExtra { kind: body.kind.as_deref(), requested_by: None },
-    )
-    .map_err(bot_err)?;
-    link_terminal_to_item(&conn, &actor, &headers, &item);
-    let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let view = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let item = bot_work_items::create_item_with(
+            conn,
+            &user_id,
+            &actor,
+            body.bot_id.as_deref(),
+            &NewItem {
+                title: &body.title,
+                body: &body.body,
+                done_means: &body.done_means,
+                status: body.status.as_deref(),
+            },
+            &ItemExtra {
+                kind: body.kind.as_deref(),
+                requested_by: None,
+            },
+        )
+        .map_err(bot_err)?;
+        link_terminal_to_item(conn, &actor, &headers, &item);
+        bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -695,32 +776,51 @@ async fn list_items(
     headers: HeaderMap,
     Query(query): Query<ListItemsQuery>,
 ) -> Result<Json<Vec<WorkItemView>>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let requested_by = match query.requested_by.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        Some("me") => match actor_from_headers(&conn, &auth_user.user_id, &headers)? {
-            Actor::Bot(id) => Some(id),
-            _ => return Err(err_resp(StatusCode::BAD_REQUEST, "`me` is only available from a bot terminal")),
-        },
-        Some(id) => Some(id.to_string()),
-        None => None,
-    };
-    let non_empty = |s: &Option<String>| s.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    let (bot_id, status) = (non_empty(&query.bot_id), non_empty(&query.status));
-    let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
-    let items = bot_work_items::list_items(
-        &conn,
-        &auth_user.user_id,
-        &ItemFilter {
-            scope,
-            bot_id: bot_id.as_deref(),
-            status: status.as_deref(),
-            include_closed: query.include_closed,
-            requested_by: requested_by.as_deref(),
-        },
-        now_ms(),
-        stale_days(query.stale_days),
-    )
-    .map_err(bot_err)?;
+    let user_id = auth_user.user_id;
+    let items = db_blocking(&state, move |conn| {
+        let requested_by = match query
+            .requested_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some("me") => match actor_from_headers(conn, &user_id, &headers)? {
+                Actor::Bot(id) => Some(id),
+                _ => {
+                    return Err(err_resp(
+                        StatusCode::BAD_REQUEST,
+                        "`me` is only available from a bot terminal",
+                    ))
+                }
+            },
+            Some(id) => Some(id.to_string()),
+            None => None,
+        };
+        let non_empty = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let (bot_id, status) = (non_empty(&query.bot_id), non_empty(&query.status));
+        let scope =
+            SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
+        bot_work_items::list_items(
+            conn,
+            &user_id,
+            &ItemFilter {
+                scope,
+                bot_id: bot_id.as_deref(),
+                status: status.as_deref(),
+                include_closed: query.include_closed,
+                requested_by: requested_by.as_deref(),
+            },
+            now_ms(),
+            stale_days(query.stale_days),
+        )
+        .map_err(bot_err)
+    })
+    .await?;
     Ok(Json(items))
 }
 
@@ -730,13 +830,19 @@ async fn get_item(
     Path(key): Path<String>,
     Query(query): Query<GetItemQuery>,
 ) -> Result<Json<ItemDetail>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let item = bot_work_items::find_item(&conn, &auth_user.user_id, &key)
-        .map_err(db_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "item not found"))?;
-    let events = bot_work_items::list_events_for_view(&conn, &item).map_err(db_err)?;
-    let view = bot_work_items::view_item(&conn, item, now_ms(), stale_days(query.stale_days)).map_err(db_err)?;
-    Ok(Json(ItemDetail { item: view, events }))
+    let user_id = auth_user.user_id;
+    let detail = db_blocking(&state, move |conn| {
+        let item = bot_work_items::find_item(conn, &user_id, &key)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "item not found"))?;
+        let events = bot_work_items::list_events_for_view(conn, &item).map_err(db_err)?;
+        let view =
+            bot_work_items::view_item(conn, item, now_ms(), stale_days(query.stale_days))
+                .map_err(db_err)?;
+        Ok(ItemDetail { item: view, events })
+    })
+    .await?;
+    Ok(Json(detail))
 }
 
 async fn patch_item(
@@ -746,25 +852,28 @@ async fn patch_item(
     Path(key): Path<String>,
     Json(body): Json<PatchItemBody>,
 ) -> Result<Json<WorkItemView>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    let item = bot_work_items::update_item(
-        &conn,
-        &auth_user.user_id,
-        &actor,
-        &key,
-        &ItemPatch {
-            title: body.title.as_deref(),
-            body: body.body.as_deref(),
-            done_means: body.done_means.as_deref(),
-            status: body.status.as_deref(),
-            waiting_on: body.waiting_on.as_deref(),
-            note: body.note.as_deref(),
-        },
-    )
-    .map_err(bot_err)?;
-    link_terminal_to_item(&conn, &actor, &headers, &item);
-    let view = bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let view = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let item = bot_work_items::update_item(
+            conn,
+            &user_id,
+            &actor,
+            &key,
+            &ItemPatch {
+                title: body.title.as_deref(),
+                body: body.body.as_deref(),
+                done_means: body.done_means.as_deref(),
+                status: body.status.as_deref(),
+                waiting_on: body.waiting_on.as_deref(),
+                note: body.note.as_deref(),
+            },
+        )
+        .map_err(bot_err)?;
+        link_terminal_to_item(conn, &actor, &headers, &item);
+        bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
+    })
+    .await?;
     Ok(Json(view))
 }
 
@@ -775,13 +884,17 @@ async fn comment_item(
     Path(key): Path<String>,
     Json(body): Json<CommentBody>,
 ) -> Result<(StatusCode, Json<WorkItemEvent>), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    let event = bot_work_items::add_comment(&conn, &auth_user.user_id, &actor, &key, &body.text)
-        .map_err(bot_err)?;
-    if let Ok(Some(item)) = bot_work_items::find_item(&conn, &auth_user.user_id, &event.item_id) {
-        link_terminal_to_item(&conn, &actor, &headers, &item);
-    }
+    let user_id = auth_user.user_id;
+    let event = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let event = bot_work_items::add_comment(conn, &user_id, &actor, &key, &body.text)
+            .map_err(bot_err)?;
+        if let Ok(Some(item)) = bot_work_items::find_item(conn, &user_id, &event.item_id) {
+            link_terminal_to_item(conn, &actor, &headers, &item);
+        }
+        Ok(event)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(event)))
 }
 
@@ -808,24 +921,32 @@ async fn review_item(
     Path(key): Path<String>,
     Json(body): Json<ReviewBody>,
 ) -> Result<Json<WorkItemView>, ApiErr> {
-    let item = {
-        let conn = state.db.get().map_err(db_err)?;
-        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let user_id = auth_user.user_id.clone();
+    let item = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
         bot_work_items::review_item(
-            &conn,
-            &auth_user.user_id,
+            conn,
+            &user_id,
             &actor,
             &key,
-            &ReviewInput { pr: body.pr.as_deref(), diff: body.diff.as_deref(), note: body.note.as_deref() },
+            &ReviewInput {
+                pr: body.pr.as_deref(),
+                diff: body.diff.as_deref(),
+                note: body.note.as_deref(),
+            },
         )
         .map_err(bot_err)
-        .inspect(|item| link_terminal_to_item(&conn, &actor, &headers, item))?
-    };
+        .inspect(|item| link_terminal_to_item(conn, &actor, &headers, item))
+    })
+    .await?;
     if let Some(requester) = item.requested_by_bot_id.as_deref() {
         super::bot_messages::kick_delivery(&state, &auth_user.user_id, requester).await;
     }
-    let conn = state.db.get().map_err(db_err)?;
-    Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
+    let view = db_blocking(&state, move |conn| {
+        bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
+    })
+    .await?;
+    Ok(Json(view))
 }
 
 async fn accept_item(
@@ -835,14 +956,18 @@ async fn accept_item(
     Path(key): Path<String>,
     Json(body): Json<NoteBody>,
 ) -> Result<Json<WorkItemView>, ApiErr> {
-    let item = {
-        let conn = state.db.get().map_err(db_err)?;
-        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-        bot_work_items::accept_item(&conn, &auth_user.user_id, &actor, &key, &body.note).map_err(bot_err)?
-    };
+    let user_id = auth_user.user_id.clone();
+    let item = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        bot_work_items::accept_item(conn, &user_id, &actor, &key, &body.note).map_err(bot_err)
+    })
+    .await?;
     super::bot_messages::kick_delivery(&state, &auth_user.user_id, &item.bot_id).await;
-    let conn = state.db.get().map_err(db_err)?;
-    Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
+    let view = db_blocking(&state, move |conn| {
+        bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
+    })
+    .await?;
+    Ok(Json(view))
 }
 
 async fn reject_item(
@@ -852,14 +977,18 @@ async fn reject_item(
     Path(key): Path<String>,
     Json(body): Json<NoteBody>,
 ) -> Result<Json<WorkItemView>, ApiErr> {
-    let item = {
-        let conn = state.db.get().map_err(db_err)?;
-        let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-        bot_work_items::reject_item(&conn, &auth_user.user_id, &actor, &key, &body.note).map_err(bot_err)?
-    };
+    let user_id = auth_user.user_id.clone();
+    let item = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        bot_work_items::reject_item(conn, &user_id, &actor, &key, &body.note).map_err(bot_err)
+    })
+    .await?;
     super::bot_messages::kick_delivery(&state, &auth_user.user_id, &item.bot_id).await;
-    let conn = state.db.get().map_err(db_err)?;
-    Ok(Json(bot_work_items::view_item(&conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)?))
+    let view = db_blocking(&state, move |conn| {
+        bot_work_items::view_item(conn, item, now_ms(), DEFAULT_STALE_DAYS).map_err(db_err)
+    })
+    .await?;
+    Ok(Json(view))
 }
 
 #[derive(Deserialize)]
@@ -875,20 +1004,21 @@ async fn attach_bot_session(
     Path(id): Path<String>,
     Json(body): Json<AttachSessionBody>,
 ) -> Result<Json<TerminalBotView>, ApiErr> {
-    let bot = {
-        let conn = state.db.get().map_err(db_err)?;
+    let user_id = auth_user.user_id.clone();
+    let bot = db_blocking(&state, move |conn| {
         terminal_bots::attach_session(
-            &conn,
-            &auth_user.user_id,
+            conn,
+            &user_id,
             &id,
             &body.terminal_id,
             body.task_ref.as_deref(),
         )
         .map_err(bot_err)?;
-        terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+        terminal_bots::get_bot(conn, &user_id, &id)
             .map_err(db_err)?
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))?
-    };
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))
+    })
+    .await?;
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {

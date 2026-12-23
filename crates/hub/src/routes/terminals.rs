@@ -153,55 +153,65 @@ pub(crate) fn control_action_allowed(controller_device_id: Option<&str>, device_
     crate::machine_manager::control_action_allowed(controller_device_id, device_id)
 }
 
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, (StatusCode, String)>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut rusqlite::Connection) -> Result<T, (StatusCode, String)> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut conn = pool
+            .get()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        f(&mut conn)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("DB error: blocking task failed: {}", e),
+        )
+    })?
+}
+
 pub(crate) async fn ensure_machine_row(
     state: &AppState,
     user_id: &str,
     machine_id: &str,
 ) -> Result<MachineInfo, (StatusCode, String)> {
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    if let Some(machine) = state
+    let live_machine = state
         .manager
         .machine_info_for_user(user_id, machine_id)
-        .await
-    {
-        crate::db::machines::ensure_machine_for_user(
-            &conn,
-            &machine.id,
-            user_id,
-            &machine.name,
-            Some(&machine.os),
-            Some(&machine.home_dir),
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
+        .await;
+    let uid = user_id.to_string();
+    let mid = machine_id.to_string();
+    db_blocking(state, move |conn| {
+        if let Some(machine) = live_machine {
+            crate::db::machines::ensure_machine_for_user(
+                conn,
+                &machine.id,
+                &uid,
+                &machine.name,
+                Some(&machine.os),
+                Some(&machine.home_dir),
             )
-        })?;
-        return Ok(machine);
-    }
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+            return Ok(machine);
+        }
 
-    let machine = crate::db::machines::find_machine_by_id(&conn, machine_id)
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?
-        .filter(|machine| machine.user_id == user_id)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "Machine not found".to_string()))?;
-    Ok(MachineInfo {
-        id: machine.id,
-        name: machine.name,
-        os: machine.os.unwrap_or_default(),
-        home_dir: machine.home_dir.unwrap_or_default(),
-        production: false,
+        let machine = crate::db::machines::find_machine_by_id(conn, &mid)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?
+            .filter(|machine| machine.user_id == uid)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Machine not found".to_string()))?;
+        Ok(MachineInfo {
+            id: machine.id,
+            name: machine.name,
+            os: machine.os.unwrap_or_default(),
+            home_dir: machine.home_dir.unwrap_or_default(),
+            production: false,
+        })
     })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -286,31 +296,20 @@ async fn create_terminal(
     }
 
     if let Some(group_id) = req.workspace_group_id.as_deref() {
-        let conn = state.db.get().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
-        let valid_group = crate::db::workspace_groups::workspace_group_belongs_to_machine(
-            &conn,
-            &auth_user.user_id,
-            &machine_id,
-            group_id,
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
+        let uid = auth_user.user_id.clone();
+        let mid = machine_id.clone();
+        let gid = group_id.to_string();
+        let valid_group = db_blocking(&state, move |conn| {
+            crate::db::workspace_groups::workspace_group_belongs_to_machine(conn, &uid, &mid, &gid)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))
+        })
+        .await?;
         if !valid_group {
             return Err((
                 StatusCode::BAD_REQUEST,
                 "Workspace tab not found".to_string(),
             ));
         }
-        drop(conn);
         if workspace_group_pane_count(&state, &auth_user.user_id, &machine_id, group_id, None).await
             >= MAX_PANES_PER_TAB
         {
@@ -379,37 +378,26 @@ pub(crate) async fn auto_create_workspace_group_in_space(
     cwd: &str,
     space_id: Option<&str>,
 ) -> Result<String, (StatusCode, String)> {
-    let group = {
-        let conn = state.db.get().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
-        let sort_order = crate::db::workspace_groups::next_sort_order(&conn, user_id, machine_id)
-            .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
+    let uid = user_id.to_string();
+    let mid = machine_id.to_string();
+    let cwd = cwd.to_string();
+    let sid = space_id.map(str::to_string);
+    let group = db_blocking(state, move |conn| {
+        let sort_order = crate::db::workspace_groups::next_sort_order(conn, &uid, &mid)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
         let row = crate::db::workspace_groups::create_auto_workspace_group_in_space(
-            &conn,
+            conn,
             &uuid::Uuid::new_v4().to_string(),
-            user_id,
-            machine_id,
-            &crate::db::workspace_groups::workspace_group_name_from_cwd(cwd),
+            &uid,
+            &mid,
+            &crate::db::workspace_groups::workspace_group_name_from_cwd(&cwd),
             sort_order,
-            space_id,
+            sid.as_deref(),
         )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
-        workspace_group_info(row)
-    };
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        Ok(workspace_group_info(row))
+    })
+    .await?;
 
     let group_id = group.id.clone();
     state
@@ -425,26 +413,13 @@ async fn list_workspace_groups(
 ) -> Result<Json<Vec<WorkspaceGroupInfo>>, (StatusCode, String)> {
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    let groups = crate::db::workspace_groups::find_workspace_groups_by_machine(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?
-    .into_iter()
-    .map(workspace_group_info)
-    .collect();
+    let uid = auth_user.user_id;
+    let groups = db_blocking(&state, move |conn| {
+        crate::db::workspace_groups::find_workspace_groups_by_machine(conn, &uid, &machine_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))
+            .map(|rows| rows.into_iter().map(workspace_group_info).collect())
+    })
+    .await?;
 
     Ok(Json(groups))
 }
@@ -456,26 +431,17 @@ async fn list_workspace_layouts(
 ) -> Result<Json<Vec<WorkspaceLayoutInfo>>, (StatusCode, String)> {
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    let layouts = crate::db::workspace_layouts::find_workspace_layouts_by_machine(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?
-    .into_iter()
-    .map(workspace_layout_info_from_row)
-    .collect();
+    let uid = auth_user.user_id;
+    let layouts = db_blocking(&state, move |conn| {
+        crate::db::workspace_layouts::find_workspace_layouts_by_machine(conn, &uid, &machine_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))
+            .map(|rows| {
+                rows.into_iter()
+                    .map(workspace_layout_info_from_row)
+                    .collect()
+            })
+    })
+    .await?;
 
     Ok(Json(layouts))
 }
@@ -488,7 +454,7 @@ async fn save_workspace_layout(
 ) -> Result<Json<WorkspaceLayoutInfo>, (StatusCode, String)> {
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
-    let group_key = req.group_key.trim();
+    let group_key = req.group_key.trim().to_string();
     if group_key.is_empty() || group_key.len() > 1024 {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -500,73 +466,68 @@ async fn save_workspace_layout(
         .manager
         .list_terminals_for_user(&auth_user.user_id, Some(&machine_id))
         .await;
-    let mut conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    let allowed_terminal_ids = workspace_layout_terminal_ids_for_group_key(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-        group_key,
-        &terminals,
-        req.root.is_some(),
-    )
-    .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
     let agent_browsers = state
         .manager
         .list_agent_browsers_for_user(&auth_user.user_id, &machine_id)
         .await;
-    let allowed_terminal_ids =
-        with_agent_browser_pane_ids(allowed_terminal_ids, &agent_browsers);
-
-    if let Some(root) = req.root.as_ref() {
-        let mut seen = HashSet::new();
-        validate_workspace_layout_node(root, &allowed_terminal_ids, &mut seen, 0)
-            .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
-    }
-    let base_updated_at = req.base_updated_at.ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            "Workspace layout base revision is required".to_string(),
-        )
-    })?;
-
-    if req.root.is_none() {
-        let row = crate::db::workspace_layouts::delete_workspace_layout_checked(
-            &mut conn,
-            &auth_user.user_id,
+    let uid = auth_user.user_id.clone();
+    let layout = db_blocking(&state, move |conn| {
+        let allowed_terminal_ids = workspace_layout_terminal_ids_for_group_key(
+            conn,
+            &uid,
             &machine_id,
-            group_key,
+            &group_key,
+            &terminals,
+            req.root.is_some(),
+        )
+        .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
+        let allowed_terminal_ids =
+            with_agent_browser_pane_ids(allowed_terminal_ids, &agent_browsers);
+
+        if let Some(root) = req.root.as_ref() {
+            let mut seen = HashSet::new();
+            validate_workspace_layout_node(root, &allowed_terminal_ids, &mut seen, 0)
+                .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
+        }
+        let base_updated_at = req.base_updated_at.ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "Workspace layout base revision is required".to_string(),
+            )
+        })?;
+
+        if req.root.is_none() {
+            let row = crate::db::workspace_layouts::delete_workspace_layout_checked(
+                conn,
+                &uid,
+                &machine_id,
+                &group_key,
+                base_updated_at,
+            )
+            .map_err(workspace_layout_save_error)?;
+            return Ok(workspace_layout_info_from_row(row));
+        }
+
+        let root_json = serde_json::to_string(&req.root).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Workspace layout is invalid: {}", e),
+            )
+        })?;
+        let row = crate::db::workspace_layouts::upsert_workspace_layout_checked(
+            conn,
+            &uid,
+            &machine_id,
+            &group_key,
+            &root_json,
             base_updated_at,
         )
         .map_err(workspace_layout_save_error)?;
-        let layout = workspace_layout_info_from_row(row);
-        state
-            .manager
-            .publish_workspace_layout_updated(&auth_user.user_id, layout.clone());
-        return Ok(Json(layout));
-    }
 
-    let root_json = serde_json::to_string(&req.root).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("Workspace layout is invalid: {}", e),
-        )
-    })?;
-    let row = crate::db::workspace_layouts::upsert_workspace_layout_checked(
-        &mut conn,
-        &auth_user.user_id,
-        &machine_id,
-        group_key,
-        &root_json,
-        base_updated_at,
-    )
-    .map_err(workspace_layout_save_error)?;
+        Ok(workspace_layout_info_from_row(row))
+    })
+    .await?;
 
-    let layout = workspace_layout_info_from_row(row);
     state
         .manager
         .publish_workspace_layout_updated(&auth_user.user_id, layout.clone());
@@ -701,62 +662,42 @@ async fn create_workspace_group(
 ) -> Result<Json<WorkspaceGroupInfo>, (StatusCode, String)> {
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
-    let name = req.name.trim();
-    if name.is_empty() {
+    if req.name.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Name is required".to_string()));
     }
 
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    let space_id = req
-        .space_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(sid) = space_id {
-        let valid_space =
-            crate::db::spaces::space_belongs_to_user(&conn, &auth_user.user_id, sid).map_err(
-                |e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("DB error: {}", e),
-                    )
-                },
-            )?;
-        if !valid_space {
-            return Err((StatusCode::BAD_REQUEST, "Invalid space_id".to_string()));
+    let uid = auth_user.user_id.clone();
+    let group = db_blocking(&state, move |conn| {
+        let name = req.name.trim();
+        let space_id = req
+            .space_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(sid) = space_id {
+            let valid_space = crate::db::spaces::space_belongs_to_user(conn, &uid, sid)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+            if !valid_space {
+                return Err((StatusCode::BAD_REQUEST, "Invalid space_id".to_string()));
+            }
         }
-    }
-    let sort_order =
-        crate::db::workspace_groups::next_sort_order(&conn, &auth_user.user_id, &machine_id)
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("DB error: {}", e),
-                )
-            })?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let row = crate::db::workspace_groups::create_workspace_group_in_space(
-        &conn,
-        &id,
-        &auth_user.user_id,
-        &machine_id,
-        name,
-        sort_order,
-        space_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
+        let sort_order = crate::db::workspace_groups::next_sort_order(conn, &uid, &machine_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = crate::db::workspace_groups::create_workspace_group_in_space(
+            conn,
+            &id,
+            &uid,
+            &machine_id,
+            name,
+            sort_order,
+            space_id,
         )
-    })?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        Ok(workspace_group_info(row))
+    })
+    .await?;
 
-    let group = workspace_group_info(row);
     state
         .manager
         .publish_workspace_group_created(&auth_user.user_id, group.clone());
@@ -771,63 +712,40 @@ async fn reorder_workspace_groups(
 ) -> Result<Json<Vec<WorkspaceGroupInfo>>, (StatusCode, String)> {
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    let existing = crate::db::workspace_groups::find_workspace_groups_by_machine(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    let existing_ids: HashSet<&str> = existing.iter().map(|group| group.id.as_str()).collect();
-    let requested_ids: HashSet<&str> = req.group_ids.iter().map(String::as_str).collect();
-    if existing_ids != requested_ids || existing.len() != req.group_ids.len() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Workspace tab order must include each tab exactly once".to_string(),
-        ));
-    }
+    let uid = auth_user.user_id.clone();
+    let groups = db_blocking(&state, move |conn| {
+        let existing =
+            crate::db::workspace_groups::find_workspace_groups_by_machine(conn, &uid, &machine_id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        let existing_ids: HashSet<&str> = existing.iter().map(|group| group.id.as_str()).collect();
+        let requested_ids: HashSet<&str> = req.group_ids.iter().map(String::as_str).collect();
+        if existing_ids != requested_ids || existing.len() != req.group_ids.len() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Workspace tab order must include each tab exactly once".to_string(),
+            ));
+        }
 
-    for (sort_order, group_id) in req.group_ids.iter().enumerate() {
-        crate::db::workspace_groups::update_workspace_group_sort_order(
-            &conn,
-            &auth_user.user_id,
-            &machine_id,
-            group_id,
-            sort_order as i64,
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
+        for (sort_order, group_id) in req.group_ids.iter().enumerate() {
+            crate::db::workspace_groups::update_workspace_group_sort_order(
+                conn,
+                &uid,
+                &machine_id,
+                group_id,
+                sort_order as i64,
             )
-        })?;
-    }
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        }
 
-    let groups: Vec<WorkspaceGroupInfo> =
-        crate::db::workspace_groups::find_workspace_groups_by_machine(
-            &conn,
-            &auth_user.user_id,
-            &machine_id,
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?
-        .into_iter()
-        .map(workspace_group_info)
-        .collect();
+        let groups: Vec<WorkspaceGroupInfo> =
+            crate::db::workspace_groups::find_workspace_groups_by_machine(conn, &uid, &machine_id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?
+                .into_iter()
+                .map(workspace_group_info)
+                .collect();
+        Ok(groups)
+    })
+    .await?;
 
     for group in &groups {
         state
@@ -888,85 +806,60 @@ async fn rename_workspace_group(
             if trimmed.is_empty() {
                 return Err((StatusCode::BAD_REQUEST, "Name is required".to_string()));
             }
-            Some(trimmed)
+            Some(trimmed.to_string())
         }
         None => None,
     };
 
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-
-    if let Some(ref space_patch) = req.space_id {
-        if let Some(sid) = space_patch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let valid_space =
-                crate::db::spaces::space_belongs_to_user(&conn, &auth_user.user_id, sid).map_err(
-                    |e| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("DB error: {}", e),
-                        )
-                    },
-                )?;
-            if !valid_space {
-                return Err((StatusCode::BAD_REQUEST, "Invalid space_id".to_string()));
+    let uid = auth_user.user_id.clone();
+    let group = db_blocking(&state, move |conn| {
+        if let Some(ref space_patch) = req.space_id {
+            if let Some(sid) = space_patch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let valid_space = crate::db::spaces::space_belongs_to_user(conn, &uid, sid)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+                if !valid_space {
+                    return Err((StatusCode::BAD_REQUEST, "Invalid space_id".to_string()));
+                }
             }
         }
-    }
 
-    let mut total_updated = 0usize;
-    if let Some(name) = trimmed_name {
-        total_updated += crate::db::workspace_groups::update_workspace_group_name(
-            &conn,
-            &auth_user.user_id,
-            &machine_id,
-            &group_id,
-            name,
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
+        let mut total_updated = 0usize;
+        if let Some(ref name) = trimmed_name {
+            total_updated += crate::db::workspace_groups::update_workspace_group_name(
+                conn,
+                &uid,
+                &machine_id,
+                &group_id,
+                name,
             )
-        })?;
-    }
-    if let Some(ref space_patch) = req.space_id {
-        total_updated += crate::db::workspace_groups::update_workspace_group_space(
-            &conn,
-            &auth_user.user_id,
-            &machine_id,
-            &group_id,
-            space_patch.as_deref(),
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        }
+        if let Some(ref space_patch) = req.space_id {
+            total_updated += crate::db::workspace_groups::update_workspace_group_space(
+                conn,
+                &uid,
+                &machine_id,
+                &group_id,
+                space_patch.as_deref(),
             )
-        })?;
-    }
-    if total_updated == 0 {
-        return Err((StatusCode::NOT_FOUND, "Workspace tab not found".to_string()));
-    }
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        }
+        if total_updated == 0 {
+            return Err((StatusCode::NOT_FOUND, "Workspace tab not found".to_string()));
+        }
 
-    let group = crate::db::workspace_groups::find_workspace_groups_by_machine(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?
-    .into_iter()
-    .find(|row| row.id == group_id)
-    .map(workspace_group_info)
-    .ok_or_else(|| (StatusCode::NOT_FOUND, "Workspace tab not found".to_string()))?;
+        crate::db::workspace_groups::find_workspace_groups_by_machine(conn, &uid, &machine_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?
+            .into_iter()
+            .find(|row| row.id == group_id)
+            .map(workspace_group_info)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Workspace tab not found".to_string()))
+    })
+    .await?;
 
     state
         .manager
@@ -981,58 +874,27 @@ async fn delete_workspace_group(
 ) -> Result<StatusCode, (StatusCode, String)> {
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
-    let conn = state.db.get().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
+    let uid = auth_user.user_id.clone();
+    let mid = machine_id.clone();
+    let gid = group_id.clone();
+    db_blocking(&state, move |conn| {
+        let valid_group = crate::db::workspace_groups::workspace_group_belongs_to_machine(
+            conn, &uid, &mid, &gid,
         )
-    })?;
-    let valid_group = crate::db::workspace_groups::workspace_group_belongs_to_machine(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-        &group_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    if !valid_group {
-        return Err((StatusCode::NOT_FOUND, "Workspace tab not found".to_string()));
-    }
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        if !valid_group {
+            return Err((StatusCode::NOT_FOUND, "Workspace tab not found".to_string()));
+        }
 
-    crate::db::terminal_sessions::clear_workspace_group(&conn, &group_id).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    crate::db::workspace_layouts::delete_workspace_layout(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-        &group_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
-    crate::db::workspace_groups::delete_workspace_group(
-        &conn,
-        &auth_user.user_id,
-        &machine_id,
-        &group_id,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("DB error: {}", e),
-        )
-    })?;
+        crate::db::terminal_sessions::clear_workspace_group(conn, &gid)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        crate::db::workspace_layouts::delete_workspace_layout(conn, &uid, &mid, &gid)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        crate::db::workspace_groups::delete_workspace_group(conn, &uid, &mid, &gid)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))?;
+        Ok(())
+    })
+    .await?;
 
     state
         .manager
@@ -1061,31 +923,20 @@ async fn assign_terminal_workspace_group(
     ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
 
     if let Some(group_id) = req.workspace_group_id.as_deref() {
-        let conn = state.db.get().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
-        let valid_group = crate::db::workspace_groups::workspace_group_belongs_to_machine(
-            &conn,
-            &auth_user.user_id,
-            &machine_id,
-            group_id,
-        )
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("DB error: {}", e),
-            )
-        })?;
+        let uid = auth_user.user_id.clone();
+        let mid = machine_id.clone();
+        let gid = group_id.to_string();
+        let valid_group = db_blocking(&state, move |conn| {
+            crate::db::workspace_groups::workspace_group_belongs_to_machine(conn, &uid, &mid, &gid)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {}", e)))
+        })
+        .await?;
         if !valid_group {
             return Err((
                 StatusCode::BAD_REQUEST,
                 "Workspace tab not found".to_string(),
             ));
         }
-        drop(conn);
         if workspace_group_pane_count(
             &state,
             &auth_user.user_id,
