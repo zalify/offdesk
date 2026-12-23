@@ -91,6 +91,8 @@ export interface TerminalBot {
   idle_ttl_minutes?: number | null;
   /** All terminal sessions belonging to this Bot (1:N). Absent on older hubs. */
   sessions?: BotSessionLink[];
+  /** Populated with `"member"` when viewed by an invited Space Member. */
+  shared_role?: "member" | string | null;
 }
 
 export interface WorkItem {

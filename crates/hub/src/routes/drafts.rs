@@ -202,16 +202,40 @@ async fn list_drafts(
 
     let rows = tokio::task::spawn_blocking(move || -> Result<Vec<DraftRow>, String> {
         let conn = pool.get().map_err(|e| e.to_string())?;
-        db::drafts::list_drafts_filtered(
+        if let Some(ref sid) = space_id {
+            let owner_id = db::space_members::effective_space_owner(&conn, &user_id, Some(sid))
+                .map_err(|e| e.to_string())?;
+            return db::drafts::list_drafts_filtered(
+                &conn,
+                &owner_id,
+                &DraftListFilter {
+                    project_group: project.as_deref(),
+                    space_id: Some(sid.as_str()),
+                    include_unscoped,
+                    archived: Some(archived),
+                    q: q.as_deref(),
+                    tags,
+                    untagged,
+                    since,
+                    until,
+                    sort: Some(sort),
+                    limit,
+                    offset,
+                    summary_only,
+                },
+            )
+            .map_err(|e| e.to_string());
+        }
+        let mut out = db::drafts::list_drafts_filtered(
             &conn,
             &user_id,
             &DraftListFilter {
                 project_group: project.as_deref(),
-                space_id: space_id.as_deref(),
+                space_id: None,
                 include_unscoped,
                 archived: Some(archived),
                 q: q.as_deref(),
-                tags,
+                tags: tags.clone(),
                 untagged,
                 since,
                 until,
@@ -221,7 +245,36 @@ async fn list_drafts(
                 summary_only,
             },
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        let joined = db::space_members::list_joined_space_owners(&conn, &user_id)
+            .map_err(|e| e.to_string())?;
+        for (sid, owner_id) in joined {
+            if owner_id == user_id {
+                continue;
+            }
+            let extra = db::drafts::list_drafts_filtered(
+                &conn,
+                &owner_id,
+                &DraftListFilter {
+                    project_group: project.as_deref(),
+                    space_id: Some(sid.as_str()),
+                    include_unscoped: false,
+                    archived: Some(archived),
+                    q: q.as_deref(),
+                    tags: tags.clone(),
+                    untagged,
+                    since,
+                    until,
+                    sort: Some(sort),
+                    limit,
+                    offset,
+                    summary_only,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            out.extend(extra);
+        }
+        Ok(out)
     })
     .await
     .map_err(|e| db_err(format!("blocking task failed: {e}")))?
@@ -271,9 +324,12 @@ async fn create_or_upsert_draft(
     }
     let tags = parse_tags(req.tags.as_deref())?;
     let conn = state.db.get().map_err(db_err)?;
+    let effective_owner =
+        db::space_members::effective_space_owner(&conn, &auth_user.user_id, req.space_id.as_deref())
+            .map_err(db_err)?;
     let (row, created) = db::drafts::upsert_draft_with_tags_space_and_machine_ex(
         &conn,
-        &auth_user.user_id,
+        &effective_owner,
         &req.title,
         &req.content,
         req.project_group.as_deref().unwrap_or("~"),
@@ -285,15 +341,16 @@ async fn create_or_upsert_draft(
         req.space_id.as_deref(),
     )
     .map_err(db_err)?;
+    drop(conn);
     if created {
         state.manager.publish_draft_created_with_present(
-            &auth_user.user_id,
+            &effective_owner,
             row.to_info().into_summary(),
             req.present,
         );
     } else {
         state.manager.publish_draft_updated_with_present(
-            &auth_user.user_id,
+            &effective_owner,
             row.to_info().into_summary(),
             req.present,
         );
@@ -310,7 +367,13 @@ async fn get_draft(
     let user_id = auth_user.user_id;
     let row = tokio::task::spawn_blocking(move || -> Result<Option<DraftRow>, String> {
         let conn = pool.get().map_err(|e| e.to_string())?;
-        db::drafts::get_draft(&conn, &user_id, &draft_id).map_err(|e| e.to_string())
+        let Some(owner_id) =
+            db::space_members::resolve_space_scoped_item_owner(&conn, &user_id, "drafts", &draft_id)
+                .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        db::drafts::get_draft(&conn, &owner_id, &draft_id).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| db_err(format!("blocking task failed: {e}")))?
@@ -341,12 +404,25 @@ async fn update_draft(
         || req.cloud_synced_at.is_some();
 
     let conn = state.db.get().map_err(db_err)?;
+    let effective_owner = db::space_members::resolve_space_scoped_item_owner(
+        &conn,
+        &auth_user.user_id,
+        "drafts",
+        &draft_id,
+    )
+    .map_err(db_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "draft not found"})),
+        )
+    })?;
 
     // Present-only PATCH (e.g. `offdesk artifact open <id>`): fetch the
     // existing draft without mutating updated_at and broadcast DraftUpdated
     // with present: true.
     if req.present && !has_mutations {
-        let Some(row) = db::drafts::get_draft(&conn, &auth_user.user_id, &draft_id)
+        let Some(row) = db::drafts::get_draft(&conn, &effective_owner, &draft_id)
             .map_err(db_err)?
         else {
             return Err((
@@ -355,10 +431,11 @@ async fn update_draft(
             ));
         };
         let is_db_row =
-            db::drafts::is_database_row(&conn, &auth_user.user_id, &draft_id).map_err(db_err)?;
+            db::drafts::is_database_row(&conn, &effective_owner, &draft_id).map_err(db_err)?;
+        drop(conn);
         if !is_db_row {
             state.manager.publish_draft_updated_with_present(
-                &auth_user.user_id,
+                &effective_owner,
                 row.to_info().into_summary(),
                 true,
             );
@@ -369,7 +446,7 @@ async fn update_draft(
     let tags = parse_tags(req.tags.as_deref())?;
     let updated = db::drafts::update_draft_checked(
         &conn,
-        &auth_user.user_id,
+        &effective_owner,
         &draft_id,
         DraftPatch {
             title: req.title.as_deref(),
@@ -393,9 +470,10 @@ async fn update_draft(
             Json(serde_json::json!({"error": "draft not found"})),
         ));
     };
+    drop(conn);
     if !is_db_row {
         state.manager.publish_draft_updated_with_present(
-            &auth_user.user_id,
+            &effective_owner,
             row.to_info().into_summary(),
             req.present,
         );
@@ -428,6 +506,7 @@ async fn append_draft(
             Json(serde_json::json!({"error": "draft not found"})),
         ));
     };
+    drop(conn);
     if !is_db_row {
         state
             .manager

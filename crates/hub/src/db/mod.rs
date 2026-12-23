@@ -38,6 +38,7 @@ pub mod prompt_queue;
 pub mod settings;
 pub mod side_chats;
 pub mod space_coordinator;
+pub mod space_members;
 pub mod spaces;
 pub mod terminal_bots;
 pub mod terminal_sessions;
@@ -686,6 +687,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
             ON spaces(user_id, sort_order, name);
         ",
     )?;
+    crate::db::space_members::init(conn)?;
     if !column_exists(conn, "spaces", "cloud_list_id")? {
         conn.execute("ALTER TABLE spaces ADD COLUMN cloud_list_id TEXT", [])?;
     }

@@ -178,9 +178,11 @@ const LINK_OPENED_STAGE_TABS: ReadonlySet<PrecisionStageTab> = new Set([
 export function effectiveStageTab(
   tab: PrecisionStageTab,
   hasProfile: boolean,
+  hideTerminal = false,
 ): PrecisionStageTab {
-  if (tab === "agent") return hasProfile ? "agent" : "terminal";
-  if (tab === "doc" || tab === "canvas") return hasProfile ? "agent" : "terminal";
+  if (hideTerminal && tab === "terminal") return hasProfile ? "agent" : "task";
+  if (tab === "agent") return hasProfile ? "agent" : hideTerminal ? "task" : "terminal";
+  if (tab === "doc" || tab === "canvas") return hasProfile ? "agent" : hideTerminal ? "task" : "terminal";
   return tab;
 }
 
@@ -188,11 +190,12 @@ export function effectiveStageTab(
 export function visibleStageTabs(
   shown: PrecisionStageTab,
   hasProfile: boolean,
+  hideTerminal = false,
 ): PrecisionStageTab[] {
   const tabs: PrecisionStageTab[] = [];
   if (hasProfile) tabs.push("agent");
   if (LINK_OPENED_STAGE_TABS.has(shown)) tabs.push(shown);
-  tabs.push("terminal");
+  if (!hideTerminal) tabs.push("terminal");
   return tabs;
 }
 
@@ -516,6 +519,8 @@ export interface PrecisionDesktopShellProps {
   onSelectSpace?: (spaceId: string) => void;
   /** Create a new Hub Space from Pixel Space. */
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
+  hideStageTerminal?: boolean;
   /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   cloudSignedIn?: boolean;
@@ -651,6 +656,8 @@ export function PrecisionDesktopShell({
   activeSpaceId: controlledSpaceId,
   onSelectSpace,
   onCreateSpace,
+  onOpenSpaceMembers,
+  hideStageTerminal = false,
   onMoveAgentToSpace,
   cloudSignedIn = false,
   onPromoteSpaceToCloud,
@@ -975,7 +982,11 @@ export function PrecisionDesktopShell({
     [activeThread, agentByTerminalId, agents, selectedAgentId],
   );
   const hasStageProfile = Boolean(activeAgent && renderAgentDossier);
-  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile);
+  const shownStageTab = effectiveStageTab(
+    activeStageTab,
+    hasStageProfile,
+    hideStageTerminal,
+  );
 
   const workspaceAgent = useMemo(() => {
     if (selectedAgentRecord) return selectedAgentRecord;
@@ -1400,6 +1411,7 @@ export function PrecisionDesktopShell({
         activeSpaceId={activeOfficeSpaceId}
         onSelectSpace={handleSelectOfficeSpace}
         onCreateSpace={onCreateSpace}
+        onOpenSpaceMembers={onOpenSpaceMembers}
         agents={scopedAgents}
         hubLoading={hubLoading}
         selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
@@ -1851,7 +1863,11 @@ export function PrecisionDesktopShell({
                       aria-label="Live stage views"
                       style={noDragRegionStyle}
                     >
-                      {visibleStageTabs(shownStageTab, hasStageProfile).map(
+                      {visibleStageTabs(
+                        shownStageTab,
+                        hasStageProfile,
+                        hideStageTerminal,
+                      ).map(
                         (id) => (
                           <TabsTab
                             key={id}

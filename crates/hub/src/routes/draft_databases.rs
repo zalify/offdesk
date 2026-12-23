@@ -112,7 +112,26 @@ async fn list_databases(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<Database>>, ApiErr> {
     let out = blocking(&state, move |c| {
-        dd::list_databases_in_space(c, &auth.user_id, q.project.as_deref(), q.space_id.as_deref())
+        if let Some(ref sid) = q.space_id {
+            let owner_id = crate::db::space_members::effective_space_owner(c, &auth.user_id, Some(sid))
+                .map_err(dd::DdError::from)?;
+            return dd::list_databases_in_space(c, &owner_id, q.project.as_deref(), Some(sid.as_str()));
+        }
+        let mut out = dd::list_databases_in_space(c, &auth.user_id, q.project.as_deref(), None)?;
+        let joined = crate::db::space_members::list_joined_space_owners(c, &auth.user_id)
+            .map_err(dd::DdError::from)?;
+        for (sid, owner_id) in joined {
+            if owner_id == auth.user_id {
+                continue;
+            }
+            out.extend(dd::list_databases_in_space(
+                c,
+                &owner_id,
+                q.project.as_deref(),
+                Some(sid.as_str()),
+            )?);
+        }
+        Ok(out)
     })
     .await?;
     Ok(Json(out))
@@ -144,7 +163,18 @@ async fn get_database(
     Path(id): Path<String>,
 ) -> Result<Json<Database>, ApiErr> {
     Ok(Json(
-        blocking(&state, move |c| dd::get_database(c, &auth.user_id, &id)).await?,
+        blocking(&state, move |c| {
+            let owner_id = crate::db::space_members::resolve_space_scoped_item_owner(
+                c,
+                &auth.user_id,
+                "draft_databases",
+                &id,
+            )
+            .map_err(dd::DdError::from)?
+            .unwrap_or_else(|| auth.user_id.clone());
+            dd::get_database(c, &owner_id, &id)
+        })
+        .await?,
     ))
 }
 
@@ -188,7 +218,18 @@ async fn query_rows(
     Json(req): Json<QueryRequest>,
 ) -> Result<Json<dd::QueryResult>, ApiErr> {
     Ok(Json(
-        blocking(&state, move |c| dd::query_rows(c, &auth.user_id, &id, &req)).await?,
+        blocking(&state, move |c| {
+            let owner_id = crate::db::space_members::resolve_space_scoped_item_owner(
+                c,
+                &auth.user_id,
+                "draft_databases",
+                &id,
+            )
+            .map_err(dd::DdError::from)?
+            .unwrap_or_else(|| auth.user_id.clone());
+            dd::query_rows(c, &owner_id, &id, &req)
+        })
+        .await?,
     ))
 }
 
@@ -198,7 +239,18 @@ async fn group_rows(
     Path(id): Path<String>,
     Json(req): Json<GroupsRequest>,
 ) -> Result<Json<Value>, ApiErr> {
-    let groups = blocking(&state, move |c| dd::group_rows(c, &auth.user_id, &id, &req)).await?;
+    let groups = blocking(&state, move |c| {
+        let owner_id = crate::db::space_members::resolve_space_scoped_item_owner(
+            c,
+            &auth.user_id,
+            "draft_databases",
+            &id,
+        )
+        .map_err(dd::DdError::from)?
+        .unwrap_or_else(|| auth.user_id.clone());
+        dd::group_rows(c, &owner_id, &id, &req)
+    })
+    .await?;
     Ok(Json(serde_json::json!({ "groups": groups })))
 }
 

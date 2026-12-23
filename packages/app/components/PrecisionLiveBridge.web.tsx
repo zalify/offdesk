@@ -234,6 +234,8 @@ import { PrecisionAdoptAgentDialog } from "./PrecisionAdoptAgentDialog.web";
 import { PrecisionHandoffAgentDialog } from "./PrecisionHandoffAgentDialog.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
 import { PrecisionTerminalSlot } from "./PrecisionTerminalSlot.web";
+import { PrecisionSpaceMembersDialog } from "./PrecisionSpaceMembersDialog.web";
+import { takePendingJoinedSpaceId } from "@/lib/chatSenderAttribution";
 import {
   isLocalHubUrl,
   PrecisionConnectionDialog,
@@ -373,6 +375,10 @@ export function PrecisionLiveBridge({
   const setNewTaskOpen = useOdkUiStore((s) => s.setNewTaskOpen);
   const activeSpaceId = useOdkUiStore((s) => s.activeSpaceId);
   const setActiveSpaceId = useOdkUiStore((s) => s.setActiveSpaceId);
+  const [spaceMembersTarget, setSpaceMembersTarget] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const customOrgName = useOdkUiStore((s) => s.customOrgName);
   const setCustomOrgName = useOdkUiStore((s) => s.setCustomOrgName);
   const secureConnection = useSecureConnectionStatus();
@@ -1139,6 +1145,36 @@ export function PrecisionLiveBridge({
     () => unifiedSpaces.find((s) => s.id === activeSpaceId) ?? null,
     [activeSpaceId, unifiedSpaces],
   );
+
+  // Land straight inside a Space right after accepting an invite link; and if a
+  // colleague only belongs to invited Spaces, default into their first Space.
+  useEffect(() => {
+    const pending = takePendingJoinedSpaceId();
+    if (pending) {
+      setActiveSpaceId(pending);
+      return;
+    }
+    if (
+      activeSpaceId === ORG_OVERVIEW_SCOPE_ID &&
+      hubSpaces.length > 0 &&
+      hubSpaces.every((s) => s.role === "member")
+    ) {
+      setActiveSpaceId(hubSpaces[0].id);
+    }
+  }, [activeSpaceId, hubSpaces, setActiveSpaceId]);
+
+  const isSharedMemberContext = useMemo(() => {
+    if (activeUnifiedSpace?.role === "member") return true;
+    const tid = effectiveActiveThread?.id;
+    if (!tid) return false;
+    const bot = hubBots.find(
+      (b) =>
+        !b.archived_at &&
+        (b.terminal_id === tid ||
+          b.sessions?.some((s) => s.terminal_id === tid)),
+    );
+    return bot?.shared_role === "member";
+  }, [activeUnifiedSpace?.role, effectiveActiveThread?.id, hubBots]);
 
   useEffect(() => {
     const cloudListId = activeUnifiedSpace?.cloudListId;
@@ -3676,6 +3712,8 @@ export function PrecisionLiveBridge({
         activeSpaceId={activeSpaceId}
         onSelectSpace={setActiveSpaceId}
         onCreateSpace={handleCreateSpace}
+        onOpenSpaceMembers={setSpaceMembersTarget}
+        hideStageTerminal={isSharedMemberContext}
         onMoveAgentToSpace={handleMoveAgentToSpace}
         onPromoteSpaceToCloud={handlePromoteSpaceToCloud}
         onUpdateSpace={handleUpdateSpace}
@@ -3746,6 +3784,20 @@ export function PrecisionLiveBridge({
         open={connectionDialogOpen}
         onOpenChange={setConnectionDialogOpen}
         machines={resolvedMachines}
+      />
+
+      <PrecisionSpaceMembersDialog
+        open={spaceMembersTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) setSpaceMembersTarget(null);
+        }}
+        spaceId={spaceMembersTarget?.id ?? null}
+        spaceName={spaceMembersTarget?.name ?? ""}
+        currentUserId={hubUser?.id ?? null}
+        isZh={isZh}
+        onMembersChanged={() => {
+          void syncFromRealHub();
+        }}
       />
 
       <PrecisionNewChatDialog

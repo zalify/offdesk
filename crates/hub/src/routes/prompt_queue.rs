@@ -68,9 +68,12 @@ async fn get_queue(
     auth_user: AuthUser,
     Path(terminal_id): Path<String>,
 ) -> Result<Json<TerminalQueueSnapshot>, Response> {
+    let (owner_user_id, _, _) = state
+        .manager
+        .resolve_prompt_space_access(&auth_user.user_id, &terminal_id);
     if state
         .manager
-        .find_user_prompt_target(&auth_user.user_id, &terminal_id)
+        .find_user_prompt_target(&owner_user_id, &terminal_id)
         .await
         .is_none()
     {
@@ -80,7 +83,7 @@ async fn get_queue(
         .db
         .get()
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
-    let snapshot = db_queue::get_snapshot(&conn, &auth_user.user_id, &terminal_id)
+    let snapshot = db_queue::get_snapshot(&conn, &owner_user_id, &terminal_id)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
     Ok(Json(snapshot))
 }

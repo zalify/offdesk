@@ -36,6 +36,12 @@ export interface UnifiedSpace {
   orgSlug: string | null;
   orgLogo?: string | null;
   openTaskCount: number;
+  /** `"owner"` for Spaces owned by caller; `"member"` for Spaces joined via invite. */
+  role?: "owner" | "member" | string | null;
+  /** Display name of the Space's owner (for joined Spaces). */
+  ownerName?: string | null;
+  /** Number of invited members in this Space. */
+  memberCount?: number;
 }
 
 export function isImageLogoRef(value: string | null | undefined): boolean {
@@ -92,6 +98,9 @@ export function deriveUnifiedSpaces(
       orgSlug: null,
       orgLogo: null,
       openTaskCount: 0,
+      role: space.role ?? "owner",
+      ownerName: space.owner_name ?? null,
+      memberCount: space.member_count ?? 0,
     };
     result.push(item);
     if (boundCloudId) byCloudId.set(boundCloudId, item);

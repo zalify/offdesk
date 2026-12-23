@@ -54,6 +54,7 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  Users,
   CornerLeftUp,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -200,6 +201,7 @@ export interface PrecisionSidebarProps {
   activeSpaceId?: string;
   onSelectSpace?: (spaceId: string) => void;
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
 
   agents: readonly PrecisionAgentMember[];
   hubLoading?: boolean;
@@ -283,6 +285,7 @@ export function PrecisionSidebar({
   activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
   onSelectSpace,
   onCreateSpace,
+  onOpenSpaceMembers,
   agents,
   hubLoading = false,
   selectedAgentId,
@@ -845,20 +848,56 @@ export function PrecisionSidebar({
                               </span>
                               <Badge
                                 variant={
-                                  sp.kind === "local" ? "secondary" : "brand"
+                                  sp.role === "member"
+                                    ? "brand"
+                                    : sp.kind === "local"
+                                      ? "secondary"
+                                      : "brand"
                                 }
                                 size="sm"
                                 className="shrink-0"
                               >
-                                {sp.kind === "local"
+                                {sp.role === "member"
                                   ? isZh
-                                    ? "本地"
-                                    : "Local"
-                                  : isZh
-                                    ? "云端"
-                                    : "Cloud"}
+                                    ? "受邀"
+                                    : "Shared"
+                                  : sp.memberCount && sp.memberCount > 0
+                                    ? isZh
+                                      ? `共享·${sp.memberCount}`
+                                      : `${sp.memberCount}m`
+                                    : sp.kind === "local"
+                                      ? isZh
+                                        ? "本地"
+                                        : "Local"
+                                      : isZh
+                                        ? "云端"
+                                        : "Cloud"}
                               </Badge>
                             </UnstyledAction>
+                            {onOpenSpaceMembers && sp.localSpaceId ? (
+                              <IconButton
+                                variant="ghost"
+                                size="icon-xs"
+                                data-testid={`precision-space-members-${sp.id}`}
+                                aria-label={
+                                  isZh
+                                    ? `管理 ${sp.name} 成员与邀请`
+                                    : `Manage ${sp.name} members & invites`
+                                }
+                                title={isZh ? "成员 / 邀请" : "Members & Invites"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSwitcherOpen(false);
+                                  onOpenSpaceMembers({
+                                    id: sp.localSpaceId!,
+                                    name: sp.name,
+                                  });
+                                }}
+                                className="size-6 shrink-0 text-foreground-muted opacity-70 transition-opacity hover:text-foreground group-hover/space:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Users size={11.5} />
+                              </IconButton>
+                            ) : null}
                             {onUploadSpaceLogo ? (
                               <IconButton
                                 variant="ghost"

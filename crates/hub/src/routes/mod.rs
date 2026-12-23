@@ -26,6 +26,7 @@ mod registration;
 mod settings;
 pub(crate) mod share_public;
 mod space_coordinator;
+mod space_members;
 pub(crate) mod spaces;
 mod bot_asks;
 mod bot_dossier;
@@ -80,6 +81,7 @@ pub fn router() -> Router<AppState> {
         .merge(mode::router())
         .merge(settings::router())
         .merge(space_coordinator::router())
+        .merge(space_members::router())
         .merge(spaces::router())
         .merge(todos::router())
         .merge(vault::router())

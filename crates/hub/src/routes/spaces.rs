@@ -63,10 +63,41 @@ pub(crate) fn space_info(row: SpaceRow) -> SpaceInfo {
         cloud_key: row.cloud_key,
         cloud_org_id: row.cloud_org_id,
         cloud_org_name: row.cloud_org_name,
+        role: Some(db::space_members::ROLE_OWNER.to_string()),
+        owner_name: None,
+        member_count: None,
         sort_order: row.sort_order,
         created_at: row.created_at,
         updated_at: row.updated_at,
     }
+}
+
+/// List all Spaces accessible to `user_id`: owned Spaces (`role = "owner"`) followed by
+/// invited Spaces (`role = "member"`).
+pub(crate) fn list_accessible_spaces_for_user(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+) -> rusqlite::Result<Vec<SpaceInfo>> {
+    let owned = db::spaces::list_spaces(conn, user_id)?;
+    let counts = db::space_members::owned_space_member_counts(conn, user_id)?;
+    let mut out: Vec<SpaceInfo> = owned
+        .into_iter()
+        .map(|row| {
+            let member_count = counts.get(&row.id).copied().unwrap_or(0);
+            let mut info = space_info(row);
+            info.member_count = Some(member_count);
+            info
+        })
+        .collect();
+    let joined = db::space_members::list_joined_spaces(conn, user_id)?;
+    for row in joined {
+        let mut info = space_info(row.space);
+        info.role = Some(db::space_members::ROLE_MEMBER.to_string());
+        info.owner_name = Some(row.owner_name);
+        info.member_count = Some(row.member_count);
+        out.push(info);
+    }
+    Ok(out)
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -120,11 +151,10 @@ async fn list_spaces(
         return Ok(Json(cached));
     }
     let user_id = auth_user.user_id.clone();
-    let rows = db_blocking(&state, move |conn| {
-        db::spaces::list_spaces(conn, &user_id).map_err(db_err)
+    let spaces = db_blocking(&state, move |conn| {
+        list_accessible_spaces_for_user(conn, &user_id).map_err(db_err)
     })
     .await?;
-    let spaces: Vec<SpaceInfo> = rows.into_iter().map(space_info).collect();
     hot_cache::put_spaces(&state, &auth_user.user_id, spaces.clone());
     Ok(Json(spaces))
 }
