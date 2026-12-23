@@ -4,8 +4,8 @@ import { legal } from "./legal";
 const zh: Strings = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk：让你的 Agents 上岗",
-    homeDescription: "给产品、开发、设计、运营各配一个 Agent。它们在你的电脑上用 Claude Code、Codex 和 Antigravity 干活，你在手机上看进度、回一句、拍板验收。",
+    homeTitle: "Offdesk：招一支 AI 团队",
+    homeDescription: "产品、开发、设计、运营，一台电脑就能拉起整支 Agent 团队。它们自己领任务、互相交接、交出文档和画布；你在手机上拍板就行。",
     featuresTitle: "功能总览 — Offdesk",
     featuresDescription: "Offdesk 的智能体、对话、任务、文档、画布、手机端、MCP 接入和各平台应用。",
     macTitle: "在 Mac 上安装 Offdesk",
@@ -14,7 +14,7 @@ const zh: Strings = {
     privacyDescription: "Offdesk 保存什么、为什么保存、由谁处理，以及如何删除你的账号。",
     termsTitle: "服务条款 — Offdesk",
     termsDescription: "使用 offdesk.so 与 Offdesk 各端应用的条款。",
-    ogAlt: "Offdesk：让你的 Agents 上岗。工作留给它们，你先撤。",
+    ogAlt: "Offdesk：招一支 AI 团队。工作留给它们，你先撤。",
   },
 
   chrome: {
@@ -32,7 +32,7 @@ const zh: Strings = {
     signIn: "登录",
     getApp: "下载应用",
     footer: {
-      tagline: "让你的 Agents 上岗。工作留给它们，你先撤。",
+      tagline: "招一支 AI 团队。工作留给它们，你先撤。",
       product: "产品",
       agents: "智能体团队",
       features: "全部功能",
@@ -87,9 +87,9 @@ const zh: Strings = {
 
   home: {
     hero: {
-      titleLine1: "让你的 Agents 上岗",
+      titleLine1: "招一支 AI 团队",
       titleLine2: "工作留给它们，你先撤。",
-      lead: "给产品、开发、设计、运营各配一个 Agent。它们在你的电脑上干活、互相交接、产出文档和画布；你在手机上看进度、回一句、拍板验收。",
+      lead: "产品、开发、设计、运营，一台电脑就能拉起整支 Agent 团队。它们自己领任务、互相交接、交出文档和画布；你在手机上拍板就行。",
       macCta: "下载 Mac 版",
       howCta: "安装手机 App",
       macNote: "开源 · 代码留在自己电脑上 · 同一 Wi-Fi 免账号",
@@ -203,8 +203,8 @@ const zh: Strings = {
         { name: "Android", detail: "APK 安装包", action: "下载", href: "https://offdesk.so/apk" },
         { name: "网页版", detail: "app.offdesk.so", action: "登录", href: "https://app.offdesk.so/sign-in" },
       ],
-      closingTitle: "把第一件事，交给你的 Agent。",
-      closingLead: "先装 Mac 版，建好第一个 Agent。同一 Wi-Fi 扫码免注册，出门登录即可远程连接。",
+      closingTitle: "拉起你的第一支 AI 团队。",
+      closingLead: "先装 Mac 版，建好你的 Agents。同一 Wi-Fi 扫码免注册，出门登录即可远程连接。",
       cloudTitle: "团队协作，用 Offdesk Cloud",
       cloudLead: "共享任务表，每天早上 8 点收到昨天的总结。",
       selfHostSummary: "自己部署开源 Hub",
