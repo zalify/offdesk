@@ -1,14 +1,7 @@
 import { hubPrefsStorage } from "./hubPrefs";
-import { quoteFontFamily, resolveTerminalFontFamily } from "./terminalFonts";
+import { resolveTerminalFontFamily } from "./terminalFonts";
 
 export const FONT_PREFERENCES_CHANGED = "offdesk:font-preferences-changed";
-
-export function resolveUiFontFamily(value: string | null): string | null {
-  const font = value?.trim();
-  if (!font) return null;
-  if (font === "System UI") return "system-ui, -apple-system, sans-serif";
-  return `${quoteFontFamily(font)}, system-ui, sans-serif`;
-}
 
 export function readTerminalFontPreferences() {
   const size = Number(hubPrefsStorage.getItem("offdesk:terminal-font-size"));
@@ -18,14 +11,11 @@ export function readTerminalFontPreferences() {
   };
 }
 
+// Only the size: the interface font is always the system one (global.css). The
+// old "Interface font" setting has no screen any more, and a value left from it
+// reached only what renders under <body> (dialogs, menus), not the pages.
 export function applyUiFontPreferences() {
-  const style = document.documentElement.style;
-  const family = resolveUiFontFamily(hubPrefsStorage.getItem("offdesk:ui-font-family"));
-  for (const property of ["--font-sans", "--font-display"]) {
-    if (family) style.setProperty(property, family);
-    else style.removeProperty(property);
-  }
-  style.fontSize = uiRootFontSize(Number(hubPrefsStorage.getItem("offdesk:ui-font-size")));
+  document.documentElement.style.fontSize = uiRootFontSize(Number(hubPrefsStorage.getItem("offdesk:ui-font-size")));
 }
 
 // The Interface text size is the size of body text, 14px by default. UI text

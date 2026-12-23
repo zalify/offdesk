@@ -35,7 +35,6 @@ export const HUB_PREF_KEYS: readonly string[] = [
   "offdesk:accent",
   "offdesk:terminal-font-family",
   "offdesk:terminal-font-size",
-  "offdesk:ui-font-family",
   "offdesk:ui-font-size",
   "offdesk:keybar-layout:v1",
   "offdesk:prefix-bindings",
@@ -61,7 +60,6 @@ export const FIRST_PAINT_KEYS: ReadonlySet<string> = new Set([
   "offdesk:accent",
   "offdesk:terminal-font-family",
   "offdesk:terminal-font-size",
-  "offdesk:ui-font-family",
   "offdesk:ui-font-size",
 ]);
 

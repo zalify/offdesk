@@ -312,13 +312,13 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
 }
 
 /** The first-use feedback hint opens 2.5s after load and closes any open menu; mark it as seen. */
-async function hideFeedbackHint(page: Page) {
+async function hideFeedbackHint(page: Page, more: Record<string, string> = {}) {
   await page.route("**/api/settings", (route) =>
     route.request().method() === "GET"
       ? route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ settings: { locale: "zh", "ui.feedbackHintSeen": "1" } }),
+          body: JSON.stringify({ settings: { locale: "zh", "ui.feedbackHintSeen": "1", ...more } }),
         })
       : route.fallback(),
   );
@@ -1015,6 +1015,36 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await moreBtn.click();
     await terminalItem.click();
     await expect(selectedTab).toHaveText("终端");
+
+    await context.close();
+  });
+
+  test("Menus use the same font as the page, whatever interface font an old version saved", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page, {
+      "pref.offdesk:ui-font-family": "Geist Mono",
+      "pref.offdesk:ui-font-size": "15",
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    // The saved size applies, so the saved preferences have arrived
+    await expect.poll(() => page.evaluate(() => document.documentElement.style.fontSize)).toMatch(/^107\./);
+
+    await page.locator('[data-testid="precision-mobile-header-more-menu"]').click();
+    const item = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
+    await expect(item).toBeVisible();
+    const fontOf = (selector: string) =>
+      page.locator(selector).first().evaluate((el) => getComputedStyle(el).fontFamily.replace(/["']/g, ""));
+    const menuFont = await fontOf('[data-testid="precision-mobile-header-terminal-item"]');
+    expect(menuFont).toContain("system-ui");
+    expect(menuFont).not.toContain("Mono");
+    expect(menuFont).toBe(await fontOf('[data-testid="precision-mobile-phone"]'));
 
     await context.close();
   });
