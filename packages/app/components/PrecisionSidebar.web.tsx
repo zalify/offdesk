@@ -338,6 +338,106 @@ export function PrecisionSidebar({
   const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const spaceOpenTimerRef = useRef<number | null>(null);
+  const spaceCloseTimerRef = useRef<number | null>(null);
+  const spaceWheelAtRef = useRef<number>(0);
+  const spaceHoverDwellRef = useRef<HoverDwellController | null>(null);
+  if (!spaceHoverDwellRef.current) {
+    spaceHoverDwellRef.current = createHoverDwellController({ delayMs: 90 });
+  }
+
+  const clearSpaceMenuTimers = useCallback(() => {
+    if (spaceOpenTimerRef.current !== null) {
+      window.clearTimeout(spaceOpenTimerRef.current);
+      spaceOpenTimerRef.current = null;
+    }
+    if (spaceCloseTimerRef.current !== null) {
+      window.clearTimeout(spaceCloseTimerRef.current);
+      spaceCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelSpaceHoverSwitch = useCallback(() => {
+    spaceHoverDwellRef.current?.cancel();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearSpaceMenuTimers();
+      spaceHoverDwellRef.current?.cancel();
+    };
+  }, [clearSpaceMenuTimers]);
+
+  const handleSpaceTriggerPointerEnter = useCallback(() => {
+    if (!isFineMousePointer()) return;
+    if (spaceCloseTimerRef.current !== null) {
+      window.clearTimeout(spaceCloseTimerRef.current);
+      spaceCloseTimerRef.current = null;
+    }
+    if (!switcherOpen && spaceOpenTimerRef.current === null) {
+      spaceOpenTimerRef.current = window.setTimeout(() => {
+        spaceOpenTimerRef.current = null;
+        setSwitcherOpen(true);
+      }, 80);
+    }
+  }, [switcherOpen]);
+
+  const handleSpacePopoverPointerEnter = useCallback(() => {
+    if (!isFineMousePointer()) return;
+    if (spaceCloseTimerRef.current !== null) {
+      window.clearTimeout(spaceCloseTimerRef.current);
+      spaceCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const handleSpaceAreaPointerLeave = useCallback(() => {
+    if (!isFineMousePointer()) return;
+    if (spaceOpenTimerRef.current !== null) {
+      window.clearTimeout(spaceOpenTimerRef.current);
+      spaceOpenTimerRef.current = null;
+    }
+    cancelSpaceHoverSwitch();
+    if (spaceCloseTimerRef.current !== null) {
+      window.clearTimeout(spaceCloseTimerRef.current);
+    }
+    spaceCloseTimerRef.current = window.setTimeout(() => {
+      spaceCloseTimerRef.current = null;
+      setSwitcherOpen(false);
+    }, 180);
+  }, [cancelSpaceHoverSwitch]);
+
+  const scheduleHoverSelectSpace = useCallback(
+    (spaceId: string) => {
+      if (!onSelectSpace || !isFineMousePointer()) return;
+      if (spaceId === activeSpaceId) {
+        cancelSpaceHoverSwitch();
+        return;
+      }
+      spaceHoverDwellRef.current?.schedule(() => {
+        onSelectSpace(spaceId);
+      });
+    },
+    [activeSpaceId, cancelSpaceHoverSwitch, onSelectSpace],
+  );
+
+  const handleSpaceTriggerWheel = useCallback(
+    (e: React.WheelEvent) => {
+      if (!onSelectSpace || unifiedSpaces.length === 0) return;
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(delta) < 4) return;
+      const now = Date.now();
+      if (now - spaceWheelAtRef.current < 140) return;
+      spaceWheelAtRef.current = now;
+      const order = [ORG_OVERVIEW_SCOPE_ID, ...unifiedSpaces.map((sp) => sp.id)];
+      const curIdx = Math.max(0, order.indexOf(activeSpaceId));
+      const step = delta > 0 ? 1 : -1;
+      const nextId = order[(curIdx + step + order.length) % order.length];
+      if (nextId && nextId !== activeSpaceId) {
+        onSelectSpace(nextId);
+      }
+    },
+    [activeSpaceId, onSelectSpace, unifiedSpaces],
+  );
   const [renameOrgOpen, setRenameOrgOpen] = useState(false);
   const [orgNameDraft, setOrgNameDraft] = useState("");
   const [editingSpaceId, setEditingSpaceId] = useState<string | null>(null);
@@ -720,10 +820,20 @@ export function PrecisionSidebar({
               style={noDragRegionStyle}
               data-testid="precision-org-space-switcher"
             >
-              <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+              <Popover
+                open={switcherOpen}
+                onOpenChange={(next) => {
+                  clearSpaceMenuTimers();
+                  cancelSpaceHoverSwitch();
+                  setSwitcherOpen(next);
+                }}
+              >
                 <PopoverTrigger
                   className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-border-outline bg-surface px-2 py-1.5 text-left shadow-xs transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="precision-org-space-trigger"
+                  onMouseEnter={handleSpaceTriggerPointerEnter}
+                  onMouseLeave={handleSpaceAreaPointerLeave}
+                  onWheel={handleSpaceTriggerWheel}
                 >
                   <WorkspaceSquareLogo
                     kind={isOrgOverview ? "org" : "space"}
@@ -755,6 +865,8 @@ export function PrecisionSidebar({
                   sideOffset={4}
                   className="w-[212px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
                   data-testid="precision-org-space-popover"
+                  onMouseEnter={handleSpacePopoverPointerEnter}
+                  onMouseLeave={handleSpaceAreaPointerLeave}
                 >
                   {/* Section 1: Organization (Org), only in two or more orgs */}
                   {copy.orgHeading ? (
@@ -781,9 +893,14 @@ export function PrecisionSidebar({
                   ) : null}
                   <UnstyledAction
                     onClick={() => {
+                      cancelSpaceHoverSwitch();
                       onSelectSpace(ORG_OVERVIEW_SCOPE_ID);
                       setSwitcherOpen(false);
                     }}
+                    onMouseEnter={() =>
+                      scheduleHoverSelectSpace(ORG_OVERVIEW_SCOPE_ID)
+                    }
+                    onMouseLeave={cancelSpaceHoverSwitch}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
                       isOrgOverview
@@ -825,9 +942,12 @@ export function PrecisionSidebar({
                           >
                             <UnstyledAction
                               onClick={() => {
+                                cancelSpaceHoverSwitch();
                                 onSelectSpace(sp.id);
                                 setSwitcherOpen(false);
                               }}
+                              onMouseEnter={() => scheduleHoverSelectSpace(sp.id)}
+                              onMouseLeave={cancelSpaceHoverSwitch}
                               className={cn(
                                 "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[13px] transition-colors",
                                 isSelected
@@ -885,6 +1005,7 @@ export function PrecisionSidebar({
                                     : `Manage ${sp.name} members & invites`
                                 }
                                 title={isZh ? "成员 / 邀请" : "Members & Invites"}
+                                onMouseEnter={cancelSpaceHoverSwitch}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSwitcherOpen(false);
@@ -905,6 +1026,7 @@ export function PrecisionSidebar({
                                 data-testid={`precision-space-edit-${sp.id}`}
                                 aria-label={isZh ? `编辑 ${sp.name} Logo` : `Edit ${sp.name} logo`}
                                 title={isZh ? "上传/更换 Logo" : "Edit logo"}
+                                onMouseEnter={cancelSpaceHoverSwitch}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSwitcherOpen(false);
