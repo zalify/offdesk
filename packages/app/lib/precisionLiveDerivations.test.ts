@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MOCK_CLOUD_TASK_LISTS } from "./cloudMockData";
 import { deriveMergedListsAndTasks } from "./precisionLiveDerivations";
-import type { CloudTaskItem, CloudTaskList } from "./cloudClient";
+import type { CloudTaskItem, CloudTaskList } from "@offdesk/shared";
 
 describe("deriveMergedListsAndTasks", () => {
   it("keeps the agents' ODK-* tasks from Cloud in the person's own list", () => {
