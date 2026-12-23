@@ -346,18 +346,13 @@ function ProviderUsageBlock({
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="text-xs font-semibold text-foreground-primary">
+          <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-foreground-primary">
             {providerDisplayName(provider.agent)}
           </span>
           {currentCliVersion ? (
             <Badge variant="mono" size="sm" className="text-[10.5px]">
               v{currentCliVersion}
             </Badge>
-          ) : null}
-          {metaParts.length > 0 ? (
-            <span className="truncate text-[11px] text-foreground-muted">
-              {metaParts.join(" · ")}
-            </span>
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -412,6 +407,11 @@ function ProviderUsageBlock({
             )
           ) : null}
         </div>
+        {metaParts.length > 0 ? (
+          <span className="w-full truncate text-[11px] text-foreground-muted">
+            {metaParts.join(" · ")}
+          </span>
+        ) : null}
       </div>
       {statusLine ? (
         <div
@@ -521,7 +521,13 @@ export function MachineModelUsagePanel({
   }
 
   return (
-    <div className={cn("flex flex-col gap-3", className)}>
+    <div
+      className={cn(
+        "@container flex flex-col",
+        compact ? "gap-3" : "gap-4 divide-y divide-border *:not-last:pb-4",
+        className,
+      )}
+    >
       {snapshots.map((snap) => {
         const providers = snap.usage?.providers ?? [];
         const upgradeState = upgradingMachines[snap.machine_id];
@@ -551,7 +557,7 @@ export function MachineModelUsagePanel({
                   </Badge>
                 ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 {upgradeState?.status === "upgrading" ? (
                   <Badge variant="brand" size="sm" className="gap-1.5">
                     <Spinner className="size-3" />
@@ -597,7 +603,7 @@ export function MachineModelUsagePanel({
                 {onRefresh && snap.online ? (
                   <Button
                     variant="ghost"
-                    size="sm"
+                    size="xs"
                     disabled={refreshing}
                     onClick={() => void onRefresh(snap.machine_id)}
                   >
@@ -636,7 +642,7 @@ export function MachineModelUsagePanel({
                   : "No logged-in Claude Code, Codex, or Antigravity accounts detected."}
               </div>
             ) : (
-              <div className={cn("grid gap-2", compact ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2")}>
+              <div className={cn("grid gap-2", compact ? "grid-cols-1" : "grid-cols-1 @xl:grid-cols-2")}>
                 {providers.map((provider) => (
                   <ProviderUsageBlock
                     key={provider.agent}
@@ -667,14 +673,8 @@ export function MachineModelUsagePanel({
           );
         }
 
-        return (
-          <div
-            key={snap.machine_id}
-            className="rounded-xl border border-border-outline bg-muted/35 p-3.5"
-          >
-            {body}
-          </div>
-        );
+        // Already inside a card: machines are sections with a hairline, not cards in a card
+        return <div key={snap.machine_id}>{body}</div>;
       })}
     </div>
   );

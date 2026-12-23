@@ -35,6 +35,24 @@ Use these 5 type steps across all web/desktop surfaces. Avoid arbitrary intermed
 - **Quiet back-out path**: Cancel, Close, Dismiss, and Stop are ghost/neutral controls — never red/destructive and never competing with the primary action.
 - **Destructive**: Delete/Remove only; always confirm irreversible actions.
 
+## Cards: Header / Body / Footer
+
+Every card in Settings is a `SectionCard` from `odk-ui`; new cards elsewhere should be too. Fill its slots, don't rebuild them:
+
+| Part | Slot | What goes there |
+| --- | --- | --- |
+| Header, left | `icon`, `title` | What the card is about |
+| Header, below | `description` | One sentence, always at full width |
+| Header, right | `action` | One small thing about the whole card: a status badge, a count, "Refresh all" |
+| Body | `children` | Content and fields. For a list of rows set `rows`; each row brings `px-4 py-3` |
+| Footer, left | `footer` | A hint or a state in words ("Unsaved changes") |
+| Footer, right | `actions` | Buttons that act on the card (save, check, switch), the main one last |
+
+- **By the card's width, not the screen's.** On a foldable the Settings nav takes a third of the screen: the card is about 420px wide while `sm:` already matches. `SectionCard` wraps on its own and is a container, so its content uses `@md:` / `@lg:`, never `sm:` / `md:`.
+- A button that submits a form in the body goes in `actions` with `form="<form id>"`. A button that belongs to one field or row (add a key, invite, remove a member) stays next to it in the body.
+- No card inside a card: use a hairline between sections, or one inset box.
+- `odk-ui-architecture.test.ts` checks these for the Settings files.
+
 ## Agent & Bot Transcript Craft
 
 Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings** and MUST share `AgentActivityFeed.web.tsx`:

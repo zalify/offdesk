@@ -83,19 +83,16 @@ import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
   Badge,
   Button,
-  CardFrame,
-  CardFrameDescription,
-  CardFrameHeader,
-  CardFrameTitle,
-  CardPanel,
   MachineModelUsagePanel,
   NavRow,
+  SectionCard,
   Select,
   SelectItem,
   SelectPopup,
   SelectTrigger,
   SelectValue,
   Spinner,
+  StatusDot,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
@@ -1212,333 +1209,334 @@ export function PrecisionWorkbench({
         deviceContent={
           <>
             {onRelayClick ? (
-              <CardFrame>
-                <CardPanel className="flex flex-col gap-3 py-4">
-                  <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-[14px] font-semibold text-foreground">
-                        {resolvedRelay.mode === "direct"
-                          ? "Hub · WLAN / 局域网直连"
-                          : resolvedRelay.mode === "encrypted"
-                            ? "Hub · 云端加密中继 (Relay)"
-                            : "Hub · 未连接"}
-                      </span>
-                      <span className="truncate font-mono text-xs text-muted-foreground">
-                        {resolvedRelay.hubHost || resolvedRelay.machineName}
-                        {modelUsage.hubVersion?.hub ? ` · v${modelUsage.hubVersion.hub}` : ""}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      {modelUsage.hubUpgradeState?.status === "upgrading" ? (
-                        <Badge variant="brand" size="sm" className="gap-1.5">
-                          <Spinner className="size-3" />
-                          <span>
-                            {isZh
-                              ? `正在升级 Hub v${modelUsage.hubUpgradeState.targetVersion}…`
-                              : `Upgrading Hub v${modelUsage.hubUpgradeState.targetVersion}…`}
-                          </span>
-                        </Badge>
-                      ) : modelUsage.hubVersion?.update_available &&
-                        modelUsage.hubVersion.latest &&
-                        modelUsage.hubSupportsRemoteUpgrade ? (
-                        <Button
-                          variant={confirmHubUpgrade ? "primary" : "outline"}
-                          size="sm"
-                          onClick={() => {
-                            if (!confirmHubUpgrade) {
-                              setConfirmHubUpgrade(true);
-                              return;
-                            }
-                            setConfirmHubUpgrade(false);
-                            void modelUsage.upgradeHub(
-                              modelUsage.hubVersion?.latest ?? undefined,
-                            );
-                          }}
-                        >
-                          <ArrowUpCircle size={13} strokeWidth={1.8} />
-                          <span>
-                            {confirmHubUpgrade
-                              ? isZh
-                                ? `确认升级 Hub v${modelUsage.hubVersion.latest}`
-                                : `Confirm Hub v${modelUsage.hubVersion.latest}`
-                              : isZh
-                                ? `升级 Hub v${modelUsage.hubVersion.latest}`
-                                : `Update Hub v${modelUsage.hubVersion.latest}`}
-                          </span>
-                        </Button>
-                      ) : null}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={onRelayClick}
-                        className="shrink-0"
-                      >
-                        {isZh ? "切换线路" : "Switch route"}
-                      </Button>
-                      {hubConnected ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={copyingSignInLink}
-                          onClick={() => void handleCopyDeviceSignInLink()}
-                          className="shrink-0"
-                          data-testid="settings-copy-desktop-signin-link"
-                        >
-                          {copiedSignInLink ? (
-                            <Check size={13} strokeWidth={1.8} />
-                          ) : (
-                            <Copy size={13} strokeWidth={1.8} />
-                          )}
-                          <span>
-                            {copiedSignInLink
-                              ? isZh
-                                ? "已复制登录链接"
-                                : "Sign-in link copied"
-                              : isZh
-                                ? "复制桌面端登录链接"
-                                : "Copy sign-in link"}
-                          </span>
-                        </Button>
-                      ) : null}
-                      {isNativeApp ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={switchingHub}
-                          onClick={() => void handleSwitchDesktopHub()}
-                          className="shrink-0"
-                          data-testid="settings-switch-hub-btn"
-                        >
-                          <LogOut size={13} strokeWidth={1.8} />
-                          <span>
-                            {switchingHub
-                              ? isZh
-                                ? "切换中…"
-                                : "Switching…"
-                              : isZh
-                                ? "切换 Hub"
-                                : "Switch Hub"}
-                          </span>
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                  {modelUsage.hubVersion?.update_available &&
-                  modelUsage.hubVersion.latest &&
-                  !modelUsage.hubSupportsRemoteUpgrade ? (
-                    <div className="rounded-lg border border-border-outline bg-muted/40 px-3 py-2 text-xs text-foreground-muted">
-                      {isZh
-                        ? `新版本 v${modelUsage.hubVersion.latest} 已发布。当前 Hub v${modelUsage.hubVersion.hub} 低于 v0.49.6，暂不支持远程一键升级；请在 Hub 宿主机直接升级 ODK.app 或运行 `
-                        : `v${modelUsage.hubVersion.latest} is available. Hub v${modelUsage.hubVersion.hub} (< v0.49.6) cannot self-upgrade remotely — update ODK.app on the Hub host or run `}
-                      <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-                        curl -fsSL https://offdesk.so/install | sh
-                      </code>
-                      {isZh ? "，升级后即可远程一键升级所有节点。" : "."}
-                    </div>
-                  ) : null}
-                  {modelUsage.hubVersion?.managed?.auto_follow ? (() => {
-                    const line = managedUpdateLine(modelUsage.hubVersion.managed.last, {
-                      zh: isZh,
-                      updating: modelUsage.hubVersion.managed.updating,
-                    });
-                    return (
-                      <div className="flex flex-col gap-0.5 text-xs">
-                        <span className="text-muted-foreground">
-                          {isZh
-                            ? "Hub / Node 由桌面 App 管理，自动跟随 Hub 发版（一小时内）。"
-                            : "The desktop app manages this Hub and its Node: they follow Hub releases on their own, within the hour."}
-                        </span>
-                        {line ? (
-                          <span
-                            className={
-                              line.tone === "danger"
-                                ? "text-rose-600 dark:text-rose-400"
-                                : "text-muted-foreground"
-                            }
-                          >
-                            {line.text}
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })() : null}
-                  {modelUsage.hubUpgradeState?.status === "error" ? (
-                    <div className="text-xs text-rose-600 dark:text-rose-400">
-                      {isZh
-                        ? `Hub 升级失败：${modelUsage.hubUpgradeState.message || "请稍后重试"}`
-                        : `Hub upgrade failed: ${modelUsage.hubUpgradeState.message || "Please try again"}`}
-                    </div>
-                  ) : null}
-                </CardPanel>
-              </CardFrame>
-            ) : null}
-            {hubConnected ? (
-              <CardFrame>
-                <CardFrameHeader>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <CardFrameTitle>
-                        {isZh ? "机器与大模型剩余配额" : "Machines & Model Usage"}
-                      </CardFrameTitle>
-                      <CardFrameDescription>
-                        {isZh
-                          ? "各节点自动上报本机 Claude Code、Codex 与 Antigravity 剩余可用额度。"
-                          : "Remaining Claude Code, Codex, and Antigravity quota reported by each node."}
-                      </CardFrameDescription>
-                    </div>
+              <SectionCard
+                data-testid="precision-settings-hub"
+                title="Hub"
+                action={
+                  <Badge variant="outline">
+                    <StatusDot
+                      tone={resolvedRelay.mode === "offline" ? "offline" : "online"}
+                      size="xs"
+                    />
+                    {resolvedRelay.mode === "direct"
+                      ? isZh
+                        ? "局域网直连"
+                        : "Direct over LAN"
+                      : resolvedRelay.mode === "encrypted"
+                        ? isZh
+                          ? "云端加密中继"
+                          : "Encrypted cloud relay"
+                        : isZh
+                          ? "未连接"
+                          : "Not connected"}
+                  </Badge>
+                }
+                actions={
+                  <>
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={modelUsage.refreshing}
-                      onClick={() => void modelUsage.refresh()}
+                      onClick={onRelayClick}
                       className="shrink-0"
                     >
-                      <RefreshCw
-                        size={13}
-                        className={cn(modelUsage.refreshing && "animate-spin")}
-                      />
-                      <span>{isZh ? "全部刷新" : "Refresh all"}</span>
+                      {isZh ? "切换线路" : "Switch route"}
                     </Button>
-                  </div>
-                </CardFrameHeader>
-                <CardPanel className="p-4">
-                  <MachineModelUsagePanel
-                    snapshots={modelUsage.snapshots}
-                    loading={modelUsage.loading}
-                    refreshing={modelUsage.refreshing}
-                    error={modelUsage.error}
-                    latestVersion={modelUsage.latestVersion}
-                    hubSupportsRemoteUpgrade={modelUsage.hubSupportsRemoteUpgrade}
-                    upgradingMachines={modelUsage.upgradingMachines}
-                    cliUpgradeStates={modelUsage.cliUpgradeStates}
-                    onRefresh={modelUsage.refresh}
-                    onUpgradeMachine={modelUsage.upgradeMachine}
-                    onUpgradeAgentCli={modelUsage.upgradeAgentCli}
-                    locale={isZh ? "zh" : "en"}
-                  />
-                </CardPanel>
-              </CardFrame>
-            ) : null}
-            {hubConnected ? (
-              <CardFrame>
-                <CardFrameHeader>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <CardFrameTitle className="flex items-center gap-1.5">
-                        <Sparkles size={15} className="text-brand" />
+                    {hubConnected ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={copyingSignInLink}
+                        onClick={() => void handleCopyDeviceSignInLink()}
+                        className="shrink-0"
+                        data-testid="settings-copy-desktop-signin-link"
+                      >
+                        {copiedSignInLink ? (
+                          <Check size={13} strokeWidth={1.8} />
+                        ) : (
+                          <Copy size={13} strokeWidth={1.8} />
+                        )}
+                        <span>
+                          {copiedSignInLink
+                            ? isZh
+                              ? "已复制登录链接"
+                              : "Sign-in link copied"
+                            : isZh
+                              ? "复制桌面端登录链接"
+                              : "Copy sign-in link"}
+                        </span>
+                      </Button>
+                    ) : null}
+                    {isNativeApp ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={switchingHub}
+                        onClick={() => void handleSwitchDesktopHub()}
+                        className="shrink-0"
+                        data-testid="settings-switch-hub-btn"
+                      >
+                        <LogOut size={13} strokeWidth={1.8} />
+                        <span>
+                          {switchingHub
+                            ? isZh
+                              ? "切换中…"
+                              : "Switching…"
+                            : isZh
+                              ? "切换 Hub"
+                              : "Switch Hub"}
+                        </span>
+                      </Button>
+                    ) : null}
+                    {modelUsage.hubUpgradeState?.status === "upgrading" ? (
+                      <Badge variant="brand" size="sm" className="gap-1.5">
+                        <Spinner className="size-3" />
                         <span>
                           {isZh
-                            ? "任务 AI（本机 PM 智能体）"
-                            : "Task AI (Local PM Agent)"}
+                            ? `正在升级 Hub v${modelUsage.hubUpgradeState.targetVersion}…`
+                            : `Upgrading Hub v${modelUsage.hubUpgradeState.targetVersion}…`}
                         </span>
-                      </CardFrameTitle>
-                      <CardFrameDescription>
-                        {isZh
-                          ? "新建任务开启 AI 完善（支持纯文字或附带截图）时，由本机 PM 智能体在后台自动补全标题、描述、标签与排期。"
-                          : "When creating tasks with AI enrich enabled (text-only or with screenshots), your local PM agent drafts the title, description, tags, and dates in the background."}
-                      </CardFrameDescription>
-                    </div>
+                      </Badge>
+                    ) : modelUsage.hubVersion?.update_available &&
+                      modelUsage.hubVersion.latest &&
+                      modelUsage.hubSupportsRemoteUpgrade ? (
+                      <Button
+                        variant={confirmHubUpgrade ? "primary" : "outline"}
+                        size="sm"
+                        onClick={() => {
+                          if (!confirmHubUpgrade) {
+                            setConfirmHubUpgrade(true);
+                            return;
+                          }
+                          setConfirmHubUpgrade(false);
+                          void modelUsage.upgradeHub(
+                            modelUsage.hubVersion?.latest ?? undefined,
+                          );
+                        }}
+                      >
+                        <ArrowUpCircle size={13} strokeWidth={1.8} />
+                        <span>
+                          {confirmHubUpgrade
+                            ? isZh
+                              ? `确认升级 Hub v${modelUsage.hubVersion.latest}`
+                              : `Confirm Hub v${modelUsage.hubVersion.latest}`
+                            : isZh
+                              ? `升级 Hub v${modelUsage.hubVersion.latest}`
+                              : `Update Hub v${modelUsage.hubVersion.latest}`}
+                        </span>
+                      </Button>
+                    ) : null}
+                  </>
+                }
+              >
+                <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-xs">
+                  <dt className="text-muted-foreground">{isZh ? "地址" : "Address"}</dt>
+                  <dd className="m-0 min-w-0 break-all font-mono text-foreground">
+                    {resolvedRelay.hubHost || resolvedRelay.machineName}
+                  </dd>
+                  {modelUsage.hubVersion?.hub ? (
+                    <>
+                      <dt className="text-muted-foreground">{isZh ? "版本" : "Version"}</dt>
+                      <dd className="m-0 min-w-0 font-mono text-foreground">
+                        v{modelUsage.hubVersion.hub}
+                      </dd>
+                    </>
+                  ) : null}
+                </dl>
+                {modelUsage.hubVersion?.update_available &&
+                modelUsage.hubVersion.latest &&
+                !modelUsage.hubSupportsRemoteUpgrade ? (
+                  <div className="rounded-lg border border-border-outline bg-muted/40 px-3 py-2 text-xs text-foreground-muted">
+                    {isZh
+                      ? `新版本 v${modelUsage.hubVersion.latest} 已发布。当前 Hub v${modelUsage.hubVersion.hub} 低于 v0.49.6，暂不支持远程一键升级；请在 Hub 宿主机直接升级 ODK.app 或运行 `
+                      : `v${modelUsage.hubVersion.latest} is available. Hub v${modelUsage.hubVersion.hub} (< v0.49.6) cannot self-upgrade remotely — update ODK.app on the Hub host or run `}
+                    <code className="rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      curl -fsSL https://offdesk.so/install | sh
+                    </code>
+                    {isZh ? "，升级后即可远程一键升级所有节点。" : "."}
                   </div>
-                </CardFrameHeader>
-                <CardPanel className="flex flex-col gap-4 p-4">
-                  {(() => {
-                    const availableAgents = agents ?? [];
-                    const selectedBot =
-                      availableAgents.find(
-                        (a) => a.id === taskAi.settings.pmBotId,
-                      ) ?? null;
-                    const selectValue = selectedBot ? selectedBot.id : "__auto__";
-                    const selectLabel = selectedBot
-                      ? `${selectedBot.name}${selectedBot.engine ? ` (${selectedBot.engine})` : ""}`
-                      : isZh
-                        ? "自动选择在线本机 CLI（Claude / Codex）"
-                        : "Auto-select online local CLI (Claude / Codex)";
-                    return (
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-foreground">
-                            {isZh ? "负责梳理任务的 PM 智能体" : "PM Agent for Task Drafting"}
-                          </span>
-                          {onCreatePmBot ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              disabled={creatingPmBot}
-                              onClick={async () => {
-                                setCreatingPmBot(true);
-                                setPmBotError(null);
-                                try {
-                                  const newId = await onCreatePmBot();
-                                  if (newId) {
-                                    await taskAi.update({ pmBotId: newId });
-                                  }
-                                } catch (err) {
-                                  setPmBotError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : isZh
-                                        ? "创建 PM 智能体失败"
-                                        : "Failed to create PM agent",
-                                  );
-                                } finally {
-                                  setCreatingPmBot(false);
-                                }
-                              }}
-                            >
-                              {creatingPmBot ? (
-                                <Spinner className="size-3" />
-                              ) : (
-                                <Plus size={12} />
-                              )}
-                              <span>
-                                {isZh ? "一键创建 PM 智能体" : "Create PM Agent"}
-                              </span>
-                            </Button>
-                          ) : null}
-                        </div>
-                        <Select
-                          value={selectValue}
-                          onValueChange={(nextVal) => {
-                            if (typeof nextVal !== "string") return;
-                            void taskAi.update({
-                              pmBotId: nextVal === "__auto__" ? null : nextVal,
-                            });
-                          }}
+                ) : null}
+                {modelUsage.hubVersion?.managed?.auto_follow ? (() => {
+                  const line = managedUpdateLine(modelUsage.hubVersion.managed.last, {
+                    zh: isZh,
+                    updating: modelUsage.hubVersion.managed.updating,
+                  });
+                  return (
+                    <div className="flex flex-col gap-0.5 text-xs">
+                      <span className="text-muted-foreground">
+                        {isZh
+                          ? "Hub / Node 由桌面 App 管理，自动跟随 Hub 发版（一小时内）。"
+                          : "The desktop app manages this Hub and its Node: they follow Hub releases on their own, within the hour."}
+                      </span>
+                      {line ? (
+                        <span
+                          className={
+                            line.tone === "danger"
+                              ? "text-rose-600 dark:text-rose-400"
+                              : "text-muted-foreground"
+                          }
                         >
-                          <SelectTrigger size="sm" className="w-full">
-                            <SelectValue>{selectLabel}</SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            <SelectItem value="__auto__">
-                              {isZh
-                                ? "自动选择在线本机 CLI（Claude / Codex）"
-                                : "Auto-select online local CLI (Claude / Codex)"}
-                            </SelectItem>
-                            {availableAgents.map((agent) => (
-                              <SelectItem key={agent.id} value={agent.id}>
-                                {agent.name}
-                                {agent.engine ? ` (${agent.engine})` : ""}
-                                {agent.role ? ` · ${agent.role.slice(0, 24)}` : ""}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                        <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
-                          {isZh
-                            ? "轻量极速模式：结合你的文字描述、可选截图、Space 与近期任务标题（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
-                            : "Fast lightweight mode: uses your text notes, optional screenshots, Space, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
-                        </p>
-                        {pmBotError ? (
-                          <div className="text-xs text-rose-600 dark:text-rose-400">
-                            {pmBotError}
-                          </div>
+                          {line.text}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })() : null}
+                {modelUsage.hubUpgradeState?.status === "error" ? (
+                  <div className="text-xs text-rose-600 dark:text-rose-400">
+                    {isZh
+                      ? `Hub 升级失败：${modelUsage.hubUpgradeState.message || "请稍后重试"}`
+                      : `Hub upgrade failed: ${modelUsage.hubUpgradeState.message || "Please try again"}`}
+                  </div>
+                ) : null}
+              </SectionCard>
+            ) : null}
+            {hubConnected ? (
+              <SectionCard
+                title={isZh ? "机器与大模型剩余配额" : "Machines & model usage"}
+                description={
+                  isZh
+                    ? "各节点自动上报本机 Claude Code、Codex 与 Antigravity 剩余可用额度。"
+                    : "Remaining Claude Code, Codex, and Antigravity quota reported by each node."
+                }
+                action={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={modelUsage.refreshing}
+                    onClick={() => void modelUsage.refresh()}
+                    className="shrink-0"
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={cn(modelUsage.refreshing && "animate-spin")}
+                    />
+                    <span>{isZh ? "全部刷新" : "Refresh all"}</span>
+                  </Button>
+                }
+              >
+                <MachineModelUsagePanel
+                  snapshots={modelUsage.snapshots}
+                  loading={modelUsage.loading}
+                  refreshing={modelUsage.refreshing}
+                  error={modelUsage.error}
+                  latestVersion={modelUsage.latestVersion}
+                  hubSupportsRemoteUpgrade={modelUsage.hubSupportsRemoteUpgrade}
+                  upgradingMachines={modelUsage.upgradingMachines}
+                  cliUpgradeStates={modelUsage.cliUpgradeStates}
+                  onRefresh={modelUsage.refresh}
+                  onUpgradeMachine={modelUsage.upgradeMachine}
+                  onUpgradeAgentCli={modelUsage.upgradeAgentCli}
+                  locale={isZh ? "zh" : "en"}
+                />
+              </SectionCard>
+            ) : null}
+            {hubConnected ? (
+              <SectionCard
+                icon={<Sparkles size={15} className="shrink-0 text-brand" />}
+                title={isZh ? "任务 AI（本机 PM 智能体）" : "Task AI (local PM agent)"}
+                description={
+                  isZh
+                    ? "新建任务开启 AI 完善（支持纯文字或附带截图）时，由本机 PM 智能体在后台自动补全标题、描述、标签与排期。"
+                    : "When creating tasks with AI enrich enabled (text-only or with screenshots), your local PM agent drafts the title, description, tags, and dates in the background."
+                }
+              >
+                {(() => {
+                  const availableAgents = agents ?? [];
+                  const selectedBot =
+                    availableAgents.find(
+                      (a) => a.id === taskAi.settings.pmBotId,
+                    ) ?? null;
+                  const selectValue = selectedBot ? selectedBot.id : "__auto__";
+                  const selectLabel = selectedBot
+                    ? `${selectedBot.name}${selectedBot.engine ? ` (${selectedBot.engine})` : ""}`
+                    : isZh
+                      ? "自动选择在线本机 CLI（Claude / Codex）"
+                      : "Auto-select online local CLI (Claude / Codex)";
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-foreground">
+                          {isZh ? "负责梳理任务的 PM 智能体" : "PM Agent for Task Drafting"}
+                        </span>
+                        {onCreatePmBot ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={creatingPmBot}
+                            onClick={async () => {
+                              setCreatingPmBot(true);
+                              setPmBotError(null);
+                              try {
+                                const newId = await onCreatePmBot();
+                                if (newId) {
+                                  await taskAi.update({ pmBotId: newId });
+                                }
+                              } catch (err) {
+                                setPmBotError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : isZh
+                                      ? "创建 PM 智能体失败"
+                                      : "Failed to create PM agent",
+                                );
+                              } finally {
+                                setCreatingPmBot(false);
+                              }
+                            }}
+                          >
+                            {creatingPmBot ? (
+                              <Spinner className="size-3" />
+                            ) : (
+                              <Plus size={12} />
+                            )}
+                            <span>
+                              {isZh ? "一键创建 PM 智能体" : "Create PM Agent"}
+                            </span>
+                          </Button>
                         ) : null}
                       </div>
-                    );
-                  })()}
-                </CardPanel>
-              </CardFrame>
+                      <Select
+                        value={selectValue}
+                        onValueChange={(nextVal) => {
+                          if (typeof nextVal !== "string") return;
+                          void taskAi.update({
+                            pmBotId: nextVal === "__auto__" ? null : nextVal,
+                          });
+                        }}
+                      >
+                        <SelectTrigger size="sm" className="w-full">
+                          <SelectValue>{selectLabel}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="__auto__">
+                            {isZh
+                              ? "自动选择在线本机 CLI（Claude / Codex）"
+                              : "Auto-select online local CLI (Claude / Codex)"}
+                          </SelectItem>
+                          {availableAgents.map((agent) => (
+                            <SelectItem key={agent.id} value={agent.id}>
+                              {agent.name}
+                              {agent.engine ? ` (${agent.engine})` : ""}
+                              {agent.role ? ` · ${agent.role.slice(0, 24)}` : ""}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      <p className="m-0 text-[11px] leading-relaxed text-foreground-muted">
+                        {isZh
+                          ? "轻量极速模式：结合你的文字描述、可选截图、Space 与近期任务标题（不扫描代码库），快速生成结构化标题、描述、标签、排期与重复规则。"
+                          : "Fast lightweight mode: uses your text notes, optional screenshots, Space, recent titles, and agent roster (without scanning the repo) for quick structured drafting."}
+                      </p>
+                      {pmBotError ? (
+                        <div className="text-xs text-rose-600 dark:text-rose-400">
+                          {pmBotError}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
+              </SectionCard>
             ) : null}
             <PrecisionPairMobileCard />
             <PrecisionAppearancePanel

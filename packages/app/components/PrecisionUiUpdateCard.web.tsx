@@ -112,7 +112,58 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
           <span className="font-mono">{status.channel}</span>
         </Badge>
       }
-      panelClassName="flex flex-col gap-3.5"
+      actions={
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={inProgress}
+            onClick={() => void checkUiUpdate()}
+            aria-label="Check interface updates"
+          >
+            <RefreshCw
+              size={13}
+              strokeWidth={1.8}
+              aria-hidden="true"
+              className={inProgress ? "animate-spin" : undefined}
+            />
+            <span>{isZh ? "检查界面更新" : "Check interface updates"}</span>
+          </Button>
+
+          {countdownSec !== null && status.pendingVersion ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => cancelAutoReload(status.pendingVersion ?? undefined)}
+              aria-label="Cancel automatic reload"
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+          ) : null}
+
+          {status.pendingVersion && canApply ? (
+            <Button
+              variant="default"
+              size="sm"
+              data-testid="ui-update-reload-now"
+              disabled={applying}
+              onClick={() => void applyUiUpdate()}
+              aria-label="Reload to apply interface update"
+            >
+              <RotateCw size={13} strokeWidth={1.9} aria-hidden="true" />
+              <span>
+                {applying
+                  ? isZh
+                    ? "正在重载…"
+                    : "Reloading…"
+                  : isZh
+                    ? "立即重载应用"
+                    : "Reload now"}
+              </span>
+            </Button>
+          ) : null}
+        </>
+      }
       className={className}
     >
       {/* Version & status inset strip */}
@@ -143,58 +194,6 @@ export function PrecisionUiUpdateCard({ className }: { className?: string }) {
             />
           </div>
         ) : null}
-      </div>
-
-      {/* Action buttons */}
-      <div className="flex flex-wrap items-center gap-2">
-        {status.pendingVersion && canApply ? (
-          <Button
-            variant="default"
-            size="sm"
-            data-testid="ui-update-reload-now"
-            disabled={applying}
-            onClick={() => void applyUiUpdate()}
-            aria-label="Reload to apply interface update"
-          >
-            <RotateCw size={13} strokeWidth={1.9} aria-hidden="true" />
-            <span>
-              {applying
-                ? isZh
-                  ? "正在重载…"
-                  : "Reloading…"
-                : isZh
-                  ? "立即重载应用"
-                  : "Reload now"}
-            </span>
-          </Button>
-        ) : null}
-
-        {countdownSec !== null && status.pendingVersion ? (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => cancelAutoReload(status.pendingVersion ?? undefined)}
-            aria-label="Cancel automatic reload"
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-        ) : null}
-
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={inProgress}
-          onClick={() => void checkUiUpdate()}
-          aria-label="Check interface updates"
-        >
-          <RefreshCw
-            size={13}
-            strokeWidth={1.8}
-            aria-hidden="true"
-            className={inProgress ? "animate-spin" : undefined}
-          />
-          <span>{isZh ? "检查界面更新" : "Check interface updates"}</span>
-        </Button>
       </div>
     </SectionCard>
   );

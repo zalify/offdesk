@@ -23,9 +23,6 @@ import {
   Badge,
   Button,
   CardFrame,
-  CardFrameDescription,
-  CardFrameHeader,
-  CardFrameTitle,
   CardPanel,
   Dialog,
   DialogBody,
@@ -38,6 +35,7 @@ import {
   EmptyState,
   EmptyTitle,
   Input,
+  SectionCard,
   Select,
   SelectItem,
   SelectPopup,
@@ -228,88 +226,84 @@ export function CloudWebOrgPeopleView({
         </Alert>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <div className="flex items-center justify-between gap-2">
-            <CardFrameTitle>{isZh ? "组织成员" : "Organization members"}</CardFrameTitle>
-            {members && <Badge variant="outline" size="sm">{members.length}</Badge>}
+      <SectionCard
+        title={isZh ? "组织成员" : "Organization members"}
+        action={members ? <Badge variant="outline" size="sm">{members.length}</Badge> : null}
+        rows
+      >
+        {!members ? (
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
           </div>
-        </CardFrameHeader>
-        <CardPanel className="divide-y divide-border p-1">
-          {!members ? (
-            <div className="space-y-3 p-4">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </div>
-          ) : members.length === 0 ? (
-            <div className="p-6">
-              <EmptyState>
-                <EmptyHeader>
-                  <EmptyTitle>{isZh ? "暂无成员记录" : "No members found"}</EmptyTitle>
-                  <EmptyDescription>
-                    {isZh ? "未查询到可展示的组织成员。" : "No organization members to display."}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </EmptyState>
-            </div>
-          ) : (
-            members.map((member) => {
-              const isMe = member.userId === currentUserId;
-              const allowRemove = isMe || (canManage && (member.role !== "owner" || myRole === "owner"));
-              return (
-                <div key={member.userId} className="flex items-start gap-3 px-4 py-3">
-                  <Avatar className="size-8 shrink-0">
-                    {member.image && <AvatarImage src={member.image} alt={member.name} />}
-                    <AvatarFallback>{initials(member.name, member.email)}</AvatarFallback>
-                  </Avatar>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate text-sm font-medium text-foreground">{member.name}</span>
-                      {isMe && <Badge variant="secondary" size="sm">{isZh ? "你" : "You"}</Badge>}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">{member.email}</div>
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {member.teams.length === 0 ? (
-                        <span className="text-xs text-muted-foreground">
-                          {isZh ? "暂未加入空间" : "No spaces"}
-                        </span>
-                      ) : (
-                        member.teams.map((t) => (
-                          <ActionChip
-                            key={t.id}
-                            className="h-5 rounded-md px-1.5 text-[11px]"
-                            onClick={() => onNavigate(`/${orgSlug}/${t.handle}/members`)}
-                          >
-                            {t.name}
-                          </ActionChip>
-                        ))
-                      )}
-                    </div>
+        ) : members.length === 0 ? (
+          <div className="p-6">
+            <EmptyState>
+              <EmptyHeader>
+                <EmptyTitle>{isZh ? "暂无成员记录" : "No members found"}</EmptyTitle>
+                <EmptyDescription>
+                  {isZh ? "未查询到可展示的组织成员。" : "No organization members to display."}
+                </EmptyDescription>
+              </EmptyHeader>
+            </EmptyState>
+          </div>
+        ) : (
+          members.map((member) => {
+            const isMe = member.userId === currentUserId;
+            const allowRemove = isMe || (canManage && (member.role !== "owner" || myRole === "owner"));
+            return (
+              <div key={member.userId} className="flex items-start gap-3 px-4 py-3">
+                <Avatar className="size-8 shrink-0">
+                  {member.image && <AvatarImage src={member.image} alt={member.name} />}
+                  <AvatarFallback>{initials(member.name, member.email)}</AvatarFallback>
+                </Avatar>
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">{member.name}</span>
+                    {isMe && <Badge variant="secondary" size="sm">{isZh ? "你" : "You"}</Badge>}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {canManage && !isMe ? (
-                      <RoleSelector
-                        value={member.role}
-                        allowTopRole={myRole === "owner"}
-                        isZh={isZh}
-                        onChange={(next) => void handleRoleChange(member, next)}
-                      />
+                  <div className="truncate text-xs text-muted-foreground">{member.email}</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {member.teams.length === 0 ? (
+                      <span className="text-xs text-muted-foreground">
+                        {isZh ? "暂未加入空间" : "No spaces"}
+                      </span>
                     ) : (
-                      <Badge variant="outline" size="sm">{labels[member.role]}</Badge>
-                    )}
-                    {allowRemove && (
-                      <Button variant="outline" size="xs" onClick={() => void handleRemove(member)}>
-                        {isMe ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove"}
-                      </Button>
+                      member.teams.map((t) => (
+                        <ActionChip
+                          key={t.id}
+                          className="h-5 rounded-md px-1.5 text-[11px]"
+                          onClick={() => onNavigate(`/${orgSlug}/${t.handle}/members`)}
+                        >
+                          {t.name}
+                        </ActionChip>
+                      ))
                     )}
                   </div>
                 </div>
-              );
-            })
-          )}
-        </CardPanel>
-      </CardFrame>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {canManage && !isMe ? (
+                    <RoleSelector
+                      value={member.role}
+                      allowTopRole={myRole === "owner"}
+                      isZh={isZh}
+                      onChange={(next) => void handleRoleChange(member, next)}
+                    />
+                  ) : (
+                    <Badge variant="outline" size="sm">{labels[member.role]}</Badge>
+                  )}
+                  {allowRemove && (
+                    <Button variant="outline" size="xs" onClick={() => void handleRemove(member)}>
+                      {isMe ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </SectionCard>
     </div>
   );
 }
@@ -425,85 +419,82 @@ export function CloudWebOrgSettingsView({
         </CardFrame>
       ) : (
         <>
-          <CardFrame>
-            <CardFrameHeader>
-              <CardFrameTitle>{isZh ? "基本信息" : "General"}</CardFrameTitle>
-              {!canManage && (
-                <CardFrameDescription>
-                  {isZh ? "只有组织管理员可以修改以下配置。" : "Only organization admins can update these settings."}
-                </CardFrameDescription>
-              )}
-            </CardFrameHeader>
-            <CardPanel className="p-5">
-              <form onSubmit={handleSave} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground">{isZh ? "组织名称" : "Organization name"}</label>
+          <SectionCard
+            title={isZh ? "基本信息" : "General"}
+            description={
+              canManage
+                ? undefined
+                : isZh
+                  ? "只有组织管理员可以修改以下配置。"
+                  : "Only organization admins can update these settings."
+            }
+            actions={
+              canManage ? (
+                <Button type="submit" form="cloud-org-general-form" variant="primary" size="sm" disabled={saving}>
+                  {saving ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存更改" : "Save changes"}
+                </Button>
+              ) : null
+            }
+          >
+            <form id="cloud-org-general-form" onSubmit={handleSave} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground">{isZh ? "组织名称" : "Organization name"}</label>
+                <Input
+                  value={name}
+                  disabled={!canManage}
+                  maxLength={60}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground">{isZh ? "专属链接路径" : "URL slug"}</label>
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/</span>
                   <Input
-                    value={name}
+                    value={slug}
                     disabled={!canManage}
-                    maxLength={60}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => setSlug(asHandle(e.target.value))}
                     required
+                    className="font-mono"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground">{isZh ? "专属链接路径" : "URL slug"}</label>
-                  <div className="flex items-center gap-2">
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/</span>
-                    <Input
-                      value={slug}
-                      disabled={!canManage}
-                      onChange={(e) => setSlug(asHandle(e.target.value))}
-                      required
-                      className="font-mono"
-                    />
+                <p className="m-0 text-xs text-muted-foreground">
+                  {isZh ? "更改链接路径后，旧的组织链接将不再自动跳转。" : "Changing the slug updates all space links in this organization."}
+                </p>
+              </div>
+            </form>
+          </SectionCard>
+
+          <SectionCard
+            title={isZh ? "组织下的空间" : "Spaces in this organization"}
+            rows
+          >
+            {detail.teams.length === 0 ? (
+              <div className="p-4 text-xs text-muted-foreground">
+                {isZh ? "该组织下还没有团队空间。" : "No spaces in this organization yet."}
+              </div>
+            ) : (
+              detail.teams.map((team) => (
+                <div key={team.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">{team.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle} · {team.members} {isZh ? "位成员" : "members"}
+                    </div>
                   </div>
-                  <p className="m-0 text-xs text-muted-foreground">
-                    {isZh ? "更改链接路径后，旧的组织链接将不再自动跳转。" : "Changing the slug updates all space links in this organization."}
-                  </p>
-                </div>
-                {canManage && (
-                  <div className="flex justify-end border-t border-border pt-4">
-                    <Button type="submit" variant="primary" size="sm" disabled={saving}>
-                      {saving ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存更改" : "Save changes"}
+                  <div className="flex items-center gap-1.5">
+                    <Button variant="ghost" size="xs" onClick={() => onNavigate(`/${orgSlug}/${team.handle}/members`)}>
+                      {isZh ? "成员" : "Members"}
+                    </Button>
+                    <Button variant="outline" size="xs" onClick={() => onNavigate(`/${orgSlug}/${team.handle}/settings`)}>
+                      {isZh ? "设置" : "Settings"}
                     </Button>
                   </div>
-                )}
-              </form>
-            </CardPanel>
-          </CardFrame>
-
-          <CardFrame>
-            <CardFrameHeader>
-              <CardFrameTitle>{isZh ? "组织下的空间" : "Spaces in this organization"}</CardFrameTitle>
-            </CardFrameHeader>
-            <CardPanel className="divide-y divide-border p-1">
-              {detail.teams.length === 0 ? (
-                <div className="p-4 text-xs text-muted-foreground">
-                  {isZh ? "该组织下还没有团队空间。" : "No spaces in this organization yet."}
                 </div>
-              ) : (
-                detail.teams.map((team) => (
-                  <div key={team.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-foreground">{team.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle} · {team.members} {isZh ? "位成员" : "members"}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Button variant="ghost" size="xs" onClick={() => onNavigate(`/${orgSlug}/${team.handle}/members`)}>
-                        {isZh ? "成员" : "Members"}
-                      </Button>
-                      <Button variant="outline" size="xs" onClick={() => onNavigate(`/${orgSlug}/${team.handle}/settings`)}>
-                        {isZh ? "设置" : "Settings"}
-                      </Button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </CardPanel>
-          </CardFrame>
+              ))
+            )}
+          </SectionCard>
         </>
       )}
     </div>
@@ -665,187 +656,174 @@ export function CloudWebTeamMembersView({
       )}
 
       {canManage && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? "邀请或添加成员" : "Invite or add people"}</CardFrameTitle>
-            <CardFrameDescription>
-              {isZh ? "输入邮箱发送邀请链接，或输入用户名直接加入。" : "Enter an email to send an invite, or a username to add them right away."}
-            </CardFrameDescription>
-          </CardFrameHeader>
-          <CardPanel className="p-4">
-            <form onSubmit={handleInvite} className="flex flex-wrap gap-2">
-              <Input
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder={isZh ? "同事邮箱或用户名…" : "Email or username…"}
-                className="min-w-[200px] flex-1"
-              />
-              <Select
-                value={inviteRole}
-                items={inviteRoleItems}
-                onValueChange={(v) => {
-                  if (v === "member" || v === "admin") setInviteRole(v);
-                }}
-              >
-                <SelectTrigger className="w-28 shrink-0">
-                  <SelectValue>{inviteRoleItems[inviteRole]}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  <SelectItem value="member">{labels.member}</SelectItem>
-                  <SelectItem value="admin">{labels.admin}</SelectItem>
-                </SelectPopup>
-              </Select>
-              <Button type="submit" variant="primary" size="default" disabled={inviting || !inviteEmail.trim()}>
-                <UserPlus className="size-4" />
-                {inviting ? (isZh ? "处理中…" : "Sending…") : isZh ? "发送邀请" : "Invite"}
-              </Button>
-            </form>
-          </CardPanel>
-        </CardFrame>
+        <SectionCard
+          title={isZh ? "邀请或添加成员" : "Invite or add people"}
+          description={isZh ? "输入邮箱发送邀请链接，或输入用户名直接加入。" : "Enter an email to send an invite, or a username to add them right away."}
+        >
+          <form onSubmit={handleInvite} className="flex flex-wrap gap-2">
+            <Input
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder={isZh ? "同事邮箱或用户名…" : "Email or username…"}
+              className="min-w-[200px] flex-1"
+            />
+            <Select
+              value={inviteRole}
+              items={inviteRoleItems}
+              onValueChange={(v) => {
+                if (v === "member" || v === "admin") setInviteRole(v);
+              }}
+            >
+              <SelectTrigger className="w-28 shrink-0">
+                <SelectValue>{inviteRoleItems[inviteRole]}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="member">{labels.member}</SelectItem>
+                <SelectItem value="admin">{labels.admin}</SelectItem>
+              </SelectPopup>
+            </Select>
+            <Button type="submit" variant="primary" size="default" disabled={inviting || !inviteEmail.trim()}>
+              <UserPlus className="size-4" />
+              {inviting ? (isZh ? "处理中…" : "Sending…") : isZh ? "发送邀请" : "Invite"}
+            </Button>
+          </form>
+        </SectionCard>
       )}
 
       {canManage && requests.length > 0 && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? `待审批加入申请（${requests.length}）` : `Join requests (${requests.length})`}</CardFrameTitle>
-          </CardFrameHeader>
-          <CardPanel className="divide-y divide-border p-1">
-            {requests.map((req) => (
-              <div key={req.userId} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-foreground">{req.name}</div>
-                  <div className="truncate text-xs text-muted-foreground">{req.email}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    onClick={() => void client.approveJoinRequest(team.id, req.userId).then(load)}
-                  >
-                    <Check className="size-3.5" />
-                    {isZh ? "批准" : "Approve"}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void client.declineJoinRequest(team.id, req.userId).then(load)}
-                  >
-                    {isZh ? "拒绝" : "Decline"}
-                  </Button>
-                </div>
+        <SectionCard
+          title={isZh ? `待审批加入申请（${requests.length}）` : `Join requests (${requests.length})`}
+          rows
+        >
+          {requests.map((req) => (
+            <div key={req.userId} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium text-foreground">{req.name}</div>
+                <div className="truncate text-xs text-muted-foreground">{req.email}</div>
               </div>
-            ))}
-          </CardPanel>
-        </CardFrame>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="xs"
+                  onClick={() => void client.approveJoinRequest(team.id, req.userId).then(load)}
+                >
+                  <Check className="size-3.5" />
+                  {isZh ? "批准" : "Approve"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void client.declineJoinRequest(team.id, req.userId).then(load)}
+                >
+                  {isZh ? "拒绝" : "Decline"}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </SectionCard>
       )}
 
       {canManage && invitations.length > 0 && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? `待接受的邀请（${invitations.length}）` : `Pending invitations (${invitations.length})`}</CardFrameTitle>
-          </CardFrameHeader>
-          <CardPanel className="divide-y divide-border p-1">
-            {invitations.map((inv) => (
-              <div key={inv.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Mail className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate text-sm text-foreground">{inv.email}</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button variant="outline" size="xs" onClick={() => void handleCopyInviteLink(inv.id)}>
-                    {copiedId === inv.id ? <Check className="size-3" /> : <Copy className="size-3" />}
-                    {copiedId === inv.id ? (isZh ? "已复制" : "Copied") : isZh ? "复制链接" : "Copy link"}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void client.cancelTeamInvitation(team.id, inv.id).then(load)}
-                  >
-                    {isZh ? "撤销" : "Revoke"}
-                  </Button>
-                </div>
+        <SectionCard
+          title={isZh ? `待接受的邀请（${invitations.length}）` : `Pending invitations (${invitations.length})`}
+          rows
+        >
+          {invitations.map((inv) => (
+            <div key={inv.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Mail className="size-4 shrink-0 text-muted-foreground" />
+                <span className="truncate text-sm text-foreground">{inv.email}</span>
               </div>
-            ))}
-          </CardPanel>
-        </CardFrame>
+              <div className="flex items-center gap-1.5">
+                <Button variant="outline" size="xs" onClick={() => void handleCopyInviteLink(inv.id)}>
+                  {copiedId === inv.id ? <Check className="size-3" /> : <Copy className="size-3" />}
+                  {copiedId === inv.id ? (isZh ? "已复制" : "Copied") : isZh ? "复制链接" : "Copy link"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void client.cancelTeamInvitation(team.id, inv.id).then(load)}
+                >
+                  {isZh ? "撤销" : "Revoke"}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </SectionCard>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <div className="flex items-center justify-between gap-2">
-            <CardFrameTitle>{isZh ? "空间成员" : "Space members"}</CardFrameTitle>
-            {members && <Badge variant="outline" size="sm">{members.length}</Badge>}
+      <SectionCard
+        title={isZh ? "空间成员" : "Space members"}
+        action={members ? <Badge variant="outline" size="sm">{members.length}</Badge> : null}
+        rows
+      >
+        {!members ? (
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
           </div>
-        </CardFrameHeader>
-        <CardPanel className="divide-y divide-border p-1">
-          {!members ? (
-            <div className="space-y-3 p-4">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </div>
-          ) : (
-            members.map((member) => {
-              const role = normalizeRole(member.role);
-              const isMe = member.userId === currentUserId;
-              return (
-                <div key={member.userId} className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <Avatar className="size-8 shrink-0">
-                      {member.image && <AvatarImage src={member.image} alt={member.name} />}
-                      <AvatarFallback>{initials(member.name, member.email)}</AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">{member.name}</span>
-                        {isMe && <Badge variant="secondary" size="sm">{isZh ? "你" : "You"}</Badge>}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">{member.email}</div>
+        ) : (
+          members.map((member) => {
+            const role = normalizeRole(member.role);
+            const isMe = member.userId === currentUserId;
+            return (
+              <div key={member.userId} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <Avatar className="size-8 shrink-0">
+                    {member.image && <AvatarImage src={member.image} alt={member.name} />}
+                    <AvatarFallback>{initials(member.name, member.email)}</AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">{member.name}</span>
+                      {isMe && <Badge variant="secondary" size="sm">{isZh ? "你" : "You"}</Badge>}
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {canManage && !isMe ? (
-                      <RoleSelector
-                        value={role}
-                        allowTopRole={myRole === "owner"}
-                        isZh={isZh}
-                        onChange={(next) =>
-                          void client
-                            .setTeamRole(team.id, member.userId, next)
-                            .then(load)
-                            .catch((err) => setError(err instanceof CloudWebApiError ? err.message : "Failed"))
-                        }
-                      />
-                    ) : (
-                      <Badge variant="outline" size="sm">{labels[role]}</Badge>
-                    )}
-                    {isMe ? (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={async () => {
-                          await client.leaveTeam(team.id);
-                          await onWorkspaceChanged();
-                          onNavigate("/");
-                        }}
-                      >
-                        {isZh ? "退出" : "Leave"}
-                      </Button>
-                    ) : canManage && (role !== "owner" || myRole === "owner") ? (
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => void client.removeTeamMember(team.id, member.userId).then(load)}
-                      >
-                        {isZh ? "移除" : "Remove"}
-                      </Button>
-                    ) : null}
+                    <div className="truncate text-xs text-muted-foreground">{member.email}</div>
                   </div>
                 </div>
-              );
-            })
-          )}
-        </CardPanel>
-      </CardFrame>
+                <div className="flex items-center gap-2">
+                  {canManage && !isMe ? (
+                    <RoleSelector
+                      value={role}
+                      allowTopRole={myRole === "owner"}
+                      isZh={isZh}
+                      onChange={(next) =>
+                        void client
+                          .setTeamRole(team.id, member.userId, next)
+                          .then(load)
+                          .catch((err) => setError(err instanceof CloudWebApiError ? err.message : "Failed"))
+                      }
+                    />
+                  ) : (
+                    <Badge variant="outline" size="sm">{labels[role]}</Badge>
+                  )}
+                  {isMe ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={async () => {
+                        await client.leaveTeam(team.id);
+                        await onWorkspaceChanged();
+                        onNavigate("/");
+                      }}
+                    >
+                      {isZh ? "退出" : "Leave"}
+                    </Button>
+                  ) : canManage && (role !== "owner" || myRole === "owner") ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void client.removeTeamMember(team.id, member.userId).then(load)}
+                    >
+                      {isZh ? "移除" : "Remove"}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </SectionCard>
     </div>
   );
 }
@@ -1000,82 +978,77 @@ export function CloudWebTeamSettingsView({
         </Alert>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "基本配置" : "General"}</CardFrameTitle>
-        </CardFrameHeader>
-        <CardPanel className="p-5">
-          <form onSubmit={handleSave} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">{isZh ? "空间名称" : "Space name"}</label>
-              <Input value={name} disabled={!canManage} maxLength={60} onChange={(e) => setName(e.target.value)} required />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium text-foreground">{isZh ? "任务编号前缀" : "Reference key"}</label>
+      <SectionCard
+        title={isZh ? "基本配置" : "General"}
+        actions={
+          canManage ? (
+            <Button type="submit" form="cloud-team-general-form" variant="primary" size="sm" disabled={saving}>
+              {saving ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存更改" : "Save changes"}
+            </Button>
+          ) : null
+        }
+      >
+        <form id="cloud-team-general-form" onSubmit={handleSave} className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">{isZh ? "空间名称" : "Space name"}</label>
+            <Input value={name} disabled={!canManage} maxLength={60} onChange={(e) => setName(e.target.value)} required />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-medium text-foreground">{isZh ? "任务编号前缀" : "Reference key"}</label>
+            <Input
+              value={refKey}
+              disabled={!canManage}
+              onChange={(e) => setRefKey(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+              placeholder="OFF"
+              className="w-36 font-mono uppercase"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">{isZh ? "空间链接" : "Space URL"}</label>
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/</span>
               <Input
-                value={refKey}
+                value={handle}
                 disabled={!canManage}
-                onChange={(e) => setRefKey(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
-                placeholder="OFF"
-                className="w-36 font-mono uppercase"
+                onChange={(e) => setHandle(asHandle(e.target.value))}
+                required
+                className="font-mono"
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">{isZh ? "空间链接" : "Space URL"}</label>
-              <div className="flex items-center gap-2">
-                <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/</span>
-                <Input
-                  value={handle}
-                  disabled={!canManage}
-                  onChange={(e) => setHandle(asHandle(e.target.value))}
-                  required
-                  className="font-mono"
-                />
-              </div>
-            </div>
-            {canManage && (
-              <div className="flex justify-end border-t border-border pt-4">
-                <Button type="submit" variant="primary" size="sm" disabled={saving}>
-                  {saving ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存更改" : "Save changes"}
-                </Button>
-              </div>
-            )}
-          </form>
-        </CardPanel>
-      </CardFrame>
+          </div>
+        </form>
+      </SectionCard>
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "退出与危险操作" : "Leave & danger zone"}</CardFrameTitle>
-        </CardFrameHeader>
-        <CardPanel className="divide-y divide-border p-1">
+      <SectionCard
+        title={isZh ? "退出与危险操作" : "Leave & danger zone"}
+        rows
+      >
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">{isZh ? `退出 ${team.name}` : `Leave ${team.name}`}</div>
+            <div className="text-xs text-muted-foreground">
+              {isZh ? "退出后你将无法再查看该空间的任务与文档。" : "You will lose access to this space's tasks and docs."}
+            </div>
+          </div>
+          <Button variant="outline" size="xs" onClick={() => void handleLeave()}>
+            {isZh ? "退出空间" : "Leave"}
+          </Button>
+        </div>
+        {role === "owner" && (
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
             <div className="min-w-0">
-              <div className="text-sm font-medium text-foreground">{isZh ? `退出 ${team.name}` : `Leave ${team.name}`}</div>
+              <div className="text-sm font-medium text-foreground">{isZh ? `删除 ${team.name}` : `Delete ${team.name}`}</div>
               <div className="text-xs text-muted-foreground">
-                {isZh ? "退出后你将无法再查看该空间的任务与文档。" : "You will lose access to this space's tasks and docs."}
+                {isZh ? "永久删除此空间及所有任务、文档和记录，不可恢复。" : "Permanently delete this space and all its tasks and docs."}
               </div>
             </div>
-            <Button variant="outline" size="xs" onClick={() => void handleLeave()}>
-              {isZh ? "退出空间" : "Leave"}
+            <Button variant="destructive" size="xs" onClick={() => setDeleteOpen(true)}>
+              <Trash2 className="size-3.5" />
+              {isZh ? "删除空间" : "Delete"}
             </Button>
           </div>
-          {role === "owner" && (
-            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">{isZh ? `删除 ${team.name}` : `Delete ${team.name}`}</div>
-                <div className="text-xs text-muted-foreground">
-                  {isZh ? "永久删除此空间及所有任务、文档和记录，不可恢复。" : "Permanently delete this space and all its tasks and docs."}
-                </div>
-              </div>
-              <Button variant="destructive" size="xs" onClick={() => setDeleteOpen(true)}>
-                <Trash2 className="size-3.5" />
-                {isZh ? "删除空间" : "Delete"}
-              </Button>
-            </div>
-          )}
-        </CardPanel>
-      </CardFrame>
+        )}
+      </SectionCard>
 
       <Dialog open={deleteOpen} onOpenChange={(open) => { setDeleteOpen(open); if (!open) setConfirmName(""); }}>
         <DialogHeader>

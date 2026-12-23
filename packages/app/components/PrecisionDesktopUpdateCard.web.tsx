@@ -131,6 +131,42 @@ export function PrecisionDesktopUpdateCard({
         />
       }
       className={className}
+      actions={
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={inProgress}
+            onClick={() => void checkDesktopUpdate({ silent: false })}
+            data-testid="desktop-update-check-btn"
+          >
+            <RefreshCw
+              size={13}
+              strokeWidth={1.8}
+              aria-hidden="true"
+              className={inProgress ? "animate-spin" : undefined}
+            />
+            <span>{isZh ? "检查桌面端更新" : "Check desktop updates"}</span>
+          </Button>
+
+          {readyToRestart ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={inProgress}
+              onClick={() => void restartToUpdate()}
+              data-testid="desktop-update-restart-btn"
+            >
+              <RotateCw size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>
+                {isZh
+                  ? `重启并升级到 v${state.available}`
+                  : `Restart & update to v${state.available}`}
+              </span>
+            </Button>
+          ) : null}
+        </>
+      }
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex min-w-0 items-center gap-2 text-xs text-foreground-secondary">
@@ -201,41 +237,6 @@ export function PrecisionDesktopUpdateCard({
           {state.error}
         </p>
       ) : null}
-
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        {readyToRestart ? (
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={inProgress}
-            onClick={() => void restartToUpdate()}
-            data-testid="desktop-update-restart-btn"
-          >
-            <RotateCw size={13} strokeWidth={1.8} aria-hidden="true" />
-            <span>
-              {isZh
-                ? `重启并升级到 v${state.available}`
-                : `Restart & update to v${state.available}`}
-            </span>
-          </Button>
-        ) : null}
-
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={inProgress}
-          onClick={() => void checkDesktopUpdate({ silent: false })}
-          data-testid="desktop-update-check-btn"
-        >
-          <RefreshCw
-            size={13}
-            strokeWidth={1.8}
-            aria-hidden="true"
-            className={inProgress ? "animate-spin" : undefined}
-          />
-          <span>{isZh ? "检查桌面端更新" : "Check desktop updates"}</span>
-        </Button>
-      </div>
     </SectionCard>
   );
 }

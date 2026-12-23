@@ -34,9 +34,6 @@ import {
   Badge,
   Button,
   CardFrame,
-  CardFrameDescription,
-  CardFrameHeader,
-  CardFrameTitle,
   CardPanel,
   EmptyDescription,
   EmptyHeader,
@@ -46,6 +43,7 @@ import {
   NavRow,
   SegmentedControl,
   SegmentedControlItem,
+  SectionCard,
   Select,
   SelectItem,
   SelectPopup,
@@ -208,163 +206,166 @@ export function CloudWebAccountView({
       </CardFrame>
 
       {methodRows.length > 0 && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? "登录方式" : "Sign-in methods"}</CardFrameTitle>
-            <CardFrameDescription>
-              {isZh
-                ? "管理可用于登录当前 Offdesk 账号的第三方与邮箱凭证。"
-                : "Manage how you sign in to your Offdesk account."}
-            </CardFrameDescription>
-          </CardFrameHeader>
-          <CardPanel className="divide-y divide-border p-1">
-            {linkError && (
-              <div className="p-3">
-                <Alert variant="error">
-                  <AlertDescription>{linkError}</AlertDescription>
-                </Alert>
-              </div>
-            )}
-            {methodRows.map((row) => {
-              const connected = methods.includes(row.id);
-              return (
-                <div key={row.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-foreground">{row.label}</div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {connected
-                        ? row.id === "credential"
-                          ? me.user.email
-                          : isZh
-                            ? "已绑定"
-                            : "Connected"
+        <SectionCard
+          title={isZh ? "登录方式" : "Sign-in methods"}
+          description={
+            isZh
+              ? "管理可用于登录当前 Offdesk 账号的第三方与邮箱凭证。"
+              : "Manage how you sign in to your Offdesk account."
+          }
+          rows
+        >
+          {linkError && (
+            <div className="p-3">
+              <Alert variant="error">
+                <AlertDescription>{linkError}</AlertDescription>
+              </Alert>
+            </div>
+          )}
+          {methodRows.map((row) => {
+            const connected = methods.includes(row.id);
+            return (
+              <div key={row.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">{row.label}</div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {connected
+                      ? row.id === "credential"
+                        ? me.user.email
                         : isZh
-                          ? "未绑定"
-                          : "Not connected"}
-                    </div>
+                          ? "已绑定"
+                          : "Connected"
+                      : isZh
+                        ? "未绑定"
+                        : "Not connected"}
                   </div>
-                  {connected ? (
-                    <Badge variant="success" size="sm">
-                      <Check className="size-3" />
-                      {isZh ? "已启用" : "Connected"}
-                    </Badge>
-                  ) : embedded ? null : (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      disabled={linking === row.id}
-                      onClick={() => void handleLinkSocial(row.id as CloudSocialProvider)}
-                    >
-                      {linking === row.id ? (isZh ? "连接中…" : "Connecting…") : isZh ? "绑定" : "Connect"}
-                    </Button>
-                  )}
                 </div>
-              );
-            })}
-          </CardPanel>
-        </CardFrame>
+                {connected ? (
+                  <Badge variant="success" size="sm">
+                    <Check className="size-3" />
+                    {isZh ? "已启用" : "Connected"}
+                  </Badge>
+                ) : embedded ? null : (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={linking === row.id}
+                    onClick={() => void handleLinkSocial(row.id as CloudSocialProvider)}
+                  >
+                    {linking === row.id ? (isZh ? "连接中…" : "Connecting…") : isZh ? "绑定" : "Connect"}
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+        </SectionCard>
       )}
 
       {me.personalKey && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? "个人任务编号前缀" : "Personal reference key"}</CardFrameTitle>
-            <CardFrameDescription>
-              {isZh
-                ? `你的个人任务与文档使用 ${me.personalKey}-1、${me.personalKey}-2 格式编号。`
-                : `Your personal tasks and docs are numbered like ${me.personalKey}-1, ${me.personalKey}-2.`}
-            </CardFrameDescription>
-          </CardFrameHeader>
-          <CardPanel className="space-y-3 p-4">
-            {editingKey ? (
-              <form onSubmit={handleSavePersonalKey} className="flex flex-wrap items-center gap-2">
-                <Input
-                  value={personalKey}
-                  onChange={(e) => setPersonalKey(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
-                  placeholder="ME"
-                  className="w-32 font-mono uppercase"
-                />
-                <Button type="submit" variant="primary" size="sm" disabled={savingKey || !personalKey.trim()}>
-                  {savingKey ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存" : "Save"}
-                </Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setEditingKey(false)}>
+        <SectionCard
+          title={isZh ? "个人任务编号前缀" : "Personal reference key"}
+          description={
+            isZh
+              ? `你的个人任务与文档使用 ${me.personalKey}-1、${me.personalKey}-2 格式编号。`
+              : `Your personal tasks and docs are numbered like ${me.personalKey}-1, ${me.personalKey}-2.`
+          }
+          actions={
+            editingKey ? (
+              <>
+                <Button type="button" variant="outline" size="sm" onClick={() => setEditingKey(false)}>
                   {isZh ? "取消" : "Cancel"}
                 </Button>
-              </form>
-            ) : (
-              <div className="flex items-center justify-between gap-3">
-                <Badge variant="mono" size="lg">{me.personalKey}</Badge>
-                <Button variant="outline" size="sm" onClick={() => setEditingKey(true)}>
-                  {isZh ? "修改前缀" : "Change key"}
+                <Button
+                  type="submit"
+                  form="cloud-personal-key-form"
+                  variant="primary"
+                  size="sm"
+                  disabled={savingKey || !personalKey.trim()}
+                >
+                  {savingKey ? (isZh ? "保存中…" : "Saving…") : isZh ? "保存" : "Save"}
                 </Button>
-              </div>
-            )}
-            {keyStatus && <p className="m-0 text-xs text-muted-foreground">{keyStatus}</p>}
-          </CardPanel>
-        </CardFrame>
+              </>
+            ) : (
+              <Button variant="outline" size="sm" onClick={() => setEditingKey(true)}>
+                {isZh ? "修改前缀" : "Change key"}
+              </Button>
+            )
+          }
+        >
+          {editingKey ? (
+            <form id="cloud-personal-key-form" onSubmit={handleSavePersonalKey}>
+              <Input
+                value={personalKey}
+                onChange={(e) => setPersonalKey(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+                placeholder="ME"
+                aria-label={isZh ? "个人任务编号前缀" : "Personal reference key"}
+                className="w-32 font-mono uppercase"
+              />
+            </form>
+          ) : (
+            <Badge variant="mono" size="lg" className="self-start">{me.personalKey}</Badge>
+          )}
+          {keyStatus && <p className="m-0 text-xs text-muted-foreground">{keyStatus}</p>}
+        </SectionCard>
       )}
 
       {embedded ? null : (
         <>
-          <CardFrame>
-            <CardFrameHeader>
-              <CardFrameTitle>{isZh ? "界面偏好" : "Appearance & language"}</CardFrameTitle>
-            </CardFrameHeader>
-            <CardPanel className="divide-y divide-border p-1">
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                <div>
-                  <div className="text-sm font-medium text-foreground">{isZh ? "语言" : "Language"}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {isZh ? "切换界面显示语言" : "Choose your interface language"}
-                  </div>
+          <SectionCard
+            title={isZh ? "界面偏好" : "Appearance & language"}
+            rows
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium text-foreground">{isZh ? "语言" : "Language"}</div>
+                <div className="text-xs text-muted-foreground">
+                  {isZh ? "切换界面显示语言" : "Choose your interface language"}
                 </div>
-                <SegmentedControl>
-                  <SegmentedControlItem aria-pressed={isZh} onClick={() => setLocalePreference("zh-CN")}>
-                    简体中文
-                  </SegmentedControlItem>
-                  <SegmentedControlItem aria-pressed={!isZh} onClick={() => setLocalePreference("en-US")}>
-                    English
-                  </SegmentedControlItem>
-                </SegmentedControl>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                <div>
-                  <div className="text-sm font-medium text-foreground">{isZh ? "主题风格" : "Theme"}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {isZh ? "浅色纸白或深色石墨" : "Light Paper or Dark Graphite"}
-                  </div>
+              <SegmentedControl>
+                <SegmentedControlItem aria-pressed={isZh} onClick={() => setLocalePreference("zh-CN")}>
+                  简体中文
+                </SegmentedControlItem>
+                <SegmentedControlItem aria-pressed={!isZh} onClick={() => setLocalePreference("en-US")}>
+                  English
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div>
+                <div className="text-sm font-medium text-foreground">{isZh ? "主题风格" : "Theme"}</div>
+                <div className="text-xs text-muted-foreground">
+                  {isZh ? "浅色纸白或深色石墨" : "Light Paper or Dark Graphite"}
                 </div>
-                <SegmentedControl>
-                  <SegmentedControlItem aria-pressed={resolvedTheme !== "dark"} onClick={() => setTheme("paper")}>
-                    {isZh ? "浅色" : "Light"}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem aria-pressed={resolvedTheme === "dark"} onClick={() => setTheme("graphite")}>
-                    {isZh ? "深色" : "Dark"}
-                  </SegmentedControlItem>
-                </SegmentedControl>
               </div>
-            </CardPanel>
-          </CardFrame>
+              <SegmentedControl>
+                <SegmentedControlItem aria-pressed={resolvedTheme !== "dark"} onClick={() => setTheme("paper")}>
+                  {isZh ? "浅色" : "Light"}
+                </SegmentedControlItem>
+                <SegmentedControlItem aria-pressed={resolvedTheme === "dark"} onClick={() => setTheme("graphite")}>
+                  {isZh ? "深色" : "Dark"}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+          </SectionCard>
 
-          <CardFrame>
-            <CardFrameHeader>
-              <CardFrameTitle>{isZh ? "快捷入口" : "Shortcuts"}</CardFrameTitle>
-            </CardFrameHeader>
-            <CardPanel className="space-y-1 p-2">
-              <NavRow leading={<UserPlus className="size-4" />} onClick={() => onNavigate("/invites")}>
-                {isZh ? "邀请好友加入内测" : "Invite friends"}
-              </NavRow>
-              <NavRow leading={<Bell className="size-4" />} onClick={() => onNavigate("/settings/notifications")}>
-                {isZh ? "邮件通知与时区设置" : "Email notifications & timezone"}
-              </NavRow>
-              <NavRow leading={<Plug className="size-4" />} onClick={() => onNavigate("/settings/agents")}>
-                {isZh ? "连接 AI 代理（MCP）" : "Connect AI agents (MCP)"}
-              </NavRow>
-              <NavRow leading={<KeyRound className="size-4" />} onClick={() => onNavigate("/settings/api-keys")}>
-                {isZh ? "管理 API 密钥" : "API keys"}
-              </NavRow>
-            </CardPanel>
-          </CardFrame>
+          <SectionCard
+            title={isZh ? "快捷入口" : "Shortcuts"}
+            panelClassName="gap-1"
+          >
+            <NavRow leading={<UserPlus className="size-4" />} onClick={() => onNavigate("/invites")}>
+              {isZh ? "邀请好友加入内测" : "Invite friends"}
+            </NavRow>
+            <NavRow leading={<Bell className="size-4" />} onClick={() => onNavigate("/settings/notifications")}>
+              {isZh ? "邮件通知与时区设置" : "Email notifications & timezone"}
+            </NavRow>
+            <NavRow leading={<Plug className="size-4" />} onClick={() => onNavigate("/settings/agents")}>
+              {isZh ? "连接 AI 代理（MCP）" : "Connect AI agents (MCP)"}
+            </NavRow>
+            <NavRow leading={<KeyRound className="size-4" />} onClick={() => onNavigate("/settings/api-keys")}>
+              {isZh ? "管理 API 密钥" : "API keys"}
+            </NavRow>
+          </SectionCard>
         </>
       )}
     </div>
@@ -460,131 +461,126 @@ export function CloudWebInvitesView({ client }: { client: CloudWebClient }) {
       )}
 
       {created && (
-        <CardFrame>
-          <CardFrameHeader>
-            <div className="flex items-center gap-2">
-              <Sparkles className="size-4 text-foreground" />
-              <CardFrameTitle>{isZh ? "邀请文案已生成（仅展示一次）" : "Invite ready (shown once)"}</CardFrameTitle>
-            </div>
-            <CardFrameDescription>
-              {isZh
-                ? `有效期至 ${formatDate(created.expiresAt, true)}，复制下方消息发给朋友即可直接兑换内测资格。`
-                : `Expires ${formatDate(created.expiresAt, false)}. Copy and send this message to your friend.`}
-            </CardFrameDescription>
-          </CardFrameHeader>
-          <CardPanel className="space-y-3 p-4">
-            <Textarea
-              value={created.shareText}
-              readOnly
-              rows={4}
-              className="font-mono text-xs"
-            />
-            <div className="flex flex-wrap gap-2">
+        <SectionCard
+          title={isZh ? "邀请文案已生成（仅展示一次）" : "Invite ready (shown once)"}
+          icon={<Sparkles className="size-4 text-foreground" />}
+          description={
+            isZh
+              ? `有效期至 ${formatDate(created.expiresAt, true)}，复制下方消息发给朋友即可直接兑换内测资格。`
+              : `Expires ${formatDate(created.expiresAt, false)}. Copy and send this message to your friend.`
+          }
+          actions={
+            <>
+              <Button variant="outline" size="sm" onClick={() => setCreated(null)}>
+                {isZh ? "完成" : "Done"}
+              </Button>
               <Button variant="primary" size="sm" onClick={() => void handleCopyShare()}>
                 {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                 {copied ? (isZh ? "已复制" : "Copied") : isZh ? "复制邀请文案" : "Copy message"}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => setCreated(null)}>
-                {isZh ? "完成" : "Done"}
-              </Button>
-            </div>
-          </CardPanel>
-        </CardFrame>
+            </>
+          }
+        >
+          <Textarea
+            value={created.shareText}
+            readOnly
+            rows={4}
+            className="font-mono text-xs"
+          />
+        </SectionCard>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <div className="flex items-center justify-between gap-2">
-            <CardFrameTitle>{isZh ? "好友邀请名额" : "Invite slots"}</CardFrameTitle>
-            {invites && (
-              <Badge variant="outline" size="sm">
-                {isZh ? `可用 ${available} / ${invites.limit}` : `${available} of ${invites.limit} available`}
-              </Badge>
-            )}
+      <SectionCard
+        title={isZh ? "好友邀请名额" : "Invite slots"}
+        description={
+          isZh
+            ? "每位内测成员拥有 3 个邀请名额。未使用的邀请可随时撤销并回收名额。"
+            : "Every member has 3 beta invite slots. Unused invites can be revoked at any time."
+        }
+        action={
+          invites ? (
+            <Badge variant="outline" size="sm">
+              {isZh ? `可用 ${available} / ${invites.limit}` : `${available} of ${invites.limit} available`}
+            </Badge>
+          ) : null
+        }
+        rows
+      >
+        {!invites ? (
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
           </div>
-          <CardFrameDescription>
-            {isZh
-              ? "每位内测成员拥有 3 个邀请名额。未使用的邀请可随时撤销并回收名额。"
-              : "Every member has 3 beta invite slots. Unused invites can be revoked at any time."}
-          </CardFrameDescription>
-        </CardFrameHeader>
-        <CardPanel className="divide-y divide-border p-1">
-          {!invites ? (
-            <div className="space-y-3 p-4">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-          ) : invites.slots.length === 0 ? (
-            <div className="p-6">
-              <EmptyState>
-                <EmptyHeader>
-                  <EmptyTitle>{isZh ? "暂无可用邀请名额" : "No invite slots"}</EmptyTitle>
-                  <EmptyDescription>
-                    {isZh ? "你的账号目前没有可分配的内测邀请名额。" : "No beta invite slots are assigned to this account yet."}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </EmptyState>
-            </div>
-          ) : (
-            invites.slots.map((slot) => {
-              const slotLabel = isZh ? `名额 #${slot.slot}` : `Slot #${slot.slot}`;
-              const isBusy = busySlot === slot.slot;
-              return (
-                <div key={slot.slot} className="flex items-center justify-between gap-3 px-4 py-3.5">
-                  <div className="flex min-w-0 items-center gap-3">
-                    {slot.state === "joined" && (
-                      <Avatar className="size-8">
-                        <AvatarFallback>{initials(slot.recipientName, "?")}</AvatarFallback>
-                      </Avatar>
-                    )}
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-foreground">
-                        {slot.state === "joined"
-                          ? slot.recipientName
+        ) : invites.slots.length === 0 ? (
+          <div className="p-6">
+            <EmptyState>
+              <EmptyHeader>
+                <EmptyTitle>{isZh ? "暂无可用邀请名额" : "No invite slots"}</EmptyTitle>
+                <EmptyDescription>
+                  {isZh ? "你的账号目前没有可分配的内测邀请名额。" : "No beta invite slots are assigned to this account yet."}
+                </EmptyDescription>
+              </EmptyHeader>
+            </EmptyState>
+          </div>
+        ) : (
+          invites.slots.map((slot) => {
+            const slotLabel = isZh ? `名额 #${slot.slot}` : `Slot #${slot.slot}`;
+            const isBusy = busySlot === slot.slot;
+            return (
+              <div key={slot.slot} className="flex items-center justify-between gap-3 px-4 py-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  {slot.state === "joined" && (
+                    <Avatar className="size-8">
+                      <AvatarFallback>{initials(slot.recipientName, "?")}</AvatarFallback>
+                    </Avatar>
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">
+                      {slot.state === "joined"
+                        ? slot.recipientName
+                          ? isZh
+                            ? `${slot.recipientName} 已加入`
+                            : `${slot.recipientName} joined`
+                          : isZh
+                            ? "已加入"
+                            : "Joined"
+                        : slot.state === "pending"
+                          ? isZh
+                            ? "等待使用"
+                            : "Pending"
+                          : slot.state === "expired"
                             ? isZh
-                              ? `${slot.recipientName} 已加入`
-                              : `${slot.recipientName} joined`
+                              ? "已过期（可重新生成）"
+                              : "Expired (available)"
                             : isZh
-                              ? "已加入"
-                              : "Joined"
-                          : slot.state === "pending"
-                            ? isZh
-                              ? "等待使用"
-                              : "Pending"
-                            : slot.state === "expired"
-                              ? isZh
-                                ? "已过期（可重新生成）"
-                                : "Expired (available)"
-                              : isZh
-                                ? "可用名额"
-                                : "Available"}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {slot.state === "pending" && slot.expiresAt
-                          ? `${slotLabel} · ${isZh ? `到期 ${formatDate(slot.expiresAt, true)}` : `Expires ${formatDate(slot.expiresAt, false)}`}`
-                          : slotLabel}
-                      </div>
+                              ? "可用名额"
+                              : "Available"}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {slot.state === "pending" && slot.expiresAt
+                        ? `${slotLabel} · ${isZh ? `到期 ${formatDate(slot.expiresAt, true)}` : `Expires ${formatDate(slot.expiresAt, false)}`}`
+                        : slotLabel}
                     </div>
                   </div>
-                  {slot.state === "pending" ? (
-                    <Button variant="ghost" size="xs" disabled={isBusy} onClick={() => void handleRevoke(slot)}>
-                      {isZh ? "撤销" : "Revoke"}
-                    </Button>
-                  ) : slot.state === "available" || slot.state === "expired" ? (
-                    <Button variant="outline" size="xs" disabled={isBusy} onClick={() => void handleCreate(slot)}>
-                      <Plus className="size-3.5" />
-                      {isZh ? "生成邀请码" : "Create code"}
-                    </Button>
-                  ) : (
-                    <Badge variant="success" size="sm">{isZh ? "已兑换" : "Joined"}</Badge>
-                  )}
                 </div>
-              );
-            })
-          )}
-        </CardPanel>
-      </CardFrame>
+                {slot.state === "pending" ? (
+                  <Button variant="ghost" size="xs" disabled={isBusy} onClick={() => void handleRevoke(slot)}>
+                    {isZh ? "撤销" : "Revoke"}
+                  </Button>
+                ) : slot.state === "available" || slot.state === "expired" ? (
+                  <Button variant="outline" size="xs" disabled={isBusy} onClick={() => void handleCreate(slot)}>
+                    <Plus className="size-3.5" />
+                    {isZh ? "生成邀请码" : "Create code"}
+                  </Button>
+                ) : (
+                  <Badge variant="success" size="sm">{isZh ? "已兑换" : "Joined"}</Badge>
+                )}
+              </div>
+            );
+          })
+        )}
+      </SectionCard>
     </div>
   );
 }
@@ -734,65 +730,56 @@ export function CloudWebNotificationsView({
         </Alert>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "邮件通知偏好" : "Email notifications"}</CardFrameTitle>
-          <CardFrameDescription>
-            {isZh ? `提醒邮件将发送至 ${email}` : `Notifications are sent to ${email}`}
-          </CardFrameDescription>
-        </CardFrameHeader>
-        <CardPanel className="divide-y divide-border p-1">
-          {!settings ? (
-            <div className="space-y-3 p-4">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </div>
-          ) : (
-            options.map((opt) => (
-              <div key={opt.key} className="flex items-center justify-between gap-4 px-4 py-3.5">
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-foreground">{opt.title}</div>
-                  <div className="text-xs text-muted-foreground">{opt.description}</div>
-                </div>
-                <Switch
-                  aria-label={opt.title}
-                  checked={settings[opt.key] ?? true}
-                  onCheckedChange={(checked) => void handleToggle(opt.key, Boolean(checked))}
-                />
+      <SectionCard
+        title={isZh ? "邮件通知偏好" : "Email notifications"}
+        description={isZh ? `提醒邮件将发送至 ${email}` : `Notifications are sent to ${email}`}
+        rows
+      >
+        {!settings ? (
+          <div className="space-y-3 p-4">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+          </div>
+        ) : (
+          options.map((opt) => (
+            <div key={opt.key} className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-foreground">{opt.title}</div>
+                <div className="text-xs text-muted-foreground">{opt.description}</div>
               </div>
-            ))
-          )}
-        </CardPanel>
-      </CardFrame>
+              <Switch
+                aria-label={opt.title}
+                checked={settings[opt.key] ?? true}
+                onCheckedChange={(checked) => void handleToggle(opt.key, Boolean(checked))}
+              />
+            </div>
+          ))
+        )}
+      </SectionCard>
 
       {settings && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? "时区" : "Time zone"}</CardFrameTitle>
-            <CardFrameDescription>
-              {isZh ? "用于日程简报与截止日期提醒的发送时间。" : "Used for due date reminders and digest delivery."}
-            </CardFrameDescription>
-          </CardFrameHeader>
-          <CardPanel className="p-4">
-            <Select
-              value={activeTz}
-              items={tzItems}
-              onValueChange={(val) => void handleTimezoneChange(typeof val === "string" ? val : null)}
-            >
-              <SelectTrigger className="w-full sm:w-72">
-                <SelectValue>{tzItems[activeTz] ?? activeTz}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {Object.entries(tzItems).map(([value, label]) => (
-                  <SelectItem key={value} value={value}>
-                    {label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          </CardPanel>
-        </CardFrame>
+        <SectionCard
+          title={isZh ? "时区" : "Time zone"}
+          description={isZh ? "用于日程简报与截止日期提醒的发送时间。" : "Used for due date reminders and digest delivery."}
+        >
+          <Select
+            value={activeTz}
+            items={tzItems}
+            onValueChange={(val) => void handleTimezoneChange(typeof val === "string" ? val : null)}
+          >
+            <SelectTrigger className="w-full @md:w-72">
+              <SelectValue>{tzItems[activeTz] ?? activeTz}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {Object.entries(tzItems).map(([value, label]) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </SectionCard>
       )}
     </div>
   );
@@ -813,79 +800,66 @@ export function CloudWebMcpView({ apiOrigin }: { apiOrigin: string }) {
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "Offdesk MCP 服务地址" : "Offdesk MCP server"}</CardFrameTitle>
-          <CardFrameDescription>
-            {isZh
-              ? "Claude Code、Codex 与其他支持 OAuth 的 MCP 客户端可直接接入，无需手动复制密钥。"
-              : "Connect Claude Code, Codex, and other OAuth-capable MCP clients—no static token required."}
-          </CardFrameDescription>
-        </CardFrameHeader>
-        <CardPanel className="space-y-2 p-4">
-          <CopyCodeRow value={mcpUrl} copyLabel={copyLabel} copiedLabel={copiedLabel} />
-          <p className="m-0 text-xs text-muted-foreground">
-            {isZh
-              ? "首次连接时会自动打开浏览器完成 OAuth 授权确认。"
-              : "On first connect, your browser opens to authorize access via OAuth."}
-          </p>
-        </CardPanel>
-      </CardFrame>
+      <SectionCard
+        title={isZh ? "Offdesk MCP 服务地址" : "Offdesk MCP server"}
+        description={
+          isZh
+            ? "Claude Code、Codex 与其他支持 OAuth 的 MCP 客户端可直接接入，无需手动复制密钥。"
+            : "Connect Claude Code, Codex, and other OAuth-capable MCP clients—no static token required."
+        }
+      >
+        <CopyCodeRow value={mcpUrl} copyLabel={copyLabel} copiedLabel={copiedLabel} />
+        <p className="m-0 text-xs text-muted-foreground">
+          {isZh
+            ? "首次连接时会自动打开浏览器完成 OAuth 授权确认。"
+            : "On first connect, your browser opens to authorize access via OAuth."}
+        </p>
+      </SectionCard>
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>Claude Code</CardFrameTitle>
-          <CardFrameDescription>
-            {isZh
-              ? "在终端运行下方命令添加，再到 Offdesk 应用的 设置 › MCP 服务 点「检查连接」→「登录授权」，手机上也能完成。"
-              : "Run this in your terminal, then in the Offdesk app open Settings › MCP servers, Check, and Sign in (works from your phone too)."}
-          </CardFrameDescription>
-        </CardFrameHeader>
-        <CardPanel className="p-4">
-          <CopyCodeRow
-            value={`claude mcp add --transport http -s user offdesk ${mcpUrl}`}
-            copyLabel={copyLabel}
-            copiedLabel={copiedLabel}
-          />
-        </CardPanel>
-      </CardFrame>
+      <SectionCard
+        title="Claude Code"
+        description={
+          isZh
+            ? "在终端运行下方命令添加，再到 Offdesk 应用的 设置 › MCP 服务 点「检查连接」→「登录授权」，手机上也能完成。"
+            : "Run this in your terminal, then in the Offdesk app open Settings › MCP servers, Check, and Sign in (works from your phone too)."
+        }
+      >
+        <CopyCodeRow
+          value={`claude mcp add --transport http -s user offdesk ${mcpUrl}`}
+          copyLabel={copyLabel}
+          copiedLabel={copiedLabel}
+        />
+      </SectionCard>
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>Codex</CardFrameTitle>
-          <CardFrameDescription>
-            {isZh ? "依次运行注册与登录命令即可在 Codex 中读写任务与文档。" : "Register Offdesk and complete OAuth login in Codex."}
-          </CardFrameDescription>
-        </CardFrameHeader>
-        <CardPanel className="space-y-2.5 p-4">
-          <CopyCodeRow
-            value={`codex mcp add offdesk --url ${mcpUrl}`}
-            copyLabel={copyLabel}
-            copiedLabel={copiedLabel}
-          />
-          <CopyCodeRow value="codex mcp login offdesk" copyLabel={copyLabel} copiedLabel={copiedLabel} />
-        </CardPanel>
-      </CardFrame>
+      <SectionCard
+        title="Codex"
+        description={isZh ? "依次运行注册与登录命令即可在 Codex 中读写任务与文档。" : "Register Offdesk and complete OAuth login in Codex."}
+      >
+        <CopyCodeRow
+          value={`codex mcp add offdesk --url ${mcpUrl}`}
+          copyLabel={copyLabel}
+          copiedLabel={copiedLabel}
+        />
+        <CopyCodeRow value="codex mcp login offdesk" copyLabel={copyLabel} copiedLabel={copiedLabel} />
+      </SectionCard>
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "Claude Desktop / ChatGPT / 其他客户端" : "Claude app, ChatGPT & others"}</CardFrameTitle>
-        </CardFrameHeader>
-        <CardPanel className="space-y-2 p-4 text-xs leading-relaxed text-muted-foreground">
-          <p className="m-0">
-            <strong className="font-medium text-foreground">Claude:</strong>{" "}
-            {isZh
-              ? "打开 Settings → Connectors → Add custom connector，粘贴上方 MCP 地址。"
-              : "Go to Settings → Connectors → Add custom connector and paste the MCP URL above."}
-          </p>
-          <p className="m-0">
-            <strong className="font-medium text-foreground">ChatGPT:</strong>{" "}
-            {isZh
-              ? "在 Connectors / Developer mode 中添加远程 MCP 服务并粘贴上方地址。"
-              : "Add a remote MCP server in Connectors / Developer mode using the URL above."}
-          </p>
-        </CardPanel>
-      </CardFrame>
+      <SectionCard
+        title={isZh ? "Claude Desktop / ChatGPT / 其他客户端" : "Claude app, ChatGPT & others"}
+        panelClassName="text-xs leading-relaxed text-muted-foreground"
+      >
+        <p className="m-0">
+          <strong className="font-medium text-foreground">Claude:</strong>{" "}
+          {isZh
+            ? "打开 Settings → Connectors → Add custom connector，粘贴上方 MCP 地址。"
+            : "Go to Settings → Connectors → Add custom connector and paste the MCP URL above."}
+        </p>
+        <p className="m-0">
+          <strong className="font-medium text-foreground">ChatGPT:</strong>{" "}
+          {isZh
+            ? "在 Connectors / Developer mode 中添加远程 MCP 服务并粘贴上方地址。"
+            : "Add a remote MCP server in Connectors / Developer mode using the URL above."}
+        </p>
+      </SectionCard>
     </div>
   );
 }
@@ -964,99 +938,88 @@ export function CloudWebApiKeysView({
         </Alert>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "公共 API 地址" : "Public API endpoint"}</CardFrameTitle>
-          <CardFrameDescription>
-            {isZh
-              ? "在请求头携带 Authorization: Bearer <key>，以你的身份调用任务与文档接口。"
-              : "Send Authorization: Bearer <key> to call Offdesk APIs on your behalf."}
-          </CardFrameDescription>
-        </CardFrameHeader>
-        <CardPanel className="p-4">
-          <CopyCodeRow value={apiUrl} copyLabel={isZh ? "复制" : "Copy"} copiedLabel={isZh ? "已复制" : "Copied"} />
-        </CardPanel>
-      </CardFrame>
+      <SectionCard
+        title={isZh ? "公共 API 地址" : "Public API endpoint"}
+        description={
+          isZh
+            ? "在请求头携带 Authorization: Bearer <key>，以你的身份调用任务与文档接口。"
+            : "Send Authorization: Bearer <key> to call Offdesk APIs on your behalf."
+        }
+      >
+        <CopyCodeRow value={apiUrl} copyLabel={isZh ? "复制" : "Copy"} copiedLabel={isZh ? "已复制" : "Copied"} />
+      </SectionCard>
 
       {createdKey && (
-        <CardFrame>
-          <CardFrameHeader>
-            <CardFrameTitle>{isZh ? "新密钥已创建（请立即复制保存）" : "New key created — copy it now"}</CardFrameTitle>
-            <CardFrameDescription>
-              {isZh ? "离开当前页面后将无法再次查看完整密钥。" : "You won't be able to view the full secret again after leaving."}
-            </CardFrameDescription>
-          </CardFrameHeader>
-          <CardPanel className="p-4">
-            <CopyCodeRow value={createdKey} copyLabel={isZh ? "复制密钥" : "Copy key"} copiedLabel={isZh ? "已复制" : "Copied"} />
-          </CardPanel>
-        </CardFrame>
+        <SectionCard
+          title={isZh ? "新密钥已创建（请立即复制保存）" : "New key created — copy it now"}
+          description={isZh ? "离开当前页面后将无法再次查看完整密钥。" : "You won't be able to view the full secret again after leaving."}
+        >
+          <CopyCodeRow value={createdKey} copyLabel={isZh ? "复制密钥" : "Copy key"} copiedLabel={isZh ? "已复制" : "Copied"} />
+        </SectionCard>
       )}
 
-      <CardFrame>
-        <CardFrameHeader>
-          <CardFrameTitle>{isZh ? "API 密钥列表" : "API keys"}</CardFrameTitle>
-        </CardFrameHeader>
-        <CardPanel className="space-y-4 p-4">
-          <form onSubmit={handleCreate} className="flex gap-2">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={80}
-              placeholder={isZh ? "密钥名称（如 GitHub Actions / 本地脚本）" : "Key name (e.g. CI / local script)"}
-              className="flex-1"
-            />
-            <Button type="submit" variant="primary" size="default" disabled={busy || !name.trim()}>
-              <Plus className="size-4" />
-              {busy ? (isZh ? "创建中…" : "Creating…") : isZh ? "新建密钥" : "Create"}
-            </Button>
-          </form>
+      <SectionCard
+        title={isZh ? "API 密钥列表" : "API keys"}
+      >
+        <form onSubmit={handleCreate} className="flex gap-2">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={80}
+            placeholder={isZh ? "密钥名称（如 GitHub Actions / 本地脚本）" : "Key name (e.g. CI / local script)"}
+            className="flex-1"
+          />
+          <Button type="submit" variant="primary" size="default" disabled={busy || !name.trim()}>
+            <Plus className="size-4" />
+            {busy ? (isZh ? "创建中…" : "Creating…") : isZh ? "新建密钥" : "Create"}
+          </Button>
+        </form>
 
-          {keys === null ? (
-            <div className="space-y-2.5">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
-            </div>
-          ) : keys.length === 0 ? (
-            <EmptyState>
-              <EmptyHeader>
-                <EmptyTitle>{isZh ? "还没有 API 密钥" : "No API keys yet"}</EmptyTitle>
-                <EmptyDescription>
-                  {isZh ? "在上方输入名称创建一个密钥，用于脚本或自动化集成。" : "Create a key above for scripts or automation."}
-                </EmptyDescription>
-              </EmptyHeader>
-            </EmptyState>
-          ) : (
-            <div className="divide-y divide-border rounded-xl border border-border">
-              {keys.map((item) => (
-                <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-foreground">{item.name}</span>
-                      {item.revokedAt && <Badge variant="secondary" size="sm">{isZh ? "已撤销" : "Revoked"}</Badge>}
-                    </div>
-                    <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                      <span className="font-mono">{item.prefix}…</span> ·{" "}
-                      {isZh ? `创建于 ${formatDate(item.createdAt, true)}` : `Created ${formatDate(item.createdAt, false)}`} ·{" "}
-                      {item.lastUsedAt
-                        ? isZh
-                          ? `最近使用 ${formatDate(item.lastUsedAt, true)}`
-                          : `Last used ${formatDate(item.lastUsedAt, false)}`
-                        : isZh
-                          ? "从未使用"
-                          : "Never used"}
-                    </div>
+        {keys === null ? (
+          <div className="space-y-2.5">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+          </div>
+        ) : keys.length === 0 ? (
+          <EmptyState>
+            <EmptyHeader>
+              <EmptyTitle>{isZh ? "还没有 API 密钥" : "No API keys yet"}</EmptyTitle>
+              <EmptyDescription>
+                {isZh ? "在上方输入名称创建一个密钥，用于脚本或自动化集成。" : "Create a key above for scripts or automation."}
+              </EmptyDescription>
+            </EmptyHeader>
+          </EmptyState>
+        ) : (
+          <div className="divide-y divide-border rounded-xl border border-border">
+            {keys.map((item) => (
+              <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">{item.name}</span>
+                    {item.revokedAt && <Badge variant="secondary" size="sm">{isZh ? "已撤销" : "Revoked"}</Badge>}
                   </div>
-                  {!item.revokedAt && (
-                    <Button variant="outline" size="xs" onClick={() => void handleRevoke(item)}>
-                      {isZh ? "撤销" : "Revoke"}
-                    </Button>
-                  )}
+                  <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                    <span className="font-mono">{item.prefix}…</span> ·{" "}
+                    {isZh ? `创建于 ${formatDate(item.createdAt, true)}` : `Created ${formatDate(item.createdAt, false)}`} ·{" "}
+                    {item.lastUsedAt
+                      ? isZh
+                        ? `最近使用 ${formatDate(item.lastUsedAt, true)}`
+                        : `Last used ${formatDate(item.lastUsedAt, false)}`
+                      : isZh
+                        ? "从未使用"
+                        : "Never used"}
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </CardPanel>
-      </CardFrame>
+                {!item.revokedAt && (
+                  <Button variant="outline" size="xs" onClick={() => void handleRevoke(item)}>
+                    {isZh ? "撤销" : "Revoke"}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </SectionCard>
     </div>
   );
 }

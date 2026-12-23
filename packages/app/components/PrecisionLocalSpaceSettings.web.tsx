@@ -107,7 +107,7 @@ export function PrecisionLocalSpaceSettings({
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="precision-local-space-settings">
+    <div className="flex flex-col gap-5" data-testid="precision-local-space-settings">
       {error ? <NoticeBanner tone="danger" title={error} /> : null}
       <SectionCard
         title={isZh ? "名称" : "Name"}
@@ -117,9 +117,20 @@ export function PrecisionLocalSpaceSettings({
             ? "这个 Space 只在这台电脑上，邀请成员后会同步到 Offdesk Cloud。"
             : "This Space is only on this computer. Inviting someone syncs it to Offdesk Cloud."
         }
+        actions={
+          <Button
+            type="submit"
+            form="precision-local-space-name-form"
+            variant="primary"
+            size="sm"
+            disabled={busy || !trimmed || trimmed === space.name}
+          >
+            {isZh ? "保存" : "Save"}
+          </Button>
+        }
       >
         <form
-          className="flex flex-col gap-2 sm:flex-row"
+          id="precision-local-space-name-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (trimmed && trimmed !== space.name) void run(() => onRename(trimmed));
@@ -132,9 +143,6 @@ export function PrecisionLocalSpaceSettings({
             aria-label={isZh ? "Space 名称" : "Space name"}
             data-testid="precision-local-space-name"
           />
-          <Button type="submit" disabled={busy || !trimmed || trimmed === space.name}>
-            {isZh ? "保存" : "Save"}
-          </Button>
         </form>
       </SectionCard>
 
@@ -152,6 +160,30 @@ export function PrecisionLocalSpaceSettings({
             : "Injected only into Bots belonging to this Space (isolated from other Spaces). Saving automatically bumps dossier_version for Bots in this Space."
         }
         data-testid="precision-local-space-team-rules"
+        footer={
+          rulesLoading
+            ? null
+            : rulesText !== savedRulesText
+              ? isZh
+                ? "有未保存的更改"
+                : "Unsaved changes"
+              : isZh
+                ? "已与 Hub 同步"
+                : "Synced with Hub"
+        }
+        actions={
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={rulesLoading || rulesSaving || rulesText === savedRulesText}
+            onClick={() => void handleSaveRules()}
+            data-testid="precision-local-space-rules-save"
+          >
+            {rulesSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            <span>{isZh ? "保存规矩" : "Save rules"}</span>
+          </Button>
+        }
       >
         <div className="flex flex-col gap-2.5">
           {rulesError ? <NoticeBanner tone="danger" title={rulesError} /> : null}
@@ -180,30 +212,6 @@ export function PrecisionLocalSpaceSettings({
                 aria-label={isZh ? "Space 团队规矩" : "Space team rules"}
                 data-testid="precision-local-space-rules-textarea"
               />
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {rulesText !== savedRulesText
-                    ? isZh
-                      ? "有未保存的更改"
-                      : "Unsaved changes"
-                    : isZh
-                      ? "已与 Hub 同步"
-                      : "Synced with Hub"}
-                </span>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  disabled={rulesSaving || rulesText === savedRulesText}
-                  onClick={() => void handleSaveRules()}
-                  data-testid="precision-local-space-rules-save"
-                >
-                  {rulesSaving ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : null}
-                  <span>{isZh ? "保存规矩" : "Save rules"}</span>
-                </Button>
-              </div>
             </>
           )}
         </div>
@@ -212,11 +220,6 @@ export function PrecisionLocalSpaceSettings({
       <SectionCard
         title={isZh ? "删除 Space" : "Delete Space"}
         icon={<Trash2 className="size-4 text-muted-foreground" />}
-        description={
-          isZh
-            ? "对话、Bot、产出和待办不会删除，会移出这个 Space。"
-            : "Conversations, Bots, outputs and to-dos are kept and moved out of this Space."
-        }
       >
         {confirmingDelete ? (
           <NoticeBanner
@@ -245,13 +248,21 @@ export function PrecisionLocalSpaceSettings({
             }
           />
         ) : (
-          <Button
-            variant="destructive-outline"
-            onClick={() => setConfirmingDelete(true)}
-            data-testid="precision-local-space-delete"
-          >
-            {isZh ? "删除 Space" : "Delete Space"}
-          </Button>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <span className="min-w-0 flex-[1_1_12rem] text-xs leading-relaxed text-muted-foreground">
+              {isZh
+                ? "对话、Bot、产出和待办不会删除，会移出这个 Space。"
+                : "Conversations, Bots, outputs and to-dos are kept and moved out of this Space."}
+            </span>
+            <Button
+              variant="destructive-outline"
+              size="sm"
+              onClick={() => setConfirmingDelete(true)}
+              data-testid="precision-local-space-delete"
+            >
+              {isZh ? "删除 Space" : "Delete Space"}
+            </Button>
+          </div>
         )}
       </SectionCard>
     </div>
@@ -281,7 +292,7 @@ export function PrecisionLocalSpaceMembers({
   const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   return (
-    <div className="flex flex-col gap-4" data-testid="precision-local-space-members">
+    <div className="flex flex-col gap-5" data-testid="precision-local-space-members">
       {error ? <NoticeBanner tone="danger" title={error} /> : null}
       <SectionCard
         title={isZh ? "邀请成员" : "Invite people"}
@@ -294,7 +305,7 @@ export function PrecisionLocalSpaceMembers({
       >
         {signedIn ? (
           <form
-            className="flex flex-col gap-2 sm:flex-row"
+            className="flex flex-col gap-2 @md:flex-row"
             onSubmit={async (e) => {
               e.preventDefault();
               if (!valid) return;
@@ -323,7 +334,7 @@ export function PrecisionLocalSpaceMembers({
             </Button>
           </form>
         ) : (
-          <Button variant="outline" onClick={onSignIn}>
+          <Button variant="outline" className="self-start" onClick={onSignIn}>
             {isZh ? "登录 Offdesk Cloud 后邀请" : "Sign in to Offdesk Cloud to invite"}
           </Button>
         )}

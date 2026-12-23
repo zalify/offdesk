@@ -594,7 +594,7 @@ export function PrecisionSettingsView({
             current ? "block" : "hidden @2xl:block",
           )}
         >
-          <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 p-4 sm:gap-6 sm:p-6">
+          <div className="mx-auto flex w-full max-w-[720px] flex-col gap-5 p-4 @3xl:p-6">
             {renderPage(current ?? "device")}
           </div>
         </div>

@@ -9,8 +9,6 @@ import { CircleCheck, ImagePlus, MessageSquareWarning, X } from "lucide-react";
 
 import {
   Button,
-  CardFrame,
-  CardPanel,
   Checkbox,
   Dialog,
   DialogBody,
@@ -379,34 +377,35 @@ function FeedbackFields({
         <span className="text-[13px] font-medium text-foreground">
           {isZh ? "会一起提交的信息" : "Sent along"}
         </span>
-        <CardFrame data-testid="precision-feedback-environment">
-          <CardPanel className="flex flex-col gap-2 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate text-xs text-foreground" data-testid="precision-feedback-env-summary">
-                {feedbackEnvironmentSummary(environment, isZh)}
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                className="shrink-0"
-                data-testid="precision-feedback-env-toggle"
-                onClick={() => setShowEnv((v) => !v)}
-              >
-                {showEnv ? (isZh ? "收起" : "Hide") : isZh ? `查看全部 ${rows.length} 项` : `Show all ${rows.length}`}
-              </Button>
-            </div>
-            {showEnv ? (
-              <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 border-t border-border pt-2 text-xs">
-                {rows.map((row) => (
-                  <div key={row.key} className="contents">
-                    <dt className="text-muted-foreground">{row.label}</dt>
-                    <dd className="min-w-0 break-words font-mono text-[11.5px] text-foreground">{row.value}</dd>
-                  </div>
-                ))}
-              </dl>
-            ) : null}
-          </CardPanel>
-        </CardFrame>
+        <div
+          data-testid="precision-feedback-environment"
+          className="flex flex-col gap-2 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-xs text-foreground" data-testid="precision-feedback-env-summary">
+              {feedbackEnvironmentSummary(environment, isZh)}
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              className="shrink-0"
+              data-testid="precision-feedback-env-toggle"
+              onClick={() => setShowEnv((v) => !v)}
+            >
+              {showEnv ? (isZh ? "收起" : "Hide") : isZh ? `查看全部 ${rows.length} 项` : `Show all ${rows.length}`}
+            </Button>
+          </div>
+          {showEnv ? (
+            <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 border-t border-border pt-2 text-xs">
+              {rows.map((row) => (
+                <div key={row.key} className="contents">
+                  <dt className="text-muted-foreground">{row.label}</dt>
+                  <dd className="min-w-0 break-words font-mono text-[11.5px] text-foreground">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+        </div>
         <label className="mt-1 flex items-start gap-2 text-xs text-foreground">
           <Checkbox
             checked={draft.includeLogs}
@@ -603,7 +602,7 @@ export function PrecisionFeedbackSettingsPage({
           ? "遇到问题可以在这里反馈。设备、系统、App 和 Hub/节点版本会自动带上，提交后开发团队会跟进。"
           : "Tell us what went wrong. Device, system, app and Hub/node versions are added; the team follows up."
       }
-      footer={
+      actions={
         sent ? (
           <Button
             size="sm"
@@ -616,26 +615,24 @@ export function PrecisionFeedbackSettingsPage({
             {isZh ? "再反馈一个问题" : "Report another"}
           </Button>
         ) : (
-          <div className={cn("flex w-full justify-end")}>
-            <Button
-              size="sm"
-              data-testid="precision-feedback-submit"
-              disabled={!draft.description.trim() || sending}
-              onClick={() => void draft.submit(environment)}
-            >
-              {sending
+          <Button
+            size="sm"
+            data-testid="precision-feedback-submit"
+            disabled={!draft.description.trim() || sending}
+            onClick={() => void draft.submit(environment)}
+          >
+            {sending
+              ? isZh
+                ? "提交中…"
+                : "Sending…"
+              : draft.send.status === "failed"
                 ? isZh
-                  ? "提交中…"
-                  : "Sending…"
-                : draft.send.status === "failed"
-                  ? isZh
-                    ? "重试"
-                    : "Retry"
-                  : isZh
-                    ? "提交"
-                    : "Send"}
-            </Button>
-          </div>
+                  ? "重试"
+                  : "Retry"
+                : isZh
+                  ? "提交"
+                  : "Send"}
+          </Button>
         )
       }
     >

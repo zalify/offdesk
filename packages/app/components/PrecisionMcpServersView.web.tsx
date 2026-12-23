@@ -15,11 +15,6 @@ import { PrecisionMcpLoginDialog } from "@/components/PrecisionMcpLoginDialog.we
 import {
   Badge,
   Button,
-  CardFrame,
-  CardFrameDescription,
-  CardFrameHeader,
-  CardFrameTitle,
-  CardPanel,
   Dialog,
   DialogBody,
   DialogDescription,
@@ -28,6 +23,7 @@ import {
   DialogTitle,
   Input,
   NoticeBanner,
+  SectionCard,
   SegmentedControl,
   SegmentedControlItem,
   Select,
@@ -248,7 +244,7 @@ export function PrecisionMcpServersView({
   const machineItems = Object.fromEntries(machines.map((m) => [m.id, m.label]));
 
   return (
-    <div className="flex flex-col gap-4" data-testid="precision-mcp-servers">
+    <div className="flex flex-col gap-5" data-testid="precision-mcp-servers">
       {browsing && snapshot ? (
         <PrecisionMcpCatalogPage
           isZh={isZh}
@@ -273,7 +269,7 @@ export function PrecisionMcpServersView({
                 }}
               >
                 <SelectTrigger
-                  className="w-full sm:w-64"
+                  className="w-full @md:w-64"
                   data-testid="precision-mcp-machine"
                 >
                   <SelectValue>{machine?.label ?? ""}</SelectValue>
@@ -513,56 +509,52 @@ function AgentServers({
   onLogin?: (name: string, fresh: boolean) => void;
 }) {
   return (
-    <CardFrame data-testid={`precision-mcp-agent-${agent.agent}`}>
-      <CardFrameHeader>
-        <CardFrameTitle className="flex items-center gap-2">
-          {AGENT_LABEL[agent.agent]}
-          {!agent.installed ? (
-            <Badge size="sm" variant="neutral">
-              {isZh ? "未安装" : "Not installed"}
-            </Badge>
-          ) : null}
-        </CardFrameTitle>
-        <CardFrameDescription>
-          {agent.agent === "claude"
-            ? "~/.claude.json · user"
-            : "~/.codex/config.toml"}
-        </CardFrameDescription>
-      </CardFrameHeader>
-      <CardPanel className="p-0">
-        {agent.error ? (
-          <div className="px-4 py-3 text-xs text-destructive">
-            {agent.error}
-          </div>
-        ) : null}
-        {agent.servers.length === 0 && !agent.error ? (
-          <div className="px-4 py-5 text-center text-xs text-muted-foreground">
-            {isZh ? "还没有 MCP 服务" : "No MCP servers yet"}
-          </div>
-        ) : null}
-        {agent.servers.map((server, i) => (
-          <ServerRow
-            key={server.name}
-            isZh={isZh}
-            agent={agent.agent}
-            server={server}
-            checked={checked && agent.agent === "claude"}
-            first={i === 0}
-            highlighted={
-              highlight !== null && server.name.toLowerCase() === highlight
-            }
-            busy={busy?.agent === agent.agent && busy.name === server.name}
-            onRemove={() => onRemove(server.name)}
-            onEdit={() => onEdit(server)}
-            onToggle={(enabled) => onToggle(server.name, enabled)}
-            onFixMoved={() => onFixMoved(server)}
-            onLogin={
-              onLogin ? (fresh) => onLogin(server.name, fresh) : undefined
-            }
-          />
-        ))}
-      </CardPanel>
-    </CardFrame>
+    <SectionCard
+      data-testid={`precision-mcp-agent-${agent.agent}`}
+      title={AGENT_LABEL[agent.agent]}
+      description={
+        agent.agent === "claude" ? "~/.claude.json · user" : "~/.codex/config.toml"
+      }
+      action={
+        agent.installed ? null : (
+          <Badge size="sm" variant="neutral">
+            {isZh ? "未安装" : "Not installed"}
+          </Badge>
+        )
+      }
+      rows
+    >
+      {agent.error ? (
+        <div className="px-4 py-3 text-xs text-destructive">
+          {agent.error}
+        </div>
+      ) : null}
+      {agent.servers.length === 0 && !agent.error ? (
+        <div className="px-4 py-5 text-center text-xs text-muted-foreground">
+          {isZh ? "还没有 MCP 服务" : "No MCP servers yet"}
+        </div>
+      ) : null}
+      {agent.servers.map((server) => (
+        <ServerRow
+          key={server.name}
+          isZh={isZh}
+          agent={agent.agent}
+          server={server}
+          checked={checked && agent.agent === "claude"}
+          highlighted={
+            highlight !== null && server.name.toLowerCase() === highlight
+          }
+          busy={busy?.agent === agent.agent && busy.name === server.name}
+          onRemove={() => onRemove(server.name)}
+          onEdit={() => onEdit(server)}
+          onToggle={(enabled) => onToggle(server.name, enabled)}
+          onFixMoved={() => onFixMoved(server)}
+          onLogin={
+            onLogin ? (fresh) => onLogin(server.name, fresh) : undefined
+          }
+        />
+      ))}
+    </SectionCard>
   );
 }
 
@@ -608,7 +600,6 @@ function ServerRow({
   agent,
   server,
   checked,
-  first,
   highlighted,
   busy,
   onRemove,
@@ -621,7 +612,6 @@ function ServerRow({
   agent: McpAgent;
   server: McpServerEntry;
   checked: boolean;
-  first: boolean;
   highlighted: boolean;
   busy: boolean;
   onRemove: () => void;
@@ -646,7 +636,6 @@ function ServerRow({
     <div
       className={cn(
         "flex items-start gap-3 px-4 py-3",
-        !first && "border-t border-border/60",
         highlighted && "bg-warning/8",
       )}
       data-testid={`precision-mcp-server-${server.name}`}
