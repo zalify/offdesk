@@ -205,18 +205,14 @@ export function ThreadOriginBar({
   parentTitle,
   isZh,
   onOpenParent,
-  trailing,
 }: {
-  origin: ThreadOrigin | null;
+  origin: ThreadOrigin;
   parent: LocalAgentTaskRecord | null;
   parentTitle: string | null;
   isZh: boolean;
   onOpenParent: (record: LocalAgentTaskRecord) => void;
-  /** On phones (no header): the 派生 N chip. */
-  trailing?: React.ReactNode;
 }) {
-  if (!origin && !trailing) return null;
-  const content = origin ? (
+  const content = (
     <>
       <GitBranch size={12} strokeWidth={1.8} className="shrink-0" />
       <span className="shrink-0 font-medium">{formatThreadOriginKind(origin.kind, isZh)}</span>
@@ -233,13 +229,13 @@ export function ThreadOriginBar({
       ) : null}
       {parent ? <ChevronRight size={12} strokeWidth={2} className="shrink-0" /> : null}
     </>
-  ) : null;
+  );
   return (
     <div
       data-testid="precision-thread-origin-bar"
       className="flex h-8 shrink-0 items-center gap-2 border-b border-border-outline px-3 text-[12px] text-foreground-muted"
     >
-      {origin && parent ? (
+      {parent ? (
         <UnstyledAction
           data-testid="precision-thread-origin-open-parent"
           onClick={() => onOpenParent(parent)}
@@ -248,57 +244,40 @@ export function ThreadOriginBar({
         >
           {content}
         </UnstyledAction>
-      ) : origin ? (
+      ) : (
         <span className="flex min-w-0 items-center gap-1.5 px-1">{content}</span>
-      ) : null}
-      {trailing ? <span className="ml-auto flex shrink-0 items-center">{trailing}</span> : null}
+      )}
     </div>
   );
 }
 
 /**
- * `⑂ 派生 N` in a conversation's header: everything that came from it (done ones
- * included) with where each stands, their own side chats indented under them.
+ * Everything that came from a conversation (done ones included) with where each stands,
+ * their own side chats indented under them. Opened from `trigger`.
  */
-export function DerivedThreadsChip({
-  count,
+function DerivedThreadsPopover({
   nodes,
   isZh,
   onOpenThread,
-  inBar,
+  align,
+  trigger,
+  children,
 }: {
-  /** In the 32px source bar on phones: as small as the bar's own text, with the 派生 word. */
-  inBar?: boolean;
-  count: number;
   nodes: readonly DerivedThreadNode[];
   isZh: boolean;
   onOpenThread: (record: LocalAgentTaskRecord) => void;
+  align: "start" | "end";
+  trigger: React.ReactElement;
+  /** What the trigger shows. */
+  children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  if (count === 0) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <Button
-            variant="outline"
-            size={inBar ? "xs" : "sm"}
-            className={inBar ? "h-6 gap-1 rounded-md px-1.5 text-[11.5px] font-normal text-foreground-secondary" : undefined}
-            data-testid="precision-derived-threads-chip"
-            style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-            title={isZh ? `从这个对话派生的对话（${count}）` : `Conversations started from this one (${count})`}
-            aria-label={isZh ? `派生 ${count}` : `${count} derived`}
-          />
-        }
-      >
-        <GitBranch size={inBar ? 12 : 13} strokeWidth={1.8} />
-        {/* The chat header is icon-only: the count stays, the word doesn't */}
-        {inBar ? <span>{isZh ? "派生" : "Derived"}</span> : null}
-        <span className="tabular-nums">{count}</span>
-      </PopoverTrigger>
+      <PopoverTrigger render={trigger}>{children}</PopoverTrigger>
       <PopoverPopup
         side="bottom"
-        align="end"
+        align={align}
         sideOffset={6}
         className="w-[320px] max-w-[calc(100vw-1.5rem)] p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
       >
@@ -334,5 +313,129 @@ export function DerivedThreadsChip({
         </div>
       </PopoverPopup>
     </Popover>
+  );
+}
+
+function derivedThreadsLabels(count: number, isZh: boolean) {
+  return {
+    title: isZh ? `从这个对话派生的对话（${count}）` : `Conversations started from this one (${count})`,
+    label: isZh ? `派生 ${count}` : `${count} derived`,
+  };
+}
+
+/** `⑂ N` in the desktop and foldable chat header, which is icon-only: the count, not the word. */
+export function DerivedThreadsChip({
+  count,
+  nodes,
+  isZh,
+  onOpenThread,
+}: {
+  count: number;
+  nodes: readonly DerivedThreadNode[];
+  isZh: boolean;
+  onOpenThread: (record: LocalAgentTaskRecord) => void;
+}) {
+  if (count === 0) return null;
+  const { title, label } = derivedThreadsLabels(count, isZh);
+  return (
+    <DerivedThreadsPopover
+      nodes={nodes}
+      isZh={isZh}
+      onOpenThread={onOpenThread}
+      align="end"
+      trigger={
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="precision-derived-threads-chip"
+          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+          title={title}
+          aria-label={label}
+        />
+      }
+    >
+      <GitBranch size={13} strokeWidth={1.8} />
+      <span className="tabular-nums">{count}</span>
+    </DerivedThreadsPopover>
+  );
+}
+
+/**
+ * The phone header's title. The small line under it names the Agent and, when conversations
+ * came from this one, `⑂ 派生 N`; the whole title then opens their list, so it's easy to tap
+ * and the chat keeps the row a separate chip would take.
+ */
+export function PhoneChatTitle({
+  title,
+  agentName,
+  derivedCount,
+  derivedNodes,
+  isZh,
+  onOpenThread,
+}: {
+  title: string;
+  /** Left out when the title already is the Agent's name. */
+  agentName: string | null;
+  derivedCount: number;
+  derivedNodes: readonly DerivedThreadNode[];
+  isZh: boolean;
+  onOpenThread: (record: LocalAgentTaskRecord) => void;
+}) {
+  const hasDerived = derivedCount > 0;
+  const content = (
+    <>
+      <span
+        data-testid="precision-mobile-header-thread-title"
+        className={cn(
+          "max-w-full truncate font-semibold text-foreground",
+          agentName || hasDerived ? "text-[13.5px] leading-tight" : "text-sm",
+        )}
+      >
+        {title}
+      </span>
+      {agentName || hasDerived ? (
+        <span className="flex max-w-full min-w-0 items-center gap-1 text-[11px] leading-tight text-foreground-muted">
+          {agentName ? (
+            <span data-testid="precision-mobile-header-agent-name" className="min-w-0 truncate">
+              {agentName}
+            </span>
+          ) : null}
+          {agentName && hasDerived ? (
+            <span aria-hidden="true" className="shrink-0 opacity-60">
+              ·
+            </span>
+          ) : null}
+          {hasDerived ? (
+            <span className="flex shrink-0 items-center gap-1 text-foreground-secondary">
+              <GitBranch size={11} strokeWidth={1.8} />
+              <span className="tabular-nums">{isZh ? `派生 ${derivedCount}` : `${derivedCount} derived`}</span>
+              <ChevronDown size={11} strokeWidth={2} />
+            </span>
+          ) : null}
+        </span>
+      ) : null}
+    </>
+  );
+  if (!hasDerived) {
+    return <div className="flex min-w-0 flex-col justify-center">{content}</div>;
+  }
+  const labels = derivedThreadsLabels(derivedCount, isZh);
+  return (
+    <DerivedThreadsPopover
+      nodes={derivedNodes}
+      isZh={isZh}
+      onOpenThread={onOpenThread}
+      align="start"
+      trigger={
+        <UnstyledAction
+          data-testid="precision-derived-threads-chip"
+          title={labels.title}
+          aria-label={[title, agentName, labels.label].filter(Boolean).join(isZh ? "，" : ", ")}
+          className="flex min-h-9 min-w-0 flex-col items-start justify-center rounded-md text-left active:opacity-70"
+        />
+      }
+    >
+      {content}
+    </DerivedThreadsPopover>
   );
 }
