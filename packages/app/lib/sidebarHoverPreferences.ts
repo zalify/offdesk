@@ -1,3 +1,4 @@
+import { hubPrefsStorage } from "./hubPrefs";
 import { useSyncExternalStore } from "react";
 
 export const SIDEBAR_HOVER_SWITCH_KEY = "offdesk:sidebar-hover-switch";
@@ -32,13 +33,9 @@ function parseBool(raw: string | null | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
+// A preference in the Hub's settings (lib/hubPrefs.ts)
 function defaultStorage(): Pick<Storage, "getItem" | "setItem"> | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
+  return hubPrefsStorage;
 }
 
 export function readSidebarHoverPreferences(

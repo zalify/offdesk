@@ -1,3 +1,4 @@
+import { hubPrefsStorage, subscribeHubPrefs } from "./hubPrefs";
 import { create } from "zustand";
 import { normalizeCompactAgentHandle } from "./agentHandle";
 
@@ -107,10 +108,10 @@ export const AGENT_AVATAR_COLOR_PRESETS: ReadonlyArray<{
 
 const STORAGE_KEY = "odk:agent-avatars:v1";
 
+// In the Hub's settings (lib/hubPrefs.ts): the same avatars on every device
 function readInitialStorage(): Record<string, AgentAvatarPref> {
-  if (typeof window === "undefined") return {};
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = hubPrefsStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -147,16 +148,15 @@ export const useAgentAvatarStore = create<AgentAvatarStoreState>((set) => ({
           ...(cleanHandle ? { handle: cleanHandle } : {}),
         };
       }
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore quota/storage errors
-        }
-      }
+      hubPrefsStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       return { prefs: next };
     }),
 }));
+
+// The Hub's copy can arrive after this store is made
+subscribeHubPrefs((key) => {
+  if (key === STORAGE_KEY) useAgentAvatarStore.setState({ prefs: readInitialStorage() });
+});
 
 export function subscribeAgentAvatars(listener: () => void): () => void {
   return useAgentAvatarStore.subscribe(listener);

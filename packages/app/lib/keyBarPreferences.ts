@@ -1,3 +1,4 @@
+import { hubPrefsStorage } from "./hubPrefs";
 import { useEffect, useState } from "react";
 
 export const KEYBAR_STORAGE_KEY = "offdesk:keybar-layout:v1";
@@ -29,12 +30,12 @@ export function sanitizeKeyBarLayout(value: unknown): KeyBarLayout {
   return { primary: valid(value.primary, 5), secondary: valid(value.secondary, Object.keys(KEYBAR_KEYS).length) };
 }
 export function loadKeyBarLayout(): KeyBarLayout {
-  try { return sanitizeKeyBarLayout(JSON.parse(localStorage.getItem(KEYBAR_STORAGE_KEY) ?? "null")); }
+  try { return sanitizeKeyBarLayout(JSON.parse(hubPrefsStorage.getItem(KEYBAR_STORAGE_KEY) ?? "null")); }
   catch { return DEFAULT_KEYBAR_LAYOUT; }
 }
 export function saveKeyBarLayout(layout: KeyBarLayout): boolean {
   try {
-    localStorage.setItem(KEYBAR_STORAGE_KEY, JSON.stringify(sanitizeKeyBarLayout(layout)));
+    hubPrefsStorage.setItem(KEYBAR_STORAGE_KEY, JSON.stringify(sanitizeKeyBarLayout(layout)));
     window.dispatchEvent(new Event(changed)); return true;
   } catch { return false; }
 }

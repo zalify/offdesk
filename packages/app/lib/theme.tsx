@@ -1,3 +1,4 @@
+import { hubPrefsStorage } from "./hubPrefs";
 import React, {
   createContext,
   useContext,
@@ -40,9 +41,10 @@ const ACCENT_KEY = "offdesk:accent";
 const CSS_CACHE_KEY = "offdesk:theme-css";
 const DARK_MEDIA = "(prefers-color-scheme: dark)";
 
+// The choice lives in the Hub's settings, with a first-paint copy (lib/hubPrefs.ts)
 function read(key: string): string | null {
   try {
-    return localStorage.getItem(key);
+    return hubPrefsStorage.getItem(key);
   } catch {
     // Storage can be unavailable in private browsing or server rendering.
     return null;
@@ -50,11 +52,7 @@ function read(key: string): string | null {
 }
 
 function write(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // Keep the in-memory choice when storage is unavailable.
-  }
+  hubPrefsStorage.setItem(key, value);
 }
 
 const readTheme = () => parseTheme(read(STORAGE_KEY));
@@ -80,9 +78,13 @@ function applyTheme(theme: ThemeDefinition, accent: AccentPreset) {
 // The head script repaints from this on the next launch, before the bundle.
 function cacheThemeCss(theme: Theme, pair: SystemThemes) {
   const entry = (id: ThemeId) => ({ id, scheme: THEMES[id].scheme, vars: themeCssVariables(THEMES[id]) });
-  write(CSS_CACHE_KEY, JSON.stringify(theme === "system"
-    ? { system: { light: entry(pair.light), dark: entry(pair.dark) } }
-    : { fixed: entry(theme) }));
+  try {
+    localStorage.setItem(CSS_CACHE_KEY, JSON.stringify(theme === "system"
+      ? { system: { light: entry(pair.light), dark: entry(pair.dark) } }
+      : { fixed: entry(theme) }));
+  } catch {
+    // Only the next launch's first paint uses it
+  }
 }
 
 // Apply the saved choice as the app loads, before React mounts its screens.

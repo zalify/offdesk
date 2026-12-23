@@ -59,8 +59,8 @@ function runControllerKeydown(
   event: PrefixKeyEventLike,
 ): PrefixResult {
   // Reload bindings on every keydown so rebinding in Settings takes effect
-  // without a reload. The cached loader only re-reads localStorage after a
-  // save/reset (or a cross-tab storage event), so a plain keystroke costs
+  // without a reload. The cached loader only re-reads the saved bindings after a
+  // save/reset (or a storage event, which the Hub's copy arriving also fires), so a plain keystroke costs
   // one identity check here instead of a getItem + JSON.parse.
   const bindings = loadPrefixBindingsCached();
   if (bindings !== controller.bindings) {

@@ -1,5 +1,6 @@
 // Pure models for the Finder-like file manager: selection, sort, history,
 // clipboard, names, per-machine prefs and transfer orchestration.
+import { hubPrefsStorage } from "./hubPrefs";
 import type { DirEntry } from "@offdesk/shared";
 import { RemoteFileError } from "./api";
 import type { FsConflictPolicy, RemoteRange } from "./api";
@@ -310,26 +311,13 @@ export interface ViewPrefs {
 }
 export const DEFAULT_VIEW_PREFS: ViewPrefs = { view: "list", sort: { key: "name", dir: "asc" } };
 
-// In-memory fallback for when localStorage is missing or throws.
-const memory = new Map<string, string>();
-
+// Pins and view choices are preferences in the Hub's settings (lib/hubPrefs.ts)
 function readStore(key: string): string | null {
-  try {
-    const v = globalThis.localStorage?.getItem(key);
-    if (v != null) return v;
-  } catch {
-    // fall through to memory
-  }
-  return memory.get(key) ?? null;
+  return hubPrefsStorage.getItem(key);
 }
 
 function writeStore(key: string, value: string): void {
-  memory.set(key, value);
-  try {
-    globalThis.localStorage?.setItem(key, value);
-  } catch {
-    // memory copy is enough for this session
-  }
+  hubPrefsStorage.setItem(key, value);
 }
 
 export function pinnedFolders(machineId: string): string[] {

@@ -54,30 +54,19 @@ export function parsePinnedThreadsSetting(raw: string | null | undefined): strin
   }
 }
 
-function readInitialPinnedThreadIds(): string[] {
+/**
+ * Pins live in the Hub's settings (`pinned.threads`). Older versions kept them in
+ * this browser's storage too: taken once, so the bridge can hand them to a Hub
+ * that has none, and removed.
+ */
+function takeLegacyPinnedThreadIds(): string[] {
   if (typeof window === "undefined") return [];
   try {
-    return parsePinnedThreadsSetting(
-      window.localStorage.getItem(PINNED_THREADS_STORAGE_KEY),
-    );
+    const raw = window.localStorage.getItem(PINNED_THREADS_STORAGE_KEY);
+    window.localStorage.removeItem(PINNED_THREADS_STORAGE_KEY);
+    return parsePinnedThreadsSetting(raw);
   } catch {
     return [];
-  }
-}
-
-function persistPinnedThreadIdsLocal(ids: readonly string[]): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (ids.length > 0) {
-      window.localStorage.setItem(
-        PINNED_THREADS_STORAGE_KEY,
-        JSON.stringify(ids),
-      );
-    } else {
-      window.localStorage.removeItem(PINNED_THREADS_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage errors in restricted WebViews
   }
 }
 
@@ -313,7 +302,7 @@ function createInitialDataState() {
     threadMainViews: {} as Record<string, ThreadMainView>,
     fitOnOpenTerminalIds: {} as Record<string, true>,
     activeThreadId: readInitialActiveThreadId(),
-    pinnedThreadIds: readInitialPinnedThreadIds(),
+    pinnedThreadIds: takeLegacyPinnedThreadIds(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
     agentBrowserView: null as AgentBrowserView | null,
@@ -448,7 +437,6 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       const next = exists
         ? state.pinnedThreadIds.filter((item) => item !== id)
         : [...state.pinnedThreadIds, id].slice(-MAX_PINNED_THREADS);
-      persistPinnedThreadIdsLocal(next);
       persistPinnedThreadsToHub?.(next);
       return { pinnedThreadIds: next };
     }),
@@ -457,7 +445,6 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
     set((state) => {
       if (!state.pinnedThreadIds.includes(threadId)) return state;
       const next = state.pinnedThreadIds.filter((item) => item !== threadId);
-      persistPinnedThreadIdsLocal(next);
       persistPinnedThreadsToHub?.(next);
       return { pinnedThreadIds: next };
     }),
@@ -471,7 +458,6 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       ) {
         return state;
       }
-      persistPinnedThreadIdsLocal(normalized);
       return { pinnedThreadIds: normalized };
     }),
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirEntry } from "@offdesk/shared";
 import { RemoteFileError } from "./api";
+import { flushHubPrefs, hydrateHubPrefs, resetHubPrefsForTests, setHubPrefsWriter } from "./hubPrefs";
 import {
   basename,
   blobToBase64,
@@ -242,9 +243,9 @@ describe("clipboard", () => {
 describe("prefs storage", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
+    resetHubPrefsForTests();
   });
-  it("round-trips pinned folders and view prefs (memory fallback without storage)", () => {
-    vi.stubGlobal("localStorage", undefined);
+  it("round-trips pinned folders and view prefs", () => {
     expect(pinnedFolders("p1")).toEqual([]);
     expect(pinFolder("p1", "/a")).toEqual(["/a"]);
     expect(pinFolder("p1", "/a")).toEqual(["/a"]);
@@ -256,27 +257,20 @@ describe("prefs storage", () => {
     setViewPrefs("p1", { view: "icons", sort: { key: "size", dir: "desc" } });
     expect(viewPrefs("p1")).toEqual({ view: "icons", sort: { key: "size", dir: "desc" } });
   });
-  it("survives a throwing localStorage", () => {
-    const boom = () => {
-      throw new Error("denied");
-    };
-    vi.stubGlobal("localStorage", { getItem: boom, setItem: boom, removeItem: boom });
-    expect(pinnedFolders("t1")).toEqual([]);
-    expect(pinFolder("t1", "/z")).toEqual(["/z"]);
-    expect(pinnedFolders("t1")).toEqual(["/z"]);
-    expect(viewPrefs("t1").view).toBe("list");
-  });
-  it("uses localStorage when present and ignores corrupt data", () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, v),
-    });
+  it("keeps them in the Hub's settings, not the browser's storage, and ignores corrupt data", async () => {
+    const setItem = vi.fn();
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+    const writer = vi.fn(async () => ({}));
+    setHubPrefsWriter(writer);
     pinFolder("s1", "/q");
-    expect([...store.values()].some((v) => v.includes("/q"))).toBe(true);
-    for (const k of store.keys()) store.set(k, "{nope");
+    await flushHubPrefs();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(writer).toHaveBeenCalledWith({ "pref.offdesk.files.pinned.s1": JSON.stringify(["/q"]) });
+    hydrateHubPrefs({
+      "pref.offdesk.files.pinned.s1": "{nope",
+      "pref.offdesk.files.view.s1": JSON.stringify({ view: "x", sort: { key: "bad", dir: "up" } }),
+    });
     expect(pinnedFolders("s1")).toEqual([]);
-    store.set("offdesk.files.view.s1", JSON.stringify({ view: "x", sort: { key: "bad", dir: "up" } }));
     expect(viewPrefs("s1")).toEqual({ view: "list", sort: { key: "name", dir: "asc" } });
   });
 });

@@ -1,3 +1,4 @@
+import { hubPrefsStorage } from "@/lib/hubPrefs";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
@@ -118,9 +119,8 @@ export type ArtifactsWorkspaceMode = "notes" | "docs" | "tables" | "open-artifac
 export const ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY = "odk:artifacts-workspace-mode";
 
 export function readInitialArtifactsWorkspaceMode(): ArtifactsWorkspaceMode {
-  if (typeof window === "undefined") return "docs";
   try {
-    const saved = window.localStorage.getItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY);
+    const saved = hubPrefsStorage.getItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY);
     if (
       saved === "notes" ||
       saved === "docs" ||
@@ -379,13 +379,7 @@ export function PrecisionDocsCanvasWorkspace({
     (next: ArtifactsWorkspaceMode) => {
       setWorkspaceMode(next);
       onWorkspaceModeChange?.(next);
-      if (typeof window !== "undefined") {
-        try {
-          window.localStorage.setItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY, next);
-        } catch {
-          // ignore storage errors
-        }
-      }
+      hubPrefsStorage.setItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY, next);
     },
     [onWorkspaceModeChange],
   );

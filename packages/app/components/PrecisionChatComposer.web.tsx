@@ -43,6 +43,7 @@ import {
   resolveComposerEngineBrand,
   isDestructiveSlashCommand,
   readThreadComposerPrefs,
+  subscribeThreadComposerPrefs,
   writeThreadComposerPrefs,
   type SessionUsageSummary,
 } from "@/lib/composerEngineControls";
@@ -313,6 +314,12 @@ export function PrecisionChatComposer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [inlineConfirmCmd, setInlineConfirmCmd] = useState<string | null>(null);
+
+  // The saved choice comes from the Hub, which can answer after this mounts
+  useEffect(
+    () => subscribeThreadComposerPrefs(() => setEnginePrefs(readThreadComposerPrefs(threadKey))),
+    [threadKey],
+  );
 
   useEffect(() => {
     setEnginePrefs(readThreadComposerPrefs(threadKey));

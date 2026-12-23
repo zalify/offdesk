@@ -6,6 +6,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import { hydrateHubPrefs, setHubPrefsWriter } from "@/lib/hubPrefs";
 import { useThreadLastMessageBackfill } from "@/lib/threadLastMessageBackfill";
 import type {
   AgentBrowserInfo,
@@ -908,6 +909,25 @@ export function PrecisionLiveBridge({
   useEffect(() => {
     if (cloudWorkspace.status === "logged-out") clearCloudInvitations();
   }, [cloudWorkspace.status]);
+
+  // Preferences (model choice, theme, fonts, sidebar view...) live in the Hub's settings,
+  // so every device paired to it shows the same ones (lib/hubPrefs.ts).
+  useEffect(() => {
+    if (!hubConnected) {
+      setHubPrefsWriter(null);
+      return;
+    }
+    setHubPrefsWriter((patch) => updateSettings(patch));
+    let cancelled = false;
+    void getSettings()
+      .then((res) => {
+        if (!cancelled) hydrateHubPrefs(res?.settings);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hubConnected]);
 
   // The Cloud sign-in lives in the Hub (per-user setting `cloud.config`), never in this
   // browser's storage: signing in on one device signs in every device paired to the Hub.

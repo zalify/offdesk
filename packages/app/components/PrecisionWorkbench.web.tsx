@@ -1,3 +1,4 @@
+import { useHubPref } from "@/lib/useHubPref";
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   CloudTaskItem,
@@ -314,15 +315,6 @@ export interface PrecisionWorkbenchProps {
 
 const TERMINAL_DARK_KEY = "offdesk:terminal-always-dark";
 
-function readTerminalDark(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const raw = window.localStorage.getItem(TERMINAL_DARK_KEY);
-    return raw === null ? true : raw === "1";
-  } catch {
-    return true;
-  }
-}
 
 function useViewportSize(): { width: number; height: number } {
   const [size, setSize] = useState(() => ({
@@ -449,7 +441,9 @@ export function PrecisionWorkbench({
     const timer = setTimeout(() => setConfirmHubUpgrade(false), 5000);
     return () => clearTimeout(timer);
   }, [confirmHubUpgrade]);
-  const [terminalDark, setTerminalDark] = useState<boolean>(readTerminalDark);
+  // A preference in the Hub's settings (on unless turned off)
+  const [savedTerminalDark, saveTerminalDark] = useHubPref(TERMINAL_DARK_KEY);
+  const terminalDark = savedTerminalDark !== "0";
   const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
   const effectiveMergedTasks = cloudTasks ?? MOCK_CLOUD_TASKS;
   const taskListCounts = countTasksByList(
@@ -563,14 +557,7 @@ export function PrecisionWorkbench({
   };
 
   const handleTerminalDarkChange = (next: boolean) => {
-    setTerminalDark(next);
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(TERMINAL_DARK_KEY, next ? "1" : "0");
-      } catch {
-        // ignore storage errors
-      }
-    }
+    saveTerminalDark(next ? "1" : "0");
   };
 
   const resolvedRelay =

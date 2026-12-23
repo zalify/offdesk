@@ -1,3 +1,4 @@
+import { hubPrefsStorage } from "./hubPrefs";
 import { useCallback, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
@@ -177,12 +178,10 @@ export function getCachedTaskAiSettings(): TaskAiSettings {
 
 const SETTINGS_STORAGE_KEY = "odk:task-ai-settings:v1";
 
+// In the Hub's settings (lib/hubPrefs.ts): the same PM Bot on every device
 function readCachedSettings(): TaskAiSettings {
-  if (typeof window === "undefined") {
-    return { pmBotId: null, contextMode: "light" };
-  }
   try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw = hubPrefsStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return { pmBotId: null, contextMode: "light" };
     const parsed = JSON.parse(raw) as Partial<TaskAiSettings>;
     return {
@@ -195,9 +194,8 @@ function readCachedSettings(): TaskAiSettings {
 }
 
 function writeCachedSettings(next: TaskAiSettings): void {
-  if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    hubPrefsStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
   } catch {
     // ignore storage errors
   }
