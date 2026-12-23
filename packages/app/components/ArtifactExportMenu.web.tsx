@@ -57,7 +57,12 @@ export function useArtifactExport(props: ArtifactExportSource) {
       if (props.kind === "doc") {
         const content = await props.getContent();
         if (format === "pdf") {
-          exportMarkdownToPdf(props.title, content);
+          const saved = await exportMarkdownToPdf(props.title, content);
+          showNotice(
+            isZh
+              ? `已导出 PDF 文档（${saved.location}）`
+              : `Exported PDF document (${saved.location})`,
+          );
           return;
         }
         if (format === "word") {
@@ -79,7 +84,12 @@ export function useArtifactExport(props: ArtifactExportSource) {
       }
 
       if (format === "pdf") {
-        await exportDatabaseToPdf(props.dbId, { db: props.db, isZh });
+        const saved = await exportDatabaseToPdf(props.dbId, { db: props.db, isZh });
+        showNotice(
+          isZh
+            ? `已导出 PDF 文档（${saved.location}）`
+            : `Exported PDF document (${saved.location})`,
+        );
         return;
       }
       if (format === "word") {
