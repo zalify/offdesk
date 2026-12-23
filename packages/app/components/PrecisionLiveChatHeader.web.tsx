@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Globe, MessageSquare, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import { Globe, MessageSquare, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Terminal, UserCheck } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -80,7 +80,8 @@ const DOT_TONE: Record<string, StatusDotTone> = {
 
 /**
  * Pure Coss UI chat header (48px muted frame header), for desktop and foldable.
- * The right side is icon-only: profile, terminal and the side panel stay out, the rest is in ⋯.
+ * The right side is icon-only: terminal and the side panel (which opens on the profile) stay
+ * out, the rest is in ⋯.
  */
 export function PrecisionLiveChatHeader({
   activeThread,
@@ -149,6 +150,9 @@ export function PrecisionLiveChatHeader({
       cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
   );
 
+  // The side panel holds Profile and Terminal. With no agent it's only the terminal, so
+  // next to the open-terminal button it would be the same button twice.
+  const panelIsTerminalOnly = !activeAgent && Boolean(activeThread) && !mainView;
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
   const hasSharedMenuItems = Boolean(
     activeThread &&
@@ -389,22 +393,6 @@ export function PrecisionLiveChatHeader({
 
             {derivedChip}
 
-            {activeAgent ? (
-              <IconButton
-                variant="outline"
-                size="icon-sm"
-                data-testid="precision-agent-dossier-btn"
-                aria-label={isZh ? "档案与记忆" : "Profile"}
-                onClick={() => onSelectStageTab("agent")}
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                title={
-                  isZh ? "档案与记忆：人设、规则与记忆" : "Profile: Soul, Rules & Memory"
-                }
-              >
-                <SlidersHorizontal size={15} strokeWidth={1.75} />
-              </IconButton>
-            ) : null}
-
             {mainView === "terminal-only" ? null : activeThread && mainView && onSelectMainView ? (
               <SegmentedControl
                 size="sm"
@@ -508,17 +496,21 @@ export function PrecisionLiveChatHeader({
               </DropdownMenu>
             ) : null}
 
-            {!stageOpen ? (
+            {!stageOpen && !panelIsTerminalOnly ? (
               <IconButton
                 variant="outline"
                 size="icon-sm"
                 data-testid="precision-stage-expand"
                 onClick={onToggleStage}
-                aria-label={isZh ? "展开右侧工具面板" : "Open stage panel"}
+                aria-label={isZh ? "打开侧边面板" : "Open side panel"}
                 title={
-                  isZh
-                    ? "展开 档案 / 终端"
-                    : "Open Profile / Terminal"
+                  activeAgent
+                    ? isZh
+                      ? "打开侧边面板：档案与记忆、终端"
+                      : "Open side panel: Profile, Terminal"
+                    : isZh
+                      ? "打开侧边面板：终端"
+                      : "Open side panel: Terminal"
                 }
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >

@@ -1187,7 +1187,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
 
     // A parent with derived conversations and an agent: the header is icon-only so the
-    // title keeps its room (derived count, profile, terminal, ⋯, panel)
+    // title keeps its room (derived count, terminal, ⋯, panel)
     const openParent = page.locator('[data-testid="precision-thread-origin-open-parent"]').first();
     if (await openParent.isVisible().catch(() => false)) {
       await openParent.click();
@@ -1351,6 +1351,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-stage-expand"]').first().click();
     await page.waitForTimeout(300);
     await expect(page.locator('[data-testid="precision-live-stage"]')).toBeVisible();
+    // The panel is the way to the profile, so it opens there
+    await expect(page.locator('[data-testid="precision-stage-panel-agent"]')).toBeVisible();
     await expect(page.locator('[data-testid="precision-stage-tab-terminal"]')).toBeVisible();
     for (const hidden of ["doc", "task", "files", "canvas"]) {
       await expect(page.locator(`[data-testid="precision-stage-tab-${hidden}"]`)).toHaveCount(0);
