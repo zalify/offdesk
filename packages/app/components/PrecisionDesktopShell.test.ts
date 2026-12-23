@@ -933,8 +933,10 @@ describe("resolveScopedActiveThread", () => {
     );
 
     expect(multiHtml).toContain('data-testid="precision-chat-split"');
-    expect(multiHtml).toContain('data-testid="agent-thread-feed-column"');
-    expect(multiHtml).toContain('data-testid="direct-ws-bot-alex"');
+    expect(multiHtml).toContain('data-testid="precision-agent-threads-bot-alex"');
+    expect(multiHtml).toContain('data-testid="precision-agent-thread-term-alex"');
+    expect(multiHtml).toContain('data-testid="precision-agent-thread-term-alex-2"');
+    expect(multiHtml).not.toContain('data-testid="agent-thread-feed-column"');
     expect(multiHtml).toContain('data-testid="agent-thread-feed-toggle"');
     expect(multiHtml).not.toContain('data-testid="agents-workbench-roster"');
   });
