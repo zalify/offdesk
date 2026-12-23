@@ -7,7 +7,16 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ArrowLeft, Maximize2, Minimize2, PanelRightClose, Pin, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  Pin,
+  X,
+} from "lucide-react";
 import type {
   BotSleepState,
   CloudTaskItem,
@@ -220,6 +229,30 @@ export function selectPrecisionThread(
 
 export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
   return activeNav === "chat" || activeNav === "bots";
+}
+
+/**
+ * Only show the side-by-side Agent thread-feed column when the Agent actually
+ * has multiple conversations to switch between (`threadCount > 1`), no right
+ * stage is open, and the user hasn't collapsed it. Avoids wasting 300px+ of
+ * empty space on single-thread Agents and leaves room for the Chat Artifacts rail.
+ */
+export function shouldShowAgentFeedColumn(params: {
+  activeNav: PrecisionPrimaryView;
+  agentViewMode: "office" | "workspace" | "thread";
+  hasWorkspaceRenderer: boolean;
+  stageOpen: boolean;
+  threadCount: number;
+  collapsed?: boolean;
+}): boolean {
+  return (
+    params.activeNav === "bots" &&
+    params.agentViewMode === "thread" &&
+    params.hasWorkspaceRenderer &&
+    !params.stageOpen &&
+    params.threadCount > 1 &&
+    !params.collapsed
+  );
 }
 
 export type PrecisionGlobalShortcutAction =
@@ -1231,16 +1264,26 @@ export function PrecisionDesktopShell({
     [onDeleteThread, taskRefStore],
   );
 
+  const [agentFeedCollapsed, setAgentFeedCollapsed] = useState(false);
   const relayLabel = formatRelayStatusLabel(relay, t);
   const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
-  // A thread opened from an Agent's page keeps the Agent's thread feed beside it
-  // (wide windows, no stage open); narrow windows show the thread alone.
-  const showAgentFeedColumn =
+  const canToggleAgentFeedColumn =
     activeNav === "bots" &&
     agentViewMode === "thread" &&
     Boolean(renderAgentWorkspace) &&
-    !stageOpen;
+    !stageOpen &&
+    threadBreadcrumbChatCount > 1;
+  // A thread opened from an Agent's page keeps the Agent's thread feed beside it
+  // only when the Agent has 2+ conversations (wide windows, no stage open, not collapsed).
+  const showAgentFeedColumn = shouldShowAgentFeedColumn({
+    activeNav,
+    agentViewMode,
+    hasWorkspaceRenderer: Boolean(renderAgentWorkspace),
+    stageOpen,
+    threadCount: threadBreadcrumbChatCount,
+    collapsed: agentFeedCollapsed,
+  });
   const tauriDesktop = isTauri() && !isTauriMobile();
   const isMacTauri = tauriDesktop && detectOS() === "macos";
 
@@ -1529,7 +1572,7 @@ export function PrecisionDesktopShell({
           >
             {showAgentFeedColumn && threadBreadcrumbAgent && renderAgentWorkspace ? (
               <div
-                className="hidden w-[380px] shrink-0 flex-col overflow-hidden border-r border-border-outline @min-[1100px]/main:flex"
+                className="hidden w-[300px] shrink-0 flex-col overflow-hidden border-r border-border-outline @min-[1100px]/main:flex"
                 data-testid="agent-thread-feed-column"
               >
                 {renderAgentWorkspace({
@@ -1593,40 +1636,75 @@ export function PrecisionDesktopShell({
                       </Badge>
                     ) : null}
                   </div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() => {
-                      setSelectedAgentId(threadBreadcrumbAgent.id);
-                      setAgentWorkspaceInitialTab("sessions");
-                      setAgentViewMode("workspace");
-                    }}
-                    className={cn(
-                      "shrink-0",
-                      showAgentFeedColumn && "@min-[1100px]/main:hidden",
-                    )}
-                  >
-                    {isZh
-                      ? `全部话题 (${threadBreadcrumbChatCount})`
-                      : `All threads (${threadBreadcrumbChatCount})`}
-                  </Button>
-                  {showAgentFeedColumn ? (
-                    <IconButton
-                      variant="ghost"
-                      size="icon-xs"
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {canToggleAgentFeedColumn ? (
+                      <IconButton
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => setAgentFeedCollapsed((prev) => !prev)}
+                        aria-label={
+                          agentFeedCollapsed
+                            ? isZh
+                              ? "展开话题列表"
+                              : "Show thread list"
+                            : isZh
+                              ? "收起话题列表"
+                              : "Hide thread list"
+                        }
+                        title={
+                          agentFeedCollapsed
+                            ? isZh
+                              ? "展开话题列表"
+                              : "Show thread list"
+                            : isZh
+                              ? "收起话题列表"
+                              : "Hide thread list"
+                        }
+                        className="hidden shrink-0 @min-[1100px]/main:inline-flex"
+                        data-testid="agent-thread-feed-toggle"
+                      >
+                        {agentFeedCollapsed ? (
+                          <PanelLeftOpen size={13} />
+                        ) : (
+                          <PanelLeftClose size={13} />
+                        )}
+                      </IconButton>
+                    ) : null}
+                    <Button
+                      variant="outline"
+                      size="xs"
                       onClick={() => {
                         setSelectedAgentId(threadBreadcrumbAgent.id);
                         setAgentWorkspaceInitialTab("sessions");
                         setAgentViewMode("workspace");
                       }}
-                      aria-label={isZh ? "关闭话题" : "Close thread"}
-                      title={isZh ? "关闭话题" : "Close thread"}
-                      className="hidden shrink-0 @min-[1100px]/main:inline-flex"
-                      data-testid="agent-thread-close"
+                      className={cn(
+                        "shrink-0",
+                        showAgentFeedColumn && "@min-[1100px]/main:hidden",
+                      )}
                     >
-                      <X size={13} />
-                    </IconButton>
-                  ) : null}
+                      {isZh
+                        ? `全部话题 (${threadBreadcrumbChatCount})`
+                        : `All threads (${threadBreadcrumbChatCount})`}
+                    </Button>
+                    {showAgentFeedColumn ? (
+                      <IconButton
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => {
+                          setSelectedAgentId(threadBreadcrumbAgent.id);
+                          setAgentWorkspaceInitialTab("sessions");
+                          setAgentViewMode("workspace");
+                        }}
+                        aria-label={isZh ? "关闭话题" : "Close thread"}
+                        title={isZh ? "关闭话题" : "Close thread"}
+                        className="hidden shrink-0 @min-[1100px]/main:inline-flex"
+                        data-testid="agent-thread-close"
+                      >
+                        <X size={13} />
+                      </IconButton>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
               {renderChat ? (

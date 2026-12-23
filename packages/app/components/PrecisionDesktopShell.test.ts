@@ -33,6 +33,7 @@ import {
   getRelayDotVariant,
   groupThreadsByProject,
   isSplitChatLayout,
+  shouldShowAgentFeedColumn,
   matchPrecisionGlobalShortcut,
   resolveActiveThread,
   resolveScopedActiveThread,
@@ -88,6 +89,27 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
 
     expect(visibleStageTabs("agent", true)).toEqual(["agent", "terminal"]);
     expect(visibleStageTabs("terminal", false)).toEqual(["terminal"]);
+  });
+
+  it("hides the side-by-side Agent thread-feed column when an Agent has 0 or 1 thread or is collapsed", () => {
+    const base = {
+      activeNav: "bots" as const,
+      agentViewMode: "thread" as const,
+      hasWorkspaceRenderer: true,
+      stageOpen: false,
+    };
+    expect(shouldShowAgentFeedColumn({ ...base, threadCount: 0 })).toBe(false);
+    expect(shouldShowAgentFeedColumn({ ...base, threadCount: 1 })).toBe(false);
+    expect(shouldShowAgentFeedColumn({ ...base, threadCount: 2 })).toBe(true);
+    expect(
+      shouldShowAgentFeedColumn({ ...base, threadCount: 3, collapsed: true }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentFeedColumn({ ...base, threadCount: 3, stageOpen: true }),
+    ).toBe(false);
+    expect(
+      shouldShowAgentFeedColumn({ ...base, activeNav: "chat", threadCount: 3 }),
+    ).toBe(false);
     // A file link or task ref in the chat opens its panel; its tab shows while it's open.
     expect(visibleStageTabs("files", true)).toEqual(["agent", "files", "terminal"]);
     expect(visibleStageTabs("task", false)).toEqual(["task", "terminal"]);
@@ -845,9 +867,9 @@ describe("resolveScopedActiveThread", () => {
     ).toBe("term-alex");
   });
 
-  it("renders single-column Agent Workspace on desktop Bots nav without duplicating the sidebar Agents roster", () => {
-    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
-    store.allocate({
+  it("omits the side-by-side Agent feed column for a single-thread Agent and renders it for 2+ threads", () => {
+    const singleStore = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    singleStore.allocate({
       sessionId: "term-alex",
       title: "Alex · Audit",
       cwd: "/srv/offdesk",
@@ -856,11 +878,11 @@ describe("resolveScopedActiveThread", () => {
       status: "in-progress",
     });
 
-    const html = renderToStaticMarkup(
+    const singleHtml = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
-          taskRefStore: store,
+          taskRefStore: singleStore,
           activeNav: "bots",
           agents: [alexAgent],
           renderAgentWorkspace: ({ agent }) =>
@@ -869,10 +891,52 @@ describe("resolveScopedActiveThread", () => {
       }),
     );
 
-    expect(html).toContain('data-testid="precision-agents-list"');
-    expect(html).toContain('data-testid="precision-chat-split"');
-    expect(html).toContain('data-testid="direct-ws-bot-alex"');
-    expect(html).not.toContain('data-testid="agents-workbench-roster"');
+    expect(singleHtml).toContain('data-testid="precision-agents-list"');
+    expect(singleHtml).toContain('data-testid="precision-chat-split"');
+    expect(singleHtml).not.toContain('data-testid="agent-thread-feed-column"');
+    expect(singleHtml).not.toContain('data-testid="direct-ws-bot-alex"');
+    expect(singleHtml).not.toContain('data-testid="agents-workbench-roster"');
+
+    const multiStore = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    multiStore.allocate({
+      sessionId: "term-alex",
+      title: "Alex · Audit",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+    multiStore.allocate({
+      sessionId: "term-alex-2",
+      title: "Alex · Follow-up",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+    const alexMulti = {
+      ...alexAgent,
+      sessionIds: ["term-alex", "term-alex-2"],
+    };
+
+    const multiHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: multiStore,
+          activeNav: "bots",
+          agents: [alexMulti],
+          renderAgentWorkspace: ({ agent }) =>
+            createElement("div", { "data-testid": `direct-ws-${agent.id}` }, agent.name),
+        }),
+      }),
+    );
+
+    expect(multiHtml).toContain('data-testid="precision-chat-split"');
+    expect(multiHtml).toContain('data-testid="agent-thread-feed-column"');
+    expect(multiHtml).toContain('data-testid="direct-ws-bot-alex"');
+    expect(multiHtml).toContain('data-testid="agent-thread-feed-toggle"');
+    expect(multiHtml).not.toContain('data-testid="agents-workbench-roster"');
   });
 
   it("falls back to Agent Workspace screen on Bots nav when the selected Agent has no threads yet", () => {
