@@ -25,7 +25,7 @@ const LAST_MESSAGE_TAIL_BYTES: u64 = 64 * 1024;
 const AFTER_BYTES: u64 = 8 * 1024 * 1024;
 /// The most messages returned.
 pub const MAX_MESSAGES: usize = 200;
-const MAX_TEXT_CHARS: usize = 8000;
+const MAX_TEXT_CHARS: usize = 32_000;
 const MAX_TOOL_CHARS: usize = 240;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +61,22 @@ pub fn locate_with_hint(
     None
 }
 
+/// Prefer Antigravity's untruncated `transcript_full.jsonl` when present, falling back to
+/// the compact `transcript.jsonl` (which splices `<truncated N bytes>` into replies > 4 KB)
+/// for older Antigravity versions or fixtures that only write `transcript.jsonl`.
+pub(crate) fn agy_transcript_in_logs_dir(logs_dir: &Path) -> PathBuf {
+    let full = logs_dir.join("transcript_full.jsonl");
+    if full.is_file() {
+        return full;
+    }
+    logs_dir.join("transcript.jsonl")
+}
+
 /// Resolve an Antigravity CLI transcript file from a process's open presence lock
 /// (`.../antigravity-cli/presence/<uuid>.lock`) or, when no presence lock is open,
 /// its open conversation SQLite handle (`.../antigravity-cli/conversations/<uuid>.db{,-wal,-shm}`),
-/// mapping to `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`.
+/// mapping to `.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`
+/// (falling back to `transcript.jsonl` when `transcript_full.jsonl` is absent).
 pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
     let mut from_presence: Option<PathBuf> = None;
     let mut presence_ambiguous = false;
@@ -107,12 +119,12 @@ pub(crate) fn agy_transcript_from_files(files: &[PathBuf]) -> Option<PathBuf> {
         if uuid::Uuid::parse_str(id).is_err() {
             continue;
         }
-        let transcript = root_dir
+        let logs_dir = root_dir
             .join("brain")
             .join(id)
             .join(".system_generated")
-            .join("logs")
-            .join("transcript.jsonl");
+            .join("logs");
+        let transcript = agy_transcript_in_logs_dir(&logs_dir);
 
         if is_presence {
             if let Some(existing) = &from_presence {
@@ -1683,6 +1695,35 @@ mod tests {
             "/home/u/.gemini/antigravity-cli/conversations/3e3764dc-b3c0-469b-ab41-f8ffc03ed285.db",
         );
         assert_eq!(agy_transcript_from_files(&[conv_db, other_db]), None);
+    }
+
+    #[test]
+    fn agy_transcript_prefers_full_untruncated_jsonl_when_present() {
+        let base = std::env::temp_dir().join(format!(
+            "offdesk-agy-full-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let root = base.join("antigravity-cli");
+        let id = "6d0eb52f-71b8-482a-b883-1d1156a3afec";
+        let logs = root
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let compact = logs.join("transcript.jsonl");
+        let full = logs.join("transcript_full.jsonl");
+        let lock = root.join("presence").join(format!("{id}.lock"));
+
+        // Compact-only fallback
+        std::fs::write(&compact, "{}\n").unwrap();
+        assert_eq!(agy_transcript_from_files(&[lock.clone()]), Some(compact));
+
+        // Once transcript_full.jsonl exists, prefer it to avoid `<truncated N bytes>`
+        std::fs::write(&full, "{}\n").unwrap();
+        assert_eq!(agy_transcript_from_files(&[lock]), Some(full));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
