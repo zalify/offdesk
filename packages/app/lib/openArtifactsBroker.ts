@@ -2,14 +2,15 @@
  * Host-side Open Artifacts Shell capability broker (`postMessage`) for Offdesk.
  *
  * Bridges any framed Open Artifacts editor (`slides`, `design`, `design-system`,
- * `whiteboard`, `sheets`, `data`, `docs`, `motion`) over `cap_want` / `cap_grant`
- * / `cap` / `cap_r` / `cap_ev` directly to Offdesk Hub's `/api/open-artifacts/*`
- * REST + SSE endpoints, browser downloads, Offdesk Chat/Agent delivery, and the
- * lazy-loaded browser engine bridge (`/oa-assets/offdesk-bridge.mjs`) for Docs
- * and Sheets.
+ * `whiteboard`, `sheets`, `data`, `docs`, `motion`) over the `@openartifactsai/protocol`
+ * `cap_want` / `cap_grant` / `cap` / `cap_r` / `cap_ev` and `chrome_*` wire protocol
+ * directly to Offdesk Hub's `/api/open-artifacts/*` REST + SSE endpoints, browser
+ * downloads, Offdesk Chat/Agent delivery, and the lazy-loaded browser engine bridge
+ * (`/oa-assets/offdesk-bridge.mjs`) for Docs and Sheets.
  */
 
 import { getAuthToken, getBaseUrl } from "./api";
+import { isSecureConnection } from "./secureTransport";
 import {
   createOpenArtifactComment,
   deleteOpenArtifactComment,
@@ -32,7 +33,7 @@ import {
 } from "./openArtifactsApi";
 
 export interface OpenArtifactChromeReport {
-  saved?: "saved" | "saving" | "dirty" | "error";
+  saved?: "saved" | "saving" | "dirty" | "unsaved" | "reconnecting" | "readonly" | "waiting" | "error";
   title?: string;
   comments?: { count?: number; open?: number };
   agent?: { available?: boolean; listening?: boolean; busy?: boolean };
@@ -43,8 +44,10 @@ export interface AttachOpenArtifactBrokerOptions {
   iframe: HTMLIFrameElement;
   artifact: OpenArtifactInfo;
   actor: { id: string; name: string };
-  /** Target origin of the iframe (usually `window.location.origin` or Hub origin). */
+  /** Target origin of the iframe (usually Hub origin). */
   targetOrigin: string;
+  /** Scoped HMAC frame token from `/api/open-artifacts/:id/frame-token`. */
+  frameToken?: string;
   /** Optional callback to send comments/Ask directly into the active Offdesk chat. */
   onSendToAgent?: (text: string) => Promise<void> | void;
   /** Optional callback when the editor reports chrome state (save indicator, comments, etc.). */
@@ -63,7 +66,7 @@ interface BridgeModule {
       publish(writes: Record<string, string>, deletes?: string[]): Promise<void>;
     };
     emitFrame: (frame: unknown) => void;
-  }): Record<string, (req: unknown) => Promise<unknown>>;
+  }): Record<string, (...args: unknown[]) => Promise<unknown>>;
   createSheetBridge(opts: {
     artifactId: string;
     title: string;
@@ -74,19 +77,27 @@ interface BridgeModule {
       publish(writes: Record<string, string>, deletes?: string[]): Promise<void>;
     };
     emitFrame: (frame: unknown) => void;
-  }): Record<string, (req: unknown) => Promise<unknown>> & { dispose?: () => void };
+  }): Record<string, (...args: unknown[]) => Promise<unknown>> & { dispose?: () => void };
 }
 
+let cachedBridgeOrigin: string | null = null;
 let cachedBridgeModule: Promise<BridgeModule> | null = null;
 
 async function loadEngineBridge(origin: string): Promise<BridgeModule> {
-  if (!cachedBridgeModule) {
-    const url = `${origin.replace(/\/$/, "")}/oa-assets/offdesk-bridge.mjs`;
+  const cleanOrigin = origin.replace(/\/$/, "");
+  if (!cachedBridgeModule || cachedBridgeOrigin !== cleanOrigin) {
+    cachedBridgeOrigin = cleanOrigin;
+    const url = `${cleanOrigin}/oa-assets/offdesk-bridge.mjs`;
     // Dynamic ESM import from Hub-served bridge bundle (kept out of Vite static graph)
     const dynamicImport = new Function("u", "return import(u)") as (
       u: string,
     ) => Promise<BridgeModule>;
-    cachedBridgeModule = dynamicImport(url);
+    cachedBridgeModule = dynamicImport(url).catch((err) => {
+      if (cachedBridgeOrigin === cleanOrigin) {
+        cachedBridgeModule = null;
+      }
+      throw err;
+    });
   }
   return cachedBridgeModule;
 }
@@ -129,36 +140,140 @@ function saveBlobInBrowser(name: string, data: Blob | Uint8Array): { savedTo?: s
   return {};
 }
 
-function envelope(msg: Record<string, unknown>): Record<string, unknown> {
-  return { openArtifacts: true, openArtifact: true, ...msg };
+/**
+ * Encodes a Shell -> Page message using the `@openartifactsai/protocol` wire envelope:
+ * `openArtifacts: "<kind>"` (plus legacy `openArtifact: "<kind>"` for older bundles).
+ */
+export function buildOpenArtifactsEnvelope(
+  kind: string,
+  payload: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { openArtifacts: kind, openArtifact: kind, ...payload };
+}
+
+/**
+ * Extracts the message kind from an incoming Page -> Shell message.
+ * Supports `@openartifactsai/protocol` (`openArtifacts: "cap_want"`, legacy `openArtifact: "cap_want"`)
+ * as well as legacy test envelopes (`{ openArtifacts: true, type: "cap_want" }`).
+ */
+export function readOpenArtifactsMessageKind(msg: Record<string, unknown>): string | null {
+  if (typeof msg.openArtifacts === "string" && msg.openArtifacts) {
+    return msg.openArtifacts;
+  }
+  if (typeof msg.openArtifact === "string" && msg.openArtifact) {
+    return msg.openArtifact;
+  }
+  if ((msg.openArtifacts === true || msg.openArtifact === true) && typeof msg.type === "string" && msg.type) {
+    return msg.type;
+  }
+  return null;
+}
+
+/**
+ * Normalizes a `PublishBatch` (`Record<string, { content, encoding?, ifMatch? } | null>`)
+ * or legacy `{ writes, deletes }` object into `{ writes, deletes, note }`.
+ */
+export function normalizePublishBatch(raw: unknown): {
+  writes: Record<string, string>;
+  deletes: string[];
+  note?: string;
+} {
+  if (!raw || typeof raw !== "object") {
+    return { writes: {}, deletes: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    (obj.writes && typeof obj.writes === "object" && !("content" in (obj.writes as Record<string, unknown>))) ||
+    (obj.files && typeof obj.files === "object" && !("content" in (obj.files as Record<string, unknown>)))
+  ) {
+    return {
+      writes: ((obj.writes ?? obj.files) as Record<string, string>) ?? {},
+      deletes: Array.isArray(obj.deletes)
+        ? (obj.deletes as string[])
+        : Array.isArray(obj.remove)
+          ? (obj.remove as string[])
+          : [],
+      note: typeof obj.note === "string" ? obj.note : undefined,
+    };
+  }
+  const writes: Record<string, string> = {};
+  const deletes: string[] = [];
+  for (const [path, entry] of Object.entries(obj)) {
+    if (entry === null) {
+      deletes.push(path);
+    } else if (typeof entry === "string") {
+      writes[path] = entry;
+    } else if (entry && typeof entry === "object" && typeof (entry as { content?: unknown }).content === "string") {
+      const content = (entry as { content: string; encoding?: string }).content;
+      if ((entry as { encoding?: string }).encoding === "base64") {
+        const binary = atob(content);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        writes[path] = new TextDecoder().decode(bytes);
+      } else {
+        writes[path] = content;
+      }
+    }
+  }
+  return { writes, deletes };
+}
+
+function capGrantConfig(
+  cap: string,
+  artifact: OpenArtifactInfo,
+  actor: { id: string; name: string },
+): Record<string, unknown> | undefined {
+  switch (cap) {
+    case "artifact":
+      return { id: artifact.id };
+    case "user":
+      return { me: { id: actor.id, name: actor.name, role: "owner" } };
+    case "downloads":
+      return { browser: true, allowed: true };
+    case "assets":
+      return { maxBytes: 25 * 1024 * 1024 };
+    default:
+      return undefined;
+  }
 }
 
 export function attachOpenArtifactBroker(
   opts: AttachOpenArtifactBrokerOptions,
 ): () => void {
-  const { iframe, artifact, actor, targetOrigin } = opts;
+  const { iframe, artifact, actor, targetOrigin, frameToken } = opts;
   const gen = 1;
   let disposed = false;
+  let greeted = false;
   let currentTitle = artifact.title;
   let presenceState: Record<string, unknown> = {};
-  let docBridgePromise: Promise<Record<string, (req: unknown) => Promise<unknown>>> | null =
+  let docBridgePromise: Promise<Record<string, (...args: unknown[]) => Promise<unknown>>> | null =
     null;
   let sheetBridgePromise: Promise<
-    Record<string, (req: unknown) => Promise<unknown>> & { dispose?: () => void }
+    Record<string, (...args: unknown[]) => Promise<unknown>> & { dispose?: () => void }
   > | null = null;
   let sheetBridgeInstance: { dispose?: () => void } | null = null;
 
-  const post = (msg: Record<string, unknown>) => {
+  const post = (kind: string, payload: Record<string, unknown> = {}) => {
     if (disposed) return;
     try {
-      iframe.contentWindow?.postMessage(envelope(msg), targetOrigin);
+      iframe.contentWindow?.postMessage(buildOpenArtifactsEnvelope(kind, payload), targetOrigin);
     } catch {
       // iframe detached
     }
   };
 
+  const sendChromeHello = () => {
+    greeted = true;
+    post("chrome_hello", {
+      protocol: 1,
+      draws: ["saved"],
+      clipboard: false,
+      sidebar: null,
+    });
+  };
+
   const emitEvent = (cap: string, event: string, data: unknown) => {
-    post({ type: "cap_ev", cap, event, data, gen });
+    post("cap_ev", { cap, event, data });
   };
 
   const fileStore = {
@@ -173,33 +288,43 @@ export function attachOpenArtifactBroker(
 
   const getDocBridge = () => {
     if (!docBridgePromise) {
-      docBridgePromise = loadEngineBridge(targetOrigin).then((mod) =>
-        mod.createDocBridge({
-          artifactId: artifact.id,
-          title: currentTitle,
-          actor,
-          store: fileStore,
-          emitFrame: (frame) => emitEvent("doc", "frame", frame),
-        }),
-      );
+      docBridgePromise = loadEngineBridge(targetOrigin)
+        .then((mod) =>
+          mod.createDocBridge({
+            artifactId: artifact.id,
+            title: currentTitle,
+            actor,
+            store: fileStore,
+            emitFrame: (frame) => emitEvent("doc", "frame", frame),
+          }),
+        )
+        .catch((err) => {
+          docBridgePromise = null;
+          throw err;
+        });
     }
     return docBridgePromise;
   };
 
   const getSheetBridge = () => {
     if (!sheetBridgePromise) {
-      sheetBridgePromise = loadEngineBridge(targetOrigin).then((mod) => {
-        const inst = mod.createSheetBridge({
-          artifactId: artifact.id,
-          title: currentTitle,
-          actor,
-          wasmUrl: `${targetOrigin.replace(/\/$/, "")}/oa-assets/sheets.wasm`,
-          store: fileStore,
-          emitFrame: (frame) => emitEvent("sheet", "frame", frame),
+      sheetBridgePromise = loadEngineBridge(targetOrigin)
+        .then((mod) => {
+          const inst = mod.createSheetBridge({
+            artifactId: artifact.id,
+            title: currentTitle,
+            actor,
+            wasmUrl: `${targetOrigin.replace(/\/$/, "")}/oa-assets/sheets.wasm`,
+            store: fileStore,
+            emitFrame: (frame) => emitEvent("sheet", "frame", frame),
+          });
+          sheetBridgeInstance = inst;
+          return inst;
+        })
+        .catch((err) => {
+          sheetBridgePromise = null;
+          throw err;
         });
-        sheetBridgeInstance = inst;
-        return inst;
-      });
     }
     return sheetBridgePromise;
   };
@@ -214,15 +339,11 @@ export function attachOpenArtifactBroker(
         if (method === "title") return currentTitle;
         if (method === "list") {
           const files = await listOpenArtifactFiles(artifact.id);
-          return {
-            files: files.map((f) => ({
-              path: f.path,
-              size: f.size,
-              hash: f.hash,
-              sha256: f.hash,
-              modifiedAt: f.updated_at,
-            })),
-          };
+          const listing: Record<string, { sha256: string; size: number }> = {};
+          for (const f of files) {
+            listing[f.path] = { sha256: f.hash, size: f.size };
+          }
+          return listing;
         }
         if (method === "readText") {
           const rel = String(args[0] ?? "");
@@ -232,7 +353,7 @@ export function attachOpenArtifactBroker(
               code: "not_found",
             });
           }
-          return { text: res.text, hash: res.hash };
+          return res.text;
         }
         if (method === "readBytes") {
           const rel = String(args[0] ?? "");
@@ -242,35 +363,28 @@ export function attachOpenArtifactBroker(
               code: "not_found",
             });
           }
-          return { bytes: res.bytes, hash: res.hash };
+          return res.bytes;
         }
         if (method === "publish") {
-          const batch = (args[0] ?? {}) as {
-            writes?: Record<string, string>;
-            files?: Record<string, string>;
-            deletes?: string[];
-            remove?: string[];
-            note?: string;
-          };
-          const writes = batch.writes ?? batch.files ?? {};
-          const deletes = batch.deletes ?? batch.remove ?? [];
+          const { writes, deletes, note } = normalizePublishBatch(args[0]);
           const hashes = await publishOpenArtifactFiles(
             artifact.id,
             writes,
             deletes,
-            batch.note,
+            note,
             true,
           );
-          return { hashes, conflicts: [] };
+          return { hashes };
         }
-        if (method === "info") return { artifacts: [] };
-        if (method === "systemCopy") return { status: "none" };
+        if (method === "info") return {};
+        if (method === "systemCopy") return { state: "unavailable", changed: 0, removed: 0 };
         throw new Error(`Unsupported artifact.${method}`);
       }
 
       case "assets": {
         if (method === "upload") {
-          const input = (args[0] ?? {}) as {
+          const first = args[0];
+          const input = (first && typeof first === "object" ? first : {}) as {
             bytes?: Uint8Array | ArrayBuffer;
             data?: Blob | Uint8Array | ArrayBuffer;
             mime?: string;
@@ -279,7 +393,14 @@ export function attachOpenArtifactBroker(
           };
           let raw: Uint8Array;
           let mime = input.mime ?? input.mimeType ?? input.type ?? "application/octet-stream";
-          if (input.data instanceof Blob) {
+          if (first instanceof Blob) {
+            mime = first.type || mime;
+            raw = new Uint8Array(await first.arrayBuffer());
+          } else if (first instanceof Uint8Array) {
+            raw = first;
+          } else if (first instanceof ArrayBuffer) {
+            raw = new Uint8Array(first);
+          } else if (input.data instanceof Blob) {
             mime = input.data.type || mime;
             raw = new Uint8Array(await input.data.arrayBuffer());
           } else if (input.bytes instanceof Uint8Array) {
@@ -290,13 +411,16 @@ export function attachOpenArtifactBroker(
             raw = input.data;
           } else if (input.data instanceof ArrayBuffer) {
             raw = new Uint8Array(input.data);
-          } else if (args[0] instanceof Blob) {
-            mime = args[0].type || mime;
-            raw = new Uint8Array(await args[0].arrayBuffer());
           } else {
             throw new Error("Missing upload payload");
           }
-          return await uploadOpenArtifactBlob(artifact.id, raw, mime);
+          const uploaded = await uploadOpenArtifactBlob(artifact.id, raw, mime, frameToken);
+          return {
+            id: uploaded.id,
+            url: uploaded.url,
+            sizeBytes: uploaded.size,
+            contentType: uploaded.mime,
+          };
         }
         throw new Error(`Unsupported assets.${method}`);
       }
@@ -307,7 +431,6 @@ export function attachOpenArtifactBroker(
             id: actor.id,
             name: actor.name,
             role: "owner",
-            isOwner: true,
           };
         }
         return null;
@@ -316,7 +439,7 @@ export function attachOpenArtifactBroker(
       case "agent": {
         const available = Boolean(opts.onSendToAgent || artifact.terminal_id);
         if (method === "status") {
-          return { available, listening: available, busy: false };
+          return { available, busy: false, name: "Agent" };
         }
         if (method === "send") {
           const req = args[0] as { text?: string; prompt?: string } | string;
@@ -324,46 +447,47 @@ export function attachOpenArtifactBroker(
             typeof req === "string"
               ? req
               : String(req?.text ?? req?.prompt ?? "");
-          if (!text.trim()) return { delivered: false };
+          if (!text.trim()) return { status: "failed", reason: "Empty prompt" };
           if (opts.onSendToAgent) {
             await opts.onSendToAgent(
               `[Open Artifact: ${currentTitle} (${artifact.artifact_type}) odk://open-artifact/${artifact.id}] ${text.trim()}`,
             );
-            return { delivered: true };
+            return { status: "delivered" };
           }
           await sendOpenArtifactToAgent(artifact.id, text.trim(), artifact.terminal_id);
-          return { delivered: true };
+          return { status: "delivered" };
         }
         throw new Error(`Unsupported agent.${method}`);
       }
 
       case "room": {
         if (method === "self") {
-          return {
-            peer: `peer_${actor.id}`,
-            by: actor.id,
-            name: actor.name,
-            kind: "viewer",
-            presence: presenceState,
-          };
+          return `peer_${actor.id}`;
         }
         if (method === "presence") {
           const patch = (args[0] ?? {}) as Record<string, unknown>;
           presenceState = { ...presenceState, ...patch };
-          return { ok: true };
+          return undefined;
         }
-        if (method === "peers") return { peers: [] };
+        if (method === "peers") {
+          return [
+            {
+              id: `peer_${actor.id}`,
+              name: actor.name,
+              kind: "person",
+              state: presenceState,
+            },
+          ];
+        }
         if (method === "participants") {
-          return {
-            participants: [{ id: actor.id, name: actor.name, role: "owner" }],
-          };
+          return [{ id: actor.id, name: actor.name, owner: true }];
         }
-        if (method === "emit") return { ok: true };
+        if (method === "emit") return undefined;
         return null;
       }
 
       case "downloads": {
-        if (method === "check") return { allowed: true };
+        if (method === "check") return undefined;
         if (method === "save") {
           const file = (args[0] ?? {}) as { name?: string; data?: Blob | Uint8Array };
           if (!file.data) throw new Error("Missing download data");
@@ -375,10 +499,13 @@ export function attachOpenArtifactBroker(
       case "db": {
         if (method === "get") {
           const path = String(args[0] ?? "");
-          const data = await oaDbGet(artifact.id, path);
-          return data === null ? null : { path, data };
+          return await oaDbGet(artifact.id, path);
         }
-        if (method === "list" || method === "listing") {
+        if (method === "list") {
+          const prefix = typeof args[0] === "string" ? args[0] : undefined;
+          return await oaDbList(artifact.id, prefix);
+        }
+        if (method === "listing") {
           const prefix = typeof args[0] === "string" ? args[0] : undefined;
           const documents = await oaDbList(artifact.id, prefix);
           return { documents };
@@ -390,64 +517,83 @@ export function attachOpenArtifactBroker(
             op: string;
             path: string;
             data?: unknown;
+            patch?: unknown;
           }>;
-          const paths = await oaDbWrite(artifact.id, writes);
-          return { ok: true, paths };
+          await oaDbWrite(
+            artifact.id,
+            writes.map((w) => ({
+              op: w.op,
+              path: w.path,
+              data: w.data ?? w.patch,
+            })),
+          );
+          return undefined;
         }
         throw new Error(`Unsupported db.${method}`);
       }
 
       case "comments": {
         if (method === "list") {
-          const threads = await listOpenArtifactComments(artifact.id);
-          return { threads };
+          return await listOpenArtifactComments(artifact.id);
         }
         if (method === "create") {
           const input = (args[0] ?? {}) as { anchor?: unknown; text?: string };
-          const thread = await createOpenArtifactComment(
+          return await createOpenArtifactComment(
             artifact.id,
             input.anchor ?? {},
             String(input.text ?? ""),
           );
-          return { thread };
         }
         if (method === "reply") {
-          const input = (args[0] ?? {}) as { threadId?: string; id?: string; text?: string };
-          const cid = String(input.threadId ?? input.id ?? args[0] ?? "");
-          const text = String(input.text ?? args[1] ?? "");
-          const thread = await replyOpenArtifactComment(artifact.id, cid, text);
-          return { thread };
+          const cid =
+            typeof args[0] === "string"
+              ? args[0]
+              : String((args[0] as { threadId?: string; id?: string })?.threadId ?? (args[0] as { id?: string })?.id ?? "");
+          const text =
+            typeof args[1] === "string"
+              ? args[1]
+              : String((args[0] as { text?: string })?.text ?? "");
+          return await replyOpenArtifactComment(artifact.id, cid, text);
         }
         if (method === "edit") {
-          const input = (args[0] ?? {}) as {
-            threadId?: string;
-            messageId?: string;
-            text?: string;
-          };
-          const thread = await updateOpenArtifactComment(
-            artifact.id,
-            String(input.threadId ?? ""),
-            { message_id: input.messageId, text: input.text },
-          );
-          return { thread };
+          const threadId =
+            typeof args[0] === "string"
+              ? args[0]
+              : String((args[0] as { threadId?: string })?.threadId ?? "");
+          const messageId =
+            typeof args[1] === "string"
+              ? args[1]
+              : (args[0] as { messageId?: string })?.messageId;
+          const text =
+            typeof args[2] === "string"
+              ? args[2]
+              : (args[0] as { text?: string })?.text;
+          return await updateOpenArtifactComment(artifact.id, threadId, {
+            message_id: messageId,
+            text,
+          });
         }
         if (method === "setResolved") {
-          const input = (args[0] ?? {}) as { threadId?: string; resolved?: boolean };
-          const thread = await updateOpenArtifactComment(
-            artifact.id,
-            String(input.threadId ?? args[0] ?? ""),
-            { resolved: Boolean(input.resolved ?? args[1]) },
-          );
-          return { thread };
+          const threadId =
+            typeof args[0] === "string"
+              ? args[0]
+              : String((args[0] as { threadId?: string })?.threadId ?? "");
+          const resolved =
+            typeof args[1] === "boolean"
+              ? args[1]
+              : Boolean((args[0] as { resolved?: boolean })?.resolved);
+          return await updateOpenArtifactComment(artifact.id, threadId, { resolved });
         }
         if (method === "move") {
-          const input = (args[0] ?? {}) as { threadId?: string; anchor?: unknown };
-          const thread = await updateOpenArtifactComment(
-            artifact.id,
-            String(input.threadId ?? args[0] ?? ""),
-            { anchor: input.anchor ?? args[1] },
-          );
-          return { thread };
+          const threadId =
+            typeof args[0] === "string"
+              ? args[0]
+              : String((args[0] as { threadId?: string })?.threadId ?? "");
+          const anchor =
+            typeof args[0] === "string"
+              ? args[1]
+              : (args[0] as { anchor?: unknown })?.anchor;
+          return await updateOpenArtifactComment(artifact.id, threadId, { anchor });
         }
         if (method === "remove") {
           const cid =
@@ -455,12 +601,15 @@ export function attachOpenArtifactBroker(
               ? args[0]
               : String((args[0] as { threadId?: string })?.threadId ?? "");
           await deleteOpenArtifactComment(artifact.id, cid);
-          return { ok: true };
+          return undefined;
         }
         if (method === "sendToAgent") {
+          const threadId = typeof args[0] === "string" ? args[0] : "";
           const threads = await listOpenArtifactComments(artifact.id);
-          const openTexts = threads
-            .filter((t) => !t.resolved)
+          const targetThreads = threadId
+            ? threads.filter((t) => t.id === threadId)
+            : threads.filter((t) => !t.resolved);
+          const openTexts = targetThreads
             .map((t) =>
               t.messages
                 .map((m) => `${String(m.name ?? "User")}: ${String(m.text ?? "")}`)
@@ -475,52 +624,69 @@ export function attachOpenArtifactBroker(
             await opts.onSendToAgent(
               `[Open Artifact: ${currentTitle} (${artifact.artifact_type}) odk://open-artifact/${artifact.id}] ${summary}`,
             );
-            return { delivered: true };
+          } else {
+            await sendOpenArtifactToAgent(artifact.id, summary, artifact.terminal_id);
           }
-          await sendOpenArtifactToAgent(artifact.id, summary, artifact.terminal_id);
-          return { delivered: true };
+          return targetThreads[0] ?? threads[0] ?? { id: threadId, resolved: false, messages: [] };
         }
-        if (method === "react") return { ok: true };
-        if (method === "asset") return null;
+        if (method === "react") {
+          const threads = await listOpenArtifactComments(artifact.id);
+          return threads.find((t) => t.id === String(args[0] ?? "")) ?? threads[0] ?? null;
+        }
+        if (method === "asset") return new Uint8Array();
         throw new Error(`Unsupported comments.${method}`);
       }
 
       case "history": {
         if (method === "list") {
           const entries = await listOpenArtifactHistory(artifact.id);
-          return { entries };
+          return {
+            versions: entries.map((e) => ({
+              n: e.rev,
+              at: new Date(e.created_at).toISOString(),
+              by: e.actor_name,
+              ...(e.note ? { note: e.note } : {}),
+            })),
+          };
         }
         if (method === "files") {
           const rev = Number(args[0] ?? 0);
           const files = await getOpenArtifactHistoryRev(artifact.id, rev);
-          return { files: Object.keys(files) };
+          return Object.keys(files);
         }
         if (method === "read") {
           const rev = Number(args[0] ?? 0);
           const path = String(args[1] ?? "");
           const files = await getOpenArtifactHistoryRev(artifact.id, rev);
-          return { text: files[path] ?? "" };
+          return files[path] ?? "";
         }
+        if (method === "readBytes") {
+          const rev = Number(args[0] ?? 0);
+          const path = String(args[1] ?? "");
+          const files = await getOpenArtifactHistoryRev(artifact.id, rev);
+          return new TextEncoder().encode(files[path] ?? "");
+        }
+        if (method === "diff") return { hunks: [] };
         if (method === "restore") {
           const rev = Number(args[0] ?? 0);
           await restoreOpenArtifactHistoryRev(artifact.id, rev);
           return { ok: true };
         }
-        return { ok: true };
+        return undefined;
       }
 
       case "doc": {
         const bridge = await getDocBridge();
         const fn = bridge[method];
         if (!fn) throw new Error(`Unsupported doc.${method}`);
-        return await fn(args[0] ?? {});
+        return await fn(...args);
       }
 
       case "sheet": {
         const bridge = await getSheetBridge();
         const fn = bridge[method];
         if (!fn) throw new Error(`Unsupported sheet.${method}`);
-        return await fn(args[0] ?? {});
+        return await fn(...args);
       }
 
       default:
@@ -534,21 +700,16 @@ export function attachOpenArtifactBroker(
     if (targetOrigin !== "*" && event.origin !== targetOrigin) return;
     const msg = event.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== "object") return;
-    if (!msg.openArtifacts && !msg.openArtifact) return;
+    const kind = readOpenArtifactsMessageKind(msg);
+    if (!kind) return;
 
-    const type = String(msg.type ?? "");
-    if (type === "chrome_ready" || type === "chrome_hello") {
-      post({
-        type: "chrome_hello",
-        protocol: 1,
-        draws: ["saved", "title"],
-        writesClipboard: Boolean(navigator.clipboard?.write),
-        hostSidebar: null,
-      });
+    if (kind === "chrome_ready" || kind === "chrome_hello") {
+      sendChromeHello();
       return;
     }
 
-    if (type === "chrome_report") {
+    if (kind === "chrome_report") {
+      if (!greeted) sendChromeHello();
       const report = (msg.report ?? msg) as OpenArtifactChromeReport;
       if (typeof report.title === "string" && report.title.trim() && report.title !== currentTitle) {
         currentTitle = report.title.trim();
@@ -558,54 +719,58 @@ export function attachOpenArtifactBroker(
       return;
     }
 
-    if (type === "cap_want") {
+    if (kind === "cap_want") {
+      if (!greeted) sendChromeHello();
       const cap = String(msg.cap ?? "");
       const ok = SUPPORTED_CAPS.has(cap);
-      post({
-        type: "cap_grant",
+      const config = ok ? capGrantConfig(cap, artifact, actor) : undefined;
+      post("cap_grant", {
         cap,
         ok,
         gen,
-        ...(cap === "downloads" ? { config: { browser: true } } : {}),
+        ...(config ? { config } : {}),
       });
-      // For Sheets, proactively load and push the initial snapshot frame
-      if (ok && cap === "sheet") {
-        void getSheetBridge().then((b) => b.read({ kind: "loadPage", from: 0, limit: 1 })).catch(() => {});
-      }
       return;
     }
 
-    if (type === "cap") {
+    if (kind === "cap") {
       const id = msg.id;
       const cap = String(msg.cap ?? "");
       const method = String(msg.method ?? "");
       const args = Array.isArray(msg.args) ? msg.args : [];
       void dispatchCap(cap, method, args)
         .then((result) => {
-          post({ type: "cap_r", id, result });
+          post("cap_r", { id, result });
         })
         .catch((err: unknown) => {
           const code =
             err && typeof err === "object" && "code" in err
               ? String((err as { code?: unknown }).code)
-              : "internal";
+              : "unavailable";
           const message = err instanceof Error ? err.message : String(err);
-          post({ type: "cap_r", id, error: { code, message } });
+          post("cap_r", { id, error: { code, message } });
         });
     }
   };
 
+  const onIframeLoad = () => {
+    greeted = false;
+    sendChromeHello();
+  };
+
   window.addEventListener("message", onMessage);
+  iframe.addEventListener("load", onIframeLoad);
 
   // Live SSE subscription so agent edits (`offdesk artifact oa push`) update open editors instantly
   const sseAbort = new AbortController();
   const startSse = async () => {
     const token = getAuthToken();
-    const baseUrl = getBaseUrl();
-    const url = `${baseUrl}/api/open-artifacts/${encodeURIComponent(artifact.id)}/events`;
+    const baseUrl = getBaseUrl() || targetOrigin;
+    const qs = frameToken ? `?oa_t=${encodeURIComponent(frameToken)}` : "";
+    const url = `${baseUrl.replace(/\/$/, "")}/api/open-artifacts/${encodeURIComponent(artifact.id)}/events${qs}`;
     try {
       const res = await fetch(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        headers: token && !isSecureConnection() ? { Authorization: `Bearer ${token}` } : undefined,
         signal: sseAbort.signal,
       });
       if (!res.ok || !res.body) return;
@@ -651,6 +816,7 @@ export function attachOpenArtifactBroker(
     disposed = true;
     sseAbort.abort();
     window.removeEventListener("message", onMessage);
+    iframe.removeEventListener("load", onIframeLoad);
     sheetBridgeInstance?.dispose?.();
   };
 }

@@ -145,7 +145,14 @@ export function OpenArtifactStage({
   const { frameSrc, targetOrigin } = useMemo(() => {
     if (!session) return { frameSrc: "", targetOrigin: "*" };
     const hubBase = getBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "");
-    const shellOrigin = typeof window !== "undefined" ? window.location.origin : hubBase;
+    const shellOrigin =
+      typeof window !== "undefined"
+        ? window.location.origin && window.location.origin !== "null"
+          ? window.location.origin
+          : window.location.protocol && window.location.host
+            ? `${window.location.protocol}//${window.location.host}`
+            : hubBase
+        : hubBase;
     const url = new URL(session.editor_url, hubBase || "http://localhost");
     url.searchParams.set("open_artifacts_shell", shellOrigin);
     url.searchParams.set("open_artifacts_id", session.artifact.id);
@@ -164,6 +171,7 @@ export function OpenArtifactStage({
       artifact: session.artifact,
       actor: session.actor,
       targetOrigin,
+      frameToken: session.token,
       onSendToAgent: onSendToAgentRef.current,
       onChromeReport: (report) => setChrome(report),
       onTitleChange: (nextTitle) => {

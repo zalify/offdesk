@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   linkifyTaskRefsInMarkdown,
   parseOpenArtifactHref,
@@ -6,7 +6,14 @@ import {
 import {
   getOpenArtifactTypeMeta,
   OPEN_ARTIFACT_TYPES,
+  type OpenArtifactInfo,
 } from "./openArtifactsApi";
+import {
+  attachOpenArtifactBroker,
+  buildOpenArtifactsEnvelope,
+  normalizePublishBatch,
+  readOpenArtifactsMessageKind,
+} from "./openArtifactsBroker";
 
 describe("Open Artifacts deep links & type catalog", () => {
   it("parses explicit odk://open-artifact/<id> hrefs and rejects invalid values", () => {
@@ -45,6 +52,155 @@ describe("Open Artifacts deep links & type catalog", () => {
       expect(meta.id).toBe(id);
       expect(meta.labelEn.length).toBeGreaterThan(0);
       expect(meta.labelZh.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("Open Artifacts broker wire protocol", () => {
+  it("encodes and decodes @openartifactsai/protocol string envelopes and legacy envelopes", () => {
+    const env = buildOpenArtifactsEnvelope("cap_grant", { cap: "sheet", ok: true, gen: 1 });
+    expect(env).toEqual({
+      openArtifacts: "cap_grant",
+      openArtifact: "cap_grant",
+      cap: "sheet",
+      ok: true,
+      gen: 1,
+    });
+
+    expect(readOpenArtifactsMessageKind({ openArtifacts: "cap_want", cap: "sheet" })).toBe("cap_want");
+    expect(readOpenArtifactsMessageKind({ openArtifact: "cap", id: "1" })).toBe("cap");
+    expect(readOpenArtifactsMessageKind({ openArtifacts: true, type: "chrome_report" })).toBe("chrome_report");
+    expect(readOpenArtifactsMessageKind({ type: "unrelated" })).toBeNull();
+  });
+
+  it("normalizes both PublishBatch maps and legacy writes/deletes payloads", () => {
+    const batch = normalizePublishBatch({
+      "project/slide1.dc.html": { content: "<h1>Hello</h1>", ifMatch: "abc" },
+      "project/old.html": null,
+    });
+    expect(batch).toEqual({
+      writes: { "project/slide1.dc.html": "<h1>Hello</h1>" },
+      deletes: ["project/old.html"],
+    });
+
+    const legacy = normalizePublishBatch({
+      writes: { "a.txt": "ok" },
+      deletes: ["b.txt"],
+      note: "save",
+    });
+    expect(legacy).toEqual({
+      writes: { "a.txt": "ok" },
+      deletes: ["b.txt"],
+      note: "save",
+    });
+  });
+
+  it("grants capabilities with @openartifactsai/protocol envelopes and answers core calls", async () => {
+    const posted: Array<{ data: Record<string, unknown>; targetOrigin: string }> = [];
+    const mockContentWindow = {
+      postMessage: (data: Record<string, unknown>, targetOrigin: string) => {
+        posted.push({ data, targetOrigin });
+      },
+    } as unknown as Window;
+
+    const listeners = new Map<string, Set<EventListener>>();
+    const addListener = (type: string, fn: EventListener) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    };
+    const removeListener = (type: string, fn: EventListener) => {
+      listeners.get(type)?.delete(fn);
+    };
+    const origWindow = globalThis.window;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("offline")) as unknown as typeof fetch;
+    globalThis.window = {
+      addEventListener: addListener,
+      removeEventListener: removeListener,
+    } as unknown as Window & typeof globalThis;
+
+    const mockIframe = {
+      contentWindow: mockContentWindow,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLIFrameElement;
+
+    const artifact: OpenArtifactInfo = {
+      id: "oa_sheet_123",
+      user_id: "u1",
+      artifact_type: "sheets",
+      title: "Q4 Budget",
+      created_at: 1,
+      updated_at: 1,
+    };
+
+    try {
+      const dispose = attachOpenArtifactBroker({
+        iframe: mockIframe,
+        artifact,
+        actor: { id: "u1", name: "Alice" },
+        targetOrigin: "https://hub.example.com",
+      });
+
+      const sendFromIframe = (data: Record<string, unknown>) => {
+        const evt = {
+          source: mockContentWindow,
+          origin: "https://hub.example.com",
+          data,
+        } as unknown as MessageEvent;
+        for (const fn of listeners.get("message") ?? []) fn(evt);
+      };
+
+      sendFromIframe({ openArtifacts: "cap_want", openArtifact: "cap_want", cap: "sheet", protocol: 1 });
+      sendFromIframe({ openArtifacts: "cap_want", openArtifact: "cap_want", cap: "artifact", protocol: 1 });
+      sendFromIframe({ openArtifacts: "cap_want", openArtifact: "cap_want", cap: "user", protocol: 1 });
+
+      expect(posted.some((p) => p.data.openArtifacts === "chrome_hello" && p.data.clipboard === false)).toBe(true);
+      expect(
+        posted.some(
+          (p) =>
+            p.data.openArtifacts === "cap_grant" &&
+            p.data.cap === "sheet" &&
+            p.data.ok === true &&
+            p.data.gen === 1,
+        ),
+      ).toBe(true);
+      expect(
+        posted.some(
+          (p) =>
+            p.data.openArtifacts === "cap_grant" &&
+            p.data.cap === "artifact" &&
+            (p.data.config as { id?: string })?.id === "oa_sheet_123",
+        ),
+      ).toBe(true);
+      expect(
+        posted.some(
+          (p) =>
+            p.data.openArtifacts === "cap_grant" &&
+            p.data.cap === "user" &&
+            (p.data.config as { me?: { role?: string } })?.me?.role === "owner",
+        ),
+      ).toBe(true);
+
+      // Verify core capability responses match @openartifactsai/runtime contracts
+      sendFromIframe({ openArtifacts: "cap", id: "c1", cap: "artifact", method: "title", args: [], gen: 1 });
+      sendFromIframe({ openArtifacts: "cap", id: "c2", cap: "room", method: "self", args: [], gen: 1 });
+      sendFromIframe({ openArtifacts: "cap", id: "c3", cap: "room", method: "peers", args: [], gen: 1 });
+      sendFromIframe({ openArtifacts: "cap", id: "c4", cap: "agent", method: "status", args: [], gen: 1 });
+
+      await new Promise((r) => setTimeout(r, 10));
+
+      const reply = (id: string) =>
+        posted.find((p) => p.data.openArtifacts === "cap_r" && p.data.id === id)?.data;
+      expect(reply("c1")?.result).toBe("Q4 Budget");
+      expect(reply("c2")?.result).toBe("peer_u1");
+      expect(Array.isArray(reply("c3")?.result)).toBe(true);
+      expect(reply("c4")?.result).toEqual({ available: false, busy: false, name: "Agent" });
+
+      dispose();
+    } finally {
+      globalThis.window = origWindow;
+      globalThis.fetch = origFetch;
     }
   });
 });

@@ -123,6 +123,31 @@ const CLIPBOARD_TIMEOUT_MS = 3 * 60_000;
 /** Protocol version spoken by this module. */
 export const SHELL_PROTOCOL = CHROME_PROTOCOL;
 
+/**
+ * True for non-HTTP(S) desktop/mobile webview origins (such as `tauri://localhost`
+ * or `offdesk-ui://localhost`) whose `URL.origin` is serialized as the opaque
+ * string `"null"` by browsers and cannot be passed as a strict `postMessage`
+ * targetOrigin across schemes in WebKit.
+ */
+export function isOpaqueShellOrigin(origin: string): boolean {
+  return !origin.startsWith('http://') && !origin.startsWith('https://');
+}
+
+/** `targetOrigin` to pass to `window.parent.postMessage`. */
+export function shellPostOrigin(origin: string): string {
+  return isOpaqueShellOrigin(origin) ? '*' : origin;
+}
+
+/** Whether an incoming `MessageEvent.origin` matches the Shell's declared origin. */
+export function matchesShellOrigin(eventOrigin: string, expectedOrigin: string): boolean {
+  if (eventOrigin === expectedOrigin) return true;
+  if (isOpaqueShellOrigin(expectedOrigin)) {
+    const scheme = expectedOrigin.split('://')[0];
+    return eventOrigin === 'null' || (Boolean(scheme) && eventOrigin.startsWith(`${scheme}://`));
+  }
+  return false;
+}
+
 /** Reads the Shell origin from the page URL, or `null` when not inside a Shell. */
 export function shellOrigin(href: string = location.href): string | null {
   if (typeof window === 'undefined' || window.parent === window) return null;
@@ -130,7 +155,10 @@ export function shellOrigin(href: string = location.href): string | null {
   const value = params.get(SHELL_PARAMS.shell) ?? params.get(LEGACY_SHELL_PARAMS.shell);
   if (!value) return null;
   try {
-    return new URL(value).origin;
+    const parsed = new URL(value);
+    if (parsed.origin && parsed.origin !== 'null') return parsed.origin;
+    if (parsed.protocol && parsed.host) return `${parsed.protocol}//${parsed.host}`;
+    return null;
   } catch {
     return null;
   }
@@ -163,14 +191,15 @@ export function connectShell(): ShellConnection | null {
   const commandHandlers = new Set<(command: ChromeCommand) => ChromeExportItem[] | void>();
   const filesHandlers = new Set<(paths: string[]) => boolean>();
 
+  const targetOrigin = shellPostOrigin(origin);
   const post = (message: Record<string, unknown>): void => {
     // Both envelope keys: a Shell from before the rename reads `openArtifact`.
-    window.parent.postMessage(withLegacyEnvelope({ ...message, openArtifacts: String(message.openArtifacts) }), origin);
+    window.parent.postMessage(withLegacyEnvelope({ ...message, openArtifacts: String(message.openArtifacts) }), targetOrigin);
   };
   const sendReport = () => post({ openArtifacts: 'chrome_report', protocol: SHELL_PROTOCOL, report: lastReport });
 
   const onMessage = (event: MessageEvent): void => {
-    if (event.origin !== origin || event.source !== window.parent) return;
+    if (event.source !== window.parent || !matchesShellOrigin(event.origin, origin)) return;
     const data = adoptLegacyEnvelope(event.data) as { openArtifacts?: unknown } | null;
     if (!data || typeof data !== 'object' || typeof data.openArtifacts !== 'string') return;
 

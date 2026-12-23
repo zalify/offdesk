@@ -310,14 +310,16 @@ export async function uploadOpenArtifactBlob(
   id: string,
   bytes: Uint8Array,
   mimeType: string,
+  frameToken?: string,
 ): Promise<{ id: string; url: string; size: number; mime: string }> {
   const token = getAuthToken();
   const baseUrl = getBaseUrl();
-  const path = `/api/open-artifacts/${encodeURIComponent(id)}/blobs`;
+  const qs = frameToken ? `?oa_t=${encodeURIComponent(frameToken)}` : "";
+  const path = `/api/open-artifacts/${encodeURIComponent(id)}/blobs${qs}`;
   const headers: Record<string, string> = {
     "Content-Type": mimeType || "application/octet-stream",
   };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token && !isSecureConnection()) headers.Authorization = `Bearer ${token}`;
 
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
