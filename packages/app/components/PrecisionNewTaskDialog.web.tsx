@@ -1,8 +1,9 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import type { CloudTaskList } from "@offdesk/shared";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Loader2, Paperclip, Plus, Sparkles } from "lucide-react";
+import { Paperclip, Plus, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { hubErrorMessage } from "@/lib/draftDatabases";
 import { useI18n } from "@/lib/i18n";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import { resolveNewTaskDraftPlan } from "@/lib/taskAiEnrich";
@@ -40,6 +41,17 @@ export interface NewTaskSubmitPayload {
   tags?: string[];
   attachments?: File[];
   aiEnrich?: boolean;
+}
+
+/** What was filled in for a task that couldn't be created: the next opening brings it back. */
+interface FailedDraft {
+  title: string;
+  notes: string;
+  targetListKey: string;
+  files: File[];
+  aiEnrich: boolean;
+  aiEnrichTouched: boolean;
+  error: string;
 }
 
 export interface PrecisionNewTaskDialogProps {
@@ -96,20 +108,22 @@ export function PrecisionNewTaskDialog({
   const [aiEnrich, setAiEnrich] = useState(false);
   const [aiEnrichTouched, setAiEnrichTouched] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const failedDraftsRef = useRef<FailedDraft[]>([]);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useDialogOpenInit(open, null, () => {
-    setTitle("");
-    setNotes("");
-    setTargetListKey(resolvedDefaultKey);
+    const failed = failedDraftsRef.current.shift();
+    setTitle(failed?.title ?? "");
+    setNotes(failed?.notes ?? "");
+    setTargetListKey(failed?.targetListKey || resolvedDefaultKey);
     staged.clear();
-    setAiEnrich(false);
-    setAiEnrichTouched(false);
+    if (failed) void staged.add(failed.files);
+    setAiEnrich(failed?.aiEnrich ?? false);
+    setAiEnrichTouched(failed?.aiEnrichTouched ?? false);
     setDragging(false);
-    setError(null);
+    setError(failed?.error ?? null);
     const timer = window.setTimeout(() => {
       titleInputRef.current?.focus();
     }, 30);
@@ -148,43 +162,49 @@ export function PrecisionNewTaskDialog({
     aiEnrichTouched,
     isZh,
   });
-  const canSubmit = !submitting && draftPlan.canSubmit;
+  const canSubmit = draftPlan.canSubmit;
   const effectiveAiEnrich = draftPlan.effectiveAiEnrich;
 
-  const handleSubmit = async () => {
-    if (!canSubmit) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      await onCreate({
-        title: draftPlan.resolvedTitle,
-        notes: notes.trim() || undefined,
-        projectGroup: targetListKey || undefined,
-        tags: parsed.tags.length > 0 ? parsed.tags : undefined,
-        attachments:
-          staged.items.length > 0 ? staged.items.map((i) => i.file) : undefined,
-        aiEnrich: effectiveAiEnrich,
-      });
-      onOpenChange(false);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "创建任务失败，请稍后重试"
-            : "Failed to create task",
-      );
-    } finally {
-      setSubmitting(false);
-    }
+  // Closes at once and creates in the background, so the user goes on with what they were
+  // doing; a toast says how it went (OFF-213)
+  const handleSubmit = () => {
+    if (!open || !canSubmit) return;
+    const draft: FailedDraft = {
+      title,
+      notes,
+      targetListKey,
+      files: staged.items.map((i) => i.file),
+      aiEnrich,
+      aiEnrichTouched,
+      error: "",
+    };
+    const payload: NewTaskSubmitPayload = {
+      title: draftPlan.resolvedTitle,
+      notes: notes.trim() || undefined,
+      projectGroup: targetListKey || undefined,
+      tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+      attachments: draft.files.length > 0 ? draft.files : undefined,
+      aiEnrich: effectiveAiEnrich,
+    };
+    onOpenChange(false);
+    void (async () => {
+      try {
+        await onCreate(payload);
+      } catch (err) {
+        failedDraftsRef.current.push({
+          ...draft,
+          error:
+            hubErrorMessage(err) ||
+            (isZh ? "创建任务失败，请稍后重试" : "Failed to create task"),
+        });
+      }
+    })();
   };
 
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => {
-        if (!submitting) onOpenChange(next);
-      }}
+      onOpenChange={onOpenChange}
       data-testid="precision-new-task-dialog"
       maxWidth="sm"
     >
@@ -234,13 +254,12 @@ export function PrecisionNewTaskDialog({
             ref={titleInputRef}
             size="sm"
             value={title}
-            disabled={submitting}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
               if (isImeComposingEvent(e)) return;
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                void handleSubmit();
+                handleSubmit();
               }
             }}
             placeholder={
@@ -273,13 +292,12 @@ export function PrecisionNewTaskDialog({
           <Textarea
             rows={3}
             value={notes}
-            disabled={submitting}
             onChange={(e) => setNotes(e.target.value)}
             onKeyDown={(e) => {
               if (isImeComposingEvent(e)) return;
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
-                void handleSubmit();
+                handleSubmit();
               }
             }}
             placeholder={
@@ -344,7 +362,7 @@ export function PrecisionNewTaskDialog({
               type="button"
               variant="outline"
               size="xs"
-              disabled={submitting || staged.items.length >= MAX_NEW_TASK_FILES}
+              disabled={staged.items.length >= MAX_NEW_TASK_FILES}
               onClick={() => fileInputRef.current?.click()}
               className="gap-1.5"
               data-testid="precision-new-task-add-image"
@@ -382,7 +400,7 @@ export function PrecisionNewTaskDialog({
             </ActionChip>
           </div>
 
-          <StagedTaskFileList staged={staged} isZh={isZh} disabled={submitting} />
+          <StagedTaskFileList staged={staged} isZh={isZh} />
           {staged.items.length > 0 ? (
             <span className="text-[11px] text-foreground-muted">
               {isZh
@@ -409,7 +427,6 @@ export function PrecisionNewTaskDialog({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={submitting}
             onClick={() => onOpenChange(false)}
           >
             {isZh ? "取消" : "Cancel"}
@@ -419,12 +436,10 @@ export function PrecisionNewTaskDialog({
             variant="default"
             size="sm"
             disabled={!canSubmit}
-            onClick={() => void handleSubmit()}
+            onClick={() => handleSubmit()}
             data-testid="precision-new-task-submit"
           >
-            {submitting ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : effectiveAiEnrich ? (
+            {effectiveAiEnrich ? (
               <Sparkles size={13} strokeWidth={2} />
             ) : (
               <Plus size={13} strokeWidth={2} />

@@ -16,6 +16,7 @@ import {
 
 function isProgressNotice(msg: WorkspaceMessage): boolean {
   if (msg.tone === "error") return false;
+  if (msg.progress) return true;
   if (msg.key === "ui-ota" && msg.timeoutMs === 0) return true;
   return /downloading|verifying|reloading|updating|正在下载|正在校验|正在更新|正在重新加载/i.test(
     msg.text,
