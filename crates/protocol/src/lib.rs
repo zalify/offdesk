@@ -367,6 +367,15 @@ pub struct SpaceInfo {
     pub cloud_org_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_org_name: Option<String>,
+    /// `"owner"` for Spaces owned by the caller, `"member"` for Spaces joined via invite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Display name of the Space's owner (populated for joined Spaces).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
+    /// Number of invited members in this Space (excluding the owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_count: Option<u32>,
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,

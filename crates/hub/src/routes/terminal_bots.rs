@@ -266,33 +266,84 @@ async fn list_bots(
             SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
         hot_cache::bot_scope_key(scope)
     };
-    let bots = match hot_cache::get_terminal_bots(&state, &auth_user.user_id, &scope_key) {
-        Some(cached) => cached,
-        None => {
-            let user_id = auth_user.user_id.clone();
-            let fetched = db_blocking(&state, move |conn| {
-                let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped)
-                    .map_err(bot_err)?;
-                terminal_bots::list_bots(conn, &user_id, scope).map_err(bot_err)
-            })
-            .await?;
-            hot_cache::put_terminal_bots(&state, &auth_user.user_id, scope_key, fetched.clone());
-            fetched
-        }
+    let (owned_bots, shared_bots) = {
+        let user_id = auth_user.user_id.clone();
+        let cached_owned = hot_cache::get_terminal_bots(&state, &auth_user.user_id, &scope_key);
+        let q_space = query.space_id.clone();
+        let q_unscoped = query.unscoped;
+        let (owned, shared) = db_blocking(&state, move |conn| {
+            let scope =
+                SpaceScope::from_query(q_space.as_deref(), q_unscoped).map_err(bot_err)?;
+            let shared =
+                terminal_bots::list_shared_bots_for_user(conn, &user_id, scope).map_err(db_err)?;
+            let owned = match cached_owned {
+                Some(bots) => bots,
+                None => match terminal_bots::list_bots(conn, &user_id, scope) {
+                    Ok(bots) => bots,
+                    Err(BotError::NotFound(_)) => {
+                        // When `space_id` is a joined Space (not owned by caller),
+                        // verify membership before returning empty owned list.
+                        if let SpaceScope::Space(sid) = scope {
+                            if crate::db::space_members::resolve_space_access(conn, &user_id, sid)
+                                .map_err(db_err)?
+                                .is_some()
+                            {
+                                Vec::new()
+                            } else {
+                                return Err(bot_err(BotError::NotFound("space not found".into())));
+                            }
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Err(e) => return Err(bot_err(e)),
+                },
+            };
+            Ok((owned, shared))
+        })
+        .await?;
+        hot_cache::put_terminal_bots(&state, &auth_user.user_id, scope_key, owned.clone());
+        (owned, shared)
     };
     // Bots without a recent preview are read in the background; the list never waits
     crate::bot_previews::refresh_stale_in_background(&state.manager);
-    if bots.is_empty() {
+    if owned_bots.is_empty() && shared_bots.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let live = live_terminals(&state, &auth_user.user_id).await;
-    let online = online_machines(&state, &auth_user.user_id).await;
-    let user_id = auth_user.user_id;
-    let views = db_blocking(&state, move |conn| {
-        terminal_bots::bot_views(conn, &user_id, bots, &live, &online).map_err(db_err)
-    })
-    .await?;
-    Ok(Json(views))
+
+    let mut all_views = Vec::with_capacity(owned_bots.len() + shared_bots.len());
+    if !owned_bots.is_empty() {
+        let live = live_terminals(&state, &auth_user.user_id).await;
+        let online = online_machines(&state, &auth_user.user_id).await;
+        let user_id = auth_user.user_id.clone();
+        let views = db_blocking(&state, move |conn| {
+            terminal_bots::bot_views(conn, &user_id, owned_bots, &live, &online).map_err(db_err)
+        })
+        .await?;
+        all_views.extend(views);
+    }
+
+    if !shared_bots.is_empty() {
+        let mut by_owner: std::collections::BTreeMap<String, Vec<TerminalBotRow>> =
+            std::collections::BTreeMap::new();
+        for bot in shared_bots {
+            by_owner.entry(bot.user_id.clone()).or_default().push(bot);
+        }
+        for (owner_id, bots) in by_owner {
+            let live = live_terminals(&state, &owner_id).await;
+            let online = online_machines(&state, &owner_id).await;
+            let oid = owner_id.clone();
+            let mut views = db_blocking(&state, move |conn| {
+                terminal_bots::bot_views(conn, &oid, bots, &live, &online).map_err(db_err)
+            })
+            .await?;
+            for view in &mut views {
+                view.shared_role = Some(crate::db::space_members::ROLE_MEMBER.to_string());
+            }
+            all_views.extend(views);
+        }
+    }
+    Ok(Json(all_views))
 }
 
 #[derive(Deserialize)]
@@ -306,8 +357,8 @@ struct SayResponse {
     message_id: String,
 }
 
-/// The owner talks to any of their Bots: the same guarded line as the dispatcher's
-/// (`[Offdesk] 用户：…`), the only way the apps put words into a Bot's terminal.
+/// The owner (or an invited Space Member) talks to a Bot: the same guarded line as the
+/// dispatcher's (`[Offdesk] 用户：…`), with `[来自: 名字]` attribution in shared Spaces.
 async fn say_to_bot(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -315,15 +366,42 @@ async fn say_to_bot(
     Path(id): Path<String>,
     Json(body): Json<SayBody>,
 ) -> Result<Json<SayResponse>, ApiErr> {
-    let user_id = auth_user.user_id.clone();
-    db_blocking(&state, move |conn| {
-        check_owner(conn, &user_id, &headers, "仅限用户本人对 Bot 说话")
+    let caller_id = auth_user.user_id.clone();
+    let bot_id = id.clone();
+    let text = super::dispatcher::clean_message(&body.text)
+        .map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
+    let (owner_id, attributed_text) = db_blocking(&state, move |conn| {
+        check_owner(conn, &caller_id, &headers, "仅限用户本人对 Bot 说话")?;
+        let bot = terminal_bots::find_bot_by_id(conn, &bot_id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot not found"))?;
+        let is_owner = if bot.user_id == caller_id {
+            true
+        } else if let Some(ref sid) = bot.space_id {
+            crate::db::space_members::resolve_space_access(conn, &caller_id, sid)
+                .map_err(db_err)?
+                .is_some()
+        } else {
+            false
+        };
+        if bot.user_id != caller_id && !is_owner {
+            return Err(err_resp(StatusCode::NOT_FOUND, "Bot not found"));
+        }
+        let caller_is_owner = bot.user_id == caller_id;
+        let formatted = crate::db::space_members::format_shared_space_message(
+            conn,
+            &caller_id,
+            bot.space_id.as_deref(),
+            caller_is_owner,
+            &text,
+        );
+        Ok((bot.user_id, formatted))
     })
     .await?;
-    let text = super::dispatcher::clean_message(&body.text).map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
-    match super::dispatcher::queue_owner_line(&state, &auth_user.user_id, &id, &text).await? {
+    match super::dispatcher::queue_owner_line(&state, &owner_id, &id, &attributed_text).await? {
         Some(message_id) => {
-            hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+            hot_cache::invalidate_terminal_bots(&state, &owner_id);
             Ok(Json(SayResponse { queued: true, message_id }))
         }
         None => Err(err_resp(StatusCode::NOT_FOUND, "Bot not found")),

@@ -1052,6 +1052,47 @@ pub fn list_bots(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// List non-archived Bots in Spaces where `user_id` is an invited member.
+pub fn list_shared_bots_for_user(
+    conn: &Connection,
+    user_id: &str,
+    scope: SpaceScope<'_>,
+) -> rusqlite::Result<Vec<TerminalBotRow>> {
+    match scope {
+        SpaceScope::Unscoped => Ok(Vec::new()),
+        SpaceScope::Space(sid) => {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM terminal_bots tb
+                 JOIN space_members sm ON sm.space_id = tb.space_id
+                 WHERE sm.user_id = ?1 AND tb.space_id = ?2 AND tb.user_id != ?1 AND tb.archived_at IS NULL
+                 ORDER BY tb.created_at ASC, tb.rowid ASC",
+                BOT_COLUMNS
+                    .split(',')
+                    .map(|c| format!("tb.{}", c.trim()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))?;
+            let rows = stmt.query_map(params![user_id, sid], bot_row)?;
+            rows.collect()
+        }
+        SpaceScope::All => {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM terminal_bots tb
+                 JOIN space_members sm ON sm.space_id = tb.space_id
+                 WHERE sm.user_id = ?1 AND tb.user_id != ?1 AND tb.archived_at IS NULL
+                 ORDER BY tb.created_at ASC, tb.rowid ASC",
+                BOT_COLUMNS
+                    .split(',')
+                    .map(|c| format!("tb.{}", c.trim()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))?;
+            let rows = stmt.query_map(params![user_id], bot_row)?;
+            rows.collect()
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BotPatch<'a> {
     pub name: Option<&'a str>,
@@ -1226,6 +1267,9 @@ pub struct TerminalBotView {
     /// All terminal sessions belonging to this Bot (1:N, primary + attached sessions).
     #[serde(default)]
     pub sessions: Vec<BotSessionLink>,
+    /// Populated with `"member"` when viewed by an invited Space Member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_role: Option<String>,
 }
 
 /// An item in working/waiting with no update for this long marks its Bot as stuck.
@@ -1368,6 +1412,7 @@ pub fn bot_views(
             last_at: preview.and_then(|p| p.at_ms),
             unread,
             sessions,
+            shared_role: None,
             bot,
         });
     }

@@ -9,6 +9,9 @@ import {
 import { HubPickerPanel } from "../components/HubPickerPanel";
 import { OldHubNotice } from "../components/OldHubNotice.web";
 import { ConnectionRoutesPanel } from "../components/ConnectionRoutesPanel";
+import { SpaceInviteAcceptCard } from "../components/SpaceInviteAcceptCard.web";
+import { parseSpaceInviteLink } from "../lib/chatSenderAttribution";
+import { useOdkUiStore } from "../lib/odkUiStore";
 import {
   Alert,
   AlertDescription,
@@ -136,6 +139,10 @@ export default function LoginScreen({
 
   const [pairingUri, setPairingUri] = useState<string | null>(null);
   const [showSavedHubs, setShowSavedHubs] = useState(false);
+  const [pendingSpaceInvite, setPendingSpaceInvite] = useState<{
+    token: string;
+    origin: string | null;
+  } | null>(null);
   const pair = async (uri: string) => {
     setPairingUri(uri);
   };
@@ -171,6 +178,22 @@ export default function LoginScreen({
     if (isPairingUri(raw)) {
       setLinkError(
         "This is an encrypted pairing code. Open the Offdesk app’s connection screen and choose Scan QR Code, or paste the pairing link there. It cannot sign in to this browser page.",
+      );
+      return;
+    }
+    const spaceInvite = parseSpaceInviteLink(raw);
+    if (spaceInvite) {
+      if (!spaceInvite.origin || spaceInvite.origin === window.location.origin) {
+        setPendingSpaceInvite({
+          token: spaceInvite.token,
+          origin: spaceInvite.origin ?? window.location.origin,
+        });
+        return;
+      }
+      setLinkError(
+        inMobileApp
+          ? `That invite link is for ${spaceInvite.origin}, not this Hub. Switch Hub, then paste it there.`
+          : `That invite link is for ${spaceInvite.origin}, not this Hub. Open it in the browser instead.`,
       );
       return;
     }
@@ -353,6 +376,19 @@ export default function LoginScreen({
       void pair(raw);
       return;
     }
+    const spaceInvite = parseSpaceInviteLink(raw);
+    if (spaceInvite) {
+      const origin = spaceInvite.origin || serverUrlInput.trim() || null;
+      if (!origin) {
+        setDesktopLinkError(
+          "请粘贴完整的 Space 邀请链接（包含 https://Hub域名/?space_invite=...）。",
+        );
+        return;
+      }
+      setDesktopLinkError(null);
+      setPendingSpaceInvite({ token: spaceInvite.token, origin });
+      return;
+    }
     let origin: string;
     try {
       origin = new URL(raw).origin;
@@ -423,6 +459,20 @@ export default function LoginScreen({
     setHubError(null);
     handleHubConnect();
   };
+
+  if (pendingSpaceInvite !== null) {
+    return (
+      <SpaceInviteAcceptCard
+        token={pendingSpaceInvite.token}
+        hubOrigin={pendingSpaceInvite.origin}
+        onCancel={() => setPendingSpaceInvite(null)}
+        onAccepted={(spaceId) => {
+          useOdkUiStore.getState().setActiveSpaceId(spaceId);
+          setPendingSpaceInvite(null);
+        }}
+      />
+    );
+  }
 
   if (pairingUri !== null || showSavedHubs) {
     return frame(
@@ -819,7 +869,7 @@ export default function LoginScreen({
                   htmlFor="desktop-link"
                   className="text-xs font-medium text-foreground"
                 >
-                  Hub sign-in link or pairing link
+                  Hub sign-in link, Space invite link, or pairing link
                 </label>
                 <Input
                   id="desktop-link"
@@ -832,7 +882,7 @@ export default function LoginScreen({
                   onKeyDown={(event) => {
                     if (event.key === "Enter") handleDesktopLink();
                   }}
-                  placeholder="Hub sign-in link or offdesk://pair?…"
+                  placeholder="https://hub…/?space_invite=… or offdesk://pair?…"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}

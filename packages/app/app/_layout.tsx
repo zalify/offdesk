@@ -13,6 +13,7 @@ import {
   Suspense,
   useEffect,
   useLayoutEffect,
+  useState,
   type ErrorInfo,
   type ReactNode,
 } from "react";
@@ -31,6 +32,8 @@ import { ThemeProvider } from "../lib/theme";
 import { I18nProvider } from "../lib/i18n";
 import HomeScreen from "./index";
 import LoginScreen from "./login";
+import { SpaceInviteAcceptCard } from "../components/SpaceInviteAcceptCard.web";
+import { useOdkUiStore } from "../lib/odkUiStore";
 
 const CloudWebShell = lazy(() =>
   import("../components/cloud/CloudWebShell.web").then((module) => ({
@@ -146,6 +149,10 @@ class AppErrorBoundary extends Component<
 
 function AuthGate() {
   const { isLoading, isAuthenticated } = useAuth();
+  const [spaceInviteToken, setSpaceInviteToken] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    return new URLSearchParams(window.location.search).get("space_invite")?.trim() || null;
+  });
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.pathname === "/auth") {
@@ -165,6 +172,26 @@ function AuthGate() {
 
   if (isLoading) {
     return <BootScreen step="signin" />;
+  }
+
+  if (spaceInviteToken) {
+    return (
+      <SpaceInviteAcceptCard
+        token={spaceInviteToken}
+        onCancel={() => {
+          if (typeof window !== "undefined") {
+            const url = new URL(window.location.href);
+            url.searchParams.delete("space_invite");
+            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+          }
+          setSpaceInviteToken(null);
+        }}
+        onAccepted={(spaceId) => {
+          useOdkUiStore.getState().setActiveSpaceId(spaceId);
+          setSpaceInviteToken(null);
+        }}
+      />
+    );
   }
 
   if (!isAuthenticated) {

@@ -52,6 +52,9 @@ export interface SpaceInfo {
   cloud_key?: string | null
   cloud_org_id?: string | null
   cloud_org_name?: string | null
+  role?: "owner" | "member" | string | null
+  owner_name?: string | null
+  member_count?: number | null
   sort_order: number
   created_at: number
   updated_at: number

@@ -35,6 +35,49 @@ struct TranscriptQuery {
     limit: Option<u32>,
 }
 
+/// Resolve effective machine-owner `user_id` for transcript access.
+/// Returns `(owner_user_id, is_owner)`: either the caller owns the machine, or
+/// `terminal_id` belongs to an active Bot in a Space the caller is a member of.
+async fn resolve_transcript_access(
+    state: &AppState,
+    caller_user_id: &str,
+    machine_id: &str,
+    terminal_id: &str,
+) -> Option<(String, bool)> {
+    if state
+        .manager
+        .user_can_access_machine(caller_user_id, machine_id)
+        .await
+    {
+        return Some((caller_user_id.to_string(), true));
+    }
+    let pool = state.db.clone();
+    let uid = caller_user_id.to_string();
+    let tid = terminal_id.to_string();
+    let mid = machine_id.to_string();
+    let access = tokio::task::spawn_blocking(move || {
+        let conn = pool.get().ok()?;
+        crate::db::space_members::resolve_terminal_access(&conn, &uid, &tid)
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()?;
+    if access.machine_id != mid && !access.machine_id.is_empty() {
+        return None;
+    }
+    if state
+        .manager
+        .user_can_access_machine(&access.owner_user_id, machine_id)
+        .await
+    {
+        Some((access.owner_user_id, access.is_owner))
+    } else {
+        None
+    }
+}
+
 /// Live structured conversation transcript for any terminal on a machine, read from
 /// the coding agent's session file (Claude Code, Codex, or Antigravity).
 /// Works even when no `agent_run` row exists or after `/resume`.
@@ -44,18 +87,16 @@ async fn get_terminal_transcript(
     Path((machine_id, terminal_id)): Path<(String, String)>,
     Query(query): Query<TranscriptQuery>,
 ) -> Result<Json<AgentConversation>, Response> {
-    if !state
-        .manager
-        .user_can_access_machine(&auth_user.user_id, &machine_id)
-        .await
-    {
+    let Some((owner_user_id, _)) =
+        resolve_transcript_access(&state, &auth_user.user_id, &machine_id, &terminal_id).await
+    else {
         return Err((StatusCode::NOT_FOUND, "Machine not found or offline").into_response());
-    }
+    };
 
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     match state
         .manager
-        .terminal_transcript(&auth_user.user_id, &machine_id, &terminal_id, query.after, limit)
+        .terminal_transcript(&owner_user_id, &machine_id, &terminal_id, query.after, limit)
         .await
     {
         Ok(conversation) => Ok(Json(conversation)),
@@ -137,19 +178,17 @@ async fn get_terminal_session_view(
     Path((machine_id, terminal_id)): Path<(String, String)>,
     Query(query): Query<TranscriptQuery>,
 ) -> Result<Json<SessionViewResponse>, Response> {
-    if !state
-        .manager
-        .user_can_access_machine(&auth_user.user_id, &machine_id)
-        .await
-    {
+    let Some((owner_user_id, is_owner)) =
+        resolve_transcript_access(&state, &auth_user.user_id, &machine_id, &terminal_id).await
+    else {
         return Err((StatusCode::NOT_FOUND, "Machine not found or offline").into_response());
-    }
+    };
 
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let conversation = match state
         .manager
         .terminal_transcript(
-            &auth_user.user_id,
+            &owner_user_id,
             &machine_id,
             &terminal_id,
             query.after,
@@ -177,7 +216,7 @@ async fn get_terminal_session_view(
         let pool = state.db.clone();
         let tid = terminal_id.clone();
         let mid = machine_id.clone();
-        let uid = auth_user.user_id.clone();
+        let uid = owner_user_id.clone();
         tokio::task::spawn_blocking(move || match pool.get() {
             Ok(conn) => {
                 let run = crate::db::agent_runs::latest_for_terminal(&conn, &tid)
@@ -197,7 +236,8 @@ async fn get_terminal_session_view(
 
     let activity = derive_session_activity(active_run.as_ref(), &conversation.messages);
     let revision_ms = chrono::Utc::now().timestamp_millis();
-    let can_rewind = auth_user.is_full()
+    let can_rewind = is_owner
+        && auth_user.is_full()
         && state
             .manager
             .machine_supports(&machine_id, offdesk_protocol::AGENT_REWIND_CAPABILITY)

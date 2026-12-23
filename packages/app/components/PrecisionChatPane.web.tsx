@@ -29,6 +29,7 @@ import type {
   LocalAgentTaskRecord,
 } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
+import { parseMessageSenderPrefix } from "@/lib/chatSenderAttribution";
 import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import {
   createDraftDatabase,
@@ -665,7 +666,9 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       );
     }
 
-    const { text: cleanText, paths } = extractAllAttachments(msg.text);
+    const { text: rawCleanText, paths } = extractAllAttachments(msg.text);
+    const { sender: senderName, body: cleanText } =
+      parseMessageSenderPrefix(rawCleanText);
     const userImageMedia = machineId
       ? paths
           .filter((p) => isImageAttachmentPath(p))
@@ -689,6 +692,17 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
     return (
       <div className="flex flex-col items-end gap-1">
+        {senderName ? (
+          <div
+            className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
+            data-testid="precision-user-sender-badge"
+          >
+            <span className="inline-flex size-4 items-center justify-center rounded-full bg-brand/15 text-[9.5px] font-semibold text-brand">
+              {senderName.slice(0, 1).toUpperCase()}
+            </span>
+            <span>{senderName}</span>
+          </div>
+        ) : null}
         {userImageMedia.length > 0 ? (
           <div className="mb-1 flex max-w-[min(82%,600px)] justify-end">
             <ChatFileMediaStrip
@@ -882,11 +896,25 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
   onProseClick,
 }: FallbackMessageRowProps) {
   if (msg.role === "user") {
+    const { sender: senderName, body: cleanBody } = parseMessageSenderPrefix(
+      msg.text,
+    );
     return (
       <div className="flex flex-col items-end gap-1">
+        {senderName ? (
+          <div
+            className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
+            data-testid="precision-user-sender-badge"
+          >
+            <span className="inline-flex size-4 items-center justify-center rounded-full bg-brand/15 text-[9.5px] font-semibold text-brand">
+              {senderName.slice(0, 1).toUpperCase()}
+            </span>
+            <span>{senderName}</span>
+          </div>
+        ) : null}
         <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
           <MarkdownBubble
-            text={msg.text}
+            text={cleanBody}
             knownDrafts={knownDraftRefs}
             onClick={onProseClick}
             className="!w-auto !leading-[1.55]"

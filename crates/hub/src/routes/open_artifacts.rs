@@ -197,18 +197,55 @@ async fn list_artifacts(
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = auth.user_id;
     let items = run_db(&state.db, move |conn| {
-        open_artifacts::list(
+        if let Some(ref sid) = q.space_id {
+            let owner_id = crate::db::space_members::effective_space_owner(conn, &user_id, Some(sid))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            return open_artifacts::list(
+                conn,
+                &owner_id,
+                &ListFilter {
+                    space_id: Some(sid.as_str()),
+                    artifact_type: q.artifact_type.as_deref(),
+                    terminal_id: q.terminal_id.as_deref(),
+                    bot_id: q.bot_id.as_deref(),
+                    include_archived: q.include_archived,
+                },
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        let mut out = open_artifacts::list(
             conn,
             &user_id,
             &ListFilter {
-                space_id: q.space_id.as_deref(),
+                space_id: None,
                 artifact_type: q.artifact_type.as_deref(),
                 terminal_id: q.terminal_id.as_deref(),
                 bot_id: q.bot_id.as_deref(),
                 include_archived: q.include_archived,
             },
         )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let joined = crate::db::space_members::list_joined_space_owners(conn, &user_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for (sid, owner_id) in joined {
+            if owner_id == user_id {
+                continue;
+            }
+            let extra = open_artifacts::list(
+                conn,
+                &owner_id,
+                &ListFilter {
+                    space_id: Some(sid.as_str()),
+                    artifact_type: q.artifact_type.as_deref(),
+                    terminal_id: q.terminal_id.as_deref(),
+                    bot_id: q.bot_id.as_deref(),
+                    include_archived: q.include_archived,
+                },
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            out.extend(extra);
+        }
+        Ok(out)
     })
     .await?;
     Ok(Json(json!({ "artifacts": items })))
@@ -251,9 +288,17 @@ async fn create_artifact(
                 Json(json!({ "error": "Database unavailable" })),
             )
         })?;
+        let effective_owner =
+            crate::db::space_members::effective_space_owner(&conn, &user_id, req.space_id.as_deref())
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e.to_string() })),
+                    )
+                })?;
         open_artifacts::create(
             &conn,
-            &user_id,
+            &effective_owner,
             &req.artifact_type,
             &req.title,
             req.space_id.as_deref(),
@@ -283,7 +328,15 @@ fn require_artifact_conn(
     user_id: &str,
     id: &str,
 ) -> Result<OpenArtifactRow, StatusCode> {
-    open_artifacts::get_for_user(conn, user_id, id)
+    let owner_id = crate::db::space_members::resolve_space_scoped_item_owner(
+        conn,
+        user_id,
+        "open_artifacts",
+        id,
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    open_artifacts::get_for_user(conn, &owner_id, id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)
 }
@@ -1128,12 +1181,7 @@ async fn serve_oa_index(
         let uid = uid.clone();
         let id_for_db = id.clone();
         let page_res = run_db(&st.hub.db, move |conn| {
-            let Some(row) = open_artifacts::get_for_user(conn, &uid, &id_for_db)
-                .ok()
-                .flatten()
-            else {
-                return Err(StatusCode::NOT_FOUND);
-            };
+            let row = require_artifact_conn(conn, &uid, &id_for_db)?;
             if row.artifact_type != "page" {
                 return Err(StatusCode::NOT_FOUND);
             }
@@ -1191,13 +1239,7 @@ async fn serve_oa_subpath(
         };
         let blob_id = blob_id.to_string();
         let res = run_db(&st.hub.db, move |conn| {
-            if open_artifacts::get_for_user(conn, &uid, &id)
-                .ok()
-                .flatten()
-                .is_none()
-            {
-                return Err(StatusCode::NOT_FOUND);
-            }
+            let _ = require_artifact_conn(conn, &uid, &id)?;
             match open_artifacts::get_blob(conn, &id, &blob_id) {
                 Ok(Some(blob)) => Ok(blob),
                 _ => Err(StatusCode::NOT_FOUND),
@@ -1232,13 +1274,7 @@ async fn serve_oa_subpath(
         };
         let norm_for_db = norm.clone();
         let res = run_db(&st.hub.db, move |conn| {
-            if open_artifacts::get_for_user(conn, &uid, &id)
-                .ok()
-                .flatten()
-                .is_none()
-            {
-                return Err(StatusCode::NOT_FOUND);
-            }
+            let _ = require_artifact_conn(conn, &uid, &id)?;
             match open_artifacts::read_file(conn, &id, &norm_for_db) {
                 Ok(Some((bytes, _))) => Ok(bytes),
                 _ => Err(StatusCode::NOT_FOUND),

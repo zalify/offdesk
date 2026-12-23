@@ -199,26 +199,78 @@ async fn list_todos(
 
     let user_id = auth_user.user_id;
     let rows = db_blocking(&state, move |conn| {
-        db::todos::list_todos(
+        if let Some(ref sid) = query.space_id {
+            let owner_id = db::space_members::effective_space_owner(conn, &user_id, Some(sid))
+                .map_err(db_err)?;
+            return db::todos::list_todos(
+                conn,
+                &owner_id,
+                &TodoListFilter {
+                    view: Some(view),
+                    today: &today,
+                    space_id: Some(sid.as_str()),
+                    include_unscoped: query.include_unscoped.unwrap_or(false),
+                    project_group: query.project.as_deref(),
+                    draft_id: query.draft_id.as_deref(),
+                    priority,
+                    min_priority,
+                    tags,
+                    untagged: query.untagged.unwrap_or(false),
+                    q: query.q.as_deref(),
+                    limit: query.limit,
+                    offset: query.offset,
+                },
+            )
+            .map_err(db_err);
+        }
+        let mut out = db::todos::list_todos(
             conn,
             &user_id,
             &TodoListFilter {
                 view: Some(view),
                 today: &today,
-                space_id: query.space_id.as_deref(),
+                space_id: None,
                 include_unscoped: query.include_unscoped.unwrap_or(false),
                 project_group: query.project.as_deref(),
                 draft_id: query.draft_id.as_deref(),
                 priority,
                 min_priority,
-                tags,
+                tags: tags.clone(),
                 untagged: query.untagged.unwrap_or(false),
                 q: query.q.as_deref(),
                 limit: query.limit,
                 offset: query.offset,
             },
         )
-        .map_err(db_err)
+        .map_err(db_err)?;
+        let joined = db::space_members::list_joined_space_owners(conn, &user_id).map_err(db_err)?;
+        for (sid, owner_id) in joined {
+            if owner_id == user_id {
+                continue;
+            }
+            let extra = db::todos::list_todos(
+                conn,
+                &owner_id,
+                &TodoListFilter {
+                    view: Some(view),
+                    today: &today,
+                    space_id: Some(sid.as_str()),
+                    include_unscoped: false,
+                    project_group: query.project.as_deref(),
+                    draft_id: query.draft_id.as_deref(),
+                    priority,
+                    min_priority,
+                    tags: tags.clone(),
+                    untagged: query.untagged.unwrap_or(false),
+                    q: query.q.as_deref(),
+                    limit: query.limit,
+                    offset: query.offset,
+                },
+            )
+            .map_err(db_err)?;
+            out.extend(extra);
+        }
+        Ok(out)
     })
     .await?;
     Ok(Json(rows))
@@ -232,9 +284,11 @@ async fn todo_counts(
     let today = parse_today(query.today.as_deref())?;
     let user_id = auth_user.user_id;
     let out = db_blocking(&state, move |conn| {
+        let owner_id = db::space_members::effective_space_owner(conn, &user_id, query.space_id.as_deref())
+            .map_err(db_err)?;
         db::todos::counts(
             conn,
-            &user_id,
+            &owner_id,
             &today,
             query.space_id.as_deref(),
             query.include_unscoped.unwrap_or(false),
@@ -254,10 +308,13 @@ async fn create_todo(
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let priority = db::todos::validate_priority(req.priority).map_err(bad_req)?;
     let user_id = auth_user.user_id.clone();
-    let todo = db_blocking(&state, move |conn| {
-        db::todos::create_todo(
+    let (todo, effective_owner) = db_blocking(&state, move |conn| {
+        let requested_space = req.space_id.as_ref().and_then(|v| v.as_deref());
+        let owner_id = db::space_members::effective_space_owner(conn, &user_id, requested_space)
+            .map_err(db_err)?;
+        let todo = db::todos::create_todo(
             conn,
-            &user_id,
+            &owner_id,
             NewTodo {
                 title: &req.title,
                 notes: &req.notes,
@@ -273,12 +330,13 @@ async fn create_todo(
         .map_err(|e| match e {
             TodoWriteError::BadRequest(msg) => bad_req(msg),
             TodoWriteError::Db(err) => db_err(err),
-        })
+        })?;
+        Ok((todo, owner_id))
     })
     .await?;
     state
         .manager
-        .publish_todo_created(&auth_user.user_id, todo.clone());
+        .publish_todo_created(&effective_owner, todo.clone());
     Ok(Json(todo))
 }
 
@@ -289,7 +347,11 @@ async fn get_todo(
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let user_id = auth_user.user_id;
     let todo = db_blocking(&state, move |conn| {
-        db::todos::get_todo(conn, &user_id, &todo_id)
+        let owner_id =
+            db::space_members::resolve_space_scoped_item_owner(conn, &user_id, "todos", &todo_id)
+                .map_err(db_err)?
+                .ok_or_else(not_found)?;
+        db::todos::get_todo(conn, &owner_id, &todo_id)
             .map_err(db_err)?
             .ok_or_else(not_found)
     })
@@ -305,9 +367,13 @@ async fn update_todo(
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let user_id = auth_user.user_id.clone();
     let updated = db_blocking(&state, move |conn| {
+        let owner_id =
+            db::space_members::resolve_space_scoped_item_owner(conn, &user_id, "todos", &todo_id)
+                .map_err(db_err)?
+                .ok_or_else(not_found)?;
         db::todos::update_todo(
             conn,
-            &user_id,
+            &owner_id,
             &todo_id,
             TodoPatch {
                 title: req.title.as_deref(),

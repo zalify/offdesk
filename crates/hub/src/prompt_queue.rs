@@ -133,6 +133,42 @@ impl MachineManager {
             })
     }
 
+    /// Resolve effective `(owner_user_id, is_owner, space_id)` for a prompt operation.
+    /// Allows both the terminal's owner and any Space Member of the terminal's Bot Space.
+    pub(crate) fn resolve_prompt_space_access(
+        &self,
+        caller_user_id: &str,
+        terminal_id: &str,
+    ) -> (String, bool, Option<String>) {
+        if let Ok(conn) = self.db.get() {
+            if let Ok(Some(access)) =
+                crate::db::space_members::resolve_terminal_access(&conn, caller_user_id, terminal_id)
+            {
+                return (access.owner_user_id, access.is_owner, access.space_id);
+            }
+        }
+        (caller_user_id.to_string(), true, None)
+    }
+
+    fn attribute_prompt_body(
+        &self,
+        caller_user_id: &str,
+        space_id: Option<&str>,
+        is_owner: bool,
+        body: &str,
+    ) -> String {
+        let Ok(conn) = self.db.get() else {
+            return body.to_string();
+        };
+        crate::db::space_members::format_shared_space_message(
+            &conn,
+            caller_user_id,
+            space_id,
+            is_owner,
+            body,
+        )
+    }
+
     /// Enqueue a prompt onto a terminal (or sleeping Bot) and wake the Bot if it is
     /// currently hibernated or previously failed to wake.
     pub async fn enqueue_terminal_prompt(
@@ -150,8 +186,13 @@ impl MachineManager {
                 "The message is longer than 20,000 characters: send it as a file",
             ));
         }
+        let (owner_user_id, is_owner, space_id) =
+            self.resolve_prompt_space_access(user_id, terminal_id);
+        let formatted_body =
+            self.attribute_prompt_body(user_id, space_id.as_deref(), is_owner, trimmed);
+        let owner = owner_user_id.as_str();
         let target = self
-            .find_user_prompt_target(user_id, terminal_id)
+            .find_user_prompt_target(owner, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
 
@@ -162,7 +203,7 @@ impl MachineManager {
             ..
         } = target
         {
-            if !self.user_can_access_machine(user_id, &machine_id).await {
+            if !self.user_can_access_machine(owner, &machine_id).await {
                 return Err(AnswerError::Unavailable("The machine is offline"));
             }
             if matches!(
@@ -190,15 +231,15 @@ impl MachineManager {
 
         let snapshot = {
             let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-            db_queue::enqueue(&conn, user_id, &machine_id, terminal_id, trimmed)
+            db_queue::enqueue(&conn, owner, &machine_id, terminal_id, &formatted_body)
                 .map_err(|_| AnswerError::Internal)?;
             if matches!(target, PromptTarget::SleepingBot { .. }) {
-                let _ = db_queue::set_paused(&conn, user_id, terminal_id, false, None);
+                let _ = db_queue::set_paused(&conn, owner, terminal_id, false, None);
             }
-            db_queue::get_snapshot(&conn, user_id, terminal_id)
+            db_queue::get_snapshot(&conn, owner, terminal_id)
                 .map_err(|_| AnswerError::Internal)?
         };
-        self.broadcast_prompt_queue(user_id, terminal_id);
+        self.broadcast_prompt_queue(owner, terminal_id);
 
         if let PromptTarget::SleepingBot { ref bot_id, .. } = target {
             let latest_state = self
@@ -209,10 +250,10 @@ impl MachineManager {
                 .map(|b| b.sleep_state);
             match latest_state {
                 Some(BotSleepState::Active) => {
-                    self.try_dispatch_next_queued_prompt(user_id, &machine_id, terminal_id)
+                    self.try_dispatch_next_queued_prompt(owner, &machine_id, terminal_id)
                         .await;
                     let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-                    return db_queue::get_snapshot(&conn, user_id, terminal_id)
+                    return db_queue::get_snapshot(&conn, owner, terminal_id)
                         .map_err(|_| AnswerError::Internal);
                 }
                 Some(BotSleepState::Hibernated | BotSleepState::WakeFailed) => {
@@ -226,10 +267,13 @@ impl MachineManager {
     }
 
     pub fn broadcast_prompt_queue(&self, user_id: &str, terminal_id: &str) {
-        let Ok(conn) = self.db.get() else {
-            return;
+        let snapshot = {
+            let Ok(conn) = self.db.get() else {
+                return;
+            };
+            db_queue::get_snapshot(&conn, user_id, terminal_id).ok()
         };
-        if let Ok(snapshot) = db_queue::get_snapshot(&conn, user_id, terminal_id) {
+        if let Some(snapshot) = snapshot {
             self.send_event(
                 Some(user_id.to_string()),
                 BrowserEvent::TerminalQueueUpdated(snapshot),
@@ -245,22 +289,27 @@ impl MachineManager {
         terminal_id: &str,
         reason: &str,
     ) {
-        let Ok(conn) = self.db.get() else {
-            return;
-        };
-        let Ok(items) = db_queue::list_queued(&conn, user_id, terminal_id) else {
-            return;
-        };
-        if items.is_empty() {
-            return;
-        }
-        if db_queue::set_paused(&conn, user_id, terminal_id, true, Some(reason)).is_ok() {
-            if let Ok(snapshot) = db_queue::get_snapshot(&conn, user_id, terminal_id) {
-                self.send_event(
-                    Some(user_id.to_string()),
-                    BrowserEvent::TerminalQueueUpdated(snapshot),
-                );
+        let snapshot = {
+            let Ok(conn) = self.db.get() else {
+                return;
+            };
+            let Ok(items) = db_queue::list_queued(&conn, user_id, terminal_id) else {
+                return;
+            };
+            if items.is_empty() {
+                return;
             }
+            if db_queue::set_paused(&conn, user_id, terminal_id, true, Some(reason)).is_ok() {
+                db_queue::get_snapshot(&conn, user_id, terminal_id).ok()
+            } else {
+                None
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            self.send_event(
+                Some(user_id.to_string()),
+                BrowserEvent::TerminalQueueUpdated(snapshot),
+            );
         }
     }
 
@@ -356,21 +405,28 @@ impl MachineManager {
                 "The message is longer than 20,000 characters: send it as a file",
             ));
         }
+        let (owner_user_id, is_owner, space_id) =
+            self.resolve_prompt_space_access(user_id, terminal_id);
+        let formatted_body =
+            self.attribute_prompt_body(user_id, space_id.as_deref(), is_owner, body.trim());
+        let owner = owner_user_id.as_str();
         let target = self
-            .find_user_prompt_target(user_id, terminal_id)
+            .find_user_prompt_target(owner, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
         let device = device_id.filter(|d| !d.is_empty());
 
         let live_machine_id = match target {
             PromptTarget::Live { machine_id } => {
-                if !self.user_can_access_machine(user_id, &machine_id).await {
+                if !self.user_can_access_machine(owner, &machine_id).await {
                     return Err(AnswerError::Unavailable("The machine is offline"));
                 }
-                if !control_action_allowed(
-                    self.get_controller(user_id, &machine_id).as_deref(),
-                    device,
-                ) {
+                if is_owner
+                    && !control_action_allowed(
+                        self.get_controller(owner, &machine_id).as_deref(),
+                        device,
+                    )
+                {
                     return Err(AnswerError::Conflict("Take control of the machine first"));
                 }
                 machine_id
@@ -380,13 +436,15 @@ impl MachineManager {
                 machine_id,
                 sleep_state,
             } => {
-                if !self.user_can_access_machine(user_id, &machine_id).await {
+                if !self.user_can_access_machine(owner, &machine_id).await {
                     return Err(AnswerError::Unavailable("The machine is offline"));
                 }
-                if !control_action_allowed(
-                    self.get_controller(user_id, &machine_id).as_deref(),
-                    device,
-                ) {
+                if is_owner
+                    && !control_action_allowed(
+                        self.get_controller(owner, &machine_id).as_deref(),
+                        device,
+                    )
+                {
                     return Err(AnswerError::Conflict("Take control of the machine first"));
                 }
 
@@ -421,13 +479,13 @@ impl MachineManager {
                 } else {
                     let snapshot = {
                         let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-                        db_queue::enqueue(&conn, user_id, &machine_id, terminal_id, body.trim())
+                        db_queue::enqueue(&conn, owner, &machine_id, terminal_id, &formatted_body)
                             .map_err(|_| AnswerError::Internal)?;
-                        let _ = db_queue::set_paused(&conn, user_id, terminal_id, false, None);
-                        db_queue::get_snapshot(&conn, user_id, terminal_id)
+                        let _ = db_queue::set_paused(&conn, owner, terminal_id, false, None);
+                        db_queue::get_snapshot(&conn, owner, terminal_id)
                             .map_err(|_| AnswerError::Internal)?
                     };
-                    self.broadcast_prompt_queue(user_id, terminal_id);
+                    self.broadcast_prompt_queue(owner, terminal_id);
 
                     // Guard against races where the Bot finished waking or hibernating concurrently.
                     let latest_state = self
@@ -438,10 +496,10 @@ impl MachineManager {
                         .map(|b| b.sleep_state);
                     match latest_state {
                         Some(BotSleepState::Active) => {
-                            self.try_dispatch_next_queued_prompt(user_id, &machine_id, terminal_id)
+                            self.try_dispatch_next_queued_prompt(owner, &machine_id, terminal_id)
                                 .await;
                             let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-                            return db_queue::get_snapshot(&conn, user_id, terminal_id)
+                            return db_queue::get_snapshot(&conn, owner, terminal_id)
                                 .map_err(|_| AnswerError::Internal);
                         }
                         Some(BotSleepState::Hibernated | BotSleepState::WakeFailed) => {
@@ -455,7 +513,7 @@ impl MachineManager {
         };
 
         let keys = self
-            .prompt_keys_for(&live_machine_id, body)
+            .prompt_keys_for(&live_machine_id, &formatted_body)
             .await
             .ok_or(AnswerError::BadRequest("Prompt body cannot be empty"))?;
         self.send_to_machine(
@@ -469,7 +527,7 @@ impl MachineManager {
         .map_err(|_| AnswerError::Unavailable("The machine is offline"))?;
 
         let conn = self.db.get().map_err(|_| AnswerError::Internal)?;
-        db_queue::get_snapshot(&conn, user_id, terminal_id).map_err(|_| AnswerError::Internal)
+        db_queue::get_snapshot(&conn, owner, terminal_id).map_err(|_| AnswerError::Internal)
     }
 
     /// Inject structured TUI keys (e.g. `ask_question` arrows/space/Enter) directly into a
@@ -485,15 +543,20 @@ impl MachineManager {
         if !offdesk_protocol::validate_agent_keys(&keys) {
             return Err(AnswerError::BadRequest("Invalid key sequence"));
         }
+        let (owner_user_id, is_owner, _) =
+            self.resolve_prompt_space_access(user_id, terminal_id);
+        let owner = owner_user_id.as_str();
         let terminal = self
-            .find_user_terminal(user_id, terminal_id)
+            .find_user_terminal(owner, terminal_id)
             .await
             .ok_or(AnswerError::NotFound)?;
         let device = device_id.filter(|d| !d.is_empty());
-        if !control_action_allowed(
-            self.get_controller(user_id, &terminal.machine_id).as_deref(),
-            device,
-        ) {
+        if is_owner
+            && !control_action_allowed(
+                self.get_controller(owner, &terminal.machine_id).as_deref(),
+                device,
+            )
+        {
             return Err(AnswerError::Conflict("Take control of the machine first"));
         }
         let needs_tui_caps = keys.len() > 8

@@ -4715,11 +4715,10 @@ impl MachineManager {
             .db
             .get()
             .ok()
-            .and_then(|conn| crate::db::spaces::list_spaces(&conn, user_id).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(crate::routes::spaces::space_info)
-            .collect();
+            .and_then(|conn| {
+                crate::routes::spaces::list_accessible_spaces_for_user(&conn, user_id).ok()
+            })
+            .unwrap_or_default();
         let workspace_layouts: Vec<WorkspaceLayoutInfo> = self
             .db
             .get()
@@ -4783,6 +4782,68 @@ impl MachineManager {
         // Registered machines with no live connection and no persisted
         // terminals still belong in HOSTS so the user can forget them.
         append_missing_db_machines(&self.db, user_id, &mut all_machines);
+
+        // Space Members see ONLY the specific live/persisted terminals that belong
+        // to active Bots in Spaces they joined — never any other terminal on the
+        // Owner's machine.
+        let shared_bot_terminals: Vec<(String, String, String)> = self
+            .db
+            .get()
+            .ok()
+            .and_then(|conn| {
+                crate::db::space_members::list_shared_bot_terminals_for_user(&conn, user_id).ok()
+            })
+            .unwrap_or_default();
+        if !shared_bot_terminals.is_empty() {
+            let mut existing_terminal_ids: HashSet<String> =
+                all_terminals.iter().map(|t| t.id.clone()).collect();
+            let mut existing_machine_ids: HashSet<String> =
+                all_machines.iter().map(|m| m.id.clone()).collect();
+            let shared_term_set: HashSet<String> = shared_bot_terminals
+                .iter()
+                .map(|(tid, _, _)| tid.clone())
+                .collect();
+            let mut needed_machine_ids: HashSet<String> = HashSet::new();
+
+            for conn in machines.values() {
+                for term in conn.terminals.values() {
+                    if shared_term_set.contains(&term.id)
+                        && existing_terminal_ids.insert(term.id.clone())
+                    {
+                        all_terminals.push(term.clone());
+                        needed_machine_ids.insert(conn.info.id.clone());
+                    }
+                }
+            }
+            for (machine_id, terminals) in &persisted_snapshot {
+                for term in terminals {
+                    if shared_term_set.contains(&term.id)
+                        && existing_terminal_ids.insert(term.id.clone())
+                    {
+                        all_terminals.push(term.clone());
+                        needed_machine_ids.insert(machine_id.clone());
+                    }
+                }
+            }
+            for mid in needed_machine_ids {
+                if !existing_machine_ids.insert(mid.clone()) {
+                    continue;
+                }
+                if let Some(conn) = machines.get(&mid) {
+                    all_machines.push(conn.info.clone());
+                } else if let Ok(conn) = self.db.get() {
+                    if let Ok(Some(row)) = crate::db::machines::find_machine_by_id(&conn, &mid) {
+                        all_machines.push(MachineInfo {
+                            id: row.id,
+                            name: row.name,
+                            os: row.os.unwrap_or_default(),
+                            home_dir: row.home_dir.unwrap_or_default(),
+                            production: row.production,
+                        });
+                    }
+                }
+            }
+        }
 
         let last_focused_terminal_id = self
             .db
@@ -4887,13 +4948,104 @@ impl MachineManager {
         ) {
             self.agent_browser_changes.send_modify(|n| *n += 1);
         }
+        let fanout_members: Vec<String> = match target_user_id.as_deref() {
+            Some(owner_uid) => Self::shared_space_event_recipients(&self.db, owner_uid, &event),
+            None => Vec::new(),
+        };
         publish_browser_event(
             &self.event_tx,
             &self.event_history,
             &self.next_event_seq,
             target_user_id,
-            event,
+            event.clone(),
         );
+        for member_uid in fanout_members {
+            publish_browser_event(
+                &self.event_tx,
+                &self.event_history,
+                &self.next_event_seq,
+                Some(member_uid),
+                event.clone(),
+            );
+        }
+    }
+
+    fn shared_space_event_recipients(
+        db: &crate::db::DbPool,
+        owner_uid: &str,
+        event: &BrowserEvent,
+    ) -> Vec<String> {
+        let Some(conn) = db.try_get() else {
+            return Vec::new();
+        };
+        let raw = match event {
+            BrowserEvent::AgentTranscriptDelta { terminal_id, .. }
+            | BrowserEvent::BotAskUpdated { terminal_id, .. }
+            | BrowserEvent::BotSleepStateChanged { terminal_id, .. }
+            | BrowserEvent::TerminalDestroyed { terminal_id, .. }
+            | BrowserEvent::TerminalReachableChanged { terminal_id, .. } => {
+                crate::db::space_members::list_member_user_ids_for_terminal(&conn, terminal_id)
+                    .unwrap_or_default()
+            }
+            BrowserEvent::TerminalUpdated { terminal }
+            | BrowserEvent::TerminalResized { terminal } => {
+                crate::db::space_members::list_member_user_ids_for_terminal(&conn, &terminal.id)
+                    .unwrap_or_default()
+            }
+            BrowserEvent::TerminalQueueUpdated(snapshot) => {
+                crate::db::space_members::list_member_user_ids_for_terminal(
+                    &conn,
+                    &snapshot.terminal_id,
+                )
+                .unwrap_or_default()
+            }
+            BrowserEvent::AgentRunUpdated { run } => run
+                .terminal_id
+                .as_deref()
+                .and_then(|tid| {
+                    crate::db::space_members::list_member_user_ids_for_terminal(&conn, tid).ok()
+                })
+                .unwrap_or_default(),
+            BrowserEvent::TerminalBotsChanged { bot_id, .. } => {
+                crate::db::terminal_bots::find_bot_by_id(&conn, bot_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| b.space_id)
+                    .and_then(|sid| {
+                        crate::db::space_members::list_space_member_user_ids(&conn, &sid).ok()
+                    })
+                    .unwrap_or_default()
+            }
+            BrowserEvent::DraftCreated { draft, .. } | BrowserEvent::DraftUpdated { draft, .. } => {
+                draft
+                    .space_id
+                    .as_deref()
+                    .and_then(|sid| {
+                        crate::db::space_members::list_space_member_user_ids(&conn, sid).ok()
+                    })
+                    .unwrap_or_default()
+            }
+            BrowserEvent::TodoCreated { todo } | BrowserEvent::TodoUpdated { todo } => todo
+                .space_id
+                .as_deref()
+                .and_then(|sid| {
+                    crate::db::space_members::list_space_member_user_ids(&conn, sid).ok()
+                })
+                .unwrap_or_default(),
+            BrowserEvent::SpaceUpdated { space } => {
+                crate::db::space_members::list_space_member_user_ids(&conn, &space.id)
+                    .unwrap_or_default()
+            }
+            BrowserEvent::SpaceDeleted { space_id } => {
+                crate::db::space_members::list_space_member_user_ids(&conn, space_id)
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        raw.into_iter()
+            .filter(|uid| uid != owner_uid && seen.insert(uid.clone()))
+            .collect()
     }
 
     /// Flush the current event sequence to the database

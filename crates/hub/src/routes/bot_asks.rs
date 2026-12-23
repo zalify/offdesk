@@ -126,14 +126,29 @@ async fn list_asks(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        bot_asks::list_asks(
-            conn,
-            &user_id,
-            scope,
-            status,
-            query.limit.unwrap_or(100).clamp(1, 500),
-        )
-        .map_err(bot_err)
+        let limit = query.limit.unwrap_or(100).clamp(1, 500);
+        if let SpaceScope::Space(sid) = scope {
+            let owner_id =
+                crate::db::space_members::effective_space_owner(conn, &user_id, Some(sid))
+                    .map_err(db_err)?;
+            return bot_asks::list_asks(conn, &owner_id, scope, status, limit).map_err(bot_err);
+        }
+        let mut out = bot_asks::list_asks(conn, &user_id, scope, status, limit).map_err(bot_err)?;
+        if matches!(scope, SpaceScope::All) {
+            let joined = crate::db::space_members::list_joined_space_owners(conn, &user_id)
+                .map_err(db_err)?;
+            for (sid, owner_id) in joined {
+                if owner_id == user_id {
+                    continue;
+                }
+                if let Ok(extra) =
+                    bot_asks::list_asks(conn, &owner_id, SpaceScope::Space(&sid), status, limit)
+                {
+                    out.extend(extra);
+                }
+            }
+        }
+        Ok(out)
     })
     .await?;
     Ok(Json(asks))
@@ -146,7 +161,10 @@ async fn get_ask(
 ) -> Result<Json<BotAskRow>, ApiErr> {
     let user_id = auth_user.user_id;
     let ask = db_blocking(&state, move |conn| {
-        bot_asks::find_ask(conn, &user_id, &id)
+        let owner_id = crate::db::space_members::resolve_bot_ask_owner(conn, &user_id, &id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "ask not found"))?;
+        bot_asks::find_ask(conn, &owner_id, &id)
             .map_err(db_err)?
             .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "ask not found"))
     })
@@ -204,12 +222,17 @@ async fn answer_ask(
     Json(body): Json<AnswerBody>,
 ) -> Result<Json<BotAskRow>, ApiErr> {
     let user_id = auth_user.user_id.clone();
-    let actor = db_blocking(&state, move |conn| {
-        actor_from_headers(conn, &user_id, &headers)
+    let ask_id = id.clone();
+    let (actor, owner_id) = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let owner_id = crate::db::space_members::resolve_bot_ask_owner(conn, &user_id, &ask_id)
+            .map_err(db_err)?
+            .unwrap_or_else(|| user_id.clone());
+        Ok((actor, owner_id))
     })
     .await?;
     let input = AnswerInput { option_id: body.option_id.as_deref(), text: body.text.as_deref() };
-    let ask = close_as_owner(&state, &auth_user.user_id, &actor, &id, false, &input, body.device_id.as_deref()).await?;
+    let ask = close_as_owner(&state, &owner_id, &actor, &id, false, &input, body.device_id.as_deref()).await?;
     Ok(Json(ask))
 }
 
@@ -221,13 +244,18 @@ async fn skip_ask(
     body: axum::body::Bytes,
 ) -> Result<Json<BotAskRow>, ApiErr> {
     let user_id = auth_user.user_id.clone();
-    let actor = db_blocking(&state, move |conn| {
-        actor_from_headers(conn, &user_id, &headers)
+    let ask_id = id.clone();
+    let (actor, owner_id) = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let owner_id = crate::db::space_members::resolve_bot_ask_owner(conn, &user_id, &ask_id)
+            .map_err(db_err)?
+            .unwrap_or_else(|| user_id.clone());
+        Ok((actor, owner_id))
     })
     .await?;
     // The body is optional (`{"device_id": ...}`); a missing or unreadable one is fine
     let device = serde_json::from_slice::<AnswerBody>(&body).ok().and_then(|b| b.device_id);
-    let ask = close_as_owner(&state, &auth_user.user_id, &actor, &id, true, &AnswerInput::default(), device.as_deref()).await?;
+    let ask = close_as_owner(&state, &owner_id, &actor, &id, true, &AnswerInput::default(), device.as_deref()).await?;
     Ok(Json(ask))
 }
 

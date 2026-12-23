@@ -152,6 +152,8 @@ export interface PrecisionWorkbenchProps {
   onSelectSpace?: (spaceId: string) => void;
   /** Create a new Hub Space. */
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
+  onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
+  hideStageTerminal?: boolean;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
@@ -372,6 +374,8 @@ export function PrecisionWorkbench({
   activeSpaceId = ORG_OVERVIEW_SCOPE_ID,
   onSelectSpace,
   onCreateSpace,
+  onOpenSpaceMembers,
+  hideStageTerminal = false,
   onMoveAgentToSpace,
   onPromoteSpaceToCloud,
   onUpdateSpace,
@@ -1468,6 +1472,8 @@ export function PrecisionWorkbench({
         activeSpaceId={activeSpaceId}
         onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
         onCreateSpace={onCreateSpace}
+        onOpenSpaceMembers={onOpenSpaceMembers}
+        hideStageTerminal={hideStageTerminal}
         onMoveAgentToSpace={onMoveAgentToSpace}
         cloudSignedIn={cloudSignedIn}
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}
