@@ -1,0 +1,449 @@
+import { useEffect, useRef, useState } from "react";
+import { claimSamePagePops } from "./samePagePops";
+import type { PrecisionPrimaryView } from "@/components/PrecisionDesktopShell.web";
+
+export const EXIT_CONFIRM_WINDOW_MS = 2_000;
+const MAX_NAV_HISTORY = 8;
+const GUARD_STATE_KEY = "__odkMobileBackGuard";
+
+export type MobileShellModalKind =
+  | "edit_org"
+  | "edit_space"
+  | "delete_confirm"
+  | "thread_action"
+  | "drawer_space_switcher";
+
+export interface MobileBackSnapshot {
+  openShellModal: MobileShellModalKind | null;
+  hasOpenChildOverlay: boolean;
+  hasSubViewHandler: boolean;
+  drawerOpen: boolean;
+  stageOpen: boolean;
+  activeNav: PrecisionPrimaryView;
+  botChatOpen: boolean;
+  agentWorkspaceOpen: boolean;
+  navHistory: readonly PrecisionPrimaryView[];
+  homeNav?: PrecisionPrimaryView;
+  lastRootBackAtMs: number | null;
+  nowMs: number;
+}
+
+export type MobileBackAction =
+  | { type: "close_shell_modal"; modal: MobileShellModalKind }
+  | { type: "close_child_overlay" }
+  | { type: "run_subview_handler" }
+  | { type: "close_drawer" }
+  | { type: "close_stage" }
+  | { type: "exit_bot_chat" }
+  | { type: "pop_nav_history"; targetNav: PrecisionPrimaryView }
+  | { type: "go_home_nav"; targetNav: PrecisionPrimaryView }
+  | { type: "warn_exit" }
+  | { type: "allow_exit" };
+
+/**
+ * Pure deterministic priority resolver for Android/mobile Back button & edge-swipe gestures.
+ * Peels the topmost visual layer first:
+ *   shell modal -> child overlay (dialog/menu/sheet) -> registered sub-view (artifact/doc canvas)
+ *   -> left drawer -> stage sheet/split -> bot chat/workspace -> tab history -> home tab
+ *   -> 2-second double-back exit confirmation.
+ */
+export function decideMobileBackAction(
+  state: MobileBackSnapshot,
+): MobileBackAction {
+  if (state.openShellModal) {
+    return { type: "close_shell_modal", modal: state.openShellModal };
+  }
+  if (state.hasOpenChildOverlay) {
+    return { type: "close_child_overlay" };
+  }
+  if (state.hasSubViewHandler) {
+    return { type: "run_subview_handler" };
+  }
+  if (state.drawerOpen) {
+    return { type: "close_drawer" };
+  }
+  if (state.stageOpen) {
+    return { type: "close_stage" };
+  }
+  if (
+    state.activeNav === "bots" &&
+    (state.botChatOpen || state.agentWorkspaceOpen)
+  ) {
+    return { type: "exit_bot_chat" };
+  }
+  if (state.navHistory.length > 0) {
+    const targetNav = state.navHistory[state.navHistory.length - 1];
+    if (targetNav && targetNav !== state.activeNav) {
+      return { type: "pop_nav_history", targetNav };
+    }
+  }
+  const homeNav = state.homeNav ?? "chat";
+  if (state.activeNav !== homeNav) {
+    return { type: "go_home_nav", targetNav: homeNav };
+  }
+  if (
+    state.lastRootBackAtMs !== null &&
+    state.nowMs - state.lastRootBackAtMs <= EXIT_CONFIRM_WINDOW_MS
+  ) {
+    return { type: "allow_exit" };
+  }
+  return { type: "warn_exit" };
+}
+
+/** Record a tab transition into the bounded, deduplicated back stack. */
+export function recordNavHistoryTransition(
+  history: readonly PrecisionPrimaryView[],
+  fromNav: PrecisionPrimaryView,
+  toNav: PrecisionPrimaryView,
+): PrecisionPrimaryView[] {
+  if (fromNav === toNav) return [...history];
+  const filtered = history.filter((nav) => nav !== fromNav && nav !== toNav);
+  filtered.push(fromNav);
+  if (filtered.length > MAX_NAV_HISTORY) {
+    return filtered.slice(filtered.length - MAX_NAV_HISTORY);
+  }
+  return filtered;
+}
+
+// ── Composable LIFO sub-view back handler stack ─────────────────────────────
+// Lets nested mobile views (expanded artifact preview, doc canvas/reader, etc.)
+// participate in Android Back without prop-drilling through the shell.
+
+interface BackHandlerEntry {
+  id: number;
+  fn: () => void;
+}
+
+let nextHandlerId = 1;
+const subViewBackStack: BackHandlerEntry[] = [];
+const subViewStackListeners = new Set<() => void>();
+
+function notifySubViewStackChanged(): void {
+  for (const listener of subViewStackListeners) {
+    listener();
+  }
+}
+
+export function registerMobileBackHandler(fn: () => void): () => void {
+  const entry: BackHandlerEntry = { id: nextHandlerId++, fn };
+  subViewBackStack.push(entry);
+  notifySubViewStackChanged();
+  return () => {
+    const idx = subViewBackStack.findIndex((item) => item.id === entry.id);
+    if (idx !== -1) {
+      subViewBackStack.splice(idx, 1);
+      notifySubViewStackChanged();
+    }
+  };
+}
+
+export function hasRegisteredMobileBackHandler(): boolean {
+  return subViewBackStack.length > 0;
+}
+
+export function invokeTopMobileBackHandler(): boolean {
+  const top = subViewBackStack[subViewBackStack.length - 1];
+  if (!top) return false;
+  top.fn();
+  return true;
+}
+
+/**
+ * Register a Back-button handler while `active` is true (LIFO order).
+ * Safe to call on Desktop too — only triggered when `useMobileBackNavigation` is mounted.
+ */
+export function useMobileBackHandler(active: boolean, onBack: () => void): void {
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+
+  useEffect(() => {
+    if (!active) return;
+    return registerMobileBackHandler(() => onBackRef.current());
+  }, [active]);
+}
+
+// ── Child DOM overlay detection ─────────────────────────────────────────────
+
+const SHELL_MANAGED_OVERLAY_TESTIDS = new Set([
+  "precision-mobile-drawer",
+  "precision-mobile-stage-sheet",
+  "precision-mobile-thread-actions-sheet",
+]);
+
+/**
+ * Detect whether a child modal/dialog/popover/menu/sheet (e.g. ZoomModal, NewChatDialog,
+ * ConnectionDialog, EditAgentDialog, dropdown menus) is currently mounted in the DOM.
+ */
+export function hasOpenChildOverlayInDom(
+  doc: Document | null = typeof document !== "undefined" ? document : null,
+): boolean {
+  if (!doc) return false;
+  const nodes = doc.querySelectorAll<HTMLElement>(
+    '[data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="sheet-popup"], [data-slot="popover-popup"], [data-slot="menu-popup"], [role="dialog"]',
+  );
+  for (const el of nodes) {
+    const testId = el.getAttribute("data-testid") ?? "";
+    if (SHELL_MANAGED_OVERLAY_TESTIDS.has(testId)) continue;
+    if (el.getAttribute("aria-hidden") === "true") continue;
+    if (el.getAttribute("data-closed") !== null) continue;
+    return true;
+  }
+  return false;
+}
+
+function dismissTopChildOverlay(): void {
+  if (typeof document === "undefined") return;
+  const active = document.activeElement as HTMLElement | null;
+  const target = active && active !== document.body ? active : document;
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+}
+
+function hasBackGuardState(): boolean {
+  if (typeof window === "undefined") return false;
+  const current = window.history.state;
+  return Boolean(
+    current &&
+      typeof current === "object" &&
+      (current as Record<string, unknown>)[GUARD_STATE_KEY],
+  );
+}
+
+function pushBackGuard(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (hasBackGuardState()) return;
+    const current = window.history.state;
+    const url =
+      window.location.pathname + window.location.search + window.location.hash;
+    window.history.pushState(
+      { ...(typeof current === "object" && current ? current : null), [GUARD_STATE_KEY]: true },
+      "",
+      url,
+    );
+  } catch {
+    // Ignore restricted history APIs in sandboxed contexts
+  }
+}
+
+export interface UseMobileBackNavigationOptions {
+  openShellModal: MobileShellModalKind | null;
+  onCloseShellModal: (modal: MobileShellModalKind) => void;
+  drawerOpen: boolean;
+  onCloseDrawer: () => void;
+  stageOpen: boolean;
+  onCloseStage: () => void;
+  activeNav: PrecisionPrimaryView;
+  onSelectNav: (nav: PrecisionPrimaryView) => void;
+  botChatOpen: boolean;
+  agentWorkspaceOpen: boolean;
+  onExitBotChat: () => void;
+  homeNav?: PrecisionPrimaryView;
+}
+
+/**
+ * Intercepts Android hardware/gesture Back (via `claimSamePagePops`, ahead of Expo Router)
+ * and walks a predictable native-grade overlay & navigation stack with 2-second double-back
+ * exit confirmation at root.
+ *
+ * Important Android WebView subtlety:
+ * On the 1st Back press at root (`warn_exit`), the sentinel guard entry has just been popped
+ * so `webView.canGoBack()` becomes `false`. We intentionally do NOT re-arm the guard during
+ * the 2-second toast window: a 2nd Back press within 2 seconds lets Android's native
+ * `TauriActivity` exit/minimize cleanly. Once the 2-second window expires (or the user
+ * navigates/opens any layer), we re-arm the guard automatically.
+ */
+export function useMobileBackNavigation(
+  opts: UseMobileBackNavigationOptions,
+): { exitHintVisible: boolean } {
+  const [exitHintVisible, setExitHintVisible] = useState(false);
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
+  const navHistoryRef = useRef<PrecisionPrimaryView[]>([]);
+  const prevNavRef = useRef<PrecisionPrimaryView>(opts.activeNav);
+  const poppingNavRef = useRef(false);
+  const lastRootBackAtRef = useRef<number | null>(null);
+  const exitHintTimerRef = useRef<number | null>(null);
+
+  const cancelExitWarningAndRearm = () => {
+    if (exitHintTimerRef.current !== null) {
+      window.clearTimeout(exitHintTimerRef.current);
+      exitHintTimerRef.current = null;
+    }
+    if (lastRootBackAtRef.current !== null) {
+      lastRootBackAtRef.current = null;
+      setExitHintVisible(false);
+    }
+    pushBackGuard();
+  };
+
+  // Track user-initiated tab switches into the bounded back stack.
+  useEffect(() => {
+    const prev = prevNavRef.current;
+    const next = opts.activeNav;
+    prevNavRef.current = next;
+    if (poppingNavRef.current) {
+      poppingNavRef.current = false;
+      return;
+    }
+    if (prev !== next) {
+      navHistoryRef.current = recordNavHistoryTransition(
+        navHistoryRef.current,
+        prev,
+        next,
+      );
+    }
+  }, [opts.activeNav]);
+
+  // If the user opens any overlay/tab/view during the 2-second exit confirmation window,
+  // cancel the exit warning and immediately re-arm the Back guard.
+  useEffect(() => {
+    if (
+      opts.openShellModal ||
+      opts.drawerOpen ||
+      opts.stageOpen ||
+      opts.botChatOpen ||
+      opts.agentWorkspaceOpen ||
+      opts.activeNav !== (opts.homeNav ?? "chat")
+    ) {
+      cancelExitWarningAndRearm();
+    }
+  }, [
+    opts.openShellModal,
+    opts.drawerOpen,
+    opts.stageOpen,
+    opts.botChatOpen,
+    opts.agentWorkspaceOpen,
+    opts.activeNav,
+    opts.homeNav,
+  ]);
+
+  // Re-arm immediately if a sub-view handler (e.g. artifact or doc reader) mounts.
+  useEffect(() => {
+    const onStackChange = () => {
+      if (hasRegisteredMobileBackHandler()) {
+        cancelExitWarningAndRearm();
+      }
+    };
+    subViewStackListeners.add(onStackChange);
+    return () => {
+      subViewStackListeners.delete(onStackChange);
+    };
+  }, []);
+
+  // Any touch/click during the 2-second exit toast means the user is continuing
+  // to use the app (e.g. opening a child dialog or menu), so cancel the exit
+  // warning and immediately re-arm the Back guard.
+  useEffect(() => {
+    if (!exitHintVisible || typeof window === "undefined") return;
+    const onInteract = () => cancelExitWarningAndRearm();
+    window.addEventListener("pointerdown", onInteract, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onInteract, { capture: true });
+    };
+  }, [exitHintVisible]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    pushBackGuard();
+
+    const release = claimSamePagePops(() => {
+      const cur = optsRef.current;
+      const nowMs = Date.now();
+      const action = decideMobileBackAction({
+        openShellModal: cur.openShellModal,
+        hasOpenChildOverlay: hasOpenChildOverlayInDom(),
+        hasSubViewHandler: hasRegisteredMobileBackHandler(),
+        drawerOpen: cur.drawerOpen,
+        stageOpen: cur.stageOpen,
+        activeNav: cur.activeNav,
+        botChatOpen: cur.botChatOpen,
+        agentWorkspaceOpen: cur.agentWorkspaceOpen,
+        navHistory: navHistoryRef.current,
+        homeNav: cur.homeNav ?? "chat",
+        lastRootBackAtMs: lastRootBackAtRef.current,
+        nowMs,
+      });
+
+      if (action.type === "allow_exit") {
+        if (exitHintTimerRef.current !== null) {
+          window.clearTimeout(exitHintTimerRef.current);
+          exitHintTimerRef.current = null;
+        }
+        lastRootBackAtRef.current = null;
+        setExitHintVisible(false);
+        release();
+        window.history.back();
+        return;
+      }
+
+      if (action.type === "warn_exit") {
+        // Leave the guard disarmed during the 2s window so a 2nd Android Back press
+        // sees webView.canGoBack() === false and exits natively.
+        lastRootBackAtRef.current = nowMs;
+        setExitHintVisible(true);
+        if (exitHintTimerRef.current !== null) {
+          window.clearTimeout(exitHintTimerRef.current);
+        }
+        exitHintTimerRef.current = window.setTimeout(() => {
+          exitHintTimerRef.current = null;
+          lastRootBackAtRef.current = null;
+          setExitHintVisible(false);
+          pushBackGuard();
+        }, EXIT_CONFIRM_WINDOW_MS);
+        return;
+      }
+
+      // Re-arm the single sentinel guard entry immediately before mutating UI state.
+      cancelExitWarningAndRearm();
+
+      switch (action.type) {
+        case "close_shell_modal":
+          cur.onCloseShellModal(action.modal);
+          break;
+        case "close_child_overlay":
+          dismissTopChildOverlay();
+          break;
+        case "run_subview_handler":
+          invokeTopMobileBackHandler();
+          break;
+        case "close_drawer":
+          cur.onCloseDrawer();
+          break;
+        case "close_stage":
+          cur.onCloseStage();
+          break;
+        case "exit_bot_chat":
+          cur.onExitBotChat();
+          break;
+        case "pop_nav_history":
+          navHistoryRef.current = navHistoryRef.current.slice(0, -1);
+          poppingNavRef.current = true;
+          cur.onSelectNav(action.targetNav);
+          break;
+        case "go_home_nav":
+          navHistoryRef.current = [];
+          poppingNavRef.current = true;
+          cur.onSelectNav(action.targetNav);
+          break;
+      }
+    });
+
+    return () => {
+      release();
+      if (exitHintTimerRef.current !== null) {
+        window.clearTimeout(exitHintTimerRef.current);
+        exitHintTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  return { exitHintVisible };
+}

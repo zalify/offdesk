@@ -74,6 +74,7 @@ import { DraftArtifactStage } from "./DraftArtifactStage.web";
 import { DatabaseView } from "./draftdb/DatabaseView.web";
 import { hasStageableArtifact } from "@/lib/artifactStage";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
+import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 
 export {
   isCompactionSummaryMessage,
@@ -1346,6 +1347,15 @@ export function PrecisionChatPane({
   }, []);
   // On a phone the preview already covers the chat, so 全屏 also takes the top bar and dock
   useHidePhoneDock(anySplitArtifactOpen && openArtifactExpanded);
+  useMobileBackHandler(anySplitArtifactOpen, () => {
+    if (openArtifactExpanded) {
+      setOpenArtifactExpanded(false);
+      return;
+    }
+    setActiveDraftStageId(null);
+    setActiveOpenArtifactId(null);
+    setActiveDatabaseStageId(null);
+  });
 
   // Reset split preview when switching conversations so another chat's prototype doesn't linger.
   useEffect(() => {
