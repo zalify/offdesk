@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::auth::AuthUser;
 use crate::db;
+use crate::db::hot_cache;
 use crate::db::spaces::SpacePatch;
 use crate::db::types::SpaceRow;
 use crate::AppState;
@@ -115,12 +116,17 @@ async fn list_spaces(
     State(state): State<AppState>,
     auth_user: AuthUser,
 ) -> Result<Json<Vec<SpaceInfo>>, ApiErr> {
-    let user_id = auth_user.user_id;
+    if let Some(cached) = hot_cache::get_spaces(&state, &auth_user.user_id) {
+        return Ok(Json(cached));
+    }
+    let user_id = auth_user.user_id.clone();
     let rows = db_blocking(&state, move |conn| {
         db::spaces::list_spaces(conn, &user_id).map_err(db_err)
     })
     .await?;
-    Ok(Json(rows.into_iter().map(space_info).collect()))
+    let spaces: Vec<SpaceInfo> = rows.into_iter().map(space_info).collect();
+    hot_cache::put_spaces(&state, &auth_user.user_id, spaces.clone());
+    Ok(Json(spaces))
 }
 
 async fn create_space(
@@ -153,6 +159,7 @@ async fn create_space(
         Ok(space_info(row))
     })
     .await?;
+    hot_cache::invalidate_spaces(&state, &auth_user.user_id);
     state
         .manager
         .publish_space_created(&auth_user.user_id, info.clone());
@@ -193,6 +200,7 @@ async fn update_space(
         Ok(space_info(row))
     })
     .await?;
+    hot_cache::invalidate_spaces(&state, &auth_user.user_id);
     state
         .manager
         .publish_space_updated(&auth_user.user_id, info.clone());
@@ -217,6 +225,8 @@ async fn delete_space(
         Ok(affected_groups)
     })
     .await?;
+    hot_cache::invalidate_spaces(&state, &auth_user.user_id);
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     for group in affected_groups {
         state.manager.publish_workspace_group_updated(
             &auth_user.user_id,
@@ -242,4 +252,121 @@ pub fn router() -> Router<AppState> {
             "/api/spaces/{space_id}",
             axum::routing::patch(update_space).delete(delete_space),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Method, Request, StatusCode},
+    };
+    use r2d2::Pool;
+    use r2d2_sqlite::SqliteConnectionManager;
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+
+    use crate::{
+        attach_router::HubRouter, auth::sign_jwt, machine_manager::MachineManager, AppState,
+    };
+
+    fn test_state() -> AppState {
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        let conn = pool.get().unwrap();
+        crate::db::init_db(&conn).unwrap();
+        crate::db::users::create_user(&conn, "user-a", "test", "user-a", "A", None, "admin")
+            .unwrap();
+        drop(conn);
+        AppState {
+            manager: Arc::new(MachineManager::new(pool.clone())),
+            router: Arc::new(HubRouter::new()),
+            db: pool,
+            jwt_secret: "test-secret".to_string(),
+            base_url: "http://localhost:4317".to_string(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        }
+    }
+
+    async fn call(
+        state: &AppState,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let token = sign_jwt("user-a", &state.jwt_secret);
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+            .unwrap();
+        let response = super::router()
+            .with_state(state.clone())
+            .oneshot(req)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn spaces_hot_cache_serves_reads_and_invalidates_on_mutations() {
+        let state_a = test_state();
+        let state_b = test_state();
+
+        // Warm empty cache for state_a.
+        let (st, list) = call(&state_a, Method::GET, "/api/spaces", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(list.as_array().unwrap().is_empty());
+
+        // Create invalidates cache immediately.
+        let (st, created) = call(
+            &state_a,
+            Method::POST,
+            "/api/spaces",
+            Some(json!({"name": "Alpha"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let (st, list) = call(&state_a, Method::GET, "/api/spaces", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["name"], "Alpha");
+
+        // Isolated DB state_b with the same user_id sees its own empty list.
+        let (st, list_b) = call(&state_b, Method::GET, "/api/spaces", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(list_b.as_array().unwrap().is_empty());
+
+        // Patch invalidates cache immediately.
+        let (st, updated) = call(
+            &state_a,
+            Method::PATCH,
+            &format!("/api/spaces/{id}"),
+            Some(json!({"name": "Beta"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated["name"], "Beta");
+        let (_, list) = call(&state_a, Method::GET, "/api/spaces", None).await;
+        assert_eq!(list[0]["name"], "Beta");
+
+        // Delete invalidates cache immediately.
+        let (st, _) = call(&state_a, Method::DELETE, &format!("/api/spaces/{id}"), None).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        let (_, list) = call(&state_a, Method::GET, "/api/spaces", None).await;
+        assert!(list.as_array().unwrap().is_empty());
+    }
 }
