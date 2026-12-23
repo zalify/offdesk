@@ -1,3 +1,4 @@
+import { useHubPref } from "@/lib/useHubPref";
 import { AgentPortrait } from "./AgentPortrait.web";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -404,32 +405,12 @@ export function PrecisionMobileShell({
   );
   const visualViewport = useVisualViewport();
 
-  const [threadViewMode, setThreadViewMode] = useState<SidebarThreadViewMode>(
-    () => {
-      if (typeof window === "undefined") return "recent";
-      try {
-        const saved = window.localStorage.getItem(
-          SIDEBAR_THREAD_VIEW_STORAGE_KEY,
-        );
-        return saved === "project" ? "project" : "recent";
-      } catch {
-        return "recent";
-      }
-    },
-  );
-  const [threadSortMode, setThreadSortMode] = useState<SidebarThreadSortMode>(
-    () => {
-      if (typeof window === "undefined") return "recent";
-      try {
-        const saved = window.localStorage.getItem(
-          SIDEBAR_THREAD_SORT_STORAGE_KEY,
-        );
-        return saved === "ref" ? "ref" : "recent";
-      } catch {
-        return "recent";
-      }
-    },
-  );
+  // Both are preferences in the Hub's settings: the same on every device
+  const [savedThreadViewMode, saveThreadViewMode] = useHubPref(SIDEBAR_THREAD_VIEW_STORAGE_KEY);
+  const [savedThreadSortMode, saveThreadSortMode] = useHubPref(SIDEBAR_THREAD_SORT_STORAGE_KEY);
+  const threadViewMode: SidebarThreadViewMode =
+    savedThreadViewMode === "project" ? "project" : "recent";
+  const threadSortMode: SidebarThreadSortMode = savedThreadSortMode === "ref" ? "ref" : "recent";
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
@@ -449,27 +430,12 @@ export function PrecisionMobileShell({
     };
   }, []);
   const handleChangeThreadViewMode = useCallback(
-    (mode: SidebarThreadViewMode) => {
-      setThreadViewMode(mode);
-      try {
-        window.localStorage.setItem(SIDEBAR_THREAD_VIEW_STORAGE_KEY, mode);
-      } catch {
-        // Ignore storage errors.
-      }
-    },
-    [],
+    (mode: SidebarThreadViewMode) => saveThreadViewMode(mode),
+    [saveThreadViewMode],
   );
   const handleToggleThreadSortMode = useCallback(() => {
-    setThreadSortMode((prev) => {
-      const next: SidebarThreadSortMode = prev === "recent" ? "ref" : "recent";
-      try {
-        window.localStorage.setItem(SIDEBAR_THREAD_SORT_STORAGE_KEY, next);
-      } catch {
-        // Ignore storage errors.
-      }
-      return next;
-    });
-  }, []);
+    saveThreadSortMode(threadSortMode === "recent" ? "ref" : "recent");
+  }, [saveThreadSortMode, threadSortMode]);
   const toggleProjectCollapsed = useCallback((projectKey: string) => {
     setCollapsedProjects((prev) => ({
       ...prev,

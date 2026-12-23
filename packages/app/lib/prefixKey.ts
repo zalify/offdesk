@@ -5,6 +5,8 @@
 // Pure logic, no DOM — see
 // docs/superpowers/specs/2026-07-18-raw-terminal-ux-redesign-design.md §6.
 
+import { hubPrefsStorage } from "./hubPrefs";
+
 export const PREFIX_BINDINGS_STORAGE_KEY = "offdesk:prefix-bindings";
 
 export type PrefixActionId =
@@ -200,8 +202,8 @@ export function createPrefixEngine(
   };
 }
 
-// ---- bindings persistence (localStorage, same pattern as the old
-// workspaceShortcuts module but for single keys) ----
+// ---- bindings persistence (the Hub's settings via lib/hubPrefs.ts, same
+// pattern as the old workspaceShortcuts module but for single keys) ----
 
 export function normalizePrefixKey(key: string): string | null {
   if (!key || MODIFIER_KEYS.has(key)) return null;
@@ -343,11 +345,7 @@ export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   );
 }
 
-function getBrowserStorage(): Storage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
+// Bindings are a preference in the Hub's settings (lib/hubPrefs.ts)
+function getBrowserStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
+  return hubPrefsStorage;
 }

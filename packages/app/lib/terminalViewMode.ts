@@ -1,3 +1,5 @@
+import { hubPrefsStorage } from "./hubPrefs";
+
 export type TerminalViewMode = "terminal" | "chat";
 
 const STORAGE_KEY = "offdesk.terminalViewMode.v1";
@@ -8,15 +10,9 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
+// Per terminal, in the Hub's settings (lib/hubPrefs.ts): the same view on every device
 function defaultStorage(): StorageLike | null {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      return window.localStorage;
-    }
-  } catch {
-    // Ignore storage restrictions
-  }
-  return null;
+  return hubPrefsStorage;
 }
 
 function readMap(storage: StorageLike | null): Record<string, TerminalViewMode> {

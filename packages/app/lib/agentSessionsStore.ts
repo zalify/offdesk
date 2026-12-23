@@ -1,29 +1,28 @@
 import type { BotSessionLink } from "./terminalBotsApi";
 
-const STORAGE_KEY = "odk.agentSessions.v1";
+// Links an older Hub (no `/sessions` route) couldn't take are held for this page
+// only: the Hub owns which sessions belong to a Bot. Older versions kept them in
+// this browser's storage; that copy is dropped.
+const LEGACY_STORAGE_KEY = "odk.agentSessions.v1";
 
 type StoredMap = Record<string, BotSessionLink[]>;
 
-function readStore(): StoredMap {
-  if (typeof window === "undefined") return {};
+let pageLinks: StoredMap = {};
+
+if (typeof window !== "undefined") {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    return parsed as StoredMap;
+    window.localStorage?.removeItem(LEGACY_STORAGE_KEY);
   } catch {
-    return {};
+    // Blocked storage: nothing kept there either
   }
 }
 
+function readStore(): StoredMap {
+  return pageLinks;
+}
+
 function writeStore(map: StoredMap): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore quota / private mode errors
-  }
+  pageLinks = { ...map };
 }
 
 export function getLocalAgentSessions(botId: string): BotSessionLink[] {
@@ -68,7 +67,7 @@ export function mergeAgentSessionLinks(
   const byTerminal = new Map<string, BotSessionLink>();
   if (Array.isArray(hubSessions)) {
     // Hub authoritatively owns 1:N session membership (and excludes destroyed
-    // terminals). Do not merge stale localStorage entries or resurrect a
+    // terminals). Do not merge this page's stale entries or resurrect a
     // destroyed primary terminal on top of the Hub's list.
     for (const link of hubSessions) {
       if (link.terminal_id) {
@@ -80,7 +79,7 @@ export function mergeAgentSessionLinks(
     );
   }
 
-  // Legacy Hub fallback (no `bot.sessions` field): use localStorage + primary terminal.
+  // Legacy Hub fallback (no `bot.sessions` field): this page's links + primary terminal.
   for (const link of getLocalAgentSessions(botId)) {
     if (link.terminal_id && !byTerminal.has(link.terminal_id)) {
       byTerminal.set(link.terminal_id, link);

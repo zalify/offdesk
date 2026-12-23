@@ -1,3 +1,4 @@
+import { hubPrefsStorage, subscribeHubPrefs } from "./hubPrefs";
 import type { AgentModelOption } from "@offdesk/shared";
 import type { ConversationAgentBrand } from "@/components/PrecisionAgentIcon.web";
 
@@ -612,10 +613,18 @@ export function formatCompactTokens(tokens: number | null | undefined): string {
 
 const PREFS_STORAGE_KEY = "odk:composer-engine-prefs:v1";
 
+/** Calls back when the saved choices change under this page (the Hub's copy arrived). */
+export function subscribeThreadComposerPrefs(fn: () => void): () => void {
+  return subscribeHubPrefs((key) => {
+    if (key === PREFS_STORAGE_KEY) fn();
+  });
+}
+
+// Per conversation, in the Hub's settings (lib/hubPrefs.ts): the same on every device
 export function readThreadComposerPrefs(threadKey: string): ThreadComposerPrefs {
-  if (typeof window === "undefined" || !threadKey) return {};
+  if (!threadKey) return {};
   try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    const raw = hubPrefsStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, ThreadComposerPrefs>;
     return parsed[threadKey] ?? {};
@@ -630,9 +639,9 @@ export function writeThreadComposerPrefs(
 ): ThreadComposerPrefs {
   const prev = readThreadComposerPrefs(threadKey);
   const next: ThreadComposerPrefs = { ...prev, ...patch };
-  if (typeof window === "undefined" || !threadKey) return next;
+  if (!threadKey) return next;
   try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    const raw = hubPrefsStorage.getItem(PREFS_STORAGE_KEY);
     const all = raw
       ? (JSON.parse(raw) as Record<string, ThreadComposerPrefs>)
       : {};
@@ -644,9 +653,9 @@ export function writeThreadComposerPrefs(
         delete all[oldKey];
       }
     }
-    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(all));
+    hubPrefsStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(all));
   } catch {
-    // Ignore storage quota / private mode errors
+    // A broken saved value: this choice still applies to this page
   }
   return next;
 }

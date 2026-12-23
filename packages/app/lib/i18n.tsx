@@ -1,3 +1,4 @@
+import { hubPrefsStorage } from "./hubPrefs";
 import React, {
   createContext,
   useCallback,
@@ -25,8 +26,8 @@ export const MESSAGES: Record<Locale, LocaleMessages> = {
 
 function readStorage(key: string): string | null {
   try {
-    if (typeof localStorage === "undefined") return null;
-    return localStorage.getItem(key);
+    // The Hub's settings, with a first-paint copy (lib/hubPrefs.ts)
+    return hubPrefsStorage.getItem(key);
   } catch {
     return null;
   }
@@ -34,8 +35,7 @@ function readStorage(key: string): string | null {
 
 function writeStorage(key: string, value: string): void {
   try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(key, value);
+    hubPrefsStorage.setItem(key, value);
   } catch {
     // Ignore storage errors (private browsing, Node/SSR, quota).
   }

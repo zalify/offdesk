@@ -234,9 +234,12 @@ export async function getDraftStats(options?: {
 export const deleteDraft = (draftId: string) =>
   request<void>("DELETE", `/api/drafts/${encodeURIComponent(draftId)}`);
 
+// Older versions kept comments in this browser's storage when the Hub had no
+// comment routes. Taken once per item when the Hub answers, handed to it, and
+// removed: comments now live only in the Hub.
 const LOCAL_COMMENTS_STORAGE_KEY = "odk.localItemComments.v1";
 
-function readLocalCommentsFallback(
+function takeLegacyLocalComments(
   kind: "todo" | "draft",
   targetId: string,
 ): ItemCommentInfo[] {
@@ -245,27 +248,18 @@ function readLocalCommentsFallback(
     const raw = window.localStorage.getItem(LOCAL_COMMENTS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Record<string, ItemCommentInfo[]>;
-    return Array.isArray(parsed[`${kind}:${targetId}`])
-      ? parsed[`${kind}:${targetId}`]
-      : [];
+    const key = `${kind}:${targetId}`;
+    const list = Array.isArray(parsed[key]) ? parsed[key] : [];
+    if (list.length === 0) return [];
+    delete parsed[key];
+    if (Object.keys(parsed).length === 0) {
+      window.localStorage.removeItem(LOCAL_COMMENTS_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(LOCAL_COMMENTS_STORAGE_KEY, JSON.stringify(parsed));
+    }
+    return list;
   } catch {
     return [];
-  }
-}
-
-function writeLocalCommentsFallback(
-  kind: "todo" | "draft",
-  targetId: string,
-  list: ItemCommentInfo[],
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    const raw = window.localStorage.getItem(LOCAL_COMMENTS_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, ItemCommentInfo[]>) : {};
-    parsed[`${kind}:${targetId}`] = list;
-    window.localStorage.setItem(LOCAL_COMMENTS_STORAGE_KEY, JSON.stringify(parsed));
-  } catch {
-    // Ignore storage errors
   }
 }
 
@@ -274,17 +268,25 @@ export async function listItemComments(
   targetId: string,
 ): Promise<ItemCommentInfo[]> {
   const base = kind === "todo" ? "/api/todos" : "/api/drafts";
-  try {
-    return await request<ItemCommentInfo[]>(
-      "GET",
-      `${base}/${encodeURIComponent(targetId)}/comments`,
-    );
-  } catch (err) {
-    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-      return readLocalCommentsFallback(kind, targetId);
+  const path = `${base}/${encodeURIComponent(targetId)}/comments`;
+  const list = await request<ItemCommentInfo[]>("GET", path);
+  const legacy = takeLegacyLocalComments(kind, targetId);
+  if (legacy.length === 0) return list;
+  const carried: ItemCommentInfo[] = [];
+  for (const comment of legacy) {
+    try {
+      carried.push(
+        await request<ItemCommentInfo>("POST", path, {
+          body: comment.body,
+          author_name: comment.author_name,
+          via: comment.via,
+        }),
+      );
+    } catch {
+      // Not carried: the Hub refused it
     }
-    throw err;
   }
+  return [...list, ...carried];
 }
 
 export async function addItemComment(
@@ -293,29 +295,11 @@ export async function addItemComment(
   payload: { body: string; author_name?: string; via?: string },
 ): Promise<ItemCommentInfo> {
   const base = kind === "todo" ? "/api/todos" : "/api/drafts";
-  try {
-    return await request<ItemCommentInfo>(
-      "POST",
-      `${base}/${encodeURIComponent(targetId)}/comments`,
-      payload,
-    );
-  } catch (err) {
-    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-      const created: ItemCommentInfo = {
-        id: `local-c-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        target_kind: kind,
-        target_id: targetId,
-        body: payload.body.trim(),
-        author_name: payload.author_name ?? "",
-        via: payload.via ?? "app",
-        created_at: Date.now(),
-      };
-      const existing = readLocalCommentsFallback(kind, targetId);
-      writeLocalCommentsFallback(kind, targetId, [...existing, created]);
-      return created;
-    }
-    throw err;
-  }
+  return request<ItemCommentInfo>(
+    "POST",
+    `${base}/${encodeURIComponent(targetId)}/comments`,
+    payload,
+  );
 }
 
 export async function deleteItemComment(
@@ -324,23 +308,10 @@ export async function deleteItemComment(
   commentId: string,
 ): Promise<void> {
   const base = kind === "todo" ? "/api/todos" : "/api/drafts";
-  try {
-    await request<void>(
-      "DELETE",
-      `${base}/${encodeURIComponent(targetId)}/comments/${encodeURIComponent(commentId)}`,
-    );
-  } catch (err) {
-    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-      const existing = readLocalCommentsFallback(kind, targetId);
-      writeLocalCommentsFallback(
-        kind,
-        targetId,
-        existing.filter((c) => c.id !== commentId),
-      );
-      return;
-    }
-    throw err;
-  }
+  await request<void>(
+    "DELETE",
+    `${base}/${encodeURIComponent(targetId)}/comments/${encodeURIComponent(commentId)}`,
+  );
 }
 
 // Todos (Less Is More)

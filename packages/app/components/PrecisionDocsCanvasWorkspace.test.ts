@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
+import { hydrateHubPrefs } from "@/lib/hubPrefs";
 import { I18nProvider } from "@/lib/i18n";
 import { mergeSummaryDraftsWithHydrated } from "@/lib/usePrecisionHubState";
 import { DatabaseList } from "./draftdb/DatabaseList.web";
@@ -22,13 +23,9 @@ describe("readInitialArtifactsWorkspaceMode", () => {
     }
   });
 
+  // The choice is a preference in the Hub's settings (lib/hubPrefs.ts)
   function stubLocalStorage(value: string | null) {
-    (globalThis as { window?: unknown }).window = {
-      localStorage: {
-        getItem: (key: string) =>
-          key === ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY ? value : null,
-      },
-    };
+    hydrateHubPrefs(value === null ? {} : { [`pref.${ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY}`]: value });
   }
 
   it("defaults to docs when window or stored preference is absent", () => {
