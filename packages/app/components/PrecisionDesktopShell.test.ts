@@ -18,6 +18,7 @@ import { resolveStableActiveThread } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
+import { clampContextMenuPosition } from "./PrecisionSidebar.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import {
   PRECISION_CHAT_COLUMN_WIDTH,
@@ -1226,5 +1227,25 @@ describe("resolveScopedActiveThread", () => {
     expect(html).toContain(">4<");
     expect(html).toContain('data-testid="precision-stage-tab-count-task"');
     expect(html).toContain(">2<");
+  });
+
+  it("flips and clamps the sidebar context menu inside the viewport near bottom/right edges", () => {
+    // Near bottom-left edge: flips cleanly above cursor instead of clipping off screen
+    expect(
+      clampContextMenuPosition(
+        { x: 120, y: 780 },
+        { width: 210, height: 300 },
+        { width: 1280, height: 820 },
+      ),
+    ).toEqual({ left: 120, top: 480 });
+
+    // Very short viewport: clamps to top/bottom padding without negative coordinates
+    expect(
+      clampContextMenuPosition(
+        { x: 1200, y: 200 },
+        { width: 220, height: 300 },
+        { width: 1280, height: 280 },
+      ),
+    ).toEqual({ left: 1052, top: 8 });
   });
 });

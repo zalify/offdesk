@@ -264,6 +264,32 @@ export interface PrecisionSidebarProps {
 
 const NO_HIDDEN_THREADS: ReadonlySet<string> = new Set();
 
+/**
+ * Clamp a right-click context menu inside the viewport, preferring to flip
+ * above the cursor when triggered near the bottom edge so items are never cut off.
+ */
+export function clampContextMenuPosition(
+  cursor: { x: number; y: number },
+  menu: { width: number; height: number },
+  viewport: { width: number; height: number },
+  padding = 8,
+): { left: number; top: number } {
+  let left = cursor.x;
+  if (left + menu.width + padding > viewport.width) {
+    left = viewport.width - menu.width - padding;
+  }
+  left = Math.max(padding, left);
+
+  let top = cursor.y;
+  if (top + menu.height + padding > viewport.height) {
+    const flipped = cursor.y - menu.height;
+    top = flipped >= padding ? flipped : viewport.height - menu.height - padding;
+  }
+  top = Math.max(padding, top);
+
+  return { left, top };
+}
+
 export function PrecisionSidebar({
   tauriDesktop,
   isMacTauri,
@@ -613,6 +639,28 @@ export function PrecisionSidebar({
     prevThreadIdsRef.current = nextIds;
     if (removed) holdHoverSwitch();
   }, [regularThreads, holdHoverSwitch]);
+
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenuSize, setContextMenuSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuSize(null);
+      return;
+    }
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setContextMenuSize({
+        width: Math.ceil(rect.width),
+        height: Math.ceil(rect.height),
+      });
+    }
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -2570,26 +2618,27 @@ export function PrecisionSidebar({
       </aside>
 
       {/* Official Coss UI Right-Click Context Menu (`coss.com/ui/r/menu.json`) */}
-      {contextMenu ? (
+      {contextMenu ? (() => {
+        const estimatedSize = contextMenuSize ?? {
+          width: 210,
+          height: contextMenu.kind === "agent" ? 96 : 310,
+        };
+        const menuPos =
+          typeof window !== "undefined"
+            ? clampContextMenuPosition(
+                { x: contextMenu.x, y: contextMenu.y },
+                estimatedSize,
+                { width: window.innerWidth, height: window.innerHeight },
+              )
+            : { left: contextMenu.x, top: contextMenu.y };
+        return (
         <FloatingMenuSurface
+          ref={contextMenuRef}
           data-testid="precision-thread-context-menu"
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-[1000] min-w-[180px]"
-          style={{
-            left: Math.min(
-              contextMenu.x,
-              typeof window !== "undefined"
-                ? window.innerWidth - 196
-                : contextMenu.x,
-            ),
-            top: Math.min(
-              contextMenu.y,
-              typeof window !== "undefined"
-                ? window.innerHeight - 156
-                : contextMenu.y,
-            ),
-          }}
+          className="fixed z-[1000] max-h-[calc(100vh-16px)] min-w-[180px] overflow-y-auto"
+          style={menuPos}
         >
           {contextMenu.kind === "agent" ? (
             <>
@@ -2750,7 +2799,8 @@ export function PrecisionSidebar({
             </>
           )}
         </FloatingMenuSurface>
-      ) : null}
+        );
+      })() : null}
 
       <Dialog
         open={Boolean(renameTarget)}
