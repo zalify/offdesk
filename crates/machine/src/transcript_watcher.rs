@@ -30,7 +30,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Minimum interval between lazy `locate_with_hint` (`/proc` / `open_files`) re-resolutions.
 pub const RESOLVE_INTERVAL: Duration = Duration::from_secs(15);
 /// Hard cap on concurrently watched active terminals.
-pub const MAX_WATCHED_TERMINALS: usize = 24;
+pub const MAX_WATCHED_TERMINALS: usize = 64;
 /// Maximum newly-appended bytes read per terminal per 250ms tick.
 pub const MAX_DELTA_READ_BYTES: u64 = 512 * 1024;
 
@@ -387,16 +387,26 @@ impl TranscriptWatcher {
         }
 
         // Incremental growth: seek directly to `byte_offset`, read ONLY newly appended bytes.
+        let prev_offset = entry.byte_offset;
         match agent_transcript::read_incremental(
             format,
             &path,
-            entry.byte_offset,
+            prev_offset,
             self.max_delta_read_bytes,
             MAX_MESSAGES,
         ) {
             Ok(res) => {
                 entry.byte_offset = res.next_offset;
-                entry.last_seen_len = len;
+                // Only mark `len` as fully seen when we reached EOF or stalled on an
+                // uncommitted trailing partial line (no `\n` yet). When a burst exceeded
+                // `max_delta_read_bytes` (`prev_offset < next_offset < len`), record
+                // `next_offset` so the next 250ms tick immediately drains through EOF!
+                entry.last_seen_len =
+                    if res.next_offset >= len || res.next_offset == prev_offset {
+                        len
+                    } else {
+                        res.next_offset
+                    };
                 entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
                 if res.messages.is_empty() && res.usage.is_none() {
                     None
@@ -843,6 +853,44 @@ mod tests {
             );
             assert!(watcher.poll_terminal("t1").is_none());
         }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn large_burst_exceeding_max_delta_bytes_drains_all_the_way_to_eof() {
+        let path = temp_path("large-burst");
+        std::fs::write(&path, &claude_line("seed")).unwrap();
+
+        let cache = Arc::new(TranscriptPathCache::new());
+        let mut watcher = TranscriptWatcher::new(cache);
+        // Set a small per-tick cap (~2 lines per tick) so an 8-line burst spans 4 ticks.
+        watcher.max_delta_read_bytes = 600;
+        watcher
+            .watch_file("t1", Format::Claude, path.clone(), true)
+            .unwrap();
+
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            for i in 0..8 {
+                f.write_all(&claude_line(&format!("burst-msg-{i:02}-payload-padding")))
+                    .unwrap();
+            }
+        }
+
+        // Poll repeatedly without ANY further file writes — watcher MUST drain all 8
+        // messages across ticks instead of marking `last_seen_len = len` and stalling!
+        let mut collected = Vec::new();
+        for _ in 0..10 {
+            let Some(delta) = watcher.poll_terminal("t1") else {
+                break;
+            };
+            collected.extend(delta.messages.into_iter().map(|m| m.text));
+        }
+        assert_eq!(collected.len(), 8, "collected={collected:?}");
+        assert_eq!(collected[0], "burst-msg-00-payload-padding");
+        assert_eq!(collected[7], "burst-msg-07-payload-padding");
+        assert!(watcher.poll_terminal("t1").is_none());
 
         let _ = std::fs::remove_file(&path);
     }

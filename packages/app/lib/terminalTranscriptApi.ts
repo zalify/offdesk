@@ -40,6 +40,7 @@ export interface TerminalTranscriptResponse {
   messages: TerminalTranscriptMessage[];
   found: boolean;
   usage?: SessionUsageSummary | null;
+  reset?: boolean;
 }
 
 export type SessionViewActivity =
@@ -60,6 +61,8 @@ export interface TerminalSessionViewResponse {
   revision_ms: number;
   /** The person's messages can be recalled (撤回) here; absent on older Hubs. */
   can_rewind?: boolean;
+  /** `true` when the caller's `after` cursor was stale and `messages` is a fresh tail. */
+  reset?: boolean;
 }
 
 export interface GetTerminalTranscriptOptions {

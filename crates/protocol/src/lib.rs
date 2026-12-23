@@ -1356,6 +1356,10 @@ pub struct AgentConversation {
     /// Optional live model / context window / token usage summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsageSummary>,
+    /// `true` when the caller's `after` cursor was stale (file switch / rotation /
+    /// large backlog) and `messages` is a fresh live tail that should replace prior items.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
 
 /// A message for a running agent (`POST /api/agent-runs/{id}/message`): typed into its
@@ -3562,6 +3566,8 @@ pub enum MachineToHub {
         found: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<SessionUsageSummary>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },

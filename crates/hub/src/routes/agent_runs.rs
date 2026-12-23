@@ -1535,6 +1535,7 @@ mod tests {
                     messages: vec![said],
                     found: true,
                     usage: None,
+                    reset: false,
                 },
             )
             .await;
@@ -1688,6 +1689,7 @@ mod tests {
                     messages: vec![said],
                     found: true,
                     usage: None,
+                    reset: false,
                 },
             )
             .await;

@@ -1532,6 +1532,16 @@ impl PtyManager {
         )>,
         String,
     > {
+        self.agent_transcript_checked(id, after, limit)
+            .map(|opt| opt.map(|c| (c.messages, c.usage)))
+    }
+
+    pub fn agent_transcript_checked(
+        &self,
+        id: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Option<crate::agent_transcript::CheckedTranscriptRead>, String> {
         let pane_pid: Option<u32> = {
             #[cfg(any(unix, windows))]
             if use_native_pty_backend() {
@@ -1560,7 +1570,7 @@ impl PtyManager {
             ) else {
                 return Ok(None);
             };
-            return crate::agent_transcript::read_with_usage(format, &path, after, limit)
+            return crate::agent_transcript::read_with_usage_checked(format, &path, after, limit)
                 .map(Some)
                 .map_err(|e| e.to_string());
         }
@@ -1578,8 +1588,13 @@ impl PtyManager {
             });
             return match (agent, session_id) {
                 (Some(agent), Some(session_id)) => {
-                    crate::local_sessions::read(agent, &session_id, after, limit)
-                        .map(|opt| opt.map(|msgs| (msgs, None)))
+                    crate::local_sessions::read(agent, &session_id, after, limit).map(|opt| {
+                        opt.map(|messages| crate::agent_transcript::CheckedTranscriptRead {
+                            messages,
+                            usage: None,
+                            reset: false,
+                        })
+                    })
                 }
                 _ => Ok(None),
             };
