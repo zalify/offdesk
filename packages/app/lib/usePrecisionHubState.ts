@@ -3,8 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import {
   FULL_HUB_SYNC_SCOPE,
   mergeHubSyncScope,
+  unwrapHubWsFrame,
   type HubSyncScope,
 } from "@/lib/hubEventRouter";
+import type { SessionUsageSummary } from "@/lib/composerEngineControls";
+import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import {
   formatOdkRef,
   isOdkRef,
@@ -157,6 +160,87 @@ export function subscribeLastTranscriptMessageAt(
   return () => {
     lastTranscriptMsgAtListeners.delete(listener);
   };
+}
+
+export interface AgentTranscriptDeltaEvent {
+  type: "agent_transcript_delta";
+  machine_id: string;
+  terminal_id: string;
+  messages: TerminalTranscriptMessage[];
+  reset?: boolean;
+  usage?: SessionUsageSummary | null;
+}
+
+const agentTranscriptDeltaListeners = new Set<
+  (event: AgentTranscriptDeltaEvent) => void
+>();
+
+export function isAgentTranscriptDeltaEvent(
+  raw: unknown,
+): raw is AgentTranscriptDeltaEvent {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.type === "agent_transcript_delta" &&
+    typeof obj.terminal_id === "string" &&
+    obj.terminal_id.length > 0 &&
+    Array.isArray(obj.messages)
+  );
+}
+
+/** Publish a live `agent_transcript_delta` WS event to subscribed transcript consumers. */
+export function emitAgentTranscriptDelta(
+  event: AgentTranscriptDeltaEvent,
+): void {
+  for (const listener of agentTranscriptDeltaListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Isolate subscriber errors so one consumer never blocks others.
+    }
+  }
+}
+
+/** Subscribe to live `agent_transcript_delta` WS events pushed from Hub / Machine Daemon. */
+export function subscribeAgentTranscriptDelta(
+  listener: (event: AgentTranscriptDeltaEvent) => void,
+): () => void {
+  agentTranscriptDeltaListeners.add(listener);
+  return () => {
+    agentTranscriptDeltaListeners.delete(listener);
+  };
+}
+
+/**
+ * Inspect a raw `/ws/events` frame (direct or `{ seq, event }` envelope) and
+ * dispatch `agent_transcript_delta` events to the lightweight pub/sub bus.
+ * Returns `true` when the frame was an `agent_transcript_delta`.
+ */
+export function dispatchAgentTranscriptDeltaFrame(
+  raw: Record<string, unknown>,
+): boolean {
+  const unwrapped = unwrapHubWsFrame(raw);
+  if (unwrapped.eventType !== "agent_transcript_delta") return false;
+  const payload = unwrapped.payload;
+  if (
+    typeof payload.terminal_id !== "string" ||
+    !payload.terminal_id ||
+    !Array.isArray(payload.messages)
+  ) {
+    return false;
+  }
+  const event: AgentTranscriptDeltaEvent = {
+    type: "agent_transcript_delta",
+    machine_id: typeof payload.machine_id === "string" ? payload.machine_id : "",
+    terminal_id: payload.terminal_id,
+    messages: payload.messages as TerminalTranscriptMessage[],
+    ...(typeof payload.reset === "boolean" ? { reset: payload.reset } : null),
+    ...(payload.usage !== undefined
+      ? { usage: (payload.usage as SessionUsageSummary | null) ?? null }
+      : null),
+  };
+  emitAgentTranscriptDelta(event);
+  return true;
 }
 
 export function buildLiveItemsFromSnapshot(params: {
