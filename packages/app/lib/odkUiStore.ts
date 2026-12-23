@@ -187,6 +187,8 @@ export interface OdkUiState {
   activeSpaceId: string;
   /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
   phoneDockHiders: number;
+  /** Number of active chat artifact split views requesting foldable master-pane yield. */
+  foldableArtifactSplitCount: number;
   /** The live browser viewport picked on this device; null follows the screen (phone page on a phone). */
   agentBrowserView: AgentBrowserView | null;
   setAgentBrowserView: (view: AgentBrowserView) => void;
@@ -249,6 +251,8 @@ export interface OdkUiState {
   setActiveSpaceId: (spaceId: string) => void;
   /** Hides the phone dock until the returned release is called. */
   hidePhoneDock: () => () => void;
+  /** Signals that an inline chat artifact split is open so foldable auto-yields its left list. */
+  holdFoldableArtifactSplit: () => () => void;
   setCustomOrgName: (name: string | null) => void;
   setFocusedFileTarget: (target: FocusedFileTarget | null) => void;
   focusTask: (taskId: string, listKey?: string) => void;
@@ -303,6 +307,7 @@ function createInitialDataState() {
     pinnedThreadIds: takeLegacyPinnedThreadIds(),
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
+    foldableArtifactSplitCount: 0,
     agentBrowserView: null as AgentBrowserView | null,
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
@@ -471,6 +476,23 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
     };
   },
 
+  holdFoldableArtifactSplit: () => {
+    set((state) => ({
+      foldableArtifactSplitCount: state.foldableArtifactSplitCount + 1,
+    }));
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      set((state) => ({
+        foldableArtifactSplitCount: Math.max(
+          0,
+          state.foldableArtifactSplitCount - 1,
+        ),
+      }));
+    };
+  },
+
   setActiveSpaceId: (spaceId) =>
     set((state) =>
       state.activeSpaceId === spaceId ? state : { activeSpaceId: spaceId },
@@ -617,6 +639,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       pinnedThreadIds: [],
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
       phoneDockHiders: 0,
+      foldableArtifactSplitCount: 0,
       agentBrowserView: null,
       customOrgName: null,
       focusedFileTarget: null,

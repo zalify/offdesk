@@ -597,6 +597,7 @@ export interface PrecisionDesktopShellProps {
     onSelectStageTab: (tab: PrecisionStageTab) => void;
     stageOpen: boolean;
     onToggleStage: () => void;
+    leadingControl?: ReactNode;
   }) => ReactNode;
   renderCanvas?: (ctx: { activeThread: LocalAgentTaskRecord | null }) => ReactNode;
   renderTaskDoc?: (ctx: {

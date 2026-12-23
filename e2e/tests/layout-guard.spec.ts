@@ -1535,6 +1535,69 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(allFindings).toEqual([]);
   });
 
+  test("Foldable adaptive 2-pane shell: master-detail, focus mode, stage auto-yield, and no desktop hints", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 840, height: 920 },
+      hasTouch: true,
+      isMobile: true,
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(700);
+
+    const shot = async (name: string) => {
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `${name}.png`) });
+      }
+    };
+
+    const masterPane = page.locator('[data-testid="foldable-master-pane"]');
+    const detailPane = page.locator('[data-testid="foldable-detail-pane"]');
+    const dock = page.locator('[data-testid="precision-foldable-dock"]');
+    const toggleBtn = page.locator('[data-testid="foldable-toggle-list-btn"]');
+    const stagePane = page.locator('[data-testid="precision-live-stage"]');
+
+    // 1. Default 2-pane master-detail with bottom thumb dock and no desktop shortcut hint
+    await expect(masterPane).toBeVisible();
+    await expect(detailPane).toBeVisible();
+    await expect(dock).toBeVisible();
+    await expect(page.getByText(/⌘V 粘贴截图/)).toBeHidden();
+    expect(await auditLayout(page, "foldable-redesign/default-chats")).toEqual([]);
+    await shot("foldable-redesign-chats");
+
+    // 2. Switch left master pane to Agents — stays 2-pane with live Chat on the right
+    await page.locator('[data-testid="foldable-master-tab-bots"]').click();
+    await expect(page.locator('[data-testid="foldable-agents-list"]')).toBeVisible();
+    await expect(detailPane).toBeVisible();
+    expect(await auditLayout(page, "foldable-redesign/agents-master-detail")).toEqual([]);
+    await shot("foldable-redesign-agents");
+
+    // 3. Focus mode: collapse left pane to full-width Chat, then restore
+    await toggleBtn.click();
+    await expect(masterPane).toBeHidden();
+    expect(await auditLayout(page, "foldable-redesign/focus-mode")).toEqual([]);
+    await shot("foldable-redesign-focus");
+    await toggleBtn.click();
+    await expect(masterPane).toBeVisible();
+
+    // 4. Opening Stage auto-yields left master pane -> clean 50/50 hinge split; closing restores list
+    await page.locator('[data-testid="precision-stage-expand"]').first().click();
+    await expect(stagePane).toBeVisible();
+    await expect(masterPane).toBeHidden();
+    expect(await auditLayout(page, "foldable-redesign/stage-split")).toEqual([]);
+    await shot("foldable-redesign-stage-split");
+
+    await page.getByRole("button", { name: "收起右侧面板" }).click();
+    await expect(stagePane).toBeHidden();
+    await expect(masterPane).toBeVisible();
+
+    await context.close();
+  });
+
   test("Desktop (1440x900) has zero overflow or overlap bugs", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },

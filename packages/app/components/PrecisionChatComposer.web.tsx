@@ -1778,7 +1778,7 @@ export function PrecisionChatComposer({
                 </Button>
               ) : null}
             </div>
-            <span className="hidden shrink-0 md:inline">
+            <span className="hidden shrink-0 lg:inline [@media(pointer:coarse)]:hidden">
               {isZh
                 ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"
                 : "Enter to send · Shift + Enter for new line · ⌘V paste screenshot"}
