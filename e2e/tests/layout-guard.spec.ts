@@ -311,6 +311,19 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
   });
 }
 
+/** The first-use feedback hint opens 2.5s after load and closes any open menu; mark it as seen. */
+async function hideFeedbackHint(page: Page) {
+  await page.route("**/api/settings", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ settings: { locale: "zh", "ui.feedbackHintSeen": "1" } }),
+        })
+      : route.fallback(),
+  );
+}
+
 const CHAT_SCROLLER = '[style*="overflow-anchor"]';
 const LONG_CHAT_TURNS = 120;
 /** Sidebar titles of the chats used, with the text of each one's last turn */
@@ -1222,6 +1235,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           updated_at: nowSec - 50,
         },
       ]);
+      await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
       const shot = async (label: string) => {
@@ -1233,14 +1247,21 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       };
 
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
-      // With room beside the chat the page can open on its own; otherwise open it from the list
-      if (!(await stage.isVisible())) {
-        const rail = page.locator('[data-testid="precision-chat-steps-rail"]');
-        const bar = page.locator('[data-testid="precision-chat-steps-bar"]');
-        const list = (await rail.isVisible()) ? rail : bar;
-        if ((await list.getByRole("button").count()) < 2) await list.getByRole("button").first().click();
-        await list.getByRole("button").filter({ hasText: "极力飞商务中心" }).last().click();
-      }
+      // With room beside the chat the page can open on its own, at any moment; otherwise open it
+      // from the list
+      await expect(async () => {
+        if (!(await stage.isVisible())) {
+          const rail = page.locator('[data-testid="precision-chat-steps-rail"]');
+          const bar = page.locator('[data-testid="precision-chat-steps-bar"]');
+          const list = (await rail.isVisible()) ? rail : bar;
+          const item = list.getByRole("button").filter({ hasText: "极力飞商务中心" });
+          if ((await list.getByRole("button").count()) < 2) {
+            await list.getByRole("button").first().click({ timeout: 1000 });
+          }
+          await item.last().click({ timeout: 1000 });
+        }
+        await expect(stage).toBeVisible({ timeout: 1000 });
+      }).toPass({ timeout: 20_000 });
       await expect(stage).toBeVisible();
       await page.waitForTimeout(400);
 
@@ -1279,6 +1300,84 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await expect(popover).toHaveCount(0);
       }
 
+      await context.close();
+      expect(findings).toEqual([]);
+    });
+  }
+
+  for (const { name, width, height, touch, list } of [
+    { name: "phone", width: 390, height: 844, touch: true, list: "precision-chat-steps-bar-body" },
+    { name: "foldable", width: 768, height: 960, touch: true, list: "precision-chat-steps-bar-body" },
+    { name: "desktop", width: 1440, height: 900, touch: false, list: "precision-chat-steps-rail-body" },
+  ]) {
+    test(`A long artifact list scrolls to its last item on ${name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width, height },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      const nowSec = Math.floor(Date.now() / 1000);
+      await setupApiMocks(
+        page,
+        Array.from({ length: 41 }, (_, i) => ({
+          id: `doc-${i}`,
+          title: `产物 ${i}：任务统一，PM 和巡检怎么分工`,
+          content: "# 文档",
+          status: "active",
+          user_id: "u1",
+          project_group: "ODK",
+          source_terminal_id: "term-11",
+          pinned: false,
+          archived: false,
+          tags: [],
+          created_at: nowSec - 1000 - i,
+          updated_at: nowSec - 1000 - i,
+        })),
+      );
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.waitForTimeout(800);
+
+      const body = page.locator(`[data-testid="${list}"]`);
+      if (!(await body.isVisible())) {
+        await page.locator('[data-testid="precision-chat-steps-bar"]').getByRole("button").first().click();
+      }
+      await expect(body).toBeVisible();
+      // The first few show with a button for the rest
+      await body.getByRole("button", { name: /展开全部|查看全部|显示全部|更多|Show|more/i }).last().click();
+      await page.waitForTimeout(200);
+
+      const composer = page.locator('[data-testid="precision-chat-composer"]').first();
+      const box = (await body.boundingBox())!;
+      const composerBox = (await composer.boundingBox())!;
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+      expect(composerBox.y + composerBox.height).toBeLessThanOrEqual(height);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      if (touch) {
+        const cdp = await context.newCDPSession(page);
+        for (let i = 0; i < 12; i += 1) {
+          await cdp.send("Input.synthesizeScrollGesture", {
+            x,
+            y,
+            yDistance: -box.height * 0.8,
+            gestureSourceType: "touch",
+            speed: 4000,
+          });
+        }
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.wheel(0, 10_000);
+      }
+      await page.waitForTimeout(300);
+      await expect(page.locator('[data-testid="precision-chat-artifact-doc-40"]:visible')).toBeInViewport({
+        ratio: 0.9,
+      });
+      const findings = await auditLayout(page, `${name}/artifact-list`);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `artifact-list-${name}.png`) });
+      }
       await context.close();
       expect(findings).toEqual([]);
     });
