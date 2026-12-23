@@ -13,6 +13,7 @@ import {
   type CloudWebTeam,
 } from "@/lib/cloudWebApi";
 import { useI18n } from "@/lib/i18n";
+import { CloudWebSpaceImSync } from "./CloudWebSpaceImSync.web";
 import {
   Alert,
   AlertDescription,
@@ -205,7 +206,7 @@ export function CloudWebOrgPeopleView({
           </h2>
           <p className="mt-1 mb-0 text-xs text-muted-foreground">
             {isZh
-              ? "查看组织内所有成员与所属空间；移除组织成员会同时移出其所在团队空间。"
+              ? "查看组织内所有成员与所属 Space；移除组织成员会同时移出其所在的 Space。"
               : "Everyone in the organization and the spaces they belong to."}
           </p>
         </div>
@@ -267,7 +268,7 @@ export function CloudWebOrgPeopleView({
                   <div className="mt-1.5 flex flex-wrap gap-1">
                     {member.teams.length === 0 ? (
                       <span className="text-xs text-muted-foreground">
-                        {isZh ? "暂未加入空间" : "No spaces"}
+                        {isZh ? "暂未加入 Space" : "No spaces"}
                       </span>
                     ) : (
                       member.teams.map((t) => (
@@ -390,7 +391,7 @@ export function CloudWebOrgSettingsView({
             {detail ? `${detail.org.name} · ${isZh ? "组织设置" : "Organization settings"}` : isZh ? "组织设置" : "Organization settings"}
           </h2>
           <p className="mt-1 mb-0 text-xs text-muted-foreground">
-            {isZh ? "管理组织名称、专属路径以及旗下团队空间。" : "Manage your organization's display name, URL slug, and spaces."}
+            {isZh ? "管理组织名称、专属路径以及组织下的 Space。" : "Manage your organization's display name, URL slug, and spaces."}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => onNavigate(`/${orgSlug}/people`)}>
@@ -467,12 +468,12 @@ export function CloudWebOrgSettingsView({
           </SectionCard>
 
           <SectionCard
-            title={isZh ? "组织下的空间" : "Spaces in this organization"}
+            title={isZh ? "组织下的 Space" : "Spaces in this organization"}
             rows
           >
             {detail.teams.length === 0 ? (
               <div className="p-4 text-xs text-muted-foreground">
-                {isZh ? "该组织下还没有团队空间。" : "No spaces in this organization yet."}
+                {isZh ? "该组织下还没有 Space。" : "No spaces in this organization yet."}
               </div>
             ) : (
               detail.teams.map((team) => (
@@ -562,7 +563,7 @@ export function CloudWebTeamMembersView({
       setRequests(reqList);
       setInvitations(invList.filter((inv) => inv.status === "pending"));
     } catch (err) {
-      setError(err instanceof CloudWebApiError ? err.message : isZh ? "加载空间成员失败。" : "Could not load space members.");
+      setError(err instanceof CloudWebApiError ? err.message : isZh ? "加载 Space 成员失败。" : "Could not load space members.");
       setMembers([]);
     }
   }, [canManage, client, isZh, team]);
@@ -576,9 +577,9 @@ export function CloudWebTeamMembersView({
       <div className="mx-auto max-w-2xl">
         <EmptyState>
           <EmptyHeader>
-            <EmptyTitle>{isZh ? "未找到该团队空间" : "Space not found"}</EmptyTitle>
+            <EmptyTitle>{isZh ? "未找到这个 Space" : "Space not found"}</EmptyTitle>
             <EmptyDescription>
-              {isZh ? "你可能尚未加入此空间，或链接路径已变更。" : "You may not have access to this space, or its URL changed."}
+              {isZh ? "你可能尚未加入此 Space，或链接路径已变更。" : "You may not have access to this space, or its URL changed."}
             </EmptyDescription>
           </EmptyHeader>
         </EmptyState>
@@ -605,7 +606,7 @@ export function CloudWebTeamMembersView({
         setInfo(isZh ? `已向 ${target} 发送邀请邮件。` : `Invitation sent to ${target}.`);
       } else {
         await client.addTeamMember(team.id, target, inviteRole);
-        setInfo(isZh ? `已将 ${target} 加入空间。` : `Added ${target} to the space.`);
+        setInfo(isZh ? `已将 ${target} 加入 Space。` : `Added ${target} to the space.`);
       }
       setInviteEmail("");
       await load();
@@ -632,7 +633,7 @@ export function CloudWebTeamMembersView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="m-0 text-lg font-semibold text-foreground">
-            {team.name} · {isZh ? "空间成员" : "Members"}
+            {team.name} · {isZh ? "Space 成员" : "Members"}
           </h2>
           <p className="mt-1 mb-0 text-xs text-muted-foreground">
             {orgSlug}/{teamHandle}
@@ -640,7 +641,7 @@ export function CloudWebTeamMembersView({
         </div>
         <Button variant="outline" size="sm" onClick={() => onNavigate(`/${orgSlug}/${teamHandle}/settings`)}>
           <Settings className="size-3.5" />
-          {isZh ? "空间设置" : "Space settings"}
+          {isZh ? "Space 设置" : "Space settings"}
         </Button>
       </div>
 
@@ -753,7 +754,7 @@ export function CloudWebTeamMembersView({
       )}
 
       <SectionCard
-        title={isZh ? "空间成员" : "Space members"}
+        title={isZh ? "Space 成员" : "Space members"}
         action={members ? <Badge variant="outline" size="sm">{members.length}</Badge> : null}
         rows
       >
@@ -886,9 +887,9 @@ export function CloudWebTeamSettingsView({
       <div className="mx-auto max-w-2xl">
         <EmptyState>
           <EmptyHeader>
-            <EmptyTitle>{isZh ? "未找到该团队空间" : "Space not found"}</EmptyTitle>
+            <EmptyTitle>{isZh ? "未找到这个 Space" : "Space not found"}</EmptyTitle>
             <EmptyDescription>
-              {isZh ? "你可能尚未加入此空间，或链接路径已变更。" : "You may not have access to this space, or its URL changed."}
+              {isZh ? "你可能尚未加入此 Space，或链接路径已变更。" : "You may not have access to this space, or its URL changed."}
             </EmptyDescription>
           </EmptyHeader>
         </EmptyState>
@@ -911,12 +912,12 @@ export function CloudWebTeamSettingsView({
     try {
       await client.renameTeam(team.id, changes);
       await onWorkspaceChanged();
-      setSavedMsg(isZh ? "空间设置已保存。" : "Space settings saved.");
+      setSavedMsg(isZh ? "Space 设置已保存。" : "Space settings saved.");
       if (changes.handle) {
         onNavigate(`/${orgSlug}/${changes.handle}/settings`);
       }
     } catch (err) {
-      setError(err instanceof CloudWebApiError ? err.message : isZh ? "保存空间设置失败。" : "Could not save space settings.");
+      setError(err instanceof CloudWebApiError ? err.message : isZh ? "保存 Space 设置失败。" : "Could not save space settings.");
     } finally {
       setSaving(false);
     }
@@ -929,7 +930,7 @@ export function CloudWebTeamSettingsView({
       await onWorkspaceChanged();
       onNavigate("/");
     } catch (err) {
-      setError(err instanceof CloudWebApiError ? err.message : isZh ? "退出空间失败。" : "Could not leave space.");
+      setError(err instanceof CloudWebApiError ? err.message : isZh ? "退出 Space 失败。" : "Could not leave space.");
     }
   };
 
@@ -944,7 +945,7 @@ export function CloudWebTeamSettingsView({
       await onWorkspaceChanged();
       onNavigate("/");
     } catch (err) {
-      setError(err instanceof CloudWebApiError ? err.message : isZh ? "删除空间失败。" : "Could not delete space.");
+      setError(err instanceof CloudWebApiError ? err.message : isZh ? "删除 Space 失败。" : "Could not delete space.");
     } finally {
       setDeleting(false);
     }
@@ -955,7 +956,7 @@ export function CloudWebTeamSettingsView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="m-0 text-lg font-semibold text-foreground">
-            {team.name} · {isZh ? "空间设置" : "Space settings"}
+            {team.name} · {isZh ? "Space 设置" : "Space settings"}
           </h2>
           <p className="mt-1 mb-0 text-xs text-muted-foreground">
             {cloudHostLabel(client.apiOrigin)}/{orgSlug}/{team.handle ?? team.slug}
@@ -990,7 +991,7 @@ export function CloudWebTeamSettingsView({
       >
         <form id="cloud-team-general-form" onSubmit={handleSave} className="space-y-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">{isZh ? "空间名称" : "Space name"}</label>
+            <label className="text-xs font-medium text-foreground">{isZh ? "Space 名称" : "Space name"}</label>
             <Input value={name} disabled={!canManage} maxLength={60} onChange={(e) => setName(e.target.value)} required />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -1004,7 +1005,7 @@ export function CloudWebTeamSettingsView({
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">{isZh ? "空间链接" : "Space URL"}</label>
+            <label className="text-xs font-medium text-foreground">{isZh ? "Space 链接" : "Space URL"}</label>
             <div className="flex items-center gap-2">
               <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{cloudHostLabel(client.apiOrigin)}/{orgSlug}/</span>
               <Input
@@ -1019,6 +1020,8 @@ export function CloudWebTeamSettingsView({
         </form>
       </SectionCard>
 
+      <CloudWebSpaceImSync client={client} team={team} isZh={isZh} />
+
       <SectionCard
         title={isZh ? "退出与危险操作" : "Leave & danger zone"}
         rows
@@ -1027,11 +1030,11 @@ export function CloudWebTeamSettingsView({
           <div className="min-w-0">
             <div className="text-sm font-medium text-foreground">{isZh ? `退出 ${team.name}` : `Leave ${team.name}`}</div>
             <div className="text-xs text-muted-foreground">
-              {isZh ? "退出后你将无法再查看该空间的任务与文档。" : "You will lose access to this space's tasks and docs."}
+              {isZh ? "退出后你将无法再查看该 Space 的任务与文档。" : "You will lose access to this space's tasks and docs."}
             </div>
           </div>
           <Button variant="outline" size="xs" onClick={() => void handleLeave()}>
-            {isZh ? "退出空间" : "Leave"}
+            {isZh ? "退出 Space" : "Leave"}
           </Button>
         </div>
         {role === "owner" && (
@@ -1039,12 +1042,12 @@ export function CloudWebTeamSettingsView({
             <div className="min-w-0">
               <div className="text-sm font-medium text-foreground">{isZh ? `删除 ${team.name}` : `Delete ${team.name}`}</div>
               <div className="text-xs text-muted-foreground">
-                {isZh ? "永久删除此空间及所有任务、文档和记录，不可恢复。" : "Permanently delete this space and all its tasks and docs."}
+                {isZh ? "永久删除此 Space 及所有任务、文档和记录，不可恢复。" : "Permanently delete this space and all its tasks and docs."}
               </div>
             </div>
             <Button variant="destructive" size="xs" onClick={() => setDeleteOpen(true)}>
               <Trash2 className="size-3.5" />
-              {isZh ? "删除空间" : "Delete"}
+              {isZh ? "删除 Space" : "Delete"}
             </Button>
           </div>
         )}
@@ -1055,7 +1058,7 @@ export function CloudWebTeamSettingsView({
           <DialogTitle>{isZh ? `确认删除「${team.name}」？` : `Delete "${team.name}"?`}</DialogTitle>
           <DialogDescription>
             {isZh
-              ? "此操作不可撤销。请输入空间完整名称以确认删除。"
+              ? "此操作不可撤销。请输入 Space 完整名称以确认删除。"
               : "This action cannot be undone. Type the exact space name to confirm."}
           </DialogDescription>
         </DialogHeader>
