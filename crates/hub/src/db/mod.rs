@@ -18,6 +18,7 @@ pub mod bot_dossier;
 pub mod bot_memory_extract;
 pub mod bot_memory_relevance;
 pub mod bot_memory_search;
+pub mod bot_task_chats;
 pub mod bot_text;
 pub mod bot_messages;
 pub mod bot_previews;

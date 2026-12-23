@@ -136,6 +136,20 @@ export interface CloudCommentItem {
   createdAt: number
   /** Images, videos and files posted with the comment */
   attachments: CloudAttachmentItem[]
+  /**
+   * The person's own Bots the comment just posted mentions that Cloud handed the task to,
+   * through the hub each is on (OFF-227). Absent from a Cloud that doesn't.
+   */
+  handedTo?: CloudBot[]
+}
+
+/** One of the person's own Bots on a paired computer, as Cloud knows it. */
+export interface CloudBot {
+  id: string
+  name: string
+  handle: string
+  machine: string
+  online: boolean
 }
 
 export interface CloudFullDoc {
@@ -256,6 +270,7 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   deleteDoc(docId: string, teamId?: string | null): Promise<void>
   listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
   addComment(taskOrDocId: string, body: string, attachmentIds?: string[]): Promise<CloudCommentItem>
+  listMyBots?(): Promise<CloudBot[]>
   deleteComment(taskOrDocId: string, commentId: string): Promise<void>
   listAttachments(taskId: string): Promise<CloudAttachmentItem[]>
   /** `draft`: for a comment being written; posted by naming its id in addComment */
@@ -1254,8 +1269,10 @@ export class CloudClient {
       createdAt: string
       author?: { name?: string } | null
       attachments?: CloudAttachmentItem[] | null
+      bots?: CloudBot[] | null
     }>('POST', `/tasks/${encodeURIComponent(taskOrDocId)}/comments`, {
-      body: attachmentIds.length > 0 ? { body, attachmentIds } : { body },
+      // `bots`: Cloud hands the task to the Bots it mentions, and says which
+      body: { body, ...(attachmentIds.length > 0 ? { attachmentIds } : {}), bots: true },
     })
     return {
       id: row.id,
@@ -1264,7 +1281,14 @@ export class CloudClient {
       via: row.via ?? 'app',
       createdAt: Date.parse(row.createdAt) || Date.now(),
       attachments: Array.isArray(row.attachments) ? row.attachments : [],
+      ...(Array.isArray(row.bots) ? { handedTo: row.bots } : {}),
     }
+  }
+
+  /** The person's own Bots a comment can mention; a Cloud from before this has none to say. */
+  async listMyBots(): Promise<CloudBot[]> {
+    const rows = await this.requestDirectJson<CloudBot[]>('GET', '/bots').catch(() => [])
+    return Array.isArray(rows) ? rows : []
   }
 
   async deleteComment(taskOrDocId: string, commentId: string): Promise<void> {
@@ -1549,6 +1573,7 @@ export interface CloudWorkspaceController {
   deleteDoc(docId: string, teamId?: string | null): Promise<void>
   listComments(taskOrDocId: string): Promise<CloudCommentItem[]>
   addComment(taskOrDocId: string, body: string, attachmentIds?: string[]): Promise<CloudCommentItem>
+  listMyBots(): Promise<CloudBot[]>
   deleteComment(taskOrDocId: string, commentId: string): Promise<void>
   listAttachments(taskId: string): Promise<CloudAttachmentItem[]>
   /** `draft`: for a comment being written; posted by naming its id in addComment */
@@ -2289,6 +2314,11 @@ export function createCloudWorkspaceController(
     return createActiveClient().addComment(taskOrDocId, body, attachmentIds)
   }
 
+  async function listMyBots(): Promise<CloudBot[]> {
+    await ensureFreshToken()
+    return createActiveClient().listMyBots()
+  }
+
   async function deleteComment(taskOrDocId: string, commentId: string): Promise<void> {
     await ensureFreshToken()
     return createActiveClient().deleteComment(taskOrDocId, commentId)
@@ -2470,6 +2500,7 @@ export function createCloudWorkspaceController(
     deleteDoc,
     listComments,
     addComment,
+    listMyBots,
     deleteComment,
     listAttachments,
     uploadAttachment,
@@ -2604,6 +2635,7 @@ export function useCloudWorkspace(
       controller.addComment(taskOrDocId, body, attachmentIds),
     [controller],
   )
+  const listMyBots = useCallback(() => controller.listMyBots(), [controller])
   const deleteComment = useCallback(
     (taskOrDocId: string, commentId: string) => controller.deleteComment(taskOrDocId, commentId),
     [controller],
@@ -2680,6 +2712,7 @@ export function useCloudWorkspace(
       deleteDoc,
       listComments,
       addComment,
+      listMyBots,
       deleteComment,
       listAttachments,
       uploadAttachment,
@@ -2713,6 +2746,7 @@ export function useCloudWorkspace(
       deleteDoc,
       listComments,
       addComment,
+      listMyBots,
       deleteComment,
       listAttachments,
       uploadAttachment,

@@ -32,6 +32,9 @@ import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
 import { describeTaskStatusError, taskStatusLabel, type TaskCancelScope } from "@/lib/taskStatus";
 import { TaskCancelMenuItems } from "@/components/TaskCancelMenuItems.web";
+import { CommentMentionMenu, useCommentMentions } from "@/components/TaskCommentComposer.web";
+import { waitingBotsNotice, withCloudBots } from "@/lib/commentMentions";
+import type { CloudBot } from "@/lib/cloudClient";
 import { CloudWebPublicChrome } from "./CloudWebPublicChrome.web";
 import {
   Alert,
@@ -61,6 +64,7 @@ import {
   Menu,
   MenuPopup,
   MenuTrigger,
+  NoticeBanner,
   SegmentedControl,
   SegmentedControlItem,
   Skeleton,
@@ -70,6 +74,8 @@ import {
   HtmlContent,
 } from "@/components/odk-ui";
 
+/** Teammates aren't suggested here. */
+const NO_MEMBERS: never[] = [];
 const CONNECT_CODE_RE = /^[A-F0-9]{12}$/;
 const PROSE_CLASS =
   "odk-md max-w-none space-y-3 text-sm leading-relaxed text-foreground [&_h1]:mt-6 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:text-base [&_h3]:font-semibold [&_p]:my-2.5 [&_ul]:my-2.5 [&_ul]:list-disc [&_ul]:space-y-1.5 [&_ul]:pl-5 [&_ol]:my-2.5 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-5 [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_a]:underline [&_a]:underline-offset-2";
@@ -363,6 +369,28 @@ export function CloudWebDocDetailView({
   const bodyText = doc?.text ?? doc?.description ?? "";
   const html = useMemo(() => (bodyText ? renderSafeMarkdownHtml(bodyText) : ""), [bodyText]);
 
+  // The person's Bots: mentioning one hands it the task, on whichever computer it is
+  const isTask = !!doc && doc.kind !== "doc";
+  const [bots, setBots] = useState<CloudBot[]>([]);
+  const [botNotice, setBotNotice] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setBotNotice(null);
+    void client.listMyBots().then((mine) => {
+      if (!cancelled) setBots(mine);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, docRef]);
+  const mentionable = useMemo(() => withCloudBots([], isTask ? bots : []), [bots, isTask]);
+  const mentions = useCommentMentions({
+    value: commentText,
+    onChange: setCommentText,
+    agents: mentionable,
+    members: NO_MEMBERS,
+  });
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!doc || saving) return;
@@ -432,6 +460,29 @@ export function CloudWebDocDetailView({
       const created = await client.addComment(doc.id, clean);
       setComments((prev) => [...prev, created]);
       setCommentText("");
+      const handedTo = created.bots ?? [];
+      const started = handedTo.filter((bot) => bot.online).map((bot) => bot.name);
+      setBotNotice(
+        [
+          started.length > 0
+            ? isZh
+              ? `已交给 ${started.join("、")} 处理`
+              : `Handed to ${started.join(", ")}.`
+            : null,
+          waitingBotsNotice(handedTo, isZh),
+        ]
+          .filter(Boolean)
+          .join(isZh ? "；" : " ") || null,
+      );
+      // Its computer takes the task within a moment, which puts it in progress
+      if (started.length > 0) {
+        window.setTimeout(() => {
+          void client
+            .getTask(doc.id)
+            .then((now) => setDoc((prev) => (prev?.id === now.id ? { ...prev, status: now.status } : prev)))
+            .catch(() => {});
+        }, 3000);
+      }
     } catch (err) {
       setError(err instanceof CloudWebApiError ? err.message : isZh ? "发表评论失败。" : "Could not post comment.");
     } finally {
@@ -626,12 +677,30 @@ export function CloudWebDocDetailView({
               )}
 
               <form onSubmit={handleAddComment} className="space-y-2 border-t border-border pt-4">
-                <Textarea
-                  value={commentText}
-                  onChange={(e) => setCommentText(e.target.value)}
-                  rows={3}
-                  placeholder={isZh ? "写一条评论或进展同步…" : "Write a comment…"}
-                />
+                {botNotice ? (
+                  <NoticeBanner tone="neutral" title={botNotice} data-testid="comment-bot-notice" />
+                ) : null}
+                <div className="relative">
+                  <CommentMentionMenu mentions={mentions} isZh={isZh} />
+                  <Textarea
+                    value={commentText}
+                    onChange={(e) => mentions.onInput(e.currentTarget)}
+                    onSelect={(e) => mentions.onSelect(e.currentTarget)}
+                    onKeyDown={(e) => void mentions.onKeyDown(e)}
+                    onBlur={mentions.onBlur}
+                    rows={3}
+                    data-testid="cloud-web-comment-input"
+                    placeholder={
+                      mentionable.length > 0
+                        ? isZh
+                          ? "写一条评论，@ 智能体交给它处理…"
+                          : "Write a comment, @ an agent to hand it over…"
+                        : isZh
+                          ? "写一条评论或进展同步…"
+                          : "Write a comment…"
+                    }
+                  />
+                </div>
                 <div className="flex justify-end">
                   <Button type="submit" variant="primary" size="sm" disabled={postingComment || !commentText.trim()}>
                     <Send className="size-3.5" />

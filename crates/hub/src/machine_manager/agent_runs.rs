@@ -6,6 +6,8 @@
 //! (its hooks, `offdesk run …`) refines that: working or idle, a request with its text,
 //! progress, and its own notes (A2).
 
+use std::collections::HashSet;
+
 use offdesk_protocol::{
     AgentAnswer, AgentKey, AgentReportKind, AgentRequestKind, AgentRunInfo, AgentRunRequest,
     AgentRunStatus, AgentSignal, AgentStart, BrowserEvent, HubToMachine, InstalledAgent, RunAgent,
@@ -154,6 +156,13 @@ impl MachineManager {
                 terminal.attention,
             )
         };
+        {
+            let mut here = self.agents_here.lock().unwrap();
+            match agent {
+                Some(_) => here.insert(terminal_id.to_string(), machine_id.to_string()),
+                None => here.remove(terminal_id),
+            };
+        }
         let Ok(db) = self.db.get() else { return };
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
             let latest = agent_runs::latest_for_terminal(&db, terminal_id)?;
@@ -213,6 +222,35 @@ impl MachineManager {
         if attention == Some(TerminalAttention::FolderTrust) {
             self.auto_trust_bot_folder(machine_id, terminal_id).await;
         }
+    }
+
+    /// The terminals whose agent handed its work over and is still there, waiting.
+    pub(crate) fn agents_waiting(&self, db: &rusqlite::Connection) -> rusqlite::Result<HashSet<String>> {
+        let here: Vec<String> = self.agents_here.lock().unwrap().keys().cloned().collect();
+        let mut waiting = HashSet::new();
+        for terminal_id in here {
+            if agent_runs::latest_for_terminal(db, &terminal_id)?.is_some_and(|run| handed_over(&run)) {
+                waiting.insert(terminal_id);
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// The person wants more on a task whose agent handed it over: a run on that task again,
+    /// so that what the agent reports next is about it. What it's told is typed right after.
+    pub(crate) fn take_up_again(&self, db: &rusqlite::Connection, user_id: &str, terminal_id: &str, task_ref: &str) {
+        let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
+            let Some(previous) = agent_runs::latest_for_terminal(db, terminal_id)?.filter(handed_over) else {
+                return Ok(Vec::new());
+            };
+            let run = agent_runs::insert(db, &previous.machine_id, terminal_id, previous.agent, &previous.cwd, AgentRunStatus::Working)?;
+            agent_runs::set_origin(db, &run.id, previous.label.as_deref(), Some(task_ref))?;
+            if agent_runs::is_bot_run(db, &previous.id)? {
+                agent_runs::mark_bot(db, &run.id)?;
+            }
+            Ok(agent_runs::set_status(db, &run.id, AgentRunStatus::Working)?.into_iter().collect())
+        })();
+        self.announce_runs(Some(user_id.to_string()), db, result, terminal_id);
     }
 
     /// An unattended Bot's run sees Claude's folder trust prompt: whether the hub answers it

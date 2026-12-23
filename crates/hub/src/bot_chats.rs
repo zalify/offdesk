@@ -1,4 +1,5 @@
-//! Opening a new conversation with a Bot for a message from another Bot (`chat: new`).
+//! Opening a new conversation with a Bot for a message from another Bot (`chat: new`), or for
+//! a comment on a Cloud task that mentions it.
 //!
 //! The message becomes the conversation's first one, so nothing is typed into a
 //! conversation the person has going with that Bot. It is started like a new conversation
@@ -47,23 +48,28 @@ pub async fn open_due(state: &AppState, bot_id: Option<&str>) {
     }
 }
 
-fn engine_of(bot: &TerminalBotRow) -> RunAgent {
+pub fn engine_of(bot: &TerminalBotRow) -> RunAgent {
     match bot.engine.as_deref().map(RunAgent::from_name) {
         Some(agent) if agent != RunAgent::Other => agent,
         _ => RunAgent::Claude,
     }
 }
 
+/// The folder a Bot's conversations start in: its main one's.
+pub fn folder_of(conn: &rusqlite::Connection, bot: &TerminalBotRow) -> String {
+    terminal_sessions::find_by_id(conn, &bot.terminal_id)
+        .ok()
+        .flatten()
+        .map(|t| t.cwd)
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or_else(|| "~".to_string())
+}
+
 async fn open(state: &AppState, msg: &MessageRow) {
     let (bot, cwd) = {
         let Ok(conn) = state.db.get() else { return };
         let Ok(Some(bot)) = terminal_bots::get_bot(&conn, &msg.user_id, &msg.to_bot_id) else { return };
-        let cwd = terminal_sessions::find_by_id(&conn, &bot.terminal_id)
-            .ok()
-            .flatten()
-            .map(|t| t.cwd)
-            .filter(|c| !c.trim().is_empty())
-            .unwrap_or_else(|| "~".to_string());
+        let cwd = folder_of(&conn, &bot);
         (bot, cwd)
     };
     let ready = state.manager.user_can_access_machine(&bot.user_id, &bot.machine_id).await
@@ -82,7 +88,7 @@ async fn open(state: &AppState, msg: &MessageRow) {
     let agent = engine_of(&bot);
     let text = bot_messages::opening_text(msg);
     let label = bot_messages::chat_label(msg);
-    let task_ref = msg.item_ref.clone();
+    let task_ref = msg.task_ref.clone().or_else(|| msg.item_ref.clone());
     // Claude gets its dossier through its own hooks; the others are told to read it
     let prompt = if agent == RunAgent::Claude {
         text
@@ -96,7 +102,8 @@ async fn open(state: &AppState, msg: &MessageRow) {
         cwd,
         prompt: Some(prompt),
         label: Some(label.clone()),
-        external_ref: None,
+        // Cloud follows the work on a task by it
+        external_ref: msg.task_ref.clone(),
         permission_mode: Some(AgentPermissionMode::Auto),
         resume: None,
         device_id: None,

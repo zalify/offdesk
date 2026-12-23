@@ -50,7 +50,7 @@ async fn next(ws: &mut Server) -> Value {
             let value: Value = serde_json::from_str(&text).unwrap();
             // Pings, and the shared Bots (sent on connecting and whenever any share
             // changes, also from other tests: the version is the process's)
-            if value["type"] != "ping" && value["type"] != "shares" {
+            if !["ping", "shares", "bots"].iter().any(|kind| value["type"] == *kind) {
                 return value;
             }
         }
@@ -317,7 +317,7 @@ fn upload_bridge(id: &str, scopes: Vec<TokenScope>) -> Integration {
 }
 
 async fn send(state: &AppState, bridge: &Integration, command: Value) -> Value {
-    handle(state, bridge, &items::Outgoing::default(), &command.to_string()).await.expect("a result")
+    handle(state, bridge, &items::Outgoing::default(), &mentions::Taken::default(), &command.to_string()).await.expect("a result")
 }
 
 #[tokio::test]
@@ -566,7 +566,7 @@ async fn work_items_go_up_and_changes_come_back() {
     assert_eq!(sent["items"][0]["events"][1]["ask"]["options"][1]["label"], "Buy one get one");
     assert!(out.next(&state, &bridge).await.is_none(), "one at a time");
     let ack = json!({ "type": "items_ack", "items": [{ "id": item.id, "seq": 2, "task_id": "task-1", "ref": "APP-1" }] });
-    assert!(handle(&state, &bridge, &out, &ack.to_string()).await.is_none());
+    assert!(handle(&state, &bridge, &out, &mentions::Taken::default(), &ack.to_string()).await.is_none());
     assert!(out.next(&state, &bridge).await.is_none(), "Cloud has it all");
 
     // Answered on the phone; a repeat of it does nothing
@@ -601,5 +601,130 @@ async fn work_items_go_up_and_changes_come_back() {
         .unwrap();
     assert_eq!(after, 1);
     drop(conn);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn a_mentioned_bot_takes_the_task_once_and_later_comments_join_its_conversation() {
+    use crate::db::bot_messages::find_message;
+    use crate::db::terminal_bots::{adopt_terminal, AdoptRequest};
+    use offdesk_protocol::{HubToMachine, MachineInfo, MachineToHub, AGENT_START_CAPABILITY};
+    let (state, path, _, _) = upload_state();
+    let bot = {
+        let conn = state.db.get().unwrap();
+        db::terminal_sessions::insert(&conn, "t-bot", "machine-a", "t", "/work/app", 80, 24).unwrap();
+        let adopt = AdoptRequest { terminal_id: "t-bot", name: "Odk", role: None, handle: None, space_id: None, is_manager: false };
+        adopt_terminal(&conn, "user-a", &adopt).unwrap()
+    };
+    let mut bridge = upload_bridge("bridge-m", vec![TokenScope::RunsRead, TokenScope::RunsMessage]);
+    integrations::insert(&state.db.get().unwrap(), &bridge).unwrap();
+    let taken = mentions::Taken::default();
+    let tell = async |bridge: &Integration, message: Value| handle(&state, bridge, &items::Outgoing::default(), &taken, &message.to_string()).await;
+    let mention = |id: &str, bot_id: &str, text: &str| {
+        json!({ "type": "mention", "mention_id": id, "bot_id": bot_id, "comment": { "text": text, "files": 1 },
+            "task": { "ref": "APP-7", "title": "Fix the cart", "description": "- [ ] totals" } })
+    };
+
+    // Only the Bots it may start, in its folders, and only on the hub's own Cloud
+    let listed = |bridge: &Integration| mentions::bots_message(&state, bridge).map(|m| m["bots"].as_array().unwrap().len());
+    assert_eq!(listed(&bridge), Some(0), "it can't start agents");
+    assert_eq!(tell(&bridge, mention("m0", &bot.id, "@odk go")).await.unwrap()["ok"], false);
+    bridge.access.scopes.push(TokenScope::RunsStart);
+    bridge.access.dirs = Some(vec!["/elsewhere".into()]);
+    assert_eq!(listed(&bridge), Some(0), "not in that folder");
+    bridge.access.dirs = Some(vec!["/work".into()]);
+    assert_eq!(listed(&bridge), Some(1));
+    let mut elsewhere = bridge.clone();
+    elsewhere.url = "wss://example.com/bridge".into();
+    assert_eq!(listed(&elsewhere), None);
+    assert_eq!(tell(&elsewhere, mention("m0", &bot.id, "@odk go")).await.unwrap()["ok"], false);
+    assert_eq!(tell(&bridge, mention("m0", "gone", "@odk go")).await.unwrap()["ok"], false);
+
+    // Its computer is off: nothing is taken, Cloud keeps it
+    let first = mention("m1", &bot.id, "@odk go\nand add a test");
+    assert!(tell(&bridge, first.clone()).await.is_none());
+    assert!(find_message(&state.db.get().unwrap(), "user-a", "mention:m1").unwrap().is_none());
+
+    let machine = MachineInfo { id: "machine-a".into(), name: "studio".into(), os: "linux".into(), home_dir: "/tmp".into(), production: false };
+    let (_, mut commands) = state
+        .manager
+        .register_machine_with_capabilities(machine, Some("user-a".into()), vec![AGENT_START_CAPABILITY.into(), offdesk_protocol::AGENT_KEYS_CAPABILITY.into()])
+        .await;
+    let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (manager, log) = (state.manager.clone(), started.clone());
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let HubToMachine::CreateTerminal { request_id, cwd, agent_start, .. } = command {
+                // Slow enough for the next comment to come meanwhile
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let n = {
+                    let mut log = log.lock().unwrap();
+                    log.push(agent_start.unwrap());
+                    log.len()
+                };
+                let created = MachineToHub::TerminalCreated { request_id, terminal_id: format!("chat-{n}"), title: "t".into(), cwd, cols: 120, rows: 36 };
+                manager.handle_machine_message("machine-a", created).await;
+            }
+        }
+    });
+    let second = mention("m2", &bot.id, "@odk discounts too");
+    assert!(tell(&bridge, first.clone()).await.is_none(), "on its way");
+    assert!(tell(&bridge, first.clone()).await.is_none(), "a repeat meanwhile changes nothing");
+    assert!(tell(&bridge, second.clone()).await.is_none());
+    assert!(find_message(&state.db.get().unwrap(), "user-a", "mention:m2").unwrap().is_none(), "it waits for the first one's conversation");
+
+    let mut acks = Vec::new();
+    for _ in 0..50 {
+        acks = mentions::settled(&state, &bridge, &taken);
+        if !acks.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let run = db::agent_runs::latest_for_terminal(&state.db.get().unwrap(), "chat-1").unwrap().unwrap();
+    assert_eq!(acks, vec![json!({ "type": "mention_ack", "mention_id": "m1", "ok": true, "run_id": run.id })]);
+    assert_eq!(run.external_ref.as_deref(), Some("APP-7"), "Cloud links the run to its task by it");
+    {
+        let started = started.lock().unwrap();
+        let prompt = started[0].prompt.clone().unwrap();
+        assert_eq!((started[0].bot, started[0].label.as_deref()), (true, Some("APP-7 Fix the cart")));
+        for part in ["> @odk go\n> and add a test", "- [ ] totals", "offdesk run check", "offdesk run done"] {
+            assert!(prompt.contains(part), "{part} in {prompt}");
+        }
+    }
+    assert_eq!(tell(&bridge, first).await.unwrap()["ok"], true, "a repeat of one that's done says so again");
+
+    // The next one goes where the task's work is
+    assert!(tell(&bridge, second).await.is_none());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let conn = state.db.get().unwrap();
+    let msg = find_message(&conn, "user-a", "mention:m2").unwrap().unwrap();
+    assert_eq!((msg.chat.as_deref(), msg.to_terminal_id.as_str()), (Some("chat-1"), "chat-1"));
+    let line = db::bot_messages::delivery_text(&msg);
+    assert!(line.contains("APP-7") && line.contains("discounts too"), "{line}");
+    assert_eq!(started.lock().unwrap().len(), 1, "no second conversation");
+    drop(conn);
+
+    // It handed the task over and is still there: a comment goes on with it, on a run of the task
+    let agent = MachineToHub::TerminalAgent { terminal_id: "chat-1".into(), agent: Some(offdesk_protocol::RunAgent::Claude) };
+    state.manager.handle_machine_message("machine-a", agent).await;
+    state.manager.deliver_due_bot_messages().await;
+    assert_eq!(find_message(&state.db.get().unwrap(), "user-a", "mention:m2").unwrap().unwrap().delivery_status, "delivered");
+    let done = offdesk_protocol::AgentSignal::Report { kind: offdesk_protocol::AgentReportKind::Finished, text: "Shipped".into(), link: None };
+    let report = MachineToHub::AgentSignal { terminal_id: "chat-1".into(), agent: None, source: "report".into(), signal: done };
+    state.manager.handle_machine_message("machine-a", report).await;
+    let latest = || db::agent_runs::latest_for_terminal(&state.db.get().unwrap(), "chat-1").unwrap().unwrap();
+    assert_eq!((latest().id, latest().ended_at.is_some()), (run.id.clone(), true));
+    let third = mention("m3", &bot.id, "@odk one more thing");
+    assert!(tell(&bridge, third.clone()).await.is_none());
+    // Its delivery was tried within the gap after the last one
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    state.manager.clear_delivery_slot("chat-1");
+    state.manager.deliver_due_bot_messages().await;
+    let again = latest();
+    assert_eq!((again.external_ref.as_deref(), again.ended_at, again.id != run.id), (Some("APP-7"), None, true));
+    let ack = tell(&bridge, third).await.unwrap();
+    assert_eq!((&ack["ok"], &ack["run_id"]), (&json!(true), &json!(again.id)));
+    assert_eq!(started.lock().unwrap().len(), 1, "still the one conversation");
     let _ = std::fs::remove_file(path);
 }

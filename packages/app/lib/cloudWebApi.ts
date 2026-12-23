@@ -1,4 +1,5 @@
 import { resolveCloudWebApiOrigin } from "./runtimeMode";
+import type { CloudBot } from "./cloudClient";
 import type { TaskCancelScope } from "./taskStatus";
 
 export type CloudSocialProvider = "google" | "github";
@@ -190,6 +191,8 @@ export interface CloudComment {
   author: { id: string; name: string; username?: string | null; image?: string | null };
   via?: "app" | "mcp" | "ai";
   agent?: { id: string; name: string; machine: string } | null;
+  /** On the comment just posted: the person's own Bots it handed the task to. */
+  bots?: CloudBot[];
 }
 
 export interface CloudTopic {
@@ -1061,10 +1064,17 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       return Array.isArray(res.comments) ? res.comments : [];
     },
 
+    /** The person's own Bots a comment can mention; none from an older Cloud. */
+    listMyBots: async (): Promise<CloudBot[]> => {
+      const rows = await request<CloudBot[]>("GET", "/api/bots").catch(() => []);
+      return Array.isArray(rows) ? rows : [];
+    },
+
     addComment: (taskId: string, body: string) =>
       request<CloudComment>("POST", `/api/tasks/${encodeURIComponent(taskId)}/comments`, {
         body,
         attachmentIds: [],
+        bots: true,
       }),
 
     listTopics: async (org: string, archived = false): Promise<CloudTopic[]> => {

@@ -218,6 +218,7 @@ describe('CloudClient', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
       body: 'See the recording',
       attachmentIds: ['a-1'],
+      bots: true,
     })
     expect(comment.attachments).toEqual([attachment])
 
