@@ -15,6 +15,7 @@ pub enum TodoView {
     Upcoming,
     Open,
     Done,
+    Canceled,
     All,
 }
 
@@ -87,8 +88,9 @@ pub fn validate_priority(p: i64) -> Result<u8, String> {
     }
 }
 
+/// Still to do: neither done nor canceled.
 pub fn is_open_status(status: &str) -> bool {
-    status != "done"
+    !matches!(status, "done" | "canceled")
 }
 
 pub fn validate_status(raw: &str) -> Result<&'static str, String> {
@@ -98,8 +100,9 @@ pub fn validate_status(raw: &str) -> Result<&'static str, String> {
         "in-progress" => Ok("in-progress"),
         "in-review" => Ok("in-review"),
         "done" => Ok("done"),
+        "canceled" => Ok("canceled"),
         other => Err(format!(
-            "invalid status '{other}' (expected open, not-started, in-progress, in-review, or done)"
+            "invalid status '{other}' (expected open, not-started, in-progress, in-review, done, or canceled)"
         )),
     }
 }
@@ -134,6 +137,7 @@ fn map_todo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TodoInfo> {
         source_terminal_id: row.get(11)?,
         attachments: Vec::new(),
         completed_at: row.get(12)?,
+        canceled_at: row.get(25)?,
         archived_at: row.get(16)?,
         cloud_id: row.get(17)?,
         cloud_ref: row.get(18)?,
@@ -301,12 +305,12 @@ pub const SUMMARY_NOTES_MAX_CHARS: usize = 240;
 const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
-    version, due_has_time, reminder_minutes, recurrence, agent_id";
+    version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at";
 
 const TODO_SELECT_SUMMARY: &str = "id, user_id, title, substr(notes, 1, 240), status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
-    version, due_has_time, reminder_minutes, recurrence, agent_id";
+    version, due_has_time, reminder_minutes, recurrence, agent_id, canceled_at";
 
 pub fn get_todo(
     conn: &Connection,
@@ -532,11 +536,14 @@ pub fn update_todo(
     };
 
     let now = now_ms();
-    let next_completed_at = match (is_open_status(existing.status.as_str()), is_open_status(next_status)) {
+    // Each time belongs to its own status: done and canceled can change into each other.
+    let since = |status: &str, at: Option<i64>| match (next_status == status, existing.status == status) {
+        (true, true) => at,
         (true, false) => Some(now),
-        (false, true) => None,
-        _ => existing.completed_at,
+        (false, _) => None,
     };
+    let next_completed_at = since("done", existing.completed_at);
+    let next_canceled_at = since("canceled", existing.canceled_at);
 
     conn.execute(
         "UPDATE todos
@@ -546,8 +553,8 @@ pub fn update_todo(
              start_date = ?12, archived_at = ?13, cloud_id = ?14,
              cloud_ref = ?15, cloud_synced_at = ?16,
              version = version + 1, due_has_time = ?17, reminder_minutes = ?18,
-             recurrence = ?19, agent_id = ?20
-         WHERE id = ?21 AND user_id = ?22",
+             recurrence = ?19, agent_id = ?20, canceled_at = ?21
+         WHERE id = ?22 AND user_id = ?23",
         params![
             next_title,
             next_notes,
@@ -569,6 +576,7 @@ pub fn update_todo(
             next_reminder_minutes,
             next_recurrence,
             next_agent_id,
+            next_canceled_at,
             todo_id,
             user_id,
         ],
@@ -591,7 +599,7 @@ pub fn complete_todo(
     let now = now_ms();
     let completed_at = existing.completed_at.unwrap_or(now);
     conn.execute(
-        "UPDATE todos SET status = 'done', completed_at = ?1, updated_at = ?2
+        "UPDATE todos SET status = 'done', completed_at = ?1, canceled_at = NULL, updated_at = ?2
          WHERE id = ?3 AND user_id = ?4",
         params![completed_at, now, todo_id, user_id],
     )?;
@@ -612,7 +620,7 @@ pub fn reopen_todo(
     }
     let now = now_ms();
     conn.execute(
-        "UPDATE todos SET status = 'open', completed_at = NULL, updated_at = ?1
+        "UPDATE todos SET status = 'open', completed_at = NULL, canceled_at = NULL, updated_at = ?1
          WHERE id = ?2 AND user_id = ?3",
         params![now, todo_id, user_id],
     )?;
@@ -840,6 +848,7 @@ pub fn list_todos_filtered(
         }
         TodoView::Open => rows.retain(|t| is_open_status(&t.status) && t.archived_at.is_none()),
         TodoView::Done => rows.retain(|t| t.status == "done"),
+        TodoView::Canceled => rows.retain(|t| t.status == "canceled"),
         TodoView::All => {}
     }
 
@@ -873,12 +882,11 @@ pub fn list_todos_filtered(
     }
 
     match view {
-        TodoView::Done => {
+        TodoView::Done | TodoView::Canceled => {
             rows.sort_by(|a, b| {
-                let a_done = a.completed_at.unwrap_or(i64::MIN);
-                let b_done = b.completed_at.unwrap_or(i64::MIN);
-                b_done
-                    .cmp(&a_done)
+                let ended = |t: &TodoInfo| t.completed_at.or(t.canceled_at).unwrap_or(i64::MIN);
+                ended(b)
+                    .cmp(&ended(a))
                     .then_with(|| b.updated_at.cmp(&a.updated_at))
                     .then_with(|| b.created_at.cmp(&a.created_at))
             });
@@ -894,7 +902,11 @@ pub fn list_todos_filtered(
         }
         TodoView::Inbox | TodoView::Today | TodoView::Open | TodoView::All => {
             rows.sort_by(|a, b| {
-                let status_rank = |t: &TodoInfo| if is_open_status(&t.status) { 0u8 } else { 1u8 };
+                let status_rank = |t: &TodoInfo| match t.status.as_str() {
+                    "done" => 1u8,
+                    "canceled" => 2u8,
+                    _ => 0u8,
+                };
                 let overdue_rank = |t: &TodoInfo| {
                     if is_open_status(&t.status) && t.due_date.as_deref().is_some_and(|d| d < today) {
                         0u8
@@ -1082,6 +1094,55 @@ mod tests {
 
         assert!(delete_todo(&conn, "u1", &created.id).unwrap());
         assert!(get_todo(&conn, "u1", &created.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn canceled_is_over_but_not_done() {
+        let conn = test_conn();
+        let today = "2026-12-05";
+        let set = |id: &str, status: &str| {
+            let patch = TodoPatch { status: Some(status), ..Default::default() };
+            update_todo(&conn, "u1", id, patch).unwrap().unwrap()
+        };
+        let late = create_todo(&conn, "u1", NewTodo { due_date: Some("2026-12-01"), ..mk("Late") }).unwrap();
+        let open = create_todo(&conn, "u1", mk("Open")).unwrap();
+        let done = create_todo(&conn, "u1", mk("Done")).unwrap();
+        complete_todo(&conn, "u1", &done.id).unwrap();
+
+        let canceled = set(&late.id, "canceled");
+        assert_eq!(canceled.status, "canceled");
+        assert!(canceled.canceled_at.is_some() && canceled.completed_at.is_none());
+        // Said again, it keeps the time it was canceled at.
+        conn.execute("UPDATE todos SET canceled_at = 5 WHERE id = ?1", params![late.id]).unwrap();
+        assert_eq!(set(&late.id, "canceled").canceled_at, Some(5));
+
+        // In no open view or count, nor among the done; last where everything is listed.
+        let c = counts(&conn, "u1", today, None, true, None, None).unwrap();
+        assert_eq!((c.open, c.inbox, c.today, c.overdue), (1, 1, 0, 0));
+        let titles = |view| {
+            let filter = TodoListFilter { view: Some(view), today, include_unscoped: true, ..Default::default() };
+            list_todos(&conn, "u1", &filter).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(TodoView::Open), ["Open"]);
+        assert!(titles(TodoView::Today).is_empty());
+        assert_eq!(titles(TodoView::Done), ["Done"]);
+        assert_eq!(titles(TodoView::Canceled), ["Late"]);
+        assert_eq!(titles(TodoView::All), ["Open", "Done", "Late"]);
+
+        // Done and canceled change into each other, with the time of the one it is.
+        let now_done = set(&late.id, "done");
+        assert!(now_done.completed_at.is_some() && now_done.canceled_at.is_none());
+        let again = set(&late.id, "canceled");
+        assert!(again.completed_at.is_none() && again.canceled_at.is_some());
+        let completed = complete_todo(&conn, "u1", &late.id).unwrap().unwrap();
+        assert!(completed.completed_at.is_some() && completed.canceled_at.is_none());
+        set(&late.id, "canceled");
+        let reopened = reopen_todo(&conn, "u1", &late.id).unwrap().unwrap();
+        assert_eq!((reopened.status.as_str(), reopened.canceled_at), ("open", None));
+        assert!(matches!(
+            update_todo(&conn, "u1", &open.id, TodoPatch { status: Some("cancelled"), ..Default::default() }),
+            Err(TodoWriteError::BadRequest(_))
+        ));
     }
 
     #[test]

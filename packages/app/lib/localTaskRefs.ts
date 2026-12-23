@@ -7,6 +7,7 @@ import {
   type LocalAgentTaskStatus,
   type LocalTaskRef,
 } from '@offdesk/shared'
+import { TASK_STATUSES } from './taskStatus'
 
 export const DEFAULT_LOCAL_TASK_REFS_STORAGE_KEY = 'offdesk.localTaskRefs.v1'
 
@@ -460,8 +461,8 @@ function readAllStatusOverrides(): Record<string, LocalAgentTaskStatus> {
     if (!parsed || typeof parsed !== 'object') return {}
     const out: Record<string, LocalAgentTaskStatus> = {}
     for (const [k, v] of Object.entries(parsed)) {
-      if (v === 'not-started' || v === 'in-progress' || v === 'in-review' || v === 'done') {
-        out[k] = v
+      if (TASK_STATUSES.some((status) => status === v)) {
+        out[k] = v as LocalAgentTaskStatus
       }
     }
     return out

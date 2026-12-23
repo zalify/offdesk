@@ -127,6 +127,7 @@ const THREAD_STATUS_SORT_WEIGHT: Record<LocalAgentTaskRecord["status"], number> 
     "in-review": 1,
     "not-started": 2,
     done: 3,
+    canceled: 4,
   };
 
 export function sortActiveThreads(

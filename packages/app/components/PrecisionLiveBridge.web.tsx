@@ -86,6 +86,7 @@ import {
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
 import { showNotice } from "@/lib/workspaceToast";
+import { isTaskEnded, type TaskCancelScope } from "@/lib/taskStatus";
 import { isTaskImageFile, taskUploadErrorMessage } from "@/lib/taskAttachments";
 import { CheckCircle2, Globe } from "lucide-react";
 import { Button, IconButton, NoticeBanner, StatusDot } from "@/components/odk-ui";
@@ -1603,7 +1604,7 @@ export function PrecisionLiveBridge({
         const targetCwd =
           effectiveActiveThread?.cwd || recentCwds[0] || undefined;
         const recentTitles = cloudTasks
-          .filter((t) => t.status !== "done" && t.id !== createdTaskId)
+          .filter((t) => !isTaskEnded(t.status) && t.id !== createdTaskId)
           .slice(0, 15)
           .map((t) => t.title)
           .filter(Boolean);
@@ -1828,7 +1829,7 @@ export function PrecisionLiveBridge({
       }
 
       const recentTitles = cloudTasks
-        .filter((t) => t.status !== "done" && t.id !== task.id)
+        .filter((t) => !isTaskEnded(t.status) && t.id !== task.id)
         .slice(0, 15)
         .map((t) => t.title)
         .filter(Boolean);
@@ -1924,6 +1925,7 @@ export function PrecisionLiveBridge({
         title?: string;
         notes?: string;
         status?: CloudTaskStatus;
+        cancelScope?: TaskCancelScope;
         startDate?: string | null;
         dueDate?: string | null;
         recurrence?: string | null;
@@ -1999,6 +2001,7 @@ export function PrecisionLiveBridge({
           ...(patch.title !== undefined ? { title: patch.title } : {}),
           ...(patch.notes !== undefined ? { description: patch.notes } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.cancelScope !== undefined ? { cancelScope: patch.cancelScope } : {}),
           ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
           ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
           ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence } : {}),
@@ -3662,6 +3665,13 @@ export function PrecisionLiveBridge({
       agent: PrecisionAgentMember,
       options?: AssignTaskToBotOptions,
     ): Promise<string | undefined> => {
+      if (task.status === "canceled") {
+        throw new Error(
+          isZh
+            ? "任务已取消，先重新打开再指派"
+            : "the task is canceled; reopen it first",
+        );
+      }
       const todo = hubTodos.find((item) => item.id === task.id);
       // The run is linked to its task: a Cloud task by its ref, a local task (Hub todo) by
       // its id. The Agent reports to the Hub (offdesk run …), which keeps a local task up

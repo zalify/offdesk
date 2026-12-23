@@ -1,5 +1,6 @@
 import type { DraftInfo, TodoInfo } from "./api";
 import { unwrapHubWsFrame } from "./hubEventRouter";
+import { isTaskEnded } from "./taskStatus";
 
 export interface TodoWsDeltaEvent {
   type: string;
@@ -19,8 +20,10 @@ export interface WsDeltaPatchResult<T> {
   handled: boolean;
 }
 
-function isOpenTodoStatus(status: string): boolean {
-  return status !== "done" && status !== "cancelled";
+/** Open first, then done, then canceled, as the Hub lists them. */
+function todoStatusRank(status: string): number {
+  if (!isTaskEnded(status)) return 0;
+  return status === "done" ? 1 : 2;
 }
 
 function isValidTodoPayload(raw: unknown): raw is TodoInfo {
@@ -47,7 +50,7 @@ function isValidDraftPayload(raw: unknown): raw is DraftInfo {
 
 function hasTodoSortKeyChanged(prev: TodoInfo, next: TodoInfo): boolean {
   return (
-    isOpenTodoStatus(prev.status) !== isOpenTodoStatus(next.status) ||
+    todoStatusRank(prev.status) !== todoStatusRank(next.status) ||
     (prev.due_date ?? null) !== (next.due_date ?? null) ||
     prev.priority !== next.priority ||
     prev.created_at !== next.created_at
@@ -56,12 +59,12 @@ function hasTodoSortKeyChanged(prev: TodoInfo, next: TodoInfo): boolean {
 
 /**
  * Default Todo ordering matching Hub `list_todos(TodoView::All)`:
- * open before done/cancelled -> dated (earliest due_date first) before undated
+ * open, then done, then canceled -> dated (earliest due_date first) before undated
  * -> priority DESC -> created_at DESC.
  */
 export function compareTodosDefault(a: TodoInfo, b: TodoInfo): number {
-  const aStatus = isOpenTodoStatus(a.status) ? 0 : 1;
-  const bStatus = isOpenTodoStatus(b.status) ? 0 : 1;
+  const aStatus = todoStatusRank(a.status);
+  const bStatus = todoStatusRank(b.status);
   if (aStatus !== bStatus) return aStatus - bStatus;
 
   const aHasDue = typeof a.due_date === "string" && a.due_date.length > 0;

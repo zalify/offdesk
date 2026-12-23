@@ -121,6 +121,8 @@ function getStatusMeta(status: CloudTaskStatus, isZh: boolean): { dotTone: Statu
       return { dotTone: "wa", label: isZh ? "评审中" : "In Review" };
     case "done":
       return { dotTone: "ok", label: isZh ? "已完成" : "Done" };
+    case "canceled":
+      return { dotTone: "idle", label: isZh ? "已取消" : "Canceled" };
     case "not-started":
     default:
       return { dotTone: "idle", label: isZh ? "未开始" : "Not Started" };

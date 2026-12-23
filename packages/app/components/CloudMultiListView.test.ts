@@ -17,6 +17,7 @@ import {
   isPromotableLocalTask,
   mergeLocalTasksWithCloudTasks,
   normalizeRecurrenceSelectValue,
+  classifyTaskDueDateBucket,
   toDateInputValue,
 } from "./CloudMultiListView.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
@@ -90,6 +91,22 @@ describe("CloudMultiListView pure helpers", () => {
     expect(isMineTask(codexTask, ["Codex"])).toBe(true);
     expect(isMineTask(codexTask, ["Claude Code"])).toBe(false);
     expect(isMineTask(doneTask)).toBe(false);
+  });
+
+  it("a canceled task is in no open bucket or count, however late it is", () => {
+    const task: CloudTaskItem = {
+      id: "c1",
+      ref: "ACM-1",
+      listKey: "ACM",
+      title: "Old idea",
+      status: "canceled",
+      dueDate: "2020-01-01",
+      agentName: "Codex",
+    };
+    expect(classifyTaskDueDateBucket(task)).toBe("canceled");
+    expect(isMineTask(task)).toBe(false);
+    expect(countTasksByList([task], [], true).ALL).toBe(0);
+    expect(groupTasksByList([task], [])[0].list.openCount).toBe(0);
   });
 
   it("groups tasks in list definition order and handles unknown cloud list keys", () => {
@@ -216,6 +233,27 @@ describe("OFF-167 stage & degraded view SSR smoke tests", () => {
     );
     expect(personalHtml).toContain('data-testid="task-row-ODK-1"');
     expect(personalHtml).not.toContain('data-testid="task-row-OFF-159"');
+  });
+
+  it("folds canceled tasks away in the last group", () => {
+    const task = (ref: string, status: CloudTaskItem["status"]): CloudTaskItem => ({
+      id: ref,
+      ref,
+      listKey: "ACM",
+      title: ref,
+      status,
+    });
+    const html = wrapEn(
+      createElement(CloudMultiListView, {
+        lists: [],
+        tasks: [task("ACM-1", "canceled"), task("ACM-2", "done"), task("ACM-3", "not-started")],
+      }),
+    );
+    expect(html).toContain('data-testid="task-row-ACM-3"');
+    expect(html).not.toContain('data-testid="task-row-ACM-1"');
+    expect(html.indexOf("task-group-toggle-canceled")).toBeGreaterThan(
+      html.indexOf("task-group-toggle-done"),
+    );
   });
 
   it("renders NoHubDegradedView (D6) and LoggedOutCloudCard (D7)", () => {

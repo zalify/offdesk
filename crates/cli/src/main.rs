@@ -811,6 +811,7 @@ enum TodoViewArg {
     Upcoming,
     Open,
     Done,
+    Canceled,
     All,
 }
 
@@ -822,6 +823,7 @@ impl From<TodoViewArg> for commands::todo::TodoView {
             TodoViewArg::Upcoming => Self::Upcoming,
             TodoViewArg::Open => Self::Open,
             TodoViewArg::Done => Self::Done,
+            TodoViewArg::Canceled => Self::Canceled,
             TodoViewArg::All => Self::All,
         }
     }
@@ -967,7 +969,16 @@ enum TodoAction {
         #[arg(long)]
         json: bool,
     },
-    /// Reopen one or more completed todos
+    /// Cancel one or more todos: they won't be done after all
+    Cancel {
+        /// Todo ids or unique prefixes
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reopen one or more completed or canceled todos
     #[command(visible_alias = "reopen")]
     Undone {
         /// Todo ids or unique prefixes
@@ -3935,6 +3946,9 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             Some(TodoAction::Done { ids, json }) => {
                 commands::todo::set_done(&hub_client, &ids, true, json).await
             }
+            Some(TodoAction::Cancel { ids, json }) => {
+                commands::todo::cancel(&hub_client, &ids, json).await
+            }
             Some(TodoAction::Undone { ids, json }) => {
                 commands::todo::set_done(&hub_client, &ids, false, json).await
             }
@@ -5048,6 +5062,13 @@ mod tests {
             ));
         }
         assert!(parse(&["todo", "edit", "a1", "--due", "tmr", "--clear-due"]).is_err());
+
+        assert!(matches!(
+            parse(&["todo", "cancel", "a1", "b2", "--json"]).unwrap().command,
+            Commands::Todo { action: Some(TodoAction::Cancel { ref ids, json: true }), .. }
+                if ids == &vec!["a1", "b2"]
+        ));
+        assert!(parse(&["todo", "cancel"]).is_err());
 
         // defer / snooze
         for alias in ["defer", "snooze"] {

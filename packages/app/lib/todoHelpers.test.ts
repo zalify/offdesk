@@ -137,6 +137,14 @@ describe("filterTodos, sortTodos, computeLocalTodoCounts", () => {
     ]);
   });
 
+  test("a canceled todo is in no open view, nor counted as done", () => {
+    const canceled = makeTodo({ id: "canceled", title: "Dropped", due_date: "2026-05-13", status: "canceled" });
+    for (const view of ["inbox", "today", "upcoming", "open", "done"] as const) {
+      expect(filterTodos([canceled], { view, today, tag: null })).toEqual([]);
+    }
+    expect(computeLocalTodoCounts([...items, canceled], today)).toEqual(computeLocalTodoCounts(items, today));
+  });
+
   test("multi-token query & hierarchical #tag filter", () => {
     expect(filterTodos(items, { view: "open", today, tag: "work" }).map((t) => t.id)).toEqual([
       "overdue",

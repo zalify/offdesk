@@ -65,7 +65,8 @@ offdesk todo upcoming                                  # Scheduled after today
 offdesk todo ls --view open --tag ops -P p1
 offdesk todo show <id>
 offdesk todo done <id> [id2...]
-offdesk todo undone <id>
+offdesk todo cancel <id>                               # Won't be done after all (not the same as done)
+offdesk todo undone <id>                               # Reopen a done or canceled one
 offdesk todo defer <id> +3d                            # Defaults to tmr; `none` clears due date
 offdesk todo edit <id> --due fri --add-tag urgent
 offdesk todo from-note <note-id> --due today           # Promote a note/memo into a linked Todo

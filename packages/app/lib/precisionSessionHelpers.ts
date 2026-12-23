@@ -196,6 +196,8 @@ export function mapTodoStatusToCloud(
   switch (status) {
     case "done":
       return "done";
+    case "canceled":
+      return "canceled";
     case "in-progress":
       return "in-progress";
     case "in-review":

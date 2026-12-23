@@ -512,8 +512,11 @@ pub struct TodoInfo {
     pub source_terminal_id: Option<String>,
     #[serde(default)]
     pub attachments: Vec<TodoAttachmentInfo>,
+    /// When it was done; a canceled todo has `canceled_at` instead.
     #[serde(default)]
     pub completed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canceled_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5317,6 +5320,7 @@ mod tests {
             source_terminal_id: Some("t1".into()),
             attachments: vec![],
             completed_at: None,
+            canceled_at: None,
             archived_at: None,
             cloud_id: None,
             cloud_ref: None,

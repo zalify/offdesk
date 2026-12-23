@@ -315,7 +315,7 @@ export async function deleteItemComment(
 }
 
 // Todos (Less Is More)
-export type TodoStatus = "open" | "not-started" | "in-progress" | "in-review" | "done";
+export type TodoStatus = "open" | "not-started" | "in-progress" | "in-review" | "done" | "canceled";
 export type TodoPriority = 0 | 1 | 2 | 3;
 export type TodoView = "inbox" | "today" | "upcoming" | "open" | "done" | "all";
 
@@ -366,6 +366,8 @@ export interface TodoInfo {
   source_terminal_id: string | null;
   attachments?: TodoAttachmentInfo[];
   completed_at: number | null;
+  /** Absent from a Hub that can't cancel todos yet. */
+  canceled_at?: number | null;
   archived_at?: number | null;
   cloud_id?: string | null;
   cloud_ref?: string | null;

@@ -347,6 +347,7 @@ export function resolveThreadDotVariant(
       return "wa";
     case "done":
       return "ok";
+    case "canceled":
     case "not-started":
     default:
       return "idle";

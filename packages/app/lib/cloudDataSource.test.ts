@@ -90,12 +90,13 @@ function sampleCloudTask(overrides: Partial<CloudTaskRecord> = {}): CloudTaskRec
 }
 
 describe("cloudDataSource", () => {
-  it("normalizes legacy open status to not-started while preserving 4-state statuses", () => {
+  it("normalizes legacy open status to not-started while preserving the others", () => {
     expect(normalizeTaskStatus("open")).toBe("not-started");
     expect(normalizeTaskStatus("not-started")).toBe("not-started");
     expect(normalizeTaskStatus("in-progress")).toBe("in-progress");
     expect(normalizeTaskStatus("in-review")).toBe("in-review");
     expect(normalizeTaskStatus("done")).toBe("done");
+    expect(normalizeTaskStatus("canceled")).toBe("canceled");
   });
 
   it("maps local todos and cloud tasks into the same UnifiedTask shape", () => {
@@ -112,6 +113,12 @@ describe("cloudDataSource", () => {
     expect(cloud.ref).toBe("OFF-200");
     expect(cloud.status).toBe("in-review");
     expect(cloud.team?.name).toBe("Offdesk");
+  });
+
+  it("keeps a canceled todo canceled when it moves to Cloud", () => {
+    const todo = sampleTodo({ status: "canceled" });
+    expect(mapLocalTodoToUnifiedTask(todo).status).toBe("canceled");
+    expect(buildCloudTaskCreatePayload(todo).status).toBe("canceled");
   });
 
   it("maps local drafts and cloud docs into the same UnifiedOutput shape", () => {

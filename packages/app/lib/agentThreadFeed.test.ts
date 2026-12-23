@@ -22,9 +22,9 @@ function rec(id: string, updatedAt: number, status: LocalAgentTaskRecord["status
 
 describe("splitThreadFeed", () => {
   it("lists open threads oldest-first so the newest sits by the composer, and folds finished ones", () => {
-    const feed = splitThreadFeed([rec("b", 30), rec("a", 10), rec("done", 20, "done"), rec("c", 40)]);
+    const feed = splitThreadFeed([rec("b", 30), rec("a", 10), rec("done", 20, "done"), rec("canceled", 25, "canceled"), rec("c", 40)]);
     expect(feed.open.map((t) => t.id)).toEqual(["a", "b", "c"]);
-    expect(feed.finished.map((t) => t.id)).toEqual(["done"]);
+    expect(feed.finished.map((t) => t.id)).toEqual(["done", "canceled"]);
   });
 
   it("previews the newest open threads first, capped", () => {

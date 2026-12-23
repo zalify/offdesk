@@ -14,14 +14,15 @@ import {
 } from "./api";
 
 /**
- * Canonical 4-state task lifecycle shared with Offdesk Cloud (`tasks.status`).
+ * Canonical task lifecycle shared with Offdesk Cloud (`tasks.status`).
  * Legacy local `"open"` todos normalize to `"not-started"`.
  */
 export type UnifiedTaskStatus =
   | "not-started"
   | "in-progress"
   | "in-review"
-  | "done";
+  | "done"
+  | "canceled";
 
 export type DataSourceMode = "local" | "cloud";
 
@@ -54,6 +55,8 @@ export interface CloudTaskRecord {
   publicToken: string | null;
   source: { id: string; ref: string; name: string; kind: "task" | "doc" } | null;
   doneAt: string | null;
+  /** Absent from a Cloud that can't cancel tasks yet. */
+  canceledAt?: string | null;
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -162,6 +165,8 @@ export function normalizeTaskStatus(
       return "in-review";
     case "done":
       return "done";
+    case "canceled":
+      return "canceled";
     case "not-started":
     case "open":
     default:

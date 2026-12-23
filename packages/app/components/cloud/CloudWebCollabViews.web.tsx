@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Circle,
+  CircleX,
   Copy,
   Edit3,
   FileText,
@@ -12,6 +13,7 @@ import {
   Globe,
   Laptop,
   MessageSquare,
+  MoreHorizontal,
   Plus,
   Send,
 } from "lucide-react";
@@ -28,6 +30,8 @@ import {
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
+import { describeTaskStatusError, taskStatusLabel, type TaskCancelScope } from "@/lib/taskStatus";
+import { TaskCancelMenuItems } from "@/components/TaskCancelMenuItems.web";
 import { CloudWebPublicChrome } from "./CloudWebPublicChrome.web";
 import {
   Alert,
@@ -52,7 +56,11 @@ import {
   EmptyHeader,
   EmptyState,
   EmptyTitle,
+  IconButton,
   Input,
+  Menu,
+  MenuPopup,
+  MenuTrigger,
   SegmentedControl,
   SegmentedControlItem,
   Skeleton,
@@ -377,6 +385,17 @@ export function CloudWebDocDetailView({
     }
   };
 
+  const handleSetStatus = async (status: string, cancelScope?: TaskCancelScope) => {
+    if (!doc) return;
+    setError(null);
+    try {
+      const updated = await client.updateTask({ id: doc.id, status, cancelScope });
+      setDoc((prev) => (prev ? { ...prev, status: updated.status } : prev));
+    } catch (err) {
+      setError(describeTaskStatusError(err, isZh, "cloud"));
+    }
+  };
+
   const handleToggleShare = async (shared: boolean) => {
     if (!doc || togglingShare) return;
     setTogglingShare(true);
@@ -458,6 +477,24 @@ export function CloudWebDocDetailView({
               <Edit3 className="size-3" />
               {editing ? (isZh ? "取消编辑" : "Cancel") : isZh ? "编辑内容" : "Edit"}
             </Button>
+            {doc.kind !== "doc" && (
+              <Menu>
+                <MenuTrigger
+                  render={<IconButton aria-label={isZh ? "更多操作" : "More actions"} size="icon-xs" variant="outline" />}
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  <TaskCancelMenuItems
+                    canceled={doc.status === "canceled"}
+                    repeats={Boolean(doc.recurrence)}
+                    isZh={isZh}
+                    onCancel={(scope) => void handleSetStatus("canceled", scope)}
+                    onReopen={() => void handleSetStatus("not-started")}
+                  />
+                </MenuPopup>
+              </Menu>
+            )}
           </div>
         )}
       </div>
@@ -484,7 +521,7 @@ export function CloudWebDocDetailView({
                 <div className="flex items-center gap-2">
                   {doc.ref && <Badge variant="mono" size="sm">{doc.ref}</Badge>}
                   <Badge variant={doc.status === "done" ? "success" : "secondary"} size="sm">
-                    {doc.status}
+                    {taskStatusLabel(doc.status, isZh)}
                   </Badge>
                   {(doc.tags ?? []).map((tag) => (
                     <Badge key={tag} variant="outline" size="sm">{tag}</Badge>
@@ -502,7 +539,9 @@ export function CloudWebDocDetailView({
                 </div>
               </div>
               {!editing && (
-                <CardFrameTitle className="mt-2 text-xl font-semibold tracking-tight sm:text-2xl">
+                <CardFrameTitle
+                  className={`mt-2 text-xl font-semibold tracking-tight sm:text-2xl ${doc.status === "canceled" ? "text-muted-foreground line-through" : ""}`}
+                >
                   {doc.title || doc.name}
                 </CardFrameTitle>
               )}
@@ -900,6 +939,7 @@ export function CloudWebTopicDetailView({
               ) : (
                 data.items.map((item) => {
                   const done = item.status === "done";
+                  const canceled = item.status === "canceled";
                   const label = item.title || item.name || item.ref || item.id;
                   const targetPath = item.ref ? `/${orgSlug}/p/${encodeURIComponent(item.ref)}` : `/p/${encodeURIComponent(item.id)}`;
                   return (
@@ -909,6 +949,8 @@ export function CloudWebTopicDetailView({
                           <FileText className="size-4 shrink-0 text-muted-foreground" />
                         ) : done ? (
                           <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                        ) : canceled ? (
+                          <CircleX className="size-4 shrink-0 text-muted-foreground" />
                         ) : (
                           <Circle className="size-4 shrink-0 text-muted-foreground" />
                         )}
@@ -919,11 +961,11 @@ export function CloudWebTopicDetailView({
                           onClick={() => onNavigate(targetPath)}
                         >
                           {item.ref && <span className="mr-2 font-mono text-xs text-muted-foreground">{item.ref}</span>}
-                          <span className="truncate text-sm text-foreground">{label}</span>
+                          <span className={`truncate text-sm ${canceled ? "text-muted-foreground line-through" : "text-foreground"}`}>{label}</span>
                         </Button>
                       </div>
                       <Badge variant={done ? "success" : "secondary"} size="sm">
-                        {item.status}
+                        {taskStatusLabel(item.status, isZh)}
                       </Badge>
                     </div>
                   );

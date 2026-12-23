@@ -22,7 +22,8 @@ export type ResolvedLocale = 'zh-CN' | 'en-US'
 /** Sequential local task reference for local-only Agent/Bot sessions (e.g. `ODK-1`). */
 export type LocalTaskRef = `ODK-${number}`
 
-export type CloudTaskStatus = 'not-started' | 'in-progress' | 'in-review' | 'done'
+/** `canceled`: over like `done`, but nobody did it */
+export type CloudTaskStatus = 'not-started' | 'in-progress' | 'in-review' | 'done' | 'canceled'
 
 export type LocalAgentTaskStatus = CloudTaskStatus
 

@@ -10,6 +10,7 @@ import {
   CheckSquare,
   ChevronDown,
   Circle,
+  CircleX,
   ExternalLink,
   FileText,
   FolderKanban,
@@ -17,6 +18,7 @@ import {
   Laptop,
   LogOut,
   Moon,
+  MoreHorizontal,
   Palette,
   Plug,
   Plus,
@@ -47,7 +49,14 @@ import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
+import {
+  describeTaskStatusError,
+  isTaskEnded,
+  taskStatusLabel,
+  type TaskCancelScope,
+} from "@/lib/taskStatus";
 import { BootScreen } from "@/components/BootScreen.web";
+import { TaskCancelMenuItems } from "@/components/TaskCancelMenuItems.web";
 import { CloudWebAuthScreen } from "./CloudWebAuthScreen.web";
 import {
   CloudWebForgotPasswordView,
@@ -91,6 +100,8 @@ import {
   CloudWebDesignSystemsView,
 } from "./CloudWebSpecialtyViews.web";
 import {
+  Alert,
+  AlertDescription,
   Badge,
   Button,
   CardFrame,
@@ -185,6 +196,8 @@ export function CloudWebShell() {
   const [creatingTask, setCreatingTask] = useState(false);
   const [answeringId, setAnsweringId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [showCanceled, setShowCanceled] = useState(false);
 
   const [spaceSwitcherOpen, setSpaceSwitcherOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -320,15 +333,22 @@ export function CloudWebShell() {
     }
   };
 
-  const handleToggleTaskDone = async (task: CloudWebTask) => {
-    const nextStatus = task.status === "done" ? "not-started" : "done";
-    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
+  const handleSetTaskStatus = async (task: CloudWebTask, status: string, cancelScope?: TaskCancelScope) => {
+    setTaskError(null);
+    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status } : t)));
     try {
-      await client.updateTask({ id: task.id, status: nextStatus });
-    } catch {
+      await client.updateTask({ id: task.id, status, cancelScope });
+      // A repeating task's next one appears or goes along with it
+      if (task.recurrence) void loadWorkspaceData(activeTeamId);
+    } catch (err) {
+      setTaskError(describeTaskStatusError(err, isZh, "cloud"));
       void loadWorkspaceData(activeTeamId);
     }
   };
+
+  // One tap on the circle completes a task, or reopens one that has ended
+  const handleToggleTaskDone = (task: CloudWebTask) =>
+    handleSetTaskStatus(task, isTaskEnded(task.status) ? "not-started" : "done");
 
   const handleSwitchSpace = useCallback(
     (teamId: string | null) => {
@@ -468,6 +488,81 @@ export function CloudWebShell() {
 
   /* ---- Signed-in Precision-aligned shell ---- */
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0] ?? null;
+  const canceledTasks = tasks.filter((t) => t.status === "canceled");
+
+  const renderTaskRow = (task: CloudWebTask) => {
+    const done = task.status === "done";
+    const canceled = task.status === "canceled";
+    const active = selectedTask?.id === task.id;
+    return (
+      <div
+        key={task.id}
+        className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 ${active ? "bg-muted/70" : ""}`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <IconButton
+            aria-label={canceled
+                ? isZh ? "重新打开" : "Reopen"
+                : done
+                  ? isZh ? "标为未完成" : "Mark open"
+                  : isZh ? "标为已完成" : "Mark done"}
+            size="icon-xs"
+            onClick={() => void handleToggleTaskDone(task)}
+          >
+            {canceled ? (
+              <CircleX className="size-4 text-muted-foreground" />
+            ) : done ? (
+              <CheckCircle2 className="size-4 text-emerald-600" />
+            ) : (
+              <Circle className="size-4 text-muted-foreground" />
+            )}
+          </IconButton>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-auto sm:h-auto min-w-0 flex-1 justify-start overflow-hidden px-1 py-0 text-left font-normal"
+            onClick={() => {
+              if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                navigate(`/p/${encodeURIComponent(task.ref || task.id)}`);
+              } else {
+                setSelectedTaskId(task.id);
+              }
+            }}
+          >
+            {task.ref && (
+              <span className="mr-2 shrink-0 font-mono text-xs text-muted-foreground">
+                {task.ref}
+              </span>
+            )}
+            <span className={`min-w-0 flex-1 truncate text-sm ${done || canceled ? "line-through text-muted-foreground" : "text-foreground"}`}>
+              {task.title}
+            </span>
+          </Button>
+        </div>
+        <Badge variant={done ? "success" : "secondary"} size="sm" className="shrink-0">
+          {taskStatusLabel(task.status, isZh)}
+        </Badge>
+        <Menu>
+          <MenuTrigger
+            render={
+              <IconButton aria-label={isZh ? "更多操作" : "More actions"} size="icon-xs" variant="ghost" className="shrink-0" />
+            }
+          >
+            <MoreHorizontal className="size-4" />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <TaskCancelMenuItems
+              canceled={canceled}
+              repeats={Boolean(task.recurrence)}
+              isZh={isZh}
+              onCancel={(scope) => void handleSetTaskStatus(task, "canceled", scope)}
+              onReopen={() => void handleSetTaskStatus(task, "not-started")}
+            />
+          </MenuPopup>
+        </Menu>
+      </div>
+    );
+  };
   const selectedDoc = docs.find((d) => d.id === selectedDocId) ?? docs[0] ?? null;
   const activeTeam = teams.find((t) => t.id === activeTeamId) ?? null;
   const routeTeam =
@@ -812,7 +907,11 @@ export function CloudWebShell() {
           <NavRow
             active={isWorkspaceRoute && activeNav === "tasks"}
             leading={<CheckSquare className="size-4" />}
-            trailing={tasks.length > 0 ? <Badge variant="secondary" size="sm">{tasks.length}</Badge> : undefined}
+            trailing={
+              tasks.length > canceledTasks.length ? (
+                <Badge variant="secondary" size="sm">{tasks.length - canceledTasks.length}</Badge>
+              ) : undefined
+            }
             onClick={() => openWorkspaceNav("tasks")}
           >
             {isZh ? "任务" : "Tasks"}
@@ -1331,6 +1430,12 @@ export function CloudWebShell() {
                   </Button>
                 </form>
 
+                {taskError && (
+                  <Alert variant="error">
+                    <AlertDescription>{taskError}</AlertDescription>
+                  </Alert>
+                )}
+
                 {tasks.length === 0 ? (
                   <EmptyState>
                     <EmptyHeader>
@@ -1343,54 +1448,22 @@ export function CloudWebShell() {
                 ) : (
                   <CardFrame>
                     <CardPanel className="divide-y divide-border p-1">
-                      {tasks.map((task) => {
-                        const done = task.status === "done";
-                        const active = selectedTask?.id === task.id;
-                        return (
-                          <div
-                            key={task.id}
-                            className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 ${active ? "bg-muted/70" : ""}`}
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                              <IconButton
-                                aria-label={done ? (isZh ? "标为未完成" : "Mark open") : isZh ? "标为已完成" : "Mark done"}
-                                size="icon-xs"
-                                onClick={() => void handleToggleTaskDone(task)}
-                              >
-                                {done ? (
-                                  <CheckCircle2 className="size-4 text-emerald-600" />
-                                ) : (
-                                  <Circle className="size-4 text-muted-foreground" />
-                                )}
-                              </IconButton>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-auto sm:h-auto min-w-0 flex-1 justify-start overflow-hidden px-1 py-0 text-left font-normal"
-                                onClick={() => {
-                                  if (typeof window !== "undefined" && window.innerWidth < 1024) {
-                                    navigate(`/p/${encodeURIComponent(task.ref || task.id)}`);
-                                  } else {
-                                    setSelectedTaskId(task.id);
-                                  }
-                                }}
-                              >
-                                {task.ref && (
-                                  <span className="mr-2 shrink-0 font-mono text-xs text-muted-foreground">
-                                    {task.ref}
-                                  </span>
-                                )}
-                                <span className={`min-w-0 flex-1 truncate text-sm ${done ? "line-through text-muted-foreground" : "text-foreground"}`}>
-                                  {task.title}
-                                </span>
-                              </Button>
-                            </div>
-                            <Badge variant={done ? "success" : "secondary"} size="sm" className="shrink-0">
-                              {task.status}
-                            </Badge>
-                          </div>
-                        );
-                      })}
+                      {tasks.filter((task) => task.status !== "canceled").map(renderTaskRow)}
+                      {canceledTasks.length > 0 && (
+                        <NavRow
+                          leading={
+                            <ChevronDown className={`size-4 transition-transform ${showCanceled ? "" : "-rotate-90"}`} />
+                          }
+                          aria-expanded={showCanceled}
+                          data-testid="cloud-web-canceled-toggle"
+                          onClick={() => setShowCanceled((open) => !open)}
+                        >
+                          <span className="text-xs text-muted-foreground">
+                            {taskStatusLabel("canceled", isZh)} ({canceledTasks.length})
+                          </span>
+                        </NavRow>
+                      )}
+                      {showCanceled && canceledTasks.map(renderTaskRow)}
                     </CardPanel>
                   </CardFrame>
                 )}
@@ -1404,7 +1477,7 @@ export function CloudWebShell() {
                         <div className="flex items-center gap-2">
                           {selectedTask.ref && <Badge variant="outline" size="sm">{selectedTask.ref}</Badge>}
                           <Badge variant={selectedTask.status === "done" ? "success" : "secondary"} size="sm">
-                            {selectedTask.status}
+                            {taskStatusLabel(selectedTask.status, isZh)}
                           </Badge>
                         </div>
                         <Button
@@ -1416,7 +1489,11 @@ export function CloudWebShell() {
                           {isZh ? "详情与评论" : "Open"}
                         </Button>
                       </div>
-                      <CardFrameTitle className="mt-2">{selectedTask.title}</CardFrameTitle>
+                      <CardFrameTitle
+                        className={`mt-2 ${selectedTask.status === "canceled" ? "text-muted-foreground line-through" : ""}`}
+                      >
+                        {selectedTask.title}
+                      </CardFrameTitle>
                     </CardFrameHeader>
                     <CardPanel className="p-4 text-sm leading-relaxed text-muted-foreground">
                       {selectedTask.description || selectedTask.text ? (

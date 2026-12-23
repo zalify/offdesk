@@ -1,4 +1,5 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { isTaskEnded } from "./taskStatus";
 import type {
   SessionViewActivity,
   TerminalSessionViewResponse,
@@ -13,7 +14,7 @@ import type {
 export type ThreadFeedLiveStatus = "working" | "waiting" | "idle";
 
 export interface ThreadFeedSplit {
-  /** Finished threads (`done`), newest last; folded by default. */
+  /** Finished threads (done or canceled), newest last; folded by default. */
   finished: LocalAgentTaskRecord[];
   /** Every other thread, oldest-first by last activity, so the newest is at the bottom. */
   open: LocalAgentTaskRecord[];
@@ -24,8 +25,8 @@ export function splitThreadFeed(
 ): ThreadFeedSplit {
   const byActivity = [...threads].sort((a, b) => a.updatedAt - b.updatedAt);
   return {
-    finished: byActivity.filter((t) => t.status === "done"),
-    open: byActivity.filter((t) => t.status !== "done"),
+    finished: byActivity.filter((t) => isTaskEnded(t.status)),
+    open: byActivity.filter((t) => !isTaskEnded(t.status)),
   };
 }
 

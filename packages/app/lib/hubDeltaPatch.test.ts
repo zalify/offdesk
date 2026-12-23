@@ -119,6 +119,14 @@ describe("applyTodoWsDelta", () => {
     });
     expect(reopened.handled).toBe(true);
     expect(reopened.next.map((t) => t.id)).toEqual(["t1", "t2"]);
+
+    // Canceled goes after done, as the Hub lists them
+    const t0 = makeTodo({ id: "t0", status: "done", created_at: 500 });
+    const canceled = applyTodoWsDelta([t1, t2, t0], {
+      type: "todo_updated",
+      todo: { ...t1, status: "canceled", canceled_at: 5000, updated_at: 5000 },
+    });
+    expect(canceled.next.map((t) => t.id)).toEqual(["t2", "t0", "t1"]);
   });
 
   it("filters out todo on todo_deleted and is idempotent when already absent", () => {

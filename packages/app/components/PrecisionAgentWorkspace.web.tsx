@@ -37,6 +37,7 @@ import {
   type ThreadFeedLiveStatus,
   type ThreadFeedPreview,
 } from "@/lib/agentThreadFeed";
+import { isTaskEnded } from "@/lib/taskStatus";
 import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
 import {
   useAgentThreadPreviews,
@@ -226,7 +227,7 @@ function ThreadCard({
   onAnswer,
 }: ThreadCardProps) {
   const title = cleanConversationTitle(rec.title) || rec.ref;
-  const finished = rec.status === "done";
+  const finished = isTaskEnded(rec.status);
   const waiting = live === "waiting" || asks.length > 0;
   const working = !waiting && live === "working";
   const ask = asks[0] ?? null;
@@ -545,7 +546,7 @@ export function PrecisionAgentWorkspace({
   }, [drafts, sessionIdSet]);
 
   const openTasks = useMemo(
-    () => tasks.filter((t) => t.status !== "done"),
+    () => tasks.filter((t) => !isTaskEnded(t.status)),
     [tasks],
   );
 

@@ -1,4 +1,5 @@
 import { resolveCloudWebApiOrigin } from "./runtimeMode";
+import type { TaskCancelScope } from "./taskStatus";
 
 export type CloudSocialProvider = "google" | "github";
 
@@ -203,6 +204,7 @@ export interface CloudArchivedTask {
   title?: string;
   status: string;
   doneAt?: string | null;
+  canceledAt?: string | null;
   archivedAt?: string | null;
   weeklyReport?: { id: string; ref: string } | null;
 }
@@ -277,6 +279,8 @@ export interface CloudWebTask {
   status: string;
   teamId?: string | null;
   dueDate?: string | null;
+  /** The rule of a repeating task. */
+  recurrence?: string | null;
   updatedAt?: string;
   createdAt?: string;
 }
@@ -745,6 +749,8 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
     updateTask: async (input: {
       id: string;
       status?: string;
+      /** With `canceled` on a repeating task: only this one, or all of them (default). */
+      cancelScope?: TaskCancelScope;
       title?: string;
       name?: string;
       description?: string;
@@ -753,6 +759,7 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
       const res = await request<Record<string, unknown>>("PUT", "/api/tasks", {
         id: input.id,
         ...(input.status ? { status: input.status } : {}),
+        ...(input.cancelScope ? { cancelScope: input.cancelScope } : {}),
         ...(input.name || input.title ? { name: input.name ?? input.title } : {}),
         ...(input.description !== undefined || input.text !== undefined
           ? { description: input.description ?? input.text }

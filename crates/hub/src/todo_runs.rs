@@ -212,6 +212,23 @@ mod tests {
     }
 
     #[test]
+    fn a_canceled_todo_stays_canceled_whatever_its_run_does() {
+        let conn = db();
+        let todo = todo(&conn, "u1", "- [ ] one");
+        let reference = format!("todo:{}", todo.id);
+        let r = Some(reference.as_str());
+        on_started(&conn, "u1", r).unwrap().unwrap();
+        let cancel = TodoPatch { status: Some("canceled"), ..Default::default() };
+        todos::update_todo(&conn, "u1", &todo.id, cancel).unwrap();
+        assert!(on_started(&conn, "u1", r).unwrap().is_none());
+        assert!(on_report(&conn, "u1", r, AgentReportKind::Finished, "all done")
+            .unwrap()
+            .is_none());
+        let now = todos::get_todo(&conn, "u1", &todo.id).unwrap().unwrap();
+        assert_eq!(now.status, "canceled");
+    }
+
+    #[test]
     fn only_its_own_persons_todo_and_only_todo_refs() {
         let conn = db();
         let todo = todo(&conn, "u1", "- [ ] one");
