@@ -5,9 +5,14 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Runs wait for each other, so `main` and `latest` never move backwards, and
+# none is cancelled: that would mark its commit with a red X. A run whose
+# commit is no longer the newest on main when its turn comes skips the build
+# (the newer commit's run publishes). See docs/ci.md.
 concurrency:
   group: publish-container-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -15,8 +20,34 @@ env:
   IMAGE_NAME: ${{ github.repository_owner }}/offdesk-hub
 
 jobs:
-  publish:
+  newest:
+    name: Newest Commit
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          publish=true
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+            if [ "$head" != "$GITHUB_SHA" ]; then
+              publish=false
+              echo "::notice title=Not published::$GITHUB_REF_NAME has moved on to $head, whose own run publishes the image."
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: newest
+    if: needs.newest.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write

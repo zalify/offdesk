@@ -30,13 +30,17 @@ on:
       - ".github/workflows/site.yml"
   workflow_dispatch:
 
+# Runs publish the site one after another in push order. None is cancelled:
+# that would mark its commit with a red X. See docs/ci.md.
 concurrency:
   group: site-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       deployments: write

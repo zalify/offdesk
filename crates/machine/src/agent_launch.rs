@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn the_program_is_found_where_the_node_found_it() {
-        let dir = std::env::temp_dir().join(format!("offdesk-launch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("offdesk-launch-node-{}", std::process::id()));
         let npm = dir.join("npm");
         let bin = dir.join("bin");
         std::fs::create_dir_all(&npm).unwrap();
@@ -450,7 +450,8 @@ mod tests {
 
     #[test]
     fn finds_programs_with_pathext() {
-        let dir = std::env::temp_dir().join(format!("offdesk-launch-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("offdesk-launch-pathext-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("codex.cmd"), b"").unwrap();
         let path = std::env::join_paths([&dir]).unwrap();
