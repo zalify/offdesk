@@ -349,6 +349,69 @@ impl MachineManager {
             .is_some_and(|router| router.has_viewers(machine_id, terminal_id))
     }
 
+    /// Authoritative sleep state for any terminal (Bot primary session or Bot sub-session).
+    pub(crate) fn terminal_sleep_state(
+        &self,
+        conn: &rusqlite::Connection,
+        terminal_id: &str,
+    ) -> BotSleepState {
+        if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(conn, terminal_id) {
+            if bot.terminal_id == terminal_id {
+                return bot.sleep_state;
+            }
+        }
+        if let Some(&state) = self.sub_session_states.lock().unwrap().get(terminal_id) {
+            return state;
+        }
+        if terminal_sessions::is_hibernated(conn, terminal_id).unwrap_or(false) {
+            return BotSleepState::Hibernated;
+        }
+        BotSleepState::Active
+    }
+
+    fn arm_sub_session_hibernate_watchdog(&self, terminal_id: String) {
+        self.cancel_hibernate_watchdog(&terminal_id);
+        let states = Arc::clone(&self.sub_session_states);
+        let watchdogs = Arc::clone(&self.bot_hibernate_watchdogs);
+        let tid = terminal_id.clone();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(REAPER_HIBERNATE_WATCHDOG).await;
+            watchdogs.lock().unwrap().remove(&tid);
+            let mut guard = states.lock().unwrap();
+            if guard.get(&tid) == Some(&BotSleepState::Hibernating) {
+                guard.remove(&tid);
+            }
+        });
+        self.bot_hibernate_watchdogs
+            .lock()
+            .unwrap()
+            .insert(terminal_id, handle.abort_handle());
+    }
+
+    fn arm_sub_session_wake_watchdog(&self, terminal_id: String) {
+        self.cancel_wake_watchdog(&terminal_id);
+        let states = Arc::clone(&self.sub_session_states);
+        let watchdogs = Arc::clone(&self.bot_wake_watchdogs);
+        let timeout = self.wake_timeout;
+        let tid = terminal_id.clone();
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            watchdogs.lock().unwrap().remove(&tid);
+            let mut guard = states.lock().unwrap();
+            if guard.get(&tid) == Some(&BotSleepState::Waking) {
+                guard.remove(&tid);
+                tracing::warn!(
+                    terminal_id = %tid,
+                    "Sub-session wake watchdog timed out waiting for TerminalPromptReady"
+                );
+            }
+        });
+        self.bot_wake_watchdogs
+            .lock()
+            .unwrap()
+            .insert(terminal_id, handle.abort_handle());
+    }
+
     fn arm_wake_watchdog(
         &self,
         bot_id: String,
@@ -687,6 +750,152 @@ impl MachineManager {
                     bot.machine_id,
                     bot.terminal_id,
                 );
+                sent += 1;
+            }
+
+            // Pass 2: Independently hibernate idle secondary Bot sub-sessions
+            // (`terminal_bot_sessions`). Sub-sessions are not pinned by `bot.keep_awake` so
+            // long-finished customer/task threads release RAM/swap even while the Bot's
+            // primary session (or another parallel sub-session) stays continuously active.
+            let sub_sessions = {
+                let Ok(db) = self.db.get() else { continue };
+                match terminal_bots::list_active_bot_sub_sessions_on_machine(&db, &machine_id) {
+                    Ok(list) => list,
+                    Err(e) => {
+                        tracing::warn!(machine_id = %machine_id, "hibernate reaper list sub-sessions: {e}");
+                        continue;
+                    }
+                }
+            };
+
+            struct SubCandidate {
+                sub: terminal_bots::ActiveBotSubSession,
+                last_active_ms: i64,
+                estimated_bytes: u64,
+            }
+
+            let mut sub_candidates = Vec::new();
+            for sub in sub_sessions {
+                let tid = &sub.terminal_id;
+                if self.sub_session_states.lock().unwrap().contains_key(tid) {
+                    continue;
+                }
+                let Some(term) = terminals.get(tid).filter(|t| t.reachable) else {
+                    continue;
+                };
+                if self.in_wake_cooldown(tid) {
+                    continue;
+                }
+                if self.has_active_viewers(&machine_id, tid) {
+                    continue;
+                }
+                if self.human_input_within(tid, HUMAN_INPUT_HIBERNATION_GUARD) {
+                    continue;
+                }
+                if self.msg_wait_within(tid, MSG_WAIT_HIBERNATION_GUARD) {
+                    continue;
+                }
+                if term.attention.is_some() {
+                    continue;
+                }
+
+                let (has_pending, latest_run, has_hooks) = {
+                    let Ok(db) = self.db.get() else { continue };
+                    let pending = terminal_bots::has_pending_deliveries_for_terminal(&db, tid)
+                        .unwrap_or(true);
+                    if pending {
+                        (true, None, false)
+                    } else {
+                        let run = agent_runs::latest_for_terminal(&db, tid).ok().flatten();
+                        let hooks = run
+                            .as_ref()
+                            .and_then(|r| agent_runs::has_hook_signal(&db, &r.id).ok())
+                            .unwrap_or(false);
+                        (false, run, hooks)
+                    }
+                };
+                if has_pending {
+                    continue;
+                }
+                if let Some(run) = &latest_run {
+                    if matches!(run.status, AgentRunStatus::Starting | AgentRunStatus::Waiting) {
+                        continue;
+                    }
+                }
+
+                let mut last_active_ms = term.last_activity_ms.unwrap_or(0);
+                if let Some(run) = &latest_run {
+                    last_active_ms = last_active_ms.max(run.updated_at);
+                }
+                if last_active_ms == 0 {
+                    last_active_ms = sub.created_at;
+                }
+
+                let ttl_ms =
+                    effective_idle_ttl_ms(pressure, false, sub.bot.idle_ttl_minutes);
+                let idle_ms = now.saturating_sub(last_active_ms);
+                let working = latest_run
+                    .as_ref()
+                    .is_some_and(|r| r.status == AgentRunStatus::Working);
+                let required_idle_ms = if working && has_hooks {
+                    ttl_ms.saturating_mul(2)
+                } else {
+                    ttl_ms
+                };
+                if idle_ms < required_idle_ms {
+                    continue;
+                }
+
+                let estimated_bytes = self
+                    .bot_last_freed_bytes
+                    .lock()
+                    .unwrap()
+                    .get(tid)
+                    .copied()
+                    .unwrap_or(0);
+                sub_candidates.push(SubCandidate {
+                    sub,
+                    last_active_ms,
+                    estimated_bytes,
+                });
+            }
+
+            match pressure {
+                MemoryPressure::Normal => {
+                    sub_candidates.sort_by_key(|c| c.last_active_ms);
+                }
+                MemoryPressure::Elevated | MemoryPressure::Critical => {
+                    sub_candidates.sort_by(|a, b| {
+                        b.estimated_bytes
+                            .cmp(&a.estimated_bytes)
+                            .then_with(|| a.last_active_ms.cmp(&b.last_active_ms))
+                    });
+                }
+            }
+
+            for candidate in sub_candidates {
+                let tid = candidate.sub.terminal_id;
+                let mid = candidate.sub.bot.machine_id;
+                {
+                    let mut states = self.sub_session_states.lock().unwrap();
+                    if states.contains_key(&tid) {
+                        continue;
+                    }
+                    states.insert(tid.clone(), BotSleepState::Hibernating);
+                }
+
+                let request_id = uuid::Uuid::new_v4().to_string();
+                let msg = HubToMachine::HibernateTerminal {
+                    request_id,
+                    terminal_id: tid.clone(),
+                    require_idle: true,
+                };
+                if self.send_to_machine(&mid, msg).await.is_err() {
+                    self.sub_session_states.lock().unwrap().remove(&tid);
+                    continue;
+                }
+
+                self.arm_sub_session_hibernate_watchdog(tid);
                 sent += 1;
             }
         }
@@ -1557,6 +1766,151 @@ impl MachineManager {
         }
     }
 
+    /// Single-flight on-demand wake for any Bot terminal — either a Bot's primary session
+    /// (delegating to `ensure_bot_awake`) or an independently hibernated Bot sub-session
+    /// (`terminal_bot_sessions`).
+    pub async fn ensure_terminal_awake(&self, terminal_id: &str) -> Result<BotSleepState, WakeError> {
+        let maybe_bot = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| WakeError::Internal(e.to_string()))?;
+            terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
+                .map_err(|e| WakeError::Internal(e.to_string()))?
+        };
+        let Some(bot) = maybe_bot else {
+            return Err(WakeError::NotFound);
+        };
+        if bot.terminal_id == terminal_id {
+            return self.ensure_bot_awake(&bot.id).await;
+        }
+
+        let lock = self.wake_lock_for(terminal_id);
+        let _guard = lock.lock().await;
+
+        let (state, session_row) = {
+            let conn = self
+                .db
+                .get()
+                .map_err(|e| WakeError::Internal(e.to_string()))?;
+            let state = self.terminal_sleep_state(&conn, terminal_id);
+            let row = terminal_sessions::find_by_id(&conn, terminal_id)
+                .map_err(|e| WakeError::Internal(e.to_string()))?;
+            (state, row)
+        };
+
+        match state {
+            BotSleepState::Active => return Ok(BotSleepState::Active),
+            BotSleepState::Waking => return Ok(BotSleepState::Waking),
+            BotSleepState::Hibernating => {
+                return Err(WakeError::Conflict(
+                    "Session is currently hibernating; retry shortly".into(),
+                ));
+            }
+            BotSleepState::Hibernated | BotSleepState::WakeFailed => {}
+        }
+
+        let (online, supported) = {
+            let machines = self.machines.lock().await;
+            match machines.get(&bot.machine_id) {
+                None => (false, false),
+                Some(conn) => (
+                    true,
+                    conn.capabilities
+                        .iter()
+                        .any(|c| c == TERMINAL_HIBERNATE_CAPABILITY),
+                ),
+            }
+        };
+        if !online {
+            return Err(WakeError::MachineOffline(
+                "Bot's machine is offline".into(),
+            ));
+        }
+        if !supported {
+            return Err(WakeError::Unsupported(
+                "Machine does not support terminal hibernation/wake".into(),
+            ));
+        }
+
+        self.sub_session_states
+            .lock()
+            .unwrap()
+            .insert(terminal_id.to_string(), BotSleepState::Waking);
+
+        let snapshot: Option<BotResumeSnapshot> = session_row
+            .as_ref()
+            .and_then(|s| s.resume_json.as_deref())
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        let cwd = snapshot
+            .as_ref()
+            .map(|s| s.cwd.clone())
+            .filter(|c| !c.is_empty())
+            .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "~".to_string());
+        let cols = snapshot
+            .as_ref()
+            .map(|s| s.cols)
+            .filter(|&c| c > 0)
+            .or_else(|| {
+                session_row
+                    .as_ref()
+                    .and_then(|s| u16::try_from(s.cols).ok())
+                    .filter(|&c| c > 0)
+            })
+            .unwrap_or(120);
+        let rows = snapshot
+            .as_ref()
+            .map(|s| s.rows)
+            .filter(|&r| r > 0)
+            .or_else(|| {
+                session_row
+                    .as_ref()
+                    .and_then(|s| u16::try_from(s.rows).ok())
+                    .filter(|&r| r > 0)
+            })
+            .unwrap_or(36);
+        let resume_argv = snapshot
+            .as_ref()
+            .map(|s| s.argv.clone())
+            .unwrap_or_default();
+        let agent = snapshot
+            .as_ref()
+            .and_then(|s| s.agent)
+            .or_else(|| bot.engine.as_deref().map(RunAgent::from_name));
+        let is_bot = snapshot.as_ref().map(|s| s.bot).unwrap_or(true);
+        let permission_mode = snapshot
+            .as_ref()
+            .and_then(|s| s.permission_mode)
+            .or(Some(AgentPermissionMode::Auto));
+
+        let wake_msg = HubToMachine::WakeTerminal {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            terminal_id: terminal_id.to_string(),
+            cwd,
+            cols,
+            rows,
+            resume_argv,
+            agent,
+            bot: is_bot,
+            manager: bot.is_manager,
+            permission_mode,
+            bot_name: Some(bot.name.clone()),
+            bot_handle: Some(bot.handle.clone()),
+        };
+
+        if self.send_to_machine(&bot.machine_id, wake_msg).await.is_err() {
+            self.sub_session_states.lock().unwrap().remove(terminal_id);
+            return Err(WakeError::MachineOffline(
+                "Failed to send wake command to machine".into(),
+            ));
+        }
+
+        self.arm_sub_session_wake_watchdog(terminal_id.to_string());
+        Ok(BotSleepState::Waking)
+    }
+
     /// Single-flight on-demand wake for a Bot. Idempotent when already `active` or `waking`.
     /// Transitions `hibernated | wake_failed -> waking`, sends `HubToMachine::WakeTerminal`,
     /// and starts the 30s timeout watchdog (`waking -> wake_failed`).
@@ -1766,6 +2120,7 @@ impl MachineManager {
         freed_bytes: u64,
     ) {
         self.cancel_hibernate_watchdog(&terminal_id);
+        self.sub_session_states.lock().unwrap().remove(&terminal_id);
         if freed_bytes > 0 {
             self.bot_last_freed_bytes
                 .lock()
@@ -1786,18 +2141,17 @@ impl MachineManager {
         };
 
         let now = now_ms();
-        let bot_updated = {
+        let (primary_bot_updated, sub_session_bot) = {
             let Ok(db) = self.db.get() else {
                 self.resolve_hibernate_waiter(&request_id, Err("DB unavailable".into()));
                 return;
             };
-            if let Err(e) =
-                terminal_sessions::mark_hibernated(&db, &terminal_id, now, &cwd, cols, rows)
-            {
-                tracing::warn!(terminal_id = %terminal_id, "mark_hibernated failed: {e}");
-            }
+            let clean_session = session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             match terminal_bots::find_active_bot_by_terminal(&db, &terminal_id) {
-                Ok(Some(bot)) if bot.terminal_id == terminal_id => {
+                Ok(Some(bot)) => {
                     let effective_agent = agent.or_else(|| {
                         bot.engine.as_deref().map(RunAgent::from_name).or_else(|| {
                             agent_runs::latest_for_terminal(&db, &terminal_id)
@@ -1809,7 +2163,7 @@ impl MachineManager {
                     let snapshot = BotResumeSnapshot {
                         agent: effective_agent,
                         argv: resume_argv,
-                        cwd,
+                        cwd: cwd.clone(),
                         cols,
                         rows,
                         bot: true,
@@ -1818,27 +2172,59 @@ impl MachineManager {
                     };
                     let resume_json =
                         serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string());
-                    let engine_name = effective_agent.map(|a| a.as_str());
-                    let clean_session = session_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    if let Err(e) = terminal_bots::mark_hibernated(
+                    if let Err(e) = terminal_sessions::mark_hibernated_with_resume(
                         &db,
-                        &bot.id,
+                        &terminal_id,
                         now,
-                        &resume_json,
+                        &cwd,
+                        cols,
+                        rows,
+                        Some(&resume_json),
                         clean_session,
-                        engine_name,
                     ) {
-                        tracing::warn!(bot_id = %bot.id, "terminal_bots::mark_hibernated failed: {e}");
+                        tracing::warn!(terminal_id = %terminal_id, "mark_hibernated_with_resume failed: {e}");
                     }
-                    Some(bot)
+                    if bot.terminal_id == terminal_id {
+                        let engine_name = effective_agent.map(|a| a.as_str());
+                        if let Err(e) = terminal_bots::mark_hibernated(
+                            &db,
+                            &bot.id,
+                            now,
+                            &resume_json,
+                            clean_session,
+                            engine_name,
+                        ) {
+                            tracing::warn!(bot_id = %bot.id, "terminal_bots::mark_hibernated failed: {e}");
+                        }
+                        (Some(bot), None)
+                    } else {
+                        (None, Some(bot))
+                    }
                 }
-                Ok(Some(_)) | Ok(None) => None,
+                Ok(None) => {
+                    if let Err(e) = terminal_sessions::mark_hibernated(
+                        &db,
+                        &terminal_id,
+                        now,
+                        &cwd,
+                        cols,
+                        rows,
+                    ) {
+                        tracing::warn!(terminal_id = %terminal_id, "mark_hibernated failed: {e}");
+                    }
+                    (None, None)
+                }
                 Err(e) => {
                     tracing::warn!(terminal_id = %terminal_id, "find_active_bot_by_terminal: {e}");
-                    None
+                    let _ = terminal_sessions::mark_hibernated(
+                        &db,
+                        &terminal_id,
+                        now,
+                        &cwd,
+                        cols,
+                        rows,
+                    );
+                    (None, None)
                 }
             }
         };
@@ -1846,7 +2232,7 @@ impl MachineManager {
         // End any open agent_runs cleanly (`Done`, not `Gone`/`Error`).
         self.end_terminal_runs_cleanly(target_user_id.clone(), &terminal_id);
 
-        if let Some(bot) = bot_updated {
+        if let Some(bot) = primary_bot_updated {
             let bot_id = bot.id.clone();
             let user_id = bot.user_id.clone();
             let has_queued_prompts = self
@@ -1870,6 +2256,26 @@ impl MachineManager {
             if has_queued_prompts {
                 let _ = self.ensure_bot_awake(&bot_id).await;
             }
+        } else if let Some(bot) = sub_session_bot {
+            let user_id = bot.user_id.clone();
+            let has_queued_prompts = self
+                .db
+                .get()
+                .ok()
+                .and_then(|db| {
+                    crate::db::prompt_queue::list_queued(&db, &user_id, &terminal_id).ok()
+                })
+                .is_some_and(|items| !items.is_empty());
+            self.send_event(
+                Some(user_id),
+                BrowserEvent::TerminalDestroyed {
+                    machine_id: machine_id.to_string(),
+                    terminal_id: terminal_id.clone(),
+                },
+            );
+            if has_queued_prompts {
+                let _ = self.ensure_terminal_awake(&terminal_id).await;
+            }
         }
 
         self.resolve_hibernate_waiter(&request_id, Ok(()));
@@ -1884,14 +2290,17 @@ impl MachineManager {
         reason: String,
     ) {
         self.cancel_hibernate_watchdog(&terminal_id);
-        let bot = self
-            .db
-            .get()
-            .ok()
-            .and_then(|db| {
-                let bot = terminal_bots::find_active_bot_by_terminal(&db, &terminal_id)
-                    .ok()
-                    .flatten()?;
+        let was_sub_hibernating = self
+            .sub_session_states
+            .lock()
+            .unwrap()
+            .remove(&terminal_id)
+            .is_some();
+        let found_bot = self.db.get().ok().and_then(|db| {
+            let bot = terminal_bots::find_active_bot_by_terminal(&db, &terminal_id)
+                .ok()
+                .flatten()?;
+            if bot.terminal_id == terminal_id {
                 let _ = terminal_bots::compare_and_set_sleep_state(
                     &db,
                     &bot.id,
@@ -1899,21 +2308,26 @@ impl MachineManager {
                     BotSleepState::Active,
                     Some(None),
                 );
-                Some(bot)
-            });
+            }
+            Some(bot)
+        });
 
-        if let Some(bot) = bot {
+        if let Some(bot) = found_bot {
             let user_id = bot.user_id.clone();
-            self.emit_bot_sleep_state(
-                bot.user_id,
-                bot.id,
-                machine_id.to_string(),
-                terminal_id.clone(),
-                BotSleepState::Active,
-                None,
-            );
-            self.try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
-                .await;
+            if bot.terminal_id == terminal_id {
+                self.emit_bot_sleep_state(
+                    bot.user_id,
+                    bot.id,
+                    machine_id.to_string(),
+                    terminal_id.clone(),
+                    BotSleepState::Active,
+                    None,
+                );
+            }
+            if bot.terminal_id == terminal_id || was_sub_hibernating {
+                self.try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
+                    .await;
+            }
         }
 
         self.resolve_hibernate_waiter(&request_id, Err(reason));
@@ -1993,6 +2407,7 @@ impl MachineManager {
         error: String,
     ) {
         self.cancel_wake_watchdog(&terminal_id);
+        self.sub_session_states.lock().unwrap().remove(&terminal_id);
         self.pending_terminal_switches
             .lock()
             .unwrap()
@@ -2037,6 +2452,12 @@ impl MachineManager {
     /// immediately flush queued messages, ask answers, and dossier notices.
     pub(super) async fn on_terminal_prompt_ready(&self, machine_id: &str, terminal_id: String) {
         self.cancel_wake_watchdog(&terminal_id);
+        let was_sub_waking = self
+            .sub_session_states
+            .lock()
+            .unwrap()
+            .remove(&terminal_id)
+            .is_some();
         self.bot_woke_at
             .lock()
             .unwrap()
@@ -2048,13 +2469,21 @@ impl MachineManager {
             .unwrap()
             .remove(&terminal_id);
 
-        let (bot, ensured_run) = {
+        let (bot, sub_bot, ensured_run) = {
             let Ok(db) = self.db.get() else { return };
+            let was_session_hibernated =
+                terminal_sessions::is_hibernated(&db, &terminal_id).unwrap_or(false);
+            let session_row = terminal_sessions::find_by_id(&db, &terminal_id)
+                .ok()
+                .flatten();
             let _ = terminal_sessions::clear_hibernated(&db, &terminal_id);
-            let primary_bot = match terminal_bots::find_active_bot_by_terminal(&db, &terminal_id) {
-                Ok(Some(bot)) if bot.terminal_id == terminal_id => Some(bot),
-                _ => None,
-            };
+            let matched_bot = terminal_bots::find_active_bot_by_terminal(&db, &terminal_id)
+                .ok()
+                .flatten();
+            let primary_bot = matched_bot
+                .as_ref()
+                .filter(|b| b.terminal_id == terminal_id)
+                .cloned();
 
             if let Some(bot) = primary_bot {
                 let transitioned = terminal_bots::compare_and_set_sleep_state(
@@ -2094,12 +2523,7 @@ impl MachineManager {
                     let cwd = snap
                         .as_ref()
                         .map(|s| s.cwd.clone())
-                        .or_else(|| {
-                            terminal_sessions::find_by_id(&db, &terminal_id)
-                                .ok()
-                                .flatten()
-                                .map(|s| s.cwd)
-                        })
+                        .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
                         .unwrap_or_default();
                     if let Ok(run) = agent_runs::insert(
                         &db,
@@ -2130,7 +2554,7 @@ impl MachineManager {
                         );
                     }
                 }
-                (transitioned.then_some(bot), created_run)
+                (transitioned.then_some(bot), None, created_run)
             } else if let Some(ref sw) = pending_switch {
                 let latest_open = agent_runs::latest_for_terminal(&db, &terminal_id)
                     .ok()
@@ -2138,10 +2562,9 @@ impl MachineManager {
                     .filter(|r| r.ended_at.is_none());
                 let mut created_run = None;
                 if latest_open.is_none() {
-                    let cwd = terminal_sessions::find_by_id(&db, &terminal_id)
-                        .ok()
-                        .flatten()
-                        .map(|s| s.cwd)
+                    let cwd = session_row
+                        .as_ref()
+                        .map(|s| s.cwd.clone())
                         .unwrap_or_default();
                     if let Ok(run) = agent_runs::insert(
                         &db,
@@ -2160,7 +2583,49 @@ impl MachineManager {
                         created_run = agent_runs::to_info(&db, &run).ok();
                     }
                 }
-                (None, created_run)
+                (None, None, created_run)
+            } else if let Some(bot) = matched_bot.filter(|_| was_sub_waking || was_session_hibernated) {
+                let latest_open = agent_runs::latest_for_terminal(&db, &terminal_id)
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.ended_at.is_none());
+                let snap: Option<BotResumeSnapshot> = session_row
+                    .as_ref()
+                    .and_then(|s| s.resume_json.as_deref())
+                    .and_then(|raw| serde_json::from_str(raw).ok());
+                let effective_agent = snap
+                    .as_ref()
+                    .and_then(|s| s.agent)
+                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                    .or_else(|| latest_open.as_ref().map(|r| r.agent));
+                let mut created_run = None;
+                if let Some(open_run) = &latest_open {
+                    let _ = agent_runs::mark_bot(&db, &open_run.id);
+                    if bot.is_manager {
+                        let _ = agent_runs::mark_manager(&db, &open_run.id);
+                    }
+                } else if let Some(agent) = effective_agent {
+                    let cwd = snap
+                        .as_ref()
+                        .map(|s| s.cwd.clone())
+                        .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
+                        .unwrap_or_default();
+                    if let Ok(run) = agent_runs::insert(
+                        &db,
+                        machine_id,
+                        &terminal_id,
+                        agent,
+                        &cwd,
+                        AgentRunStatus::Idle,
+                    ) {
+                        let _ = agent_runs::mark_bot(&db, &run.id);
+                        if bot.is_manager {
+                            let _ = agent_runs::mark_manager(&db, &run.id);
+                        }
+                        created_run = agent_runs::to_info(&db, &run).ok();
+                    }
+                }
+                (None, Some(bot), created_run)
             } else {
                 return;
             }
@@ -2169,6 +2634,7 @@ impl MachineManager {
         if let Some(run) = ensured_run {
             let user_id = bot
                 .as_ref()
+                .or(sub_bot.as_ref())
                 .map(|b| b.user_id.clone())
                 .or_else(|| pending_switch.as_ref().map(|s| s.user_id.clone()));
             self.send_event(user_id, BrowserEvent::AgentRunUpdated { run });
@@ -2213,6 +2679,17 @@ impl MachineManager {
             if !delivered {
                 self.deliver_dossier_notices_for_terminal(&terminal_id).await;
             }
+        } else if let Some(bot) = sub_bot {
+            let user_id = bot.user_id.clone();
+            let mut delivered = self.deliver_bot_messages_for_terminal(&terminal_id).await > 0;
+            if !delivered {
+                delivered = self.deliver_bot_asks_for_terminal(&terminal_id).await > 0;
+            }
+            if !delivered {
+                let _ = self
+                    .try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
+                    .await;
+            }
         }
     }
 
@@ -2230,6 +2707,33 @@ impl MachineManager {
             for key in keys {
                 if let Some((_, tx)) = waiters.remove(&key) {
                     let _ = tx.send(Err("Bot's machine disconnected".into()));
+                }
+            }
+        }
+
+        // Clear transient sub-session states & watchdogs for terminals on this machine.
+        let sub_tids: Vec<String> = {
+            let Ok(db) = self.db.get() else {
+                return;
+            };
+            let subs = terminal_bots::list_active_bot_sub_sessions_on_machine(&db, machine_id)
+                .unwrap_or_default();
+            let mut ids: Vec<String> = subs.into_iter().map(|s| s.terminal_id).collect();
+            if let Ok(all_rows) = terminal_sessions::find_active_by_machine(&db, machine_id) {
+                for r in all_rows {
+                    if !ids.contains(&r.id) {
+                        ids.push(r.id);
+                    }
+                }
+            }
+            ids
+        };
+        {
+            let mut states = self.sub_session_states.lock().unwrap();
+            for tid in &sub_tids {
+                if states.remove(tid).is_some() {
+                    self.cancel_hibernate_watchdog(tid);
+                    self.cancel_wake_watchdog(tid);
                 }
             }
         }
@@ -4129,6 +4633,205 @@ mod tests {
         let conn = pool.get().unwrap();
         let latest = agent_runs::latest_for_terminal(&conn, "t-sub").unwrap().unwrap();
         assert_eq!(latest.agent, RunAgent::Claude);
+        assert_eq!(latest.ended_at, None);
+    }
+
+    #[tokio::test]
+    async fn idle_bot_sub_session_hibernates_independently_even_when_primary_is_keep_awake_and_wakes_on_prompt() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let router = Arc::new(HubRouter::new());
+        manager.set_attach_router(router.clone());
+
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![
+                    TERMINAL_HIBERNATE_CAPABILITY.into(),
+                    offdesk_protocol::AGENT_KEYS_CAPABILITY.into(),
+                ],
+            )
+            .await;
+
+        let now = now_ms();
+        let old = now - 90 * 60_000;
+        let mut t_sub = live_term("t-sub", Some(old));
+        t_sub.custom_title = Some("Alex".into());
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-primary", Some(old)), t_sub],
+                },
+            )
+            .await;
+
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-primary",
+                    name: "自动回复",
+                    role: None,
+                    handle: Some("auto-reply"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE bot_dossier_notices SET status = 'delivered' WHERE bot_id = ?1",
+                [&b.id],
+            )
+            .unwrap();
+            update_bot(
+                &conn,
+                "u1",
+                &b.id,
+                &BotPatch {
+                    keep_awake: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            terminal_bots::attach_session(&conn, "u1", &b.id, "t-sub", None).unwrap();
+            conn.execute(
+                "UPDATE terminal_bot_sessions SET created_at = ?1 WHERE terminal_id = 't-sub'",
+                [old],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_sessions SET custom_title = 'Alex', last_message_at = ?1 WHERE id = 't-sub'",
+                [old],
+            )
+            .unwrap();
+            b
+        };
+
+        // 1. Reaper leaves keep_awake primary untouched and hibernates ONLY the idle sub-session.
+        let sent = manager.reap_idle_bots_once(now).await;
+        assert_eq!(sent, 1);
+        match rx.try_recv().expect("HibernateTerminal for t-sub") {
+            HubToMachine::HibernateTerminal {
+                terminal_id,
+                require_idle,
+                ..
+            } => {
+                assert_eq!(terminal_id, "t-sub");
+                assert!(require_idle);
+            }
+            other => panic!("expected HibernateTerminal for t-sub, got {other:?}"),
+        }
+        assert!(rx.try_recv().is_err(), "primary keep_awake terminal must not hibernate");
+
+        // 2. Node completes hibernation of t-sub with its own resume_argv & session_ref.
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalHibernated {
+                    request_id: "req-hib".into(),
+                    terminal_id: "t-sub".into(),
+                    agent: Some(RunAgent::Antigravity),
+                    resume_argv: vec!["agy".into(), "--resume".into(), "conv-alex-42".into()],
+                    session_id: Some("conv-alex-42".into()),
+                    cwd: "/tmp/auto-reply".into(),
+                    cols: 120,
+                    rows: 36,
+                    freed_bytes: 512_000_000,
+                },
+            )
+            .await;
+
+        // Primary Bot stays Active; sub-session is Hibernated with preserved title & resume_json.
+        {
+            let conn = pool.get().unwrap();
+            let primary = terminal_bots::find_bot_by_id(&conn, &bot.id).unwrap().unwrap();
+            assert_eq!(primary.sleep_state, BotSleepState::Active);
+            assert_eq!(manager.terminal_sleep_state(&conn, "t-primary"), BotSleepState::Active);
+            assert_eq!(manager.terminal_sleep_state(&conn, "t-sub"), BotSleepState::Hibernated);
+
+            let ts = terminal_sessions::find_by_id(&conn, "t-sub").unwrap().unwrap();
+            assert!(ts.hibernated_at.is_some());
+            assert_eq!(ts.agent_session_ref.as_deref(), Some("conv-alex-42"));
+            assert!(ts.resume_json.as_deref().unwrap_or("").contains("conv-alex-42"));
+
+            let sessions = terminal_bots::list_sessions_by_bot(&conn, "u1").unwrap();
+            let sub_link = sessions
+                .get(&bot.id)
+                .and_then(|list| list.iter().find(|s| s.terminal_id == "t-sub"))
+                .expect("hibernated sub-session remains listed in bot.sessions");
+            assert!(sub_link.hibernated_at.is_some());
+            assert_eq!(sub_link.title.as_deref(), Some("Alex"));
+            assert_eq!(sub_link.last_message_at, Some(old));
+        }
+
+        // 3. Sending a prompt to the hibernated sub-session queues it and wakes t-sub with its own resume_argv.
+        manager.request_control("u1", "m1", "dev1");
+        let steer = manager
+            .steer_terminal_prompt("u1", "t-sub", "Alex 回复报价吧", Some("dev1"))
+            .await
+            .unwrap();
+        assert_eq!(steer.items.len(), 1);
+        match rx.try_recv().expect("WakeTerminal for t-sub") {
+            HubToMachine::WakeTerminal {
+                terminal_id,
+                resume_argv,
+                agent,
+                bot: is_bot,
+                bot_handle,
+                ..
+            } => {
+                assert_eq!(terminal_id, "t-sub");
+                assert_eq!(resume_argv, vec!["agy", "--resume", "conv-alex-42"]);
+                assert_eq!(agent, Some(RunAgent::Antigravity));
+                assert!(is_bot);
+                assert_eq!(bot_handle.as_deref(), Some("auto-reply"));
+            }
+            other => panic!("expected WakeTerminal for t-sub, got {other:?}"),
+        }
+
+        // 4. TerminalWoke + TerminalPromptReady clears hibernated_at and flushes queued prompt.
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalWoke {
+                    request_id: "req-wake".into(),
+                    terminal_id: "t-sub".into(),
+                },
+            )
+            .await;
+        // Still Waking until PromptReady — no SendAgentKeys yet.
+        assert!(rx.try_recv().is_err());
+
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: "t-sub".into(),
+                },
+            )
+            .await;
+
+        match rx.try_recv().expect("SendAgentKeys after PromptReady") {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!(terminal_id, "t-sub");
+                let AgentKey::Text(ref text) = keys[0] else {
+                    panic!("expected Text key");
+                };
+                assert!(text.contains("Alex 回复报价吧"));
+            }
+            other => panic!("expected SendAgentKeys for t-sub, got {other:?}"),
+        }
+
+        let conn = pool.get().unwrap();
+        assert_eq!(manager.terminal_sleep_state(&conn, "t-sub"), BotSleepState::Active);
+        let ts = terminal_sessions::find_by_id(&conn, "t-sub").unwrap().unwrap();
+        assert!(ts.hibernated_at.is_none());
+        let latest = agent_runs::latest_for_terminal(&conn, "t-sub").unwrap().unwrap();
+        assert_eq!(latest.agent, RunAgent::Antigravity);
         assert_eq!(latest.ended_at, None);
     }
 }

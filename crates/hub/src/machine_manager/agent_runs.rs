@@ -630,9 +630,36 @@ impl MachineManager {
                     .flatten()?;
                 // Only the Bot's primary terminal owns `bot.agent_session_ref` and `bot.sleep_state`;
                 // parallel sub-sessions in `terminal_bot_sessions` must NEVER inherit the primary
-                // session's transcript when their own terminal is offline/gone.
+                // session's transcript, and instead use their own `terminal_sessions` snapshot
+                // persisted when that sub-session hibernated.
                 if bot.terminal_id != terminal_id {
-                    return None;
+                    let ts = crate::db::terminal_sessions::find_by_id(&db, terminal_id)
+                        .ok()
+                        .flatten()?;
+                    if ts.hibernated_at.is_none() {
+                        return None;
+                    }
+                    let session_id = ts
+                        .agent_session_ref
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
+                        .map(str::to_string);
+                    let snap: Option<crate::db::terminal_bots::BotResumeSnapshot> = ts
+                        .resume_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str(raw).ok());
+                    let agent = snap
+                        .as_ref()
+                        .and_then(|s| s.agent)
+                        .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                        .or_else(|| {
+                            agent_runs::latest_for_terminal(&db, terminal_id)
+                                .ok()
+                                .flatten()
+                                .map(|r| r.agent)
+                        });
+                    return Some((agent, session_id));
                 }
                 let session_hibernated = crate::db::terminal_sessions::is_hibernated(&db, terminal_id)
                     .unwrap_or(false);

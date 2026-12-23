@@ -456,6 +456,29 @@ export interface ShouldAutoDrainInput {
  * the queue is paused or while a Bot is hibernated / hibernating / waking / wake_failed
  * (the Hub flushes queued prompts on `TerminalPromptReady`).
  */
+/**
+ * Resolve the effective sleep state for a specific thread ID, accounting for both
+ * a Bot's primary terminal (`bot.sleep_state`) and independently hibernated
+ * secondary sub-sessions (`bot.sessions[].hibernated_at`).
+ */
+export function resolveThreadSleepState(
+  hubBots: readonly Pick<TerminalBot, "terminal_id" | "archived_at" | "sleep_state" | "sessions">[],
+  threadId: string | null | undefined,
+): BotSleepState | null {
+  if (!threadId) return null;
+  for (const bot of hubBots) {
+    if (bot.archived_at) continue;
+    if (bot.terminal_id === threadId) {
+      return bot.sleep_state ?? null;
+    }
+    const sub = bot.sessions?.find((s) => s.terminal_id === threadId);
+    if (sub) {
+      return sub.hibernated_at ? "hibernated" : "active";
+    }
+  }
+  return null;
+}
+
 export function shouldAutoDrainPromptQueue({
   hasActiveThread,
   busy,
@@ -1630,10 +1653,7 @@ export function usePrecisionTranscripts({
 
   const resolveThreadAgentActivity = useCallback(
     (thread: LocalAgentTaskRecord | null): ChatAgentActivity => {
-      const botSleepState = thread
-        ? (hubBots.find((b) => !b.archived_at && b.terminal_id === thread.id)
-            ?.sleep_state ?? null)
-        : null;
+      const botSleepState = resolveThreadSleepState(hubBots, thread?.id);
       return computeThreadAgentActivity({
         thread,
         transcriptsByThread,
@@ -1918,10 +1938,10 @@ export function usePrecisionTranscripts({
   const activeQueuePaused = activeThread
     ? Boolean(queuePausedByThread[activeThread.id])
     : false;
-  const activeBotSleepState = activeThread
-    ? (hubBots.find((b) => !b.archived_at && b.terminal_id === activeThread.id)
-        ?.sleep_state ?? null)
-    : null;
+  const activeBotSleepState = resolveThreadSleepState(
+    hubBots,
+    activeThread?.id,
+  );
 
   useEffect(() => {
     if (

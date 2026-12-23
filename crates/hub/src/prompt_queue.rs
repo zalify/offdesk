@@ -12,7 +12,6 @@ pub(crate) enum PromptTarget {
     Live { machine_id: String },
     /// Non-archived Bot whose terminal is hibernated, hibernating, waking, or wake_failed.
     SleepingBot {
-        bot_id: String,
         machine_id: String,
         sleep_state: BotSleepState,
     },
@@ -114,15 +113,14 @@ impl MachineManager {
     ) -> Option<PromptTarget> {
         if let Ok(conn) = self.db.get() {
             if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id) {
-                if bot.user_id == user_id
-                    && bot.terminal_id == terminal_id
-                    && bot.sleep_state != BotSleepState::Active
-                {
-                    return Some(PromptTarget::SleepingBot {
-                        bot_id: bot.id,
-                        machine_id: bot.machine_id,
-                        sleep_state: bot.sleep_state,
-                    });
+                if bot.user_id == user_id {
+                    let sleep_state = self.terminal_sleep_state(&conn, terminal_id);
+                    if sleep_state != BotSleepState::Active {
+                        return Some(PromptTarget::SleepingBot {
+                            machine_id: bot.machine_id,
+                            sleep_state,
+                        });
+                    }
                 }
             }
         }
@@ -197,12 +195,7 @@ impl MachineManager {
             .ok_or(AnswerError::NotFound)?;
 
         let machine_id = target.machine_id().to_string();
-        if let PromptTarget::SleepingBot {
-            ref bot_id,
-            sleep_state,
-            ..
-        } = target
-        {
+        if let PromptTarget::SleepingBot { sleep_state, .. } = target {
             if !self.user_can_access_machine(owner, &machine_id).await {
                 return Err(AnswerError::Unavailable("The machine is offline"));
             }
@@ -210,7 +203,7 @@ impl MachineManager {
                 sleep_state,
                 BotSleepState::Hibernated | BotSleepState::WakeFailed
             ) {
-                match self.ensure_bot_awake(bot_id).await {
+                match self.ensure_terminal_awake(terminal_id).await {
                     Ok(_) => {}
                     Err(WakeError::MachineOffline(_)) => {
                         return Err(AnswerError::Unavailable("The machine is offline"));
@@ -241,13 +234,12 @@ impl MachineManager {
         };
         self.broadcast_prompt_queue(owner, terminal_id);
 
-        if let PromptTarget::SleepingBot { ref bot_id, .. } = target {
+        if matches!(target, PromptTarget::SleepingBot { .. }) {
             let latest_state = self
                 .db
                 .get()
                 .ok()
-                .and_then(|c| terminal_bots::find_bot_by_id(&c, bot_id).ok().flatten())
-                .map(|b| b.sleep_state);
+                .map(|c| self.terminal_sleep_state(&c, terminal_id));
             match latest_state {
                 Some(BotSleepState::Active) => {
                     self.try_dispatch_next_queued_prompt(owner, &machine_id, terminal_id)
@@ -257,7 +249,7 @@ impl MachineManager {
                         .map_err(|_| AnswerError::Internal);
                 }
                 Some(BotSleepState::Hibernated | BotSleepState::WakeFailed) => {
-                    let _ = self.ensure_bot_awake(bot_id).await;
+                    let _ = self.ensure_terminal_awake(terminal_id).await;
                 }
                 _ => {}
             }
@@ -432,7 +424,6 @@ impl MachineManager {
                 machine_id
             }
             PromptTarget::SleepingBot {
-                bot_id,
                 machine_id,
                 sleep_state,
             } => {
@@ -453,7 +444,7 @@ impl MachineManager {
                     sleep_state,
                     BotSleepState::Hibernated | BotSleepState::WakeFailed
                 ) {
-                    match self.ensure_bot_awake(&bot_id).await {
+                    match self.ensure_terminal_awake(terminal_id).await {
                         Ok(BotSleepState::Active) => {
                             became_active = true;
                         }
@@ -487,13 +478,12 @@ impl MachineManager {
                     };
                     self.broadcast_prompt_queue(owner, terminal_id);
 
-                    // Guard against races where the Bot finished waking or hibernating concurrently.
+                    // Guard against races where the session finished waking or hibernating concurrently.
                     let latest_state = self
                         .db
                         .get()
                         .ok()
-                        .and_then(|c| terminal_bots::find_bot_by_id(&c, &bot_id).ok().flatten())
-                        .map(|b| b.sleep_state);
+                        .map(|c| self.terminal_sleep_state(&c, terminal_id));
                     match latest_state {
                         Some(BotSleepState::Active) => {
                             self.try_dispatch_next_queued_prompt(owner, &machine_id, terminal_id)
@@ -503,7 +493,7 @@ impl MachineManager {
                                 .map_err(|_| AnswerError::Internal);
                         }
                         Some(BotSleepState::Hibernated | BotSleepState::WakeFailed) => {
-                            let _ = self.ensure_bot_awake(&bot_id).await;
+                            let _ = self.ensure_terminal_awake(terminal_id).await;
                         }
                         _ => {}
                     }

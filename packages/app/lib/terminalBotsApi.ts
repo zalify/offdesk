@@ -31,6 +31,9 @@ export interface BotSessionLink {
   terminal_id: string;
   task_ref?: string | null;
   created_at: number;
+  hibernated_at?: number | null;
+  title?: string | null;
+  last_message_at?: number | null;
 }
 
 export interface TerminalBot {

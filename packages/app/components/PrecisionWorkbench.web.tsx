@@ -507,6 +507,7 @@ export function PrecisionWorkbench({
   const [confirmHubUpgrade, setConfirmHubUpgrade] = useState(false);
   const { logout } = useAuth();
   const isDesktopApp = isTauri() && !isTauriMobile();
+  const isNativeApp = isTauri();
   const [switchingHub, setSwitchingHub] = useState(false);
   const [copyingSignInLink, setCopyingSignInLink] = useState(false);
   const [copiedSignInLink, setCopiedSignInLink] = useState(false);
@@ -515,6 +516,15 @@ export function PrecisionWorkbench({
     if (switchingHub) return;
     setSwitchingHub(true);
     try {
+      if (isTauriMobile()) {
+        await forgetSecureConnection().catch(() => {});
+        await logout().catch(() => {});
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("clear_mobile_hub_url").catch(() => {
+          window.location.reload();
+        });
+        return;
+      }
       await setDesktopRole("client").catch(() => {});
       await forgetSecureConnection().catch(() => {});
       await logout();
@@ -1254,7 +1264,7 @@ export function PrecisionWorkbench({
                           </span>
                         </Button>
                       ) : null}
-                      {isDesktopApp ? (
+                      {isNativeApp ? (
                         <Button
                           variant="outline"
                           size="sm"

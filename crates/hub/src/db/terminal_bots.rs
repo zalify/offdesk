@@ -675,6 +675,82 @@ pub fn list_active_bots_on_machine(
     rows.collect()
 }
 
+/// Active (non-hibernated, non-destroyed) secondary session belonging to a non-archived Bot.
+#[derive(Debug, Clone)]
+pub struct ActiveBotSubSession {
+    pub bot: TerminalBotRow,
+    pub terminal_id: String,
+    pub created_at: i64,
+}
+
+/// List non-hibernated, non-destroyed secondary Bot sessions (`terminal_bot_sessions`) on
+/// `machine_id` so the idle reaper can hibernate idle sub-sessions independently of the Bot's
+/// primary session (even when the Bot's primary session is busy or pinned `keep_awake`).
+pub fn list_active_bot_sub_sessions_on_machine(
+    conn: &Connection,
+    machine_id: &str,
+) -> rusqlite::Result<Vec<ActiveBotSubSession>> {
+    let bot_cols = BOT_COLUMNS
+        .split(',')
+        .map(|c| format!("b.{}", c.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {bot_cols}, s.terminal_id, s.created_at
+         FROM terminal_bot_sessions s
+         INNER JOIN terminal_bots b ON b.id = s.bot_id
+         INNER JOIN terminal_sessions ts ON ts.id = s.terminal_id
+         WHERE b.machine_id = ?1
+           AND b.archived_at IS NULL
+           AND s.terminal_id != b.terminal_id
+           AND ts.destroyed_at IS NULL
+           AND ts.hibernated_at IS NULL
+         ORDER BY s.created_at ASC, s.rowid ASC"
+    ))?;
+    let rows = stmt.query_map(params![machine_id], |r| {
+        Ok(ActiveBotSubSession {
+            bot: bot_row(r)?,
+            terminal_id: r.get(21)?,
+            created_at: r.get(22)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Whether a specific terminal has pending prompts, asks, or Bot messages waiting to be typed.
+pub fn has_pending_deliveries_for_terminal(
+    conn: &Connection,
+    terminal_id: &str,
+) -> rusqlite::Result<bool> {
+    let queued: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM terminal_prompt_queue
+         WHERE terminal_id = ?1 AND status = 'queued'",
+        params![terminal_id],
+        |r| r.get(0),
+    )?;
+    if queued > 0 {
+        return Ok(true);
+    }
+    let asks: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM bot_asks
+         WHERE terminal_id = ?1 AND status IN ('answered', 'skipped')
+           AND delivery_status IN ('pending', 'held_waking', 'held_typing', 'held_confirmation', 'held_no_agent')",
+        params![terminal_id],
+        |r| r.get(0),
+    )?;
+    if asks > 0 {
+        return Ok(true);
+    }
+    let msgs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM bot_messages
+         WHERE chat = ?1
+           AND delivery_status IN ('pending', 'held_waking', 'held_typing', 'held_confirmation', 'held_no_agent', 'sending')",
+        params![terminal_id],
+        |r| r.get(0),
+    )?;
+    Ok(msgs > 0)
+}
+
 /// Clear `dossier_notices` on a Bot (e.g. after a Claude Bot wakes with hook-based dossier
 /// injection) and cancel any pending typed notices so it does not receive duplicate delivery.
 pub fn disable_dossier_notices_for_hooked_bot(
@@ -925,6 +1001,12 @@ pub struct BotSessionLink {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_ref: Option<String>,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hibernated_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_at: Option<i64>,
 }
 
 /// Attach a terminal session to a non-archived Bot so a single AI Member can own
@@ -959,15 +1041,21 @@ pub fn attach_session(
         terminal_id: tid.to_string(),
         task_ref: clean_task_ref,
         created_at: now,
+        hibernated_at: None,
+        title: None,
+        last_message_at: None,
     })
 }
 
-fn list_sessions_by_bot(
+pub(crate) fn list_sessions_by_bot(
     conn: &Connection,
     user_id: &str,
 ) -> rusqlite::Result<HashMap<String, Vec<BotSessionLink>>> {
     let mut stmt = conn.prepare(
-        "SELECT s.bot_id, s.terminal_id, s.task_ref, s.created_at
+        "SELECT s.bot_id, s.terminal_id, s.task_ref, s.created_at,
+                ts.hibernated_at,
+                COALESCE(NULLIF(TRIM(ts.custom_title), ''), NULLIF(TRIM(ts.title), '')),
+                ts.last_message_at
          FROM terminal_bot_sessions s
          INNER JOIN terminal_bots b ON b.id = s.bot_id
          LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
@@ -984,6 +1072,9 @@ fn list_sessions_by_bot(
                 terminal_id: r.get(1)?,
                 task_ref: r.get(2)?,
                 created_at: r.get(3)?,
+                hibernated_at: r.get(4)?,
+                title: r.get(5)?,
+                last_message_at: r.get(6)?,
             },
         ))
     })?;
@@ -1393,6 +1484,9 @@ pub fn bot_views(
                 terminal_id: bot.terminal_id.clone(),
                 task_ref: None,
                 created_at: bot.created_at,
+                hibernated_at: None,
+                title: None,
+                last_message_at: None,
             });
         }
         views.push(TerminalBotView {

@@ -98,11 +98,41 @@ pub fn mark_hibernated(
     cols: u16,
     rows: u16,
 ) -> rusqlite::Result<()> {
+    mark_hibernated_with_resume(conn, id, hibernated_at, cwd, cols, rows, None, None)
+}
+
+/// Mark a terminal session as intentionally hibernated and optionally persist its
+/// per-session `resume_json` and `agent_session_ref` (used by Bot sub-sessions so
+/// each conversation can sleep and wake independently with its own resume args).
+#[allow(clippy::too_many_arguments)]
+pub fn mark_hibernated_with_resume(
+    conn: &Connection,
+    id: &str,
+    hibernated_at: i64,
+    cwd: &str,
+    cols: u16,
+    rows: u16,
+    resume_json: Option<&str>,
+    agent_session_ref: Option<&str>,
+) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE terminal_sessions
-         SET hibernated_at = ?1, cwd = ?2, cols = ?3, rows = ?4
-         WHERE id = ?5 AND destroyed_at IS NULL",
-        params![hibernated_at, cwd, cols as i64, rows as i64, id],
+         SET hibernated_at = ?1,
+             cwd = ?2,
+             cols = ?3,
+             rows = ?4,
+             resume_json = COALESCE(?5, resume_json),
+             agent_session_ref = COALESCE(?6, agent_session_ref)
+         WHERE id = ?7 AND destroyed_at IS NULL",
+        params![
+            hibernated_at,
+            cwd,
+            cols as i64,
+            rows as i64,
+            resume_json,
+            agent_session_ref,
+            id
+        ],
     )?;
     Ok(())
 }
@@ -224,7 +254,7 @@ pub fn count_active_in_workspace_group(
 
 const SESSION_COLUMNS: &str = "id, machine_id, title, title_source, cwd, workspace_group_id, \
      cols, rows, created_at, destroyed_at, hibernated_at, opened_by_kind, opened_by_label, custom_title, \
-     last_message_at";
+     last_message_at, resume_json, agent_session_ref";
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> {
     Ok(TerminalSessionRow {
@@ -243,6 +273,8 @@ fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> 
         opened_by_label: row.get(12)?,
         custom_title: row.get(13)?,
         last_message_at: row.get(14)?,
+        resume_json: row.get(15)?,
+        agent_session_ref: row.get(16)?,
     })
 }
 

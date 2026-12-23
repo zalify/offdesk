@@ -337,6 +337,7 @@ export function buildLiveItemsFromSnapshot(params: {
         if (ref && !taskRefByTerminalId.has(link.terminal_id)) {
           taskRefByTerminalId.set(link.terminal_id, ref);
         }
+        recordMax(hubLastMessageByTerminalId, link.terminal_id, link.last_message_at);
       }
     }
   }
@@ -616,35 +617,38 @@ export function buildLiveItemsFromSnapshot(params: {
       }
     }
 
-    if (isMachineOffline) {
-      for (const link of bot.sessions ?? []) {
-        const sid = link.terminal_id;
-        if (!sid || mergedById.has(sid)) continue;
-        const prev = existingById?.get(sid);
-        if (!prev) continue;
-        mergedById.set(sid, {
-          id: sid,
-          title:
-            customTitleById.get(sid) ||
-            runLabelByTerminalId.get(sid) ||
-            bot.name ||
-            bot.cwd ||
-            "Bot",
-          cwd: bot.cwd || "~",
-          machineId: bot.machine_id,
-          agentKind:
-            bot.engine ||
-            runAgentByTerminalId.get(sid) ||
-            (prev.agentKind && prev.agentKind !== "terminal"
-              ? prev.agentKind
-              : "terminal"),
-          status: "not-started",
-          createdAt: link.created_at || bot.created_at || 0,
-          spaceId: bot.space_id ?? prev.spaceId ?? null,
-          groupId: termGroupById.get(sid) ?? prev.groupId ?? null,
-          ...(prev.cloudBinding ? { cloudBinding: prev.cloudBinding } : null),
-        });
-      }
+    for (const link of bot.sessions ?? []) {
+      const sid = link.terminal_id;
+      if (!sid || mergedById.has(sid)) continue;
+      const isHibernatedSub = Boolean(link.hibernated_at);
+      const prev = existingById?.get(sid);
+      if (!isHibernatedSub && !(isMachineOffline && prev)) continue;
+      const derivedBinding =
+        parseCloudTaskRefBinding(taskRefByTerminalId.get(sid), sid) ??
+        prev?.cloudBinding;
+      mergedById.set(sid, {
+        id: sid,
+        title:
+          customTitleById.get(sid) ||
+          link.title?.trim() ||
+          runLabelByTerminalId.get(sid) ||
+          bot.name ||
+          bot.cwd ||
+          "Bot",
+        cwd: bot.cwd || "~",
+        machineId: bot.machine_id,
+        agentKind:
+          bot.engine ||
+          runAgentByTerminalId.get(sid) ||
+          (prev?.agentKind && prev.agentKind !== "terminal"
+            ? prev.agentKind
+            : "terminal"),
+        status: "not-started",
+        createdAt: link.created_at || bot.created_at || 0,
+        spaceId: bot.space_id ?? prev?.spaceId ?? null,
+        groupId: termGroupById.get(sid) ?? prev?.groupId ?? null,
+        ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
+      });
     }
   }
 
