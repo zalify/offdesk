@@ -15,6 +15,7 @@ pub mod bot_item_progress;
 pub mod bot_asks;
 pub mod bot_dossier;
 pub mod bot_memory_extract;
+pub mod bot_memory_relevance;
 pub mod bot_memory_search;
 pub mod bot_text;
 pub mod bot_messages;

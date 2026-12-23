@@ -219,6 +219,7 @@ export interface PrecisionAgentEditDialogProps {
       role: string;
       group?: string | null;
       keepAwake?: boolean;
+      injectNotes?: boolean;
       isManager?: boolean;
     },
   ) => Promise<void> | void;
@@ -271,6 +272,7 @@ export function PrecisionAgentEditDialog({
   const [spaceVal, setSpaceVal] = useState<string>(UNASSIGNED_SPACE_VAL);
   const [isManager, setIsManager] = useState(false);
   const [keepAwake, setKeepAwake] = useState(false);
+  const [injectNotes, setInjectNotes] = useState(true);
   const [runtime, setRuntime] = useState<BotRuntimeEngine>("claude");
   const [carryContext, setCarryContext] = useState(true);
   const [forceSwitch, setForceSwitch] = useState(false);
@@ -297,6 +299,7 @@ export function PrecisionAgentEditDialog({
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
     setIsManager(Boolean(agent.isManager));
     setKeepAwake(Boolean(agent.keepAwake));
+    setInjectNotes(agent.injectNotes !== false);
     setRuntime(normalizeBotRuntimeEngine(agent.engine));
     setCarryContext(true);
     setForceSwitch(false);
@@ -386,6 +389,9 @@ export function PrecisionAgentEditDialog({
             role: role.trim(),
             ...(normalizedGroup !== prevGroup ? { group: normalizedGroup } : {}),
             keepAwake,
+            ...(agent.injectNotes !== undefined && injectNotes !== agent.injectNotes
+              ? { injectNotes }
+              : {}),
             ...(isManagerChanged ? { isManager } : {}),
           });
         } else if (step === "moveSpace" && onMoveAgentToSpace && spaceChanged) {
@@ -910,6 +916,28 @@ export function PrecisionAgentEditDialog({
             </span>
           </span>
         </label>
+
+        {/* Which notes go into conversations; hidden on Hubs that can't turn it off */}
+        {agent.injectNotes !== undefined ? (
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-background-secondary/40 px-3 py-2.5 text-xs">
+            <Checkbox
+              checked={injectNotes}
+              onCheckedChange={(checked) => setInjectNotes(checked === true)}
+              className="mt-0.5"
+              data-testid="edit-agent-inject-notes-checkbox"
+            />
+            <span className="flex flex-col gap-0.5">
+              <span className="font-medium text-foreground">
+                {isZh ? "对话自动带入记忆" : "Add memories to conversations"}
+              </span>
+              <span className="text-[11px] text-foreground-muted">
+                {isZh
+                  ? "只带入置顶的，以及和当前任务或标题相关的摘要。关闭后不带入，智能体仍可自己查。下次开始或恢复对话时生效。"
+                  : "Adds one-line summaries of pinned memories and those related to the task or title. When off, the agent can still look them up. Applies the next time a conversation starts or resumes."}
+              </span>
+            </span>
+          </label>
+        ) : null}
       </DialogBody>
 
       {error ? (

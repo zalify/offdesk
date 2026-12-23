@@ -43,7 +43,7 @@ pub enum MemoryAction {
         /// Optional memory kind (e.g. `note`, `profile`, `decision`, `preference`)
         #[arg(long)]
         kind: Option<String>,
-        /// Pin this memory so it stays prioritized during recall
+        /// List this memory in every conversation's dossier (default: only related ones)
         #[arg(long)]
         pinned: bool,
         /// The note (`-` reads stdin)

@@ -338,6 +338,8 @@ struct PatchMemoryBody {
     topic: Option<String>,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -473,19 +475,31 @@ async fn patch_memory(
     Json(body): Json<PatchMemoryBody>,
 ) -> Result<Json<MemoryRow>, ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
-    Ok(Json(
-        bot_dossier::update_memory_for_terminal(
+    let terminal = caller_terminal_id(&headers);
+    let mut memory = bot_dossier::update_memory_for_terminal(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        &bot_id,
+        terminal,
+        &memory_id,
+        body.topic.as_deref(),
+        body.text.as_deref(),
+    )
+    .map_err(bot_err)?;
+    if let Some(pinned) = body.pinned {
+        memory = bot_dossier::set_memory_pinned_for_terminal(
             &conn,
             &auth_user.user_id,
             &actor,
             &bot_id,
-            caller_terminal_id(&headers),
+            terminal,
             &memory_id,
-            body.topic.as_deref(),
-            body.text.as_deref(),
+            pinned,
         )
-        .map_err(bot_err)?,
-    ))
+        .map_err(bot_err)?;
+    }
+    Ok(Json(memory))
 }
 
 async fn forget_memory(
@@ -845,6 +859,40 @@ mod tests {
         assert_eq!(theirs["text"], "");
         let (s, j) = call(&state, Method::GET, "/api/terminal-bots/me/journal", Some("t1"), None).await;
         assert_eq!((s, j.as_array().map(Vec::len)), (StatusCode::OK, Some(0)));
+    }
+
+    #[tokio::test]
+    async fn the_owner_turns_note_injection_off_and_pins_a_note() {
+        let state = test_state();
+        let a = adopt(&state, "t1", "Probe").await;
+        let bot = format!("/api/terminal-bots/{a}");
+        let (s, m) = call(&state, Method::POST, &format!("{bot}/memories"), None, Some(json!({ "topic": "deploy", "text": "ship on Render" }))).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let id = m["id"].as_str().unwrap().to_string();
+
+        // Unrelated to the conversation: only its topic is named.
+        let dossier = format!("{bot}/dossier");
+        let (_, d) = call(&state, Method::GET, &dossier, None, None).await;
+        assert!(!d["text"].as_str().unwrap().contains("ship on Render"), "{d}");
+        assert_eq!(d["memory_ids"], json!([]));
+
+        let (s, m) = call(&state, Method::PATCH, &format!("{bot}/memories/{id}"), None, Some(json!({ "pinned": true }))).await;
+        assert_eq!((s, &m["pinned"], &m["text"]), (StatusCode::OK, &json!(true), &json!("ship on Render")));
+        let (_, d) = call(&state, Method::GET, &dossier, None, None).await;
+        assert!(d["text"].as_str().unwrap().contains("- ship on Render"), "{d}");
+        assert_eq!(d["memory_ids"], json!([id]));
+
+        // Off: no note and no topic, but reading them still works. Only the owner may switch it.
+        let (s, _) = call(&state, Method::PATCH, &bot, Some("t1"), Some(json!({ "inject_notes": false }))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, b) = call(&state, Method::PATCH, &bot, None, Some(json!({ "inject_notes": false }))).await;
+        assert_eq!((s, &b["inject_notes"]), (StatusCode::OK, &json!(false)));
+        let (_, d) = call(&state, Method::GET, &dossier, None, None).await;
+        let text = d["text"].as_str().unwrap();
+        assert!(!text.contains("ship on Render") && !text.contains("### ") && text.contains("用户关闭了自动带入笔记"), "{text}");
+        assert_eq!(d["memory_ids"], json!([]));
+        let (_, all) = call(&state, Method::GET, &format!("{bot}/memories"), Some("t1"), None).await;
+        assert_eq!(all[0]["text"], "ship on Render");
     }
 
     #[tokio::test]

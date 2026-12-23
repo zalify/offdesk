@@ -110,6 +110,8 @@ export interface PrecisionAgentMember {
   engine?: string | null;
   isManager?: boolean;
   keepAwake?: boolean;
+  /** Whether pinned and related notes go into its conversations; undefined when the Hub can't turn it off. */
+  injectNotes?: boolean;
   /** Bot hibernation lifecycle state (`active` | `hibernating` | `hibernated` | `waking` | `wake_failed`). */
   sleepState?: BotSleepState;
   /** Whether the Bot's host machine is currently connected to the Hub. */

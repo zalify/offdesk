@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Pencil,
   Pin,
+  PinOff,
   Quote,
   RotateCcw,
   ShieldCheck,
@@ -24,6 +25,7 @@ import {
   confirmRule,
   forgetMemory,
   getSoul,
+  getTerminalDossier,
   listBotMemoryScopes,
   listMemories,
   listRules,
@@ -32,6 +34,7 @@ import {
   removeRule,
   restoreMemory,
   searchBotMemories,
+  setMemoryPinned,
   type BotMemoryScope,
   type MemoryRow,
   type RuleRow,
@@ -43,7 +46,11 @@ import {
   odkQueryKeys,
   setSharedQueryData,
 } from "@/lib/queryClient";
-import { sendToBot } from "@/lib/terminalBotsApi";
+import {
+  patchTerminalBot,
+  sendToBot,
+  type TerminalBot,
+} from "@/lib/terminalBotsApi";
 import {
   Badge,
   Button,
@@ -56,6 +63,7 @@ import {
   SearchInput,
   SegmentedControl,
   SegmentedControlItem,
+  Switch,
 } from "@/components/odk-ui";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import { PrecisionBotSharesSection } from "./PrecisionBotShareDialog.web";
@@ -355,6 +363,60 @@ export function PrecisionAgentDossierPanel({
   );
 
   const targetTerminalId = activeTerminalId ?? agent.terminalId ?? null;
+  const [savingInjectNotes, setSavingInjectNotes] = useState(false);
+  const injectNotes = agent.injectNotes;
+  // What this conversation is given, asked of the Hub: it does the picking.
+  const terminalDossierQuery = useQuery(
+    {
+      queryKey: odkQueryKeys.terminalDossier(agent.id, targetTerminalId ?? ""),
+      enabled: subTab === "memory" && injectNotes === true && Boolean(targetTerminalId),
+      staleTime: 30_000,
+      queryFn: ({ signal }) => getTerminalDossier(targetTerminalId ?? "", signal),
+    },
+    odkQueryClient,
+  );
+  const injectedMemoryIds = useMemo(
+    () => new Set(injectNotes ? terminalDossierQuery.data?.memory_ids : undefined),
+    [injectNotes, terminalDossierQuery.data?.memory_ids],
+  );
+  const injectedCount = terminalDossierQuery.data?.memory_ids?.length;
+
+  const handleInjectNotesChange = useCallback(
+    async (next: boolean) => {
+      setSavingInjectNotes(true);
+      try {
+        const updated = await patchTerminalBot(agent.id, { inject_notes: next });
+        setSharedQueryData<TerminalBot[]>(
+          odkQueryKeys.hubBots(),
+          (prev) => prev.map((b) => (b.id === updated.id ? { ...b, inject_notes: updated.inject_notes } : b)),
+          [],
+        );
+      } catch {
+        flashNotice(isZh ? "保存失败，请重试" : "Couldn't save. Try again.");
+      } finally {
+        setSavingInjectNotes(false);
+      }
+    },
+    [agent.id, flashNotice, isZh],
+  );
+
+  const handleTogglePinned = useCallback(
+    async (mem: MemoryRow) => {
+      try {
+        const updated = await setMemoryPinned(agent.id, mem.id, !mem.pinned);
+        const replace = (m: MemoryRow) => (m.id === updated.id ? updated : m);
+        setMemories((prev) => prev.map(replace));
+        setServerSearchResults((prev) => (prev ? prev.map(replace) : prev));
+        void odkQueryClient.invalidateQueries({
+          queryKey: [...odkQueryKeys.agentDossier(agent.id), "terminal"],
+        });
+      } catch {
+        flashNotice(isZh ? "保存失败，请重试" : "Couldn't save. Try again.");
+      }
+    },
+    [agent.id, flashNotice, isZh, setMemories],
+  );
+
   const boundScopeInfo = useMemo(() => {
     if (!targetTerminalId) return null;
     if (Object.prototype.hasOwnProperty.call(boundScopeOverrides, targetTerminalId)) {
@@ -746,6 +808,47 @@ export function PrecisionAgentDossierPanel({
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {/* Which memories go into conversations; hidden on Hubs that can't turn it off */}
+            {injectNotes !== undefined ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border-outline bg-background px-3 py-2">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span
+                    id="dossier-inject-notes-label"
+                    className="text-[12.5px] font-medium text-foreground"
+                  >
+                    {isZh ? "对话自动带入记忆" : "Add memories to conversations"}
+                  </span>
+                  <span
+                    className="text-[11px] leading-relaxed text-foreground-muted"
+                    data-testid="dossier-inject-notes-status"
+                  >
+                    {!injectNotes
+                      ? isZh
+                        ? "已关闭，智能体需要时仍可自己查。"
+                        : "Off. The agent can still look them up."
+                      : injectedCount
+                        ? isZh
+                          ? `当前对话会带入 ${injectedCount} 条：置顶的，或和任务、标题相关的。`
+                          : `${injectedCount} for this conversation: pinned, or related to its task or title.`
+                        : injectedCount === 0
+                          ? isZh
+                            ? "当前对话没有要带入的。只带置顶的，或和任务、标题相关的。"
+                            : "None for this conversation. Only pinned ones and those related to its task or title are added."
+                          : isZh
+                            ? "只带置顶的，或和任务、标题相关的。"
+                            : "Only pinned ones and those related to the task or title."}
+                  </span>
+                </div>
+                <Switch
+                  checked={injectNotes}
+                  disabled={savingInjectNotes}
+                  onCheckedChange={(checked) => void handleInjectNotesChange(checked)}
+                  aria-labelledby="dossier-inject-notes-label"
+                  data-testid="dossier-inject-notes-switch"
+                />
+              </div>
+            ) : null}
+
             {/* Optional per-session memory scope isolation */}
             {targetTerminalId ? (
               <div
@@ -1042,16 +1145,46 @@ export function PrecisionAgentDossierPanel({
                             {isZh ? "置顶" : "Pinned"}
                           </Badge>
                         ) : null}
+                        {injectedMemoryIds.has(mem.id) ? (
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            data-testid="memory-injected-badge"
+                          >
+                            {isZh ? "会带入" : "Added"}
+                          </Badge>
+                        ) : null}
                       </div>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => void handleForgetMemory(mem.id)}
-                        title={isZh ? "忘记此记忆" : "Forget memory"}
-                        className="shrink-0"
-                      >
-                        <Trash2 size={12} />
-                      </Button>
+                      <div className="flex shrink-0 items-center">
+                        {/* Hubs that can't switch injection can't change a pin either */}
+                        {injectNotes !== undefined ? (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => void handleTogglePinned(mem)}
+                            title={
+                              mem.pinned
+                                ? isZh
+                                  ? "取消置顶"
+                                  : "Unpin"
+                                : isZh
+                                  ? "置顶：每个对话都带入"
+                                  : "Pin: add to every conversation"
+                            }
+                            data-testid={`memory-pin-${mem.id}`}
+                          >
+                            {mem.pinned ? <PinOff size={12} /> : <Pin size={12} />}
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => void handleForgetMemory(mem.id)}
+                          title={isZh ? "忘记此记忆" : "Forget memory"}
+                        >
+                          <Trash2 size={12} />
+                        </Button>
+                      </div>
                     </div>
                     <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground-secondary">
                       {mem.text}

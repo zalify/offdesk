@@ -2031,6 +2031,7 @@ export function usePrecisionHubState({
         role: string;
         group?: string | null;
         keepAwake?: boolean;
+        injectNotes?: boolean;
         isManager?: boolean;
       },
     ) => {
@@ -2046,6 +2047,9 @@ export function usePrecisionHubState({
               ...(patch.group !== undefined ? { group: patch.group } : {}),
               ...(patch.keepAwake !== undefined
                 ? { keep_awake: patch.keepAwake }
+                : {}),
+              ...(patch.injectNotes !== undefined
+                ? { inject_notes: patch.injectNotes }
                 : {}),
               ...(patch.isManager !== undefined
                 ? { is_manager: patch.isManager }
@@ -2068,6 +2072,9 @@ export function usePrecisionHubState({
           ...(patch.group !== undefined ? { group: patch.group } : {}),
           ...(patch.keepAwake !== undefined
             ? { keep_awake: patch.keepAwake }
+            : {}),
+          ...(patch.injectNotes !== undefined
+            ? { inject_notes: patch.injectNotes }
             : {}),
           ...(patch.isManager !== undefined
             ? { is_manager: patch.isManager }

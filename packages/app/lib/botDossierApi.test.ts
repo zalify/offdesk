@@ -8,9 +8,11 @@ import {
   createBotMemory,
   createBotMemoryScope,
   getTeamRules,
+  getTerminalDossier,
   listBotMemoryScopes,
   putTeamRules,
   searchBotMemories,
+  setMemoryPinned,
   type BotMemory,
   type BotMemoryScope,
 } from "./botDossierApi";
@@ -29,6 +31,22 @@ beforeEach(() => {
 });
 
 describe("botDossierApi Memory v2 helpers", () => {
+  it("pins a memory and reads the dossier of one conversation", async () => {
+    await setMemoryPinned("bot/1", "m/1", true);
+    expect(request).toHaveBeenLastCalledWith(
+      "PATCH",
+      "/api/terminal-bots/bot%2F1/memories/m%2F1",
+      { pinned: true },
+    );
+    await getTerminalDossier("t/1");
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/terminal-bots/by-terminal/t%2F1/dossier",
+      undefined,
+      undefined,
+    );
+  });
+
   it("searchBotMemories sends encoded query, limit, and optional scope and unwraps envelope", async () => {
     const sample: BotMemory = {
       id: "m1",

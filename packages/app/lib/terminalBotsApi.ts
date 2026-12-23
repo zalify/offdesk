@@ -94,6 +94,8 @@ export interface TerminalBot {
   hibernated_at?: number | null;
   /** Opt-out pin: when true, the idle reaper never hibernates this Bot. */
   keep_awake?: boolean;
+  /** Whether pinned and related notes go into this Bot's conversations. Absent on hubs that can't turn it off. */
+  inject_notes?: boolean;
   /** Per-Bot idle hibernation timeout in minutes; null uses the machine/global default. */
   idle_ttl_minutes?: number | null;
   /** All terminal sessions belonging to this Bot (1:N). Absent on older hubs. */
@@ -178,6 +180,8 @@ export interface PatchBotInput {
   is_manager?: boolean;
   /** Opt-out pin preventing automatic idle hibernation. */
   keep_awake?: boolean;
+  /** Put pinned and related notes into this Bot's conversations (from their next start). */
+  inject_notes?: boolean;
   /** Per-Bot idle hibernation timeout in minutes; null resets to the machine/global default. */
   idle_ttl_minutes?: number | null;
 }

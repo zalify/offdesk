@@ -103,12 +103,23 @@ export interface Dossier {
   bot_id: string;
   version: number;
   text: string;
+  /** Notes the text has a line for. Absent on hubs from before notes were picked per conversation. */
+  memory_ids?: string[];
 }
 
 const bot = (id: string) => `/api/terminal-bots/${encodeURIComponent(id)}`;
 
 export const getDossier = (botId: string, signal?: AbortSignal) =>
   orchRequest<Dossier>("GET", `${bot(botId)}/dossier`, undefined, signal);
+
+/** The dossier one conversation is given (its notes depend on what it is about). */
+export const getTerminalDossier = (terminalId: string, signal?: AbortSignal) =>
+  orchRequest<Dossier>(
+    "GET",
+    `/api/terminal-bots/by-terminal/${encodeURIComponent(terminalId)}/dossier`,
+    undefined,
+    signal,
+  );
 
 // SOUL
 export const getSoul = (botId: string, signal?: AbortSignal) =>
@@ -190,6 +201,13 @@ export const createBotMemory = (botId: string, input: CreateBotMemoryInput) => {
   if (input.pinned !== undefined) body.pinned = input.pinned;
   return orchRequest<BotMemory>("POST", `${bot(botId)}/memories`, body);
 };
+/** A pinned note goes into every conversation of the Bot. */
+export const setMemoryPinned = (botId: string, memoryId: string, pinned: boolean) =>
+  orchRequest<MemoryRow>(
+    "PATCH",
+    `${bot(botId)}/memories/${encodeURIComponent(memoryId)}`,
+    { pinned },
+  );
 export async function searchBotMemories(
   botId: string,
   query: string,
