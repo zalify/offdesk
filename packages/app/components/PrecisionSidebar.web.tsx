@@ -497,6 +497,7 @@ export function PrecisionSidebar({
 
   const handleSpaceTriggerWheel = useCallback(
     (e: React.WheelEvent) => {
+      if (!canHoverSwitch()) return;
       if (!onSelectSpace || unifiedSpaces.length === 0) return;
       const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
       if (Math.abs(delta) < 4) return;

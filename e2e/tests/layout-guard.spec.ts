@@ -1137,6 +1137,25 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await tiles.nth(1).click();
       await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
 
+      // The wheel over them, and over the button that opens the Space list
+      const current = strip.locator('[aria-current="page"]');
+      const chosen = await current.getAttribute("data-testid");
+      await page.mouse.wheel(0, 40);
+      await dwell();
+      expect((await current.getAttribute("data-testid")) !== chosen).toBe(on);
+      await tiles.nth(1).click();
+      await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
+      await trigger.hover();
+      await page.mouse.wheel(0, 40);
+      await dwell();
+      expect((await current.getAttribute("data-testid")) !== chosen).toBe(on);
+      await away();
+      await dwell();
+      await tiles.nth(1).click();
+      await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
+      await away();
+      await dwell();
+
       // The Space list: opening it, then resting on another Space
       await trigger.hover();
       await dwell();
