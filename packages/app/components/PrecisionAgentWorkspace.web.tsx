@@ -120,6 +120,7 @@ export interface PrecisionAgentWorkspaceProps {
       role: string;
       group?: string | null;
       keepAwake?: boolean;
+      injectNotes?: boolean;
       isManager?: boolean;
     },
   ) => Promise<void> | void;

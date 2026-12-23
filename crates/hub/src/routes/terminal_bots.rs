@@ -614,6 +614,9 @@ struct PatchBotBody {
     /// Owner only: pin Bot to stay resident (never auto-hibernate).
     #[serde(default)]
     keep_awake: Option<bool>,
+    /// Owner only: list pinned and related notes in the Bot's dossier.
+    #[serde(default)]
+    inject_notes: Option<bool>,
     /// Owner only: optional per-Bot idle TTL override in minutes (`null` clears to default).
     #[serde(default, deserialize_with = "double_option_i64")]
     idle_ttl_minutes: Option<Option<i64>>,
@@ -678,6 +681,7 @@ fn authorize_bot_patch(
         && body.is_manager.is_none()
         && body.dossier_notices.is_none()
         && body.keep_awake.is_none()
+        && body.inject_notes.is_none()
         && body.idle_ttl_minutes.is_none()
         && body.avatar_id.is_none()
         && body.avatar_bg.is_none()
@@ -712,6 +716,12 @@ async fn patch_bot(
                 "a bot cannot change its dossier notice setting",
             ));
         }
+        if body.inject_notes.is_some() && matches!(actor, Actor::Bot(_)) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can change whether notes are injected",
+            ));
+        }
         if (body.keep_awake.is_some() || body.idle_ttl_minutes.is_some())
             && matches!(actor, Actor::Bot(_))
         {
@@ -733,6 +743,7 @@ async fn patch_bot(
                 is_manager: body.is_manager,
                 dossier_notices: body.dossier_notices,
                 keep_awake: body.keep_awake,
+                inject_notes: body.inject_notes,
                 idle_ttl_minutes: body.idle_ttl_minutes,
             },
         )

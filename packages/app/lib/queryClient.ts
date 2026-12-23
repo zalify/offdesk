@@ -45,6 +45,8 @@ export const odkQueryKeys = {
   threadForks: () => ["odk", "hub", "thread-forks"] as const,
   computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
+  terminalDossier: (agentId: string, terminalId: string) =>
+    ["odk", "hub", "agent-dossier", agentId, "terminal", terminalId] as const,
   botShares: (botId: string) => ["odk", "hub", "bot-shares", botId] as const,
   mcpServers: (machineId: string) => ["odk", "hub", "mcp-servers", machineId] as const,
   /** A checked snapshot (`?check=1`): each server's health, for a chat's MCP error card. */

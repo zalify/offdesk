@@ -112,6 +112,9 @@ pub struct TerminalBotRow {
     /// Optional 1-level sidebar group name within the Bot's Space (e.g. "核心中台").
     #[serde(rename = "group")]
     pub group_name: Option<String>,
+    /// Whether the dossier lists the Bot's pinned and related notes. The notes themselves
+    /// stay, and the Bot can still look them up.
+    pub inject_notes: bool,
 }
 
 /// Snapshot persisted in `terminal_bots.resume_json` when a Bot hibernates so
@@ -143,7 +146,7 @@ impl TerminalBotRow {
 
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
      agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices, \
-     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name";
+     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name, inject_notes";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     let sleep_state_str: String = row.get(16)?;
@@ -170,6 +173,7 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         idle_ttl_minutes: row.get(19)?,
         resume_json: row.get(20)?,
         group_name: row.get(21)?,
+        inject_notes: row.get::<_, i64>(22)? != 0,
     })
 }
 
@@ -284,6 +288,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !super::column_exists(conn, "terminal_bots", "group_name")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN group_name TEXT", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "inject_notes")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN inject_notes INTEGER NOT NULL DEFAULT 1", [])?;
     }
     // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
     // work it is (`general` | `code`; code items need a PR or diff to enter review).
@@ -722,7 +729,7 @@ pub fn list_active_bot_sub_sessions_on_machine(
         .collect::<Vec<_>>()
         .join(", ");
     let mut stmt = conn.prepare(&format!(
-        "SELECT {bot_cols}, s.terminal_id, s.created_at
+        "SELECT {bot_cols}, s.terminal_id AS session_terminal_id, s.created_at AS session_created_at
          FROM terminal_bot_sessions s
          INNER JOIN terminal_bots b ON b.id = s.bot_id
          INNER JOIN terminal_sessions ts ON ts.id = s.terminal_id
@@ -736,8 +743,8 @@ pub fn list_active_bot_sub_sessions_on_machine(
     let rows = stmt.query_map(params![machine_id], |r| {
         Ok(ActiveBotSubSession {
             bot: bot_row(r)?,
-            terminal_id: r.get(22)?,
-            created_at: r.get(23)?,
+            terminal_id: r.get("session_terminal_id")?,
+            created_at: r.get("session_created_at")?,
         })
     })?;
     rows.collect()
@@ -1307,6 +1314,8 @@ pub struct BotPatch<'a> {
     /// `None` leaves the override alone; `Some(None)` clears it back to global default;
     /// `Some(Some(minutes))` sets a per-Bot idle TTL override. Owner only.
     pub idle_ttl_minutes: Option<Option<i64>>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub inject_notes: Option<bool>,
 }
 
 /// Rename / re-role / move a Bot. Moving it re-stamps the Space on its items.
@@ -1355,6 +1364,7 @@ pub fn update_bot(
     let is_manager = patch.is_manager.unwrap_or(bot.is_manager);
     let dossier_notices = patch.dossier_notices.unwrap_or(bot.dossier_notices);
     let keep_awake = patch.keep_awake.unwrap_or(bot.keep_awake);
+    let inject_notes = patch.inject_notes.unwrap_or(bot.inject_notes);
     let idle_ttl_minutes = match patch.idle_ttl_minutes {
         Some(Some(m)) => {
             if !(1..=10_080).contains(&m) {
@@ -1382,9 +1392,10 @@ pub fn update_bot(
     }
     tx.execute(
         "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5,
-                dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10, handle = ?11, group_name = ?12
+                dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10, handle = ?11, group_name = ?12,
+                inject_notes = ?13
          WHERE id = ?6 AND user_id = ?7",
-        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices, keep_awake, idle_ttl_minutes, handle, group_name],
+        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices, keep_awake, idle_ttl_minutes, handle, group_name, inject_notes],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {

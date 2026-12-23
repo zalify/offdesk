@@ -18,7 +18,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::bot_dossier::build_dossier;
+use super::bot_dossier::build_dossier_about;
 use super::bot_messages;
 use super::bot_tidy;
 use super::bot_text::{check_len, clean_text};
@@ -668,7 +668,8 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str) -> rusqlite::R
 
 /// The patrol prompt: the Bot's dossier, then the routine's own instructions.
 fn patrol_prompt(conn: &Connection, bot: &TerminalBotRow, routine: &RoutineRow) -> rusqlite::Result<String> {
-    let dossier = build_dossier(conn, bot)?;
+    let about = format!("{}\n{}", routine.name, routine.prompt);
+    let dossier = build_dossier_about(conn, bot, Some(&bot.terminal_id), &about)?;
     Ok(format!(
         "{}\n\n定时巡查「{}」：\n{}\n\n这是一次无人值守的只读巡查：只读文件、不改任何东西。\
          需要人决定的事用 `offdesk ask` 提问，值得登记的事项用 `offdesk item` 记录；\
