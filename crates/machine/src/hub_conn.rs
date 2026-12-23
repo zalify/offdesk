@@ -1882,6 +1882,7 @@ async fn handle_hub_message(
             initial_seq,
             env_vars,
             system_prompt_extra,
+            sandbox,
         } => {
             acp_manager
                 .start_session(
@@ -1894,11 +1895,92 @@ async fn handle_hub_message(
                     initial_seq.unwrap_or(0),
                     env_vars,
                     system_prompt_extra,
+                    sandbox,
                 )
                 .await;
         }
-        HubToMachine::AgentSessionPrompt { session_id, text } => {
-            acp_manager.prompt(&session_id, text).await;
+        HubToMachine::AgentSessionPrompt {
+            session_id,
+            text,
+            system_prompt_delta,
+        } => {
+            acp_manager
+                .prompt(&session_id, text, system_prompt_delta)
+                .await;
+        }
+        HubToMachine::EmbedKitikAuthStatus {
+            request_id,
+            kitik_config_dir,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let req_id = request_id.clone();
+                let reply = tokio::task::spawn_blocking(move || {
+                    crate::kitik_auth::check_kitik_auth_status(request_id, &kitik_config_dir)
+                })
+                .await
+                .unwrap_or_else(|e| MachineToHub::EmbedKitikAuthResult {
+                    request_id: req_id,
+                    ok: false,
+                    authenticated: false,
+                    user_code: None,
+                    verification_url: None,
+                    error: Some(format!("kitik auth status task failed: {e}")),
+                });
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
+        }
+        HubToMachine::EmbedKitikAuthStart {
+            request_id,
+            kitik_config_dir,
+            server_url,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let reply =
+                    crate::kitik_auth::start_kitik_auth(request_id, &kitik_config_dir, &server_url)
+                        .await;
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
+        }
+        HubToMachine::EmbedKitikAuthProvision {
+            request_id,
+            kitik_config_dir,
+            server,
+            tenant_id,
+            access_token,
+            refresh_token,
+            access_expires_at,
+            scopes,
+            context_name,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let req_id = request_id.clone();
+                let reply = tokio::task::spawn_blocking(move || {
+                    crate::kitik_auth::provision_kitik_credentials(
+                        request_id,
+                        &kitik_config_dir,
+                        &server,
+                        &tenant_id,
+                        &access_token,
+                        &refresh_token,
+                        &access_expires_at,
+                        &scopes,
+                        context_name.as_deref(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| MachineToHub::EmbedKitikAuthResult {
+                    request_id: req_id,
+                    ok: false,
+                    authenticated: false,
+                    user_code: None,
+                    verification_url: None,
+                    error: Some(format!("kitik auth provision task failed: {e}")),
+                });
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
         }
         HubToMachine::AgentSessionAnswer {
             session_id,

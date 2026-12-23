@@ -1,0 +1,280 @@
+export type EmbedThemePreference = "dark" | "light";
+
+export const DEFAULT_EMBED_ALLOWED_ORIGINS: readonly string[] = [
+  "https://kitik.yunzhua.cc",
+  "https://kitik-cn.yunzhua.cc",
+  "https://console.kitik.ai",
+];
+
+export interface KitikContextMessage {
+  type: "kitik:context";
+  customerId: string;
+  customerName?: string;
+  threadId?: string;
+  channel?: string;
+  theme?: EmbedThemePreference;
+}
+
+export interface EmbedReadyMessage {
+  type: "offdesk:ready";
+}
+
+export interface EmbedAuthExpiredMessage {
+  type: "offdesk:auth_expired";
+}
+
+export type EmbedOutboundMessage = EmbedReadyMessage | EmbedAuthExpiredMessage;
+
+export interface EmbedUrlParams {
+  embed: string | null;
+  isEmbedChat: boolean;
+  code: string | null;
+  bot: string | null;
+  customer: string | null;
+  customerName: string | null;
+  thread: string | null;
+  channel: string | null;
+  theme: EmbedThemePreference | null;
+}
+
+/**
+ * Normalize an origin string (or full URL) to its canonical `scheme://host[:port]` origin.
+ * Rejects wildcard `"*"`, `"null"`, non-http(s) schemes, and malformed values.
+ */
+export function normalizeEmbedOrigin(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "*" || trimmed.toLowerCase() === "null") {
+    return null;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    if (!url.origin || url.origin === "null") {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Build the deduplicated embed origin allowlist:
+ * defaults + Hub-provided `allowedOrigins` + current window origin (for local harness).
+ */
+export function buildAllowedEmbedOrigins(
+  extraOrigins: readonly string[] = [],
+  currentOrigin?: string | null,
+): string[] {
+  const seen = new Set<string>();
+  const add = (candidate: string | null | undefined) => {
+    const normalized = normalizeEmbedOrigin(candidate);
+    if (normalized) seen.add(normalized);
+  };
+  for (const origin of DEFAULT_EMBED_ALLOWED_ORIGINS) add(origin);
+  for (const origin of extraOrigins) add(origin);
+  if (currentOrigin !== undefined) {
+    add(currentOrigin);
+  } else if (typeof window !== "undefined" && window.location?.origin) {
+    add(window.location.origin);
+  }
+  return Array.from(seen);
+}
+
+/**
+ * Strict origin allowlist validation. Never accepts `"*"`, `"null"`, or unlisted origins.
+ */
+export function isAllowedEmbedOrigin(
+  origin: string | null | undefined,
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+): boolean {
+  const normalized = normalizeEmbedOrigin(origin);
+  if (!normalized) return false;
+  for (const allowed of allowedOrigins) {
+    const normAllowed = normalizeEmbedOrigin(allowed);
+    if (normAllowed && normAllowed === normalized) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolve the initial parent origin from `document.referrer`, only if it passes allowlist validation.
+ * Never falls back to `"*"`.
+ */
+export function resolveInitialParentOrigin(
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+  referrer?: string | null,
+): string | null {
+  const rawReferrer =
+    referrer !== undefined
+      ? referrer
+      : typeof document !== "undefined"
+        ? document.referrer
+        : "";
+  const refOrigin = normalizeEmbedOrigin(rawReferrer);
+  if (!refOrigin) return null;
+  return isAllowedEmbedOrigin(refOrigin, allowedOrigins) ? refOrigin : null;
+}
+
+function parseOptionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function parseEmbedTheme(value: unknown): EmbedThemePreference | null {
+  if (value === "dark" || value === "light") return value;
+  return null;
+}
+
+/**
+ * Type-safe parser for inbound `Kitik -> Offdesk` `kitik:context` postMessages.
+ */
+export function parseKitikContextMessage(data: unknown): KitikContextMessage | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return null;
+  }
+  const record = data as Record<string, unknown>;
+  if (record.type !== "kitik:context") {
+    return null;
+  }
+  const customerId = parseOptionalNonEmptyString(record.customerId);
+  if (!customerId) {
+    return null;
+  }
+  const customerName = parseOptionalNonEmptyString(record.customerName);
+  const threadId = parseOptionalNonEmptyString(record.threadId);
+  const channel = parseOptionalNonEmptyString(record.channel);
+  const theme = parseEmbedTheme(record.theme) ?? undefined;
+
+  return {
+    type: "kitik:context",
+    customerId,
+    ...(customerName !== undefined ? { customerName } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
+    ...(channel !== undefined ? { channel } : {}),
+    ...(theme !== undefined ? { theme } : {}),
+  };
+}
+
+export interface PostMessageTarget {
+  postMessage: (message: unknown, targetOrigin: string) => void;
+}
+
+function resolveDefaultParentTarget(): PostMessageTarget | null {
+  if (typeof window === "undefined") return null;
+  if (!window.parent || window.parent === window) return null;
+  return window.parent;
+}
+
+function postValidatedEmbedMessage(
+  message: EmbedOutboundMessage,
+  targetOrigin: string | null | undefined,
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+  targetWindow?: PostMessageTarget | null,
+): boolean {
+  const normalizedTarget = normalizeEmbedOrigin(targetOrigin);
+  if (!normalizedTarget || !isAllowedEmbedOrigin(normalizedTarget, allowedOrigins)) {
+    return false;
+  }
+  const target = targetWindow !== undefined ? targetWindow : resolveDefaultParentTarget();
+  if (!target || typeof target.postMessage !== "function") {
+    return false;
+  }
+  target.postMessage(message, normalizedTarget);
+  return true;
+}
+
+/**
+ * Post `{ type: "offdesk:ready" }` to a strictly validated parent origin (never `"*"`).
+ */
+export function sendEmbedReady(
+  targetOrigin: string | null | undefined,
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+  targetWindow?: PostMessageTarget | null,
+): boolean {
+  return postValidatedEmbedMessage(
+    { type: "offdesk:ready" },
+    targetOrigin,
+    allowedOrigins,
+    targetWindow,
+  );
+}
+
+/**
+ * Post `{ type: "offdesk:auth_expired" }` to a strictly validated parent origin (never `"*"`).
+ */
+export function sendEmbedAuthExpired(
+  targetOrigin: string | null | undefined,
+  allowedOrigins: readonly string[] = buildAllowedEmbedOrigins(),
+  targetWindow?: PostMessageTarget | null,
+): boolean {
+  return postValidatedEmbedMessage(
+    { type: "offdesk:auth_expired" },
+    targetOrigin,
+    allowedOrigins,
+    targetWindow,
+  );
+}
+
+/**
+ * Parse `?embed=chat&code=...&bot=...&customer=...&customerName=...&thread=...&channel=...&theme=...`.
+ */
+export function parseEmbedUrlParams(search: string): EmbedUrlParams {
+  const params = new URLSearchParams(search.startsWith("?") ? search : `?${search}`);
+  const getTrimmed = (key: string): string | null => {
+    const val = params.get(key);
+    if (val === null) return null;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  const embed = getTrimmed("embed");
+  return {
+    embed,
+    isEmbedChat: embed === "chat",
+    code: getTrimmed("code"),
+    bot: getTrimmed("bot"),
+    customer: getTrimmed("customer"),
+    customerName: getTrimmed("customerName"),
+    thread: getTrimmed("thread"),
+    channel: getTrimmed("channel"),
+    theme: parseEmbedTheme(getTrimmed("theme")),
+  };
+}
+
+/**
+ * Check whether the current page URL is in `?embed=chat` mode.
+ */
+export function isEmbedChatMode(search?: string): boolean {
+  const raw =
+    search !== undefined
+      ? search
+      : typeof window !== "undefined" && window.location
+        ? window.location.search
+        : "";
+  return parseEmbedUrlParams(raw).isEmbedChat;
+}
+
+/**
+ * Remove the one-time `?code=` parameter from the browser URL without reloading.
+ */
+export function stripEmbedCodeFromUrl(win?: Window): void {
+  const target = win ?? (typeof window !== "undefined" ? window : undefined);
+  if (!target || !target.location || !target.history) return;
+  try {
+    const url = new URL(target.location.href);
+    if (!url.searchParams.has("code")) return;
+    url.searchParams.delete("code");
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ""}${url.hash}`;
+    target.history.replaceState({}, "", nextUrl);
+  } catch {
+    // Ignore history restrictions in sandboxed environments
+  }
+}

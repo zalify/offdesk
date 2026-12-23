@@ -264,6 +264,7 @@ async fn put_coordinator(
                 initial_seq: None,
                 env_vars,
                 system_prompt_extra,
+                sandbox: None,
             },
         )
         .await

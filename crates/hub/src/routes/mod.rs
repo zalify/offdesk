@@ -12,6 +12,7 @@ mod dispatcher;
 mod draft_databases;
 mod draft_shares;
 mod drafts;
+pub(crate) mod embed;
 mod focus;
 mod integrations;
 mod local_task_refs;
@@ -28,6 +29,7 @@ pub(crate) mod share_public;
 mod space_coordinator;
 mod space_members;
 pub(crate) mod spaces;
+pub(crate) mod sso;
 mod bot_asks;
 mod bot_dossier;
 mod bot_messages;
@@ -48,6 +50,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .merge(crate::secure::management_router())
         .merge(auth::router())
+        .merge(sso::router())
+        .merge(embed::router())
         .merge(terminals::router())
         .merge(terminal_transcript::router())
         .merge(terminal_rewind::router())

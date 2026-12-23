@@ -786,7 +786,11 @@ async fn reply_needs_you(
                 .manager
                 .send_to_machine(
                     &machine_id,
-                    HubToMachine::AgentSessionPrompt { session_id, text },
+                    HubToMachine::AgentSessionPrompt {
+                        session_id,
+                        text,
+                        system_prompt_delta: None,
+                    },
                 )
                 .await
                 .map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE, "Machine is offline"))?;
@@ -1398,6 +1402,7 @@ mod tests {
             api_token_id: None,
             api_token_name: None,
             access: None,
+            embed: None,
         };
 
         // 1. Status mail -> always suppressed as status_never_wakes
@@ -1468,6 +1473,7 @@ mod tests {
             api_token_id: None,
             api_token_name: None,
             access: None,
+            embed: None,
         };
         let send = |kind, from: Option<&str>, to: Option<&str>| {
             post_mail(

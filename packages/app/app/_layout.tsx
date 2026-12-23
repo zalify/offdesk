@@ -26,6 +26,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { odkQueryClient } from "../lib/queryClient";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { isDesktopShell } from "../lib/desktopHub";
+import { isEmbedChatMode } from "../lib/embedBridge";
 import { isTauri } from "../lib/platform";
 import { resolveRuntimeMode } from "../lib/runtimeMode";
 import { ThemeProvider } from "../lib/theme";
@@ -38,6 +39,11 @@ import { useOdkUiStore } from "../lib/odkUiStore";
 const CloudWebShell = lazy(() =>
   import("../components/cloud/CloudWebShell.web").then((module) => ({
     default: module.CloudWebShell,
+  })),
+);
+const EmbedChatShell = lazy(() =>
+  import("../components/embed/EmbedChatShell.web").then((module) => ({
+    default: module.EmbedChatShell,
   })),
 );
 import { DesktopGate } from "../components/DesktopSetup.web";
@@ -59,6 +65,7 @@ import {
 // would let a bridge installed later (a test's stub) swap the whole tree.
 const DESKTOP_SHELL = isDesktopShell();
 const RUNTIME_MODE = resolveRuntimeMode();
+const EMBED_CHAT_MODE = isEmbedChatMode();
 
 preventIosFocusZoom();
 
@@ -206,6 +213,22 @@ export default function RootLayout() {
     applyUiFontPreferences();
     return subscribeFontPreferences(applyUiFontPreferences);
   }, []);
+
+  if (EMBED_CHAT_MODE) {
+    return (
+      <AppErrorBoundary>
+        <QueryClientProvider client={odkQueryClient}>
+          <I18nProvider>
+            <ThemeProvider>
+              <Suspense fallback={<BootScreen step="signin" />}>
+                <EmbedChatShell />
+              </Suspense>
+            </ThemeProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      </AppErrorBoundary>
+    );
+  }
 
   if (RUNTIME_MODE === "cloud-web") {
     return (

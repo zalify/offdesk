@@ -1,0 +1,1570 @@
+"use client";
+
+import "../PrecisionChatPane.css";
+import * as React from "react";
+import {
+  AlertCircle,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  Image as ImageIcon,
+  Paperclip,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Square,
+  Upload,
+  Wrench,
+  X,
+  ZoomIn,
+} from "lucide-react";
+import {
+  Badge,
+  Button,
+  CardFrame,
+  CardPanel,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  FileInput,
+  HtmlContent,
+  IconButton,
+  NoticeBanner,
+  Spinner,
+  StatusDot,
+  Textarea,
+  UnstyledAction,
+  type StatusDotTone,
+} from "@/components/odk-ui";
+import { cn } from "@/lib/cn";
+import {
+  buildAllowedEmbedOrigins,
+  isAllowedEmbedOrigin,
+  parseEmbedUrlParams,
+  parseKitikContextMessage,
+  resolveInitialParentOrigin,
+  sendEmbedAuthExpired,
+  sendEmbedReady,
+  stripEmbedCodeFromUrl,
+  type EmbedThemePreference,
+} from "@/lib/embedBridge";
+import {
+  cancelEmbedSession,
+  EmbedApiError,
+  fetchEmbedOutputBlob,
+  fileToBase64,
+  getEmbedToken,
+  getKitikAuthStatus,
+  listEmbedOutputs,
+  onEmbedAuthExpired,
+  redeemEmbedSsoCode,
+  resolveEmbedSession,
+  sendEmbedTurn,
+  startKitikAuth,
+  subscribeEmbedEvents,
+  triggerBlobDownload,
+  uploadEmbedFile,
+  type EmbedOutputFile,
+  type EmbedSequencedEvent,
+  type KitikAuthStatusResponse,
+} from "@/lib/embedChatApi";
+import {
+  buildEmbedChatItems,
+  formatEmbedFileSize,
+  isEmbedImageOutput,
+  splitMarkdownCodeBlocks,
+  type EmbedChatItem,
+  type EmbedToolStep,
+} from "@/lib/embedTranscript";
+import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
+import { useTheme } from "@/lib/theme";
+import { parseTheme } from "@/lib/themes";
+
+interface EmbedCustomerContext {
+  customerId: string;
+  customerName?: string;
+  threadId?: string;
+  channel?: string;
+}
+
+interface UploadedChip {
+  id: string;
+  filename: string;
+  path: string;
+  size: number;
+}
+
+interface CachedOutputBlob {
+  key: string;
+  blob: Blob;
+  url: string;
+  mime: string;
+}
+
+interface LightboxPreview {
+  name: string;
+  url: string;
+  blob: Blob;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  return false;
+}
+
+function buildPastedFileName(file: File, index: number): string {
+  const existing = file.name?.trim();
+  if (existing && existing !== "image.png") return existing;
+  const ext = file.type?.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `paste-${stamp}-${index + 1}.${ext}`;
+}
+
+function resolveStatusIndicator(
+  status: string,
+  authExpired: boolean,
+): { tone: StatusDotTone; label: string } {
+  if (authExpired) return { tone: "err", label: "会话已过期" };
+  switch (status) {
+    case "working":
+    case "running":
+    case "thinking":
+      return { tone: "run", label: "思考中" };
+    case "error":
+    case "failed":
+      return { tone: "err", label: "异常" };
+    case "connecting":
+    case "loading":
+      return { tone: "wa", label: "连接中" };
+    case "idle":
+    case "ready":
+      return { tone: "ok", label: "就绪" };
+    default:
+      return { tone: "idle", label: status || "等待客户上下文" };
+  }
+}
+
+const CodeBlockCard = React.memo(function CodeBlockCard({
+  lang,
+  code,
+}: {
+  lang: string;
+  code: string;
+}) {
+  const [copied, setCopied] = React.useState(false);
+
+  const handleCopy = React.useCallback(async () => {
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  }, [code]);
+
+  return (
+    <div className="my-2 overflow-hidden rounded-lg border border-border-outline bg-background-secondary">
+      <div className="flex items-center justify-between gap-2 border-b border-border-outline bg-surface px-3 py-1.5">
+        <span className="font-mono text-[11px] font-medium text-foreground-muted">
+          {lang || "code"}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => void handleCopy()}
+          aria-label="复制代码块"
+          className="h-6 gap-1 px-2 text-[11px]"
+        >
+          {copied ? (
+            <>
+              <Check className="size-3 text-success" />
+              <span>已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="size-3" />
+              <span>复制</span>
+            </>
+          )}
+        </Button>
+      </div>
+      <pre className="m-0 overflow-x-auto p-3 font-mono text-xs leading-relaxed text-foreground">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+});
+
+const AssistantMarkdownContent = React.memo(function AssistantMarkdownContent({
+  text,
+}: {
+  text: string;
+}) {
+  const segments = React.useMemo(() => splitMarkdownCodeBlocks(text), [text]);
+
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {segments.map((segment, index) => {
+        if (segment.kind === "code") {
+          return (
+            <CodeBlockCard
+              key={`code-${index}`}
+              lang={segment.lang}
+              code={segment.code}
+            />
+          );
+        }
+        const html = renderSafeMarkdownHtml(segment.content, {
+          simplifyLinks: true,
+        });
+        if (!html) return null;
+        return (
+          <HtmlContent
+            key={`prose-${index}`}
+            className="coss-chat-prose text-sm"
+            html={html}
+          />
+        );
+      })}
+    </div>
+  );
+});
+
+const CollapsibleThoughtCard = React.memo(function CollapsibleThoughtCard({
+  text,
+}: {
+  text: string;
+}) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div className="rounded-lg border border-border-outline bg-background-secondary/70">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground-muted hover:text-foreground"
+      >
+        {open ? (
+          <ChevronDown className="size-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" />
+        )}
+        <Brain className="size-3.5 shrink-0" />
+        <span>思考过程</span>
+      </Button>
+      {open ? (
+        <div className="border-t border-border-outline px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words text-foreground-muted">
+          {text}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+const CollapsibleToolStepsCard = React.memo(function CollapsibleToolStepsCard({
+  steps,
+}: {
+  steps: readonly EmbedToolStep[];
+}) {
+  const [open, setOpen] = React.useState(false);
+  const runningCount = steps.filter(
+    (s) => s.status === "running" || s.status === "pending" || s.status === "in_progress",
+  ).length;
+  const label =
+    runningCount > 0
+      ? `正在执行 ${steps.length} 个步骤…`
+      : `已执行 ${steps.length} 个工具步骤`;
+
+  return (
+    <div className="rounded-lg border border-border-outline bg-background-secondary/70">
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground-muted hover:text-foreground"
+      >
+        {open ? (
+          <ChevronDown className="size-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" />
+        )}
+        <Wrench className="size-3.5 shrink-0" />
+        <span className="truncate">{label}</span>
+        {runningCount > 0 ? <Spinner className="ml-auto size-3" /> : null}
+      </Button>
+      {open ? (
+        <div className="flex flex-col gap-2 border-t border-border-outline px-3 py-2">
+          {steps.map((step) => {
+            const tone: StatusDotTone =
+              step.status === "failed" || step.status === "error"
+                ? "err"
+                : step.status === "running" || step.status === "in_progress"
+                  ? "run"
+                  : "ok";
+            return (
+              <div
+                key={step.toolCallId}
+                className="flex flex-col gap-1 rounded-md border border-border-outline bg-surface px-2.5 py-2"
+              >
+                <div className="flex items-center gap-2 text-xs">
+                  <StatusDot tone={tone} size="xs" />
+                  <span className="min-w-0 flex-1 truncate font-mono font-medium text-foreground">
+                    {step.title}
+                  </span>
+                  <Badge variant="neutral" size="sm">
+                    {step.status}
+                  </Badge>
+                </div>
+                {step.content ? (
+                  <pre className="m-0 max-h-40 overflow-auto rounded bg-background-secondary p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground-muted">
+                    {step.content}
+                  </pre>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+export function EmbedChatShell(): React.ReactElement {
+  const { setTheme } = useTheme();
+  const initialParams = React.useMemo(
+    () =>
+      parseEmbedUrlParams(
+        typeof window !== "undefined" ? window.location.search : "",
+      ),
+    [],
+  );
+
+  const [embedTheme, setEmbedTheme] = React.useState<EmbedThemePreference | null>(
+    initialParams.theme,
+  );
+  const [authReady, setAuthReady] = React.useState(false);
+  const [authExpired, setAuthExpired] = React.useState(false);
+  const [authError, setAuthError] = React.useState<string | null>(null);
+  const [botHandle, setBotHandle] = React.useState<string | null>(
+    initialParams.bot,
+  );
+
+  const [context, setContext] = React.useState<EmbedCustomerContext | null>(() =>
+    initialParams.customer
+      ? {
+          customerId: initialParams.customer,
+          customerName: initialParams.customerName ?? undefined,
+          threadId: initialParams.thread ?? undefined,
+          channel: initialParams.channel ?? undefined,
+        }
+      : null,
+  );
+
+  const [sessionId, setSessionId] = React.useState<string | null>(null);
+  const [sessionStatus, setSessionStatus] = React.useState<string>("idle");
+  const [events, setEvents] = React.useState<EmbedSequencedEvent[]>([]);
+  const [outputs, setOutputs] = React.useState<EmbedOutputFile[]>([]);
+  const [loadingSession, setLoadingSession] = React.useState(false);
+  const [sessionError, setSessionError] = React.useState<string | null>(null);
+  const [forceNewCounter, setForceNewCounter] = React.useState(0);
+
+  // Kitik read-only device-flow onboarding banner
+  const [kitikAuth, setKitikAuth] = React.useState<KitikAuthStatusResponse | null>(
+    null,
+  );
+  const [startingKitikAuth, setStartingKitikAuth] = React.useState(false);
+  const [codeCopied, setCodeCopied] = React.useState(false);
+
+  // Outputs blob cache & lightbox
+  const [blobCache, setBlobCache] = React.useState<
+    Record<string, CachedOutputBlob>
+  >({});
+  const [downloadingName, setDownloadingName] = React.useState<string | null>(
+    null,
+  );
+  const [lightbox, setLightbox] = React.useState<LightboxPreview | null>(null);
+
+  // Composer state
+  const [draft, setDraft] = React.useState("");
+  const [uploads, setUploads] = React.useState<UploadedChip[]>([]);
+  const [uploading, setUploading] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
+  const [dragActive, setDragActive] = React.useState(false);
+  const [composerError, setComposerError] = React.useState<string | null>(null);
+
+  const allowedOriginsRef = React.useRef<string[]>(buildAllowedEmbedOrigins([]));
+  const parentOriginRef = React.useRef<string | null>(
+    resolveInitialParentOrigin(allowedOriginsRef.current),
+  );
+  const bootstrapStartedRef = React.useRef(false);
+  const resolveReqIdRef = React.useRef(0);
+  const maxSeqRef = React.useRef(0);
+  const unsubscribeRef = React.useRef<(() => void) | null>(null);
+  const blobCacheRef = React.useRef<Record<string, CachedOutputBlob>>({});
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const streamEndRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Keep blobCacheRef synced for safe cleanup
+  React.useEffect(() => {
+    blobCacheRef.current = blobCache;
+  }, [blobCache]);
+
+  const revokeAllBlobs = React.useCallback(() => {
+    const current = blobCacheRef.current;
+    for (const entry of Object.values(current)) {
+      try {
+        URL.revokeObjectURL(entry.url);
+      } catch {
+        // ignore
+      }
+    }
+    blobCacheRef.current = {};
+    setBlobCache({});
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      unsubscribeRef.current?.();
+      unsubscribeRef.current = null;
+      revokeAllBlobs();
+    };
+  }, [revokeAllBlobs]);
+
+  // Sync theme with initial ?theme= and live kitik:context.theme
+  React.useEffect(() => {
+    if (!embedTheme) return;
+    setTheme(parseTheme(embedTheme));
+  }, [embedTheme, setTheme]);
+
+  // Subscribe to global 401 auth expiration -> notify parent window
+  React.useEffect(() => {
+    return onEmbedAuthExpired(() => {
+      setAuthExpired(true);
+      sendEmbedAuthExpired(parentOriginRef.current, allowedOriginsRef.current);
+    });
+  }, []);
+
+  // Listen to Kitik -> Offdesk postMessage bridge (strict origin check!)
+  React.useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isAllowedEmbedOrigin(event.origin, allowedOriginsRef.current)) {
+        return;
+      }
+      const parsed = parseKitikContextMessage(event.data);
+      if (!parsed) return;
+
+      parentOriginRef.current = event.origin;
+
+      if (parsed.theme) {
+        setEmbedTheme(parsed.theme);
+      }
+
+      setContext((prev) => {
+        if (
+          prev &&
+          prev.customerId === parsed.customerId &&
+          prev.customerName === parsed.customerName &&
+          prev.threadId === parsed.threadId &&
+          prev.channel === parsed.channel
+        ) {
+          return prev;
+        }
+        return {
+          customerId: parsed.customerId,
+          customerName: parsed.customerName,
+          threadId: parsed.threadId,
+          channel: parsed.channel,
+        };
+      });
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, []);
+
+  // Initial auth bootstrap: redeem ?code= once, strip code from URL, send offdesk:ready
+  React.useEffect(() => {
+    if (bootstrapStartedRef.current) return;
+    bootstrapStartedRef.current = true;
+
+    const bootstrap = async () => {
+      if (initialParams.code) {
+        stripEmbedCodeFromUrl();
+        try {
+          const redeemed = await redeemEmbedSsoCode(initialParams.code);
+          allowedOriginsRef.current = buildAllowedEmbedOrigins(
+            redeemed.allowedOrigins,
+          );
+          if (!parentOriginRef.current) {
+            parentOriginRef.current = resolveInitialParentOrigin(
+              allowedOriginsRef.current,
+            );
+          }
+          if (redeemed.botHandle) {
+            setBotHandle(redeemed.botHandle);
+          }
+          setAuthExpired(false);
+          setAuthError(null);
+          setAuthReady(true);
+          sendEmbedReady(parentOriginRef.current, allowedOriginsRef.current);
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "单点登录凭证兑换失败";
+          setAuthExpired(true);
+          setAuthError(message);
+          sendEmbedAuthExpired(
+            parentOriginRef.current,
+            allowedOriginsRef.current,
+          );
+        }
+        return;
+      }
+
+      if (getEmbedToken()) {
+        setAuthReady(true);
+        sendEmbedReady(parentOriginRef.current, allowedOriginsRef.current);
+        return;
+      }
+
+      sendEmbedReady(parentOriginRef.current, allowedOriginsRef.current);
+      setAuthExpired(true);
+      setAuthError("缺少登录凭证，请从 Kitik 重新打开。");
+      sendEmbedAuthExpired(parentOriginRef.current, allowedOriginsRef.current);
+    };
+
+    void bootstrap();
+  }, [initialParams.code]);
+
+  // Check Kitik CLI read-only auth status once authenticated
+  React.useEffect(() => {
+    if (!authReady || authExpired) return;
+    let cancelled = false;
+    void getKitikAuthStatus()
+      .then((res) => {
+        if (!cancelled) setKitikAuth(res);
+      })
+      .catch(() => {
+        // Non-fatal: leave banner hidden unless server reports unauthenticated
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authExpired]);
+
+  // Poll Kitik auth status every 3s while device code is shown until authenticated
+  React.useEffect(() => {
+    if (
+      !authReady ||
+      authExpired ||
+      !kitikAuth ||
+      kitikAuth.authenticated ||
+      !kitikAuth.userCode
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void getKitikAuthStatus()
+        .then((res) => {
+          if (cancelled) return;
+          setKitikAuth((prev) =>
+            res.authenticated
+              ? res
+              : {
+                  ...prev,
+                  ...res,
+                  userCode: res.userCode ?? prev?.userCode,
+                  verificationUrl: res.verificationUrl ?? prev?.verificationUrl,
+                },
+          );
+        })
+        .catch(() => {
+          // Keep polling quietly
+        });
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authReady, authExpired, kitikAuth]);
+
+  const refreshOutputs = React.useCallback(async (activeSessionId: string) => {
+    try {
+      const res = await listEmbedOutputs(activeSessionId);
+      setOutputs(res.files ?? []);
+    } catch {
+      // Ignore transient output listing failure
+    }
+  }, []);
+
+  // Resolve customer session & subscribe to SSE when customerId or forceNew changes
+  const customerId = context?.customerId ?? null;
+  const customerName = context?.customerName;
+  const threadId = context?.threadId;
+  const channel = context?.channel;
+
+  React.useEffect(() => {
+    if (!authReady || authExpired || !customerId) {
+      return;
+    }
+
+    const reqId = resolveReqIdRef.current + 1;
+    resolveReqIdRef.current = reqId;
+
+    // Tear down old SSE stream and reset per-session state smoothly
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+    revokeAllBlobs();
+    setLightbox(null);
+    setUploads([]);
+    setComposerError(null);
+    setSessionError(null);
+    setLoadingSession(true);
+    setSessionStatus("loading");
+
+    const shouldForceNew = forceNewCounter > 0;
+
+    void resolveEmbedSession({
+      customerId,
+      customerName,
+      threadId,
+      channel,
+      ...(shouldForceNew ? { forceNew: true } : {}),
+    })
+      .then((res) => {
+        if (resolveReqIdRef.current !== reqId) return;
+        setSessionId(res.sessionId);
+        setSessionStatus(res.status || "idle");
+        setEvents(res.events ?? []);
+        setOutputs(res.outputs ?? []);
+        const highestSeq = (res.events ?? []).reduce(
+          (max, item) => (item.seq > max ? item.seq : max),
+          res.lastSeq ?? 0,
+        );
+        maxSeqRef.current = highestSeq;
+        setLoadingSession(false);
+
+        const unsub = subscribeEmbedEvents(res.sessionId, highestSeq, {
+          onEvent: (incoming) => {
+            if (resolveReqIdRef.current !== reqId) return;
+            if (incoming.seq <= maxSeqRef.current) return;
+            maxSeqRef.current = incoming.seq;
+            setEvents((prev) => [...prev, incoming]);
+            if (incoming.event.type === "turn_ended") {
+              setSessionStatus("idle");
+              void refreshOutputs(res.sessionId);
+            } else if (
+              incoming.event.type === "agent_message_chunk" ||
+              incoming.event.type === "thought_chunk" ||
+              incoming.event.type === "tool_call"
+            ) {
+              setSessionStatus("working");
+            }
+          },
+          onStatus: (nextStatus) => {
+            if (resolveReqIdRef.current !== reqId) return;
+            setSessionStatus(nextStatus);
+            if (nextStatus === "idle") {
+              void refreshOutputs(res.sessionId);
+            }
+          },
+          onError: (err) => {
+            if (resolveReqIdRef.current !== reqId) return;
+            if (err instanceof EmbedApiError && err.status === 401) {
+              setAuthExpired(true);
+              return;
+            }
+          },
+          onAuthExpired: () => {
+            if (resolveReqIdRef.current !== reqId) return;
+            setAuthExpired(true);
+          },
+        });
+        unsubscribeRef.current = unsub;
+      })
+      .catch((err) => {
+        if (resolveReqIdRef.current !== reqId) return;
+        setLoadingSession(false);
+        setSessionStatus("error");
+        setSessionError(
+          err instanceof Error ? err.message : "加载客户会话失败",
+        );
+      });
+
+    return () => {
+      if (resolveReqIdRef.current === reqId) {
+        unsubscribeRef.current?.();
+        unsubscribeRef.current = null;
+      }
+    };
+    // We intentionally only re-resolve on customerId or explicit forceNewCounter!
+    // Metadata updates (customerName/threadId/channel) are forwarded with turns.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, authExpired, customerId, forceNewCounter, refreshOutputs, revokeAllBlobs]);
+
+  // Auto-fetch image output thumbnails with Bearer auth
+  React.useEffect(() => {
+    if (!sessionId || outputs.length === 0) return;
+    let cancelled = false;
+    const imageFiles = outputs.filter((file) => isEmbedImageOutput(file));
+    for (const file of imageFiles) {
+      const cacheKey = `${sessionId}:${file.name}:${file.modifiedAt}`;
+      if (blobCacheRef.current[cacheKey]) continue;
+      void fetchEmbedOutputBlob(sessionId, file.name)
+        .then((result) => {
+          if (cancelled) {
+            URL.revokeObjectURL(result.url);
+            return;
+          }
+          setBlobCache((prev) => {
+            if (prev[cacheKey]) {
+              URL.revokeObjectURL(result.url);
+              return prev;
+            }
+            return {
+              ...prev,
+              [cacheKey]: {
+                key: cacheKey,
+                blob: result.blob,
+                url: result.url,
+                mime: result.mime,
+              },
+            };
+          });
+        })
+        .catch(() => {
+          // Thumbnail load failure is non-fatal; user can still click Download
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, outputs]);
+
+  // Auto-scroll stream to latest message
+  React.useEffect(() => {
+    streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [events.length, outputs.length]);
+
+  const chatItems: EmbedChatItem[] = React.useMemo(
+    () => buildEmbedChatItems(events),
+    [events],
+  );
+
+  const isWorking =
+    sessionStatus === "working" ||
+    sessionStatus === "running" ||
+    sessionStatus === "thinking";
+
+  const statusIndicator = resolveStatusIndicator(sessionStatus, authExpired);
+
+  const handleStartKitikAuth = React.useCallback(async () => {
+    setStartingKitikAuth(true);
+    try {
+      const res = await startKitikAuth();
+      setKitikAuth(res);
+    } catch (err) {
+      setKitikAuth((prev) => ({
+        authenticated: false,
+        userCode: prev?.userCode,
+        verificationUrl: prev?.verificationUrl,
+        error: err instanceof Error ? err.message : "启动 Kitik 授权失败",
+      }));
+    } finally {
+      setStartingKitikAuth(false);
+    }
+  }, []);
+
+  const handleCopyKitikCode = React.useCallback(async (code: string) => {
+    const ok = await copyTextToClipboard(code);
+    if (ok) {
+      setCodeCopied(true);
+      window.setTimeout(() => setCodeCopied(false), 1800);
+    }
+  }, []);
+
+  const handleUploadFiles = React.useCallback(
+    async (fileList: readonly File[]) => {
+      if (!sessionId || fileList.length === 0) return;
+      setUploading(true);
+      setComposerError(null);
+      try {
+        for (let i = 0; i < fileList.length; i += 1) {
+          const file = fileList[i];
+          const dataBase64 = await fileToBase64(file);
+          const name = file.name?.trim() || buildPastedFileName(file, i);
+          const uploaded = await uploadEmbedFile(sessionId, {
+            name,
+            dataBase64,
+          });
+          setUploads((prev) => [
+            ...prev,
+            {
+              id: `${uploaded.filename}-${Date.now()}-${i}`,
+              filename: uploaded.filename,
+              path: uploaded.path || `./uploads/${uploaded.filename}`,
+              size: uploaded.size,
+            },
+          ]);
+        }
+      } catch (err) {
+        setComposerError(
+          err instanceof Error ? err.message : "附件上传失败",
+        );
+      } finally {
+        setUploading(false);
+      }
+    },
+    [sessionId],
+  );
+
+  const handlePaste = React.useCallback(
+    (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const items = event.clipboardData?.items;
+      if (!items || items.length === 0) return;
+      const files: File[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.kind === "file") {
+          const file = item.getAsFile();
+          if (file) {
+            const renamed =
+              file.name && file.name !== "image.png"
+                ? file
+                : new File([file], buildPastedFileName(file, files.length), {
+                    type: file.type || "image/png",
+                  });
+            files.push(renamed);
+          }
+        }
+      }
+      if (files.length > 0) {
+        event.preventDefault();
+        void handleUploadFiles(files);
+      }
+    },
+    [handleUploadFiles],
+  );
+
+  const handleFileInputChange = React.useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) => {
+      const picked = event.target.files ? Array.from(event.target.files) : [];
+      event.target.value = "";
+      if (picked.length > 0) {
+        void handleUploadFiles(picked);
+      }
+    },
+    [handleUploadFiles],
+  );
+
+  const handleDrop = React.useCallback(
+    (event: React.DragEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      setDragActive(false);
+      const dropped = event.dataTransfer?.files
+        ? Array.from(event.dataTransfer.files)
+        : [];
+      if (dropped.length > 0) {
+        void handleUploadFiles(dropped);
+      }
+    },
+    [handleUploadFiles],
+  );
+
+  const handleSend = React.useCallback(async () => {
+    if (!sessionId || sending || uploading || authExpired) return;
+    const trimmed = draft.trim();
+    if (!trimmed && uploads.length === 0) return;
+
+    const uploadRefs = uploads.map((chip) =>
+      chip.path.startsWith("./uploads/")
+        ? chip.path
+        : `./uploads/${chip.filename}`,
+    );
+    const fullText = [trimmed, ...uploadRefs].filter(Boolean).join("\n");
+
+    setSending(true);
+    setComposerError(null);
+    setDraft("");
+    const previousUploads = uploads;
+    setUploads([]);
+    setSessionStatus("working");
+
+    try {
+      await sendEmbedTurn(sessionId, {
+        text: fullText,
+        customerName: context?.customerName,
+        threadId: context?.threadId,
+        channel: context?.channel,
+      });
+    } catch (err) {
+      setDraft(trimmed);
+      setUploads(previousUploads);
+      setSessionStatus("idle");
+      setComposerError(
+        err instanceof Error ? err.message : "发送消息失败",
+      );
+    } finally {
+      setSending(false);
+    }
+  }, [
+    authExpired,
+    context?.channel,
+    context?.customerName,
+    context?.threadId,
+    draft,
+    sending,
+    sessionId,
+    uploading,
+    uploads,
+  ]);
+
+  const handleCancel = React.useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      await cancelEmbedSession(sessionId);
+      setSessionStatus("idle");
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : "停止生成失败");
+    }
+  }, [sessionId]);
+
+  const handleDownloadOutput = React.useCallback(
+    async (file: EmbedOutputFile) => {
+      if (!sessionId) return;
+      const cacheKey = `${sessionId}:${file.name}:${file.modifiedAt}`;
+      const cached = blobCacheRef.current[cacheKey];
+      if (cached) {
+        triggerBlobDownload(cached.blob, file.name);
+        return;
+      }
+      setDownloadingName(file.name);
+      try {
+        const result = await fetchEmbedOutputBlob(sessionId, file.name);
+        triggerBlobDownload(result.blob, file.name);
+        URL.revokeObjectURL(result.url);
+      } catch (err) {
+        setComposerError(err instanceof Error ? err.message : "下载文件失败");
+      } finally {
+        setDownloadingName((curr) => (curr === file.name ? null : curr));
+      }
+    },
+    [sessionId],
+  );
+
+  const handleComposerKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.nativeEvent.isComposing &&
+        event.keyCode !== 229
+      ) {
+        event.preventDefault();
+        void handleSend();
+      }
+    },
+    [handleSend],
+  );
+
+  const showKitikBanner =
+    authReady && !authExpired && kitikAuth !== null && !kitikAuth.authenticated;
+
+  const customerLabel =
+    context?.customerName?.trim() || context?.customerId || "未选择客户";
+
+  return (
+    <div
+      data-testid="embed-chat-shell"
+      className="flex h-dvh w-full flex-col overflow-hidden bg-background font-sans text-foreground"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragActive) setDragActive(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragActive(false);
+      }}
+      onDrop={handleDrop}
+    >
+      {/* Minimal embed top bar */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary/80 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <StatusDot tone={statusIndicator.tone} size="sm" />
+          <span className="truncate text-sm font-semibold text-foreground">
+            {customerLabel}
+          </span>
+          {context?.channel ? (
+            <Badge variant="neutral" size="sm">
+              {context.channel}
+            </Badge>
+          ) : null}
+          {botHandle ? (
+            <Badge variant="mono" size="sm" className="hidden sm:inline-flex">
+              @{botHandle}
+            </Badge>
+          ) : null}
+          <span className="shrink-0 text-xs text-foreground-muted">
+            {statusIndicator.label}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={!authReady || authExpired || !customerId || loadingSession}
+            onClick={() => setForceNewCounter((n) => n + 1)}
+            className="gap-1"
+          >
+            <RefreshCw className="size-3" />
+            <span>新对话</span>
+          </Button>
+        </div>
+      </header>
+
+      {/* Auth expired notice */}
+      {authExpired ? (
+        <div className="shrink-0 px-3 pt-2.5">
+          <NoticeBanner
+            data-testid="embed-auth-expired-banner"
+            tone="danger"
+            icon={<AlertCircle className="size-4 text-danger" />}
+            title="登录状态已过期"
+            description={
+              authError || "已通知父页面刷新凭证，请稍候或在 Kitik 中重新打开。"
+            }
+          />
+        </div>
+      ) : null}
+
+      {/* First-time Kitik read-only device login onboarding banner */}
+      {showKitikBanner && kitikAuth ? (
+        <div className="shrink-0 px-3 pt-2.5">
+          <NoticeBanner
+            data-testid="embed-kitik-auth-banner"
+            tone="brand"
+            icon={<ShieldAlert className="size-4 text-brand" />}
+            title={
+              kitikAuth.userCode
+                ? "请在 Kitik 页面输入设备码完成只读授权"
+                : "首次使用需授权只读 Kitik 账号"
+            }
+            description={
+              <div className="flex flex-col gap-1">
+                {kitikAuth.userCode ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <span className="text-foreground-muted">设备码：</span>
+                    <Badge
+                      variant="mono"
+                      size="lg"
+                      className="px-2 py-0.5 text-sm font-semibold tracking-widest text-foreground"
+                    >
+                      {kitikAuth.userCode}
+                    </Badge>
+                    <Spinner className="size-3 text-brand" />
+                    <span className="text-[11px] text-foreground-muted">
+                      等待授权完成…
+                    </span>
+                  </div>
+                ) : null}
+                <span className="font-medium text-warning">
+                  仅勾选只读权限，切勿勾选发送/开票
+                </span>
+                {kitikAuth.error ? (
+                  <span className="text-danger">{kitikAuth.error}</span>
+                ) : null}
+              </div>
+            }
+            actions={
+              kitikAuth.userCode ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() =>
+                      void handleCopyKitikCode(kitikAuth.userCode!)
+                    }
+                    className="gap-1"
+                  >
+                    {codeCopied ? (
+                      <>
+                        <Check className="size-3 text-success" />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3" />
+                        <span>复制授权码</span>
+                      </>
+                    )}
+                  </Button>
+                  {kitikAuth.verificationUrl ? (
+                    <a
+                      href={kitikAuth.verificationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-brand/30 bg-brand px-2.5 text-xs font-medium text-on-brand no-underline transition-opacity hover:opacity-90"
+                    >
+                      <span>前往 Kitik 授权</span>
+                      <ExternalLink className="size-3" />
+                    </a>
+                  ) : null}
+                </>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  disabled={startingKitikAuth}
+                  onClick={() => void handleStartKitikAuth()}
+                  className="gap-1.5"
+                >
+                  {startingKitikAuth ? <Spinner className="size-3" /> : null}
+                  <span>一键授权只读 Kitik</span>
+                </Button>
+              )
+            }
+          />
+        </div>
+      ) : null}
+
+      {/* Main chat stream */}
+      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3">
+        {sessionError ? (
+          <div className="mb-3">
+            <NoticeBanner
+              data-testid="embed-session-error-banner"
+              tone="danger"
+              icon={<AlertCircle className="size-4 text-danger" />}
+              title="会话加载失败"
+              description={sessionError}
+            />
+          </div>
+        ) : null}
+
+        {!authReady && !authExpired ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-foreground-muted">
+            <Spinner className="size-5" />
+            <span>正在验证身份…</span>
+          </div>
+        ) : !customerId ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
+            <p className="m-0 text-sm font-medium text-foreground">
+              等待客户上下文
+            </p>
+            <p className="m-0 text-xs text-foreground-muted">
+              在 Kitik 左侧选择任意客户对话后，将自动加载该客户的专属上下文与历史记录。
+            </p>
+          </div>
+        ) : loadingSession ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-xs text-foreground-muted">
+            <Spinner className="size-5" />
+            <span>正在加载客户会话…</span>
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+            {chatItems.length === 0 ? (
+              <div className="py-10 text-center text-xs text-foreground-muted">
+                已关联客户「{customerLabel}」，直接输入问题、粘贴截图或拖拽文件开始对话。
+              </div>
+            ) : null}
+
+            {chatItems.map((item) => {
+              switch (item.kind) {
+                case "user":
+                  return (
+                    <div key={item.id} className="flex justify-end">
+                      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-brand px-3.5 py-2 text-sm whitespace-pre-wrap break-words text-on-brand shadow-xs">
+                        {item.text}
+                      </div>
+                    </div>
+                  );
+                case "thought":
+                  return (
+                    <CollapsibleThoughtCard key={item.id} text={item.text} />
+                  );
+                case "tools":
+                  return (
+                    <CollapsibleToolStepsCard
+                      key={item.id}
+                      steps={item.steps}
+                    />
+                  );
+                case "assistant":
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-border-outline bg-surface px-3.5 py-2.5 shadow-2xs"
+                    >
+                      <AssistantMarkdownContent text={item.text} />
+                    </div>
+                  );
+                case "error":
+                  return (
+                    <NoticeBanner
+                      key={item.id}
+                      tone="danger"
+                      icon={<AlertCircle className="size-4 text-danger" />}
+                      title="执行出错"
+                      description={item.message}
+                    />
+                  );
+              }
+            })}
+
+            {isWorking ? (
+              <div className="flex items-center gap-2 px-1 text-xs text-foreground-muted">
+                <Spinner className="size-3.5" />
+                <span>助手正在处理…</span>
+              </div>
+            ) : null}
+
+            {/* Inline ./outputs/ artifacts gallery/strip */}
+            {outputs.length > 0 ? (
+              <CardFrame className="mt-1">
+                <CardPanel className="flex flex-col gap-2.5 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      生成的文件（outputs · {outputs.length}）
+                    </span>
+                    {sessionId ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void refreshOutputs(sessionId)}
+                        className="h-6 gap-1 px-2 text-[11px]"
+                      >
+                        <RefreshCw className="size-3" />
+                        <span>刷新</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {outputs.map((file) => {
+                      const isImage = isEmbedImageOutput(file);
+                      const cacheKey = `${sessionId ?? ""}:${file.name}:${file.modifiedAt}`;
+                      const cached = blobCache[cacheKey];
+                      const isDownloading = downloadingName === file.name;
+
+                      if (isImage) {
+                        return (
+                          <div
+                            key={file.name}
+                            className="flex flex-col overflow-hidden rounded-lg border border-border-outline bg-background"
+                          >
+                            <div className="relative flex h-36 items-center justify-center bg-background-secondary">
+                              {cached ? (
+                                <UnstyledAction
+                                  className="group relative flex h-full w-full items-center justify-center overflow-hidden"
+                                  aria-label={`放大预览 ${file.name}`}
+                                  onClick={() =>
+                                    setLightbox({
+                                      name: file.name,
+                                      url: cached.url,
+                                      blob: cached.blob,
+                                    })
+                                  }
+                                >
+                                  <img
+                                    src={cached.url}
+                                    alt={file.name}
+                                    className="max-h-full max-w-full object-contain transition-transform duration-150 group-hover:scale-[1.02]"
+                                  />
+                                  <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-xs">
+                                    <ZoomIn className="size-3" />
+                                    <span>预览</span>
+                                  </span>
+                                </UnstyledAction>
+                              ) : (
+                                <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
+                                  <ImageIcon className="size-4" />
+                                  <span>加载预览…</span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-between gap-2 border-t border-border-outline px-2.5 py-1.5">
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-medium text-foreground">
+                                  {file.name}
+                                </div>
+                                <div className="text-[11px] text-foreground-muted">
+                                  {formatEmbedFileSize(file.size)}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={isDownloading}
+                                onClick={() => void handleDownloadOutput(file)}
+                                className="shrink-0 gap-1"
+                              >
+                                {isDownloading ? (
+                                  <Spinner className="size-3" />
+                                ) : (
+                                  <Download className="size-3" />
+                                )}
+                                <span>下载</span>
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={file.name}
+                          className="flex items-center gap-2.5 rounded-lg border border-border-outline bg-background px-2.5 py-2"
+                        >
+                          <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background-secondary text-foreground-muted">
+                            <FileText className="size-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium text-foreground">
+                              {file.name}
+                            </div>
+                            <div className="text-[11px] text-foreground-muted">
+                              {formatEmbedFileSize(file.size)}
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={isDownloading}
+                            onClick={() => void handleDownloadOutput(file)}
+                            className="shrink-0 gap-1"
+                          >
+                            {isDownloading ? (
+                              <Spinner className="size-3" />
+                            ) : (
+                              <Download className="size-3" />
+                            )}
+                            <span>下载</span>
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </CardPanel>
+              </CardFrame>
+            ) : null}
+
+            <div ref={streamEndRef} />
+          </div>
+        )}
+      </main>
+
+      {/* Composer footer */}
+      <footer
+        className={cn(
+          "shrink-0 border-t border-border-outline bg-background-secondary/80 px-3 py-2.5 transition-colors",
+          dragActive && "border-brand bg-brand/5",
+        )}
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+          {dragActive ? (
+            <div className="flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-brand bg-brand/5 py-2 text-xs font-medium text-brand">
+              <Upload className="size-3.5" />
+              <span>松开以上传图片或 PDF 附件</span>
+            </div>
+          ) : null}
+
+          {composerError ? (
+            <NoticeBanner
+              tone="danger"
+              icon={<AlertCircle className="size-3.5 text-danger" />}
+              title={composerError}
+              actions={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setComposerError(null)}
+                >
+                  关闭
+                </Button>
+              }
+            />
+          ) : null}
+
+          {uploads.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {uploads.map((chip) => (
+                <Badge
+                  key={chip.id}
+                  variant="secondary"
+                  size="default"
+                  className="gap-1.5 py-1 pr-1 pl-2"
+                >
+                  <Paperclip className="size-3 shrink-0" />
+                  <span className="max-w-[180px] truncate font-mono text-[11px]">
+                    {chip.filename}
+                  </span>
+                  <IconButton
+                    aria-label={`移除 ${chip.filename}`}
+                    variant="ghost"
+                    size="icon-xs"
+                    className="size-4"
+                    onClick={() =>
+                      setUploads((prev) =>
+                        prev.filter((item) => item.id !== chip.id),
+                      )
+                    }
+                  >
+                    <X className="size-3" />
+                  </IconButton>
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="flex items-end gap-2">
+            <FileInput
+              inputRef={fileInputRef}
+              multiple
+              accept="image/*,.pdf,.txt,.md,.csv,.json,.xlsx,.docx"
+              onChange={handleFileInputChange}
+            />
+            <IconButton
+              aria-label="上传附件"
+              variant="outline"
+              size="icon-sm"
+              disabled={!sessionId || authExpired || uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="mb-0.5 shrink-0"
+            >
+              {uploading ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <Paperclip className="size-3.5" />
+              )}
+            </IconButton>
+
+            <div className="min-w-0 flex-1">
+              <Textarea
+                size="sm"
+                rows={2}
+                value={draft}
+                disabled={!sessionId || authExpired}
+                placeholder={
+                  sessionId
+                    ? "输入消息（Enter 发送，Shift+Enter 换行，支持粘贴截图或拖拽文件）"
+                    : "等待会话就绪…"
+                }
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                onPaste={handlePaste}
+                className="max-h-36 min-h-[44px] resize-none"
+              />
+            </div>
+
+            {isWorking ? (
+              <Button
+                type="button"
+                variant="destructive-outline"
+                size="sm"
+                onClick={() => void handleCancel()}
+                className="mb-0.5 shrink-0 gap-1"
+              >
+                <Square className="size-3.5" />
+                <span>停止</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={
+                  !sessionId ||
+                  authExpired ||
+                  sending ||
+                  uploading ||
+                  (!draft.trim() && uploads.length === 0)
+                }
+                onClick={() => void handleSend()}
+                className="mb-0.5 shrink-0 gap-1"
+              >
+                {sending ? (
+                  <Spinner className="size-3.5" />
+                ) : (
+                  <Send className="size-3.5" />
+                )}
+                <span>发送</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      </footer>
+
+      {/* Image output click-to-zoom lightbox (backed by odk-ui Dialog) */}
+      <Dialog
+        open={Boolean(lightbox)}
+        onOpenChange={(open) => {
+          if (!open) setLightbox(null);
+        }}
+        maxWidth="xl"
+        aria-label="图片预览"
+      >
+        <DialogHeader>
+          <DialogTitle className="truncate">{lightbox?.name}</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          {lightbox ? (
+            <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg bg-background-secondary p-2">
+              <img
+                src={lightbox.url}
+                alt={lightbox.name}
+                className="max-h-[65vh] max-w-full object-contain"
+              />
+            </div>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setLightbox(null)}
+          >
+            关闭
+          </Button>
+          {lightbox ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => triggerBlobDownload(lightbox.blob, lightbox.name)}
+              className="gap-1.5"
+            >
+              <Download className="size-3.5" />
+              <span>下载原图</span>
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </Dialog>
+    </div>
+  );
+}

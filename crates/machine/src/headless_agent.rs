@@ -15,7 +15,9 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use offdesk_protocol::{AgentEvent, AgentKind, AgentSessionStatus, MachineToHub};
+use offdesk_protocol::{
+    AgentEvent, AgentKind, AgentSessionStatus, HeadlessSandboxConfig, MachineToHub,
+};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
@@ -93,7 +95,7 @@ pub struct HeadlessSessionHandle {
     pub ended: Arc<AtomicBool>,
 }
 
-/// Spawn a headless stream-JSON actor for a Claude or Codex bot session.
+/// Spawn a headless stream-JSON actor for a Claude, Codex, or Antigravity bot session.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_headless_session(
     session_id: String,
@@ -106,6 +108,7 @@ pub fn spawn_headless_session(
     initial_seq: u64,
     env_vars: HashMap<String, String>,
     system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
     outbound: mpsc::Sender<MachineToHub>,
 ) -> HeadlessSessionHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
@@ -122,6 +125,7 @@ pub fn spawn_headless_session(
         seq: initial_seq,
         env_vars,
         system_prompt_extra,
+        sandbox,
         outbound,
         ended: ended.clone(),
     };
@@ -141,6 +145,7 @@ struct HeadlessActor {
     seq: u64,
     env_vars: HashMap<String, String>,
     system_prompt_extra: Option<String>,
+    sandbox: Option<HeadlessSandboxConfig>,
     outbound: mpsc::Sender<MachineToHub>,
     ended: Arc<AtomicBool>,
 }
@@ -157,8 +162,11 @@ impl HeadlessActor {
 
         while let Some(cmd) = cmd_rx.recv().await {
             match cmd {
-                SessionCommand::Prompt { text } => {
-                    let killed = self.run_turn(text, &mut cmd_rx).await;
+                SessionCommand::Prompt {
+                    text,
+                    system_prompt_delta,
+                } => {
+                    let killed = self.run_turn(text, system_prompt_delta, &mut cmd_rx).await;
                     if killed {
                         break;
                     }
@@ -190,6 +198,7 @@ impl HeadlessActor {
     async fn run_turn(
         &mut self,
         prompt: String,
+        system_prompt_delta: Option<String>,
         cmd_rx: &mut mpsc::Receiver<SessionCommand>,
     ) -> bool {
         self.emit(AgentEvent::UserMessage {
@@ -199,7 +208,73 @@ impl HeadlessActor {
         self.send_update(Some(AgentSessionStatus::Working), None, None)
             .await;
 
-        let mut cmd = self.build_command(&prompt);
+        // For sandboxed headless turns, acquire a slot from the global
+        // concurrency semaphore before spawning (released automatically on
+        // return/cancel/kill).
+        let _turn_permit = if self.sandbox.is_some() {
+            let sem = crate::bwrap_sandbox::headless_turn_semaphore().clone();
+            let acquire = sem.acquire_owned();
+            tokio::pin!(acquire);
+            loop {
+                tokio::select! {
+                    permit = &mut acquire => {
+                        match permit {
+                            Ok(p) => break Some(p),
+                            Err(_) => {
+                                self.emit(AgentEvent::Error {
+                                    message: "headless concurrency semaphore closed".to_string(),
+                                })
+                                .await;
+                                self.emit(AgentEvent::TurnEnded {
+                                    stop_reason: "error".to_string(),
+                                })
+                                .await;
+                                self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                                    .await;
+                                return false;
+                            }
+                        }
+                    }
+                    maybe_cmd = cmd_rx.recv() => {
+                        match maybe_cmd {
+                            Some(SessionCommand::Cancel) => {
+                                self.emit(AgentEvent::TurnEnded {
+                                    stop_reason: "cancelled".to_string(),
+                                })
+                                .await;
+                                self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                                    .await;
+                                return false;
+                            }
+                            Some(SessionCommand::Kill) | None => {
+                                return true;
+                            }
+                            Some(SessionCommand::SetModel { model_id }) => {
+                                self.model_id = Some(model_id.clone());
+                                self.send_update(None, None, Some(model_id)).await;
+                            }
+                            Some(SessionCommand::Prompt { .. }) | Some(SessionCommand::Answer { .. }) => {}
+                        }
+                    }
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut cmd = match self.build_command(&prompt, system_prompt_delta.as_deref()) {
+            Ok(cmd) => cmd,
+            Err(message) => {
+                self.emit(AgentEvent::Error { message }).await;
+                self.emit(AgentEvent::TurnEnded {
+                    stop_reason: "error".to_string(),
+                })
+                .await;
+                self.send_update(Some(AgentSessionStatus::Idle), None, None)
+                    .await;
+                return false;
+            }
+        };
         let mut child: Child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -325,7 +400,70 @@ impl HeadlessActor {
         false
     }
 
-    fn build_command(&self, prompt: &str) -> tokio::process::Command {
+    fn build_command(
+        &self,
+        prompt: &str,
+        system_prompt_delta: Option<&str>,
+    ) -> Result<tokio::process::Command, String> {
+        if self.agent_kind == AgentKind::Antigravity {
+            if let Some(ref sandbox_cfg) = self.sandbox {
+                if sandbox_cfg.use_bwrap {
+                    let host_home = dirs::home_dir()
+                        .ok_or_else(|| "cannot determine host HOME directory for sandbox".to_string())?;
+                    // Prepare right before every spawn so host OAuth tokens are always fresh.
+                    let prepared =
+                        crate::bwrap_sandbox::prepare_member_sandbox(sandbox_cfg, &host_home)?;
+                    let is_first_turn = self.cli_session_id.is_none();
+                    let sandbox_rules = crate::bwrap_sandbox::load_sandbox_rules(&prepared);
+                    let final_prompt = compose_antigravity_prompt(
+                        prompt,
+                        is_first_turn,
+                        self.system_prompt_extra.as_deref(),
+                        system_prompt_delta,
+                        sandbox_rules.as_deref(),
+                    );
+
+                    let mut agy_args = vec![
+                        "--no-server".to_string(),
+                        "--output-format".to_string(),
+                        "stream-json".to_string(),
+                        "--dangerously-skip-permissions".to_string(),
+                        "--settings".to_string(),
+                        prepared.sandbox_settings_path.to_string_lossy().into_owned(),
+                    ];
+                    for ro_dir in &prepared.readonly_dirs {
+                        if ro_dir.exists() {
+                            agy_args.push("--add-dir".to_string());
+                            agy_args.push(ro_dir.to_string_lossy().into_owned());
+                        }
+                    }
+                    if let Some(ref sid) = self.cli_session_id {
+                        agy_args.push("--resume".to_string());
+                        agy_args.push(sid.clone());
+                    }
+                    if let Some(ref model) = self.model_id {
+                        agy_args.push("--model".to_string());
+                        agy_args.push(model.clone());
+                    }
+                    agy_args.push("-p".to_string());
+                    agy_args.push(final_prompt);
+
+                    let mut extra_env = self.env_vars.clone();
+                    extra_env.insert(
+                        "OFFDESK_BOT_SESSION_ID".to_string(),
+                        self.session_id.clone(),
+                    );
+
+                    return crate::bwrap_sandbox::build_bwrap_command(
+                        &prepared,
+                        &self.binary,
+                        &agy_args,
+                        &extra_env,
+                    );
+                }
+            }
+        }
+
         let mut cmd = crate::agent_launch::agent_command(&self.binary);
         cmd.current_dir(&self.cwd)
             .env_remove("CLAUDECODE")
@@ -441,10 +579,12 @@ impl HeadlessActor {
                 if let Some(ref model) = self.model_id {
                     cmd.args(["--model", model]);
                 }
-                let final_prompt = compose_codex_prompt(
+                let final_prompt = compose_antigravity_prompt(
                     prompt,
                     is_first_turn,
                     self.system_prompt_extra.as_deref(),
+                    system_prompt_delta,
+                    None,
                 );
                 cmd.args(["-p", &final_prompt]);
             }
@@ -452,7 +592,7 @@ impl HeadlessActor {
                 cmd.arg(prompt);
             }
         }
-        cmd
+        Ok(cmd)
     }
 
     async fn handle_ndjson_line(&mut self, line: &str, state: &mut TurnParseState) {
@@ -1004,39 +1144,71 @@ fn parse_antigravity_event(value: &Value, state: &mut TurnParseState) -> ParsedL
             }
         }
         "result" => {
-            if let Some(res) = value.get("result") {
-                if let Some(cid) = res.get("conversation_id").and_then(Value::as_str) {
-                    if !cid.is_empty() {
-                        out.session_id = Some(cid.to_string());
-                    }
-                }
-                let status = res.get("status").and_then(Value::as_str).unwrap_or("SUCCESS");
-                if !state.saw_stream_text {
-                    if let Some(resp) = res.get("response").and_then(Value::as_str) {
-                        if !resp.trim().is_empty() {
-                            out.events.push(AgentEvent::AgentMessageChunk {
-                                text: resp.to_string(),
-                            });
-                        }
-                    }
-                }
-                if status != "SUCCESS" {
-                    let err_msg = res
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Antigravity turn failed");
-                    out.events.push(AgentEvent::Error {
-                        message: err_msg.to_string(),
-                    });
-                    out.events.push(AgentEvent::TurnEnded {
-                        stop_reason: "error".to_string(),
-                    });
-                } else {
-                    out.events.push(AgentEvent::TurnEnded {
-                        stop_reason: "end_turn".to_string(),
-                    });
+            let res = value.get("result").unwrap_or(value);
+            if let Some(cid) = res
+                .get("conversation_id")
+                .or_else(|| value.get("conversation_id"))
+                .and_then(Value::as_str)
+            {
+                if !cid.is_empty() {
+                    out.session_id = Some(cid.to_string());
                 }
             }
+            let status = res.get("status").and_then(Value::as_str).unwrap_or("SUCCESS");
+            let is_error = status != "SUCCESS"
+                && !status.eq_ignore_ascii_case("ok")
+                && !status.eq_ignore_ascii_case("completed");
+            if !state.saw_stream_text {
+                if let Some(resp) = res.get("response").and_then(Value::as_str) {
+                    if !resp.trim().is_empty() {
+                        out.events.push(AgentEvent::AgentMessageChunk {
+                            text: resp.to_string(),
+                        });
+                    }
+                }
+            }
+            if is_error {
+                let err_msg = res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Antigravity turn failed");
+                out.events.push(AgentEvent::Error {
+                    message: err_msg.to_string(),
+                });
+                out.events.push(AgentEvent::TurnEnded {
+                    stop_reason: "error".to_string(),
+                });
+            } else {
+                out.events.push(AgentEvent::TurnEnded {
+                    stop_reason: "end_turn".to_string(),
+                });
+            }
+        }
+        "turn_ended" => {
+            if let Some(cid) = value.get("conversation_id").and_then(Value::as_str) {
+                if !cid.is_empty() {
+                    out.session_id = Some(cid.to_string());
+                }
+            }
+            let stop_reason = value
+                .get("stop_reason")
+                .and_then(Value::as_str)
+                .unwrap_or("end_turn")
+                .to_string();
+            out.events.push(AgentEvent::TurnEnded { stop_reason });
+        }
+        "error" => {
+            let err_msg = value
+                .get("error")
+                .or_else(|| value.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Antigravity turn failed");
+            out.events.push(AgentEvent::Error {
+                message: err_msg.to_string(),
+            });
+            out.events.push(AgentEvent::TurnEnded {
+                stop_reason: "error".to_string(),
+            });
         }
         _ => {}
     }
@@ -1222,6 +1394,171 @@ mod tests {
         let empty = compose_codex_prompt("hello", true, Some("   "));
         assert_eq!(empty, "hello");
     }
+
+    #[test]
+    fn agy_prompt_delta_injected_on_resume() {
+        // On a --resume turn (is_first_turn = false), system_prompt_delta = Some(...)
+        // MUST be prepended cleanly to the user prompt.
+        let with_delta = compose_antigravity_prompt(
+            "Please quote 200 hoodies",
+            false,
+            Some("## SOUL v1"),
+            Some("## Updated Dossier v2\nCustomer: Acme Apparel"),
+            Some("# Sandbox Rules"),
+        );
+        assert!(with_delta.contains("## Updated Dossier v2"));
+        assert!(with_delta.contains("Customer: Acme Apparel"));
+        assert!(!with_delta.contains("## SOUL v1"));
+        assert!(with_delta.ends_with("Please quote 200 hoodies"));
+
+        // On a --resume turn with delta = None (or whitespace), bare prompt is passed.
+        let bare = compose_antigravity_prompt(
+            "follow up question",
+            false,
+            Some("## SOUL v1"),
+            None,
+            Some("# Sandbox Rules"),
+        );
+        assert_eq!(bare, "follow up question");
+
+        let blank_delta = compose_antigravity_prompt(
+            "follow up question",
+            false,
+            Some("## SOUL v1"),
+            Some("   \n  "),
+            None,
+        );
+        assert_eq!(blank_delta, "follow up question");
+
+        // On the first turn without delta, system_prompt_extra + sandbox_rules are included (deduped).
+        let first = compose_antigravity_prompt(
+            "hi",
+            true,
+            Some("## SOUL v1"),
+            None,
+            Some("# Sandbox Rules\nNever send messages."),
+        );
+        assert!(first.contains("## SOUL v1"));
+        assert!(first.contains("# Sandbox Rules"));
+        assert!(first.ends_with("hi"));
+
+        // If extra already includes the sandbox rules heading, don't duplicate it.
+        let first_dedup = compose_antigravity_prompt(
+            "hi",
+            true,
+            Some("## SOUL v1\n\n# Sandbox Rules\nAlready included."),
+            None,
+            Some("# Sandbox Rules\nNever send messages."),
+        );
+        assert_eq!(first_dedup.matches("# Sandbox Rules").count(), 1);
+    }
+
+    #[test]
+    fn parses_antigravity_result_error_and_turn_ended() {
+        let mut state = TurnParseState::default();
+        let err_res = parse_antigravity_event(
+            &json!({
+                "event": "result",
+                "result": {
+                    "conversation_id": "conv-1",
+                    "status": "ERROR",
+                    "error": "rate limited"
+                }
+            }),
+            &mut state,
+        );
+        assert_eq!(err_res.session_id.as_deref(), Some("conv-1"));
+        assert_eq!(
+            err_res.events,
+            vec![
+                AgentEvent::Error {
+                    message: "rate limited".to_string()
+                },
+                AgentEvent::TurnEnded {
+                    stop_reason: "error".to_string()
+                }
+            ]
+        );
+
+        let mut state2 = TurnParseState::default();
+        let ended = parse_antigravity_event(
+            &json!({
+                "event": "turn_ended",
+                "conversation_id": "conv-2",
+                "stop_reason": "end_turn"
+            }),
+            &mut state2,
+        );
+        assert_eq!(ended.session_id.as_deref(), Some("conv-2"));
+        assert_eq!(
+            ended.events,
+            vec![AgentEvent::TurnEnded {
+                stop_reason: "end_turn".to_string()
+            }]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn antigravity_bwrap_command_includes_required_flags_and_resume_delta() {
+        let root = std::env::temp_dir().join(format!("offdesk-agy-cmd-{}", uuid::Uuid::new_v4()));
+        let ro_dir = root.join("ro");
+        let member_dir = root.join("member");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+
+        let (tx, _rx) = mpsc::channel(8);
+        let actor = HeadlessActor {
+            session_id: "sess-1".to_string(),
+            agent_kind: AgentKind::Antigravity,
+            binary: "/usr/local/bin/agy".to_string(),
+            cwd: member_dir.to_string_lossy().into_owned(),
+            auto_run: true,
+            cli_session_id: Some("conv-resume-42".to_string()),
+            model_id: Some("gemini-2.5-pro".to_string()),
+            seq: 0,
+            env_vars: HashMap::new(),
+            system_prompt_extra: Some("SOUL v1".to_string()),
+            sandbox: Some(HeadlessSandboxConfig {
+                member_root: member_dir.to_string_lossy().into_owned(),
+                readonly_dirs: vec![ro_dir.to_string_lossy().into_owned()],
+                kitik_config_dir: None,
+                jiashun_gaps_dir: None,
+                use_bwrap: true,
+            }),
+            outbound: tx,
+            ended: Arc::new(AtomicBool::new(false)),
+        };
+
+        let cmd = actor
+            .build_command("check quote", Some("Updated dossier v2"))
+            .unwrap();
+        let std_cmd = cmd.as_std();
+        let args: Vec<String> = std_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+
+        assert!(args.contains(&"--no-server".to_string()));
+        assert!(args.contains(&"--output-format".to_string()));
+        assert!(args.contains(&"stream-json".to_string()));
+        assert!(args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(args.contains(&"--settings".to_string()));
+        assert!(args.contains(&"--add-dir".to_string()));
+        assert!(args.contains(&ro_dir.to_string_lossy().into_owned()));
+        assert!(args.contains(&"--resume".to_string()));
+        assert!(args.contains(&"conv-resume-42".to_string()));
+        assert!(args.contains(&"--model".to_string()));
+        assert!(args.contains(&"gemini-2.5-pro".to_string()));
+        assert!(!args.contains(&"--unshare-net".to_string()));
+
+        let p_idx = args.iter().position(|a| a == "-p").expect("-p flag");
+        let final_prompt = &args[p_idx + 1];
+        assert!(final_prompt.contains("Updated dossier v2"));
+        assert!(final_prompt.ends_with("check quote"));
+        assert!(!final_prompt.contains("SOUL v1"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 fn compose_codex_prompt(
@@ -1235,5 +1572,42 @@ fn compose_codex_prompt(
     match system_prompt_extra.map(str::trim).filter(|s| !s.is_empty()) {
         Some(extra) => format!("[Bot Context]\n{extra}\n\n[User Message]\n{prompt}"),
         None => prompt.to_string(),
+    }
+}
+
+/// Compose the `-p` prompt for `AgentKind::Antigravity`.
+///
+/// - If `system_prompt_delta` is `Some(delta)` (non-empty), prepend it on ANY
+///   turn (including `--resume` turns!).
+/// - Else if `is_first_turn`, prepend `system_prompt_extra` (and optional
+///   `sandbox_rules` if not already contained in `system_prompt_extra`).
+/// - Else pass `prompt` directly.
+pub(crate) fn compose_antigravity_prompt(
+    prompt: &str,
+    is_first_turn: bool,
+    system_prompt_extra: Option<&str>,
+    system_prompt_delta: Option<&str>,
+    sandbox_rules: Option<&str>,
+) -> String {
+    if let Some(delta) = system_prompt_delta.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("[Bot Context]\n{delta}\n\n[User Message]\n{prompt}");
+    }
+    if !is_first_turn {
+        return prompt.to_string();
+    }
+    let extra = system_prompt_extra.map(str::trim).filter(|s| !s.is_empty());
+    let rules = sandbox_rules.map(str::trim).filter(|s| !s.is_empty());
+    match (extra, rules) {
+        (Some(e), Some(r)) => {
+            let first_line = r.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            if !first_line.is_empty() && e.contains(first_line.trim()) {
+                format!("[Bot Context]\n{e}\n\n[User Message]\n{prompt}")
+            } else {
+                format!("[Bot Context]\n{e}\n\n{r}\n\n[User Message]\n{prompt}")
+            }
+        }
+        (Some(e), None) => format!("[Bot Context]\n{e}\n\n[User Message]\n{prompt}"),
+        (None, Some(r)) => format!("[Bot Context]\n{r}\n\n[User Message]\n{prompt}"),
+        (None, None) => prompt.to_string(),
     }
 }

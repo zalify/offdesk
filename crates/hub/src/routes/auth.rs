@@ -292,13 +292,24 @@ async fn redeem_login_code(
     State(state): State<AppState>,
     Json(req): Json<RedeemCodeRequest>,
 ) -> Result<Json<SessionTokenResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let code = req.code.trim().to_ascii_uppercase();
+    let raw = req.code.trim();
     let conn = state.db.get().map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": format!("DB error: {e}")})),
         )
     })?;
+    if raw.len() >= 4 && raw[..4].eq_ignore_ascii_case("sso_") {
+        let redeemed = crate::routes::sso::redeem_embed_sso_code_conn(
+            &conn,
+            raw,
+            &state.jwt_secret,
+        )?;
+        return Ok(Json(SessionTokenResponse {
+            token: redeemed.token,
+        }));
+    }
+    let code = raw.to_ascii_uppercase();
     let row = db::tokens::find_login_code_by_hash(&conn, &auth::hash_token(&code))
         .ok()
         .flatten();

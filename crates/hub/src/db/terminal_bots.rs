@@ -995,6 +995,28 @@ pub fn get_bot(conn: &Connection, user_id: &str, id: &str) -> rusqlite::Result<O
     .optional()
 }
 
+/// Non-archived Bot owned by `user_id` matching `handle` (case-insensitive).
+pub fn find_active_bot_by_handle(
+    conn: &Connection,
+    user_id: &str,
+    handle: &str,
+) -> rusqlite::Result<Option<TerminalBotRow>> {
+    let clean = handle.trim().trim_start_matches('@');
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    conn.query_row(
+        &format!(
+            "SELECT {BOT_COLUMNS} FROM terminal_bots
+             WHERE user_id = ?1 AND LOWER(handle) = LOWER(?2) AND archived_at IS NULL
+             LIMIT 1"
+        ),
+        params![user_id, clean],
+        bot_row,
+    )
+    .optional()
+}
+
 /// The non-archived Bot on a terminal, if any (primary or attached 1:N session).
 pub fn find_bot_for_terminal(
     conn: &Connection,
