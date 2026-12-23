@@ -103,7 +103,16 @@ function followNativeRoute(): void {
     .catch(() => {});
 }
 
-type WireResponse = { type: string; id: string; data?: string; status?: number; body?: string; message?: string };
+type WireResponse = {
+  type: string;
+  id: string;
+  data?: string;
+  status?: number;
+  body?: string;
+  content_type?: string;
+  headers?: [string, string][];
+  message?: string;
+};
 let changingHub = false;
 let enabled = false;
 let status: SecureStatus | null = null;
@@ -205,6 +214,26 @@ export async function secureFetch(method: string, path: string, body?: string, s
   try {
     const result = await Promise.race([pending, abort]);
     signal?.throwIfAborted();
+    if (result.type === "http_binary" && result.status) {
+      const headers = new Headers();
+      if (result.headers) {
+        for (const [name, value] of result.headers) {
+          headers.append(name, value);
+        }
+      }
+      if (result.content_type && !headers.has("content-type")) {
+        headers.set("content-type", result.content_type);
+      }
+      if (result.status === 204 || result.status === 304) {
+        return new Response(null, { status: result.status, headers });
+      }
+      const binary = result.data ? atob(result.data) : "";
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Response(bytes, { status: result.status, headers });
+    }
     if (result.type !== "http" || !result.status) throw new Error(result.message ?? "Invalid encrypted response");
     return new Response(result.status === 204 || result.status === 304 ? null : result.body ?? "", { status: result.status });
   } finally { removeAbort(); }

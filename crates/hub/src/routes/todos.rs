@@ -131,6 +131,20 @@ fn not_found() -> ApiErr {
     )
 }
 
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ApiErr> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(db_err)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
+}
+
 fn parse_view(raw: Option<&str>) -> Result<TodoView, ApiErr> {
     let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(TodoView::Open);
@@ -183,27 +197,30 @@ async fn list_todos(
         })
         .unwrap_or_default();
 
-    let conn = state.db.get().map_err(db_err)?;
-    let rows = db::todos::list_todos(
-        &conn,
-        &auth_user.user_id,
-        &TodoListFilter {
-            view: Some(view),
-            today: &today,
-            space_id: query.space_id.as_deref(),
-            include_unscoped: query.include_unscoped.unwrap_or(false),
-            project_group: query.project.as_deref(),
-            draft_id: query.draft_id.as_deref(),
-            priority,
-            min_priority,
-            tags,
-            untagged: query.untagged.unwrap_or(false),
-            q: query.q.as_deref(),
-            limit: query.limit,
-            offset: query.offset,
-        },
-    )
-    .map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let rows = db_blocking(&state, move |conn| {
+        db::todos::list_todos(
+            conn,
+            &user_id,
+            &TodoListFilter {
+                view: Some(view),
+                today: &today,
+                space_id: query.space_id.as_deref(),
+                include_unscoped: query.include_unscoped.unwrap_or(false),
+                project_group: query.project.as_deref(),
+                draft_id: query.draft_id.as_deref(),
+                priority,
+                min_priority,
+                tags,
+                untagged: query.untagged.unwrap_or(false),
+                q: query.q.as_deref(),
+                limit: query.limit,
+                offset: query.offset,
+            },
+        )
+        .map_err(db_err)
+    })
+    .await?;
     Ok(Json(rows))
 }
 
@@ -213,17 +230,20 @@ async fn todo_counts(
     Query(query): Query<TodoCountsQuery>,
 ) -> Result<Json<TodoCounts>, ApiErr> {
     let today = parse_today(query.today.as_deref())?;
-    let conn = state.db.get().map_err(db_err)?;
-    let out = db::todos::counts(
-        &conn,
-        &auth_user.user_id,
-        &today,
-        query.space_id.as_deref(),
-        query.include_unscoped.unwrap_or(false),
-        query.project.as_deref(),
-        query.today_start_ms,
-    )
-    .map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let out = db_blocking(&state, move |conn| {
+        db::todos::counts(
+            conn,
+            &user_id,
+            &today,
+            query.space_id.as_deref(),
+            query.include_unscoped.unwrap_or(false),
+            query.project.as_deref(),
+            query.today_start_ms,
+        )
+        .map_err(db_err)
+    })
+    .await?;
     Ok(Json(out))
 }
 
@@ -233,26 +253,29 @@ async fn create_todo(
     Json(req): Json<CreateTodoRequest>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
     let priority = db::todos::validate_priority(req.priority).map_err(bad_req)?;
-    let conn = state.db.get().map_err(db_err)?;
-    let todo = db::todos::create_todo(
-        &conn,
-        &auth_user.user_id,
-        NewTodo {
-            title: &req.title,
-            notes: &req.notes,
-            due_date: req.due_date.as_deref(),
-            priority,
-            tags: &req.tags,
-            project_group: req.project_group.as_deref().unwrap_or("~"),
-            space_id: req.space_id.as_ref().map(|v| v.as_deref()),
-            draft_id: req.draft_id.as_deref(),
-            source_terminal_id: req.source_terminal_id.as_deref(),
-        },
-    )
-    .map_err(|e| match e {
-        TodoWriteError::BadRequest(msg) => bad_req(msg),
-        TodoWriteError::Db(err) => db_err(err),
-    })?;
+    let user_id = auth_user.user_id.clone();
+    let todo = db_blocking(&state, move |conn| {
+        db::todos::create_todo(
+            conn,
+            &user_id,
+            NewTodo {
+                title: &req.title,
+                notes: &req.notes,
+                due_date: req.due_date.as_deref(),
+                priority,
+                tags: &req.tags,
+                project_group: req.project_group.as_deref().unwrap_or("~"),
+                space_id: req.space_id.as_ref().map(|v| v.as_deref()),
+                draft_id: req.draft_id.as_deref(),
+                source_terminal_id: req.source_terminal_id.as_deref(),
+            },
+        )
+        .map_err(|e| match e {
+            TodoWriteError::BadRequest(msg) => bad_req(msg),
+            TodoWriteError::Db(err) => db_err(err),
+        })
+    })
+    .await?;
     state
         .manager
         .publish_todo_created(&auth_user.user_id, todo.clone());
@@ -264,10 +287,13 @@ async fn get_todo(
     auth_user: AuthUser,
     Path(todo_id): Path<String>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let todo = db::todos::get_todo(&conn, &auth_user.user_id, &todo_id)
-        .map_err(db_err)?
-        .ok_or_else(not_found)?;
+    let user_id = auth_user.user_id;
+    let todo = db_blocking(&state, move |conn| {
+        db::todos::get_todo(conn, &user_id, &todo_id)
+            .map_err(db_err)?
+            .ok_or_else(not_found)
+    })
+    .await?;
     Ok(Json(todo))
 }
 
@@ -277,37 +303,40 @@ async fn update_todo(
     Path(todo_id): Path<String>,
     Json(req): Json<UpdateTodoRequest>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let updated = db::todos::update_todo(
-        &conn,
-        &auth_user.user_id,
-        &todo_id,
-        TodoPatch {
-            title: req.title.as_deref(),
-            notes: req.notes.as_deref(),
-            status: req.status.as_deref(),
-            priority: req.priority,
-            start_date: req.start_date.as_ref().map(|v| v.as_deref()),
-            due_date: req.due_date.as_ref().map(|v| v.as_deref()),
-            due_has_time: req.due_has_time,
-            reminder_minutes: req.reminder_minutes,
-            recurrence: req.recurrence.as_ref().map(|v| v.as_deref()),
-            agent_id: req.agent_id.as_ref().map(|v| v.as_deref()),
-            tags: req.tags.as_deref(),
-            project_group: req.project_group.as_deref(),
-            space_id: req.space_id.as_ref().map(|v| v.as_deref()),
-            draft_id: req.draft_id.as_ref().map(|v| v.as_deref()),
-            archived_at: req.archived_at,
-            cloud_id: req.cloud_id.as_ref().map(|v| v.as_deref()),
-            cloud_ref: req.cloud_ref.as_ref().map(|v| v.as_deref()),
-            cloud_synced_at: req.cloud_synced_at,
-        },
-    )
-    .map_err(|e| match e {
-        TodoWriteError::BadRequest(msg) => bad_req(msg),
-        TodoWriteError::Db(err) => db_err(err),
-    })?
-    .ok_or_else(not_found)?;
+    let user_id = auth_user.user_id.clone();
+    let updated = db_blocking(&state, move |conn| {
+        db::todos::update_todo(
+            conn,
+            &user_id,
+            &todo_id,
+            TodoPatch {
+                title: req.title.as_deref(),
+                notes: req.notes.as_deref(),
+                status: req.status.as_deref(),
+                priority: req.priority,
+                start_date: req.start_date.as_ref().map(|v| v.as_deref()),
+                due_date: req.due_date.as_ref().map(|v| v.as_deref()),
+                due_has_time: req.due_has_time,
+                reminder_minutes: req.reminder_minutes,
+                recurrence: req.recurrence.as_ref().map(|v| v.as_deref()),
+                agent_id: req.agent_id.as_ref().map(|v| v.as_deref()),
+                tags: req.tags.as_deref(),
+                project_group: req.project_group.as_deref(),
+                space_id: req.space_id.as_ref().map(|v| v.as_deref()),
+                draft_id: req.draft_id.as_ref().map(|v| v.as_deref()),
+                archived_at: req.archived_at,
+                cloud_id: req.cloud_id.as_ref().map(|v| v.as_deref()),
+                cloud_ref: req.cloud_ref.as_ref().map(|v| v.as_deref()),
+                cloud_synced_at: req.cloud_synced_at,
+            },
+        )
+        .map_err(|e| match e {
+            TodoWriteError::BadRequest(msg) => bad_req(msg),
+            TodoWriteError::Db(err) => db_err(err),
+        })?
+        .ok_or_else(not_found)
+    })
+    .await?;
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
@@ -319,10 +348,13 @@ async fn complete_todo(
     auth_user: AuthUser,
     Path(todo_id): Path<String>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let updated = db::todos::complete_todo(&conn, &auth_user.user_id, &todo_id)
-        .map_err(db_err)?
-        .ok_or_else(not_found)?;
+    let user_id = auth_user.user_id.clone();
+    let updated = db_blocking(&state, move |conn| {
+        db::todos::complete_todo(conn, &user_id, &todo_id)
+            .map_err(db_err)?
+            .ok_or_else(not_found)
+    })
+    .await?;
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
@@ -334,10 +366,13 @@ async fn reopen_todo(
     auth_user: AuthUser,
     Path(todo_id): Path<String>,
 ) -> Result<Json<TodoInfo>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let updated = db::todos::reopen_todo(&conn, &auth_user.user_id, &todo_id)
-        .map_err(db_err)?
-        .ok_or_else(not_found)?;
+    let user_id = auth_user.user_id.clone();
+    let updated = db_blocking(&state, move |conn| {
+        db::todos::reopen_todo(conn, &user_id, &todo_id)
+            .map_err(db_err)?
+            .ok_or_else(not_found)
+    })
+    .await?;
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated.clone());
@@ -349,8 +384,12 @@ async fn delete_todo(
     auth_user: AuthUser,
     Path(todo_id): Path<String>,
 ) -> Result<StatusCode, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let deleted = db::todos::delete_todo(&conn, &auth_user.user_id, &todo_id).map_err(db_err)?;
+    let user_id = auth_user.user_id.clone();
+    let tid = todo_id.clone();
+    let deleted = db_blocking(&state, move |conn| {
+        db::todos::delete_todo(conn, &user_id, &tid).map_err(db_err)
+    })
+    .await?;
     if !deleted {
         return Err(not_found());
     }
@@ -404,39 +443,33 @@ async fn upload_todo_attachment(
     Path(todo_id): Path<String>,
     Json(req): Json<UploadTodoAttachmentRequest>,
 ) -> Result<(StatusCode, Json<TodoAttachmentInfo>), ApiErr> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(req.data_base64.trim().as_bytes())
-        .map_err(|_| bad_req("invalid base64 image payload"))?;
-    if bytes.is_empty() {
-        return Err(bad_req("image payload must not be empty"));
-    }
-    if bytes.len() > MAX_ATTACHMENT_BYTES {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({
-                "error": format!("image exceeds maximum size of {} bytes", MAX_ATTACHMENT_BYTES)
-            })),
-        ));
-    }
-    let Some(mime) = sniff_raster_image(&bytes) else {
-        return Err(bad_req(
-            "unsupported image format (expected PNG, JPEG, GIF, or WebP)",
-        ));
-    };
+    let user_id = auth_user.user_id.clone();
+    let (attachment, updated_todo) = db_blocking(&state, move |conn| {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(req.data_base64.trim().as_bytes())
+            .map_err(|_| bad_req("invalid base64 image payload"))?;
+        if bytes.is_empty() {
+            return Err(bad_req("image payload must not be empty"));
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({
+                    "error": format!("image exceeds maximum size of {} bytes", MAX_ATTACHMENT_BYTES)
+                })),
+            ));
+        }
+        let Some(mime) = sniff_raster_image(&bytes) else {
+            return Err(bad_req(
+                "unsupported image format (expected PNG, JPEG, GIF, or WebP)",
+            ));
+        };
 
-    let conn = state.db.get().map_err(db_err)?;
-    let Some((attachment, updated_todo)) = db::todos::create_todo_attachment(
-        &conn,
-        &auth_user.user_id,
-        &todo_id,
-        &req.filename,
-        mime,
-        &bytes,
-    )
-    .map_err(db_err)?
-    else {
-        return Err(not_found());
-    };
+        db::todos::create_todo_attachment(conn, &user_id, &todo_id, &req.filename, mime, &bytes)
+            .map_err(db_err)?
+            .ok_or_else(not_found)
+    })
+    .await?;
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated_todo);
@@ -448,26 +481,30 @@ async fn get_todo_attachment(
     auth_user: AuthUser,
     Path((todo_id, attachment_id)): Path<(String, String)>,
 ) -> Result<Json<TodoAttachmentDataResponse>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let Some((info, bytes)) =
-        db::todos::get_todo_attachment(&conn, &auth_user.user_id, &todo_id, &attachment_id)
-            .map_err(db_err)?
-    else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "attachment not found"})),
-        ));
-    };
-    let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(Json(TodoAttachmentDataResponse {
-        id: info.id,
-        todo_id: info.todo_id,
-        filename: info.filename,
-        mime: info.mime,
-        size_bytes: info.size_bytes,
-        created_at: info.created_at,
-        data_base64,
-    }))
+    let user_id = auth_user.user_id;
+    let resp = db_blocking(&state, move |conn| {
+        let Some((info, bytes)) =
+            db::todos::get_todo_attachment(conn, &user_id, &todo_id, &attachment_id)
+                .map_err(db_err)?
+        else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "attachment not found"})),
+            ));
+        };
+        let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(TodoAttachmentDataResponse {
+            id: info.id,
+            todo_id: info.todo_id,
+            filename: info.filename,
+            mime: info.mime,
+            size_bytes: info.size_bytes,
+            created_at: info.created_at,
+            data_base64,
+        })
+    })
+    .await?;
+    Ok(Json(resp))
 }
 
 async fn delete_todo_attachment(
@@ -475,16 +512,18 @@ async fn delete_todo_attachment(
     auth_user: AuthUser,
     Path((todo_id, attachment_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let Some(updated_todo) =
-        db::todos::delete_todo_attachment(&conn, &auth_user.user_id, &todo_id, &attachment_id)
+    let user_id = auth_user.user_id.clone();
+    let updated_todo = db_blocking(&state, move |conn| {
+        db::todos::delete_todo_attachment(conn, &user_id, &todo_id, &attachment_id)
             .map_err(db_err)?
-    else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "attachment not found"})),
-        ));
-    };
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({"error": "attachment not found"})),
+                )
+            })
+    })
+    .await?;
     state
         .manager
         .publish_todo_updated(&auth_user.user_id, updated_todo);
@@ -505,10 +544,11 @@ async fn list_todo_comments(
     auth_user: AuthUser,
     Path(todo_id): Path<String>,
 ) -> Result<Json<Vec<ItemCommentInfo>>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let comments =
-        db::todos::list_item_comments(&conn, &auth_user.user_id, "todo", &todo_id)
-            .map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let comments = db_blocking(&state, move |conn| {
+        db::todos::list_item_comments(conn, &user_id, "todo", &todo_id).map_err(db_err)
+    })
+    .await?;
     Ok(Json(comments))
 }
 
@@ -518,20 +558,23 @@ async fn add_todo_comment(
     Path(todo_id): Path<String>,
     Json(req): Json<CreateCommentRequest>,
 ) -> Result<(StatusCode, Json<ItemCommentInfo>), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let comment = db::todos::add_item_comment(
-        &conn,
-        &auth_user.user_id,
-        "todo",
-        &todo_id,
-        &req.body,
-        &req.author_name,
-        &req.via,
-    )
-    .map_err(|e| match e {
-        TodoWriteError::BadRequest(msg) => bad_req(msg),
-        TodoWriteError::Db(err) => db_err(err),
-    })?;
+    let user_id = auth_user.user_id;
+    let comment = db_blocking(&state, move |conn| {
+        db::todos::add_item_comment(
+            conn,
+            &user_id,
+            "todo",
+            &todo_id,
+            &req.body,
+            &req.author_name,
+            &req.via,
+        )
+        .map_err(|e| match e {
+            TodoWriteError::BadRequest(msg) => bad_req(msg),
+            TodoWriteError::Db(err) => db_err(err),
+        })
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(comment)))
 }
 
@@ -540,15 +583,12 @@ async fn delete_todo_comment(
     auth_user: AuthUser,
     Path((todo_id, comment_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let deleted = db::todos::delete_item_comment(
-        &conn,
-        &auth_user.user_id,
-        "todo",
-        &todo_id,
-        &comment_id,
-    )
-    .map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let deleted = db_blocking(&state, move |conn| {
+        db::todos::delete_item_comment(conn, &user_id, "todo", &todo_id, &comment_id)
+            .map_err(db_err)
+    })
+    .await?;
     if !deleted {
         return Err(not_found());
     }
@@ -625,68 +665,83 @@ async fn prepare_ai_draft(
 ) -> Result<PreparedAiDraft, ApiErr> {
     let snapshot = state.manager.snapshot_for_user(user_id).await;
 
-    let (saved_pm_bot_id, saved_context_mode) = {
-        let conn = state.db.get().map_err(db_err)?;
-        let pm = crate::db::settings::get_user_setting(
-            &conn,
-            user_id,
-            "tasks.ai_pm_bot_id",
-        )
-        .ok()
-        .flatten()
-        .or_else(|| crate::db::settings::get_setting(&conn, "tasks.ai_pm_bot_id").ok().flatten())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-        let mode = crate::db::settings::get_user_setting(
-            &conn,
-            user_id,
-            "tasks.ai_context_mode",
-        )
-        .ok()
-        .flatten()
-        .or_else(|| crate::db::settings::get_setting(&conn, "tasks.ai_context_mode").ok().flatten());
-        (pm, mode)
-    };
-
-    let effective_pm_bot_id = body
+    let uid = user_id.to_string();
+    let req_pm_bot_id = body
         .pm_bot_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .or(saved_pm_bot_id);
+        .map(ToOwned::to_owned);
+
+    let (effective_pm_bot_id, bot_machine_id, bot_terminal_id, bot_engine, bot_soul) =
+        db_blocking(state, move |conn| {
+            let saved_pm_bot_id =
+                crate::db::settings::get_user_setting(conn, &uid, "tasks.ai_pm_bot_id")
+                    .ok()
+                    .flatten()
+                    .or_else(|| {
+                        crate::db::settings::get_setting(conn, "tasks.ai_pm_bot_id")
+                            .ok()
+                            .flatten()
+                    })
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+            let _saved_context_mode =
+                crate::db::settings::get_user_setting(conn, &uid, "tasks.ai_context_mode")
+                    .ok()
+                    .flatten()
+                    .or_else(|| {
+                        crate::db::settings::get_setting(conn, "tasks.ai_context_mode")
+                            .ok()
+                            .flatten()
+                    });
+
+            let effective_pm_bot_id = req_pm_bot_id.or(saved_pm_bot_id);
+
+            let mut bot_machine_id: Option<String> = None;
+            let mut bot_terminal_id: Option<String> = None;
+            let mut bot_engine: Option<offdesk_protocol::RunAgent> = None;
+            let mut bot_soul: Option<String> = None;
+
+            if let Some(ref bot_id) = effective_pm_bot_id {
+                if let Ok(Some(bot)) = crate::db::terminal_bots::get_bot(conn, &uid, bot_id) {
+                    bot_machine_id = Some(bot.machine_id.clone());
+                    bot_terminal_id = Some(bot.terminal_id.clone());
+                    bot_engine = parse_engine_str(bot.engine.as_deref());
+                    if let Ok(soul_row) = crate::db::bot_dossier::get_soul(
+                        conn,
+                        &uid,
+                        &crate::db::terminal_bots::Actor::Owner,
+                        &bot.id,
+                    ) {
+                        if !soul_row.text.trim().is_empty() {
+                            bot_soul = Some(soul_row.text);
+                        }
+                    }
+                }
+            }
+
+            Ok((
+                effective_pm_bot_id,
+                bot_machine_id,
+                bot_terminal_id,
+                bot_engine,
+                bot_soul,
+            ))
+        })
+        .await?;
 
     // Always run fast lightweight mode (no repo crawling) for crisp turnaround.
-    let _ = saved_context_mode;
     let effective_context_mode = offdesk_protocol::TaskDraftContextMode::Light;
 
-    let mut bot_machine_id: Option<String> = None;
-    let mut bot_cwd: Option<String> = None;
-    let mut bot_engine: Option<offdesk_protocol::RunAgent> = None;
-    let mut bot_soul: Option<String> = None;
-
-    if let Some(ref bot_id) = effective_pm_bot_id {
-        let conn = state.db.get().map_err(db_err)?;
-        if let Ok(Some(bot)) = crate::db::terminal_bots::get_bot(&conn, user_id, bot_id) {
-            bot_machine_id = Some(bot.machine_id.clone());
-            bot_engine = parse_engine_str(bot.engine.as_deref());
-            if let Some(term) = snapshot.terminals.iter().find(|t| t.id == bot.terminal_id) {
-                if !term.cwd.trim().is_empty() {
-                    bot_cwd = Some(term.cwd.clone());
-                }
-            }
-            if let Ok(soul_row) = crate::db::bot_dossier::get_soul(
-                &conn,
-                user_id,
-                &crate::db::terminal_bots::Actor::Owner,
-                &bot.id,
-            ) {
-                if !soul_row.text.trim().is_empty() {
-                    bot_soul = Some(soul_row.text);
-                }
-            }
-        }
-    }
+    let bot_cwd = bot_terminal_id.as_deref().and_then(|tid| {
+        snapshot
+            .terminals
+            .iter()
+            .find(|t| t.id == tid)
+            .filter(|t| !t.cwd.trim().is_empty())
+            .map(|t| t.cwd.clone())
+    });
 
     // When no local screenshots were pre-uploaded to a specific machine, prefer
     // the configured PM bot's online machine over a generic primary machine hint.

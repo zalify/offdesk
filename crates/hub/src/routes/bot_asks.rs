@@ -21,7 +21,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::terminal_bots::{actor_from_headers, bot_err, db_err, err_resp, ApiErr};
+use super::terminal_bots::{actor_from_headers, bot_err, db_blocking, db_err, err_resp, ApiErr};
 use crate::auth::AuthUser;
 use crate::db::bot_asks::{self, AnswerInput, BotAskRow, NewAsk};
 use crate::db::terminal_bots::{Actor, SpaceScope, TERMINAL_ID_HEADER};
@@ -70,27 +70,31 @@ async fn create_ask(
     headers: HeaderMap,
     Json(body): Json<CreateAskBody>,
 ) -> Result<(StatusCode, Json<BotAskRow>), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    let ask = bot_asks::create_ask(
-        &conn,
-        &auth_user.user_id,
-        &actor,
-        &NewAsk {
-            question: &body.question,
-            options: &body.options,
-            recommended: body.recommended.as_deref(),
-            allow_free_text: body.allow_free_text,
-            item: body.item.as_deref(),
-            terminal: headers.get(TERMINAL_ID_HEADER).and_then(|v| v.to_str().ok()),
-        },
-    )
-    .map_err(bot_err)?;
-    if let Some(item_id) = ask.item_id.as_deref() {
-        if let Ok(Some(item)) = crate::db::bot_work_items::find_item(&conn, &auth_user.user_id, item_id) {
-            super::terminal_bots::link_terminal_to_item(&conn, &actor, &headers, &item);
+    let user_id = auth_user.user_id.clone();
+    let ask = db_blocking(&state, move |conn| {
+        let actor = actor_from_headers(conn, &user_id, &headers)?;
+        let ask = bot_asks::create_ask(
+            conn,
+            &user_id,
+            &actor,
+            &NewAsk {
+                question: &body.question,
+                options: &body.options,
+                recommended: body.recommended.as_deref(),
+                allow_free_text: body.allow_free_text,
+                item: body.item.as_deref(),
+                terminal: headers.get(TERMINAL_ID_HEADER).and_then(|v| v.to_str().ok()),
+            },
+        )
+        .map_err(bot_err)?;
+        if let Some(item_id) = ask.item_id.as_deref() {
+            if let Ok(Some(item)) = crate::db::bot_work_items::find_item(conn, &user_id, item_id) {
+                super::terminal_bots::link_terminal_to_item(conn, &actor, &headers, &item);
+            }
         }
-    }
+        Ok(ask)
+    })
+    .await?;
     announce(&state, &auth_user.user_id, &ask);
     Ok((StatusCode::CREATED, Json(ask)))
 }
@@ -113,17 +117,25 @@ async fn list_asks(
     auth_user: AuthUser,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<BotAskRow>>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
-    let status = query.status.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let asks = bot_asks::list_asks(
-        &conn,
-        &auth_user.user_id,
-        scope,
-        status,
-        query.limit.unwrap_or(100).clamp(1, 500),
-    )
-    .map_err(bot_err)?;
+    let user_id = auth_user.user_id;
+    let asks = db_blocking(&state, move |conn| {
+        let scope =
+            SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
+        let status = query
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        bot_asks::list_asks(
+            conn,
+            &user_id,
+            scope,
+            status,
+            query.limit.unwrap_or(100).clamp(1, 500),
+        )
+        .map_err(bot_err)
+    })
+    .await?;
     Ok(Json(asks))
 }
 
@@ -132,10 +144,13 @@ async fn get_ask(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<BotAskRow>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let ask = bot_asks::find_ask(&conn, &auth_user.user_id, &id)
-        .map_err(db_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "ask not found"))?;
+    let user_id = auth_user.user_id;
+    let ask = db_blocking(&state, move |conn| {
+        bot_asks::find_ask(conn, &user_id, &id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "ask not found"))
+    })
+    .await?;
     Ok(Json(ask))
 }
 
@@ -151,15 +166,25 @@ pub(crate) async fn close_as_owner(
     input: &AnswerInput<'_>,
     device: Option<&str>,
 ) -> Result<BotAskRow, ApiErr> {
-    let ask = {
-        let conn = state.db.get().map_err(db_err)?;
+    let uid = user_id.to_string();
+    let actor = actor.clone();
+    let ask_id = ask_id.to_string();
+    let option_id = input.option_id.map(str::to_string);
+    let text = input.text.map(str::to_string);
+    let device = device.map(str::to_string);
+    let ask = db_blocking(state, move |conn| {
+        let owned_input = AnswerInput {
+            option_id: option_id.as_deref(),
+            text: text.as_deref(),
+        };
         if skip {
-            bot_asks::skip_ask(&conn, user_id, actor, ask_id, device)
+            bot_asks::skip_ask(conn, &uid, &actor, &ask_id, device.as_deref())
         } else {
-            bot_asks::answer_ask(&conn, user_id, actor, ask_id, input, device)
+            bot_asks::answer_ask(conn, &uid, &actor, &ask_id, &owned_input, device.as_deref())
         }
-        .map_err(bot_err)?
-    };
+        .map_err(bot_err)
+    })
+    .await?;
     announce(state, user_id, &ask);
     let manager = state.manager.clone();
     let bot_id = ask.bot_id.clone();
@@ -178,10 +203,11 @@ async fn answer_ask(
     Path(id): Path<String>,
     Json(body): Json<AnswerBody>,
 ) -> Result<Json<BotAskRow>, ApiErr> {
-    let actor = {
-        let conn = state.db.get().map_err(db_err)?;
-        actor_from_headers(&conn, &auth_user.user_id, &headers)?
-    };
+    let user_id = auth_user.user_id.clone();
+    let actor = db_blocking(&state, move |conn| {
+        actor_from_headers(conn, &user_id, &headers)
+    })
+    .await?;
     let input = AnswerInput { option_id: body.option_id.as_deref(), text: body.text.as_deref() };
     let ask = close_as_owner(&state, &auth_user.user_id, &actor, &id, false, &input, body.device_id.as_deref()).await?;
     Ok(Json(ask))
@@ -194,10 +220,11 @@ async fn skip_ask(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Result<Json<BotAskRow>, ApiErr> {
-    let actor = {
-        let conn = state.db.get().map_err(db_err)?;
-        actor_from_headers(&conn, &auth_user.user_id, &headers)?
-    };
+    let user_id = auth_user.user_id.clone();
+    let actor = db_blocking(&state, move |conn| {
+        actor_from_headers(conn, &user_id, &headers)
+    })
+    .await?;
     // The body is optional (`{"device_id": ...}`); a missing or unreadable one is fine
     let device = serde_json::from_slice::<AnswerBody>(&body).ok().and_then(|b| b.device_id);
     let ask = close_as_owner(&state, &auth_user.user_id, &actor, &id, true, &AnswerInput::default(), device.as_deref()).await?;

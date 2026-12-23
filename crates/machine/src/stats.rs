@@ -1,33 +1,49 @@
 use offdesk_protocol::{DiskInfo, ResourceStats};
 #[cfg(not(target_os = "macos"))]
-use sysinfo::Disks;
+use std::time::{Duration, Instant};
+#[cfg(not(target_os = "macos"))]
+use sysinfo::{DiskRefreshKind, Disks};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 pub const MAX_SILENT_STATS_INTERVALS: u8 = 6;
+
+/// How often non-macOS hosts re-enumerate `/proc/mounts` to pick up newly
+/// mounted or unmounted filesystems. Between re-enumerations, `collect()` only
+/// runs `statvfs` on already-known reported mounts (zero `/proc/mounts`,
+/// `/dev/disk/by-id`, `/proc/diskstats`, or `/sys/block` scans).
+#[cfg(not(target_os = "macos"))]
+const DISK_LIST_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct StatsCollector {
     system: System,
     #[cfg(not(target_os = "macos"))]
     disks: Disks,
+    #[cfg(not(target_os = "macos"))]
+    last_disk_list_refresh: Instant,
 }
 
 impl StatsCollector {
     pub fn new() -> Self {
         let system = System::new_with_specifics(
             RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::everything())
-                .with_memory(MemoryRefreshKind::everything()),
+                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
+                .with_memory(MemoryRefreshKind::nothing().with_ram().with_swap()),
         );
         Self {
             system,
             #[cfg(not(target_os = "macos"))]
-            disks: Disks::new_with_refreshed_list(),
+            disks: Disks::new_with_refreshed_list_specifics(
+                DiskRefreshKind::nothing().with_storage(),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            last_disk_list_refresh: Instant::now(),
         }
     }
 
     pub fn collect(&mut self) -> ResourceStats {
         self.system.refresh_cpu_usage();
-        self.system.refresh_memory();
+        self.system
+            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
 
         let cpu_percent = self.system.global_cpu_usage();
         let memory_total = self.system.total_memory();
@@ -47,14 +63,24 @@ impl StatsCollector {
 
     #[cfg(not(target_os = "macos"))]
     fn collect_disks(&mut self) -> Vec<DiskInfo> {
-        self.disks.refresh(true);
+        let storage_only = DiskRefreshKind::nothing().with_storage();
+        if self.last_disk_list_refresh.elapsed() >= DISK_LIST_REFRESH_INTERVAL {
+            self.disks.refresh_specifics(true, storage_only);
+            self.last_disk_list_refresh = Instant::now();
+        } else {
+            for d in self.disks.list_mut() {
+                if is_reported_mount(&d.mount_point().to_string_lossy()) {
+                    d.refresh_specifics(storage_only);
+                }
+            }
+        }
         self.disks
             .iter()
             .filter(|d| is_reported_mount(&d.mount_point().to_string_lossy()))
             .map(|d| DiskInfo {
                 mount_point: d.mount_point().to_string_lossy().to_string(),
                 total_bytes: d.total_space(),
-                used_bytes: d.total_space() - d.available_space(),
+                used_bytes: d.total_space().saturating_sub(d.available_space()),
             })
             .collect()
     }
@@ -284,5 +310,12 @@ mod tests {
         assert!(root.total_bytes > 0);
         assert!(root.used_bytes > 0 && root.used_bytes < root.total_bytes);
         assert!(stats.swap_used <= stats.swap_total);
+        // Ensure we never pull the full process table on 5s stats ticks.
+        assert!(collector.system.processes().is_empty());
+
+        // Second collect hits the lightweight storage-only disk refresh path.
+        let second = collector.collect();
+        assert!(second.disks.iter().any(|disk| disk.mount_point == "/"));
+        assert!(collector.system.processes().is_empty());
     }
 }
