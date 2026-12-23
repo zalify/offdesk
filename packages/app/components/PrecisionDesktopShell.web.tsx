@@ -880,7 +880,42 @@ export function PrecisionDesktopShell({
       canSwitch: () => isFineMousePointer(),
     });
   }
-  useEffect(() => () => pinnedHoverRef.current?.cancel(), []);
+  const topSpaceHoverRef = useRef<HoverDwellController | null>(null);
+  if (!topSpaceHoverRef.current) {
+    topSpaceHoverRef.current = createHoverDwellController({
+      delayMs: 90,
+      canSwitch: () => isFineMousePointer(),
+    });
+  }
+  const topSpaceWheelAtRef = useRef<number>(0);
+  useEffect(() => {
+    return () => {
+      pinnedHoverRef.current?.cancel();
+      topSpaceHoverRef.current?.cancel();
+    };
+  }, []);
+
+  const handleTopSpaceWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!onSelectSpace || unifiedSpaces.length === 0) return;
+      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(delta) < 6) return;
+      const now = Date.now();
+      if (now - topSpaceWheelAtRef.current < 140) return;
+      topSpaceWheelAtRef.current = now;
+      e.preventDefault();
+      topSpaceHoverRef.current?.cancel();
+      const order = [ORG_OVERVIEW_SCOPE_ID, ...unifiedSpaces.map((sp) => sp.id)];
+      const currentIdx = order.indexOf(activeOfficeSpaceId);
+      const step = delta > 0 ? 1 : -1;
+      const nextIdx =
+        currentIdx < 0
+          ? 0
+          : (currentIdx + step + order.length) % order.length;
+      handleSelectOfficeSpace(order[nextIdx]);
+    },
+    [activeOfficeSpaceId, handleSelectOfficeSpace, onSelectSpace, unifiedSpaces],
+  );
 
   const pinnedThreads = useMemo(() => {
     if (pinnedThreadIds.length === 0) return [];
@@ -1495,96 +1530,283 @@ export function PrecisionDesktopShell({
         className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
         data-testid="precision-main-panel"
       >
-        {pinnedThreads.length > 0 ? (
-          <div
-            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/80 bg-surface/90 px-3 py-1.5"
-            data-testid="precision-pinned-threads-bar"
-            data-hover-switch="true"
-            style={noDragRegionStyle}
-            onPointerMove={() => {
-              if (pinnedHoverRef.current?.isHeld()) {
-                pinnedHoverRef.current.releaseHold();
-              }
-            }}
-            onMouseLeave={() => pinnedHoverRef.current?.cancel()}
-          >
-            <Pin
-              size={12}
-              strokeWidth={1.9}
-              className="shrink-0 text-foreground-muted"
-              aria-hidden="true"
-            />
-            {pinnedThreads.map((rec) => {
-              const isCurrent =
-                (activeNav === "chat" ||
-                  (activeNav === "bots" && agentViewMode === "thread")) &&
-                activeThread?.id === rec.id;
-              const owner = agentByTerminalId.get(rec.id);
-              const live = threadLiveActivityById?.get(rec.id);
-              const dotTone =
-                live?.state === "waiting"
-                  ? "wa"
-                  : live?.state === "working"
-                    ? "run"
-                    : live?.state === "error"
-                      ? "err"
-                      : "idle";
-              const clean = cleanConversationTitle(rec.title) || rec.ref;
-              const label =
-                owner && !clean.startsWith(owner.name)
-                  ? `${owner.name} · ${clean}`
-                  : clean;
-              return (
+        {(() => {
+          const showTopSpaces = Boolean(onSelectSpace && unifiedSpaces.length > 0);
+          const showPinned = pinnedThreads.length > 0;
+          if (!showTopSpaces && !showPinned) return null;
+          const resolvedOrgName =
+            orgName?.trim() || (isZh ? "全部空间" : "All Spaces");
+          const orgInitial =
+            Array.from(resolvedOrgName)[0]?.toUpperCase() || "A";
+          const isOrgOverview =
+            activeOfficeSpaceId === ORG_OVERVIEW_SCOPE_ID ||
+            !unifiedSpaces.some((sp) => sp.id === activeOfficeSpaceId);
+          const totalUnreadAllSpaces = agents.filter((a) => a.unread).length;
+          return (
+            <div
+              className="flex shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-1.5"
+              data-testid="precision-top-workspace-bar"
+              style={noDragRegionStyle}
+            >
+              {showTopSpaces ? (
                 <div
-                  key={rec.id}
-                  data-testid={`pinned-thread-tab-${rec.id}`}
-                  className={cn(
-                    "group/pin flex max-w-[200px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
-                    isCurrent
-                      ? "border-brand/40 bg-brand/10 font-medium text-foreground"
-                      : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
-                  )}
+                  className="flex shrink-0 items-center gap-1.5"
+                  data-testid="precision-top-space-strip"
+                  data-hover-switch="true"
+                  aria-label={isZh ? "工作区快速切换" : "Workspaces"}
+                  onWheel={handleTopSpaceWheel}
+                  onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
                 >
                   <UnstyledAction
                     onClick={() => {
-                      pinnedHoverRef.current?.cancel();
-                      handleOpenPinnedThread(rec);
+                      topSpaceHoverRef.current?.cancel();
+                      handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
                     }}
                     onMouseEnter={(e) => {
-                      if (!isCurrent) {
-                        pinnedHoverRef.current?.schedule(
-                          () => handleOpenPinnedThread(rec),
+                      if (!isOrgOverview) {
+                        topSpaceHoverRef.current?.schedule(
+                          () => handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID),
                           { buttons: e.buttons },
                         );
                       }
                     }}
-                    onMouseLeave={() => pinnedHoverRef.current?.cancel()}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    title={label}
-                  >
-                    <StatusDot tone={dotTone} size="xs" />
-                    <span className="truncate">{label}</span>
-                  </UnstyledAction>
-                  <UnstyledAction
-                    onMouseEnter={() => pinnedHoverRef.current?.cancel()}
-                    onClick={() => {
-                      pinnedHoverRef.current?.hold();
-                      unpinThread(rec.id);
-                    }}
+                    onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
                     aria-label={
-                      isZh ? `取消固定 ${label}` : `Unpin ${label}`
+                      totalUnreadAllSpaces > 0
+                        ? `${resolvedOrgName} · ${totalUnreadAllSpaces} ${isZh ? "未读" : "unread"}`
+                        : resolvedOrgName
                     }
-                    title={isZh ? "取消固定" : "Unpin"}
-                    data-testid={`pinned-thread-unpin-${rec.id}`}
-                    className="flex size-4 shrink-0 items-center justify-center rounded text-foreground-muted opacity-60 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover/pin:opacity-100"
+                    aria-current={isOrgOverview ? "page" : undefined}
+                    title={
+                      totalUnreadAllSpaces > 0
+                        ? `${resolvedOrgName} · ${isZh ? `${totalUnreadAllSpaces} 个智能体有未读` : `${totalUnreadAllSpaces} unread`}`
+                        : resolvedOrgName
+                    }
+                    data-testid="precision-top-space-all"
+                    className={cn(
+                      "relative flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border text-[11.5px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isOrgOverview
+                        ? "border-brand/60 bg-foreground text-background shadow-xs ring-2 ring-brand/25"
+                        : "border-border-outline bg-background/80 text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
+                    )}
                   >
-                    <X size={11} strokeWidth={2} />
+                    {orgLogo ? (
+                      <img
+                        src={orgLogo}
+                        alt={resolvedOrgName}
+                        className="size-full rounded-[6px] object-cover"
+                      />
+                    ) : (
+                      <span aria-hidden="true">{orgInitial}</span>
+                    )}
+                    {totalUnreadAllSpaces > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid="precision-top-space-unread-all"
+                        className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9px] font-semibold leading-none text-white ring-2 ring-surface"
+                      >
+                        {totalUnreadAllSpaces > 9 ? "9+" : totalUnreadAllSpaces}
+                      </span>
+                    ) : null}
                   </UnstyledAction>
+
+                  {unifiedSpaces.map((sp) => {
+                    const isSelected = activeOfficeSpaceId === sp.id;
+                    const initial =
+                      Array.from(sp.name.trim())[0]?.toUpperCase() || "S";
+                    const isShared =
+                      sp.role === "member" || (sp.memberCount ?? 0) > 0;
+                    const spaceUnreadCount = sp.localSpaceId
+                      ? agents.filter(
+                          (a) => a.unread && a.spaceId === sp.localSpaceId,
+                        ).length
+                      : 0;
+                    const baseTitle =
+                      sp.role === "member"
+                        ? `${sp.name} · ${isZh ? "受邀空间" : "Shared space"}`
+                        : sp.memberCount && sp.memberCount > 0
+                          ? `${sp.name} · ${isZh ? `${sp.memberCount} 位成员` : `${sp.memberCount} members`}`
+                          : sp.name;
+                    const tileTitle =
+                      spaceUnreadCount > 0
+                        ? `${baseTitle} · ${isZh ? `${spaceUnreadCount} 未读` : `${spaceUnreadCount} unread`}`
+                        : baseTitle;
+                    const tileColor = sp.color || "#2563eb";
+                    return (
+                      <UnstyledAction
+                        key={sp.id}
+                        onClick={() => {
+                          topSpaceHoverRef.current?.cancel();
+                          handleSelectOfficeSpace(sp.id);
+                        }}
+                        onMouseEnter={(e) => {
+                          if (!isSelected) {
+                            topSpaceHoverRef.current?.schedule(
+                              () => handleSelectOfficeSpace(sp.id),
+                              { buttons: e.buttons },
+                            );
+                          }
+                        }}
+                        onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
+                        aria-label={tileTitle}
+                        aria-current={isSelected ? "page" : undefined}
+                        title={tileTitle}
+                        data-testid={`precision-top-space-item-${sp.id}`}
+                        style={
+                          sp.logo
+                            ? undefined
+                            : {
+                                backgroundColor: isSelected
+                                  ? tileColor
+                                  : `${tileColor}1f`,
+                                color: isSelected ? "#ffffff" : tileColor,
+                                borderColor: isSelected
+                                  ? tileColor
+                                  : `${tileColor}48`,
+                              }
+                        }
+                        className={cn(
+                          "relative flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border text-[11.5px] font-semibold leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          sp.logo &&
+                            (isSelected
+                              ? "border-brand/60 shadow-xs ring-2 ring-brand/25"
+                              : "border-border-outline hover:border-border"),
+                          !sp.logo &&
+                            (isSelected
+                              ? "shadow-xs ring-2 ring-brand/25"
+                              : "hover:brightness-95 dark:hover:brightness-110"),
+                        )}
+                      >
+                        {sp.logo ? (
+                          <img
+                            src={sp.logo}
+                            alt={sp.name}
+                            className="size-full rounded-[6px] object-cover"
+                          />
+                        ) : (
+                          <span aria-hidden="true">{initial}</span>
+                        )}
+                        {spaceUnreadCount > 0 ? (
+                          <span
+                            aria-hidden="true"
+                            data-testid={`precision-top-space-unread-${sp.id}`}
+                            className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9px] font-semibold leading-none text-white ring-2 ring-surface"
+                          >
+                            {spaceUnreadCount > 9 ? "9+" : spaceUnreadCount}
+                          </span>
+                        ) : null}
+                        {isShared ? (
+                          <span
+                            aria-hidden="true"
+                            data-testid={`precision-top-space-shared-${sp.id}`}
+                            className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-[7px] rounded-full bg-emerald-500 ring-[1.5px] ring-surface"
+                          />
+                        ) : null}
+                      </UnstyledAction>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        ) : null}
+              ) : null}
+
+              {showTopSpaces && showPinned ? (
+                <div
+                  className="h-4 w-px shrink-0 bg-border-outline/80"
+                  aria-hidden="true"
+                />
+              ) : null}
+
+              {showPinned ? (
+                <div
+                  className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                  data-testid="precision-pinned-threads-bar"
+                  data-hover-switch="true"
+                  onPointerMove={() => {
+                    if (pinnedHoverRef.current?.isHeld()) {
+                      pinnedHoverRef.current.releaseHold();
+                    }
+                  }}
+                  onMouseLeave={() => pinnedHoverRef.current?.cancel()}
+                >
+                  <Pin
+                    size={12}
+                    strokeWidth={1.9}
+                    className="shrink-0 text-foreground-muted"
+                    aria-hidden="true"
+                  />
+                  {pinnedThreads.map((rec) => {
+                    const isCurrent =
+                      (activeNav === "chat" ||
+                        (activeNav === "bots" && agentViewMode === "thread")) &&
+                      activeThread?.id === rec.id;
+                    const owner = agentByTerminalId.get(rec.id);
+                    const live = threadLiveActivityById?.get(rec.id);
+                    const dotTone =
+                      live?.state === "waiting"
+                        ? "wa"
+                        : live?.state === "working"
+                          ? "run"
+                          : live?.state === "error"
+                            ? "err"
+                            : "idle";
+                    const clean = cleanConversationTitle(rec.title) || rec.ref;
+                    const label =
+                      owner && !clean.startsWith(owner.name)
+                        ? `${owner.name} · ${clean}`
+                        : clean;
+                    return (
+                      <div
+                        key={rec.id}
+                        data-testid={`pinned-thread-tab-${rec.id}`}
+                        className={cn(
+                          "group/pin flex max-w-[200px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                          isCurrent
+                            ? "border-brand/40 bg-brand/10 font-medium text-foreground"
+                            : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                        )}
+                      >
+                        <UnstyledAction
+                          onClick={() => {
+                            pinnedHoverRef.current?.cancel();
+                            handleOpenPinnedThread(rec);
+                          }}
+                          onMouseEnter={(e) => {
+                            if (!isCurrent) {
+                              pinnedHoverRef.current?.schedule(
+                                () => handleOpenPinnedThread(rec),
+                                { buttons: e.buttons },
+                              );
+                            }
+                          }}
+                          onMouseLeave={() => pinnedHoverRef.current?.cancel()}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          title={label}
+                        >
+                          <StatusDot tone={dotTone} size="xs" />
+                          <span className="truncate">{label}</span>
+                        </UnstyledAction>
+                        <UnstyledAction
+                          onMouseEnter={() => pinnedHoverRef.current?.cancel()}
+                          onClick={() => {
+                            pinnedHoverRef.current?.hold();
+                            unpinThread(rec.id);
+                          }}
+                          aria-label={
+                            isZh ? `取消固定 ${label}` : `Unpin ${label}`
+                          }
+                          title={isZh ? "取消固定" : "Unpin"}
+                          data-testid={`pinned-thread-unpin-${rec.id}`}
+                          className="flex size-4 shrink-0 items-center justify-center rounded text-foreground-muted opacity-60 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover/pin:opacity-100"
+                        >
+                          <X size={11} strokeWidth={2} />
+                        </UnstyledAction>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          );
+        })()}
         {activeNav === "bots" &&
         agentViewMode === "office" &&
         scopedAgents.length > 0 &&

@@ -18,14 +18,8 @@ function createMemoryStorage() {
 }
 
 describe("sidebarHoverPreferences", () => {
-  it("defaults hoverSwitch to false and persists toggled values", () => {
+  it("defaults hoverSwitch to true and persists toggled values", () => {
     const storage = createMemoryStorage();
-    expect(readSidebarHoverPreferences(storage)).toEqual({ hoverSwitch: false });
-
-    expect(
-      writeSidebarHoverPreferences({ hoverSwitch: true }, storage),
-    ).toEqual({ hoverSwitch: true });
-    expect(storage.getItem(SIDEBAR_HOVER_SWITCH_KEY)).toBe("1");
     expect(readSidebarHoverPreferences(storage)).toEqual({ hoverSwitch: true });
 
     expect(
@@ -33,6 +27,12 @@ describe("sidebarHoverPreferences", () => {
     ).toEqual({ hoverSwitch: false });
     expect(storage.getItem(SIDEBAR_HOVER_SWITCH_KEY)).toBe("0");
     expect(readSidebarHoverPreferences(storage)).toEqual({ hoverSwitch: false });
+
+    expect(
+      writeSidebarHoverPreferences({ hoverSwitch: true }, storage),
+    ).toEqual({ hoverSwitch: true });
+    expect(storage.getItem(SIDEBAR_HOVER_SWITCH_KEY)).toBe("1");
+    expect(readSidebarHoverPreferences(storage)).toEqual({ hoverSwitch: true });
   });
 });
 

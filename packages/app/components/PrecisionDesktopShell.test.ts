@@ -1122,7 +1122,7 @@ describe("resolveScopedActiveThread", () => {
     useOdkUiStore.getState().resetUiStore();
   });
 
-  it("renders far-left vertical Space rail when unifiedSpaces are present and omits it when empty", () => {
+  it("renders Workspace icons on the left of the top Pin bar when unifiedSpaces exist and omits them when empty", () => {
     const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
 
     const withoutSpacesHtml = renderToStaticMarkup(
@@ -1136,6 +1136,7 @@ describe("resolveScopedActiveThread", () => {
         }),
       }),
     );
+    expect(withoutSpacesHtml).not.toContain('data-testid="precision-top-space-strip"');
     expect(withoutSpacesHtml).not.toContain('data-testid="precision-space-rail"');
 
     const withSpacesHtml = renderToStaticMarkup(
@@ -1183,13 +1184,13 @@ describe("resolveScopedActiveThread", () => {
         }),
       }),
     );
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail"');
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-all"');
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-item-sp-site"');
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-item-sp-trade"');
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-shared-sp-site"');
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-shared-sp-trade"');
-    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-new"');
+    expect(withSpacesHtml).not.toContain('data-testid="precision-space-rail"');
+    expect(withSpacesHtml).toContain('data-testid="precision-top-space-strip"');
+    expect(withSpacesHtml).toContain('data-testid="precision-top-space-all"');
+    expect(withSpacesHtml).toContain('data-testid="precision-top-space-item-sp-site"');
+    expect(withSpacesHtml).toContain('data-testid="precision-top-space-item-sp-trade"');
+    expect(withSpacesHtml).toContain('data-testid="precision-top-space-shared-sp-site"');
+    expect(withSpacesHtml).toContain('data-testid="precision-top-space-shared-sp-trade"');
     expect(withSpacesHtml).toContain('data-testid="precision-active-space-members-btn"');
   });
 
@@ -1322,9 +1323,9 @@ describe("resolveScopedActiveThread", () => {
     expect(html).toContain('data-testid="precision-agents-mark-all-read"');
     expect(html).toContain('data-testid="precision-agent-unread-agent-site-unread"');
     expect(html).not.toContain('data-testid="precision-agent-unread-agent-site-read"');
-    // Cross-Space unread badges on the far-left Space rail
-    expect(html).toContain('data-testid="precision-space-rail-unread-all"');
-    expect(html).toContain('data-testid="precision-space-rail-unread-sp-site"');
-    expect(html).toContain('data-testid="precision-space-rail-unread-sp-trade"');
+    // Cross-Space unread badges on the top Workspace icon strip
+    expect(html).toContain('data-testid="precision-top-space-unread-all"');
+    expect(html).toContain('data-testid="precision-top-space-unread-sp-site"');
+    expect(html).toContain('data-testid="precision-top-space-unread-sp-trade"');
   });
 });
