@@ -305,6 +305,13 @@ export function formatFoldedDoneToggle(count: number, shown: boolean, isZh: bool
   return isZh ? `已收起 ${count} 个已完成的对话` : `${count} finished conversations hidden`;
 }
 
+export function formatAgentArchivedToggle(count: number, shown: boolean, isZh: boolean): string {
+  if (shown) {
+    return isZh ? `收起已结单 / 历史会话 (${count})` : `Hide completed / archived (${count})`;
+  }
+  return isZh ? `已结单 / 历史会话 (${count})` : `Completed / Archived (${count})`;
+}
+
 /** Fold a conversation's subtasks into one row from this many on. */
 export const SUBTASK_FOLD_MIN = 3;
 
@@ -515,6 +522,41 @@ export function collectAgentSidebarEntries(
     if (children) out.push(...children);
   }
   return out;
+}
+
+/**
+ * Collect completed side chats (`chat done`) and archived/finished derived threads
+ * belonging to an Agent's conversations that are currently folded out of the active
+ * sidebar list (`hiddenDoneIds`). Returned newest-first so users can easily inspect
+ * or resume recent completed side chats without cluttering active threads.
+ */
+export function collectAgentArchivedEntries(
+  agentThreads: readonly LocalAgentTaskRecord[],
+  allThreads: readonly LocalAgentTaskRecord[],
+  origins: ReadonlyMap<string, ThreadOrigin>,
+  hiddenDoneIds: ReadonlySet<string>,
+): AgentSidebarThreadEntry[] {
+  if (agentThreads.length === 0 || hiddenDoneIds.size === 0) return [];
+  const mainIds = new Set(agentThreads.map((t) => t.id));
+  const seen = new Set<string>();
+  const out: AgentSidebarThreadEntry[] = [];
+
+  for (const main of agentThreads) {
+    const descendants = derivedThreadTree(main.id, allThreads, origins, 3);
+    for (const node of descendants) {
+      if (mainIds.has(node.record.id)) continue;
+      if (!hiddenDoneIds.has(node.record.id)) continue;
+      if (seen.has(node.record.id)) continue;
+      seen.add(node.record.id);
+      out.push({
+        record: node.record,
+        origin: node.origin,
+        depth: node.depth,
+      });
+    }
+  }
+
+  return out.sort((a, b) => b.record.updatedAt - a.record.updatedAt);
 }
 
 /**

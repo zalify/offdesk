@@ -39,10 +39,13 @@ fn row_to_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<SideChatInfo> {
         summary: row.get(3)?,
         created_at_ms: row.get(4)?,
         updated_at_ms: row.get(5)?,
+        title: row.get(6)?,
+        machine_id: row.get(7)?,
     })
 }
 
-const COLUMNS: &str = "terminal_id, parent_terminal_id, state, summary, created_at, updated_at";
+const COLUMNS: &str = "s.terminal_id, s.parent_terminal_id, s.state, s.summary, s.created_at, s.updated_at, \
+     COALESCE(NULLIF(TRIM(t.custom_title), ''), NULLIF(TRIM(t.title), '')), t.machine_id";
 
 /// Record a side chat (again: a second register of the same terminal keeps its state).
 pub fn register(
@@ -67,7 +70,11 @@ pub fn find(
     terminal_id: &str,
 ) -> rusqlite::Result<Option<SideChatInfo>> {
     conn.query_row(
-        &format!("SELECT {COLUMNS} FROM side_chats WHERE user_id = ?1 AND terminal_id = ?2"),
+        &format!(
+            "SELECT {COLUMNS} FROM side_chats s
+             LEFT JOIN terminal_sessions t ON t.id = s.terminal_id
+             WHERE s.user_id = ?1 AND s.terminal_id = ?2"
+        ),
         params![user_id, terminal_id],
         row_to_info,
     )
@@ -78,9 +85,9 @@ pub fn find(
 pub fn list_for_user(conn: &Connection, user_id: &str) -> rusqlite::Result<Vec<SideChatInfo>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM side_chats s
+         INNER JOIN terminal_sessions t ON t.id = s.terminal_id
          WHERE s.user_id = ?1
-           AND EXISTS (SELECT 1 FROM terminal_sessions t
-                       WHERE t.id = s.terminal_id AND t.destroyed_at IS NULL)
+           AND t.destroyed_at IS NULL
          ORDER BY s.created_at"
     ))?;
     let rows = stmt.query_map(params![user_id], row_to_info)?;
@@ -191,8 +198,14 @@ mod tests {
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE terminal_sessions (id TEXT PRIMARY KEY, destroyed_at INTEGER);
-             INSERT INTO terminal_sessions (id) VALUES ('main'), ('side'), ('side2');",
+            "CREATE TABLE terminal_sessions (
+                 id TEXT PRIMARY KEY,
+                 machine_id TEXT NOT NULL DEFAULT 'm1',
+                 title TEXT NOT NULL DEFAULT '',
+                 custom_title TEXT,
+                 destroyed_at INTEGER
+             );
+             INSERT INTO terminal_sessions (id, title) VALUES ('main', 'Main'), ('side', 'Side'), ('side2', 'Side 2');",
         )
         .unwrap();
         init_schema(&conn).unwrap();

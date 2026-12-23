@@ -46,6 +46,119 @@ function stripLeadingDecorators(raw: string): string {
     .trim();
 }
 
+const OFFDESK_BOILERPLATE_LINE_RE =
+  /^(?:\[Offdesk\]\s*(?:你是\s*Bot|你的运行引擎已)|\[支线对话\]|请简短确认，然后等待我的问题|Briefly confirm, then wait for my question|请先运行\s+offdesk\s+dossier)/i;
+
+const DELEGATION_TAIL_MARKERS = [
+  "（验收标准：",
+  "(验收标准：",
+  "。这是队友发来的消息",
+  "。这是用户发来的消息",
+  "。这是队友的消息",
+  "。这是用户的提问",
+  "做完用 offdesk item review",
+  "用 offdesk reply ",
+] as const;
+
+function stripDelegationTail(text: string): string {
+  let out = text.trim();
+  for (const marker of DELEGATION_TAIL_MARKERS) {
+    const idx = out.indexOf(marker);
+    if (idx !== -1) {
+      out = out.slice(0, idx).trim();
+    }
+  }
+  return out.replace(/[。.；;]+$/, "").trim();
+}
+
+function unwrapOffdeskEnvelopeLine(line: string): string {
+  const trimmed = line.trim();
+  if (!/^\[Offdesk\]/i.test(trimmed)) return trimmed;
+  const rest = trimmed.replace(/^\[Offdesk\]\s*/i, "").trim();
+  if (!rest) return "";
+
+  // Handoff: `@agy 移交给你 #160：标题（验收标准：...）`
+  const handoffIdx = rest.indexOf("移交给你");
+  if (handoffIdx !== -1) {
+    const after = stripDelegationTail(rest.slice(handoffIdx + "移交给你".length));
+    const colonMatch = /^([^：:]+)[：:](.*)$/.exec(after);
+    if (colonMatch) {
+      const num = (colonMatch[1] ?? "").trim();
+      const title = (colonMatch[2] ?? "").trim();
+      if (num && title) return `${num} ${title}`;
+      return title || num;
+    }
+    return after;
+  }
+
+  // Question: `@agy 问你（消息 abcd1234）：正文...` or `@agy 问你：正文`
+  const questionIdx = rest.indexOf("问你");
+  if (questionIdx !== -1) {
+    const after = rest.slice(questionIdx + "问你".length).trim();
+    const colonIdx = after.search(/[：:]/);
+    const body = colonIdx !== -1 ? after.slice(colonIdx + 1) : after;
+    return stripDelegationTail(body);
+  }
+
+  // Reply: `@agy 回复了你的问题：正文`
+  const replyIdx = rest.indexOf("回复了你的问题");
+  if (replyIdx !== -1) {
+    return rest
+      .slice(replyIdx + "回复了你的问题".length)
+      .replace(/^\s*[：:]\s*/, "")
+      .trim();
+  }
+
+  // Routine reminder: `定时提醒「名称」：正文`
+  const routineMatch = /^定时提醒\s*「([^」]+)」\s*[：:]?\s*(.*)$/.exec(rest);
+  if (routineMatch) {
+    const name = (routineMatch[1] ?? "").trim();
+    const body = (routineMatch[2] ?? "").trim();
+    if (name && body) return `${name} · ${body}`;
+    return name || body;
+  }
+
+  // Owner prefix: `[Offdesk] 主人：` / `[Offdesk] 用户：`
+  const ownerMatch = /^(?:主人|用户)\s*[：:]\s*(.*)$/.exec(rest);
+  if (ownerMatch) {
+    return (ownerMatch[1] ?? "").trim();
+  }
+
+  return trimmed;
+}
+
+/**
+ * Strip leading Offdesk Bot dossier injection lines (`[Offdesk] 你是 Bot「...」`),
+ * engine-switch / side-chat boilerplate, and `[Offdesk] @xxx 移交给你 / 问你`
+ * delegation wrappers so conversation titles show the real ticket title or
+ * message summary. Returns `""` when the input contains only system boilerplate.
+ */
+export function stripOffdeskSystemTitlePrefix(raw: string): string {
+  if (!raw) return "";
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let idx = 0;
+  while (idx < lines.length && OFFDESK_BOILERPLATE_LINE_RE.test(lines[idx]!)) {
+    idx += 1;
+  }
+  if (idx >= lines.length) return "";
+
+  const first = unwrapOffdeskEnvelopeLine(lines[idx]!);
+  if (first) return first;
+
+  // If the first non-boilerplate line was an empty wrapper, try the next line
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (OFFDESK_BOILERPLATE_LINE_RE.test(line)) continue;
+    const unwrapped = unwrapOffdeskEnvelopeLine(line);
+    if (unwrapped) return unwrapped;
+  }
+  return "";
+}
+
 function lastPathSegment(cwd?: string | null): string {
   if (!cwd) return "";
   const cleaned = cwd.trim().replace(/[\\/]+$/, "");
@@ -69,6 +182,14 @@ export function isGenericThreadTitle(
 
   const cleaned = stripLeadingDecorators(raw);
   if (!cleaned) return true;
+
+  // Pure Offdesk system injection / dossier / side-chat boilerplate titles
+  // (e.g. "[Offdesk] 你是 Bot「xxx」。运行 offdesk dossier...") should be
+  // treated as generic so auto-titling can replace them with the real topic.
+  if (OFFDESK_BOILERPLATE_LINE_RE.test(cleaned)) {
+    const stripped = stripOffdeskSystemTitlePrefix(cleaned);
+    if (!stripped) return true;
+  }
 
   const lower = cleaned.toLowerCase();
   if (GENERIC_TITLE_TOKENS.has(lower)) return true;
@@ -113,8 +234,8 @@ function cleanUserPromptText(raw: string): string {
     // Strip bare URLs and long local file paths
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/(?:\/Users\/|\/tmp\/|\/var\/|\/home\/)\S+/g, " ")
-    // Collapse whitespace
-    .replace(/[`*_#>-]+/g, " ")
+    // Collapse markdown punctuation while preserving ticket refs like `#160`
+    .replace(/[`*_>-]+|#(?!\d)/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -169,7 +290,9 @@ function truncateCleanly(text: string, maxChars: number): string {
  * Derive a concise conversation title from a single prompt or text snippet.
  */
 export function deriveThreadTitleFromText(raw: string): string | null {
-  const cleaned = cleanUserPromptText(raw);
+  const unwrapped = stripOffdeskSystemTitlePrefix(raw);
+  if (!unwrapped) return null;
+  const cleaned = cleanUserPromptText(unwrapped);
   if (!cleaned) return null;
   // Ignore trivial 1-2 character acks like "好", "ok", "hi"
   if (cleaned.length < 3 && !/[\u4E00-\u9FFF]{3,}/.test(cleaned)) {

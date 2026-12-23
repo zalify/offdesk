@@ -354,6 +354,10 @@ export interface SideChatInfo {
   state: SideChatState
   /** What the agent says it delivered, once it handed the side chat back. */
   summary?: string
+  /** Optional title snapshot from Hub `terminal_sessions` (for hibernated/offline done side chats). */
+  title?: string
+  /** Optional machine id snapshot from Hub `terminal_sessions`. */
+  machine_id?: string
   created_at_ms: number
   updated_at_ms: number
 }

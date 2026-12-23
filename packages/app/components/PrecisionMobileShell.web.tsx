@@ -147,6 +147,7 @@ import {
 import {
   PrecisionPixelOffice,
   collectAgentThreads,
+  resolveAgentPrimaryThread,
 } from "./PrecisionPixelOffice.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
@@ -1217,7 +1218,7 @@ export function PrecisionMobileShell({
                       setSelectedAgentId(agent.id);
                       setActiveNav("bots");
                       const matched =
-                        collectAgentThreads(agent, sortedThreads)[0] ?? null;
+                        resolveAgentPrimaryThread(agent, sortedThreads);
                       if (matched) {
                         onSelectThread(matched);
                         setAgentWorkspaceOpen(false);

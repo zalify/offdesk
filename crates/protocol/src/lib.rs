@@ -2504,6 +2504,13 @@ pub struct SideChatInfo {
     /// What the agent says it delivered, when it moved the side chat to review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Optional title snapshot from `terminal_sessions` so hibernated/offline done side
+    /// chats remain identifiable in the sidebar history drawer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional machine id snapshot from `terminal_sessions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

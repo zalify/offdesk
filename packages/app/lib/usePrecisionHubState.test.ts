@@ -870,4 +870,41 @@ describe("resolveLaunchModelAndEffort", () => {
       resolveLaunchModelAndEffort("codex", "gpt-6.3-astra", "xhigh"),
     ).toEqual({ model: "gpt-6.3-astra", effort: "xhigh" });
   });
+
+  it("preserves confirmed/hibernated done side chats from snapshot.side_chats even when their terminal is not live", () => {
+    const result = buildLiveItemsFromSnapshot({
+      snapshot: {
+        terminals: [
+          {
+            id: "term-main",
+            machine_id: "m1",
+            title: "运营主会话",
+            cwd: "/work/ops",
+            cols: 80,
+            rows: 24,
+            reachable: true,
+          },
+        ],
+        workspace_groups: [],
+        side_chats: [
+          {
+            terminal_id: "term-side-done",
+            parent_terminal_id: "term-main",
+            state: "done",
+            summary: "完成问卷并回收 24 份样本",
+            title: "客户问卷调研",
+            machine_id: "m1",
+            created_at_ms: 2000,
+            updated_at_ms: 5000,
+          },
+        ],
+      },
+    });
+    const doneSide = result.liveItems.find((t) => t.id === "term-side-done");
+    expect(doneSide).toBeDefined();
+    expect(doneSide?.title).toBe("客户问卷调研");
+    expect(doneSide?.status).toBe("done");
+    expect(doneSide?.machineId).toBe("m1");
+    expect(result.lastActivityByTerminalId.get("term-side-done")).toBe(5000);
+  });
 });

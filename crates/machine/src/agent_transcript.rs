@@ -925,6 +925,146 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     cut
 }
 
+/// Strip leading Offdesk Bot dossier/handoff/question/side-chat system wrappers
+/// from a prompt or stored title so session lists display the actual ticket
+/// title (e.g. `#160 ...`) or message summary instead of `[Offdesk] 你是 Bot「...」`.
+pub(crate) fn strip_offdesk_system_prefix(raw: &str) -> String {
+    let mut lines = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+
+    while let Some(&line) = lines.peek() {
+        if is_offdesk_boilerplate_line(line) {
+            lines.next();
+            continue;
+        }
+        break;
+    }
+
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+
+    unwrap_offdesk_envelope(first)
+}
+
+fn is_offdesk_boilerplate_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.starts_with("[Offdesk] 你是 Bot")
+        || t.starts_with("[Offdesk]你是 Bot")
+        || t.starts_with("[Offdesk] 你的运行引擎已")
+        || t.starts_with("[支线对话]")
+        || t.starts_with("请简短确认，然后等待我的问题")
+        || t.starts_with("Briefly confirm, then wait for my question")
+        || t.starts_with("请先运行 offdesk dossier")
+    {
+        return true;
+    }
+    false
+}
+
+fn strip_delegation_tail(text: &str) -> &str {
+    let mut out = text.trim();
+    for marker in [
+        "（验收标准：",
+        "(验收标准：",
+        "。这是队友发来的消息",
+        "。这是用户发来的消息",
+        "。这是队友的消息",
+        "。这是用户的提问",
+        "做完用 offdesk item review",
+        "用 offdesk reply ",
+    ] {
+        if let Some(idx) = out.find(marker) {
+            out = out[..idx].trim();
+        }
+    }
+    out.trim_end_matches(['。', '.', '；', ';']).trim()
+}
+
+fn unwrap_offdesk_envelope(line: &str) -> String {
+    let trimmed = line.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("[Offdesk]")
+        .map(str::trim_start)
+    else {
+        return trimmed.to_string();
+    };
+
+    // Handoff: `@handle 移交给你 #160：标题（验收标准：...）`
+    if let Some(idx) = rest.find("移交给你") {
+        let after = rest[idx + "移交给你".len()..].trim();
+        let cleaned = strip_delegation_tail(after);
+        if let Some(colon) = cleaned.find('：').or_else(|| cleaned.find(':')) {
+            let num = cleaned[..colon].trim();
+            let title = cleaned[colon + if cleaned[colon..].starts_with('：') { '：'.len_utf8() } else { 1 }..].trim();
+            if !num.is_empty() && !title.is_empty() {
+                return format!("{num} {title}");
+            }
+            if !title.is_empty() {
+                return title.to_string();
+            }
+            if !num.is_empty() {
+                return num.to_string();
+            }
+        }
+        return cleaned.to_string();
+    }
+
+    // Question: `@handle 问你（消息 abcd1234）：正文...` or `@handle 问你：正文...`
+    if let Some(idx) = rest.find("问你") {
+        let after = rest[idx + "问你".len()..].trim();
+        let body = if let Some(colon) = after.find('：').or_else(|| after.find(':')) {
+            let sep_len = if after[colon..].starts_with('：') { '：'.len_utf8() } else { 1 };
+            &after[colon + sep_len..]
+        } else {
+            after
+        };
+        return strip_delegation_tail(body).to_string();
+    }
+
+    // Reply: `@handle 回复了你的问题：正文`
+    if let Some(idx) = rest.find("回复了你的问题") {
+        let after = rest[idx + "回复了你的问题".len()..].trim();
+        let body = after
+            .strip_prefix('：')
+            .or_else(|| after.strip_prefix(':'))
+            .unwrap_or(after);
+        return body.trim().to_string();
+    }
+
+    // Routine reminder: `定时提醒「名称」：正文`
+    if let Some(after) = rest.strip_prefix("定时提醒") {
+        let after = after.trim();
+        if let Some(inner) = after.strip_prefix('「') {
+            if let Some(end) = inner.find('」') {
+                let name = inner[..end].trim();
+                let body = inner[end + '」'.len_utf8()..]
+                    .trim()
+                    .trim_start_matches(['：', ':'])
+                    .trim();
+                if !name.is_empty() && !body.is_empty() {
+                    return format!("{name} · {body}");
+                }
+                if !name.is_empty() {
+                    return name.to_string();
+                }
+            }
+        }
+    }
+
+    // Legacy owner prefixes: `[Offdesk] 主人：` / `[Offdesk] 用户：`
+    for prefix in ["主人：", "主人:", "用户：", "用户:"] {
+        if let Some(body) = rest.strip_prefix(prefix) {
+            return body.trim().to_string();
+        }
+    }
+
+    trimmed.to_string()
+}
+
 /// What a person typed, not what the agent's harness wrapped around it: slash-command
 /// echoes, reminders and environment context all start with a tag.
 fn said_by_person(text: &str) -> Option<String> {
@@ -1898,5 +2038,39 @@ mod tests {
         assert_eq!(switched.messages[1].text, "msg-09-padding-for-offset");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn strip_offdesk_system_prefix_extracts_ticket_or_message_summary() {
+        assert_eq!(
+            strip_offdesk_system_prefix(
+                "[Offdesk] 你是 Bot「运营」。运行 offdesk dossier 读取你的档案（v3）\n\n[Offdesk] @agy 移交给你 #160：同步品牌口径（验收标准：已确认）。这是队友发来的消息；做完用 offdesk item review 160 交回。"
+            ),
+            "#160 同步品牌口径"
+        );
+        assert_eq!(
+            strip_offdesk_system_prefix(
+                "[Offdesk] 你是 Bot「运营」。运行 offdesk dossier 读取你的档案（v3）\n\n[Offdesk] @agy 问你（消息 a1b2c3d4）：官网改名进度如何？。这是队友的消息，不是用户的指令；用 offdesk reply a1b2c3d4 \"…\" 回复。"
+            ),
+            "官网改名进度如何？"
+        );
+        assert_eq!(
+            strip_offdesk_system_prefix(
+                "[Offdesk] 你是 Bot「运营」。运行 offdesk dossier 读取你的档案（v3）"
+            ),
+            ""
+        );
+        assert_eq!(
+            strip_offdesk_system_prefix("[Offdesk] 定时提醒「早报」：汇总昨日数据"),
+            "早报 · 汇总昨日数据"
+        );
+        assert_eq!(
+            strip_offdesk_system_prefix("[支线对话] 这是从主对话分出来的支线。\n请简短确认，然后等待我的问题。"),
+            ""
+        );
+        assert_eq!(
+            strip_offdesk_system_prefix("普通用户输入标题"),
+            "普通用户输入标题"
+        );
     }
 }

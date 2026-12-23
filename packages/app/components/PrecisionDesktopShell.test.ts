@@ -1014,8 +1014,106 @@ describe("resolveScopedActiveThread", () => {
     expect(html).toContain('data-testid="precision-agent-side-chat-needs-you"');
     expect(html).toContain(">side chat<");
     expect(html).not.toContain('data-testid="precision-agent-thread-term-alex-side-done"');
+    // Completed side chat is reachable via both per-Bot and Bots-sidebar archived toggles
+    expect(html).toContain('data-testid="precision-agent-archived-toggle-bot-alex"');
+    expect(html).toContain('data-testid="precision-bots-folded-done-toggle"');
     // Single-main-thread Agent does not repeat its main thread inside the nested side-chat group
     expect(html).not.toContain('data-testid="precision-agent-thread-term-alex"');
+  });
+
+  it("anchors Bot primary session first, strips Offdesk dossier prefixes, and marks task sessions", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-alex",
+      title: "Alex 日常主会话",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-alex-handoff",
+      title:
+        "[Offdesk] 你是 Bot「Alex」。运行 offdesk dossier 读取你的档案（v7）\n\n[Offdesk] @agy 移交给你 #160：同步运营口径（验收标准：完成）",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    const alexMulti = {
+      ...alexAgent,
+      sessionIds: ["term-alex-handoff", "term-alex"],
+      sessionTaskRefs: { "term-alex-handoff": "#160" },
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          activeThreadId: "term-alex",
+          agents: [alexMulti],
+        }),
+      }),
+    );
+
+    const mainPos = html.indexOf('data-testid="precision-agent-thread-term-alex"');
+    const handoffPos = html.indexOf('data-testid="precision-agent-thread-term-alex-handoff"');
+    expect(mainPos).toBeGreaterThan(-1);
+    expect(handoffPos).toBeGreaterThan(mainPos);
+    expect(html).toContain('data-testid="precision-agent-main-badge-bot-alex"');
+    expect(html).toContain('data-session-role="main"');
+    expect(html).toContain('data-session-role="task"');
+    expect(html).toContain("#160 同步运营口径");
+    expect(html).not.toContain("你是 Bot「Alex」");
+  });
+
+  it("exposes expand and archived toggles when a Bot has only a completed side chat", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-alex",
+      title: "Alex",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-alex-done-survey",
+      title: "问卷调研复盘",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "done",
+    });
+    const forks = new Map([
+      [
+        "term-alex-done-survey",
+        {
+          parentId: "term-alex",
+          kind: "branch" as const,
+          state: "done" as const,
+          summary: "已完成问卷汇总",
+        },
+      ],
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          activeThreadId: "term-alex",
+          agents: [alexAgent],
+          threadForks: forks,
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-agent-expand-bot-alex"');
+    expect(html).toContain('data-testid="precision-bots-folded-done-toggle"');
   });
 
   it("falls back to Agent Workspace screen on Bots nav when the selected Agent has no threads yet", () => {

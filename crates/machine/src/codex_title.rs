@@ -790,15 +790,26 @@ fn read_title(home: &Path, thread: &str, rollout: &Path) -> Option<String> {
     .ok()?;
     conn.busy_timeout(std::time::Duration::ZERO).ok()?;
     // Newer Codex separates the friendly name from the initial prompt title.
-    let mut query = conn.prepare("SELECT substr(COALESCE(NULLIF(trim(name), ''), title), 1, 128) FROM threads WHERE id = ?1 AND rollout_path = ?2")
-        .or_else(|_| conn.prepare("SELECT substr(title, 1, 128) FROM threads WHERE id = ?1 AND rollout_path = ?2")).ok()?;
+    // Read up to 512 chars so multi-paragraph Offdesk Bot dossier + handoff prompts
+    // keep the real task line after stripping the leading dossier notice.
+    let mut query = conn.prepare("SELECT substr(COALESCE(NULLIF(trim(name), ''), title), 1, 512) FROM threads WHERE id = ?1 AND rollout_path = ?2")
+        .or_else(|_| conn.prepare("SELECT substr(title, 1, 512) FROM threads WHERE id = ?1 AND rollout_path = ?2")).ok()?;
     let title: String = query
         .query_row(rusqlite::params![thread, rollout.to_str()?], |row| {
             row.get(0)
         })
         .ok()?;
-    let first_line = title.lines().find(|line| !line.trim().is_empty())?.trim();
-    let title = crate::osc_title::sanitize_title(first_line.as_bytes());
+    let cleaned = crate::agent_transcript::strip_offdesk_system_prefix(&title);
+    let first_line = cleaned.lines().find(|line| !line.trim().is_empty())?.trim();
+    let mut title = crate::osc_title::sanitize_title(first_line.as_bytes());
+    if title.len() > 128 {
+        let mut end = 128;
+        while !title.is_char_boundary(end) {
+            end -= 1;
+        }
+        title.truncate(end);
+    }
+    let title = title.trim().to_string();
     (!title.is_empty()).then_some(title)
 }
 
@@ -1021,6 +1032,29 @@ mod tests {
         std::fs::remove_file(f.0.join("state_5.sqlite")).unwrap();
         assert!(read_title(&f.0, &id, &path).is_none());
         assert!(!f.0.join("state_5.sqlite").exists());
+    }
+
+    #[test]
+    fn read_title_strips_offdesk_bot_dossier_and_handoff_prefixes() {
+        let f = Fixture::new();
+        let path = f.thread("  ");
+        let (_, id) = rollout_identity(&path).unwrap();
+        let conn = Connection::open(f.0.join("state_5.sqlite")).unwrap();
+        conn.execute(
+            "UPDATE threads SET name = '', title = ?1",
+            ["[Offdesk] 你是 Bot「调研助手」。运行 offdesk dossier 读取你的档案（v7）\n\n[Offdesk] @agy 移交给你 #160：修复导航栏错位（验收标准：tests pass）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review 160 交回。"],
+        )
+        .unwrap();
+        assert_eq!(
+            read_title(&f.0, &id, &path).as_deref(),
+            Some("#160 修复导航栏错位")
+        );
+        conn.execute(
+            "UPDATE threads SET name = '', title = ?1",
+            ["[Offdesk] 你是 Bot「调研助手」。运行 offdesk dossier 读取你的档案（v7）"],
+        )
+        .unwrap();
+        assert!(read_title(&f.0, &id, &path).is_none());
     }
 
     #[test]
