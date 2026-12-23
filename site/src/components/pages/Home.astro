@@ -23,7 +23,7 @@ const closingAvatars = closingIds
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- ═══ HERO · Clean Typography + 20-Agent Legion + Official Engine Logos + 3 Dynamic Island iPhones ═══ -->
+  <!-- ═══ ACT 1 · HERO: Headline + 20-Agent Legion + Engine Logos + 3 Dynamic Island iPhones ═══ -->
   <section class="relative overflow-x-clip px-4 pb-16 pt-9 sm:px-6 sm:pb-24 sm:pt-18">
     <div class="mx-auto max-w-6xl">
       <div class="mx-auto max-w-3xl text-center">
@@ -41,7 +41,7 @@ const closingAvatars = closingIds
 
       <!-- The full 20-Agent legion right in the hero -->
       <ul
-        aria-label={h.agents.kicker}
+        aria-label={h.hero.legionLabel}
         class:list={[
           "mx-auto mt-6 sm:mt-7",
           lang === "zh"
@@ -101,7 +101,7 @@ const closingAvatars = closingIds
         <EngineLogos label={h.hero.enginesLabel} />
       </div>
 
-      <!-- 3 real mobile app screens in latest Dynamic Island iPhone frames -->
+      <!-- 3 distinct mobile app views in latest Dynamic Island iPhone frames -->
       <ul
         class="-mx-4 mt-12 flex snap-x snap-mandatory gap-4.5 overflow-x-auto px-[calc(50%-137px)] pb-4 sm:mx-0 sm:mt-14 sm:justify-center sm:gap-8 sm:overflow-visible sm:px-0"
         tabindex="0"
@@ -123,126 +123,32 @@ const closingAvatars = closingIds
     </div>
   </section>
 
-  <!-- ═══ ACT 1 · AGENTS: Dedicated Role per Agent + 20 Built-in Portraits ═══ -->
-  <section id="agents" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
+  <!-- ═══ ACT 2 · WORKFLOW: One unified 4-tab showcase, zero repeated screenshots ═══ -->
+  <section id="workflow" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
     <div class="mx-auto max-w-6xl">
       <div class="max-w-2xl">
-        <p class="text-[13px] font-medium text-ink-subtle">{h.agents.kicker}</p>
+        <p class="text-[13px] font-medium text-ink-subtle">{h.workflow.kicker}</p>
         <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
-          {h.agents.title}
+          {h.workflow.title}
         </h2>
-        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
-          {h.agents.lead}
+        <p class="mt-3 text-[15px] leading-relaxed text-ink-muted sm:text-base">
+          {h.workflow.lead}
         </p>
       </div>
 
-      <div class="mt-9">
-        <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
-          <img src={shot("agents")} alt={h.agents.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
-        </div>
-        <div class="flex justify-center sm:hidden">
-          <IphoneFrame src={shot("agents-small")} alt={h.agents.shotAlt} class="!w-[292px]" />
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 2 · CHAT & COLLABORATION ═══ -->
-  <section id="chat" class="border-t border-line px-4 py-14 sm:px-6 sm:py-22">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-2xl">
-        <p class="text-[13px] font-medium text-ink-subtle">{h.chat.kicker}</p>
-        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
-          {h.chat.title}
-        </h2>
-        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
-          {h.chat.lead}
-        </p>
-      </div>
-
-      <div class="mt-9">
-        <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
-          <img src={shot("chat")} alt={h.chat.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
-        </div>
-        <div class="flex justify-center sm:hidden">
-          <IphoneFrame src={shot("chat-small")} alt={h.chat.shotAlt} class="!w-[292px]" />
-        </div>
-      </div>
-
-      <div class="mt-7 grid gap-4 md:grid-cols-3 md:gap-6">
-        {
-          h.chat.points.map((point) => (
-            <div class="border-t border-line pt-4">
-              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
-              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
-            </div>
-          ))
-        }
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 3 · TASKS ═══ -->
-  <section id="tasks" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-2xl">
-        <p class="text-[13px] font-medium text-ink-subtle">{h.tasks.kicker}</p>
-        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
-          {h.tasks.title}
-        </h2>
-        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
-          {h.tasks.lead}
-        </p>
-      </div>
-
-      <div class="mt-9">
-        <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
-          <img src={shot("tasks")} alt={h.tasks.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
-        </div>
-        <div class="flex justify-center sm:hidden">
-          <IphoneFrame src={shot("tasks-small")} alt={h.tasks.shotAlt} class="!w-[292px]" />
-        </div>
-      </div>
-
-      <div class="mt-7 grid gap-4 md:grid-cols-3 md:gap-6">
-        {
-          h.tasks.points.map((point) => (
-            <div class="border-t border-line pt-4">
-              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
-              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
-            </div>
-          ))
-        }
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 4 · DELIVERABLES ═══ -->
-  <section id="deliverables" class="border-t border-line px-4 py-14 sm:px-6 sm:py-22">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-2xl">
-        <p class="text-[13px] font-medium text-ink-subtle">{h.deliverables.kicker}</p>
-        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
-          {h.deliverables.title}
-        </h2>
-        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
-          {h.deliverables.lead}
-        </p>
-      </div>
-
-      <div data-coss-tabs class="mt-7">
-        <div role="tablist" aria-label={h.deliverables.kicker} class="coss-tabs-list w-full sm:w-auto">
+      <div data-coss-tabs class="mt-8">
+        <div role="tablist" aria-label={h.workflow.kicker} class="coss-tabs-list w-full sm:w-auto">
           {
-            h.deliverables.tabs.map((tab, idx) => (
+            h.workflow.tabs.map((tab, idx) => (
               <button
                 type="button"
                 role="tab"
-                id={`deliv-tab-${tab.id}`}
-                aria-controls={`deliv-${tab.id}`}
+                id={`wf-tab-${tab.id}`}
+                aria-controls={`wf-${tab.id}`}
                 data-tab={tab.id}
                 aria-selected={idx === 0 ? "true" : "false"}
                 tabindex={idx === 0 ? "0" : "-1"}
-                class="coss-tab flex-1 whitespace-nowrap !px-2.5 sm:flex-initial sm:!px-4"
+                class="coss-tab flex-1 whitespace-nowrap !px-2 sm:flex-initial sm:!px-4"
               >
                 {tab.label}
               </button>
@@ -250,24 +156,35 @@ const closingAvatars = closingIds
           }
         </div>
 
-        <div class="mt-6">
+        <div class="mt-7">
           {
-            h.deliverables.tabs.map((tab, idx) => (
-              <div role="tabpanel" id={`deliv-${tab.id}`} aria-labelledby={`deliv-tab-${tab.id}`} data-panel={tab.id} hidden={idx !== 0}>
-                <p class="max-w-2xl text-[14.5px] leading-relaxed text-ink-muted">{tab.caption}</p>
+            h.workflow.tabs.map((tab, idx) => (
+              <div role="tabpanel" id={`wf-${tab.id}`} aria-labelledby={`wf-tab-${tab.id}`} data-panel={tab.id} hidden={idx !== 0}>
+                <div class="mb-6 grid gap-2 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)] md:gap-10">
+                  <h3 class="text-lg font-semibold leading-snug text-ink sm:text-xl">{tab.title}</h3>
+                  <p class="text-sm leading-relaxed text-ink-muted sm:text-base">{tab.caption}</p>
+                </div>
 
-                {tab.deskShot ? (
-                  <div class="mt-7 grid items-center gap-7 lg:grid-cols-[minmax(0,1fr)_274px]">
+                {tab.phoneShot ? (
+                  <>
                     <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
                       <img src={shot(tab.deskShot)} alt={tab.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
                     </div>
-                    <div class="flex justify-center">
-                      <IphoneFrame src={shot(tab.phoneShot)} alt={tab.shotAlt} class="sm:!w-[274px] !w-[292px]" />
+                    <div class="flex justify-center sm:hidden">
+                      <IphoneFrame src={shot(tab.phoneShot)} alt={tab.shotAlt} class="!w-[292px]" />
                     </div>
-                  </div>
+                  </>
                 ) : (
-                  <div class="mt-8 flex justify-center">
-                    <IphoneFrame src={shot(tab.phoneShot)} alt={tab.shotAlt} class="!w-[292px]" />
+                  <div class="overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
+                    <img
+                      src={shot(tab.deskShot)}
+                      alt={tab.shotAlt}
+                      width="2560"
+                      height="1600"
+                      loading="lazy"
+                      decoding="async"
+                      class="block h-[27rem] w-full object-cover object-right-top sm:h-auto"
+                    />
                   </div>
                 )}
               </div>
@@ -278,45 +195,7 @@ const closingAvatars = closingIds
     </div>
   </section>
 
-  <!-- ═══ ACT 5 · PROFILES & RULES ═══ -->
-  <section id="profile" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
-    <div class="mx-auto max-w-6xl">
-      <div class="max-w-2xl">
-        <p class="text-[13px] font-medium text-ink-subtle">{h.profile.kicker}</p>
-        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
-          {h.profile.title}
-        </h2>
-        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
-          {h.profile.lead}
-        </p>
-      </div>
-
-      <div class="mt-9 overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
-        <img
-          src={shot("profile")}
-          alt={h.profile.shotAlt}
-          width="2560"
-          height="1600"
-          loading="lazy"
-          decoding="async"
-          class="block h-[27rem] w-full object-cover object-right-top sm:h-auto"
-        />
-      </div>
-
-      <div class="mt-7 grid gap-4 md:grid-cols-3 md:gap-6">
-        {
-          h.profile.points.map((point) => (
-            <div class="border-t border-line pt-4">
-              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
-              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
-            </div>
-          ))
-        }
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ ACT 6 · LOCAL RUNTIME + DOWNLOAD + CLOSING + SELF-HOST ═══ -->
+  <!-- ═══ ACT 3 · LOCAL RUNTIME + DOWNLOAD + CLOSING + SELF-HOST ═══ -->
   <section id="download" class="border-t border-line px-4 py-14 sm:px-6 sm:py-22">
     <div class="mx-auto max-w-6xl">
       <div class="max-w-2xl">
@@ -356,7 +235,7 @@ const closingAvatars = closingIds
         }
       </div>
 
-      <!-- Closing Card + Waitlist (single clean border, zero nested frame) -->
+      <!-- Closing Card + Waitlist -->
       <div class="mt-14 rounded-[20px] border border-line bg-panel px-5 py-10 text-center sm:px-12 sm:py-14">
         <div class="mb-4.5 flex justify-center">
           {
@@ -399,7 +278,7 @@ const closingAvatars = closingIds
         </div>
       </div>
 
-      <!-- Collapsed Self-Host Hub Disclosure (single border) -->
+      <!-- Collapsed Self-Host Hub Disclosure -->
       <div class="mx-auto mt-6 max-w-2xl">
         <details class="group rounded-xl border border-line bg-panel">
           <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-3.5 text-[13.5px] font-medium text-ink-muted transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
