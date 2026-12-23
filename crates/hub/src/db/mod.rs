@@ -26,6 +26,7 @@ pub mod draft_databases;
 pub mod draft_shares;
 pub mod draft_tags;
 pub mod drafts;
+pub mod hot_cache;
 pub mod hub_state;
 pub mod local_task_refs;
 pub mod machines;
