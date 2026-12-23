@@ -21,6 +21,9 @@
 
 # Offdesk Dev — tmux と AI コーディングエージェントのためのセルフホスト型リモートターミナル
 
+> [!IMPORTANT]
+> この翻訳は Offdesk の以前のバージョンについての説明です。最新の内容は[英語版 README](README.md) をご覧ください。
+
 > この文書は [英語版 README](README.md) の翻訳です。内容が食い違う場合は英語版が正となります。日本語のウェブサイト: [offdesk.so/ja](https://offdesk.so/ja/)
 
 **ひとつのターミナルを、あなたとエージェントで共有する。** エージェントは `offdesk` CLI でターミナルを開き、入力し、出力を読み取ります。あなたは同じターミナルをスマートフォンから見守り、エージェントに助けが必要なときはキーボードを引き継げます。
@@ -310,7 +313,7 @@ offdesk link [--no-open]                        # Hub をブラウザで開く�
 | Omnara | エージェントのセッション。生のターミナルについてはドキュメントなし | エージェントごとに複数を同時に | デフォルトは `api.omnara.com` | CLI と REST: `POST .../inputs`、SSE タイムライン | 任意、Apache-2.0 |
 | Orca | 可能 — 本物のターミナル、30 以上の CLI エージェント | マシンごとにサーバー 1 つ。SSH worktree でほかのマシンに接続 | デフォルトは Orca Relay、または LAN で直接 | `orca terminal create/send/read/wait` | 可能、MIT |
 
-各セルの出典は[英語版 README](README.md#how-it-compares) の表の下にあるコメントに記載しています。
+各セルの出典は[英語版 README](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares) の表の下にあるコメントに記載しています。
 
 ### この表からわかること
 

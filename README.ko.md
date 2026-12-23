@@ -21,6 +21,9 @@
 
 # Offdesk Dev — tmux와 AI 코딩 에이전트를 위한 셀프 호스팅 원격 터미널
 
+> [!IMPORTANT]
+> 이 번역은 Offdesk의 이전 버전을 설명합니다. 최신 내용은 [영어 README](README.md)를 참고하세요.
+
 > 이 문서는 [영어 README](README.md)의 번역본입니다. 두 문서의 내용이 다를 경우
 > 영어 README를 기준으로 합니다. 한국어 웹사이트: <https://offdesk.so/ko/>
 
@@ -496,7 +499,7 @@ offdesk link [--no-open]                        # 브라우저에서 Hub 열기,
 | Omnara | 에이전트 세션, 원시 터미널은 문서화되지 않음 | 에이전트당 동시에 여러 대 | 기본은 `api.omnara.com` | CLI와 REST: `POST .../inputs`, SSE 타임라인 | 선택 사항, Apache-2.0 |
 | Orca | 가능 — 진짜 터미널, 30개 이상의 CLI 에이전트 | 머신마다 서버 하나, SSH worktree로 다른 머신에 접근 | 기본은 Orca Relay, 또는 LAN에서 직접 | `orca terminal create/send/read/wait` | 가능, MIT |
 
-각 칸의 출처는 [영어 README](README.md#how-it-compares)에 있습니다.
+각 칸의 출처는 [영어 README](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares)에 있습니다.
 
 ### 표가 말해 주는 것
 

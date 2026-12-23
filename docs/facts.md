@@ -9,6 +9,37 @@ rename mapping is at the bottom.
 
 ---
 
+## Agents and how the README describes them (checked 2026-12-24)
+
+"Agent" in user-facing copy is a Bot in the code.
+
+- Engines are Claude Code, Codex and Antigravity (`crates/protocol/src/lib.rs` `RunAgent`).
+  A Bot is keyed on a terminal id (`crates/hub/src/db/terminal_bots.rs`) and can move to
+  another engine with its recent context (`crates/hub/src/machine_manager/bot_hibernation.rs`
+  `format_runtime_handoff_context`).
+- The chat comes from the engine's session file: words and one line per tool call, never
+  tool output or thinking (`crates/machine/src/agent_transcript.rs`). Active files are
+  checked every 250 ms and read from the last byte offset
+  (`crates/machine/src/transcript_watcher.rs`).
+- All three engines have hooks (`crates/cli/src/agents.rs` `antigravity_hook_signal` for
+  Antigravity); its status line is also read from the screen (`crates/machine/src/agy_status.rs`).
+- The dossier reaches Claude Code through `SessionStart` and `UserPromptSubmit` hooks
+  (`crates/machine/src/agent_start.rs`), other engines by a typed line pointing to
+  `offdesk dossier`. The owner and the Bot can edit its Soul and rules; team rules are the
+  owner's only (`crates/hub/src/db/bot_dossier.rs`). An extracted memory must quote its
+  source (`crates/hub/src/db/bot_memory_extract.rs`).
+- Handoffs, questions, the 20 undelivered limit and the one-minute duplicate limit:
+  `crates/hub/src/db/bot_messages.rs`. Review evidence: `crates/hub/src/db/bot_work_items.rs`
+  `check_review_evidence`. Checks before typing: `crates/hub/src/bot_ask_delivery.rs`
+  `decide_delivery`.
+- Idle Bots hibernate and wake on a message (`crates/hub/src/machine_manager/bot_hibernation.rs`).
+- App encryption: `docs/encrypted-connections.md`, `crates/secure`. Relay:
+  `crates/hub/src/cloud_relay.rs`. Vault: `crates/hub/src/db/vault.rs`. File store:
+  `crates/hub/src/db/cas.rs`. Hub self-update and rollback: `crates/hub/src/managed_update.rs`.
+- The desktop app can host a Hub on macOS and Linux, not on Windows
+  (`packages/desktop/src-tauri/src/role.rs` `hub_install`).
+- Terminals are drawn by `crates/native-term` and `crates/term-wasm`, not xterm.js.
+
 ## Agent browser (implementation added 2026-10-06)
 
 - A node can own one Chromium (headed on a private Xvfb where Xvfb is installed,

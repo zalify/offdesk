@@ -21,6 +21,9 @@
 
 # Offdesk Dev — terminal distant auto-hébergé pour tmux et les agents de code IA
 
+> [!IMPORTANT]
+> Cette traduction décrit une ancienne version d’Offdesk. La version à jour est le [README anglais](README.md).
+
 > Ceci est une traduction. En cas de divergence, le [README anglais](README.md)
 > fait foi. Site web en français : [offdesk.so/fr](https://offdesk.so/fr/).
 
@@ -545,7 +548,7 @@ avant de vous fier à une ligne.
 | Omnara | Sessions d'agent ; aucun terminal brut documenté | Plusieurs à la fois par agent | `api.omnara.com` par défaut | CLI et REST : `POST .../inputs`, timeline SSE | En option, Apache-2.0 |
 | Orca | Oui — un vrai terminal, plus de 30 agents CLI | Un serveur par machine ; les worktrees SSH partent de lui | Orca Relay par défaut, ou en direct sur le réseau local | `orca terminal create/send/read/wait` | Oui, MIT |
 
-Les sources de chaque cellule figurent dans le [README anglais](README.md#how-it-compares).
+Les sources de chaque cellule figurent dans le [README anglais](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares).
 
 ### Ce que dit le tableau
 
