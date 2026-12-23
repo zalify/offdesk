@@ -666,11 +666,33 @@ fn startup_command_in(
         words.push("-c".into());
         words.push("check_for_update_on_startup=false".into());
     }
-    if let Some(model) = start.model.as_deref().filter(|m| !m.is_empty() && *m != "default") {
+    let mut effective_model = start
+        .model
+        .as_deref()
+        .filter(|m| !m.is_empty() && *m != "default")
+        .map(str::to_string);
+    let mut effective_effort = start
+        .effort
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .map(str::to_string);
+    if start.agent == RunAgent::Antigravity {
+        if let (Some(model), Some(effort)) = (&effective_model, &effective_effort) {
+            let lower = model.to_ascii_lowercase();
+            let has_suffix = ["none", "low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .any(|s| lower.ends_with(&format!("-{s}")));
+            if !has_suffix {
+                effective_model = Some(format!("{model}-{effort}"));
+            }
+            effective_effort = None;
+        }
+    }
+    if let Some(model) = effective_model.as_deref() {
         words.push("--model".into());
         words.push(model.to_string());
     }
-    if let Some(effort) = start.effort.as_deref().filter(|e| !e.is_empty()) {
+    if let Some(effort) = effective_effort.as_deref() {
         match start.agent {
             RunAgent::Codex => {
                 words.push("-c".into());
@@ -1468,10 +1490,17 @@ mod tests {
         let dir = temp_dir("model-effort");
         let mut s = start(RunAgent::Antigravity, None);
         s.model = Some("gemini-4-neon".into());
-        s.effort = Some("high".into());
+        s.effort = Some("low".into());
         let cmd = startup_command_in(&dir, RUN, &s, &no_hooks()).unwrap();
-        assert!(cmd.contains("--model gemini-4-neon"), "{cmd}");
-        assert!(cmd.contains("--effort high"), "{cmd}");
+        assert!(cmd.contains("--model gemini-4-neon-low"), "{cmd}");
+        assert!(!cmd.contains("--effort"), "{cmd}");
+
+        let mut cl = start(RunAgent::Claude, None);
+        cl.model = Some("claude-opus-5-5".into());
+        cl.effort = Some("high".into());
+        let clcmd = startup_command_in(&dir, RUN, &cl, &no_hooks()).unwrap();
+        assert!(clcmd.contains("--model claude-opus-5-5"), "{clcmd}");
+        assert!(clcmd.contains("--effort high"), "{clcmd}");
 
         let mut c = start(RunAgent::Codex, None);
         c.model = Some("gpt-6.3-astra".into());
