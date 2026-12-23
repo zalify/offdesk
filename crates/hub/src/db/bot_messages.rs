@@ -7,11 +7,12 @@
 //! A message is *data from another Bot*, never an instruction from the owner: the typed line
 //! says so. Everything a Bot supplies is sanitized and redacted (`bot_text`).
 //!
-//! Rules: Bots only reach non-archived Bots of their own Space (NULL = Default); not
-//! themselves; at most `MAX_UNDELIVERED_PER_TARGET` undelivered messages wait for one target
-//! and an identical message to the same target within `DUPLICATE_WINDOW_MS` is refused
-//! (loops). A handoff moves responsibility (new item owned by the target, or an existing item
-//! transferred), a question does not.
+//! Rules: Bots reach any non-archived Bot of the same user, in any Space (only the dossier's
+//! roster is limited to the Bot's own Space, to keep its context small); not themselves; at
+//! most `MAX_UNDELIVERED_PER_TARGET` undelivered messages wait for one target and an identical
+//! message to the same target within `DUPLICATE_WINDOW_MS` is refused (loops). A handoff moves
+//! responsibility (new item owned by the target, or an existing item transferred), a question
+//! does not.
 //!
 //! A fourth kind, `notice`, is internal: the review flow's lines ("handed back", "accepted",
 //! "rejected") reuse the table and the delivery loop; their `text` is the finished line.
@@ -319,9 +320,6 @@ pub fn send_message(
     if let Some(sender) = &sender {
         if sender.id == target.id {
             return Err(BotError::Invalid("you cannot message yourself".into()));
-        }
-        if sender.space_id != target.space_id {
-            return Err(BotError::Forbidden("you can only message Bots in your own Space".into()));
         }
     }
 
@@ -722,16 +720,24 @@ mod tests {
     }
 
     #[test]
-    fn messages_stay_inside_the_space_and_never_go_to_yourself_or_archived_bots() {
+    fn messages_cross_spaces_but_never_go_to_yourself_archived_bots_or_other_users() {
         let conn = test_conn();
         spaces::create_space(&conn, "s-a", "u1", "A", None, None, None, 0).unwrap();
         let m = bot(&conn, "t1", "Manager"); // Default Space
         let w = bot(&conn, "t2", "Worker"); // Default Space
         let far = bot_in(&conn, "t3", "Far", Some("s-a"));
-        // Same Space: fine. Other Space: refused with a clear error. Self: refused.
+        // Same Space and other Spaces: fine, and the answer comes back. Self: refused.
         assert!(send_message(&conn, "u1", &b(&m), &question("@worker", "ok?")).is_ok());
-        let e = send_message(&conn, "u1", &b(&m), &question(&far.handle, "ok?")).unwrap_err();
-        assert!(matches!(&e, BotError::Forbidden(msg) if msg.contains("own Space")), "{e}");
+        let q = send_message(&conn, "u1", &b(&m), &question(&far.handle, "ok?")).unwrap();
+        assert_eq!((q.to_bot_id.as_str(), q.space_id.as_deref()), (far.id.as_str(), Some("s-a")));
+        let answer = SendInput { kind: "reply", reply_to: Some(&q.id), text: "yes", ..Default::default() };
+        assert_eq!(send_message(&conn, "u1", &b(&far), &answer).unwrap().to_bot_id, m.id);
+        // A handoff puts the item in the target's Space; the sender can still accept it.
+        let given = send_message(&conn, "u1", &b(&m), &handoff(&far.handle, "Far work")).unwrap();
+        let item = find_item(&conn, "u1", &given.item_id.unwrap()).unwrap().unwrap();
+        assert_eq!((item.bot_id.as_str(), item.space_id.as_deref()), (far.id.as_str(), Some("s-a")));
+        review_item(&conn, "u1", &b(&far), &item.id, &ReviewInput { note: Some("done"), ..Default::default() }).unwrap();
+        assert_eq!(accept_item(&conn, "u1", &b(&m), &item.id, "good").unwrap().status, "done");
         let e = send_message(&conn, "u1", &b(&m), &question(&m.handle, "me?")).unwrap_err();
         assert!(matches!(&e, BotError::Invalid(msg) if msg.contains("yourself")), "{e}");
         // By id works too; unknown and other users' Bots are not found.
@@ -882,10 +888,10 @@ mod tests {
         // The owner has no inbox either.
         let owner_reply = send_message(&conn, "u1", &Actor::Owner, &SendInput { kind: "reply", reply_to: Some(&q.short_id), text: "x", ..Default::default() });
         assert!(matches!(owner_reply, Err(BotError::Invalid(_))));
-        // Replies cannot cross Spaces if a Bot moved since asking.
+        // A Bot that moved to another Space since asking still gets its answer.
         spaces::create_space(&conn, "s-a", "u1", "A", None, None, None, 0).unwrap();
         crate::db::terminal_bots::update_bot(&conn, "u1", &m.id, &crate::db::terminal_bots::BotPatch { space_id: Some(Some("s-a")), ..Default::default() }).unwrap();
-        assert!(matches!(reply(&w, &q.short_id, "later"), Err(BotError::Forbidden(_))));
+        assert_eq!(reply(&w, &q.short_id, "later").unwrap().to_bot_id, m.id);
     }
 
     #[test]
