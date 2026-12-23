@@ -148,12 +148,12 @@ pub(crate) fn antigravity_cli_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn antigravity_transcript_file(root: &Path, session_id: &str) -> Option<PathBuf> {
-    let path = root
+    let logs = root
         .join("brain")
         .join(session_id)
         .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
+        .join("logs");
+    let path = crate::agent_transcript::agy_transcript_in_logs_dir(&logs);
     path.is_file().then_some(path)
 }
 
@@ -694,6 +694,30 @@ mod tests {
         assert_eq!(msgs[1].text, "Checking host RAM now.");
         assert_eq!(msgs[2].role, offdesk_protocol::AgentMessageRole::Tool);
         assert_eq!(msgs[2].text, "run_command: free -h");
+
+        // When transcript_full.jsonl is also present, read_with_roots must prefer it so
+        // `<truncated N bytes>` in compact transcript.jsonl never leaks into chat replies.
+        let full_transcript = logs.join("transcript_full.jsonl");
+        let full_lines = concat!(
+            r#"{"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-10T01:00:00Z","content":"<USER_REQUEST>\nCheck memory\n</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-10T01:00:05Z","response":"Full untruncated reply with complete details."}"#,
+            "\n",
+        );
+        std::fs::write(&full_transcript, full_lines).unwrap();
+        let full_msgs = read_with_roots(
+            RunAgent::Antigravity,
+            session_id,
+            None,
+            50,
+            None,
+            None,
+            Some(&root),
+        )
+        .unwrap()
+        .expect("full antigravity transcript found");
+        assert_eq!(full_msgs[1].text, "Full untruncated reply with complete details.");
+        std::fs::remove_file(&full_transcript).unwrap();
 
         // Incremental `after` read works identically.
         let newer = read_with_roots(
