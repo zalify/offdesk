@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { parseAgentAvatarChoices, resolveAgentAvatar } from "./agentAvatarChoice";
-import { AGENT_AVATARS, agentAvatarById, autoAgentAvatar } from "./agentAvatars";
+import {
+  AGENT_AVATARS,
+  AGENT_AVATAR_BG_COLORS,
+  agentAvatarById,
+  agentAvatarSrc,
+  autoAgentAvatar,
+  autoAgentAvatarBg,
+} from "./agentAvatars";
 
 describe("agent avatars", () => {
   it("has 20 portraits with unique ids, each a self-contained SVG image", () => {
@@ -34,11 +41,52 @@ describe("agent avatars", () => {
     expect(autoAgentAvatar(" 小明 ")).toBe(first);
   });
 
-  it("prefers the picked portrait and ignores unknown ids", () => {
-    const choices = parseAgentAvatarChoices(JSON.stringify({ a1: "night", a2: "nope", a3: 7 }));
-    expect(choices).toEqual({ a1: "night" });
+  it("gives multiple dev Bots distinct background colors based on their names", () => {
+    const odk = resolveAgentAvatar({}, { id: "1", name: "ODK开发", role: "ODK的全能工程师" });
+    const horow = resolveAgentAvatar({}, { id: "2", name: "horow", role: "开发工程师" });
+    const app = resolveAgentAvatar({}, { id: "3", name: "app全栈工程师", role: "全栈开发" });
+
+    expect(odk.id).toBe("dev");
+    expect(horow.id).toBe("dev");
+    expect(app.id).toBe("dev");
+    expect(new Set([odk.bg, horow.bg, app.bg]).size).toBe(3);
+
+    // Same name always maps to the same color across devices (trimmed & case-insensitive)
+    expect(autoAgentAvatarBg("ODK开发")).toBe(odk.bg);
+    expect(autoAgentAvatarBg(" odk开发 ")).toBe(odk.bg);
+
+    // Re-colored SVG replaces the background rect fill cleanly
+    const svg = decodeURIComponent(odk.src.slice("data:image/svg+xml,".length));
+    expect(svg).toContain(`<rect width="64" height="64" fill="${odk.bg}"/>`);
+    expect(agentAvatarSrc(odk.avatar, AGENT_AVATAR_BG_COLORS[1])).toContain(
+      encodeURIComponent(`fill="${AGENT_AVATAR_BG_COLORS[1]}"`),
+    );
+  });
+
+  it("prefers picked portraits and background colors, supporting both legacy strings and objects", () => {
+    const choices = parseAgentAvatarChoices(
+      JSON.stringify({
+        a1: "night",
+        a2: "nope",
+        a3: 7,
+        a4: { avatarId: "design", bg: "#ffd84d" },
+        a5: { bg: "#7dd3fc" },
+        a6: { bg: "javascript:alert(1)" },
+      }),
+    );
+    expect(choices).toEqual({
+      a1: { avatarId: "night", bg: null },
+      a4: { avatarId: "design", bg: "#FFD84D" },
+      a5: { avatarId: null, bg: "#7DD3FC" },
+    });
     expect(resolveAgentAvatar(choices, { id: "a1", name: "开发助手" }).id).toBe("night");
     expect(resolveAgentAvatar(choices, { id: "a2", name: "开发助手" }).id).toBe("dev");
+    const a4 = resolveAgentAvatar(choices, { id: "a4", name: "开发助手" });
+    expect(a4.id).toBe("design");
+    expect(a4.bg).toBe("#FFD84D");
+    const a5 = resolveAgentAvatar(choices, { id: "a5", name: "开发助手" });
+    expect(a5.id).toBe("dev");
+    expect(a5.bg).toBe("#7DD3FC");
     expect(parseAgentAvatarChoices("not json")).toEqual({});
     expect(parseAgentAvatarChoices("[1]")).toEqual({});
     expect(agentAvatarById("missing")).toBeNull();
