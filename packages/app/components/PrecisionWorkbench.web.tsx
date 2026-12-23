@@ -1450,6 +1450,7 @@ export function PrecisionWorkbench({
         onNewTable={() => dispatchArtifactCreate("table")}
         artifactsMode={artifactsMode}
         onNewAgent={onNewAgent}
+        onStartAgentThread={onStartAgentSession}
         agents={agents}
         hubLoading={hubLoading}
         threadLiveActivityById={threadLiveActivityById}

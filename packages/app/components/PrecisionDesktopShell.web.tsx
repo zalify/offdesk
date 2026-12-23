@@ -476,6 +476,10 @@ export interface PrecisionDesktopShellProps {
   artifactsMode?: ArtifactsWorkspaceMode;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
+  /** Spawn a brand-new conversation nested directly under an Agent in the sidebar. */
+  onStartAgentThread?: (
+    agent: PrecisionAgentMember,
+  ) => Promise<LocalAgentTaskRecord | void> | void;
 
   /** Slack-style AI Members (Hub TerminalBots) displayed above regular threads. */
   agents?: readonly PrecisionAgentMember[];
@@ -620,6 +624,7 @@ export function PrecisionDesktopShell({
   onNewTable,
   artifactsMode,
   onNewAgent,
+  onStartAgentThread,
   agents = [],
   hubLoading = false,
   threadLiveActivityById,
@@ -1264,7 +1269,9 @@ export function PrecisionDesktopShell({
     [onDeleteThread, taskRefStore],
   );
 
-  const [agentFeedCollapsed, setAgentFeedCollapsed] = useState(false);
+  // Agent sessions now live nested directly under each Agent in the left sidebar;
+  // keep the middle card-feed column collapsed by default so Chat + Artifacts get full width.
+  const [agentFeedCollapsed, setAgentFeedCollapsed] = useState(true);
   const relayLabel = formatRelayStatusLabel(relay, t);
   const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
@@ -1388,6 +1395,23 @@ export function PrecisionDesktopShell({
         formatThreadRef={formatThreadDisplayRef}
         onTriggerCommandPalette={handleTriggerCommandPalette}
         onSelectAgent={handleSelectAgentClick}
+        onSelectAgentThread={(agent, record) => {
+          setSelectedAgentId(agent.id);
+          handleOpenAgentThread(record);
+        }}
+        onStartAgentThread={
+          onStartAgentThread
+            ? async (agent) => {
+                setSelectedAgentId(agent.id);
+                const created = await onStartAgentThread(agent);
+                if (created) {
+                  handleOpenAgentThread(created);
+                } else {
+                  setAgentViewMode("thread");
+                }
+              }
+            : undefined
+        }
         onOpenAgentProfile={handleOpenAgentProfile}
         onNewAgent={onNewAgent}
         onArchiveAgent={onArchiveAgent}
