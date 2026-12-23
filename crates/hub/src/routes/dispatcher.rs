@@ -19,7 +19,9 @@ use axum::{
 use offdesk_protocol::{AgentPermissionMode, RunAgent, StartAgentRun};
 use serde::{Deserialize, Serialize};
 
-use super::terminal_bots::{actor_from_headers, bot_err, db_err, err_resp, view_one, ApiErr};
+use super::terminal_bots::{
+    actor_from_headers, bot_err, db_blocking, db_err, err_resp, view_one, ApiErr,
+};
 use crate::auth::AuthUser;
 use crate::db::terminal_bots::{self, Actor, AdoptRequest, TerminalBotView};
 use crate::db::{bot_messages, bot_text};
@@ -65,12 +67,15 @@ fn create_lock(user_id: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// `default` is the Default Space (None); anything else must be the caller's Space.
-fn resolve_space(state: &AppState, user_id: &str, space: &str) -> Result<Option<String>, ApiErr> {
+fn resolve_space_conn(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    space: &str,
+) -> Result<Option<String>, ApiErr> {
     if space == "default" {
         return Ok(None);
     }
-    let conn = state.db.get().map_err(db_err)?;
-    crate::db::spaces::get_space(&conn, user_id, space)
+    crate::db::spaces::get_space(conn, user_id, space)
         .map_err(db_err)?
         .map(|s| Some(s.id))
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Space not found"))
@@ -106,28 +111,43 @@ pub fn pick_machine(online: &[String], space_machines: &[String], requested: Opt
         .map(str::to_string)
 }
 
-/// Only the owner (the UI, no terminal id) passes; a Bot's terminal gets 403 with `denied`.
-pub(super) fn require_owner(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap, denied: &str) -> Result<(), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    match actor_from_headers(&conn, &auth_user.user_id, headers)? {
+fn check_owner_conn(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    headers: &HeaderMap,
+    denied: &str,
+) -> Result<(), ApiErr> {
+    match actor_from_headers(conn, user_id, headers)? {
         Actor::Bot(_) => Err(err_resp(StatusCode::FORBIDDEN, denied)),
         _ => Ok(()),
     }
 }
 
-fn owner_only(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap) -> Result<(), ApiErr> {
-    require_owner(state, auth_user, headers, "仅限用户本人对调度说话")
+/// Only the owner (the UI, no terminal id) passes; a Bot's terminal gets 403 with `denied`.
+pub(super) fn require_owner(state: &AppState, auth_user: &AuthUser, headers: &HeaderMap, denied: &str) -> Result<(), ApiErr> {
+    let has_terminal_header = headers
+        .get(terminal_bots::TERMINAL_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|t| !t.is_empty());
+    if !has_terminal_header {
+        return Ok(());
+    }
+    let conn = state.db.get().map_err(db_err)?;
+    check_owner_conn(&conn, &auth_user.user_id, headers, denied)
 }
 
 /// Queue the owner's (already cleaned) text as a guarded line for a Bot's terminal, typed
 /// in once an agent is there and nobody is typing. Returns the queued message's id, or
 /// `None` when the Bot is archived or gone.
 pub(super) async fn queue_owner_line(state: &AppState, user_id: &str, bot_id: &str, text: &str) -> Result<Option<String>, ApiErr> {
-    let id = {
-        let conn = state.db.get().map_err(db_err)?;
-        bot_messages::queue_line_notice_id(&conn, user_id, bot_id, &format!("{}{text}", crate::db::bot_previews::OWNER_PREFIX))
-            .map_err(db_err)?
-    };
+    let uid = user_id.to_string();
+    let bid = bot_id.to_string();
+    let line = format!("{}{text}", crate::db::bot_previews::OWNER_PREFIX);
+    let id = db_blocking(state, move |conn| {
+        bot_messages::queue_line_notice_id(conn, &uid, &bid, &line).map_err(db_err)
+    })
+    .await?;
     if id.is_some() {
         // Wake the target Bot if it is hibernated or previously failed to wake.
         let _ = state.manager.ensure_bot_awake(bot_id).await;
@@ -142,12 +162,13 @@ async fn get_dispatcher(
     headers: HeaderMap,
     Path(space): Path<String>,
 ) -> Result<Json<DispatcherResponse>, ApiErr> {
-    owner_only(&state, &auth_user, &headers)?;
-    let space_id = resolve_space(&state, &auth_user.user_id, &space)?;
-    let manager = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::find_manager(&conn, &auth_user.user_id, space_id.as_deref()).map_err(db_err)?
-    };
+    let user_id = auth_user.user_id.clone();
+    let manager = db_blocking(&state, move |conn| {
+        check_owner_conn(conn, &user_id, &headers, "仅限用户本人对调度说话")?;
+        let space_id = resolve_space_conn(conn, &user_id, &space)?;
+        terminal_bots::find_manager(conn, &user_id, space_id.as_deref()).map_err(db_err)
+    })
+    .await?;
     let bot = match manager {
         Some(row) => Some(view_one(&state, &auth_user.user_id, row).await?),
         None => None,
@@ -162,24 +183,32 @@ async fn send_message(
     Path(space): Path<String>,
     Json(body): Json<SendBody>,
 ) -> Result<Json<SendResponse>, ApiErr> {
-    owner_only(&state, &auth_user, &headers)?;
     let user_id = auth_user.user_id.clone();
-    let space_id = resolve_space(&state, &user_id, &space)?;
+    let uid = user_id.clone();
+    let space_id = db_blocking(&state, move |conn| {
+        check_owner_conn(conn, &uid, &headers, "仅限用户本人对调度说话")?;
+        resolve_space_conn(conn, &uid, &space)
+    })
+    .await?;
     let text = clean_message(&body.text).map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
 
     let lock = create_lock(&user_id);
     let _guard = lock.lock().await;
 
-    let existing = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::find_manager(&conn, &user_id, space_id.as_deref()).map_err(db_err)?
-    };
+    let uid = user_id.clone();
+    let sid = space_id.clone();
+    let existing = db_blocking(&state, move |conn| {
+        terminal_bots::find_manager(conn, &uid, sid.as_deref()).map_err(db_err)
+    })
+    .await?;
     if let Some(manager) = existing {
         queue_owner_line(&state, &user_id, &manager.id, &text).await?;
-        let refreshed = {
-            let conn = state.db.get().map_err(db_err)?;
-            terminal_bots::get_bot(&conn, &user_id, &manager.id).map_err(db_err)?
-        }
+        let uid = user_id.clone();
+        let mid = manager.id.clone();
+        let refreshed = db_blocking(&state, move |conn| {
+            terminal_bots::get_bot(conn, &uid, &mid).map_err(db_err)
+        })
+        .await?
         .unwrap_or(manager);
         let bot = view_one(&state, &user_id, refreshed).await?;
         return Ok(Json(SendResponse { bot, created: false, delivery: "queued" }));
@@ -188,18 +217,20 @@ async fn send_message(
     // No dispatcher yet: choose a machine and a folder, start it, adopt it.
     let online = state.manager.list_machines_for_user(&user_id).await;
     let online_ids: Vec<String> = online.iter().map(|m| m.id.clone()).collect();
-    let (space_machines, default_cwd) = {
-        let conn = state.db.get().map_err(db_err)?;
-        let machines = terminal_bots::space_bot_machines(&conn, &user_id, space_id.as_deref()).map_err(db_err)?;
-        let cwd = match &space_id {
-            Some(id) => crate::db::spaces::get_space(&conn, &user_id, id)
+    let uid = user_id.clone();
+    let sid = space_id.clone();
+    let (space_machines, default_cwd) = db_blocking(&state, move |conn| {
+        let machines = terminal_bots::space_bot_machines(conn, &uid, sid.as_deref()).map_err(db_err)?;
+        let cwd = match &sid {
+            Some(id) => crate::db::spaces::get_space(conn, &uid, id)
                 .map_err(db_err)?
                 .and_then(|s| s.default_cwd)
                 .filter(|c| !c.trim().is_empty()),
             None => None,
         };
-        (machines, cwd)
-    };
+        Ok((machines, cwd))
+    })
+    .await?;
     let machine_id = pick_machine(&online_ids, &space_machines, body.machine_id.as_deref())
         .ok_or_else(|| err_resp(StatusCode::CONFLICT, NO_MACHINE))?;
     // The machine's home folder is what `~` means there
@@ -237,21 +268,24 @@ async fn send_message(
         .map_err(|(status, reason)| err_resp(status, reason))?;
     let terminal_id = started.terminal.id.clone();
 
-    let adopted = {
-        let conn = state.db.get().map_err(db_err)?;
-        terminal_bots::adopt_terminal(
-            &conn,
-            &user_id,
+    let uid = user_id.clone();
+    let tid = terminal_id.clone();
+    let sid = space_id.clone();
+    let adopted = db_blocking(&state, move |conn| {
+        Ok(terminal_bots::adopt_terminal(
+            conn,
+            &uid,
             &AdoptRequest {
-                terminal_id: &terminal_id,
+                terminal_id: &tid,
                 name: DISPATCHER_NAME,
                 role: Some(DISPATCHER_ROLE),
                 handle: None,
-                space_id: space_id.as_deref(),
+                space_id: sid.as_deref(),
                 is_manager: true,
             },
-        )
-    };
+        ))
+    })
+    .await?;
     match adopted {
         Ok(row) => {
             let bot = view_one(&state, &user_id, row).await?;

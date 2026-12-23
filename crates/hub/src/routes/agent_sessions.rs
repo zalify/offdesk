@@ -114,6 +114,20 @@ fn db_error(e: impl std::fmt::Display) -> (StatusCode, String) {
     )
 }
 
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, (StatusCode, String)>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, (StatusCode, String)> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(db_error)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|e| db_error(format!("blocking task failed: {e}")))?
+}
+
 /// Mirror of the control-lease gate on mutating terminal routes.
 fn ensure_control(
     state: &AppState,
@@ -130,18 +144,32 @@ fn ensure_control(
 
 /// Load a session row and verify the caller owns both it and the machine in
 /// the path. Ownership failures are 404, never 403 (no existence leak).
-fn load_owned_session(
+fn load_owned_session_conn(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    machine_id: &str,
+    session_id: &str,
+) -> Result<AgentSessionRow, (StatusCode, String)> {
+    let row = agent_sessions::find_session(conn, session_id)
+        .map_err(db_error)?
+        .filter(|row| row.user_id == user_id && row.machine_id == machine_id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))?;
+    Ok(row)
+}
+
+async fn load_owned_session(
     state: &AppState,
     user_id: &str,
     machine_id: &str,
     session_id: &str,
 ) -> Result<AgentSessionRow, (StatusCode, String)> {
-    let conn = state.db.get().map_err(db_error)?;
-    let row = agent_sessions::find_session(&conn, session_id)
-        .map_err(db_error)?
-        .filter(|row| row.user_id == user_id && row.machine_id == machine_id)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))?;
-    Ok(row)
+    let uid = user_id.to_string();
+    let mid = machine_id.to_string();
+    let sid = session_id.to_string();
+    db_blocking(state, move |conn| {
+        load_owned_session_conn(conn, &uid, &mid, &sid)
+    })
+    .await
 }
 
 /// Default title: the last path segment of the cwd (falling back to the cwd
@@ -170,20 +198,6 @@ async fn create_agent_session(
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
     // A machine can be connected before any terminal created its DB row.
     crate::routes::terminals::ensure_machine_row(&state, &auth_user.user_id, &machine_id).await?;
-    let conn = state.db.get().map_err(db_error)?;
-    let machine = crate::db::machines::find_machine_by_id(&conn, &machine_id)
-        .map_err(db_error)?
-        .filter(|machine| machine.user_id == auth_user.user_id)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "Machine not found".to_string()))?;
-    ensure_control(
-        &state,
-        &auth_user.user_id,
-        &machine_id,
-        req.device_id.as_deref(),
-    )?;
-
-    let auto_run = req.auto_run.unwrap_or(!machine.production);
-    let session_id = uuid::Uuid::new_v4().to_string();
     let project_group = title_from_cwd(&req.cwd);
     let title = req
         .title
@@ -193,12 +207,27 @@ async fn create_agent_session(
         .map(str::to_string)
         .unwrap_or_else(|| project_group.clone());
     let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
-    let env_vars = crate::db::vault::resolve_env_for_project(
-        &conn,
-        &vault_key,
+    let uid = auth_user.user_id.clone();
+    let mid = machine_id.clone();
+    let pg = project_group.clone();
+    let (machine_production, env_vars) = db_blocking(&state, move |conn| {
+        let machine = crate::db::machines::find_machine_by_id(conn, &mid)
+            .map_err(db_error)?
+            .filter(|machine| machine.user_id == uid)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Machine not found".to_string()))?;
+        let env_vars = crate::db::vault::resolve_env_for_project(conn, &vault_key, &uid, &pg);
+        Ok((machine.production, env_vars))
+    })
+    .await?;
+    ensure_control(
+        &state,
         &auth_user.user_id,
-        &project_group,
-    );
+        &machine_id,
+        req.device_id.as_deref(),
+    )?;
+
+    let auto_run = req.auto_run.unwrap_or(!machine_production);
+    let session_id = uuid::Uuid::new_v4().to_string();
 
     let effective_handle = req
         .handle
@@ -232,50 +261,54 @@ async fn create_agent_session(
         .await
         .map_err(|e| (StatusCode::CONFLICT, e))?;
 
-    agent_sessions::insert_session(
-        &conn,
-        &session_id,
-        &auth_user.user_id,
-        &machine_id,
-        req.agent_kind,
-        &req.cwd,
-        &title,
-        AgentSessionStatus::Starting,
-        auto_run,
-        req.workspace_group_id.as_deref(),
-        req.model_id.as_deref(),
-    )
-    .map_err(db_error)?;
-
-    if effective_handle.is_some()
-        || req.space_id.is_some()
-        || req.persistent.unwrap_or(false)
-    {
-        crate::db::bot_items::update_bot_profile(
-            &conn,
-            &auth_user.user_id,
-            &session_id,
-            crate::db::bot_items::BotProfilePatch {
-                handle: effective_handle.as_deref().map(Some),
-                space_id: req.space_id.as_deref().map(Some),
-                persistent: req.persistent,
-            },
+    let uid = auth_user.user_id.clone();
+    let mid = machine_id.clone();
+    let sid = session_id.clone();
+    let info = db_blocking(&state, move |conn| {
+        agent_sessions::insert_session(
+            conn,
+            &sid,
+            &uid,
+            &mid,
+            req.agent_kind,
+            &req.cwd,
+            &title,
+            AgentSessionStatus::Starting,
+            auto_run,
+            req.workspace_group_id.as_deref(),
+            req.model_id.as_deref(),
         )
         .map_err(db_error)?;
-    }
-    if let Some(ref soul) = req.soul_md {
-        crate::db::bot_items::set_bot_soul(&conn, &auth_user.user_id, &session_id, soul)
-            .map_err(db_error)?;
-    }
-    if let Some(ref memory) = req.memory_md {
-        crate::db::bot_items::set_bot_memory(&conn, &auth_user.user_id, &session_id, memory)
-            .map_err(db_error)?;
-    }
 
-    let row = agent_sessions::find_session(&conn, &session_id)
-        .map_err(db_error)?
-        .expect("the session row was just inserted");
-    let info = row_to_info(&row);
+        if effective_handle.is_some()
+            || req.space_id.is_some()
+            || req.persistent.unwrap_or(false)
+        {
+            crate::db::bot_items::update_bot_profile(
+                conn,
+                &uid,
+                &sid,
+                crate::db::bot_items::BotProfilePatch {
+                    handle: effective_handle.as_deref().map(Some),
+                    space_id: req.space_id.as_deref().map(Some),
+                    persistent: req.persistent,
+                },
+            )
+            .map_err(db_error)?;
+        }
+        if let Some(ref soul) = req.soul_md {
+            crate::db::bot_items::set_bot_soul(conn, &uid, &sid, soul).map_err(db_error)?;
+        }
+        if let Some(ref memory) = req.memory_md {
+            crate::db::bot_items::set_bot_memory(conn, &uid, &sid, memory).map_err(db_error)?;
+        }
+
+        let row = agent_sessions::find_session(conn, &sid)
+            .map_err(db_error)?
+            .expect("the session row was just inserted");
+        Ok(row_to_info(&row))
+    })
+    .await?;
     state
         .manager
         .publish_agent_session_created(&auth_user.user_id, info.clone());
@@ -288,15 +321,10 @@ async fn dispatch_session_resume(
     machine_id: &str,
     row: &AgentSessionRow,
 ) -> Result<(), (StatusCode, String)> {
-    let env_vars = {
-        let conn = state.db.get().map_err(db_error)?;
-        let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
-        let project_group = title_from_cwd(&row.cwd);
-        crate::db::vault::resolve_env_for_project(&conn, &vault_key, user_id, &project_group)
-    };
-
+    let vault_key = crate::db::vault::derive_vault_key(&state.jwt_secret);
+    let project_group = title_from_cwd(&row.cwd);
     let handle = crate::bot_routing::effective_bot_handle(row);
-    let mut system_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
+    let base_prompt_extra = crate::db::bot_items::build_bot_system_prompt_extra(
         row.soul_md.as_deref(),
         row.memory_md.as_deref(),
         &row.cwd,
@@ -306,13 +334,19 @@ async fn dispatch_session_resume(
             None
         },
     );
-    if row.is_coordinator {
-        if let Some(ref sid) = row.space_id {
-            if let Ok(conn) = state.db.get() {
+    let uid = user_id.to_string();
+    let is_coordinator = row.is_coordinator;
+    let space_id = row.space_id.clone();
+    let (env_vars, system_prompt_extra) = db_blocking(state, move |conn| {
+        let env_vars =
+            crate::db::vault::resolve_env_for_project(conn, &vault_key, &uid, &project_group);
+        let mut system_prompt_extra = base_prompt_extra;
+        if is_coordinator {
+            if let Some(ref sid) = space_id {
                 if let Ok(entries) =
-                    crate::db::space_coordinator::list_space_bot_directory(&conn, user_id, sid)
+                    crate::db::space_coordinator::list_space_bot_directory(conn, &uid, sid)
                 {
-                    let space_name = crate::db::spaces::get_space(&conn, user_id, sid)
+                    let space_name = crate::db::spaces::get_space(conn, &uid, sid)
                         .ok()
                         .flatten()
                         .map(|s| s.name)
@@ -322,8 +356,8 @@ async fn dispatch_session_resume(
                         &entries,
                     );
                     let live_ctx = crate::db::space_coordinator::build_space_live_context_block(
-                        &conn,
-                        user_id,
+                        conn,
+                        &uid,
                         sid,
                         &space_name,
                     );
@@ -339,7 +373,9 @@ async fn dispatch_session_resume(
                 }
             }
         }
-    }
+        Ok((env_vars, system_prompt_extra))
+    })
+    .await?;
 
     state
         .manager
@@ -360,12 +396,18 @@ async fn dispatch_session_resume(
         .await
         .map_err(|e| (StatusCode::CONFLICT, e))?;
 
-    let conn = state.db.get().map_err(db_error)?;
-    agent_sessions::set_status(&conn, &row.id, AgentSessionStatus::Starting).map_err(db_error)?;
-    if let Ok(Some(updated)) = agent_sessions::find_session(&conn, &row.id) {
-        state
-            .manager
-            .publish_agent_session_updated(user_id, row_to_info(&updated));
+    let row_id = row.id.clone();
+    let updated_info = db_blocking(state, move |conn| {
+        agent_sessions::set_status(conn, &row_id, AgentSessionStatus::Starting)
+            .map_err(db_error)?;
+        Ok(agent_sessions::find_session(conn, &row_id)
+            .ok()
+            .flatten()
+            .map(|updated| row_to_info(&updated)))
+    })
+    .await?;
+    if let Some(info) = updated_info {
+        state.manager.publish_agent_session_updated(user_id, info);
     }
     Ok(())
 }
@@ -376,7 +418,7 @@ async fn prompt_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Json(req): Json<PromptRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
     ensure_control(
         &state,
         &auth_user.user_id,
@@ -406,7 +448,7 @@ async fn answer_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Json(req): Json<AnswerRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
     ensure_control(
         &state,
         &auth_user.user_id,
@@ -441,7 +483,7 @@ async fn set_agent_session_model(
     Path((machine_id, session_id)): Path<(String, String)>,
     Json(req): Json<SetModelRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
     ensure_control(
         &state,
         &auth_user.user_id,
@@ -471,7 +513,7 @@ async fn cancel_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
     ensure_control(
         &state,
         &auth_user.user_id,
@@ -495,7 +537,7 @@ async fn resume_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<AgentSessionInfo>, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
+    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
     ensure_control(
         &state,
         &auth_user.user_id,
@@ -511,11 +553,13 @@ async fn resume_agent_session(
 
     dispatch_session_resume(&state, &auth_user.user_id, &machine_id, &row).await?;
 
-    let conn = state.db.get().map_err(db_error)?;
-    let row = agent_sessions::find_session(&conn, &session_id)
-        .map_err(db_error)?
-        .expect("the session row exists");
-    let info = row_to_info(&row);
+    let info = db_blocking(&state, move |conn| {
+        let row = agent_sessions::find_session(conn, &session_id)
+            .map_err(db_error)?
+            .expect("the session row exists");
+        Ok(row_to_info(&row))
+    })
+    .await?;
     state
         .manager
         .publish_agent_session_updated(&auth_user.user_id, info.clone());
@@ -528,7 +572,7 @@ async fn delete_agent_session(
     Path((machine_id, session_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
+    load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id).await?;
     ensure_control(
         &state,
         &auth_user.user_id,
@@ -547,8 +591,11 @@ async fn delete_agent_session(
         )
         .await;
 
-    let conn = state.db.get().map_err(db_error)?;
-    agent_sessions::delete_session(&conn, &session_id).map_err(db_error)?;
+    let sid = session_id.clone();
+    db_blocking(&state, move |conn| {
+        agent_sessions::delete_session(conn, &sid).map_err(db_error)
+    })
+    .await?;
     state
         .manager
         .publish_agent_session_destroyed(&auth_user.user_id, &session_id);
@@ -562,14 +609,15 @@ async fn get_agent_session_events(
     Path((machine_id, session_id)): Path<(String, String)>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Json<AgentEventsPage>, (StatusCode, String)> {
-    let row = load_owned_session(&state, &auth_user.user_id, &machine_id, &session_id)?;
     let limit = query
         .limit
         .unwrap_or(EVENTS_DEFAULT_LIMIT)
         .clamp(1, EVENTS_MAX_LIMIT);
-    let conn = state.db.get().map_err(db_error)?;
-    let events =
-        agent_sessions::events_page(&conn, &session_id, query.from_seq.unwrap_or(0), limit)
+    let from_seq = query.from_seq.unwrap_or(0);
+    let uid = auth_user.user_id;
+    let page = db_blocking(&state, move |conn| {
+        let row = load_owned_session_conn(conn, &uid, &machine_id, &session_id)?;
+        let events = agent_sessions::events_page(conn, &session_id, from_seq, limit)
             .map_err(db_error)?
             .into_iter()
             .map(|(seq, event_json)| AgentEventEntry {
@@ -579,10 +627,13 @@ async fn get_agent_session_events(
                 event: serde_json::from_str(&event_json).unwrap_or(serde_json::Value::Null),
             })
             .collect();
-    Ok(Json(AgentEventsPage {
-        events,
-        last_seq: row.last_event_seq.max(0) as u64,
-    }))
+        Ok(AgentEventsPage {
+            events,
+            last_seq: row.last_event_seq.max(0) as u64,
+        })
+    })
+    .await?;
+    Ok(Json(page))
 }
 
 async fn mark_agent_session_seen(
@@ -591,14 +642,16 @@ async fn mark_agent_session_seen(
     Path(session_id): Path<String>,
     Json(req): Json<SeenRequest>,
 ) -> Result<Json<SeenResponse>, (StatusCode, String)> {
-    let conn = state.db.get().map_err(db_error)?;
-    agent_sessions::find_session(&conn, &session_id)
-        .map_err(db_error)?
-        .filter(|row| row.user_id == auth_user.user_id)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))?;
-    let last_seen_seq =
-        agent_sessions::upsert_seen(&conn, &auth_user.user_id, &session_id, req.last_seen_seq)
-            .map_err(db_error)?;
+    let uid = auth_user.user_id.clone();
+    let sid = session_id.clone();
+    let last_seen_seq = db_blocking(&state, move |conn| {
+        agent_sessions::find_session(conn, &sid)
+            .map_err(db_error)?
+            .filter(|row| row.user_id == uid)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Agent session not found".to_string()))?;
+        agent_sessions::upsert_seen(conn, &uid, &sid, req.last_seen_seq).map_err(db_error)
+    })
+    .await?;
     state
         .manager
         .publish_agent_session_seen(&auth_user.user_id, &session_id, last_seen_seq);
@@ -611,20 +664,25 @@ async fn update_machine(
     Path(machine_id): Path<String>,
     Json(req): Json<UpdateMachineRequest>,
 ) -> Result<Json<MachineInfo>, (StatusCode, String)> {
-    let conn = state.db.get().map_err(db_error)?;
-    let machine = crate::db::machines::find_machine_by_id(&conn, &machine_id)
-        .map_err(db_error)?
-        .filter(|machine| machine.user_id == auth_user.user_id)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "Machine not found".to_string()))?;
-    ensure_control(
+    let control_check = ensure_control(
         &state,
         &auth_user.user_id,
         &machine_id,
         req.device_id.as_deref(),
-    )?;
-
-    crate::db::machines::set_machine_production(&conn, &machine_id, req.production)
-        .map_err(db_error)?;
+    );
+    let uid = auth_user.user_id;
+    let mid = machine_id.clone();
+    let production = req.production;
+    let machine = db_blocking(&state, move |conn| {
+        let machine = crate::db::machines::find_machine_by_id(conn, &mid)
+            .map_err(db_error)?
+            .filter(|machine| machine.user_id == uid)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Machine not found".to_string()))?;
+        control_check?;
+        crate::db::machines::set_machine_production(conn, &mid, production).map_err(db_error)?;
+        Ok(machine)
+    })
+    .await?;
     state
         .manager
         .set_machine_production(&machine_id, req.production)
@@ -668,9 +726,13 @@ async fn list_agent_sessions(
     State(state): State<AppState>,
     auth_user: AuthUser,
 ) -> Result<Json<Vec<AgentSessionInfo>>, (StatusCode, String)> {
-    let conn = state.db.get().map_err(db_error)?;
-    let rows = agent_sessions::find_sessions_by_user(&conn, &auth_user.user_id).map_err(db_error)?;
-    Ok(Json(rows.iter().map(row_to_info).collect()))
+    let uid = auth_user.user_id;
+    let infos = db_blocking(&state, move |conn| {
+        let rows = agent_sessions::find_sessions_by_user(conn, &uid).map_err(db_error)?;
+        Ok(rows.iter().map(row_to_info).collect())
+    })
+    .await?;
+    Ok(Json(infos))
 }
 
 pub fn router() -> Router<AppState> {

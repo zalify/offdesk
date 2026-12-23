@@ -46,6 +46,44 @@ fn db_err(e: impl std::fmt::Display) -> ApiErr {
     err(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
 }
 
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ApiErr> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(db_err)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
+}
+
+enum OwnedSpaceScope {
+    All,
+    Unscoped,
+    Space(String),
+}
+
+impl OwnedSpaceScope {
+    fn from_scope(scope: SpaceScope<'_>) -> Self {
+        match scope {
+            SpaceScope::All => Self::All,
+            SpaceScope::Unscoped => Self::Unscoped,
+            SpaceScope::Space(id) => Self::Space(id.to_string()),
+        }
+    }
+
+    fn as_scope(&self) -> SpaceScope<'_> {
+        match self {
+            Self::All => SpaceScope::All,
+            Self::Unscoped => SpaceScope::Unscoped,
+            Self::Space(id) => SpaceScope::Space(id.as_str()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ListOrchestrationsQuery {
     status: Option<String>,
@@ -175,22 +213,24 @@ pub(crate) async fn collect_needs_you_scoped(
     scope: SpaceScope<'_>,
     stale_days: i64,
 ) -> Result<Vec<NeedsYouItem>, ApiErr> {
-    let mut items: Vec<NeedsYouItem> = Vec::new();
-    let mut covered_terminal_ids: HashSet<String> = HashSet::new();
+    let owned_scope = OwnedSpaceScope::from_scope(scope);
+    let uid = user_id.to_string();
 
     // 1. Open agent_run_requests + 4. Unresolved human orchestration mail
     //    + 5. Bot asks and ledger items
-    {
-        let conn = state.db.get().map_err(db_err)?;
-        scope.verify(&conn, user_id).map_err(crate::routes::terminal_bots::bot_err)?;
+    let (mut items, covered_terminal_ids) = db_blocking(state, move |conn| {
+        let scope = owned_scope.as_scope();
+        let mut items: Vec<NeedsYouItem> = Vec::new();
+        let mut covered_terminal_ids: HashSet<String> = HashSet::new();
+        scope.verify(conn, &uid).map_err(crate::routes::terminal_bots::bot_err)?;
         let terminal_space = |terminal_id: Option<&str>| -> Option<String> {
             terminal_id.and_then(|t| {
-                db::spaces::resolve_space_id_for_terminal(&conn, user_id, t).ok().flatten()
+                db::spaces::resolve_space_id_for_terminal(conn, &uid, t).ok().flatten()
             })
         };
         let orchestration_space = |orchestration_id: Option<&str>| -> Option<String> {
             orchestration_id.and_then(|o| {
-                db::orchestrations::get_orchestration(&conn, user_id, o)
+                db::orchestrations::get_orchestration(conn, &uid, o)
                     .ok()
                     .flatten()
                     .and_then(|o| o.space_id)
@@ -198,16 +238,16 @@ pub(crate) async fn collect_needs_you_scoped(
         };
 
         let active_runs =
-            db::agent_runs::list_for_user(&conn, user_id, i64::MAX, None, 200).map_err(db_err)?;
+            db::agent_runs::list_for_user(conn, &uid, i64::MAX, None, 200).map_err(db_err)?;
         for row in active_runs {
-            if let Some(req) = db::agent_runs::open_request(&conn, &row.id).map_err(db_err)? {
+            if let Some(req) = db::agent_runs::open_request(conn, &row.id).map_err(db_err)? {
                 if req.answer_sent_at_ms.is_some() {
                     continue;
                 }
                 if let Some(tid) = row.terminal_id.as_ref() {
                     covered_terminal_ids.insert(tid.clone());
                 }
-                let info = db::agent_runs::to_info(&conn, &row).map_err(db_err)?;
+                let info = db::agent_runs::to_info(conn, &row).map_err(db_err)?;
                 let space_id = terminal_space(info.terminal_id.as_deref())
                     .or_else(|| orchestration_space(info.orchestration_id.as_deref()));
                 if !in_scope(scope, space_id.as_deref()) {
@@ -247,10 +287,10 @@ pub(crate) async fn collect_needs_you_scoped(
         // `bot_question:` ids stays for older clients.
 
         let open_mail =
-            db::orchestrations::list_unresolved_human_mail(&conn, user_id).map_err(db_err)?;
+            db::orchestrations::list_unresolved_human_mail(conn, &uid).map_err(db_err)?;
         for m in open_mail {
             let (machine_id, terminal_id, agent, cwd) = match m.from_run_id.as_deref() {
-                Some(rid) => db::agent_runs::find_for_user(&conn, rid, user_id)
+                Some(rid) => db::agent_runs::find_for_user(conn, rid, &uid)
                     .ok()
                     .flatten()
                     .map(|r| {
@@ -302,10 +342,10 @@ pub(crate) async fn collect_needs_you_scoped(
         let mut bot_of = |bot_id: &str| {
             bot_cache
                 .entry(bot_id.to_string())
-                .or_insert_with(|| terminal_bots::get_bot(&conn, user_id, bot_id).ok().flatten())
+                .or_insert_with(|| terminal_bots::get_bot(conn, &uid, bot_id).ok().flatten())
                 .clone()
         };
-        let open_asks = bot_asks::list_asks(&conn, user_id, scope, Some("open"), 500)
+        let open_asks = bot_asks::list_asks(conn, &uid, scope, Some("open"), 500)
             .map_err(crate::routes::terminal_bots::bot_err)?;
         for ask in open_asks {
             let machine_id = bot_of(&ask.bot_id).map(|b| b.machine_id);
@@ -329,7 +369,7 @@ pub(crate) async fn collect_needs_you_scoped(
                 ..Default::default()
             });
         }
-        let stuck = bot_asks::list_stuck_deliveries(&conn, user_id, scope)
+        let stuck = bot_asks::list_stuck_deliveries(conn, &uid, scope)
             .map_err(crate::routes::terminal_bots::bot_err)?;
         for ask in stuck {
             let machine_id = bot_of(&ask.bot_id).map(|b| b.machine_id);
@@ -357,7 +397,7 @@ pub(crate) async fn collect_needs_you_scoped(
             offdesk_protocol::AgentQuestionOption { id: "confirm".into(), label: "确认".into(), detail: None },
             offdesk_protocol::AgentQuestionOption { id: "reject".into(), label: "不要".into(), detail: None },
         ];
-        for rule in db::bot_dossier::list_proposed_rules(&conn, user_id, scope).map_err(db_err)? {
+        for rule in db::bot_dossier::list_proposed_rules(conn, &uid, scope).map_err(db_err)? {
             let Some(bot) = bot_of(&rule.bot_id) else { continue };
             items.push(NeedsYouItem {
                 id: format!("bot_rule:{}", rule.id),
@@ -376,7 +416,7 @@ pub(crate) async fn collect_needs_you_scoped(
                 ..Default::default()
             });
         }
-        for soul in db::bot_dossier::list_soul_proposals(&conn, user_id, scope).map_err(db_err)? {
+        for soul in db::bot_dossier::list_soul_proposals(conn, &uid, scope).map_err(db_err)? {
             let Some(bot) = bot_of(&soul.bot_id) else { continue };
             let mut options = decide.clone();
             options[0].id = "accept".into();
@@ -396,10 +436,10 @@ pub(crate) async fn collect_needs_you_scoped(
                 ..Default::default()
             });
         }
-        let asked_items = bot_asks::open_ask_item_ids(&conn, user_id).map_err(db_err)?;
+        let asked_items = bot_asks::open_ask_item_ids(conn, &uid).map_err(db_err)?;
         let ledger = bot_work_items::list_items(
-            &conn,
-            user_id,
+            conn,
+            &uid,
             &ItemFilter { scope, ..Default::default() },
             now,
             stale_days,
@@ -433,50 +473,60 @@ pub(crate) async fn collect_needs_you_scoped(
                 ..Default::default()
             });
         }
-    }
+        Ok((items, covered_terminal_ids))
+    })
+    .await?;
 
     // 2. Live terminals requesting confirmation (skip those already covered by an open run request)
     let terminals = state.manager.list_terminals_for_user(user_id, None).await;
-    let conn = state.db.get().map_err(db_err)?;
-    for t in terminals {
-        if !t.reachable
-            || t.attention != Some(TerminalAttention::Confirmation)
-            || covered_terminal_ids.contains(&t.id)
-        {
-            continue;
+    let owned_scope = OwnedSpaceScope::from_scope(scope);
+    let uid = user_id.to_string();
+    let confirmation_items = db_blocking(state, move |conn| {
+        let scope = owned_scope.as_scope();
+        let mut out = Vec::new();
+        for t in terminals {
+            if !t.reachable
+                || t.attention != Some(TerminalAttention::Confirmation)
+                || covered_terminal_ids.contains(&t.id)
+            {
+                continue;
+            }
+            let space_id = db::spaces::resolve_space_id_for_terminal(conn, &uid, &t.id)
+                .ok()
+                .flatten();
+            if !in_scope(scope, space_id.as_deref()) {
+                continue;
+            }
+            let title = t
+                .custom_title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&t.title)
+                .to_string();
+            out.push(NeedsYouItem {
+                id: format!("terminal_confirmation:{}", t.id),
+                kind: NeedsYouKind::TerminalConfirmation,
+                title,
+                prompt: Some("Confirmation requested in terminal".to_string()),
+                options: Vec::new(),
+                machine_id: Some(t.machine_id),
+                terminal_id: Some(t.id),
+                run_id: None,
+                request_id: None,
+                bot_session_id: None,
+                orchestration_id: None,
+                mail_id: None,
+                agent: None,
+                cwd: Some(t.cwd),
+                waiting_since_ms: t.last_activity_ms.unwrap_or_else(db::now_ms),
+                space_id,
+                ..Default::default()
+            });
         }
-        let space_id = db::spaces::resolve_space_id_for_terminal(&conn, user_id, &t.id)
-            .ok()
-            .flatten();
-        if !in_scope(scope, space_id.as_deref()) {
-            continue;
-        }
-        let title = t
-            .custom_title
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&t.title)
-            .to_string();
-        items.push(NeedsYouItem {
-            id: format!("terminal_confirmation:{}", t.id),
-            kind: NeedsYouKind::TerminalConfirmation,
-            title,
-            prompt: Some("Confirmation requested in terminal".to_string()),
-            options: Vec::new(),
-            machine_id: Some(t.machine_id),
-            terminal_id: Some(t.id),
-            run_id: None,
-            request_id: None,
-            bot_session_id: None,
-            orchestration_id: None,
-            mail_id: None,
-            agent: None,
-            cwd: Some(t.cwd),
-            waiting_since_ms: t.last_activity_ms.unwrap_or_else(db::now_ms),
-            space_id,
-            ..Default::default()
-        });
-    }
+        Ok(out)
+    })
+    .await?;
+    items.extend(confirmation_items);
 
     // Oldest waiting first so nothing starves.
     items.sort_by_key(|item| item.waiting_since_ms);
@@ -511,10 +561,11 @@ async fn reply_needs_you(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| err(StatusCode::BAD_REQUEST, "ask_id is required"))?;
             // Owner only: a request from a terminal is never the owner
-            let actor = {
-                let conn = state.db.get().map_err(db_err)?;
-                crate::routes::terminal_bots::actor_from_headers(&conn, &auth_user.user_id, &headers)?
-            };
+            let uid = auth_user.user_id.clone();
+            let actor = db_blocking(&state, move |conn| {
+                crate::routes::terminal_bots::actor_from_headers(conn, &uid, &headers)
+            })
+            .await?;
             let input = AnswerInput { option_id: req.option_id.as_deref(), text: req.text.as_deref() };
             let ask = crate::routes::bot_asks::close_as_owner(
                 &state,
@@ -530,47 +581,62 @@ async fn reply_needs_you(
         }
         NeedsYouKind::BotRule | NeedsYouKind::BotSoul => {
             let is_rule = req.kind == NeedsYouKind::BotRule;
-            let bot_id = req.bot_id.as_deref().filter(|s| !s.is_empty());
-            let conn = state.db.get().map_err(db_err)?;
-            // Owner only: a request from a terminal is never the owner
-            let actor = crate::routes::terminal_bots::actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-            let option = req.option_id.as_deref().unwrap_or("");
-            let yes = matches!(option, "confirm" | "accept");
-            if !yes && option != "reject" {
-                return Err(err(StatusCode::BAD_REQUEST, "option_id must be confirm/accept or reject"));
-            }
-            let user = &auth_user.user_id;
-            let bot_err = crate::routes::terminal_bots::bot_err;
-            if is_rule {
-                let rule_id = req
-                    .rule_id
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "rule_id is required"))?;
-                // The rule names its Bot; `bot_id` is optional but must agree when given.
-                let rule_bot: String = conn
-                    .query_row("SELECT bot_id FROM bot_rules WHERE id = ?1 AND user_id = ?2", rusqlite::params![rule_id, user], |r| r.get(0))
-                    .map_err(|_| err(StatusCode::NOT_FOUND, "rule not found"))?;
-                if bot_id.is_some_and(|b| b != rule_bot) {
-                    return Err(err(StatusCode::BAD_REQUEST, "bot_id does not match the rule"));
+            let uid = auth_user.user_id;
+            let body = db_blocking(&state, move |conn| {
+                let bot_id = req.bot_id.as_deref().filter(|s| !s.is_empty());
+                // Owner only: a request from a terminal is never the owner
+                let actor =
+                    crate::routes::terminal_bots::actor_from_headers(conn, &uid, &headers)?;
+                let option = req.option_id.as_deref().unwrap_or("");
+                let yes = matches!(option, "confirm" | "accept");
+                if !yes && option != "reject" {
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        "option_id must be confirm/accept or reject",
+                    ));
                 }
-                let rule = if yes {
-                    db::bot_dossier::confirm_rule(&conn, user, &actor, &rule_bot, rule_id)
+                let bot_err = crate::routes::terminal_bots::bot_err;
+                if is_rule {
+                    let rule_id = req
+                        .rule_id
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "rule_id is required"))?;
+                    // The rule names its Bot; `bot_id` is optional but must agree when given.
+                    let rule_bot: String = conn
+                        .query_row(
+                            "SELECT bot_id FROM bot_rules WHERE id = ?1 AND user_id = ?2",
+                            rusqlite::params![rule_id, &uid],
+                            |r| r.get(0),
+                        )
+                        .map_err(|_| err(StatusCode::NOT_FOUND, "rule not found"))?;
+                    if bot_id.is_some_and(|b| b != rule_bot) {
+                        return Err(err(
+                            StatusCode::BAD_REQUEST,
+                            "bot_id does not match the rule",
+                        ));
+                    }
+                    let rule = if yes {
+                        db::bot_dossier::confirm_rule(conn, &uid, &actor, &rule_bot, rule_id)
+                    } else {
+                        db::bot_dossier::reject_rule(conn, &uid, &actor, &rule_bot, rule_id)
+                    }
+                    .map_err(bot_err)?;
+                    Ok(serde_json::json!({ "ok": true, "rule": rule }))
                 } else {
-                    db::bot_dossier::reject_rule(&conn, user, &actor, &rule_bot, rule_id)
+                    let bot_id =
+                        bot_id.ok_or_else(|| err(StatusCode::BAD_REQUEST, "bot_id is required"))?;
+                    let soul = if yes {
+                        db::bot_dossier::accept_soul(conn, &uid, &actor, bot_id)
+                    } else {
+                        db::bot_dossier::reject_soul(conn, &uid, &actor, bot_id)
+                    }
+                    .map_err(bot_err)?;
+                    Ok(serde_json::json!({ "ok": true, "soul": soul }))
                 }
-                .map_err(bot_err)?;
-                Ok(Json(serde_json::json!({ "ok": true, "rule": rule })))
-            } else {
-                let bot_id = bot_id.ok_or_else(|| err(StatusCode::BAD_REQUEST, "bot_id is required"))?;
-                let soul = if yes {
-                    db::bot_dossier::accept_soul(&conn, user, &actor, bot_id)
-                } else {
-                    db::bot_dossier::reject_soul(&conn, user, &actor, bot_id)
-                }
-                .map_err(bot_err)?;
-                Ok(Json(serde_json::json!({ "ok": true, "soul": soul })))
-            }
+            })
+            .await?;
+            Ok(Json(body))
         }
         NeedsYouKind::BotItem => Err(err(
             StatusCode::BAD_REQUEST,
@@ -651,25 +717,26 @@ async fn reply_needs_you(
                 .mail_id
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "mail_id is required"))?;
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "mail_id is required"))?
+                .to_string();
             let reply_text = req
                 .text
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text is required"))?;
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text is required"))?
+                .to_string();
 
-            let reply_row = {
-                let conn = state.db.get().map_err(db_err)?;
-                let orig = db::orchestrations::get_mail(&conn, &auth_user.user_id, mail_id)
+            let uid = auth_user.user_id;
+            let reply_row = db_blocking(&state, move |conn| {
+                let orig = db::orchestrations::get_mail(conn, &uid, &mail_id)
                     .map_err(db_err)?
                     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Mail not found"))?;
-                db::orchestrations::resolve_mail(&conn, &auth_user.user_id, &orig.id)
-                    .map_err(db_err)?;
-                let reply_row = db::orchestrations::post_mail(
-                    &conn,
+                db::orchestrations::resolve_mail(conn, &uid, &orig.id).map_err(db_err)?;
+                db::orchestrations::post_mail(
+                    conn,
                     NewOrchestrationMail {
-                        user_id: &auth_user.user_id,
+                        user_id: &uid,
                         orchestration_id: &orig.orchestration_id,
                         thread_id: Some(&orig.thread_id),
                         kind: OrchestrationMailKind::Reply,
@@ -677,12 +744,12 @@ async fn reply_needs_you(
                         from_label: "human",
                         to_run_id: orig.from_run_id.as_deref(),
                         to_label: Some(&orig.from_label),
-                        body: reply_text,
+                        body: &reply_text,
                     },
                 )
-                .map_err(db_err)?;
-                reply_row
-            };
+                .map_err(db_err)
+            })
+            .await?;
 
             Ok(Json(serde_json::json!({
                 "ok": true,
@@ -694,32 +761,32 @@ async fn reply_needs_you(
                 .bot_session_id
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "bot_session_id is required"))?;
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "bot_session_id is required"))?
+                .to_string();
             let text = req
                 .text
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text is required"))?;
-            let machine_id = {
-                let conn = state.db.get().map_err(db_err)?;
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text is required"))?
+                .to_string();
+            let uid = auth_user.user_id;
+            let sid = session_id.clone();
+            let machine_id = db_blocking(&state, move |conn| {
                 let sessions =
-                    db::agent_sessions::find_sessions_by_user(&conn, &auth_user.user_id)
-                        .map_err(db_err)?;
+                    db::agent_sessions::find_sessions_by_user(conn, &uid).map_err(db_err)?;
                 sessions
                     .into_iter()
-                    .find(|s| s.id == session_id)
+                    .find(|s| s.id == sid)
                     .map(|s| s.machine_id)
-                    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Bot session not found"))?
-            };
+                    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Bot session not found"))
+            })
+            .await?;
             state
                 .manager
                 .send_to_machine(
                     &machine_id,
-                    HubToMachine::AgentSessionPrompt {
-                        session_id: session_id.to_string(),
-                        text: text.to_string(),
-                    },
+                    HubToMachine::AgentSessionPrompt { session_id, text },
                 )
                 .await
                 .map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE, "Machine is offline"))?;
@@ -735,10 +802,11 @@ async fn list_orchestrations(
     Query(query): Query<ListOrchestrationsQuery>,
 ) -> Result<Json<Vec<OrchestrationInfo>>, ApiErr> {
     let status = query.status.as_deref().map(OrchestrationStatus::from_name);
-    let conn = state.db.get().map_err(db_err)?;
-    let rows =
-        db::orchestrations::list_orchestrations(&conn, &auth_user.user_id, status, query.limit)
-            .map_err(db_err)?;
+    let uid = auth_user.user_id;
+    let rows = db_blocking(&state, move |conn| {
+        db::orchestrations::list_orchestrations(conn, &uid, status, query.limit).map_err(db_err)
+    })
+    .await?;
     Ok(Json(rows))
 }
 
@@ -750,17 +818,20 @@ async fn create_orchestration(
     if req.title.trim().is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "title must not be empty"));
     }
-    let conn = state.db.get().map_err(db_err)?;
-    let info = db::orchestrations::create_orchestration_with_spec(
-        &conn,
-        &auth_user.user_id,
-        &req.title,
-        req.root_run_id.as_deref(),
-        req.space_id.as_deref(),
-        req.phase.unwrap_or_default(),
-        req.spec.as_ref(),
-    )
-    .map_err(db_err)?;
+    let uid = auth_user.user_id;
+    let info = db_blocking(&state, move |conn| {
+        db::orchestrations::create_orchestration_with_spec(
+            conn,
+            &uid,
+            &req.title,
+            req.root_run_id.as_deref(),
+            req.space_id.as_deref(),
+            req.phase.unwrap_or_default(),
+            req.spec.as_ref(),
+        )
+        .map_err(db_err)
+    })
+    .await?;
     Ok(Json(info))
 }
 
@@ -770,16 +841,13 @@ async fn update_orchestration_spec(
     Path(id): Path<String>,
     Json(req): Json<UpdateSpecRequest>,
 ) -> Result<Json<OrchestrationInfo>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let updated = db::orchestrations::update_spec(
-        &conn,
-        &auth_user.user_id,
-        &id,
-        &req.spec,
-        req.phase,
-    )
-    .map_err(db_err)?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
+    let uid = auth_user.user_id;
+    let updated = db_blocking(&state, move |conn| {
+        db::orchestrations::update_spec(conn, &uid, &id, &req.spec, req.phase)
+            .map_err(db_err)?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))
+    })
+    .await?;
     Ok(Json(updated))
 }
 
@@ -788,27 +856,25 @@ async fn confirm_orchestration(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<OrchestrationInfo>, ApiErr> {
-    let (confirmed, mail_row) = {
-        let conn = state.db.get().map_err(db_err)?;
+    let uid = auth_user.user_id;
+    let (confirmed, mail_row) = db_blocking(&state, move |conn| {
         let confirmed =
-            db::orchestrations::confirm_orchestration(&conn, &auth_user.user_id, &id).map_err(
-                |e| match e {
-                    ConfirmError::NotFound => err(StatusCode::NOT_FOUND, "Orchestration not found"),
-                    ConfirmError::InvalidPhase(phase) => err(
-                        StatusCode::CONFLICT,
-                        format!(
-                            "Orchestration in phase '{}' cannot be confirmed (expected aligning or review)",
-                            phase.as_str()
-                        ),
+            db::orchestrations::confirm_orchestration(conn, &uid, &id).map_err(|e| match e {
+                ConfirmError::NotFound => err(StatusCode::NOT_FOUND, "Orchestration not found"),
+                ConfirmError::InvalidPhase(phase) => err(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Orchestration in phase '{}' cannot be confirmed (expected aligning or review)",
+                        phase.as_str()
                     ),
-                    ConfirmError::Db(db_e) => db_err(db_e),
-                },
-            )?;
+                ),
+                ConfirmError::Db(db_e) => db_err(db_e),
+            })?;
 
         let mail_row = db::orchestrations::post_mail(
-            &conn,
+            conn,
             NewOrchestrationMail {
-                user_id: &auth_user.user_id,
+                user_id: &uid,
                 orchestration_id: &confirmed.id,
                 thread_id: None,
                 kind: OrchestrationMailKind::Handoff,
@@ -821,8 +887,9 @@ async fn confirm_orchestration(
         )
         .map_err(db_err)?;
 
-        (confirmed, mail_row)
-    };
+        Ok((confirmed, mail_row))
+    })
+    .await?;
 
     wake_recipient(&state, mail_row).await;
 
@@ -834,28 +901,25 @@ async fn get_orchestration(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<OrchestrationDetail>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let orch = db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &id)
-        .map_err(db_err)?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
-    let runs =
-        db::orchestrations::list_runs_for_orchestration(&conn, &auth_user.user_id, &orch.id)
-            .map_err(db_err)?;
-    let mail = db::orchestrations::list_mail(
-        &conn,
-        &auth_user.user_id,
-        &orch.id,
-        None,
-        None,
-        false,
-        200,
-    )
-    .map_err(db_err)?;
-    Ok(Json(OrchestrationDetail {
-        orchestration: orch,
-        runs,
-        mail,
-    }))
+    let uid = auth_user.user_id;
+    let detail = db_blocking(&state, move |conn| {
+        let orch = db::orchestrations::get_orchestration(conn, &uid, &id)
+            .map_err(db_err)?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
+        let runs =
+            db::orchestrations::list_runs_for_orchestration(conn, &uid, &orch.id)
+                .map_err(db_err)?;
+        let mail =
+            db::orchestrations::list_mail(conn, &uid, &orch.id, None, None, false, 200)
+                .map_err(db_err)?;
+        Ok(OrchestrationDetail {
+            orchestration: orch,
+            runs,
+            mail,
+        })
+    })
+    .await?;
+    Ok(Json(detail))
 }
 
 async fn spawn_child_run(
@@ -864,12 +928,13 @@ async fn spawn_child_run(
     Path(id): Path<String>,
     Json(req): Json<SpawnChildRunRequest>,
 ) -> Result<Json<StartedAgentRun>, ApiErr> {
-    let orch = {
-        let conn = state.db.get().map_err(db_err)?;
-        db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &id)
+    let uid = auth_user.user_id.clone();
+    let orch = db_blocking(&state, move |conn| {
+        db::orchestrations::get_orchestration(conn, &uid, &id)
             .map_err(db_err)?
-            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?
-    };
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))
+    })
+    .await?;
 
     let parent_run_id = req.parent_run_id.clone().or_else(|| orch.root_run_id.clone());
     let prompt = match (req.worktree_mode, req.prompt) {
@@ -909,20 +974,28 @@ async fn spawn_child_run(
         .await
         .map_err(|(status, msg)| err(status, msg))?;
 
-    {
-        let conn = state.db.get().map_err(db_err)?;
+    let uid = auth_user.user_id;
+    let run_id = started.run.id.clone();
+    let orch_id = orch.id;
+    let role = req.role;
+    if let Some(updated_run) = db_blocking(&state, move |conn| {
         db::orchestrations::link_run_to_orchestration(
-            &conn,
-            &auth_user.user_id,
-            &started.run.id,
-            &orch.id,
+            conn,
+            &uid,
+            &run_id,
+            &orch_id,
             parent_run_id.as_deref(),
-            req.role.as_deref(),
+            role.as_deref(),
         )
         .map_err(db_err)?;
-        if let Some(row) = db::agent_runs::find(&conn, &started.run.id).map_err(db_err)? {
-            started.run = db::agent_runs::to_info(&conn, &row).map_err(db_err)?;
+        match db::agent_runs::find(conn, &run_id).map_err(db_err)? {
+            Some(row) => Ok(Some(db::agent_runs::to_info(conn, &row).map_err(db_err)?)),
+            None => Ok(None),
         }
+    })
+    .await?
+    {
+        started.run = updated_run;
     }
 
     Ok(Json(started))
@@ -933,31 +1006,32 @@ async fn cancel_orchestration(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<OrchestrationInfo>, ApiErr> {
-    let (orch, active_terminals) = {
-        let conn = state.db.get().map_err(db_err)?;
-        let orch = db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &id)
+    let uid = auth_user.user_id;
+    let (orch, active_terminals) = db_blocking(&state, move |conn| {
+        let orch = db::orchestrations::get_orchestration(conn, &uid, &id)
             .map_err(db_err)?
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
         db::orchestrations::update_orchestration_status(
-            &conn,
-            &auth_user.user_id,
+            conn,
+            &uid,
             &orch.id,
             OrchestrationStatus::Cancelled,
         )
         .map_err(db_err)?;
         let runs =
-            db::orchestrations::list_runs_for_orchestration(&conn, &auth_user.user_id, &orch.id)
+            db::orchestrations::list_runs_for_orchestration(conn, &uid, &orch.id)
                 .map_err(db_err)?;
         let active: Vec<(String, String)> = runs
             .into_iter()
             .filter(|r| r.ended_at_ms.is_none())
             .filter_map(|r| r.terminal_id.map(|tid| (r.machine_id, tid)))
             .collect();
-        let updated = db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &orch.id)
+        let updated = db::orchestrations::get_orchestration(conn, &uid, &orch.id)
             .map_err(db_err)?
             .unwrap_or(orch);
-        (updated, active)
-    };
+        Ok((updated, active))
+    })
+    .await?;
 
     for (machine_id, terminal_id) in active_terminals {
         let _ = state
@@ -981,20 +1055,23 @@ async fn list_mail(
     Path(id): Path<String>,
     Query(query): Query<ListMailQuery>,
 ) -> Result<Json<Vec<OrchestrationMailInfo>>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let orch = db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &id)
-        .map_err(db_err)?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
-    let rows = db::orchestrations::list_mail(
-        &conn,
-        &auth_user.user_id,
-        &orch.id,
-        query.to_run_id.as_deref(),
-        query.thread_id.as_deref(),
-        query.unresolved,
-        query.limit,
-    )
-    .map_err(db_err)?;
+    let uid = auth_user.user_id;
+    let rows = db_blocking(&state, move |conn| {
+        let orch = db::orchestrations::get_orchestration(conn, &uid, &id)
+            .map_err(db_err)?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
+        db::orchestrations::list_mail(
+            conn,
+            &uid,
+            &orch.id,
+            query.to_run_id.as_deref(),
+            query.thread_id.as_deref(),
+            query.unresolved,
+            query.limit,
+        )
+        .map_err(db_err)
+    })
+    .await?;
     Ok(Json(rows))
 }
 
@@ -1012,24 +1089,39 @@ async fn wake_recipient(
     let Some(to_run_id) = mail.to_run_id.clone() else {
         return mail;
     };
-    let terminal_id = state.db.get().ok().and_then(|conn| {
-        db::agent_runs::find(&conn, &to_run_id)
-            .ok()
-            .flatten()
-            .and_then(|run| run.terminal_id)
-    });
+    let terminal_id = {
+        let pool = state.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = pool.get().ok()?;
+            db::agent_runs::find(&conn, &to_run_id)
+                .ok()
+                .flatten()
+                .and_then(|run| run.terminal_id)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
     if let Some(terminal_id) = terminal_id {
         state
             .manager
             .deliver_orchestration_mail_for_terminal(&terminal_id)
             .await;
     }
-    let status = state.db.get().ok().and_then(|conn| {
-        db::orchestrations::mail_delivery_status(&conn, &mail.id)
-            .ok()
-            .flatten()
-            .and_then(|(status, _)| status)
-    });
+    let status = {
+        let pool = state.db.clone();
+        let mail_id = mail.id.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = pool.get().ok()?;
+            db::orchestrations::mail_delivery_status(&conn, &mail_id)
+                .ok()
+                .flatten()
+                .and_then(|(status, _)| status)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
     mail.wake_suppressed_reason = match status.as_deref() {
         None | Some("sent" | "delivered" | "sending") => None,
         // Not typed yet: queued, and typed once it's safe
@@ -1081,22 +1173,22 @@ async fn post_mail(
             .revive_reporting_run(&auth_user.user_id, from)
             .await;
     }
-    let mail = {
-        let conn = state.db.get().map_err(db_err)?;
-        let orch = db::orchestrations::get_orchestration(&conn, &auth_user.user_id, &id)
+    let uid = auth_user.user_id;
+    let mail = db_blocking(&state, move |conn| {
+        let orch = db::orchestrations::get_orchestration(conn, &uid, &id)
             .map_err(db_err)?
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "Orchestration not found"))?;
         let from_run_id = req.from_run_id.as_deref();
         let to_run_id = match req.to_run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(to) => Some(resolve_recipient(&conn, &auth_user.user_id, &orch, from_run_id, to)?),
+            Some(to) => Some(resolve_recipient(conn, &uid, &orch, from_run_id, to)?),
             // A worker's report goes to whoever spawned it, so it wakes them (unless it's
             // explicitly for the human: `--to human`)
             None if req.kind == OrchestrationMailKind::WorkerDone
                 && req.to_label.as_deref().map(str::trim) != Some("human") =>
             {
                 db::orchestrations::default_worker_done_recipient(
-                    &conn,
-                    &auth_user.user_id,
+                    conn,
+                    &uid,
                     &orch,
                     from_run_id,
                 )
@@ -1114,9 +1206,9 @@ async fn post_mail(
             (None, short) => short.clone(),
         };
         let mail = db::orchestrations::post_mail(
-            &conn,
+            conn,
             NewOrchestrationMail {
-                user_id: &auth_user.user_id,
+                user_id: &uid,
                 orchestration_id: &orch.id,
                 thread_id: req.thread_id.as_deref(),
                 kind: req.kind,
@@ -1133,8 +1225,8 @@ async fn post_mail(
         if req.kind == OrchestrationMailKind::Reply {
             if let Some(tid) = req.thread_id.as_deref() {
                 if let Ok(open_in_thread) = db::orchestrations::list_mail(
-                    &conn,
-                    &auth_user.user_id,
+                    conn,
+                    &uid,
                     &orch.id,
                     None,
                     Some(tid),
@@ -1143,18 +1235,15 @@ async fn post_mail(
                 ) {
                     for item in open_in_thread {
                         if item.id != mail.id && item.kind.needs_human_attention() {
-                            let _ = db::orchestrations::resolve_mail(
-                                &conn,
-                                &auth_user.user_id,
-                                &item.id,
-                            );
+                            let _ = db::orchestrations::resolve_mail(conn, &uid, &item.id);
                         }
                     }
                 }
             }
         }
-        mail
-    };
+        Ok(mail)
+    })
+    .await?;
 
     Ok(Json(wake_recipient(&state, mail).await))
 }

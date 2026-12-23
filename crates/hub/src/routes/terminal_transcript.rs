@@ -173,19 +173,26 @@ async fn get_terminal_session_view(
         }
     };
 
-    let (active_run, queued_prompts) = match state.db.get() {
-        Ok(conn) => {
-            let run = crate::db::agent_runs::latest_for_terminal(&conn, &terminal_id)
-                .ok()
-                .flatten()
-                .filter(|r| r.machine_id == machine_id)
-                .and_then(|r| crate::db::agent_runs::to_info(&conn, &r).ok());
-            let queued =
-                crate::db::prompt_queue::list_queued(&conn, &auth_user.user_id, &terminal_id)
-                    .unwrap_or_default();
-            (run, queued)
-        }
-        Err(_) => (None, Vec::new()),
+    let (active_run, queued_prompts) = {
+        let pool = state.db.clone();
+        let tid = terminal_id.clone();
+        let mid = machine_id.clone();
+        let uid = auth_user.user_id.clone();
+        tokio::task::spawn_blocking(move || match pool.get() {
+            Ok(conn) => {
+                let run = crate::db::agent_runs::latest_for_terminal(&conn, &tid)
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.machine_id == mid)
+                    .and_then(|r| crate::db::agent_runs::to_info(&conn, &r).ok());
+                let queued =
+                    crate::db::prompt_queue::list_queued(&conn, &uid, &tid).unwrap_or_default();
+                (run, queued)
+            }
+            Err(_) => (None, Vec::new()),
+        })
+        .await
+        .unwrap_or_else(|_| (None, Vec::new()))
     };
 
     let activity = derive_session_activity(active_run.as_ref(), &conversation.messages);
