@@ -85,7 +85,7 @@ describe("PrecisionLiveChatHeader icon buttons (OFF-221)", () => {
   const cases: [string, Partial<PrecisionLiveChatHeaderProps>][] = [
     ["foldable", {}],
     ["desktop with a terminal", { mainView: "chat", onSelectMainView: () => {} }],
-    ["a chat with no agent", { activeAgent: null }],
+    ["a chat with no agent", { activeAgent: null, mainView: "chat", onSelectMainView: () => {} }],
     ["a browser that needs you", { browserNeedsYou: true }],
   ];
   it.each(cases)("shows icons only, each with a name and a tooltip: %s", (_name, props) => {
@@ -98,10 +98,9 @@ describe("PrecisionLiveChatHeader icon buttons (OFF-221)", () => {
     }
   });
 
-  it("keeps profile, terminal and the side panel out, and the rest in the ⋯ menu", () => {
+  it("keeps terminal and the side panel out, and the rest in the ⋯ menu", () => {
     const html = renderHeader();
     for (const id of [
-      "precision-agent-dossier-btn",
       "precision-header-terminal-btn",
       "precision-header-more-menu",
       "precision-stage-expand",
@@ -111,6 +110,25 @@ describe("PrecisionLiveChatHeader icon buttons (OFF-221)", () => {
     expect(SRC).toContain("<ChatMenuItems");
     expect(SRC).toContain('data-testid="precision-header-pin-item"');
     expect(SRC).toContain('data-testid="precision-header-handoff-item"');
+  });
+
+  it("has one button for the side panel, which holds the profile", () => {
+    const panelButtons = (props: Partial<PrecisionLiveChatHeaderProps>) =>
+      buttons(renderHeader(props))
+        .map(({ attrs }) => /data-testid="([^"]+)"/.exec(attrs)?.[1])
+        .filter((id) => id === "precision-header-terminal-btn" || id === "precision-stage-expand");
+    expect(renderHeader()).not.toContain('data-testid="precision-agent-dossier-btn"');
+    expect(renderHeader()).toContain("打开侧边面板：档案与记忆、终端");
+    // Foldable, no agent: the panel is only the terminal, which has its own button
+    expect(panelButtons({ activeAgent: null })).toEqual(["precision-header-terminal-btn"]);
+    // Desktop switches the main view, so the panel still puts the terminal beside the chat
+    expect(
+      panelButtons({ activeAgent: null, mainView: "chat", onSelectMainView: () => {} }),
+    ).toEqual(["precision-stage-expand"]);
+    // A new chat has no terminal button
+    expect(panelButtons({ activeAgent: null, activeThread: null })).toEqual([
+      "precision-stage-expand",
+    ]);
   });
 
   it("offers the runtime switch, reload and side chat once, in the menu phones share", () => {
