@@ -1291,6 +1291,11 @@ export function PrecisionSidebar({
                   allThreads ?? regularThreads,
                 );
                 const hasMultipleThreads = agentThreads.length > 1;
+                // Counts stay in the tooltip: the row's width belongs to the name,
+                // and the portrait's dot already says whether the Agent is working.
+                const threadSummary = isZh
+                  ? `${agentThreads.length} 个会话${runningCount > 0 ? `，${runningCount} 个运行中` : ""}`
+                  : `${agentThreads.length} threads${runningCount > 0 ? `, ${runningCount} running` : ""}`;
                 const isExpanded =
                   hasMultipleThreads &&
                   (expandedAgentIds[agent.id] !== undefined
@@ -1418,16 +1423,6 @@ export function PrecisionSidebar({
                                 ? `${agent.waitingCount} 待决策`
                                 : `${agent.waitingCount} waiting`}
                             </Badge>
-                          ) : runningCount > 0 ? (
-                            <Badge
-                              variant="success"
-                              size="sm"
-                              className="shrink-0 font-mono text-[10px]"
-                            >
-                              {isZh
-                                ? `${runningCount} 运行`
-                                : `${runningCount} live`}
-                            </Badge>
                           ) : agent.unread ? (
                             <span
                               className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
@@ -1452,15 +1447,10 @@ export function PrecisionSidebar({
                                     ? `展开 ${agent.name} 的会话`
                                     : `Expand ${agent.name} threads`
                               }
-                              title={
-                                isZh
-                                  ? `${agentThreads.length} 个会话`
-                                  : `${agentThreads.length} threads`
-                              }
+                              title={threadSummary}
                               data-testid={`precision-agent-expand-${agent.id}`}
-                              className="inline-flex h-5 items-center gap-0.5 rounded px-1 font-mono text-[10.5px] text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
                             >
-                              <span>{agentThreads.length}</span>
                               {isExpanded ? (
                                 <ChevronDown size={11} strokeWidth={2} />
                               ) : (
