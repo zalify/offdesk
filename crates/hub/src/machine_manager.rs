@@ -390,6 +390,32 @@ struct MachineConnection {
 /// prevent infinite ping-pong loops.
 pub const MAX_GROUP_CHAT_HOPS: u8 = 3;
 
+/// Live agent session update broadcast to SSE subscribers (e.g. embed chat).
+#[derive(Debug, Clone)]
+pub enum AgentSessionLiveEvent {
+    Event {
+        session_id: String,
+        seq: u64,
+        event: serde_json::Value,
+    },
+    Status {
+        session_id: String,
+        status: offdesk_protocol::AgentSessionStatus,
+    },
+}
+
+/// Reply from a node to `EmbedKitikAuthStatus` or `EmbedKitikAuthStart`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct EmbedKitikAuthReply {
+    pub ok: bool,
+    pub authenticated: bool,
+    pub user_code: Option<String>,
+    pub verification_url: Option<String>,
+    pub error: Option<String>,
+}
+
+const EMBED_KITIK_AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone)]
 struct PendingChannelReply {
     user_id: String,
@@ -429,6 +455,10 @@ pub struct MachineManager {
     agent_browser_activity: Arc<std::sync::Mutex<HashMap<(String, String), Instant>>>,
     /// Browser events broadcast
     event_tx: broadcast::Sender<EventEnvelope>,
+    /// Live per-session agent event/status broadcast for SSE listeners (embed chat).
+    agent_session_event_tx: broadcast::Sender<AgentSessionLiveEvent>,
+    /// Pending `EmbedKitikAuthStatus` / `EmbedKitikAuthStart` RPCs keyed by `request_id`.
+    pending_embed_kitik_auth: Arc<std::sync::Mutex<HashMap<String, oneshot::Sender<EmbedKitikAuthReply>>>>,
     event_history: Arc<std::sync::Mutex<VecDeque<EventEnvelope>>>,
     next_event_seq: Arc<AtomicU64>,
     /// Where run updates go for webhooks (`crate::webhooks::spawn`); none in most tests.
@@ -543,6 +573,7 @@ impl MachineManager {
         };
 
         let (event_tx, _) = broadcast::channel(256);
+        let (agent_session_event_tx, _) = broadcast::channel(512);
         Self {
             machines: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -555,6 +586,8 @@ impl MachineManager {
             reclaim_idle: RECLAIM_IDLE,
             agent_browser_activity: Arc::new(std::sync::Mutex::new(HashMap::new())),
             event_tx,
+            agent_session_event_tx,
+            pending_embed_kitik_auth: Arc::new(std::sync::Mutex::new(HashMap::new())),
             event_history: Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
                 EVENT_HISTORY_LIMIT,
             ))),
@@ -594,6 +627,145 @@ impl MachineManager {
     /// Wire the HubRouter so background tasks (e.g. idle Bot hibernation) can see active viewers.
     pub fn set_attach_router(&self, router: Arc<crate::attach_router::HubRouter>) {
         let _ = self.attach_router.set(router);
+    }
+
+    /// Subscribe to live agent session events & status updates (for SSE streams).
+    pub fn subscribe_agent_session_events(&self) -> broadcast::Receiver<AgentSessionLiveEvent> {
+        self.agent_session_event_tx.subscribe()
+    }
+
+    /// Broadcast a status change to live agent session SSE subscribers.
+    pub fn publish_agent_session_live_status(
+        &self,
+        session_id: &str,
+        status: offdesk_protocol::AgentSessionStatus,
+    ) {
+        let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Status {
+            session_id: session_id.to_string(),
+            status,
+        });
+    }
+
+    /// Check whether a member's isolated `KITIK_CONFIG_DIR` is authenticated on `machine_id`.
+    pub async fn embed_kitik_auth_status(
+        &self,
+        machine_id: &str,
+        kitik_config_dir: &str,
+    ) -> Result<EmbedKitikAuthReply, String> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_embed_kitik_auth
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), tx);
+        if let Err(err) = self
+            .send_to_machine(
+                machine_id,
+                HubToMachine::EmbedKitikAuthStatus {
+                    request_id: request_id.clone(),
+                    kitik_config_dir: kitik_config_dir.to_string(),
+                },
+            )
+            .await
+        {
+            self.pending_embed_kitik_auth.lock().unwrap().remove(&request_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(EMBED_KITIK_AUTH_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(_)) => Err("Machine disconnected while checking Kitik auth".to_string()),
+            Err(_) => {
+                self.pending_embed_kitik_auth.lock().unwrap().remove(&request_id);
+                Err("Timed out checking Kitik auth status".to_string())
+            }
+        }
+    }
+
+    /// Start Kitik device-code login inside a member's isolated `KITIK_CONFIG_DIR` on `machine_id`.
+    pub async fn embed_kitik_auth_start(
+        &self,
+        machine_id: &str,
+        kitik_config_dir: &str,
+        server_url: &str,
+    ) -> Result<EmbedKitikAuthReply, String> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_embed_kitik_auth
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), tx);
+        if let Err(err) = self
+            .send_to_machine(
+                machine_id,
+                HubToMachine::EmbedKitikAuthStart {
+                    request_id: request_id.clone(),
+                    kitik_config_dir: kitik_config_dir.to_string(),
+                    server_url: server_url.to_string(),
+                },
+            )
+            .await
+        {
+            self.pending_embed_kitik_auth.lock().unwrap().remove(&request_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(EMBED_KITIK_AUTH_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(_)) => Err("Machine disconnected while starting Kitik auth".to_string()),
+            Err(_) => {
+                self.pending_embed_kitik_auth.lock().unwrap().remove(&request_id);
+                Err("Timed out starting Kitik auth".to_string())
+            }
+        }
+    }
+
+    /// Atomically provision a member's read-only Kitik CLI credentials on `machine_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn embed_kitik_auth_provision(
+        &self,
+        machine_id: &str,
+        kitik_config_dir: &str,
+        server: &str,
+        tenant_id: &str,
+        access_token: &str,
+        refresh_token: &str,
+        access_expires_at: &str,
+        scopes: Vec<String>,
+        context_name: Option<String>,
+    ) -> Result<EmbedKitikAuthReply, String> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_embed_kitik_auth
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), tx);
+        if let Err(err) = self
+            .send_to_machine(
+                machine_id,
+                HubToMachine::EmbedKitikAuthProvision {
+                    request_id: request_id.clone(),
+                    kitik_config_dir: kitik_config_dir.to_string(),
+                    server: server.to_string(),
+                    tenant_id: tenant_id.to_string(),
+                    access_token: access_token.to_string(),
+                    refresh_token: refresh_token.to_string(),
+                    access_expires_at: access_expires_at.to_string(),
+                    scopes,
+                    context_name,
+                },
+            )
+            .await
+        {
+            self.pending_embed_kitik_auth.lock().unwrap().remove(&request_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(EMBED_KITIK_AUTH_TIMEOUT, rx).await {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err(_)) => Err("Machine disconnected while provisioning Kitik auth".to_string()),
+            Err(_) => {
+                self.pending_embed_kitik_auth.lock().unwrap().remove(&request_id);
+                Err("Timed out provisioning Kitik auth".to_string())
+            }
+        }
     }
 
     /// Subscribe a `/ws/events` client to live transcript deltas for `(machine_id, terminal_id)`.
@@ -906,6 +1078,7 @@ impl MachineManager {
                             initial_seq: Some(bot.last_event_seq.max(0) as u64),
                             env_vars: HashMap::new(),
                             system_prompt_extra,
+                            sandbox: None,
                         },
                     )
                     .await
@@ -960,6 +1133,7 @@ impl MachineManager {
                     HubToMachine::AgentSessionPrompt {
                         session_id: bot.id.clone(),
                         text: prompt,
+                        system_prompt_delta: None,
                     },
                 )
                 .await
@@ -4169,6 +4343,12 @@ impl MachineManager {
                 }
                 match crate::db::agent_sessions::find_session(&db_conn, &session_id) {
                     Ok(Some(row)) => {
+                        if let Some(st) = status {
+                            let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Status {
+                                session_id: session_id.clone(),
+                                status: st,
+                            });
+                        }
                         self.send_event(
                             Some(row.user_id.clone()),
                             BrowserEvent::AgentSessionUpdated {
@@ -4221,6 +4401,13 @@ impl MachineManager {
                     crate::db::agent_sessions::bump_last_event_seq(&db_conn, &session_id, seq)
                 {
                     tracing::warn!("Failed to bump agent session event seq: {}", e);
+                }
+                if let Ok(event_value) = serde_json::to_value(&event) {
+                    let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Event {
+                        session_id: session_id.clone(),
+                        seq,
+                        event: event_value,
+                    });
                 }
                 self.send_event(
                     Some(row.user_id.clone()),
@@ -4339,6 +4526,10 @@ impl MachineManager {
                 }
                 match crate::db::agent_sessions::find_session(&db_conn, &session_id) {
                     Ok(Some(row)) => {
+                        let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Status {
+                            session_id: session_id.clone(),
+                            status: offdesk_protocol::AgentSessionStatus::Disconnected,
+                        });
                         self.send_event(
                             Some(row.user_id.clone()),
                             BrowserEvent::AgentSessionUpdated {
@@ -4350,6 +4541,29 @@ impl MachineManager {
                     Err(e) => {
                         tracing::warn!("Failed to reload agent session {}: {}", session_id, e)
                     }
+                }
+            }
+            MachineToHub::EmbedKitikAuthResult {
+                request_id,
+                ok,
+                authenticated,
+                user_code,
+                verification_url,
+                error,
+            } => {
+                if let Some(tx) = self
+                    .pending_embed_kitik_auth
+                    .lock()
+                    .unwrap()
+                    .remove(&request_id)
+                {
+                    let _ = tx.send(EmbedKitikAuthReply {
+                        ok,
+                        authenticated,
+                        user_code,
+                        verification_url,
+                        error,
+                    });
                 }
             }
             MachineToHub::TerminalHibernated {

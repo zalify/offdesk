@@ -50,6 +50,31 @@ impl IntoResponse for AuthError {
 pub struct JwtPayload {
     pub sub: String,
     pub exp: i64,
+    #[serde(default)]
+    pub embed: bool,
+}
+
+/// Embed auth context carried inside a short-lived embed JWT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbedAuthContext {
+    pub tenant_id: String,
+    pub external_user_id: String,
+    pub owner_user_id: String,
+    pub bot_id: String,
+    pub bot_handle: String,
+}
+
+/// Claims encoded in an embed JWT (2-hour TTL).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbedClaims {
+    pub sub: String,
+    pub embed: bool,
+    pub tenant_id: String,
+    pub external_user_id: String,
+    pub owner_user_id: String,
+    pub bot_id: String,
+    pub bot_handle: String,
+    pub exp: i64,
 }
 
 /// Legacy JWT payload compatible with TypeScript server format: { userId }
@@ -71,6 +96,48 @@ struct LegacyJwtPayload {
 // ---------------------------------------------------------------------------
 
 const JWT_EXPIRY_DAYS: i64 = 180;
+pub const EMBED_JWT_EXPIRY_SECS: i64 = 2 * 60 * 60;
+
+/// Create an HS256 Embed JWT that expires in 2 hours.
+pub fn sign_embed_jwt(user_id: &str, ctx: &EmbedAuthContext, secret: &str) -> String {
+    let now = Utc::now().timestamp();
+    let exp = now + EMBED_JWT_EXPIRY_SECS;
+    let claims = EmbedClaims {
+        sub: user_id.to_string(),
+        embed: true,
+        tenant_id: ctx.tenant_id.clone(),
+        external_user_id: ctx.external_user_id.clone(),
+        owner_user_id: ctx.owner_user_id.clone(),
+        bot_id: ctx.bot_id.clone(),
+        bot_handle: ctx.bot_handle.clone(),
+        exp,
+    };
+    jsonwebtoken::encode(
+        &Header::new(Algorithm::HS256),
+        &claims,
+        &EncodingKey::from_secret(secret.as_bytes()),
+    )
+    .expect("Embed JWT encoding should not fail")
+}
+
+/// Verify an HS256 Embed JWT and return its claims (only succeeds when `embed == true`).
+pub fn verify_embed_jwt(token: &str, secret: &str) -> Result<EmbedClaims, AuthError> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.set_required_spec_claims(&["exp"]);
+
+    let data = jsonwebtoken::decode::<EmbedClaims>(
+        token,
+        &DecodingKey::from_secret(secret.as_bytes()),
+        &validation,
+    )
+    .map_err(|_| AuthError::InvalidToken)?;
+
+    if !data.claims.embed {
+        return Err(AuthError::InvalidToken);
+    }
+
+    Ok(data.claims)
+}
 
 /// Create an HS256 JWT that expires in 180 days.
 /// Uses { userId } format for compatibility.
@@ -107,13 +174,17 @@ pub fn verify_jwt(token: &str, secret: &str) -> Result<String, AuthError> {
         return Ok(data.claims.user_id);
     }
 
-    // Fall back to standard { sub } format
+    // Fall back to standard { sub } format (never accept an embed JWT as a full JWT)
     let data = jsonwebtoken::decode::<JwtPayload>(
         token,
         &DecodingKey::from_secret(secret.as_bytes()),
         &validation,
     )
     .map_err(|_| AuthError::InvalidToken)?;
+
+    if data.claims.embed {
+        return Err(AuthError::InvalidToken);
+    }
 
     Ok(data.claims.sub)
 }
@@ -200,14 +271,33 @@ fn verify_bearer(token: &str, db: &db::DbPool, jwt_secret: &str) -> Result<AuthU
             api_token_name: Some(row.name),
             api_token_id: Some(row.id),
             access: row.access.filter(|access| !access.is_full()),
+            embed: None,
         })
     } else {
-        // JWT path
+        // Embed JWT path (checked first so embed tokens never leak into full auth)
+        if let Ok(claims) = verify_embed_jwt(token, jwt_secret) {
+            return Ok(AuthUser {
+                user_id: claims.sub,
+                api_token_name: None,
+                api_token_id: None,
+                access: None,
+                embed: Some(EmbedAuthContext {
+                    tenant_id: claims.tenant_id,
+                    external_user_id: claims.external_user_id,
+                    owner_user_id: claims.owner_user_id,
+                    bot_id: claims.bot_id,
+                    bot_handle: claims.bot_handle,
+                }),
+            });
+        }
+
+        // Standard JWT path
         verify_jwt(token, jwt_secret).map(|user_id| AuthUser {
             user_id,
             api_token_name: None,
             api_token_id: None,
             access: None,
+            embed: None,
         })
     }
 }
@@ -226,11 +316,13 @@ pub struct AuthUser {
     pub api_token_id: Option<String>,
     /// A scoped token's access; None for full access (app sessions, full tokens).
     pub access: Option<offdesk_protocol::TokenAccess>,
+    /// Present only for short-lived Embed SSO JWTs; strictly isolated to `/api/embed/*` and `/api/auth/me`.
+    pub embed: Option<EmbedAuthContext>,
 }
 
 impl AuthUser {
     pub fn is_full(&self) -> bool {
-        self.access.is_none()
+        self.access.is_none() && self.embed.is_none()
     }
 
     /// Whether this caller may use `scope` (full access may use any).
@@ -339,6 +431,21 @@ impl FromRequestParts<crate::AppState> for AuthUser {
             .ok_or(AuthError::MissingAuth)?;
 
         let auth = verify_bearer(token, &state.db, &state.jwt_secret)?;
+        // CRITICAL SECURITY: Embed JWTs may ONLY access `/api/embed/*` or exact `/api/auth/me`.
+        // Reject all other routes (terminals, machines, drafts, vault, bots, etc.) with 403.
+        if auth.embed.is_some() {
+            let path = parts
+                .extensions
+                .get::<axum::extract::MatchedPath>()
+                .map(|matched| matched.as_str())
+                .unwrap_or_else(|| parts.uri.path());
+            let allowed = path.starts_with("/api/embed/") || path == "/api/auth/me";
+            if !allowed {
+                return Err(AuthError::Forbidden(
+                    "Embed token may only access /api/embed/* or /api/auth/me".to_string(),
+                ));
+            }
+        }
         if let Some(access) = &auth.access {
             let path = parts
                 .extensions

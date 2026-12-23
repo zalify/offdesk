@@ -28,6 +28,7 @@ pub mod draft_databases;
 pub mod draft_shares;
 pub mod draft_tags;
 pub mod drafts;
+pub mod embed_sessions;
 pub mod hot_cache;
 pub mod hub_state;
 pub mod local_task_refs;
@@ -879,6 +880,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     prompt_queue::init_schema(conn)?;
     space_coordinator::init_schema(conn)?;
     local_task_refs::init_schema(conn)?;
+    embed_sessions::init_schema(conn)?;
 
     // Startup recovery: mark all machines offline
     conn.execute("UPDATE machines SET status = 'offline'", [])?;

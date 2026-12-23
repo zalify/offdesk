@@ -759,6 +759,38 @@ async fn client_only_notice() -> impl IntoResponse {
     )
 }
 
+async fn embed_csp_middleware(
+    req: http::Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let is_embed_chat = req
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|pair| pair == "embed=chat"));
+    let mut res = next.run(req).await;
+    if is_embed_chat {
+        let is_html = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/html"));
+        if is_html {
+            res.headers_mut().remove(header::X_FRAME_OPTIONS);
+            let origins = crate::routes::sso::embed_allowed_origins().join(" ");
+            let csp = if origins.is_empty() {
+                "frame-ancestors 'self'".to_string()
+            } else {
+                format!("frame-ancestors 'self' {origins}")
+            };
+            if let Ok(val) = HeaderValue::from_str(&csp) {
+                res.headers_mut()
+                    .insert(header::CONTENT_SECURITY_POLICY, val);
+            }
+        }
+    }
+    res
+}
+
 fn static_file_service(static_dir: impl AsRef<Path>) -> Router {
     let static_dir = static_dir.as_ref();
     let index = ServeFile::new(static_dir.join("index.html"));
@@ -785,14 +817,16 @@ fn static_file_service(static_dir: impl AsRef<Path>) -> Router {
         }
     });
 
-    Router::new().fallback_service(
-        ServiceBuilder::new()
-            .layer(SetResponseHeaderLayer::if_not_present(
-                header::CACHE_CONTROL,
-                cache_control_for_static,
-            ))
-            .service(ServeDir::new(static_dir).fallback(fallback)),
-    )
+    Router::new()
+        .fallback_service(
+            ServiceBuilder::new()
+                .layer(SetResponseHeaderLayer::if_not_present(
+                    header::CACHE_CONTROL,
+                    cache_control_for_static,
+                ))
+                .service(ServeDir::new(static_dir).fallback(fallback)),
+        )
+        .layer(axum::middleware::from_fn(embed_csp_middleware))
 }
 
 async fn api_not_found() -> StatusCode {
@@ -924,6 +958,49 @@ mod tests {
         );
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&body[..], b"console.log('current');");
+
+        fs::remove_dir_all(static_dir).expect("static fixture should be removed");
+    }
+
+    #[tokio::test]
+    async fn embed_chat_html_sets_frame_ancestors_csp_and_no_x_frame_options() {
+        let static_dir = static_fixture();
+
+        let response = static_file_service(&static_dir)
+            .oneshot(
+                Request::builder()
+                    .uri("/?embed=chat&bot=bot-6867")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("text/html"))
+        );
+        assert!(
+            response.headers().get(header::X_FRAME_OPTIONS).is_none(),
+            "X-Frame-Options must not be set on ?embed=chat HTML"
+        );
+        let csp = response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .expect("Content-Security-Policy header should be set");
+        assert!(csp.starts_with("frame-ancestors 'self'"), "unexpected csp: {csp}");
+        assert!(csp.contains("https://kitik.yunzhua.cc"), "missing kitik.yunzhua.cc: {csp}");
+        assert!(csp.contains("https://kitik-cn.yunzhua.cc"), "missing kitik-cn.yunzhua.cc: {csp}");
+        assert!(csp.contains("https://console.kitik.ai"), "missing console.kitik.ai: {csp}");
+
+        // Non-embed HTML does not get the embed frame-ancestors header
+        let plain = static_file_service(&static_dir)
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(plain.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
 
         fs::remove_dir_all(static_dir).expect("static fixture should be removed");
     }

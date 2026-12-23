@@ -708,6 +708,7 @@ fn bridge_caller(bridge: &Integration) -> AuthUser {
         api_token_name: Some(format!("bridge:{}", bridge.name)),
         api_token_id: Some(bridge.id.clone()),
         access: Some(bridge.access.clone()),
+        embed: None,
     }
 }
 

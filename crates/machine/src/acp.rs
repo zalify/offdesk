@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use offdesk_protocol::{
-    AgentEvent, AgentKind, AgentModelInfo, AgentQuestionOption, AgentSessionStatus, MachineToHub,
+    AgentEvent, AgentKind, AgentModelInfo, AgentQuestionOption, AgentSessionStatus,
+    HeadlessSandboxConfig, MachineToHub,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -121,6 +122,7 @@ fn well_known_binary(name: &str) -> Option<String> {
 pub(crate) enum SessionCommand {
     Prompt {
         text: String,
+        system_prompt_delta: Option<String>,
     },
     Answer {
         request_id: String,
@@ -178,6 +180,7 @@ impl AcpManager {
         initial_seq: u64,
         env_vars: HashMap<String, String>,
         system_prompt_extra: Option<String>,
+        sandbox: Option<HeadlessSandboxConfig>,
     ) {
         // A stale handle (session already running, e.g. duplicate start) is
         // replaced: kill the old process before spawning a new one.
@@ -186,7 +189,7 @@ impl AcpManager {
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
 
-        // Fast path: when local `claude` or `codex` CLI is installed and no
+        // Fast path: when local `claude`, `codex`, or `agy` CLI is installed and no
         // explicit `acp_agents` override is configured, use the direct
         // headless stream-JSON runner (<1s startup instead of ~57s npx ACP).
         if let Some(binary) =
@@ -203,6 +206,7 @@ impl AcpManager {
                 initial_seq,
                 env_vars,
                 system_prompt_extra,
+                sandbox,
                 self.outbound.clone(),
             );
             self.sessions.lock().unwrap().insert(
@@ -346,9 +350,20 @@ impl AcpManager {
         );
     }
 
-    pub async fn prompt(&self, session_id: &str, text: String) {
-        self.send_command(session_id, SessionCommand::Prompt { text })
-            .await;
+    pub async fn prompt(
+        &self,
+        session_id: &str,
+        text: String,
+        system_prompt_delta: Option<String>,
+    ) {
+        self.send_command(
+            session_id,
+            SessionCommand::Prompt {
+                text,
+                system_prompt_delta,
+            },
+        )
+        .await;
     }
 
     pub async fn answer(
@@ -607,7 +622,10 @@ impl SessionActor {
 
     async fn execute_command(&mut self, cmd: SessionCommand) {
         match cmd {
-            SessionCommand::Prompt { text } => self.handle_prompt(text).await,
+            SessionCommand::Prompt {
+                text,
+                system_prompt_delta: _,
+            } => self.handle_prompt(text).await,
             SessionCommand::Answer {
                 request_id,
                 option_id,
@@ -1294,7 +1312,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(64);
         let manager = AcpManager::new(overrides, tx);
         manager
-            .start_session("s1".into(), AgentKind::Kimi, "~".into(), true, None, None, 0, HashMap::new(), None)
+            .start_session("s1".into(), AgentKind::Kimi, "~".into(), true, None, None, 0, HashMap::new(), None, None)
             .await;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !out.exists() && std::time::Instant::now() < deadline {
@@ -1473,6 +1491,7 @@ mod tests {
                 0,
                 HashMap::new(),
                 None,
+                None,
             )
             .await;
         collect_until(rx, session_ready).await
@@ -1494,7 +1513,7 @@ mod tests {
             } if id == "fake-session-1"
         )));
 
-        manager.prompt("s-basic", "hello world".to_string()).await;
+        manager.prompt("s-basic", "hello world".to_string(), None).await;
         // TurnEnded is followed by the trailing Idle status update; collect
         // through it so the statuses are complete.
         let mut saw_turn_end = false;
@@ -1561,7 +1580,7 @@ mod tests {
         };
         start_and_wait_ready(&manager, &mut rx, "s-auto", true, None).await;
 
-        manager.prompt("s-auto", "do it".to_string()).await;
+        manager.prompt("s-auto", "do it".to_string(), None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
 
         assert!(
@@ -1594,9 +1613,10 @@ mod tests {
                 0,
                 HashMap::new(),
                 None,
+                None,
             )
             .await;
-        manager.prompt("s-queued", "hello early".to_string()).await;
+        manager.prompt("s-queued", "hello early".to_string(), None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
 
         let events = events_of(&msgs);
@@ -1621,7 +1641,7 @@ mod tests {
         };
         start_and_wait_ready(&manager, &mut rx, "s-ask", false, None).await;
 
-        manager.prompt("s-ask", "may I?".to_string()).await;
+        manager.prompt("s-ask", "may I?".to_string(), None).await;
         // The Asked status update trails the Question event; collect through
         // it so both are captured.
         let mut saw_question = false;
@@ -1707,7 +1727,7 @@ mod tests {
         start_and_wait_ready(&manager, &mut rx, "s-die", false, None).await;
 
         // The fake agent hard-exits on this prompt without responding.
-        manager.prompt("s-die", "die".to_string()).await;
+        manager.prompt("s-die", "die".to_string(), None).await;
         let msgs = collect_until(&mut rx, |msg| {
             matches!(msg, MachineToHub::AgentSessionExited { .. })
         })
@@ -1732,7 +1752,7 @@ mod tests {
         };
         start_and_wait_ready(&manager, &mut rx, "s-kill", false, None).await;
 
-        manager.prompt("s-kill", "hi".to_string()).await;
+        manager.prompt("s-kill", "hi".to_string(), None).await;
         collect_until(&mut rx, is_turn_ended).await;
 
         manager.kill("s-kill").await;
@@ -1778,7 +1798,7 @@ mod tests {
         )));
 
         // The fallback session is fully usable.
-        manager.prompt("s-resume", "still here".to_string()).await;
+        manager.prompt("s-resume", "still here".to_string(), None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&msgs).iter().any(
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: still here")
@@ -1877,10 +1897,11 @@ mod tests {
                 0,
                 HashMap::new(),
                 None,
+                None,
             )
             .await;
         manager
-            .prompt("s-create-model", "on the new model".to_string())
+            .prompt("s-create-model", "on the new model".to_string(), None)
             .await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
 
@@ -1937,7 +1958,7 @@ mod tests {
         );
 
         // And the session keeps working on the new model.
-        manager.prompt("s-switch", "still alive".to_string()).await;
+        manager.prompt("s-switch", "still alive".to_string(), None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&msgs).iter().any(
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: still alive")
@@ -2011,7 +2032,7 @@ mod tests {
         )));
 
         // The session itself is unaffected.
-        manager.prompt("s-no-models", "ping".to_string()).await;
+        manager.prompt("s-no-models", "ping".to_string(), None).await;
         let msgs = collect_until(&mut rx, is_turn_ended).await;
         assert!(events_of(&msgs).iter().any(
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: ping")

@@ -256,6 +256,7 @@ async fn create_agent_session(
                 initial_seq: None,
                 env_vars,
                 system_prompt_extra,
+                sandbox: None,
             },
         )
         .await
@@ -391,6 +392,7 @@ async fn dispatch_session_resume(
                 initial_seq: Some(row.last_event_seq.max(0) as u64),
                 env_vars,
                 system_prompt_extra,
+                sandbox: None,
             },
         )
         .await
@@ -435,6 +437,7 @@ async fn prompt_agent_session(
             HubToMachine::AgentSessionPrompt {
                 session_id,
                 text: req.text,
+                system_prompt_delta: None,
             },
         )
         .await

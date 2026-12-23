@@ -3457,9 +3457,54 @@ pub enum HubToMachine {
         /// (e.g., persistent Bot SOUL.md + MEMORY.md + workspace bot-file paths).
         #[serde(skip_serializing_if = "Option::is_none", default)]
         system_prompt_extra: Option<String>,
+        /// Optional Linux bubblewrap (bwrap) per-member isolation sandbox for
+        /// embedded / shared headless `agy` sessions.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        sandbox: Option<HeadlessSandboxConfig>,
     },
     #[serde(rename = "agent_session_prompt")]
-    AgentSessionPrompt { session_id: String, text: String },
+    AgentSessionPrompt {
+        session_id: String,
+        text: String,
+        /// Optional refreshed mother dossier / customer context block to
+        /// prepend on this turn (including `--resume` turns) whenever the
+        /// mother Bot's `dossier_version` or customer context changed.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        system_prompt_delta: Option<String>,
+    },
+    /// Check whether a member's isolated `KITIK_CONFIG_DIR` already has valid
+    /// `kitik` CLI credentials (zero LLM token cost).
+    #[serde(rename = "embed_kitik_auth_status")]
+    EmbedKitikAuthStatus {
+        request_id: String,
+        kitik_config_dir: String,
+    },
+    /// Spawn a lightweight `kitik login --server <url> --json` inside the
+    /// member's isolated `KITIK_CONFIG_DIR` to obtain the 8-char device code
+    /// and `/p/cli-authorize` URL for the embed onboarding banner.
+    #[serde(rename = "embed_kitik_auth_start")]
+    EmbedKitikAuthStart {
+        request_id: String,
+        kitik_config_dir: String,
+        server_url: String,
+    },
+    /// Atomically provision a member's read-only `kitik` CLI credentials
+    /// (`credentials.json` + `config.json`, `0600`) inside their isolated
+    /// `KITIK_CONFIG_DIR` during S2S SSO minting for zero-click onboarding.
+    #[serde(rename = "embed_kitik_auth_provision")]
+    EmbedKitikAuthProvision {
+        request_id: String,
+        kitik_config_dir: String,
+        server: String,
+        tenant_id: String,
+        access_token: String,
+        refresh_token: String,
+        access_expires_at: String,
+        #[serde(default)]
+        scopes: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        context_name: Option<String>,
+    },
     #[serde(rename = "agent_session_answer")]
     AgentSessionAnswer {
         session_id: String,
@@ -3887,6 +3932,48 @@ pub enum MachineToHub {
     /// The agent process exited or its stdio closed.
     #[serde(rename = "agent_session_exited")]
     AgentSessionExited { session_id: String, reason: String },
+    /// Result of an `EmbedKitikAuthStatus` or `EmbedKitikAuthStart` request.
+    #[serde(rename = "embed_kitik_auth_result")]
+    EmbedKitikAuthResult {
+        request_id: String,
+        ok: bool,
+        authenticated: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        user_code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        verification_url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<String>,
+    },
+}
+
+fn default_true_sandbox() -> bool {
+    true
+}
+
+/// Per-member filesystem & credential sandbox configuration for headless
+/// embedded `agy` sessions (Linux bubblewrap / `bwrap` mount namespace).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeadlessSandboxConfig {
+    /// Host path of the member's isolated workspace root (e.g.
+    /// `~/Offdesk/shared/jiashun/<externalUserId>`). Subdirectories
+    /// `uploads/`, `outputs/`, `.kitik/`, `.agy-data/`, `gaps/` live here.
+    pub member_root: String,
+    /// Host directories mounted read-only inside the sandbox (e.g.
+    /// `/home/chareice/projects/jiashun-agents/shared-readonly`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readonly_dirs: Vec<String>,
+    /// Override for `KITIK_CONFIG_DIR` inside the sandbox (defaults to
+    /// `<member_root>/.kitik`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kitik_config_dir: Option<String>,
+    /// Override for `JIASHUN_GAPS_DIR` inside the sandbox (defaults to
+    /// `<member_root>/gaps`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jiashun_gaps_dir: Option<String>,
+    /// Enforce bubblewrap (`bwrap`) mount-namespace isolation (defaults to true).
+    #[serde(default = "default_true_sandbox")]
+    pub use_bwrap: bool,
 }
 
 // ── Browser-facing events (Hub → Browser via events WebSocket) ──
@@ -4706,6 +4793,7 @@ mod tests {
             initial_seq: None,
             env_vars: std::collections::HashMap::new(),
             system_prompt_extra: Some("## SOUL.md\nYou are Atlas.".to_string()),
+            sandbox: None,
         };
         let json = serde_json::to_string(&start).unwrap();
         assert!(json.contains(r#""type":"agent_session_start""#));
@@ -4763,10 +4851,86 @@ mod tests {
             initial_seq: None,
             env_vars: std::collections::HashMap::new(),
             system_prompt_extra: None,
+            sandbox: None,
         };
         let start_json = serde_json::to_string(&start).unwrap();
         assert!(!start_json.contains("model_id"));
         assert!(!start_json.contains("system_prompt_extra"));
+        assert!(!start_json.contains("sandbox"));
+
+        // Embed sandbox + prompt delta + kitik auth messages round-trip.
+        let sandbox_start = HubToMachine::AgentSessionStart {
+            session_id: "embed-1".to_string(),
+            agent_kind: AgentKind::Antigravity,
+            cwd: "~/Offdesk/shared/jiashun/u1".to_string(),
+            auto_run: true,
+            resume_acp_session_id: None,
+            model_id: None,
+            initial_seq: Some(0),
+            env_vars: std::collections::HashMap::new(),
+            system_prompt_extra: Some("SOUL v1".to_string()),
+            sandbox: Some(super::HeadlessSandboxConfig {
+                member_root: "~/Offdesk/shared/jiashun/u1".to_string(),
+                readonly_dirs: vec!["/home/chareice/projects/jiashun-agents/shared-readonly".to_string()],
+                kitik_config_dir: Some("~/Offdesk/shared/jiashun/u1/.kitik".to_string()),
+                jiashun_gaps_dir: Some("~/Offdesk/shared/jiashun/u1/gaps".to_string()),
+                use_bwrap: true,
+            }),
+        };
+        let sjson = serde_json::to_string(&sandbox_start).unwrap();
+        let reparsed: HubToMachine = serde_json::from_str(&sjson).unwrap();
+        assert!(matches!(
+            reparsed,
+            HubToMachine::AgentSessionStart { sandbox: Some(sb), .. } if sb.use_bwrap && sb.readonly_dirs.len() == 1
+        ));
+
+        let prompt_delta = HubToMachine::AgentSessionPrompt {
+            session_id: "embed-1".to_string(),
+            text: "怎么回".to_string(),
+            system_prompt_delta: Some("SOUL v2".to_string()),
+        };
+        let pjson = serde_json::to_string(&prompt_delta).unwrap();
+        let preparsed: HubToMachine = serde_json::from_str(&pjson).unwrap();
+        assert!(matches!(
+            preparsed,
+            HubToMachine::AgentSessionPrompt { system_prompt_delta: Some(d), .. } if d == "SOUL v2"
+        ));
+
+        let auth_res = MachineToHub::EmbedKitikAuthResult {
+            request_id: "req-1".to_string(),
+            ok: true,
+            authenticated: false,
+            user_code: Some("ABCD-1234".to_string()),
+            verification_url: Some("https://kitik.yunzhua.cc/p/cli-authorize?code=ABCD-1234".to_string()),
+            error: None,
+        };
+        let ajson = serde_json::to_string(&auth_res).unwrap();
+        assert!(ajson.contains("embed_kitik_auth_result"));
+        let areparsed: MachineToHub = serde_json::from_str(&ajson).unwrap();
+        assert!(matches!(
+            areparsed,
+            MachineToHub::EmbedKitikAuthResult { user_code: Some(c), .. } if c == "ABCD-1234"
+        ));
+
+        let prov = HubToMachine::EmbedKitikAuthProvision {
+            request_id: "req-prov-1".to_string(),
+            kitik_config_dir: "~/Offdesk/shared/jiashun/mary/.kitik".to_string(),
+            server: "https://kitik.yunzhua.cc".to_string(),
+            tenant_id: "01KXA0DVQZDDVEB198ZWEZ1V8B".to_string(),
+            access_token: "tenonat_test".to_string(),
+            refresh_token: "tenonrt_test".to_string(),
+            access_expires_at: "2026-12-24T01:00:00.000Z".to_string(),
+            scopes: vec!["messages.read".to_string()],
+            context_name: Some("default".to_string()),
+        };
+        let prov_json = serde_json::to_string(&prov).unwrap();
+        assert!(prov_json.contains("embed_kitik_auth_provision"));
+        let prov_parsed: HubToMachine = serde_json::from_str(&prov_json).unwrap();
+        assert!(matches!(
+            prov_parsed,
+            HubToMachine::EmbedKitikAuthProvision { ref tenant_id, ref scopes, .. }
+                if tenant_id == "01KXA0DVQZDDVEB198ZWEZ1V8B" && scopes.len() == 1
+        ));
 
         // Legacy AgentSessionInfo JSON without is_coordinator/space_id/handle defaults cleanly.
         let legacy_info: super::AgentSessionInfo = serde_json::from_str(
