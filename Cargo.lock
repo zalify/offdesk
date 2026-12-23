@@ -2842,6 +2842,7 @@ name = "offdesk-secure"
 version = "2026.1222.2"
 dependencies = [
  "base64",
+ "flate2",
  "futures",
  "rustls",
  "serde",

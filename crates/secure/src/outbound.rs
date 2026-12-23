@@ -11,6 +11,7 @@ pub struct Sender {
     data: mpsc::Sender<Queued>,
     control: mpsc::Sender<Queued>,
     budget: Arc<Semaphore>,
+    compress: bool,
 }
 struct Queued {
     key: String,
@@ -29,6 +30,7 @@ pub fn queue() -> (Sender, Writer) {
             data,
             control,
             budget: Arc::new(Semaphore::new(QUEUED_BYTES)),
+            compress: false,
         },
         Writer {
             data: receive,
@@ -37,6 +39,15 @@ pub fn queue() -> (Sender, Writer) {
     )
 }
 impl Sender {
+    pub fn with_compression(mut self, enabled: bool) -> Self {
+        self.compress = enabled;
+        self
+    }
+
+    pub fn compression_enabled(&self) -> bool {
+        self.compress
+    }
+
     pub fn is_idle(&self) -> bool { self.budget.available_permits() == QUEUED_BYTES }
 
     pub async fn send(&self, value: impl WireMessage) -> Result<(), String> {
@@ -44,7 +55,7 @@ impl Sender {
             return self.try_send(value);
         }
         let key = value.key();
-        let bytes = value.encode().map_err(|e| e.to_string())?;
+        let bytes = value.encode_with(self.compress).map_err(|e| e.to_string())?;
         let size = bytes.len();
         let message = OutgoingMessage::new(bytes).map_err(|e| e.to_string())?;
         let permit = self
@@ -65,7 +76,7 @@ impl Sender {
     pub fn try_send(&self, value: impl WireMessage) -> Result<(), String> {
         let control = value.control();
         let key = value.key();
-        let bytes = value.encode().map_err(|e| e.to_string())?;
+        let bytes = value.encode_with(self.compress).map_err(|e| e.to_string())?;
         if control && bytes.len() > FRAGMENT_BYTES {
             return Err("Invalid heartbeat".into());
         }
