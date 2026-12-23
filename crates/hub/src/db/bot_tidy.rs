@@ -10,12 +10,15 @@
 //! sources, forget is the same soft forget the owner can undo, rewrite replaces the text.
 //! The dossier version is bumped once when anything changed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
-use super::bot_dossier::{bump_bot, clean_field, memories_of, MemoryRow, MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC};
+use super::bot_dossier::{
+    bump_bot, bump_scope, clean_field, memories_of, MemoryRow, MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC,
+};
+use super::bot_memory_search;
 use super::now_ms;
 use super::terminal_bots::TerminalBotRow;
 
@@ -24,22 +27,44 @@ pub const TIDY_MARKER: &str = "OFFDESK-TIDY-OPS";
 /// Memories offered to one tidy run (newest updates first).
 pub const MAX_TIDY_MEMORIES: usize = 200;
 
-/// The prompt for a tidy run, or `None` when the Bot has no memory to tidy.
+/// The prompt for a tidy run, partitioned by scope so memories from different customers
+/// are never mixed, or `None` when the Bot has no memory to tidy.
 pub fn tidy_prompt(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<Option<String>> {
     let memories = memories_of(conn, &bot.id, false, None)?;
     if memories.is_empty() {
         return Ok(None);
     }
-    let list: Vec<String> = memories
-        .iter()
-        .take(MAX_TIDY_MEMORIES)
-        .map(|m| serde_json::json!({ "id": m.id, "topic": m.topic, "text": m.text }).to_string())
-        .collect();
+    let mut by_scope: BTreeMap<Option<String>, Vec<&MemoryRow>> = BTreeMap::new();
+    for m in memories.iter().take(MAX_TIDY_MEMORIES) {
+        by_scope.entry(m.scope_key.clone()).or_default().push(m);
+    }
+    let mut sections: Vec<String> = Vec::new();
+    for (scope_key, group) in by_scope {
+        let scope_tag = scope_key.as_deref().unwrap_or("global");
+        let header = match scope_key.as_deref() {
+            Some(sk) => format!("### 作用域：{sk}"),
+            None => "### 作用域：global（Bot 通用记忆）".to_string(),
+        };
+        let lines: Vec<String> = group
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id,
+                    "scope": scope_tag,
+                    "topic": m.topic,
+                    "text": m.text
+                })
+                .to_string()
+            })
+            .collect();
+        sections.push(format!("{header}\n{}", lines.join("\n")));
+    }
     Ok(Some(format!(
-        "你在整理 Bot「{name}」的长期记忆（{TIDY_MARKER}）。下面是它现有的全部记忆，每行一个 JSON 对象。\n\
+        "你在整理 Bot「{name}」的长期记忆（{TIDY_MARKER}）。下面是它按作用域分区后的全部记忆，每行一个 JSON 对象。\n\
          \n\
          目标：合并重复或高度相似的条目，改写含糊、过期或冗长的措辞，遗忘已经没有价值的条目。\
          进度流水（合并或上线了什么、草稿存在哪、在等谁）属于任务，不属于记忆：把里面长期有用的事实并入按内容命名的主题，其余遗忘。\
+         严禁跨作用域合并：merge 的所有 id 必须属于同一个 scope（不同客户或客户与 global 绝对不能合并）。\
          拿不准就不动，宁少勿多；不要编造记忆里没有的信息。\n\
          \n\
          只回复一个 JSON 对象，不要任何解释，不要 Markdown 代码块。格式：\n\
@@ -48,11 +73,11 @@ pub fn tidy_prompt(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<
          {{\"op\":\"rewrite\",\"id\":\"<id>\",\"text\":\"改写后的内容\"}},\n\
          {{\"op\":\"forget\",\"id\":\"<id>\"}}\n\
          ]}}\n\
-         没有要改动的就回复 {{\"ops\":[]}}。id 必须来自下面的列表，merge 至少两个不同的 id。\n\
+         没有要改动的就回复 {{\"ops\":[]}}。id 必须来自下面的列表，merge 至少两个不同且同 scope 的 id。\n\
          \n\
          记忆：\n{list}",
         name = bot.name,
-        list = list.join("\n"),
+        list = sections.join("\n\n"),
     )))
 }
 
@@ -85,6 +110,8 @@ pub fn apply_answer(conn: &Connection, bot: &TerminalBotRow, output: &str) -> Re
     let now = now_ms();
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let mut touched: HashSet<String> = HashSet::new();
+    let mut touched_global = false;
+    let mut touched_scopes: HashSet<String> = HashSet::new();
     let mut lines: Vec<String> = Vec::new();
     let (mut merged, mut rewritten, mut forgotten, mut rejected) = (0, 0, 0, 0);
 
@@ -92,16 +119,28 @@ pub fn apply_answer(conn: &Connection, bot: &TerminalBotRow, output: &str) -> Re
         let kind = str_field(op, "op").unwrap_or("?");
         let outcome = apply_op(&tx, bot, &known, &mut touched, op, now).map_err(|e| e.to_string());
         match outcome {
-            Ok(Applied::Merge(n, topic)) => {
+            Ok((Applied::Merge(n, topic), scope)) => {
                 merged += 1;
+                match scope {
+                    Some(sk) => { touched_scopes.insert(sk); }
+                    None => { touched_global = true; }
+                }
                 lines.push(format!("✓ 合并 {n} 条 → 「{topic}」"));
             }
-            Ok(Applied::Rewrite(topic)) => {
+            Ok((Applied::Rewrite(topic), scope)) => {
                 rewritten += 1;
+                match scope {
+                    Some(sk) => { touched_scopes.insert(sk); }
+                    None => { touched_global = true; }
+                }
                 lines.push(format!("✓ 改写「{topic}」"));
             }
-            Ok(Applied::Forget(topic)) => {
+            Ok((Applied::Forget(topic), scope)) => {
                 forgotten += 1;
+                match scope {
+                    Some(sk) => { touched_scopes.insert(sk); }
+                    None => { touched_global = true; }
+                }
                 lines.push(format!("✓ 遗忘「{topic}」"));
             }
             Err(reason) => {
@@ -110,8 +149,13 @@ pub fn apply_answer(conn: &Connection, bot: &TerminalBotRow, output: &str) -> Re
             }
         }
     }
-    if merged + rewritten + forgotten > 0 {
+    if touched_global {
         bump_bot(&tx, &bot.id).map_err(|e| e.to_string())?;
+    }
+    let mut sorted_scopes: Vec<String> = touched_scopes.into_iter().collect();
+    sorted_scopes.sort();
+    for sk in sorted_scopes {
+        bump_scope(&tx, &bot.id, &sk, false).map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
 
@@ -130,6 +174,7 @@ enum Applied {
 }
 
 /// One op against the memories the run was given. An `Err` is the reason it was rejected.
+/// Returns `(Applied, scope_key)` so the caller bumps only the scopes actually modified.
 fn apply_op(
     tx: &Connection,
     bot: &TerminalBotRow,
@@ -137,7 +182,7 @@ fn apply_op(
     touched: &mut HashSet<String>,
     op: &Value,
     now: i64,
-) -> Result<Applied, String> {
+) -> Result<(Applied, Option<String>), String> {
     // An id must be one of this Bot's live memories that no earlier op already changed.
     let check = |id: &str, touched: &HashSet<String>| -> Result<(), String> {
         if !known.contains_key(id) {
@@ -165,38 +210,53 @@ fn apply_op(
             for id in &ids {
                 check(id, touched)?;
             }
+            // Reject cross-scope merges strictly.
+            let target_scope = known[ids[0]].scope_key.clone();
+            if ids.iter().any(|id| known[*id].scope_key != target_scope) {
+                return Err("禁止跨作用域合并（merge 的所有记忆必须属于同一作用域）".into());
+            }
             let topic = clean_field("topic", str_field(op, "topic").unwrap_or(""), false, MAX_MEMORY_TOPIC, true)
                 .map_err(|e| e.to_string())?;
             let text = text_of(op)?;
+            let new_id = uuid::Uuid::new_v4().to_string();
             tx.execute(
-                "INSERT INTO bot_memories (id, user_id, bot_id, topic, text, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![uuid::Uuid::new_v4().to_string(), bot.user_id, bot.id, topic, text, now],
+                "INSERT INTO bot_memories (id, user_id, bot_id, topic, text, created_at, updated_at, scope_key, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, 'tidy')",
+                params![new_id, bot.user_id, bot.id, topic, text, now, target_scope],
             )
             .map_err(|e| e.to_string())?;
+            bot_memory_search::index_memory(tx, &new_id, &topic, &text).map_err(|e| e.to_string())?;
             for id in &ids {
-                tx.execute("UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2", params![now, id])
-                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE bot_memories SET forgotten_at = ?1, superseded_by = ?2 WHERE id = ?3",
+                    params![now, new_id, id],
+                )
+                .map_err(|e| e.to_string())?;
+                bot_memory_search::remove_memory_index(tx, id).map_err(|e| e.to_string())?;
                 touched.insert((*id).to_string());
             }
-            Ok(Applied::Merge(ids.len(), topic))
+            Ok((Applied::Merge(ids.len(), topic), target_scope))
         }
         Some("rewrite") => {
             let id = str_field(op, "id").ok_or("rewrite 需要 id")?;
             check(id, touched)?;
             let text = text_of(op)?;
+            let orig = &known[id];
             tx.execute("UPDATE bot_memories SET text = ?1, updated_at = ?2 WHERE id = ?3", params![text, now, id])
                 .map_err(|e| e.to_string())?;
+            bot_memory_search::index_memory(tx, id, &orig.topic, &text).map_err(|e| e.to_string())?;
             touched.insert(id.to_string());
-            Ok(Applied::Rewrite(known[id].topic.clone()))
+            Ok((Applied::Rewrite(orig.topic.clone()), orig.scope_key.clone()))
         }
         Some("forget") => {
             let id = str_field(op, "id").ok_or("forget 需要 id")?;
             check(id, touched)?;
+            let orig = &known[id];
             tx.execute("UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2", params![now, id])
                 .map_err(|e| e.to_string())?;
+            bot_memory_search::remove_memory_index(tx, id).map_err(|e| e.to_string())?;
             touched.insert(id.to_string());
-            Ok(Applied::Forget(known[id].topic.clone()))
+            Ok((Applied::Forget(orig.topic.clone()), orig.scope_key.clone()))
         }
         Some(other) => Err(format!("未知的操作 {other}")),
         None => Err("缺少 op 字段".into()),
@@ -380,5 +440,96 @@ mod tests {
         let rewritten = live(&conn, &bot).into_iter().find(|m| m.id == a).unwrap();
         assert!(!rewritten.text.contains("abcdefghijklmnopqrstuvwxyz0123456789"), "{}", rewritten.text);
         assert_eq!(live(&conn, &bot).into_iter().find(|m| m.id == b).unwrap().text, "beta");
+    }
+
+    #[test]
+    fn tidy_partitions_by_scope_and_rejects_cross_scope_merges() {
+        use crate::db::bot_dossier::{
+            add_memory_v2, bind_session_scope, build_dossier_for_terminal, create_scope,
+            AddMemoryOptions,
+        };
+        use crate::db::terminal_bots::attach_session;
+
+        let (conn, bot) = setup();
+        add_terminal(&conn, "t-alex", "m1");
+        add_terminal(&conn, "t-danny", "m1");
+        attach_session(&conn, "u1", &bot.id, "t-alex", None).unwrap();
+        attach_session(&conn, "u1", &bot.id, "t-danny", None).unwrap();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Alex", &[]).unwrap();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Danny", &[]).unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None).unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-danny", Some("c:danny"), None).unwrap();
+
+        let g1 = mem(&conn, &bot, "policy", "standard FOB terms");
+        let a1 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            None,
+            "quote",
+            "Alex quote 10 USD",
+            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+        let a2 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            None,
+            "quote",
+            "Alex quote includes 13% VAT",
+            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+        let d1 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            None,
+            "quote",
+            "Danny prefers sea freight",
+            &AddMemoryOptions { scope_key: Some("c:danny"), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+
+        // Prompt partitions clearly by scope and warns against cross-scope merge.
+        let prompt = tidy_prompt(&conn, &bot).unwrap().unwrap();
+        assert!(prompt.contains("### 作用域：global"), "{prompt}");
+        assert!(prompt.contains("### 作用域：c:alex"), "{prompt}");
+        assert!(prompt.contains("### 作用域：c:danny"), "{prompt}");
+        assert!(prompt.contains("严禁跨作用域合并"), "{prompt}");
+
+        let alex_ver_before = build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version;
+        let danny_ver_before = build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version;
+        let global_ver_before = version(&conn, &bot);
+
+        // Attempt 2 cross-scope merges (alex+danny, alex+global) and 1 valid same-scope merge (alex+alex).
+        let answer = format!(
+            "{{\"ops\":[\
+              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{d1}\"],\"topic\":\"bad\",\"text\":\"leaked\"}},\
+              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{g1}\"],\"topic\":\"bad2\",\"text\":\"leaked2\"}},\
+              {{\"op\":\"merge\",\"ids\":[\"{a1}\",\"{a2}\"],\"topic\":\"quote\",\"text\":\"Alex quote 10 USD incl 13% VAT\"}}\
+            ]}}"
+        );
+        let summary = apply_answer(&conn, &bot, &answer).unwrap();
+        assert!(summary.contains("合并 1 · 改写 0 · 遗忘 0 · 拒绝 2"), "{summary}");
+        assert!(summary.contains("禁止跨作用域合并"), "{summary}");
+
+        let now = live(&conn, &bot);
+        assert_eq!(now.len(), 3, "global g1 + danny d1 + merged alex");
+        let merged = now.iter().find(|m| m.text == "Alex quote 10 USD incl 13% VAT").unwrap();
+        assert_eq!(merged.scope_key.as_deref(), Some("c:alex"));
+        assert_eq!(merged.source, "tidy");
+
+        // Only Alex's effective version bumped; Danny and global stayed untouched!
+        assert!(build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version > alex_ver_before);
+        assert_eq!(build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version, danny_ver_before);
+        assert_eq!(version(&conn, &bot), global_ver_before);
     }
 }

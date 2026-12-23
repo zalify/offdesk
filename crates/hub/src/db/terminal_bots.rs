@@ -286,6 +286,16 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "bot_work_items", "kind")? {
         conn.execute("ALTER TABLE bot_work_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'", [])?;
     }
+    // Agent Memory v2: per-session scope binding with optimistic binding_version.
+    if !super::column_exists(conn, "terminal_bot_sessions", "scope_key")? {
+        conn.execute("ALTER TABLE terminal_bot_sessions ADD COLUMN scope_key TEXT", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bot_sessions", "binding_version")? {
+        conn.execute(
+            "ALTER TABLE terminal_bot_sessions ADD COLUMN binding_version INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_bot_work_items_requester
             ON bot_work_items(requested_by_bot_id) WHERE requested_by_bot_id IS NOT NULL;
@@ -1007,6 +1017,42 @@ pub struct BotSessionLink {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_label: Option<String>,
+}
+
+/// Read `(scope_key, binding_version)` for a `(bot_id, terminal_id)` row in `terminal_bot_sessions`.
+pub fn get_session_binding(
+    conn: &Connection,
+    bot_id: &str,
+    terminal_id: &str,
+) -> rusqlite::Result<Option<(Option<String>, i64)>> {
+    conn.query_row(
+        "SELECT scope_key, binding_version FROM terminal_bot_sessions
+         WHERE bot_id = ?1 AND terminal_id = ?2",
+        params![bot_id, terminal_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Whether `terminal_id` is either the Bot's primary terminal or an attached 1:N session.
+pub fn terminal_belongs_to_bot(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    terminal_id: &str,
+) -> rusqlite::Result<bool> {
+    if bot.terminal_id == terminal_id {
+        return Ok(true);
+    }
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM terminal_bot_sessions WHERE bot_id = ?1 AND terminal_id = ?2)",
+        params![bot.id, terminal_id],
+        |r| r.get(0),
+    )?;
+    Ok(exists)
 }
 
 /// Attach a terminal session to a non-archived Bot so a single AI Member can own
@@ -1037,6 +1083,17 @@ pub fn attach_session(
            task_ref = COALESCE(excluded.task_ref, terminal_bot_sessions.task_ref)",
         params![bot.id, tid, clean_task_ref, now],
     )?;
+    let (scope_key, scope_label): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT s.scope_key, ms.label
+             FROM terminal_bot_sessions s
+             LEFT JOIN bot_memory_scopes ms ON ms.bot_id = s.bot_id AND ms.scope_key = s.scope_key
+             WHERE s.bot_id = ?1 AND s.terminal_id = ?2",
+            params![bot.id, tid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((None, None));
     Ok(BotSessionLink {
         terminal_id: tid.to_string(),
         task_ref: clean_task_ref,
@@ -1044,6 +1101,8 @@ pub fn attach_session(
         hibernated_at: None,
         title: None,
         last_message_at: None,
+        scope_key,
+        scope_label,
     })
 }
 
@@ -1055,10 +1114,13 @@ pub(crate) fn list_sessions_by_bot(
         "SELECT s.bot_id, s.terminal_id, s.task_ref, s.created_at,
                 ts.hibernated_at,
                 COALESCE(NULLIF(TRIM(ts.custom_title), ''), NULLIF(TRIM(ts.title), '')),
-                ts.last_message_at
+                ts.last_message_at,
+                s.scope_key,
+                ms.label
          FROM terminal_bot_sessions s
          INNER JOIN terminal_bots b ON b.id = s.bot_id
          LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
+         LEFT JOIN bot_memory_scopes ms ON ms.bot_id = s.bot_id AND ms.scope_key = s.scope_key
          WHERE b.user_id = ?1
            AND b.archived_at IS NULL
            AND (ts.id IS NULL OR ts.destroyed_at IS NULL)
@@ -1075,6 +1137,8 @@ pub(crate) fn list_sessions_by_bot(
                 hibernated_at: r.get(4)?,
                 title: r.get(5)?,
                 last_message_at: r.get(6)?,
+                scope_key: r.get(7)?,
+                scope_label: r.get(8)?,
             },
         ))
     })?;
@@ -1487,6 +1551,8 @@ pub fn bot_views(
                 hibernated_at: None,
                 title: None,
                 last_message_at: None,
+                scope_key: None,
+                scope_label: None,
             });
         }
         views.push(TerminalBotView {

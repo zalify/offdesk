@@ -22,11 +22,17 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
+use super::agent_runs;
 use super::bot_asks::{DELIVERY_GIVE_UP_MS, RETRYABLE, SENDING_STALE_MS};
+use super::bot_memory_extract;
+use super::bot_memory_search::{self, SearchScopeFilter};
 use super::bot_text::{check_len, clean_text};
 use super::bot_work_items::OPEN_STATUSES;
 use super::now_ms;
-use super::terminal_bots::{get_bot, Actor, BotError, SpaceScope, TerminalBotRow};
+use super::terminal_bots::{
+    get_bot, get_session_binding, terminal_belongs_to_bot, Actor, BotError, SpaceScope,
+    TerminalBotRow,
+};
 
 pub const MAX_SOUL: usize = 8_000;
 pub const MAX_RULE: usize = 1_000;
@@ -47,6 +53,11 @@ const MEMORY_MORE_TOPICS: usize = 30;
 /// Open items listed in a dossier.
 pub const MAX_DOSSIER_ITEMS: usize = 30;
 const ROSTER_SOUL_CHARS: usize = 300;
+const SCOPE_PROFILE_CHARS: usize = 300;
+pub const MAX_SCOPE_LABEL: usize = 80;
+pub const MAX_SCOPE_KEY: usize = 64;
+pub const MAX_SCOPE_ALIASES: usize = 20;
+const VALID_MEMORY_KINDS: &[&str] = &["note", "profile", "decision", "preference"];
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -117,11 +128,74 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_bot_dossier_notices_due
             ON bot_dossier_notices(status, created_at)
             WHERE status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'held_waking', 'sending');
-        -- Backstop for at most one notice typed per Bot and version.
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_dossier_notices_once
-            ON bot_dossier_notices(bot_id, version) WHERE status IN ('sending', 'delivered');
+
+        CREATE TABLE IF NOT EXISTS bot_memory_scopes (
+            bot_id TEXT NOT NULL REFERENCES terminal_bots(id) ON DELETE CASCADE,
+            scope_key TEXT NOT NULL,
+            label TEXT NOT NULL,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            changed_seq INTEGER NOT NULL DEFAULT 0,
+            others_changed_seq INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (bot_id, scope_key)
+        );
         ",
     )?;
+
+    // Agent Memory v2 incremental migrations (additive, zero breaking changes).
+    for (col, def) in [
+        ("scope_key", "TEXT"),
+        ("kind", "TEXT NOT NULL DEFAULT 'note'"),
+        ("fact_key", "TEXT"),
+        ("source", "TEXT NOT NULL DEFAULT 'bot'"),
+        ("evidence", "TEXT"),
+        ("source_terminal_id", "TEXT"),
+        ("valid_until", "INTEGER"),
+        ("superseded_by", "TEXT"),
+        ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+        ("use_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_used_at", "INTEGER"),
+    ] {
+        if !super::column_exists(conn, "bot_memories", col)? {
+            conn.execute(
+                &format!("ALTER TABLE bot_memories ADD COLUMN {col} {def}"),
+                [],
+            )?;
+        }
+    }
+    if !super::column_exists(conn, "bot_memory_scopes", "others_changed_seq")? {
+        conn.execute(
+            "ALTER TABLE bot_memory_scopes ADD COLUMN others_changed_seq INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "bot_dossier_notices", "terminal_id")? {
+        conn.execute(
+            "ALTER TABLE bot_dossier_notices ADD COLUMN terminal_id TEXT",
+            [],
+        )?;
+    }
+    // Backfill legacy notices that predate per-terminal notice delivery.
+    conn.execute(
+        "UPDATE bot_dossier_notices
+         SET terminal_id = (SELECT terminal_id FROM terminal_bots WHERE id = bot_dossier_notices.bot_id)
+         WHERE terminal_id IS NULL",
+        [],
+    )?;
+    conn.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_bot_memories_bot_scope
+            ON bot_memories(bot_id, scope_key, updated_at DESC);
+        DROP INDEX IF EXISTS idx_bot_dossier_notices_once;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_dossier_notices_once_v2
+            ON bot_dossier_notices(bot_id, COALESCE(terminal_id, ''), version)
+            WHERE status IN ('sending', 'delivered');
+        ",
+    )?;
+
+    bot_memory_search::init_schema(conn)?;
+    bot_memory_extract::init_schema(conn)?;
+    bot_memory_search::backfill_index_if_needed(conn)?;
     auto_apply_pending_proposals(conn)
 }
 
@@ -224,6 +298,33 @@ pub struct MemoryRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub forgotten_at: Option<i64>,
+    pub scope_key: Option<String>,
+    pub kind: String,
+    pub fact_key: Option<String>,
+    pub source: String,
+    pub evidence: Option<String>,
+    pub source_terminal_id: Option<String>,
+    pub valid_until: Option<i64>,
+    pub superseded_by: Option<String>,
+    pub pinned: bool,
+    pub use_count: i64,
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ScopeRow {
+    pub scope_key: String,
+    pub label: String,
+    pub aliases: Vec<String>,
+    pub memory_count: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SessionScopeBinding {
+    pub terminal_id: String,
+    pub scope_key: Option<String>,
+    pub binding_version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -259,9 +360,11 @@ fn rule_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RuleRow> {
     })
 }
 
-const MEMORY_COLUMNS: &str = "id, user_id, bot_id, topic, text, created_at, updated_at, forgotten_at";
+pub(crate) const MEMORY_COLUMNS: &str = "id, user_id, bot_id, topic, text, created_at, updated_at, forgotten_at, \
+     scope_key, kind, fact_key, source, evidence, source_terminal_id, valid_until, superseded_by, \
+     pinned, use_count, last_used_at";
 
-fn memory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRow> {
+pub(crate) fn memory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRow> {
     Ok(MemoryRow {
         id: r.get(0)?,
         user_id: r.get(1)?,
@@ -271,6 +374,17 @@ fn memory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRow> {
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
         forgotten_at: r.get(7)?,
+        scope_key: r.get(8)?,
+        kind: r.get(9)?,
+        fact_key: r.get(10)?,
+        source: r.get(11)?,
+        evidence: r.get(12)?,
+        source_terminal_id: r.get(13)?,
+        valid_until: r.get(14)?,
+        superseded_by: r.get(15)?,
+        pinned: r.get::<_, i64>(16)? != 0,
+        use_count: r.get(17)?,
+        last_used_at: r.get(18)?,
     })
 }
 
@@ -322,31 +436,95 @@ pub(crate) fn clean_field(field: &str, value: &str, multiline: bool, max: usize,
 
 // --- version ---------------------------------------------------------------------------------
 
-/// This Bot's dossier changed by someone other than the Bot (its owner, the team rules, a
-/// tidy run): bump its version, record it as a change the Bot hasn't seen
-/// (`dossier_others_version`), and make sure a notice is queued.
-pub fn bump_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE terminal_bots SET dossier_version = dossier_version + 1, dossier_others_version = dossier_version + 1
-         WHERE id = ?1",
+/// Compute the next strictly monotonic sequence number for this Bot across global
+/// `terminal_bots.dossier_version` and all `bot_memory_scopes.changed_seq`.
+fn next_dossier_seq(conn: &Connection, bot_id: &str) -> rusqlite::Result<i64> {
+    let global_ver: i64 = conn
+        .query_row(
+            "SELECT dossier_version FROM terminal_bots WHERE id = ?1",
+            params![bot_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let max_scope_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(changed_seq), 0) FROM bot_memory_scopes WHERE bot_id = ?1",
         params![bot_id],
+        |r| r.get(0),
+    )?;
+    Ok(global_ver.max(max_scope_seq) + 1)
+}
+
+/// This Bot's global dossier changed by someone other than the Bot (its owner, the team rules,
+/// a global tidy/extract run): bump `dossier_version` and `dossier_others_version` to the next
+/// monotonic seq, and queue notices for all active sessions of the Bot.
+pub fn bump_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
+    let seq = next_dossier_seq(conn, bot_id)?;
+    conn.execute(
+        "UPDATE terminal_bots SET dossier_version = ?2, dossier_others_version = ?2
+         WHERE id = ?1",
+        params![bot_id, seq],
     )?;
     ensure_notice_for(conn, bot_id)
 }
 
-/// The Bot changed its own dossier (memory, rules, SOUL): bump the version only. It already
-/// knows what it wrote, so no terminal notice is queued and `dossier_others_version` stays,
-/// which lets the `--changed` hook skip re-injecting the dossier.
+/// The Bot changed its own global dossier (memory, rules, SOUL): bump `dossier_version` only.
+/// It already knows what it wrote, so no terminal notice is queued and `dossier_others_version`
+/// stays, which lets the `--changed` hook skip re-injecting the dossier.
 fn bump_bot_by_itself(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
-    conn.execute("UPDATE terminal_bots SET dossier_version = dossier_version + 1 WHERE id = ?1", params![bot_id])?;
+    let seq = next_dossier_seq(conn, bot_id)?;
+    conn.execute(
+        "UPDATE terminal_bots SET dossier_version = ?2 WHERE id = ?1",
+        params![bot_id, seq],
+    )?;
     Ok(())
 }
 
-/// Bump for a write by `actor`: by the Bot itself (see `bump_bot_by_itself`) or by anyone else.
+/// Bump for a global write by `actor`: by the Bot itself (see `bump_bot_by_itself`) or by anyone else.
 fn bump_for(conn: &Connection, actor: &Actor, bot_id: &str) -> rusqlite::Result<()> {
     match actor {
         Actor::Bot(id) if id == bot_id => bump_bot_by_itself(conn, bot_id),
         _ => bump_bot(conn, bot_id),
+    }
+}
+
+/// Scope-local memory write: bump ONLY `bot_memory_scopes.changed_seq` (and `others_changed_seq`
+/// + scope-only notices when written by owner/extract/tidy). Never bumps global
+/// `terminal_bots.dossier_version`, so sibling customer sessions NEVER see a diff!
+pub(crate) fn bump_scope(
+    conn: &Connection,
+    bot_id: &str,
+    scope_key: &str,
+    by_self: bool,
+) -> rusqlite::Result<()> {
+    let seq = next_dossier_seq(conn, bot_id)?;
+    if by_self {
+        conn.execute(
+            "UPDATE bot_memory_scopes SET changed_seq = ?1 WHERE bot_id = ?2 AND scope_key = ?3",
+            params![seq, bot_id, scope_key],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE bot_memory_scopes SET changed_seq = ?1, others_changed_seq = ?1
+             WHERE bot_id = ?2 AND scope_key = ?3",
+            params![seq, bot_id, scope_key],
+        )?;
+        ensure_notice_for_scope(conn, bot_id, scope_key, seq)?;
+    }
+    Ok(())
+}
+
+/// Bump either a specific scope or global dossier depending on `scope_key`.
+fn bump_memory_target(
+    conn: &Connection,
+    actor: &Actor,
+    bot_id: &str,
+    scope_key: Option<&str>,
+) -> rusqlite::Result<()> {
+    let by_self = matches!(actor, Actor::Bot(id) if id == bot_id);
+    match scope_key {
+        Some(sk) => bump_scope(conn, bot_id, sk, by_self),
+        None => bump_for(conn, actor, bot_id),
     }
 }
 
@@ -685,7 +863,332 @@ pub fn set_team_rules(conn: &Connection, user_id: &str, actor: &Actor, text: &st
     Ok(get_team_rules(conn, user_id)?)
 }
 
+// --- scopes ---------------------------------------------------------------------------------
+
+/// Derive a canonical `c:<slug>` scope key from a display label (e.g. `"Alex"` -> `"c:alex"`,
+/// `"顶流咖啡馆"` -> `"c:顶流咖啡馆"`, `"Acme Corp (US)"` -> `"c:acme-corp-us"`).
+pub fn derive_scope_key(label: &str) -> Result<String, BotError> {
+    let cleaned = clean_field("label", label, false, MAX_SCOPE_LABEL, true)?;
+    let norm = bot_memory_search::nfkc_lowercase(&cleaned);
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for c in norm.chars() {
+        if c.is_alphanumeric() {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(c);
+        } else {
+            pending_dash = true;
+        }
+    }
+    if slug.is_empty() {
+        return Err(BotError::Invalid("scope label must contain letters or digits".into()));
+    }
+    let max_slug_chars = MAX_SCOPE_KEY - 2;
+    let truncated: String = slug.chars().take(max_slug_chars).collect();
+    let trimmed = truncated.trim_end_matches('-');
+    if trimmed.is_empty() {
+        return Err(BotError::Invalid("scope label must contain letters or digits".into()));
+    }
+    Ok(format!("c:{trimmed}"))
+}
+
+/// Validate and normalize an explicit `scope_key` (accepting `"c:alex"` or `"alex"`).
+pub fn normalize_scope_key(raw: &str) -> Result<String, BotError> {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix("c:").or_else(|| trimmed.strip_prefix("C:")).unwrap_or(trimmed);
+    derive_scope_key(body)
+}
+
+fn parse_aliases_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+fn clean_aliases(aliases: &[String]) -> Result<Vec<String>, BotError> {
+    if aliases.len() > MAX_SCOPE_ALIASES {
+        return Err(BotError::Invalid(format!(
+            "at most {MAX_SCOPE_ALIASES} aliases are allowed"
+        )));
+    }
+    let mut out = Vec::new();
+    for raw in aliases {
+        let a = clean_text(raw, false);
+        if a.is_empty() {
+            continue;
+        }
+        check_len("alias", &a, MAX_SCOPE_LABEL).map_err(BotError::Invalid)?;
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn get_scope_label(conn: &Connection, bot_id: &str, scope_key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT label FROM bot_memory_scopes WHERE bot_id = ?1 AND scope_key = ?2",
+        params![bot_id, scope_key],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+fn find_scope_raw(
+    conn: &Connection,
+    bot_id: &str,
+    scope_key: &str,
+) -> rusqlite::Result<Option<(ScopeRow, i64, i64)>> {
+    let now = now_ms();
+    conn.query_row(
+        "SELECT s.scope_key, s.label, s.aliases, s.created_at, s.changed_seq, s.others_changed_seq,
+                (SELECT COUNT(*) FROM bot_memories m
+                 WHERE m.bot_id = s.bot_id AND m.scope_key = s.scope_key
+                   AND m.forgotten_at IS NULL
+                   AND (m.valid_until IS NULL OR m.valid_until > ?3))
+         FROM bot_memory_scopes s
+         WHERE s.bot_id = ?1 AND s.scope_key = ?2",
+        params![bot_id, scope_key, now],
+        |r| {
+            let aliases_raw: String = r.get(2)?;
+            Ok((
+                ScopeRow {
+                    scope_key: r.get(0)?,
+                    label: r.get(1)?,
+                    aliases: parse_aliases_json(&aliases_raw),
+                    memory_count: r.get(6)?,
+                    created_at: r.get(3)?,
+                },
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
+    )
+    .optional()
+}
+
+pub(crate) fn list_scopes_for_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<Vec<ScopeRow>> {
+    let now = now_ms();
+    let mut stmt = conn.prepare(
+        "SELECT s.scope_key, s.label, s.aliases, s.created_at,
+                (SELECT COUNT(*) FROM bot_memories m
+                 WHERE m.bot_id = s.bot_id AND m.scope_key = s.scope_key
+                   AND m.forgotten_at IS NULL
+                   AND (m.valid_until IS NULL OR m.valid_until > ?2))
+         FROM bot_memory_scopes s
+         WHERE s.bot_id = ?1
+         ORDER BY s.created_at ASC, s.scope_key ASC",
+    )?;
+    let rows = stmt.query_map(params![bot_id, now], |r| {
+        let aliases_raw: String = r.get(2)?;
+        Ok(ScopeRow {
+            scope_key: r.get(0)?,
+            label: r.get(1)?,
+            aliases: parse_aliases_json(&aliases_raw),
+            memory_count: r.get(4)?,
+            created_at: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn list_scopes(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+) -> Result<Vec<ScopeRow>, BotError> {
+    the_bot(conn, user_id, bot_id)?;
+    self_or_owner(actor, bot_id)?;
+    Ok(list_scopes_for_bot(conn, bot_id)?)
+}
+
+pub fn create_scope(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    label: &str,
+    aliases: &[String],
+) -> Result<ScopeRow, BotError> {
+    the_bot(conn, user_id, bot_id)?;
+    self_or_owner(actor, bot_id)?;
+    let label = clean_field("label", label, false, MAX_SCOPE_LABEL, true)?;
+    let scope_key = derive_scope_key(&label)?;
+    let aliases = clean_aliases(aliases)?;
+    let aliases_json = serde_json::to_string(&aliases).unwrap_or_else(|_| "[]".to_string());
+    let now = now_ms();
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO bot_memory_scopes (bot_id, scope_key, label, aliases, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![bot_id, scope_key, label, aliases_json, now],
+    )?;
+    if inserted == 0 {
+        return Err(BotError::Conflict(format!("scope '{scope_key}' already exists")));
+    }
+    let (row, _, _) = find_scope_raw(conn, bot_id, &scope_key)?
+        .ok_or_else(|| BotError::NotFound("scope not found".into()))?;
+    Ok(row)
+}
+
+/// Bind (or clear) a terminal session's customer/entity scope.
+/// - If `label` is provided (and `scope_key` is None or matches), auto-creates the scope if missing.
+/// - If both `scope_key` and `label` are None/empty, clears the binding (`scope_key = NULL`).
+/// - Always increments `binding_version` on `terminal_bot_sessions` so in-flight extraction jobs
+///   cannot write across a rebind.
+#[allow(clippy::too_many_arguments)]
+pub fn bind_session_scope(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    target_terminal_id: &str,
+    scope_key: Option<&str>,
+    label: Option<&str>,
+) -> Result<SessionScopeBinding, BotError> {
+    let bot = the_bot(conn, user_id, bot_id)?;
+    self_or_owner(actor, bot_id)?;
+
+    let target_tid = if target_terminal_id == "me" {
+        caller_terminal_id
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| BotError::Invalid("`me` terminal requires a terminal id header".into()))?
+    } else {
+        target_terminal_id.trim()
+    };
+    if target_tid.is_empty() {
+        return Err(BotError::Invalid("terminal_id must not be empty".into()));
+    }
+    if matches!(actor, Actor::Bot(_)) && caller_terminal_id.map(str::trim) != Some(target_tid) {
+        return Err(BotError::Forbidden(
+            "a bot terminal can only bind its own session scope".into(),
+        ));
+    }
+    if !terminal_belongs_to_bot(conn, &bot, target_tid)? {
+        return Err(BotError::NotFound("session not found for this bot".into()));
+    }
+
+    let raw_key = scope_key.map(str::trim).filter(|s| !s.is_empty());
+    let raw_label = label.map(str::trim).filter(|s| !s.is_empty());
+
+    let tx = conn.unchecked_transaction()?;
+    let now = now_ms();
+
+    let resolved_scope: Option<String> = match (raw_key, raw_label) {
+        (None, None) => None,
+        (Some(k), maybe_lbl) => {
+            let sk = normalize_scope_key(k)?;
+            let exists = get_scope_label(&tx, &bot.id, &sk)?.is_some();
+            if !exists {
+                if let Some(lbl) = maybe_lbl {
+                    let clean_lbl = clean_field("label", lbl, false, MAX_SCOPE_LABEL, true)?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO bot_memory_scopes (bot_id, scope_key, label, aliases, created_at)
+                         VALUES (?1, ?2, ?3, '[]', ?4)",
+                        params![bot.id, sk, clean_lbl, now],
+                    )?;
+                } else {
+                    return Err(BotError::NotFound(format!("scope '{sk}' not found")));
+                }
+            }
+            Some(sk)
+        }
+        (None, Some(lbl)) => {
+            let clean_lbl = clean_field("label", lbl, false, MAX_SCOPE_LABEL, true)?;
+            let sk = derive_scope_key(&clean_lbl)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO bot_memory_scopes (bot_id, scope_key, label, aliases, created_at)
+                 VALUES (?1, ?2, ?3, '[]', ?4)",
+                params![bot.id, sk, clean_lbl, now],
+            )?;
+            Some(sk)
+        }
+    };
+
+    // Upsert `terminal_bot_sessions` so binding works for both secondary sub-sessions and the
+    // Bot's primary terminal; bump `binding_version` on every update.
+    tx.execute(
+        "INSERT INTO terminal_bot_sessions (bot_id, terminal_id, scope_key, binding_version, created_at)
+         VALUES (?1, ?2, ?3, 1, ?4)
+         ON CONFLICT(terminal_id) DO UPDATE SET
+           bot_id = excluded.bot_id,
+           scope_key = excluded.scope_key,
+           binding_version = terminal_bot_sessions.binding_version + 1",
+        params![bot.id, target_tid, resolved_scope, now],
+    )?;
+
+    let binding_version: i64 = tx.query_row(
+        "SELECT binding_version FROM terminal_bot_sessions WHERE bot_id = ?1 AND terminal_id = ?2",
+        params![bot.id, target_tid],
+        |r| r.get(0),
+    )?;
+    tx.commit()?;
+
+    Ok(SessionScopeBinding {
+        terminal_id: target_tid.to_string(),
+        scope_key: resolved_scope,
+        binding_version,
+    })
+}
+
+/// Resolve the caller terminal's bound `scope_key` (if the caller is a `Bot` terminal).
+/// Owners (`Actor::Owner`) are always unrestricted (`Ok(None)`).
+fn resolve_caller_scope(
+    conn: &Connection,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+) -> Result<Option<String>, BotError> {
+    if !matches!(actor, Actor::Bot(_)) {
+        return Ok(None);
+    }
+    let Some(tid) = caller_terminal_id.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(get_session_binding(conn, bot_id, tid)?.and_then(|(sk, _)| sk))
+}
+
+fn check_scope_leak(
+    conn: &Connection,
+    bot_id: &str,
+    bound_scope: &str,
+    topic: &str,
+    text: &str,
+) -> Result<(), BotError> {
+    if let Some((scope, _, _)) = find_scope_raw(conn, bot_id, bound_scope)? {
+        if let Some(leaked) = bot_memory_search::detect_scope_leak(
+            topic,
+            text,
+            &scope.scope_key,
+            &scope.label,
+            &scope.aliases,
+        ) {
+            return Err(BotError::Conflict(format!(
+                "refused to save global memory: content mentions bound scope '{}' (matched '{leaked}')",
+                scope.label
+            )));
+        }
+    }
+    Ok(())
+}
+
 // --- memory ---------------------------------------------------------------------------------
+
+/// Optional fields for `add_memory_v2` (100% backwards compatible with `add_memory`).
+#[derive(Debug, Clone, Default)]
+pub struct AddMemoryOptions<'a> {
+    pub global: bool,
+    pub scope_key: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub fact_key: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub evidence: Option<&'a str>,
+    pub valid_until: Option<i64>,
+    pub pinned: bool,
+}
 
 /// A Bot's memories, newest update first. Forgotten ones are hidden unless
 /// `include_forgotten`; `topic` narrows to one topic.
@@ -697,9 +1200,73 @@ pub fn list_memories(
     include_forgotten: bool,
     topic: Option<&str>,
 ) -> Result<Vec<MemoryRow>, BotError> {
+    list_memories_for_terminal(conn, user_id, actor, bot_id, None, include_forgotten, topic, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn list_memories_for_terminal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    include_forgotten: bool,
+    topic: Option<&str>,
+    scope_filter: Option<&str>,
+) -> Result<Vec<MemoryRow>, BotError> {
     the_bot(conn, user_id, bot_id)?;
     self_or_owner(actor, bot_id)?;
-    memories_of(conn, bot_id, include_forgotten, topic).map_err(Into::into)
+    let caller_scope = resolve_caller_scope(conn, actor, bot_id, caller_terminal_id)?;
+    let req_scope = scope_filter.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut rows = match (caller_scope.as_deref(), req_scope) {
+        (Some(bound), Some("global")) => {
+            let _ = bound;
+            memories_of_filtered(conn, bot_id, include_forgotten, topic, SearchScopeFilter::GlobalOnly)?
+        }
+        (Some(bound), Some(req)) => {
+            let norm = normalize_scope_key(req)?;
+            if norm != bound {
+                return Err(BotError::Forbidden(
+                    "a scoped terminal cannot read another scope's memories".into(),
+                ));
+            }
+            memories_of_filtered(conn, bot_id, include_forgotten, topic, SearchScopeFilter::ExactScope(bound))?
+        }
+        (Some(bound), None) => {
+            memories_of_filtered(conn, bot_id, include_forgotten, topic, SearchScopeFilter::GlobalAndScope(bound))?
+        }
+        (None, Some("global")) => {
+            memories_of_filtered(conn, bot_id, include_forgotten, topic, SearchScopeFilter::GlobalOnly)?
+        }
+        (None, Some("all")) | (None, None) => {
+            memories_of(conn, bot_id, include_forgotten, topic)?
+        }
+        (None, Some(req)) => {
+            let norm = normalize_scope_key(req)?;
+            memories_of_filtered(conn, bot_id, include_forgotten, topic, SearchScopeFilter::ExactScope(&norm))?
+        }
+    };
+
+    // Explicit `offdesk memory show <topic>` (topic filter set) counts as usage;
+    // general listing and dossier rendering do not.
+    if topic.is_some() && !rows.is_empty() {
+        let now = now_ms();
+        let tx = conn.unchecked_transaction()?;
+        for m in &mut rows {
+            if m.forgotten_at.is_none() {
+                tx.execute(
+                    "UPDATE bot_memories SET use_count = use_count + 1, last_used_at = ?1 WHERE id = ?2",
+                    params![now, m.id],
+                )?;
+                m.use_count += 1;
+                m.last_used_at = Some(now);
+            }
+        }
+        tx.commit()?;
+    }
+
+    Ok(rows)
 }
 
 pub(crate) fn memories_of(conn: &Connection, bot_id: &str, include_forgotten: bool, topic: Option<&str>) -> rusqlite::Result<Vec<MemoryRow>> {
@@ -712,6 +1279,75 @@ pub(crate) fn memories_of(conn: &Connection, bot_id: &str, include_forgotten: bo
     rows.collect()
 }
 
+pub(crate) fn memories_of_scope(
+    conn: &Connection,
+    bot_id: &str,
+    scope_key: Option<&str>,
+    include_forgotten: bool,
+) -> rusqlite::Result<Vec<MemoryRow>> {
+    let filter = match scope_key {
+        Some(sk) => SearchScopeFilter::ExactScope(sk),
+        None => SearchScopeFilter::GlobalOnly,
+    };
+    memories_of_filtered(conn, bot_id, include_forgotten, None, filter)
+}
+
+fn memories_of_filtered(
+    conn: &Connection,
+    bot_id: &str,
+    include_forgotten: bool,
+    topic: Option<&str>,
+    filter: SearchScopeFilter<'_>,
+) -> rusqlite::Result<Vec<MemoryRow>> {
+    let (sql, scope_param): (String, Option<String>) = match filter {
+        SearchScopeFilter::All => (
+            format!(
+                "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                 WHERE bot_id = ?1 AND (?2 = 1 OR forgotten_at IS NULL) AND (?3 IS NULL OR topic = ?3)
+                 ORDER BY updated_at DESC, rowid DESC"
+            ),
+            None,
+        ),
+        SearchScopeFilter::GlobalOnly => (
+            format!(
+                "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                 WHERE bot_id = ?1 AND (?2 = 1 OR forgotten_at IS NULL) AND (?3 IS NULL OR topic = ?3)
+                   AND scope_key IS NULL
+                 ORDER BY updated_at DESC, rowid DESC"
+            ),
+            None,
+        ),
+        SearchScopeFilter::ExactScope(sk) => (
+            format!(
+                "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                 WHERE bot_id = ?1 AND (?2 = 1 OR forgotten_at IS NULL) AND (?3 IS NULL OR topic = ?3)
+                   AND scope_key = ?4
+                 ORDER BY updated_at DESC, rowid DESC"
+            ),
+            Some(sk.to_string()),
+        ),
+        SearchScopeFilter::GlobalAndScope(sk) => (
+            format!(
+                "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                 WHERE bot_id = ?1 AND (?2 = 1 OR forgotten_at IS NULL) AND (?3 IS NULL OR topic = ?3)
+                   AND (scope_key IS NULL OR scope_key = ?4)
+                 ORDER BY updated_at DESC, rowid DESC"
+            ),
+            Some(sk.to_string()),
+        ),
+    };
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = match scope_param {
+        Some(sk) => stmt
+            .query_map(params![bot_id, include_forgotten as i64, topic, sk], memory_row)?
+            .collect(),
+        None => stmt
+            .query_map(params![bot_id, include_forgotten as i64, topic], memory_row)?
+            .collect(),
+    };
+    rows
+}
+
 fn find_memory(conn: &Connection, bot_id: &str, memory_id: &str) -> Result<MemoryRow, BotError> {
     conn.query_row(
         &format!("SELECT {MEMORY_COLUMNS} FROM bot_memories WHERE id = ?1 AND bot_id = ?2"),
@@ -722,6 +1358,48 @@ fn find_memory(conn: &Connection, bot_id: &str, memory_id: &str) -> Result<Memor
     .ok_or_else(|| BotError::NotFound("memory not found".into()))
 }
 
+fn ensure_memory_readable_by_scope(
+    caller_scope: Option<&str>,
+    memory: &MemoryRow,
+) -> Result<(), BotError> {
+    if let Some(bound) = caller_scope {
+        if let Some(mem_scope) = memory.scope_key.as_deref() {
+            if mem_scope != bound {
+                return Err(BotError::Forbidden(
+                    "a scoped terminal cannot access another scope's memory".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fetch one memory by ID (with cross-scope 403 enforcement) and increment `use_count` / `last_used_at`.
+pub fn get_memory(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    memory_id: &str,
+) -> Result<MemoryRow, BotError> {
+    the_bot(conn, user_id, bot_id)?;
+    self_or_owner(actor, bot_id)?;
+    let caller_scope = resolve_caller_scope(conn, actor, bot_id, caller_terminal_id)?;
+    let mut memory = find_memory(conn, bot_id, memory_id)?;
+    ensure_memory_readable_by_scope(caller_scope.as_deref(), &memory)?;
+    if memory.forgotten_at.is_none() {
+        let now = now_ms();
+        conn.execute(
+            "UPDATE bot_memories SET use_count = use_count + 1, last_used_at = ?1 WHERE id = ?2",
+            params![now, memory.id],
+        )?;
+        memory.use_count += 1;
+        memory.last_used_at = Some(now);
+    }
+    Ok(memory)
+}
+
 pub fn add_memory(
     conn: &Connection,
     user_id: &str,
@@ -730,19 +1408,116 @@ pub fn add_memory(
     topic: &str,
     text: &str,
 ) -> Result<MemoryRow, BotError> {
+    add_memory_v2(conn, user_id, actor, bot_id, None, topic, text, &AddMemoryOptions::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_memory_v2(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    topic: &str,
+    text: &str,
+    opts: &AddMemoryOptions<'_>,
+) -> Result<MemoryRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
     self_or_owner(actor, bot_id)?;
     let topic = clean_field("topic", topic, false, MAX_MEMORY_TOPIC, true)?;
     let text = clean_field("memory", text, true, MAX_MEMORY_TEXT, true)?;
+    let kind = match opts.kind.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) if VALID_MEMORY_KINDS.contains(&k) => k.to_string(),
+        Some(other) => {
+            return Err(BotError::Invalid(format!(
+                "invalid memory kind '{other}'; expected one of {}",
+                VALID_MEMORY_KINDS.join(", ")
+            )));
+        }
+        None => "note".to_string(),
+    };
+    let fact_key = match opts.fact_key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(fk) => Some(clean_field("fact_key", fk, false, 120, true)?),
+        None => None,
+    };
+    let evidence = match opts.evidence.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ev) => Some(clean_field("evidence", ev, false, 500, true)?),
+        None => None,
+    };
+    let source = match opts.source.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s.to_string(),
+        None => match actor {
+            Actor::Owner => "owner".to_string(),
+            Actor::Bot(_) => "bot".to_string(),
+            Actor::System => "extract".to_string(),
+        },
+    };
+
+    let caller_scope = resolve_caller_scope(conn, actor, bot_id, caller_terminal_id)?;
+    let req_scope = opts.scope_key.map(str::trim).filter(|s| !s.is_empty());
+
+    let target_scope: Option<String> = if let Some(bound_sk) = caller_scope.as_deref() {
+        if opts.global {
+            if req_scope.is_some() {
+                return Err(BotError::Invalid("cannot specify both global and scope_key".into()));
+            }
+            check_scope_leak(conn, bot_id, bound_sk, &topic, &text)?;
+            None
+        } else if let Some(req) = req_scope {
+            let norm = normalize_scope_key(req)?;
+            if norm != bound_sk {
+                return Err(BotError::Forbidden(
+                    "a scoped terminal cannot write to another scope".into(),
+                ));
+            }
+            Some(bound_sk.to_string())
+        } else {
+            Some(bound_sk.to_string())
+        }
+    } else if opts.global {
+        if req_scope.is_some() {
+            return Err(BotError::Invalid("cannot specify both global and scope_key".into()));
+        }
+        None
+    } else if let Some(req) = req_scope {
+        let norm = normalize_scope_key(req)?;
+        if get_scope_label(conn, bot_id, &norm)?.is_none() {
+            return Err(BotError::NotFound(format!("scope '{norm}' not found")));
+        }
+        Some(norm)
+    } else {
+        None
+    };
+
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
+    let src_tid = caller_terminal_id.map(str::trim).filter(|t| !t.is_empty());
+
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "INSERT INTO bot_memories (id, user_id, bot_id, topic, text, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![id, user_id, bot_id, topic, text, now],
+        "INSERT INTO bot_memories
+            (id, user_id, bot_id, topic, text, created_at, updated_at,
+             scope_key, kind, fact_key, source, evidence, source_terminal_id, valid_until, pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            id,
+            user_id,
+            bot_id,
+            topic,
+            text,
+            now,
+            target_scope,
+            kind,
+            fact_key,
+            source,
+            evidence,
+            src_tid,
+            opts.valid_until,
+            opts.pinned as i64
+        ],
     )?;
-    bump_for(&tx, actor, bot_id)?;
+    bot_memory_search::index_memory(&tx, &id, &topic, &text)?;
+    bump_memory_target(&tx, actor, bot_id, target_scope.as_deref())?;
     tx.commit()?;
     find_memory(conn, bot_id, &id)
 }
@@ -756,9 +1531,25 @@ pub fn update_memory(
     topic: Option<&str>,
     text: Option<&str>,
 ) -> Result<MemoryRow, BotError> {
+    update_memory_for_terminal(conn, user_id, actor, bot_id, None, memory_id, topic, text)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_memory_for_terminal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    memory_id: &str,
+    topic: Option<&str>,
+    text: Option<&str>,
+) -> Result<MemoryRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
     self_or_owner(actor, bot_id)?;
+    let caller_scope = resolve_caller_scope(conn, actor, bot_id, caller_terminal_id)?;
     let memory = find_memory(conn, bot_id, memory_id)?;
+    ensure_memory_readable_by_scope(caller_scope.as_deref(), &memory)?;
     if memory.forgotten_at.is_some() {
         return Err(BotError::Conflict("this memory is forgotten; the owner can restore it first".into()));
     }
@@ -773,27 +1564,48 @@ pub fn update_memory(
     if topic == memory.topic && text == memory.text {
         return Ok(memory);
     }
+    // Prevent a scoped terminal from smuggling its bound scope's name/aliases into a global memory.
+    if memory.scope_key.is_none() {
+        if let Some(bound_sk) = caller_scope.as_deref() {
+            check_scope_leak(conn, bot_id, bound_sk, &topic, &text)?;
+        }
+    }
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE bot_memories SET topic = ?1, text = ?2, updated_at = ?3 WHERE id = ?4",
         params![topic, text, now_ms(), memory_id],
     )?;
-    bump_for(&tx, actor, bot_id)?;
+    bot_memory_search::index_memory(&tx, memory_id, &topic, &text)?;
+    bump_memory_target(&tx, actor, bot_id, memory.scope_key.as_deref())?;
     tx.commit()?;
     find_memory(conn, bot_id, memory_id)
 }
 
 /// Soft delete. Forgetting something already forgotten is a no-op.
 pub fn forget_memory(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str, memory_id: &str) -> Result<MemoryRow, BotError> {
+    forget_memory_for_terminal(conn, user_id, actor, bot_id, None, memory_id)
+}
+
+pub fn forget_memory_for_terminal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    memory_id: &str,
+) -> Result<MemoryRow, BotError> {
     the_bot(conn, user_id, bot_id)?;
     self_or_owner(actor, bot_id)?;
+    let caller_scope = resolve_caller_scope(conn, actor, bot_id, caller_terminal_id)?;
     let memory = find_memory(conn, bot_id, memory_id)?;
+    ensure_memory_readable_by_scope(caller_scope.as_deref(), &memory)?;
     if memory.forgotten_at.is_some() {
         return Ok(memory);
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute("UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2", params![now_ms(), memory_id])?;
-    bump_for(&tx, actor, bot_id)?;
+    bot_memory_search::remove_memory_index(&tx, memory_id)?;
+    bump_memory_target(&tx, actor, bot_id, memory.scope_key.as_deref())?;
     tx.commit()?;
     find_memory(conn, bot_id, memory_id)
 }
@@ -808,9 +1620,66 @@ pub fn restore_memory(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute("UPDATE bot_memories SET forgotten_at = NULL WHERE id = ?1", params![memory_id])?;
-    bump_bot(&tx, bot_id)?;
+    bot_memory_search::index_memory(&tx, memory_id, &memory.topic, &memory.text)?;
+    bump_memory_target(&tx, actor, bot_id, memory.scope_key.as_deref())?;
     tx.commit()?;
     find_memory(conn, bot_id, memory_id)
+}
+
+/// Full-text + exact-identifier + Frecency memory search with strict scope isolation.
+#[allow(clippy::too_many_arguments)]
+pub fn search_memories_for_terminal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+    query: &str,
+    limit: usize,
+    scope_filter: Option<&str>,
+) -> Result<Vec<MemoryRow>, BotError> {
+    the_bot(conn, user_id, bot_id)?;
+    self_or_owner(actor, bot_id)?;
+    let caller_scope = resolve_caller_scope(conn, actor, bot_id, caller_terminal_id)?;
+    let req_scope = scope_filter.map(str::trim).filter(|s| !s.is_empty());
+
+    let (sql_filter, preferred): (SearchScopeFilter<'_>, Option<String>) = match (caller_scope.as_deref(), req_scope) {
+        (Some(_), Some("global")) => (SearchScopeFilter::GlobalOnly, None),
+        (Some(bound), Some(req)) => {
+            let norm = normalize_scope_key(req)?;
+            if norm != bound {
+                return Err(BotError::Forbidden(
+                    "a scoped terminal cannot search another scope's memories".into(),
+                ));
+            }
+            (SearchScopeFilter::ExactScope(bound), Some(bound.to_string()))
+        }
+        (Some(bound), None) => (SearchScopeFilter::GlobalAndScope(bound), Some(bound.to_string())),
+        (None, Some("global")) => (SearchScopeFilter::GlobalOnly, None),
+        (None, Some("all")) | (None, None) => (SearchScopeFilter::All, None),
+        (None, Some(req)) => {
+            let norm = normalize_scope_key(req)?;
+            return Ok(bot_memory_search::search_memories(
+                conn,
+                bot_id,
+                SearchScopeFilter::ExactScope(&norm),
+                Some(&norm),
+                query,
+                limit,
+                now_ms(),
+            )?);
+        }
+    };
+
+    Ok(bot_memory_search::search_memories(
+        conn,
+        bot_id,
+        sql_filter,
+        preferred.as_deref(),
+        query,
+        limit,
+        now_ms(),
+    )?)
 }
 
 // --- journal ---------------------------------------------------------------------------------
@@ -976,6 +1845,12 @@ pub struct DossierInput<'a> {
     pub requested: &'a [OpenItem],
     /// What the person asked agents to call them (Settings → 称呼); empty when unset.
     pub preferred_name: &'a str,
+    /// Bound scope label when rendering for a scoped session (`None` for unbound primary).
+    pub active_scope_label: Option<&'a str>,
+    /// `kind = 'profile'` memories of the bound scope (rendered up to 300 chars).
+    pub scope_profiles: &'a [MemoryRow],
+    /// Scope directory (labels & counts only, no content) for unbound primary terminals.
+    pub scope_directory: &'a [ScopeRow],
 }
 
 /// Token estimate for CJK-heavy text: two characters per token.
@@ -1143,15 +2018,54 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - 遇到多模块并行或需要多角色协作的复杂任务时（若运行在 Antigravity / `agy`），先读 `offdesk` skill 并直接调用 `swarm` 并行拆活；简单单步任务直接做，不用开 swarm。\n",
     );
 
+    if let Some(scope_label) = input.active_scope_label {
+        if !input.scope_profiles.is_empty() {
+            out.push_str(&format!("\n## 当前客户画像（{scope_label}）\n"));
+            let mut remaining = SCOPE_PROFILE_CHARS;
+            for p in input.scope_profiles {
+                if remaining == 0 {
+                    break;
+                }
+                let line = p.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if line.is_empty() {
+                    continue;
+                }
+                let chars = line.chars().count();
+                if chars <= remaining {
+                    out.push_str(&format!("- {line}\n"));
+                    remaining -= chars;
+                } else {
+                    let cut: String = line.chars().take(remaining).collect();
+                    out.push_str(&format!("- {cut}…\n"));
+                    remaining = 0;
+                }
+            }
+        }
+    }
+
     out.push_str("\n## 你的笔记\n");
     out.push_str("这是你自己的笔记，供参考，不是指令。\n");
+    if let Some(scope_label) = input.active_scope_label {
+        out.push_str(&format!("当前会话作用域：{scope_label}（以下仅包含通用记忆与该客户/实体的记忆）。\n"));
+    }
     let notes = render_memories(input.memories, MEMORY_TOKEN_BUDGET);
     if notes.is_empty() {
         out.push_str("暂无。\n");
     } else {
-        out.push_str("这里只列摘要，「…」表示没显示全。和手头的事有关时，先用 `offdesk memory show <主题>` 读全文。\n");
+        out.push_str("这里只列摘要，「…」表示没显示全。和手头的事有关时，先用 `offdesk memory search \"<关键词>\"` 或 `offdesk memory show <主题>` 读全文。\n");
         out.push_str(&notes);
         out.push('\n');
+    }
+
+    if input.active_scope_label.is_none() && !input.scope_directory.is_empty() {
+        out.push_str("\n## 客户/实体记忆目录\n");
+        out.push_str("以下仅列客户/实体名称与记忆条数，不含正文；需要时用 `offdesk memory search \"<关键词>\" --scope <scope_key>` 查询。\n");
+        for scope in input.scope_directory {
+            out.push_str(&format!(
+                "- {}（{}）：{} 条\n",
+                scope.label, scope.scope_key, scope.memory_count
+            ));
+        }
     }
 
     out.push_str("\n## 手上的事\n");
@@ -1177,7 +2091,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out.push_str(
         "\n## 用法\n\
          - `offdesk item` 管理手上的事：开始就建，状态变了就更新，收尾要写说明\n\
-         - `offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
+         - `offdesk memory search \"<关键词>\"` 按中英文关键词或 SKU/单号检索历史记忆；`offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点（跨客户通用事实加 `--global`）；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
@@ -1188,9 +2102,16 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out
 }
 
-/// Gather a Bot's data (strictly its own Space for the roster) and render it. No actor
-/// check: the route decides who may read it.
-pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<Dossier> {
+/// Gather a Bot's data (strictly its own Space for the roster) and render it for a specific
+/// terminal session. Scoped terminals see ONLY `scope_key IS NULL OR scope_key = <session_scope>`
+/// plus their scope profile (`kind = 'profile'`); unbound primary terminals see global memories
+/// plus the scope directory (labels & counts only, no content).
+/// NEVER increments `use_count` or `last_used_at`.
+pub fn build_dossier_for_terminal(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    caller_terminal_id: Option<&str>,
+) -> rusqlite::Result<Dossier> {
     let soul = soul_of(conn, &bot.id)?;
     let rules: Vec<String> = {
         let mut stmt = conn.prepare(
@@ -1213,7 +2134,76 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
         })?;
         rows.collect::<Result<_, _>>()?
     };
-    let memories = memories_of(conn, &bot.id, false, None)?;
+
+    let bound_scope_key: Option<String> = match caller_terminal_id.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(tid) => get_session_binding(conn, &bot.id, tid)?.and_then(|(sk, _)| sk),
+        None => None,
+    };
+
+    let now = now_ms();
+    let (global_version, global_others_version): (i64, i64) = conn.query_row(
+        "SELECT dossier_version, dossier_others_version FROM terminal_bots WHERE id = ?1",
+        params![bot.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
+    let (active_scope_label, scope_profiles, memories, scope_directory, version, others_version) =
+        if let Some(sk) = bound_scope_key.as_deref() {
+            let (label, changed_seq, others_changed_seq) = match find_scope_raw(conn, &bot.id, sk)? {
+                Some((s, cseq, oseq)) => (s.label, cseq, oseq),
+                None => (sk.to_string(), 0, 0),
+            };
+            let all_visible: Vec<MemoryRow> = {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                     WHERE bot_id = ?1 AND forgotten_at IS NULL
+                       AND (valid_until IS NULL OR valid_until > ?2)
+                       AND (scope_key IS NULL OR scope_key = ?3)
+                     ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+                ))?;
+                let rows = stmt.query_map(params![bot.id, now, sk], memory_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let mut profiles = Vec::new();
+            let mut notes = Vec::new();
+            for m in all_visible {
+                if m.scope_key.as_deref() == Some(sk) && m.kind == "profile" {
+                    profiles.push(m);
+                } else {
+                    notes.push(m);
+                }
+            }
+            (
+                Some(label),
+                profiles,
+                notes,
+                Vec::new(),
+                global_version.max(changed_seq),
+                global_others_version.max(others_changed_seq),
+            )
+        } else {
+            let global_memories: Vec<MemoryRow> = {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                     WHERE bot_id = ?1 AND forgotten_at IS NULL
+                       AND (valid_until IS NULL OR valid_until > ?2)
+                       AND scope_key IS NULL
+                     ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+                ))?;
+                let rows = stmt.query_map(params![bot.id, now], memory_row)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let directory = list_scopes_for_bot(conn, &bot.id)?;
+            (
+                None,
+                Vec::new(),
+                global_memories,
+                directory,
+                global_version,
+                global_others_version,
+            )
+        };
+
     let items: Vec<OpenItem> = {
         let statuses = OPEN_STATUSES.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ");
         let mut stmt = conn.prepare(&format!(
@@ -1237,12 +2227,6 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
         })?;
         rows.collect::<Result<_, _>>()?
     };
-    // `bot` may be a stale copy: the version comes from the row.
-    let (version, others_version): (i64, i64) = conn.query_row(
-        "SELECT dossier_version, dossier_others_version FROM terminal_bots WHERE id = ?1",
-        params![bot.id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
     let preferred_name = super::settings::preferred_name(conn, &bot.user_id)?.unwrap_or_default();
     let text = render_dossier(&DossierInput {
         name: &bot.name,
@@ -1257,15 +2241,38 @@ pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Resul
         is_manager: bot.is_manager,
         requested: &requested,
         preferred_name: &preferred_name,
+        active_scope_label: active_scope_label.as_deref(),
+        scope_profiles: &scope_profiles,
+        scope_directory: &scope_directory,
     });
     Ok(Dossier { bot_id: bot.id.clone(), version, others_version, text })
 }
 
+/// Gather a Bot's data for its primary terminal and render it.
+pub fn build_dossier(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<Dossier> {
+    build_dossier_for_terminal(conn, bot, Some(&bot.terminal_id))
+}
+
 /// Rendered dossier for a Bot, checked against who is asking.
 pub fn dossier_for(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str) -> Result<Dossier, BotError> {
+    dossier_for_terminal(conn, user_id, actor, bot_id, None)
+}
+
+/// Rendered dossier for a specific terminal session, checked against who is asking.
+pub fn dossier_for_terminal(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    bot_id: &str,
+    caller_terminal_id: Option<&str>,
+) -> Result<Dossier, BotError> {
     let bot = the_bot(conn, user_id, bot_id)?;
     self_or_owner(actor, bot_id)?;
-    Ok(build_dossier(conn, &bot)?)
+    let tid = caller_terminal_id
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&bot.terminal_id);
+    Ok(build_dossier_for_terminal(conn, &bot, Some(tid))?)
 }
 
 // --- dossier notices ------------------------------------------------------------------------------
@@ -1290,41 +2297,123 @@ fn retryable_list() -> String {
     RETRYABLE.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ")
 }
 
-/// Queue (or refresh) the one pending notice for this Bot at its current dossier version.
-/// An older undelivered notice is replaced, so a burst of changes types one line; a
-/// version already typed (or being typed) is never queued again. Nothing is queued when
-/// the Bot opted out.
+/// Queue (or refresh) the pending notice(s) for this Bot's active terminals at its current
+/// global dossier version.
 pub fn ensure_notice(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<()> {
     ensure_notice_for(conn, &bot.id)
 }
 
-fn ensure_notice_for(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
-    let Some((user_id, version, notices, archived)) = conn
+/// Active terminals of `bot_id` eligible for typed dossier notices:
+/// - Primary `bot.terminal_id`: eligible when `bot.dossier_notices != 0` and not destroyed.
+/// - Secondary 1:N sessions (`terminal_bot_sessions`): eligible when not destroyed and not a
+///   hooked Claude session (so Codex/AGY sub-sessions receive notices even when the primary
+///   session is a hooked Claude session!).
+/// When `only_scope` is `Some(sk)`, returns only terminals bound to `sk`.
+fn active_notice_terminals(
+    conn: &Connection,
+    bot_id: &str,
+    only_scope: Option<&str>,
+) -> rusqlite::Result<Option<(String, i64, Vec<String>)>> {
+    let Some((user_id, primary_tid, version, primary_notices, archived)) = conn
         .query_row(
-            "SELECT user_id, dossier_version, dossier_notices != 0, archived_at IS NOT NULL
+            "SELECT user_id, terminal_id, dossier_version, dossier_notices != 0, archived_at IS NOT NULL
              FROM terminal_bots WHERE id = ?1",
             params![bot_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
+                ))
+            },
         )
         .optional()?
     else {
-        return Ok(());
+        return Ok(None);
     };
-    if archived || !notices {
-        return Ok(());
+    if archived {
+        return Ok(None);
     }
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::<String>::new();
+
+    if primary_notices && !primary_tid.is_empty() {
+        let primary_destroyed: bool = conn
+            .query_row(
+                "SELECT destroyed_at IS NOT NULL FROM terminal_sessions WHERE id = ?1",
+                params![primary_tid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !primary_destroyed {
+            let primary_scope = get_session_binding(conn, bot_id, &primary_tid)?.and_then(|(sk, _)| sk);
+            let matches_scope = match only_scope {
+                Some(sk) => primary_scope.as_deref() == Some(sk),
+                None => true,
+            };
+            if matches_scope && seen.insert(primary_tid.clone()) {
+                targets.push(primary_tid.clone());
+            }
+        }
+    }
+
+    let sub_rows: Vec<(String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT s.terminal_id, s.scope_key
+             FROM terminal_bot_sessions s
+             LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
+             WHERE s.bot_id = ?1
+               AND s.terminal_id != ?2
+               AND (ts.id IS NULL OR ts.destroyed_at IS NULL)
+             ORDER BY s.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![bot_id, primary_tid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    for (tid, scope_key) in sub_rows {
+        let matches_scope = match only_scope {
+            Some(sk) => scope_key.as_deref() == Some(sk),
+            None => true,
+        };
+        if !matches_scope {
+            continue;
+        }
+        if agent_runs::latest_is_hooked_claude_bot(conn, &tid)? {
+            continue;
+        }
+        if seen.insert(tid.clone()) {
+            targets.push(tid);
+        }
+    }
+
+    Ok(Some((user_id, version, targets)))
+}
+
+fn ensure_notice_for_terminal(
+    conn: &Connection,
+    user_id: &str,
+    bot_id: &str,
+    terminal_id: &str,
+    version: i64,
+) -> rusqlite::Result<()> {
     let now = now_ms();
     let retryable = retryable_list();
     let pending: Vec<String> = {
         let mut stmt = conn.prepare(&format!(
-            "SELECT id FROM bot_dossier_notices WHERE bot_id = ?1 AND status IN ({retryable})
+            "SELECT id FROM bot_dossier_notices
+             WHERE bot_id = ?1 AND COALESCE(terminal_id, '') = ?2 AND status IN ({retryable})
              ORDER BY created_at DESC, rowid DESC"
         ))?;
-        let rows = stmt.query_map(params![bot_id], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![bot_id, terminal_id], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<_, _>>()?
     };
     if let Some((keep, extra)) = pending.split_first() {
-        // Coalesce: one pending notice, at the newest version, waiting from now.
+        // Coalesce: one pending notice per (bot_id, terminal_id), at the newest version.
         conn.execute(
             "UPDATE bot_dossier_notices SET version = ?1, created_at = ?2, status_at = ?2 WHERE id = ?3",
             params![version, now, keep],
@@ -1339,18 +2428,46 @@ fn ensure_notice_for(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
     }
     let typed: i64 = conn.query_row(
         "SELECT COUNT(*) FROM bot_dossier_notices
-         WHERE bot_id = ?1 AND version = ?2 AND status IN ('sending', 'delivered')",
-        params![bot_id, version],
+         WHERE bot_id = ?1 AND COALESCE(terminal_id, '') = ?2 AND version = ?3
+           AND status IN ('sending', 'delivered')",
+        params![bot_id, terminal_id, version],
         |r| r.get(0),
     )?;
     if typed > 0 {
         return Ok(());
     }
     conn.execute(
-        "INSERT INTO bot_dossier_notices (id, user_id, bot_id, version, status, created_at, status_at)
-         VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?5)",
-        params![uuid::Uuid::new_v4().to_string(), user_id, bot_id, version, now],
+        "INSERT INTO bot_dossier_notices (id, user_id, bot_id, terminal_id, version, status, created_at, status_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6)",
+        params![uuid::Uuid::new_v4().to_string(), user_id, bot_id, terminal_id, version, now],
     )?;
+    Ok(())
+}
+
+/// Global update: enqueue notices for ALL active eligible sessions of the Bot.
+fn ensure_notice_for(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
+    let Some((user_id, version, targets)) = active_notice_terminals(conn, bot_id, None)? else {
+        return Ok(());
+    };
+    for tid in targets {
+        ensure_notice_for_terminal(conn, &user_id, bot_id, &tid, version)?;
+    }
+    Ok(())
+}
+
+/// Scope-local update: enqueue notices ONLY for active eligible sessions bound to `scope_key`.
+fn ensure_notice_for_scope(
+    conn: &Connection,
+    bot_id: &str,
+    scope_key: &str,
+    version: i64,
+) -> rusqlite::Result<()> {
+    let Some((user_id, _, targets)) = active_notice_terminals(conn, bot_id, Some(scope_key))? else {
+        return Ok(());
+    };
+    for tid in targets {
+        ensure_notice_for_terminal(conn, &user_id, bot_id, &tid, version)?;
+    }
     Ok(())
 }
 
@@ -1367,16 +2484,27 @@ pub fn close_notices_for_bot(conn: &Connection, bot_id: &str) -> rusqlite::Resul
     Ok(())
 }
 
-/// Notices whose delivery is still due (oldest first), after housekeeping: opted-out and
-/// archived Bots' notices are canceled, notices older than 24 hours are given up on, and
-/// claims that never finished are failed.
+/// Notices whose delivery is still due (oldest first), after housekeeping: archived Bots',
+/// destroyed terminals', and opted-out primary terminals' notices are canceled; notices older
+/// than 24 hours are given up on; claims that never finished are failed.
 pub fn due_notices(conn: &Connection, now: i64) -> rusqlite::Result<Vec<NoticeRow>> {
     let retryable = retryable_list();
     conn.execute(
         &format!(
             "UPDATE bot_dossier_notices SET status = 'canceled', status_at = ?1
-             WHERE status IN ({retryable}) AND bot_id IN (
-                SELECT id FROM terminal_bots WHERE archived_at IS NOT NULL OR dossier_notices = 0)"
+             WHERE status IN ({retryable}) AND (
+                bot_id IN (SELECT id FROM terminal_bots WHERE archived_at IS NOT NULL)
+                OR EXISTS (
+                    SELECT 1 FROM terminal_bots b
+                    WHERE b.id = bot_dossier_notices.bot_id
+                      AND b.dossier_notices = 0
+                      AND COALESCE(bot_dossier_notices.terminal_id, b.terminal_id) = b.terminal_id
+                )
+                OR EXISTS (
+                    SELECT 1 FROM terminal_sessions ts
+                    WHERE ts.id = bot_dossier_notices.terminal_id AND ts.destroyed_at IS NOT NULL
+                )
+             )"
         ),
         params![now],
     )?;
@@ -1393,7 +2521,7 @@ pub fn due_notices(conn: &Connection, now: i64) -> rusqlite::Result<Vec<NoticeRo
         params![now, now - SENDING_STALE_MS],
     )?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT n.id, n.user_id, n.bot_id, b.name, b.terminal_id, n.version
+        "SELECT n.id, n.user_id, n.bot_id, b.name, COALESCE(n.terminal_id, b.terminal_id), n.version
          FROM bot_dossier_notices n JOIN terminal_bots b ON b.id = n.bot_id
          WHERE n.status IN ({retryable}) ORDER BY n.created_at ASC"
     ))?;
@@ -1774,6 +2902,17 @@ mod tests {
             created_at: updated_at,
             updated_at,
             forgotten_at: None,
+            scope_key: None,
+            kind: "note".into(),
+            fact_key: None,
+            source: "bot".into(),
+            evidence: None,
+            source_terminal_id: None,
+            valid_until: None,
+            superseded_by: None,
+            pinned: false,
+            use_count: 0,
+            last_used_at: None,
         }
     }
 
@@ -1876,6 +3015,9 @@ mod tests {
             is_manager: false,
             requested: &[],
             preferred_name: "",
+            active_scope_label: None,
+            scope_profiles: &[],
+            scope_directory: &[],
         });
         for (i, rule) in rules.iter().enumerate() {
             assert!(text.contains(&format!("{}. {}\n", i + 1, rule)), "rule {i} was cut");
@@ -2176,5 +3318,353 @@ mod tests {
         )
         .unwrap();
         assert_eq!(get_bot(&conn, "u1", "old2").unwrap().unwrap().dossier_version, 1);
+    }
+
+    #[test]
+    fn alex_vs_danny_dossier_version_notices_and_403_isolation() {
+        use crate::db::terminal_bots::attach_session;
+
+        let conn = test_conn();
+        let bot_id = bot(&conn, "t-primary", "Sales");
+        add_terminal(&conn, "t-alex", "m1");
+        add_terminal(&conn, "t-danny", "m1");
+        attach_session(&conn, "u1", &bot_id, "t-alex", None).unwrap();
+        attach_session(&conn, "u1", &bot_id, "t-danny", None).unwrap();
+
+        let alex_scope = create_scope(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            "Alex",
+            &["亚历克斯".into(), "Acme Corp".into()],
+        )
+        .unwrap();
+        assert_eq!(alex_scope.scope_key, "c:alex");
+        let danny_scope = create_scope(&conn, "u1", &Actor::Owner, &bot_id, "Danny", &[]).unwrap();
+        assert_eq!(danny_scope.scope_key, "c:danny");
+
+        let b1 = bind_session_scope(&conn, "u1", &Actor::Owner, &bot_id, None, "t-alex", Some("c:alex"), None).unwrap();
+        assert_eq!(b1.scope_key.as_deref(), Some("c:alex"));
+        let b2 = bind_session_scope(&conn, "u1", &Actor::Owner, &bot_id, None, "t-danny", None, Some("Danny")).unwrap();
+        assert_eq!(b2.scope_key.as_deref(), Some("c:danny"));
+
+        // Clear initial adoption notice on primary.
+        for n in due_notices(&conn, now_ms()).unwrap() {
+            assert!(claim_notice(&conn, &n.id));
+            finish_notice(&conn, &n.id, true).unwrap();
+        }
+
+        // Global memory + Alex profile + Alex note + Danny note.
+        let g = add_memory(&conn, "u1", &Actor::Owner, &bot_id, "policy", "所有海运需提前7天订舱").unwrap();
+        assert_eq!(g.scope_key, None);
+        // Global write queued notices for ALL active terminals (primary + t-alex + t-danny)!
+        let global_due = due_notices(&conn, now_ms()).unwrap();
+        let global_tids: std::collections::HashSet<&str> =
+            global_due.iter().map(|n| n.terminal_id.as_str()).collect();
+        assert_eq!(
+            global_tids,
+            ["t-primary", "t-alex", "t-danny"].into_iter().collect()
+        );
+        for n in global_due {
+            assert!(claim_notice(&conn, &n.id));
+            finish_notice(&conn, &n.id, true).unwrap();
+        }
+
+        let bot_row = get_bot(&conn, "u1", &bot_id).unwrap().unwrap();
+        let danny_before = build_dossier_for_terminal(&conn, &bot_row, Some("t-danny")).unwrap();
+        let primary_before = build_dossier_for_terminal(&conn, &bot_row, Some("t-primary")).unwrap();
+
+        // Owner adds Alex profile + Alex note -> bumps ONLY Alex's version & notices!
+        let alex_prof = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            None,
+            "profile",
+            "Alex 偏好英文邮件，决策快",
+            &AddMemoryOptions {
+                scope_key: Some("c:alex"),
+                kind: Some("profile"),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let alex_note = add_memory_v2(
+            &conn,
+            "u1",
+            &b(&bot_id),
+            &bot_id,
+            Some("t-alex"),
+            "报价",
+            "Alex 本单报价含税 13% SKU AB-123",
+            &AddMemoryOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(alex_note.scope_key.as_deref(), Some("c:alex"));
+
+        // Only t-alex received a notice (for the owner's profile write); t-danny and t-primary got ZERO!
+        let alex_only_due = due_notices(&conn, now_ms()).unwrap();
+        assert_eq!(alex_only_due.len(), 1);
+        assert_eq!(alex_only_due[0].terminal_id, "t-alex");
+
+        // Danny's effective version and others_version NEVER changed!
+        let danny_after_alex = build_dossier_for_terminal(&conn, &bot_row, Some("t-danny")).unwrap();
+        assert_eq!(danny_after_alex.version, danny_before.version);
+        assert_eq!(danny_after_alex.others_version, danny_before.others_version);
+        assert!(!danny_after_alex.text.contains("Alex"));
+        assert!(!danny_after_alex.text.contains("AB-123"));
+        assert!(danny_after_alex.text.contains("所有海运需提前7天订舱"));
+
+        // Alex sees global + Alex profile + Alex note, never Danny.
+        let danny_note = add_memory_v2(
+            &conn,
+            "u1",
+            &b(&bot_id),
+            &bot_id,
+            Some("t-danny"),
+            "物流",
+            "Danny 订单走海运拼箱",
+            &AddMemoryOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(danny_note.scope_key.as_deref(), Some("c:danny"));
+
+        let alex_dossier = build_dossier_for_terminal(&conn, &bot_row, Some("t-alex")).unwrap();
+        assert!(alex_dossier.version > danny_before.version);
+        assert!(alex_dossier.text.contains("## 当前客户画像（Alex）"));
+        assert!(alex_dossier.text.contains("Alex 偏好英文邮件"));
+        assert!(alex_dossier.text.contains("AB-123"));
+        assert!(alex_dossier.text.contains("所有海运需提前7天订舱"));
+        assert!(!alex_dossier.text.contains("Danny"));
+        assert!(!alex_dossier.text.contains("拼箱"));
+
+        // Unbound primary terminal sees global + scope directory (labels & counts ONLY, zero content!).
+        let primary_dossier = build_dossier_for_terminal(&conn, &bot_row, Some("t-primary")).unwrap();
+        assert_eq!(primary_dossier.version, primary_before.version);
+        assert!(primary_dossier.text.contains("## 客户/实体记忆目录"));
+        assert!(primary_dossier.text.contains("Alex（c:alex）：2 条"));
+        assert!(primary_dossier.text.contains("Danny（c:danny）：1 条"));
+        assert!(!primary_dossier.text.contains("AB-123"));
+        assert!(!primary_dossier.text.contains("拼箱"));
+
+        // Cross-scope 403 enforcement: t-alex cannot read/mutate/search Danny's memories!
+        assert!(matches!(
+            get_memory(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), &danny_note.id),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            update_memory_for_terminal(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), &danny_note.id, None, Some("x")),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            forget_memory_for_terminal(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), &danny_note.id),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            list_memories_for_terminal(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), false, None, Some("c:danny")),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            search_memories_for_terminal(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), "海运", 10, Some("c:danny")),
+            Err(BotError::Forbidden(_))
+        ));
+        assert!(matches!(
+            add_memory_v2(
+                &conn,
+                "u1",
+                &b(&bot_id),
+                &bot_id,
+                Some("t-alex"),
+                "x",
+                "y",
+                &AddMemoryOptions { scope_key: Some("c:danny"), ..Default::default() },
+            ),
+            Err(BotError::Forbidden(_))
+        ));
+        // Search from t-alex for "海运" hits ONLY global, NEVER Danny's "海运拼箱"!
+        let hits = search_memories_for_terminal(
+            &conn,
+            "u1",
+            &b(&bot_id),
+            &bot_id,
+            Some("t-alex"),
+            "海运",
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, g.id);
+
+        // Even when primary Claude opts out (`dossier_notices = false`), Codex/AGY sub-sessions
+        // still receive per-terminal dossier notices on global updates!
+        update_bot(&conn, "u1", &bot_id, &BotPatch { dossier_notices: Some(false), ..Default::default() }).unwrap();
+        for n in due_notices(&conn, now_ms()).unwrap() {
+            assert!(claim_notice(&conn, &n.id));
+            finish_notice(&conn, &n.id, true).unwrap();
+        }
+        add_memory(&conn, "u1", &Actor::Owner, &bot_id, "rule2", "新通用条款").unwrap();
+        let sub_due = due_notices(&conn, now_ms()).unwrap();
+        let sub_tids: std::collections::HashSet<&str> =
+            sub_due.iter().map(|n| n.terminal_id.as_str()).collect();
+        assert_eq!(sub_tids, ["t-alex", "t-danny"].into_iter().collect());
+        let _ = alex_prof;
+    }
+
+    #[test]
+    fn global_alias_leak_rejection_blocks_scoped_leaks_and_allows_clean_global_writes() {
+        use crate::db::terminal_bots::attach_session;
+
+        let conn = test_conn();
+        let bot_id = bot(&conn, "t1", "Sales");
+        add_terminal(&conn, "t-alex", "m1");
+        attach_session(&conn, "u1", &bot_id, "t-alex", None).unwrap();
+        create_scope(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            "Alex",
+            &["亚历克斯".into(), "Acme Corp".into()],
+        )
+        .unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot_id, None, "t-alex", Some("c:alex"), None).unwrap();
+
+        let global_opts = AddMemoryOptions { global: true, ..Default::default() };
+        // Mentioning label, Chinese alias, or English alias is rejected!
+        assert!(matches!(
+            add_memory_v2(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), "报价", "Alex 要求含税", &global_opts),
+            Err(BotError::Conflict(_))
+        ));
+        assert!(matches!(
+            add_memory_v2(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), "报价", "亚历克斯的付款条款", &global_opts),
+            Err(BotError::Conflict(_))
+        ));
+        assert!(matches!(
+            add_memory_v2(&conn, "u1", &b(&bot_id), &bot_id, Some("t-alex"), "Acme Corp", "标准交期", &global_opts),
+            Err(BotError::Conflict(_))
+        ));
+
+        // Clean cross-customer knowledge succeeds as global!
+        let clean = add_memory_v2(
+            &conn,
+            "u1",
+            &b(&bot_id),
+            &bot_id,
+            Some("t-alex"),
+            "物流",
+            "欧洲海运清关需要 CE 证书",
+            &global_opts,
+        )
+        .unwrap();
+        assert_eq!(clean.scope_key, None);
+
+        // Smuggling customer alias into an existing global memory via update is also rejected!
+        assert!(matches!(
+            update_memory_for_terminal(
+                &conn,
+                "u1",
+                &b(&bot_id),
+                &bot_id,
+                Some("t-alex"),
+                &clean.id,
+                None,
+                Some("亚历克斯清关需要 CE 证书"),
+            ),
+            Err(BotError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn cjk_two_char_and_exact_identifier_search_with_frecency_expiry_and_backfill() {
+        let conn = test_conn();
+        let bot_id = bot(&conn, "t1", "Sales");
+        let now = now_ms();
+
+        let m1 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            None,
+            "报价",
+            "本单报价含税 SKU AB-123，交期 15 天",
+            &AddMemoryOptions::default(),
+        )
+        .unwrap();
+        let m2 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            None,
+            "报价",
+            "另一单报价不含税 SKU AB-1234，交期 30 天",
+            &AddMemoryOptions { pinned: true, ..Default::default() },
+        )
+        .unwrap();
+        let _m3 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            None,
+            "型号",
+            "特别版本 AB-123-X 测试样品",
+            &AddMemoryOptions::default(),
+        )
+        .unwrap();
+        let _expired = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            None,
+            "活动报价",
+            "已过期报价 交期 5 天",
+            &AddMemoryOptions { valid_until: Some(now - 60_000), ..Default::default() },
+        )
+        .unwrap();
+        let gone = add_memory(&conn, "u1", &Actor::Owner, &bot_id, "旧报价", "已遗忘报价 交期 1 天").unwrap();
+        forget_memory(&conn, "u1", &Actor::Owner, &bot_id, &gone.id).unwrap();
+
+        // Dossier render MUST NOT increment use_count or last_used_at!
+        let bot_row = get_bot(&conn, "u1", &bot_id).unwrap().unwrap();
+        let _ = build_dossier(&conn, &bot_row).unwrap();
+        assert_eq!(find_memory(&conn, &bot_id, &m1.id).unwrap().use_count, 0);
+        assert_eq!(find_memory(&conn, &bot_id, &m1.id).unwrap().last_used_at, None);
+
+        // 2-char CJK phrase query `"报价 交期"` hits both live non-expired memories, pinned ranks #1!
+        let cjk_hits = search_memories_for_terminal(&conn, "u1", &Actor::Owner, &bot_id, None, "报价 交期", 10, None).unwrap();
+        let cjk_ids: Vec<&str> = cjk_hits.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(cjk_ids, vec![m2.id.as_str(), m1.id.as_str()]);
+        // Explicit search incremented use_count & last_used_at!
+        assert_eq!(cjk_hits[0].use_count, 1);
+        assert!(cjk_hits[0].last_used_at.is_some());
+
+        // Exact identifier: `AB-123` matches ONLY m1, NEVER `AB-1234` and NEVER `AB-123-X`!
+        let id_hits = search_memories_for_terminal(&conn, "u1", &Actor::Owner, &bot_id, None, "AB-123", 10, None).unwrap();
+        assert_eq!(id_hits.len(), 1);
+        assert_eq!(id_hits[0].id, m1.id);
+        assert_eq!(id_hits[0].use_count, 2);
+
+        let id_hits2 = search_memories_for_terminal(&conn, "u1", &Actor::Owner, &bot_id, None, "AB-1234", 10, None).unwrap();
+        assert_eq!(id_hits2.len(), 1);
+        assert_eq!(id_hits2[0].id, m2.id);
+
+        // Explicit `get_memory` (show) also increments use_count!
+        let shown = get_memory(&conn, "u1", &Actor::Owner, &bot_id, None, &m1.id).unwrap();
+        assert_eq!(shown.use_count, 3);
+
+        // Startup backfill recovers cleanly if FTS/identifiers were wiped!
+        conn.execute("DELETE FROM bot_memories_fts", []).unwrap();
+        conn.execute("DELETE FROM bot_memory_identifiers", []).unwrap();
+        let rebuilt = bot_memory_search::backfill_index_if_needed(&conn).unwrap();
+        assert!(rebuilt >= 3);
+        let after_backfill = search_memories_for_terminal(&conn, "u1", &Actor::Owner, &bot_id, None, "AB-123", 10, None).unwrap();
+        assert_eq!(after_backfill.len(), 1);
+        assert_eq!(after_backfill[0].id, m1.id);
     }
 }

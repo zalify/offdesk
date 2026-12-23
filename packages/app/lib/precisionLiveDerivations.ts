@@ -353,9 +353,16 @@ export function deriveAgentMembers(
       );
       const sessionIds = mergedLinks.map((l) => l.terminal_id);
       const sessionTaskRefs: Record<string, string> = {};
+      const sessionScopes: Record<string, { scopeKey: string; scopeLabel?: string | null }> = {};
       for (const link of mergedLinks) {
         if (link.task_ref) {
           sessionTaskRefs[link.terminal_id] = link.task_ref;
+        }
+        if (link.scope_key) {
+          sessionScopes[link.terminal_id] = {
+            scopeKey: link.scope_key,
+            ...(link.scope_label ? { scopeLabel: link.scope_label } : null),
+          };
         }
       }
       let runningCount = 0;
@@ -432,6 +439,7 @@ export function deriveAgentMembers(
         spaceId: bot.space_id ?? null,
         sessionIds,
         sessionTaskRefs,
+        ...(Object.keys(sessionScopes).length > 0 ? { sessionScopes } : null),
         sessionStatuses,
         runningCount,
         waitingCount,
@@ -466,6 +474,26 @@ function stringRecordsEqual(
   return true;
 }
 
+function sessionScopesEqual(
+  a?: Readonly<Record<string, { scopeKey: string; scopeLabel?: string | null }>>,
+  b?: Readonly<Record<string, { scopeKey: string; scopeLabel?: string | null }>>,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (
+      a[k]?.scopeKey !== b[k]?.scopeKey ||
+      (a[k]?.scopeLabel ?? null) !== (b[k]?.scopeLabel ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function agentMemberEqual(
   a: PrecisionAgentMember,
   b: PrecisionAgentMember,
@@ -490,6 +518,7 @@ function agentMemberEqual(
     a.waitingCount === b.waitingCount &&
     stringArraysEqual(a.sessionIds, b.sessionIds) &&
     stringRecordsEqual(a.sessionTaskRefs, b.sessionTaskRefs) &&
+    sessionScopesEqual(a.sessionScopes, b.sessionScopes) &&
     stringRecordsEqual(a.sessionStatuses, b.sessionStatuses)
   );
 }

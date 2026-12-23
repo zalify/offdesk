@@ -34,6 +34,8 @@ export interface BotSessionLink {
   hibernated_at?: number | null;
   title?: string | null;
   last_message_at?: number | null;
+  scope_key?: string | null;
+  scope_label?: string | null;
 }
 
 export interface TerminalBot {
@@ -200,6 +202,12 @@ export function patchTerminalBot(id: string, patch: PatchBotInput): Promise<Term
 export function archiveTerminalBot(id: string): Promise<TerminalBot> {
   return orchRequest<TerminalBot>("DELETE", `/api/terminal-bots/${encodeURIComponent(id)}`);
 }
+
+export {
+  bindBotSessionScope,
+  type BindBotSessionScopeInput,
+  type BindBotSessionScopeResult,
+} from "./botDossierApi";
 
 /** Attach an additional terminal session to a Bot (1:N AI Employee model). */
 export function attachBotSession(

@@ -850,6 +850,7 @@ fn record_missed(conn: &Connection, routine: &RoutineRow, slot: i64, now: i64) -
 /// latest due slot if it has no run row yet. Never back-fills older slots.
 pub fn tick(conn: &Connection, now: i64) -> rusqlite::Result<TickReport> {
     let now_secs = now.div_euclid(1000);
+    let _ = super::bot_memory_extract::fail_stale_jobs(conn, now);
     let mut report = TickReport { failed: fail_stale_runs(conn, now)?, ..Default::default() };
     let routines = {
         let mut stmt = conn.prepare(&format!(

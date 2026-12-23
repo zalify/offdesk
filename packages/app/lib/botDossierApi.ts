@@ -34,6 +34,53 @@ export interface MemoryRow {
   created_at: number;
   updated_at: number;
   forgotten_at: number | null;
+  /** null/absent = global Bot memory; e.g. `"c:alex"` = customer/entity-scoped memory. */
+  scope_key?: string | null;
+  /** e.g. `"note" | "profile" | "decision" | "preference"`. */
+  kind?: string;
+  /** e.g. `"owner" | "bot" | "extract" | "tidy"`. */
+  source?: string;
+  /** Verbatim source transcript quote for auto-extracted memories. */
+  evidence?: string | null;
+  /** Optional expiration timestamp (epoch ms) for time-bounded facts such as quotes. */
+  valid_until?: number | null;
+  /** Memory ID that superseded this record, if any. */
+  superseded_by?: string | null;
+  pinned?: boolean;
+  use_count?: number;
+  last_used_at?: number | null;
+}
+
+/** Alias for `MemoryRow` used by Memory v2 consumers. */
+export type BotMemory = MemoryRow;
+
+export interface BotMemoryScope {
+  scope_key: string;
+  label: string;
+  aliases: string[];
+  memory_count: number;
+  created_at: number;
+}
+
+export interface CreateBotMemoryInput {
+  topic: string;
+  text: string;
+  global?: boolean;
+  scope_key?: string | null;
+  kind?: string;
+  valid_until?: number | null;
+  pinned?: boolean;
+}
+
+export interface BindBotSessionScopeInput {
+  scope_key: string | null;
+  label?: string;
+}
+
+export interface BindBotSessionScopeResult {
+  terminal_id: string;
+  scope_key: string | null;
+  binding_version: number;
 }
 
 export interface JournalRow {
@@ -104,6 +151,89 @@ export const listMemories = (botId: string, includeForgotten = false, signal?: A
     undefined,
     signal,
   );
+export const createBotMemory = (botId: string, input: CreateBotMemoryInput) => {
+  const body: CreateBotMemoryInput = {
+    topic: input.topic,
+    text: input.text,
+  };
+  if (input.global !== undefined) body.global = input.global;
+  if (input.scope_key !== undefined) body.scope_key = input.scope_key;
+  if (input.kind !== undefined) body.kind = input.kind;
+  if (input.valid_until !== undefined) body.valid_until = input.valid_until;
+  if (input.pinned !== undefined) body.pinned = input.pinned;
+  return orchRequest<BotMemory>("POST", `${bot(botId)}/memories`, body);
+};
+export async function searchBotMemories(
+  botId: string,
+  query: string,
+  opts?: { limit?: number; scope?: string | null },
+  signal?: AbortSignal,
+): Promise<BotMemory[]> {
+  const params = new URLSearchParams();
+  params.set("q", query.trim());
+  if (opts?.limit !== undefined && Number.isFinite(opts.limit)) {
+    params.set("limit", String(Math.max(1, Math.min(100, Math.floor(opts.limit)))));
+  }
+  if (opts?.scope !== undefined && opts.scope !== null && opts.scope.trim() !== "") {
+    params.set("scope", opts.scope.trim());
+  }
+  const res = await orchRequest<{ memories?: BotMemory[] } | BotMemory[]>(
+    "GET",
+    `${bot(botId)}/memories/search?${params.toString()}`,
+    undefined,
+    signal,
+  );
+  if (Array.isArray(res)) return res;
+  return Array.isArray(res?.memories) ? res.memories : [];
+}
+export async function listBotMemoryScopes(
+  botId: string,
+  signal?: AbortSignal,
+): Promise<BotMemoryScope[]> {
+  const res = await orchRequest<{ scopes?: BotMemoryScope[] } | BotMemoryScope[]>(
+    "GET",
+    `${bot(botId)}/scopes`,
+    undefined,
+    signal,
+  );
+  if (Array.isArray(res)) return res;
+  return Array.isArray(res?.scopes) ? res.scopes : [];
+}
+export async function createBotMemoryScope(
+  botId: string,
+  input: { label: string; aliases?: string[] },
+): Promise<BotMemoryScope> {
+  const body: { label: string; aliases?: string[] } = { label: input.label.trim() };
+  if (input.aliases && input.aliases.length > 0) {
+    body.aliases = input.aliases;
+  }
+  const res = await orchRequest<{ scope?: BotMemoryScope } | BotMemoryScope>(
+    "POST",
+    `${bot(botId)}/scopes`,
+    body,
+  );
+  if (res && typeof res === "object" && "scope" in res && res.scope) {
+    return res.scope;
+  }
+  return res as BotMemoryScope;
+}
+export function bindBotSessionScope(
+  botId: string,
+  terminalId: string,
+  input: BindBotSessionScopeInput,
+): Promise<BindBotSessionScopeResult> {
+  const body: BindBotSessionScopeInput = {
+    scope_key: input.scope_key ?? null,
+  };
+  if (input.label?.trim()) {
+    body.label = input.label.trim();
+  }
+  return orchRequest<BindBotSessionScopeResult>(
+    "PUT",
+    `${bot(botId)}/sessions/${encodeURIComponent(terminalId)}/scope`,
+    body,
+  );
+}
 export const forgetMemory = (botId: string, memoryId: string) =>
   orchRequest<MemoryRow>("POST", `${bot(botId)}/memories/${encodeURIComponent(memoryId)}/forget`);
 export const restoreMemory = (botId: string, memoryId: string) =>

@@ -37,9 +37,51 @@ pub enum MemoryAction {
         /// Short topic, e.g. `deploy` or `owner-preferences`
         #[arg(long)]
         topic: String,
+        /// Save as cross-customer global Bot memory instead of the current session's scope
+        #[arg(long)]
+        global: bool,
+        /// Optional memory kind (e.g. `note`, `profile`, `decision`, `preference`)
+        #[arg(long)]
+        kind: Option<String>,
+        /// Pin this memory so it stays prioritized during recall
+        #[arg(long)]
+        pinned: bool,
         /// The note (`-` reads stdin)
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
+    },
+    /// Search your memories by Chinese/English keywords or exact SKU/order identifiers
+    Search {
+        /// Search query (one or more keywords / identifiers)
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Maximum number of memories to return
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// Optional scope filter (e.g. `c:alex` or `global`)
+        #[arg(long)]
+        scope: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// List customer/entity memory scopes for this Bot
+    Scopes {
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bind the current terminal session to a customer/entity scope (or `--clear` to unbind)
+    Bind {
+        /// Customer/entity label (e.g. `Alex`) or scope key (e.g. `c:alex`)
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        label: Vec<String>,
+        /// Unbind the current session from any customer scope
+        #[arg(long)]
+        clear: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
     },
     /// List your notes (default: all topics, not forgotten)
     #[command(visible_alias = "ls")]
@@ -142,6 +184,7 @@ struct Rule {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
 struct Memory {
     id: String,
     #[serde(default)]
@@ -149,6 +192,46 @@ struct Memory {
     text: String,
     #[serde(default)]
     forgotten_at: Option<i64>,
+    #[serde(default)]
+    scope_key: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    evidence: Option<String>,
+    #[serde(default)]
+    valid_until: Option<i64>,
+    #[serde(default)]
+    superseded_by: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    use_count: Option<i64>,
+    #[serde(default)]
+    last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[allow(dead_code)]
+struct MemoryScope {
+    scope_key: String,
+    label: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    memory_count: i64,
+    #[serde(default)]
+    created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct SessionScopeBinding {
+    terminal_id: String,
+    #[serde(default)]
+    scope_key: Option<String>,
+    #[serde(default)]
+    binding_version: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -589,17 +672,198 @@ fn resolve_memories<'a>(key: &str, memories: &'a [Memory], by_topic: bool) -> Re
     Err(CliError::Usage(format!("no note matching '{key}'")))
 }
 
+fn build_memory_add_payload(
+    topic: &str,
+    text: &str,
+    global: bool,
+    kind: Option<&str>,
+    pinned: bool,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("topic".into(), json!(topic));
+    map.insert("text".into(), json!(text));
+    if global {
+        map.insert("global".into(), json!(true));
+    }
+    if let Some(kind) = kind.map(str::trim).filter(|k| !k.is_empty()) {
+        map.insert("kind".into(), json!(kind));
+    }
+    if pinned {
+        map.insert("pinned".into(), json!(true));
+    }
+    Value::Object(map)
+}
+
+fn build_memory_search_path(query: &str, limit: usize, scope: Option<&str>) -> String {
+    let mut params = vec![
+        format!("q={}", crate::commands::terminal_bots::urlencode(query)),
+        format!("limit={}", limit.clamp(1, 100)),
+    ];
+    if let Some(scope) = scope.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(format!("scope={}", crate::commands::terminal_bots::urlencode(scope)));
+    }
+    format!("/terminal-bots/me/memories/search?{}", params.join("&"))
+}
+
+fn build_scope_bind_payload(label: Option<&str>, clear: bool) -> Result<Value, CliError> {
+    if clear {
+        return Ok(json!({ "scope_key": Value::Null }));
+    }
+    let raw = label.map(str::trim).unwrap_or("");
+    if raw.is_empty() {
+        return Err(CliError::Usage("give a customer label (or scope key), or pass --clear".into()));
+    }
+    if raw.starts_with("c:") && raw.len() > 2 {
+        Ok(json!({ "scope_key": raw }))
+    } else {
+        Ok(json!({ "scope_key": Value::Null, "label": raw }))
+    }
+}
+
+fn parse_search_response(raw: Value) -> Result<Vec<Memory>, CliError> {
+    if raw.is_array() {
+        return from_value(raw);
+    }
+    #[derive(Deserialize)]
+    struct SearchEnvelope {
+        memories: Vec<Memory>,
+    }
+    let env: SearchEnvelope = from_value(raw)?;
+    Ok(env.memories)
+}
+
+fn parse_scopes_response(raw: Value) -> Result<Vec<MemoryScope>, CliError> {
+    if raw.is_array() {
+        return from_value(raw);
+    }
+    #[derive(Deserialize)]
+    struct ScopesEnvelope {
+        scopes: Vec<MemoryScope>,
+    }
+    let env: ScopesEnvelope = from_value(raw)?;
+    Ok(env.scopes)
+}
+
+fn format_memory_tags(memory: &Memory) -> String {
+    let mut tags = Vec::new();
+    if let Some(scope) = memory.scope_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        tags.push(format!("({scope})"));
+    }
+    if let Some(kind) = memory
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("note"))
+    {
+        tags.push(format!("({kind})"));
+    }
+    if memory.pinned == Some(true) {
+        tags.push("(pinned)".to_string());
+    }
+    if memory.source.as_deref() == Some("extract") {
+        tags.push("(auto)".to_string());
+    }
+    if memory.forgotten_at.is_some() {
+        tags.push("(forgotten)".to_string());
+    }
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", tags.join(" "))
+    }
+}
+
+fn format_memory_line(memory: &Memory, max_chars: usize) -> String {
+    format!(
+        "{}  [{}]{} {}",
+        short_id(&memory.id),
+        memory.topic,
+        format_memory_tags(memory),
+        one_line(&memory.text, max_chars)
+    )
+}
+
 pub async fn run_memory(client: &HubClient, action: MemoryAction) -> Result<(), CliError> {
-    let terminal = need_bot_terminal("`offdesk memory`")?;
-    let terminal = Some(terminal.as_str());
+    let terminal_id = need_bot_terminal("`offdesk memory`")?;
+    let terminal = Some(terminal_id.as_str());
     match action {
-        MemoryAction::Add { topic, text } => {
+        MemoryAction::Add { topic, global, kind, pinned, text } => {
             let text = joined_text(text)?;
+            let body = build_memory_add_payload(&topic, &text, global, kind.as_deref(), pinned);
             let raw: Value = client
-                .call_bot(Method::POST, "/terminal-bots/me/memories", Some(&json!({ "topic": topic, "text": text })), terminal)
+                .call_bot(Method::POST, "/terminal-bots/me/memories", Some(&body), terminal)
                 .await?;
             let memory: Memory = from_value(raw)?;
-            super::out_line(&format!("saved {} [{}]", short_id(&memory.id), memory.topic));
+            let scope_note = match memory.scope_key.as_deref().filter(|s| !s.is_empty()) {
+                Some(scope) => format!(" ({scope})"),
+                None if global => " (global)".to_string(),
+                None => String::new(),
+            };
+            super::out_line(&format!("saved {} [{}]{scope_note}", short_id(&memory.id), memory.topic));
+        }
+        MemoryAction::Search { query, limit, scope, json } => {
+            let query = joined_text(query)?;
+            let path = build_memory_search_path(&query, limit, scope.as_deref());
+            let raw: Value = client.call_bot(Method::GET, &path, None, terminal).await?;
+            if json {
+                super::out_line(&super::json_pretty(&raw)?);
+            } else {
+                let memories = parse_search_response(raw)?;
+                if memories.is_empty() {
+                    super::out_line("(no matching notes)");
+                }
+                for memory in memories {
+                    super::out_line(&format_memory_line(&memory, 120));
+                }
+            }
+        }
+        MemoryAction::Scopes { json } => {
+            let raw: Value = client.call_bot(Method::GET, "/terminal-bots/me/scopes", None, terminal).await?;
+            if json {
+                super::out_line(&super::json_pretty(&raw)?);
+            } else {
+                let scopes = parse_scopes_response(raw)?;
+                if scopes.is_empty() {
+                    super::out_line("(no scopes)");
+                }
+                for scope in scopes {
+                    let aliases = if scope.aliases.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [aliases: {}]", scope.aliases.join(", "))
+                    };
+                    super::out_line(&format!(
+                        "{}  {}  ({} notes){aliases}",
+                        scope.scope_key, scope.label, scope.memory_count
+                    ));
+                }
+            }
+        }
+        MemoryAction::Bind { label, clear, json } => {
+            let joined = (!clear).then(|| label.join(" "));
+            let body = build_scope_bind_payload(joined.as_deref(), clear)?;
+            let path = format!(
+                "/terminal-bots/me/sessions/{}/scope",
+                crate::commands::terminal_bots::urlencode(&terminal_id)
+            );
+            let raw: Value = client.call_bot(Method::PUT, &path, Some(&body), terminal).await?;
+            if json {
+                super::out_line(&super::json_pretty(&raw)?);
+            } else {
+                let bound: SessionScopeBinding = from_value(raw)?;
+                match bound.scope_key.as_deref().filter(|s| !s.is_empty()) {
+                    Some(scope_key) => super::out_line(&format!(
+                        "bound session {} to {scope_key} (v{})",
+                        short_id(&bound.terminal_id),
+                        bound.binding_version
+                    )),
+                    None => super::out_line(&format!(
+                        "cleared scope binding for session {} (v{})",
+                        short_id(&bound.terminal_id),
+                        bound.binding_version
+                    )),
+                }
+            }
         }
         MemoryAction::List { topic, all, json } => {
             let mut query = Vec::new();
@@ -621,14 +885,7 @@ pub async fn run_memory(client: &HubClient, action: MemoryAction) -> Result<(), 
                     super::out_line("(no notes)");
                 }
                 for memory in memories {
-                    let forgotten = if memory.forgotten_at.is_some() { " (forgotten)" } else { "" };
-                    super::out_line(&format!(
-                        "{}  [{}]{} {}",
-                        short_id(&memory.id),
-                        memory.topic,
-                        forgotten,
-                        one_line(&memory.text, 100)
-                    ));
+                    super::out_line(&format_memory_line(&memory, 100));
                 }
             }
         }
@@ -639,8 +896,16 @@ pub async fn run_memory(client: &HubClient, action: MemoryAction) -> Result<(), 
                 if i > 0 {
                     super::out_line("");
                 }
-                super::out_line(&format!("[{}] {}", memory.topic, short_id(&memory.id)));
+                super::out_line(&format!(
+                    "[{}] {}{}",
+                    memory.topic,
+                    short_id(&memory.id),
+                    format_memory_tags(memory)
+                ));
                 super::out_line(&memory.text);
+                if let Some(evidence) = memory.evidence.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                    super::out_line(&format!("  evidence: {evidence}"));
+                }
             }
         }
         MemoryAction::Forget { id } => {
@@ -981,7 +1246,21 @@ mod tests {
 
     #[test]
     fn a_note_key_means_an_id_a_prefix_or_a_topic() {
-        let note = |id: &str, topic: &str| Memory { id: id.into(), topic: topic.into(), text: "t".into(), forgotten_at: None };
+        let note = |id: &str, topic: &str| Memory {
+            id: id.into(),
+            topic: topic.into(),
+            text: "t".into(),
+            forgotten_at: None,
+            scope_key: None,
+            kind: None,
+            source: None,
+            evidence: None,
+            valid_until: None,
+            superseded_by: None,
+            pinned: None,
+            use_count: None,
+            last_used_at: None,
+        };
         let notes = vec![note("aaaa1111", "deploy"), note("aaaa2222", "Deploy"), note("bbbb3333", "style")];
         let ids = |found: Vec<&Memory>| found.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(resolve_memories("bbbb", &notes, false).unwrap()), ["bbbb3333"]);
@@ -990,6 +1269,91 @@ mod tests {
         assert_eq!(ids(resolve_memories("DEPLOY", &notes, true).unwrap()), ["aaaa1111", "aaaa2222"]);
         assert!(resolve_memories("deploy", &notes, false).is_err(), "forget never goes by topic");
         assert!(resolve_memories(" ", &notes, true).is_err());
+    }
+
+    #[test]
+    fn memory_v2_payloads_urls_and_envelopes_round_trip() {
+        // Default add payload stays backwards-compatible (only topic + text).
+        assert_eq!(
+            build_memory_add_payload("quote", "SKU AB-123 USD 4.2", false, None, false),
+            json!({ "topic": "quote", "text": "SKU AB-123 USD 4.2" })
+        );
+        // Optional v2 fields are included only when specified.
+        assert_eq!(
+            build_memory_add_payload("pricing", "MOQ 500", true, Some("decision"), true),
+            json!({ "topic": "pricing", "text": "MOQ 500", "global": true, "kind": "decision", "pinned": true })
+        );
+
+        // Search path encodes CJK query + limit + optional scope.
+        let path = build_memory_search_path("报价 AB-123", 15, Some("c:alex"));
+        assert!(path.starts_with("/terminal-bots/me/memories/search?q="));
+        assert!(path.contains("limit=15"));
+        assert!(path.contains("scope=c%3Aalex"));
+        assert!(!build_memory_search_path("报价", 0, None).contains("limit=0"));
+
+        // Bind payload handles labels, explicit c: scope keys, and --clear.
+        assert_eq!(
+            build_scope_bind_payload(Some("Alex"), false).unwrap(),
+            json!({ "scope_key": null, "label": "Alex" })
+        );
+        assert_eq!(
+            build_scope_bind_payload(Some("c:alex"), false).unwrap(),
+            json!({ "scope_key": "c:alex" })
+        );
+        assert_eq!(
+            build_scope_bind_payload(None, true).unwrap(),
+            json!({ "scope_key": null })
+        );
+        assert!(build_scope_bind_payload(Some("   "), false).is_err());
+
+        // Search response envelope deserializes v2 optional fields cleanly.
+        let search_json = json!({
+            "memories": [{
+                "id": "mem-12345678",
+                "topic": "quote",
+                "text": "SKU AB-123 quoted $4.20 FOB",
+                "scope_key": "c:alex",
+                "kind": "note",
+                "source": "extract",
+                "evidence": "we agreed on $4.20 FOB for AB-123",
+                "pinned": true,
+                "use_count": 3,
+                "last_used_at": 1700000000000_i64
+            }]
+        });
+        let found = parse_search_response(search_json).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].scope_key.as_deref(), Some("c:alex"));
+        assert_eq!(found[0].source.as_deref(), Some("extract"));
+        assert_eq!(found[0].pinned, Some(true));
+        let line = format_memory_line(&found[0], 100);
+        assert!(line.contains("(c:alex)") && line.contains("(pinned)") && line.contains("(auto)"), "{line}");
+
+        // Scopes response envelope deserializes cleanly.
+        let scopes_json = json!({
+            "scopes": [{
+                "scope_key": "c:alex",
+                "label": "Alex",
+                "aliases": ["亚历克斯"],
+                "memory_count": 4,
+                "created_at": 1700000000000_i64
+            }]
+        });
+        let scopes = parse_scopes_response(scopes_json).unwrap();
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0].scope_key, "c:alex");
+        assert_eq!(scopes[0].aliases, vec!["亚历克斯"]);
+        assert_eq!(scopes[0].memory_count, 4);
+
+        // SessionScopeBinding deserializes cleanly.
+        let binding: SessionScopeBinding = from_value(json!({
+            "terminal_id": "term-1",
+            "scope_key": "c:alex",
+            "binding_version": 2
+        }))
+        .unwrap();
+        assert_eq!(binding.scope_key.as_deref(), Some("c:alex"));
+        assert_eq!(binding.binding_version, 2);
     }
 
     #[test]

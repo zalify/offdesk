@@ -54,13 +54,25 @@ pub fn list(since_ms: i64, limit: usize, pane_pids: &[u32]) -> Vec<LocalSession>
 
 /// One session's conversation, as `agent_transcript::read` gives a run's. None: no such
 /// session file.
+#[cfg(test)]
 pub fn read(
     agent: RunAgent,
     session_id: &str,
     after: Option<&str>,
     limit: usize,
 ) -> Result<Option<Vec<AgentMessage>>, String> {
-    read_with_roots(
+    read_checked(agent, session_id, after, limit).map(|opt| opt.map(|checked| checked.messages))
+}
+
+/// One session's conversation plus usage summary and cursor-reset signal, as
+/// `agent_transcript::read_with_usage_checked` gives a live run. None: no such session file.
+pub fn read_checked(
+    agent: RunAgent,
+    session_id: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Option<agent_transcript::CheckedTranscriptRead>, String> {
+    read_checked_with_roots(
         agent,
         session_id,
         after,
@@ -71,6 +83,7 @@ pub fn read(
     )
 }
 
+#[cfg(test)]
 fn read_with_roots(
     agent: RunAgent,
     session_id: &str,
@@ -80,6 +93,27 @@ fn read_with_roots(
     codex_dir: Option<&Path>,
     antigravity_dir: Option<&Path>,
 ) -> Result<Option<Vec<AgentMessage>>, String> {
+    read_checked_with_roots(
+        agent,
+        session_id,
+        after,
+        limit,
+        claude_dir,
+        codex_dir,
+        antigravity_dir,
+    )
+    .map(|opt| opt.map(|checked| checked.messages))
+}
+
+fn read_checked_with_roots(
+    agent: RunAgent,
+    session_id: &str,
+    after: Option<&str>,
+    limit: usize,
+    claude_dir: Option<&Path>,
+    codex_dir: Option<&Path>,
+    antigravity_dir: Option<&Path>,
+) -> Result<Option<agent_transcript::CheckedTranscriptRead>, String> {
     if !is_session_id(session_id) {
         return Err("Invalid session id".to_string());
     }
@@ -90,7 +124,7 @@ fn read_with_roots(
     let Some((format, path)) = found else {
         return Ok(None);
     };
-    agent_transcript::read(format, &path, after, limit)
+    agent_transcript::read_with_usage_checked(format, &path, after, limit)
         .map(Some)
         .map_err(|e| e.to_string())
 }
@@ -757,6 +791,102 @@ mod tests {
             Some(&root),
         )
         .is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_checked_preserves_reset_on_backlog_truncation_and_stale_cursor() {
+        let root = scratch();
+        let session_id = "7bf5329b-1111-4cd5-bc68-4dbe50a5e81c";
+        let proj = root.join("projects").join("demo");
+        std::fs::create_dir_all(&proj).unwrap();
+        let transcript = proj.join(format!("{session_id}.jsonl"));
+        let mut lines = String::new();
+        for i in 1..=6 {
+            lines.push_str(&format!(
+                r#"{{"type":"user","cwd":"/w/demo","timestamp":"2026-12-10T01:00:0{i}Z","message":{{"content":"turn {i}"}}}}"#
+            ));
+            lines.push('\n');
+        }
+        std::fs::write(&transcript, &lines).unwrap();
+
+        let all = read_checked_with_roots(
+            RunAgent::Claude,
+            session_id,
+            None,
+            50,
+            Some(&root),
+            None,
+            None,
+        )
+        .unwrap()
+        .expect("session found");
+        assert!(!all.reset);
+        assert_eq!(all.messages.len(), 6);
+
+        // Normal incremental read within limit -> reset = false.
+        let inc = read_checked_with_roots(
+            RunAgent::Claude,
+            session_id,
+            Some(&all.messages[3].id),
+            10,
+            Some(&root),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!inc.reset);
+        assert_eq!(inc.messages.len(), 2);
+        assert_eq!(inc.messages[0].text, "turn 5");
+        assert_eq!(inc.messages[1].text, "turn 6");
+
+        // Backlog exceeds limit -> jumps to latest `limit` messages and signals reset = true.
+        let truncated = read_checked_with_roots(
+            RunAgent::Claude,
+            session_id,
+            Some(&all.messages[0].id),
+            2,
+            Some(&root),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(truncated.reset, "must signal reset when messages between cursor and tip were truncated");
+        assert_eq!(truncated.messages.len(), 2);
+        assert_eq!(truncated.messages[0].text, "turn 5");
+        assert_eq!(truncated.messages[1].text, "turn 6");
+
+        // Stale / mid-line cursor -> signals reset = true.
+        let stale = read_checked_with_roots(
+            RunAgent::Claude,
+            session_id,
+            Some("3:0"),
+            2,
+            Some(&root),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(stale.reset, "must signal reset on mid-line / invalid cursor offset");
+        assert_eq!(stale.messages.len(), 2);
+
+        // Out-of-bounds cursor -> signals reset = true.
+        let oob = read_checked_with_roots(
+            RunAgent::Claude,
+            session_id,
+            Some("9999999:0"),
+            2,
+            Some(&root),
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(oob.reset, "must signal reset on out-of-bounds cursor");
 
         let _ = std::fs::remove_dir_all(&root);
     }

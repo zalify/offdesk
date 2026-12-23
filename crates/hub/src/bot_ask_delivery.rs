@@ -382,12 +382,29 @@ impl MachineManager {
         }
     }
 
-    /// The end of a patrol or tidy run: the node's `RoutineResult`, or a failure the hub found.
-    /// A result from a machine other than the Bot's, or for a run that already ended, is ignored.
+    /// The end of a patrol, tidy, or memory-extraction run: the node's `RoutineResult`, or a
+    /// failure the hub found. A result from a machine other than the Bot's, or for a run that
+    /// already ended, is ignored.
     pub async fn finish_routine_run(&self, run_id: &str, from_machine: Option<&str>, ok: bool, output: &str) {
         let Ok(conn) = self.db.get() else { return };
-        if let Err(error) = bot_routines::complete_run(&conn, run_id, from_machine, ok, output, now_ms()) {
-            tracing::warn!("bot routine result: {error}");
+        let now = now_ms();
+        match bot_routines::complete_run(&conn, run_id, from_machine, ok, output, now) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if let Err(error) = crate::db::bot_memory_extract::complete_extract_job(
+                    &conn,
+                    run_id,
+                    from_machine,
+                    ok,
+                    output,
+                    now,
+                ) {
+                    tracing::warn!("bot memory extract result: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("bot routine result: {error}");
+            }
         }
     }
 

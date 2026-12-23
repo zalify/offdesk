@@ -9,16 +9,28 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Json,
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::terminal_bots::{actor_from_headers, bot_err, db_err, err_resp, ApiErr};
 use crate::auth::AuthUser;
-use crate::db::bot_dossier::{self, Dossier, JournalRow, MemoryRow, RuleRow, SoulRow, TeamRules};
-use crate::db::terminal_bots::{self, Actor};
+use crate::db::bot_dossier::{
+    self, AddMemoryOptions, Dossier, JournalRow, MemoryRow, RuleRow, ScopeRow, SessionScopeBinding,
+    SoulRow, TeamRules,
+};
+use crate::db::hot_cache;
+use crate::db::terminal_bots::{self, Actor, TERMINAL_ID_HEADER};
 use crate::AppState;
+
+fn caller_terminal_id(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(TERMINAL_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
 
 /// Resolve `{id}`: `me` is the calling Bot.
 pub(super) fn target(actor: &Actor, id: &str) -> Result<String, ApiErr> {
@@ -214,12 +226,38 @@ struct MemoriesQuery {
     #[serde(default)]
     include_forgotten: bool,
     topic: Option<String>,
+    scope: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchMemoriesQuery {
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+    scope: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SearchMemoriesResponse {
+    memories: Vec<MemoryRow>,
 }
 
 #[derive(Deserialize)]
 struct AddMemoryBody {
     topic: String,
     text: String,
+    #[serde(default)]
+    global: bool,
+    #[serde(default)]
+    scope_key: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    fact_key: Option<String>,
+    #[serde(default)]
+    valid_until: Option<i64>,
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +266,31 @@ struct PatchMemoryBody {
     topic: Option<String>,
     #[serde(default)]
     text: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ScopesListResponse {
+    scopes: Vec<ScopeRow>,
+}
+
+#[derive(Deserialize)]
+struct CreateScopeBody {
+    label: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ScopeResponse {
+    scope: ScopeRow,
+}
+
+#[derive(Deserialize)]
+struct BindSessionScopeBody {
+    #[serde(default)]
+    scope_key: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
 }
 
 async fn list_memories(
@@ -239,9 +302,62 @@ async fn list_memories(
 ) -> Result<Json<Vec<MemoryRow>>, ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
     let topic = query.topic.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let scope = query.scope.as_deref().map(str::trim).filter(|s| !s.is_empty());
     Ok(Json(
-        bot_dossier::list_memories(&conn, &auth_user.user_id, &actor, &bot_id, query.include_forgotten, topic)
-            .map_err(bot_err)?,
+        bot_dossier::list_memories_for_terminal(
+            &conn,
+            &auth_user.user_id,
+            &actor,
+            &bot_id,
+            caller_terminal_id(&headers),
+            query.include_forgotten,
+            topic,
+            scope,
+        )
+        .map_err(bot_err)?,
+    ))
+}
+
+async fn search_memories(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<SearchMemoriesQuery>,
+) -> Result<Json<SearchMemoriesResponse>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let scope = query.scope.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let memories = bot_dossier::search_memories_for_terminal(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        &bot_id,
+        caller_terminal_id(&headers),
+        &query.q,
+        query.limit.unwrap_or(20),
+        scope,
+    )
+    .map_err(bot_err)?;
+    Ok(Json(SearchMemoriesResponse { memories }))
+}
+
+async fn get_memory(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, memory_id)): Path<(String, String)>,
+) -> Result<Json<MemoryRow>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    Ok(Json(
+        bot_dossier::get_memory(
+            &conn,
+            &auth_user.user_id,
+            &actor,
+            &bot_id,
+            caller_terminal_id(&headers),
+            &memory_id,
+        )
+        .map_err(bot_err)?,
     ))
 }
 
@@ -253,8 +369,27 @@ async fn add_memory(
     Json(body): Json<AddMemoryBody>,
 ) -> Result<(StatusCode, Json<MemoryRow>), ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
-    let memory = bot_dossier::add_memory(&conn, &auth_user.user_id, &actor, &bot_id, &body.topic, &body.text)
-        .map_err(bot_err)?;
+    let opts = AddMemoryOptions {
+        global: body.global,
+        scope_key: body.scope_key.as_deref(),
+        kind: body.kind.as_deref(),
+        fact_key: body.fact_key.as_deref(),
+        source: None,
+        evidence: None,
+        valid_until: body.valid_until,
+        pinned: body.pinned.unwrap_or(false),
+    };
+    let memory = bot_dossier::add_memory_v2(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        &bot_id,
+        caller_terminal_id(&headers),
+        &body.topic,
+        &body.text,
+        &opts,
+    )
+    .map_err(bot_err)?;
     Ok((StatusCode::CREATED, Json(memory)))
 }
 
@@ -267,11 +402,12 @@ async fn patch_memory(
 ) -> Result<Json<MemoryRow>, ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
     Ok(Json(
-        bot_dossier::update_memory(
+        bot_dossier::update_memory_for_terminal(
             &conn,
             &auth_user.user_id,
             &actor,
             &bot_id,
+            caller_terminal_id(&headers),
             &memory_id,
             body.topic.as_deref(),
             body.text.as_deref(),
@@ -287,7 +423,17 @@ async fn forget_memory(
     Path((id, memory_id)): Path<(String, String)>,
 ) -> Result<Json<MemoryRow>, ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
-    Ok(Json(bot_dossier::forget_memory(&conn, &auth_user.user_id, &actor, &bot_id, &memory_id).map_err(bot_err)?))
+    Ok(Json(
+        bot_dossier::forget_memory_for_terminal(
+            &conn,
+            &auth_user.user_id,
+            &actor,
+            &bot_id,
+            caller_terminal_id(&headers),
+            &memory_id,
+        )
+        .map_err(bot_err)?,
+    ))
 }
 
 async fn restore_memory(
@@ -298,6 +444,63 @@ async fn restore_memory(
 ) -> Result<Json<MemoryRow>, ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
     Ok(Json(bot_dossier::restore_memory(&conn, &auth_user.user_id, &actor, &bot_id, &memory_id).map_err(bot_err)?))
+}
+
+// --- memory scopes --------------------------------------------------------------------------
+
+async fn list_scopes(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ScopesListResponse>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let scopes = bot_dossier::list_scopes(&conn, &auth_user.user_id, &actor, &bot_id).map_err(bot_err)?;
+    Ok(Json(ScopesListResponse { scopes }))
+}
+
+async fn create_scope(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CreateScopeBody>,
+) -> Result<(StatusCode, Json<ScopeResponse>), ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let scope = bot_dossier::create_scope(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        &bot_id,
+        &body.label,
+        &body.aliases,
+    )
+    .map_err(bot_err)?;
+    Ok((StatusCode::CREATED, Json(ScopeResponse { scope })))
+}
+
+async fn bind_session_scope(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path((id, terminal_id)): Path<(String, String)>,
+    Json(body): Json<BindSessionScopeBody>,
+) -> Result<Json<SessionScopeBinding>, ApiErr> {
+    let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
+    let binding = bot_dossier::bind_session_scope(
+        &conn,
+        &auth_user.user_id,
+        &actor,
+        &bot_id,
+        caller_terminal_id(&headers),
+        &terminal_id,
+        body.scope_key.as_deref(),
+        body.label.as_deref(),
+    )
+    .map_err(bot_err)?;
+    drop(conn);
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    Ok(Json(binding))
 }
 
 // --- journal and dossier ------------------------------------------------------------------------
@@ -329,7 +532,16 @@ async fn get_dossier(
     Path(id): Path<String>,
 ) -> Result<Json<Dossier>, ApiErr> {
     let (conn, actor, bot_id) = ctx(&state, &auth_user, &headers, &id)?;
-    Ok(Json(bot_dossier::dossier_for(&conn, &auth_user.user_id, &actor, &bot_id).map_err(bot_err)?))
+    Ok(Json(
+        bot_dossier::dossier_for_terminal(
+            &conn,
+            &auth_user.user_id,
+            &actor,
+            &bot_id,
+            caller_terminal_id(&headers),
+        )
+        .map_err(bot_err)?,
+    ))
 }
 
 /// What the CLI fetches from inside a terminal: 404 when the terminal is not a live Bot.
@@ -341,10 +553,19 @@ async fn dossier_by_terminal(
 ) -> Result<Json<Dossier>, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
     let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    if matches!(actor, Actor::Bot(_)) && caller_terminal_id(&headers) != Some(terminal_id.as_str()) {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "a bot terminal can only fetch its own dossier",
+        ));
+    }
     let bot = terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &terminal_id)
         .map_err(db_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "this terminal is not a bot"))?;
-    Ok(Json(bot_dossier::dossier_for(&conn, &auth_user.user_id, &actor, &bot.id).map_err(bot_err)?))
+    Ok(Json(
+        bot_dossier::dossier_for_terminal(&conn, &auth_user.user_id, &actor, &bot.id, Some(&terminal_id))
+            .map_err(bot_err)?,
+    ))
 }
 
 pub fn router() -> Router<AppState> {
@@ -362,9 +583,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/rules/{rule_id}/reject", post(reject_rule))
         .route("/api/team-rules", get(get_team_rules).put(put_team_rules))
         .route("/api/terminal-bots/{id}/memories", get(list_memories).post(add_memory))
-        .route("/api/terminal-bots/{id}/memories/{memory_id}", patch(patch_memory))
+        .route("/api/terminal-bots/{id}/memories/search", get(search_memories))
+        .route("/api/terminal-bots/{id}/memories/{memory_id}", get(get_memory).patch(patch_memory))
         .route("/api/terminal-bots/{id}/memories/{memory_id}/forget", post(forget_memory))
         .route("/api/terminal-bots/{id}/memories/{memory_id}/restore", post(restore_memory))
+        .route("/api/terminal-bots/{id}/scopes", get(list_scopes).post(create_scope))
+        .route("/api/terminal-bots/{id}/sessions/{terminal_id}/scope", put(bind_session_scope))
         .route("/api/terminal-bots/{id}/journal", get(list_journal))
 }
 
@@ -555,6 +779,147 @@ mod tests {
         assert_eq!(s, StatusCode::OK, "{bot}");
         assert_eq!(bot["dossier_notices"], false);
         let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{a}"), Some("t1"), Some(json!({ "dossier_notices": true }))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn memory_v2_rest_api_scopes_search_isolation_and_session_links() {
+        let state = test_state();
+        let bot_id = adopt(&state, "t1", "Sales").await;
+        // Attach t2 as a secondary session on the same Bot.
+        let (s, attached) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/sessions"),
+            None,
+            Some(json!({ "terminal_id": "t2" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{attached}");
+
+        // Create Alex scope with aliases, then bind t2 to Alex.
+        let (s, created_scope) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/scopes"),
+            None,
+            Some(json!({ "label": "Alex", "aliases": ["亚历克斯"] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{created_scope}");
+        assert_eq!(created_scope["scope"]["scope_key"], "c:alex");
+
+        let (s, bound) = call(
+            &state,
+            Method::PUT,
+            &format!("/api/terminal-bots/{bot_id}/sessions/t2/scope"),
+            None,
+            Some(json!({ "scope_key": "c:alex" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{bound}");
+        assert_eq!(bound["terminal_id"], "t2");
+        assert_eq!(bound["scope_key"], "c:alex");
+        assert!(bound["binding_version"].as_i64().unwrap() >= 1);
+
+        // Auto-create Danny scope via PUT .../sessions/{tid}/scope with label only (on a new terminal).
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t3", "m-a", "t3", "/tmp", 80, 24).unwrap();
+        }
+        let (s, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/sessions"),
+            None,
+            Some(json!({ "terminal_id": "t3" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, bound_danny) = call(
+            &state,
+            Method::PUT,
+            &format!("/api/terminal-bots/{bot_id}/sessions/t3/scope"),
+            None,
+            Some(json!({ "label": "Danny" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{bound_danny}");
+        assert_eq!(bound_danny["scope_key"], "c:danny");
+
+        // BotSessionLink JSON includes scope_key & scope_label.
+        let (s, bots) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        let sessions = bots[0]["sessions"].as_array().unwrap();
+        let alex_sess = sessions.iter().find(|s| s["terminal_id"] == "t2").unwrap();
+        assert_eq!(alex_sess["scope_key"], "c:alex");
+        assert_eq!(alex_sess["scope_label"], "Alex");
+
+        // Scoped t2 adds a memory (defaults to c:alex), and tries to leak alias to global -> 409!
+        let (s, m_alex) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/me/memories",
+            Some("t2"),
+            Some(json!({ "topic": "报价", "text": "本单报价含税 SKU AB-123，交期15天", "pinned": true })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{m_alex}");
+        assert_eq!(m_alex["scope_key"], "c:alex");
+        assert_eq!(m_alex["pinned"], true);
+        let alex_mem_id = m_alex["id"].as_str().unwrap().to_string();
+
+        let (s, _) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/me/memories",
+            Some("t2"),
+            Some(json!({ "topic": "通用", "text": "亚历克斯特殊折扣", "global": true })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT);
+
+        // Danny (t3) adds AB-1234.
+        let (s, m_danny) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/me/memories",
+            Some("t3"),
+            Some(json!({ "topic": "报价", "text": "另一单报价 SKU AB-1234，交期30天" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{m_danny}");
+        let danny_mem_id = m_danny["id"].as_str().unwrap().to_string();
+
+        // GET /scopes returns memory_count for both scopes.
+        let (s, scopes_resp) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_id}/scopes"), None, None).await;
+        assert_eq!(s, StatusCode::OK, "{scopes_resp}");
+        assert_eq!(scopes_resp["scopes"].as_array().unwrap().len(), 2);
+
+        // Search from t2 for "报价 交期" and "AB-123" hits ONLY Alex's memory.
+        let (s, search_resp) = call(
+            &state,
+            Method::GET,
+            "/api/terminal-bots/me/memories/search?q=AB-123&limit=5",
+            Some("t2"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{search_resp}");
+        let hits = search_resp["memories"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], alex_mem_id);
+
+        // Cross-scope 403 on GET /memories/{id}, PATCH, POST /forget, GET /memories/search?scope=c:danny, and /by-terminal/t3/dossier.
+        let (s, _) = call(&state, Method::GET, &format!("/api/terminal-bots/me/memories/{danny_mem_id}"), Some("t2"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/me/memories/{danny_mem_id}"), Some("t2"), Some(json!({ "text": "hack" }))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&state, Method::POST, &format!("/api/terminal-bots/me/memories/{danny_mem_id}/forget"), Some("t2"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&state, Method::GET, "/api/terminal-bots/me/memories/search?q=AB-1234&scope=c:danny", Some("t2"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t3/dossier", Some("t2"), None).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
     }
 }
