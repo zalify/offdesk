@@ -43,6 +43,7 @@ import {
   HtmlContent,
 } from "@/components/odk-ui";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
+import { DocxViewer } from "./DocxViewer.web";
 import { HtmlPreviewFrame } from "./DraftArtifactStage.web";
 import "./PrecisionChatPane.css";
 
@@ -152,6 +153,7 @@ export function PrecisionRemoteFilePreview({
       "svg",
       "ico",
       "pdf",
+      "docx",
     ]);
 
     if (inlineMediaExts.has(ext)) {
@@ -506,6 +508,15 @@ export function PrecisionRemoteFilePreview({
       : null) ||
     null;
 
+  const DOCX_MIME =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const docxBlobUrl =
+    (inlineMedia?.mime === DOCX_MIME ? inlineMedia.blobUrl : null) ||
+    (preview?.isBinary && downloadResult?.saved?.mime === DOCX_MIME
+      ? downloadResult.saved.blobUrl
+      : null) ||
+    null;
+
   return (
     <div
       data-testid="precision-remote-file-preview"
@@ -823,6 +834,8 @@ export function PrecisionRemoteFilePreview({
             isZh={isZh}
             className="flex min-h-full w-full flex-col gap-3 bg-surface-muted/40 p-3"
           />
+        ) : docxBlobUrl ? (
+          <DocxViewer blobUrl={docxBlobUrl} isZh={isZh} />
         ) : (inlineMedia?.mime.startsWith("image/") && inlineMedia.blobUrl) ||
           (preview?.isBinary &&
             downloadResult?.saved?.blobUrl &&
