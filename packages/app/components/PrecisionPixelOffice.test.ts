@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
-import { I18nProvider } from "@/lib/i18n";
+import { TestProviders } from "@/lib/testProviders";
 import { mergeTranscriptMessages } from "@/lib/terminalTranscriptApi";
 import {
   getAgentAvatarPref,
@@ -130,7 +130,7 @@ describe("PrecisionPixelOffice pure helpers", () => {
 describe("PrecisionPixelOffice SSR rendering", () => {
   it("renders Space chips, status summary, Master-Detail roster, and embedded workspace", () => {
     const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
+      createElement(TestProviders, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionPixelOffice, {
           agents: AGENTS,
@@ -160,7 +160,7 @@ describe("PrecisionPixelOffice SSR rendering", () => {
 
   it("omits right detail column in compact phone mode", () => {
     const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
+      createElement(TestProviders, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionPixelOffice, {
           compact: true,
@@ -181,7 +181,7 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     setAgentAvatarPref("bot-odk", { emoji: "🚀", color: "blue" });
     expect(getAgentAvatarPref("bot-odk")).toEqual({ emoji: "🚀", color: "blue" });
     const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
+      createElement(TestProviders, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionAgentWorkspace, {
           agent: AGENTS[0],
@@ -229,7 +229,7 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     ];
 
     const officeHtml = renderToStaticMarkup(
-      createElement(I18nProvider, {
+      createElement(TestProviders, {
         initialPreference: "en-US",
         children: createElement(PrecisionPixelOffice, {
           agents: [sleepingAgent],

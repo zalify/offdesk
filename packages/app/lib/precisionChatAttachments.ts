@@ -203,6 +203,19 @@ export function isTooLongForPrompt(text: string): boolean {
 }
 
 /** Long text as a Markdown file to attach instead of typing it. */
+/**
+ * A new conversation takes its first message on the command line: the Hub allows 32 KB
+ * (`MAX_START_PROMPT_BYTES`), and attachments and the Agent's profile share that room.
+ */
+export const MAX_FIRST_PROMPT_BYTES = 20 * 1024;
+
+export function isTooLongForFirstPrompt(text: string): boolean {
+  return (
+    isTooLongForPrompt(text) ||
+    new TextEncoder().encode(text.trim()).length > MAX_FIRST_PROMPT_BYTES
+  );
+}
+
 export function longTextAsFile(text: string, now = new Date()): File {
   const stamp = now.toISOString().slice(0, 16).replace(/[-:T]/g, "");
   return new File([text], `pasted-text-${stamp}.md`, { type: "text/markdown" });

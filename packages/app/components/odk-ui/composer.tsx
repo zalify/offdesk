@@ -150,16 +150,21 @@ export function ComposerSendButton({
 /** Key hints under the card. Hidden where there is no keyboard to press. */
 export function ComposerKeyHint({
   isZh,
-  pasteImages = false,
+  className,
 }: {
   isZh: boolean;
-  /** The composer takes pasted screenshots. */
-  pasteImages?: boolean;
+  className?: string;
 }): React.ReactElement {
   return (
-    <span className="hidden shrink-0 lg:inline [@media(pointer:coarse)]:hidden">
-      {isZh ? "Enter 发送 · Shift + Enter 换行" : "Enter to send · Shift + Enter for new line"}
-      {pasteImages ? (isZh ? " · ⌘V 粘贴截图" : " · ⌘V paste screenshot") : null}
+    <span
+      className={cn(
+        "hidden shrink-0 lg:inline [@media(pointer:coarse)]:hidden",
+        className,
+      )}
+    >
+      {isZh
+        ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"
+        : "Enter to send · Shift + Enter for new line · ⌘V paste screenshot"}
     </span>
   );
 }

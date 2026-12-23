@@ -338,6 +338,59 @@ export function getComposerEngineSpec(
   return { ...base, models, efforts };
 }
 
+/** The engine a new conversation with this Agent starts on. */
+export function agentStartEngine(
+  engine: string | null | undefined,
+): "claude" | "codex" | "antigravity" {
+  const raw = (engine ?? "").toLowerCase();
+  if (raw.includes("codex")) return "codex";
+  if (raw.includes("antigravity") || raw === "agy") return "antigravity";
+  return "claude";
+}
+
+/**
+ * Where the message box for a new thread keeps its draft, attachments and model choice.
+ * Per engine too: a Claude model must not be passed to Codex after a runtime switch.
+ */
+export function newThreadComposerKey(
+  agentId: string,
+  engine: string | null | undefined,
+): string {
+  return `new:${agentId}:${agentStartEngine(engine)}`;
+}
+
+/** The model choice that leaves the CLI's own default in place. */
+export const DEFAULT_MODEL_ID = "default";
+
+/**
+ * The controls for a thread that doesn't exist yet: the CLI's default model comes first
+ * (which one that is isn't known until it runs), and there is no session for commands.
+ */
+export function newThreadEngineSpec(
+  spec: ComposerEngineSpec,
+  isZh: boolean,
+): ComposerEngineSpec {
+  const label = isZh ? "默认模型" : "Default model";
+  return {
+    ...spec,
+    models: [
+      { id: DEFAULT_MODEL_ID, label, shortLabel: label },
+      ...spec.models.filter((m) => m.id !== DEFAULT_MODEL_ID),
+    ],
+    slashCommands: [],
+  };
+}
+
+/** The saved choice as options for starting a conversation; nothing for the default. */
+export function startOptionsFromPrefs(prefs: ThreadComposerPrefs): ThreadComposerPrefs {
+  const model = prefs.model?.trim();
+  const effort = prefs.effort?.trim();
+  return {
+    ...(model && model !== DEFAULT_MODEL_ID ? { model } : {}),
+    ...(effort ? { effort } : {}),
+  };
+}
+
 export function formatShortModelLabel(rawModel: string | null | undefined): string {
   const m = (rawModel ?? "").trim();
   if (!m) return "";

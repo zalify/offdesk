@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { I18nProvider } from "@/lib/i18n";
+import { TestProviders } from "@/lib/testProviders";
 import { resolveAgentEditSaveOrder } from "./PrecisionAgentDialogs.web";
 import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -91,7 +91,7 @@ describe("Agent Manager badges", () => {
   it("renders Manager badge in PrecisionAgentWorkspace only when agent.isManager is true", () => {
     const managerHtml = renderToStaticMarkup(
       createElement(
-        I18nProvider,
+        TestProviders,
         null,
         createElement(PrecisionAgentWorkspace, {
           agent: MANAGER_AGENT,
@@ -107,7 +107,7 @@ describe("Agent Manager badges", () => {
 
     const workerHtml = renderToStaticMarkup(
       createElement(
-        I18nProvider,
+        TestProviders,
         null,
         createElement(PrecisionAgentWorkspace, {
           agent: WORKER_AGENT,
@@ -124,7 +124,7 @@ describe("Agent Manager badges", () => {
   it("renders Manager badge in PrecisionPixelOffice roster only for Manager agents", () => {
     const html = renderToStaticMarkup(
       createElement(
-        I18nProvider,
+        TestProviders,
         null,
         createElement(PrecisionPixelOffice, {
           agents: [MANAGER_AGENT, WORKER_AGENT],
@@ -141,7 +141,7 @@ describe("Agent Manager badges", () => {
   it("renders inline rename button on each Agent chat card when onRenameThread is provided", () => {
     const html = renderToStaticMarkup(
       createElement(
-        I18nProvider,
+        TestProviders,
         null,
         createElement(PrecisionAgentWorkspace, {
           agent: {
