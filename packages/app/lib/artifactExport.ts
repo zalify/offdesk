@@ -9,9 +9,11 @@ import {
   type DraftDbValue,
 } from "./api";
 import { sanitizeFilename, saveDownloadedFile, type SavedDownload } from "./saveDownload";
+import { renderMarkdownToPdfBytes, renderTableToPdfBytes } from "./pdfExport";
 
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PDF_MIME = "application/pdf";
 const MD_MIME = "text/markdown;charset=utf-8";
 const CSV_MIME = "text/csv;charset=utf-8";
 
@@ -907,8 +909,24 @@ export async function exportMarkdownToWord(
   });
 }
 
-export function exportMarkdownToPdf(title: string, markdown: string): void {
-  triggerPrintHtml(title, markdownToPrintHtml(title, markdown), false);
+export async function exportMarkdownToPdf(
+  title: string,
+  markdown: string,
+): Promise<SavedDownload> {
+  try {
+    const bytes = renderMarkdownToPdfBytes(title, markdown);
+    const base = sanitizeFilename(title || "document");
+    const filename = base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
+    return await saveDownloadedFile({
+      filename,
+      mime: PDF_MIME,
+      dataBase64: bytesToBase64(bytes),
+    });
+  } catch {
+    // Fallback for headless/non-canvas environments
+    triggerPrintHtml(title, markdownToPrintHtml(title, markdown), false);
+    return { location: "print dialog" };
+  }
 }
 
 export async function exportMarkdownToMd(
@@ -944,10 +962,22 @@ export async function exportDatabaseToWord(
 export async function exportDatabaseToPdf(
   dbId: string,
   opts?: { db?: DraftDatabase | null; isZh?: boolean },
-): Promise<void> {
+): Promise<SavedDownload> {
   const { db, rows } = await fetchFullDraftDatabase(dbId, opts?.db);
   const { headers, data } = buildTableMatrix(db, rows, opts?.isZh ? "名称" : "Title");
-  triggerPrintHtml(db.name, tableToPrintHtml(db.name, headers, data), headers.length >= 5);
+  try {
+    const bytes = renderTableToPdfBytes(db.name, headers, data);
+    const base = sanitizeFilename(db.name || "table");
+    const filename = base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
+    return await saveDownloadedFile({
+      filename,
+      mime: PDF_MIME,
+      dataBase64: bytesToBase64(bytes),
+    });
+  } catch {
+    triggerPrintHtml(db.name, tableToPrintHtml(db.name, headers, data), headers.length >= 5);
+    return { location: "print dialog" };
+  }
 }
 
 export async function exportDatabaseToCsv(
