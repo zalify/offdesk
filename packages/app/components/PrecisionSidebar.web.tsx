@@ -750,17 +750,215 @@ export function PrecisionSidebar({
       );
     });
 
+  const resolvedOrgName = orgName?.trim() || (isZh ? "我的总部" : "My HQ");
+  const orgInitial = Array.from(resolvedOrgName)[0]?.toUpperCase() || "O";
+  const activeSpace =
+    activeSpaceId === ORG_OVERVIEW_SCOPE_ID
+      ? null
+      : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null);
+  const isOrgOverview = !activeSpace;
+  const spaceCopy = spaceSwitcherCopy(orgLayer, isZh);
+  const showSpaceRail = Boolean(onSelectSpace && unifiedSpaces.length > 0);
+
   return (
     <>
+      {/* 46px Slack/Discord-style Far-Left Vertical Space Rail */}
+      {showSpaceRail && onSelectSpace ? (
+        <nav
+          aria-label={isZh ? "空间切换栏" : "Spaces"}
+          data-testid="precision-space-rail"
+          onWheel={handleSpaceTriggerWheel}
+          className="box-border flex min-h-0 w-[46px] shrink-0 select-none flex-col items-center gap-2 border-r border-border-outline/60 pt-2 pb-1"
+        >
+          {isMacTauri ? (
+            <div
+              className="-mt-1 -mb-1 h-[18px] w-full shrink-0"
+              style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+              data-tauri-drag-region
+              aria-hidden="true"
+            />
+          ) : null}
+
+          {/* All Spaces / Org Overview tile */}
+          <div
+            className="group/rail relative flex w-full shrink-0 items-center justify-center"
+            style={noDragRegionStyle}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute top-1/2 left-0 w-[3px] -translate-y-1/2 rounded-r-full transition-all duration-150",
+                isOrgOverview
+                  ? "h-5 bg-brand"
+                  : "h-2.5 bg-foreground-muted/45 opacity-0 group-hover/rail:opacity-100",
+              )}
+            />
+            <UnstyledAction
+              onClick={() => {
+                cancelSpaceHoverSwitch();
+                onSelectSpace(ORG_OVERVIEW_SCOPE_ID);
+              }}
+              onMouseEnter={() =>
+                scheduleHoverSelectSpace(ORG_OVERVIEW_SCOPE_ID)
+              }
+              onMouseLeave={cancelSpaceHoverSwitch}
+              aria-label={`${resolvedOrgName} (${spaceCopy.overviewBadge})`}
+              aria-current={isOrgOverview ? "page" : undefined}
+              title={`${resolvedOrgName} · ${spaceCopy.overviewBadge}`}
+              data-testid="precision-space-rail-all"
+              className={cn(
+                "relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                isOrgOverview
+                  ? "border-brand/50 bg-foreground text-background shadow-xs ring-2 ring-brand/25"
+                  : "border-border-outline bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
+              )}
+            >
+              {orgLogo ? (
+                <img
+                  src={orgLogo}
+                  alt={resolvedOrgName}
+                  className="size-full object-cover"
+                />
+              ) : (
+                <span aria-hidden="true">{orgInitial}</span>
+              )}
+            </UnstyledAction>
+          </div>
+
+          <div
+            className="h-px w-5 shrink-0 bg-border-outline/80"
+            aria-hidden="true"
+          />
+
+          {/* Space tiles */}
+          <div
+            className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            style={noDragRegionStyle}
+          >
+            {unifiedSpaces.map((sp) => {
+              const isSelected = activeSpaceId === sp.id;
+              const initial =
+                Array.from(sp.name.trim())[0]?.toUpperCase() || "S";
+              const isShared =
+                sp.role === "member" || (sp.memberCount ?? 0) > 0;
+              const railTitle =
+                sp.role === "member"
+                  ? `${sp.name} · ${isZh ? "受邀空间" : "Shared space"}`
+                  : sp.memberCount && sp.memberCount > 0
+                    ? `${sp.name} · ${isZh ? `${sp.memberCount} 位成员` : `${sp.memberCount} members`}`
+                    : sp.name;
+              const tileColor = sp.color || "#2563eb";
+              return (
+                <div
+                  key={sp.id}
+                  className="group/rail relative flex w-full shrink-0 items-center justify-center"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "pointer-events-none absolute top-1/2 left-0 w-[3px] -translate-y-1/2 rounded-r-full transition-all duration-150",
+                      isSelected
+                        ? "h-5 bg-brand"
+                        : "h-2.5 bg-foreground-muted/45 opacity-0 group-hover/rail:opacity-100",
+                    )}
+                  />
+                  <UnstyledAction
+                    onClick={() => {
+                      cancelSpaceHoverSwitch();
+                      onSelectSpace(sp.id);
+                    }}
+                    onMouseEnter={() => scheduleHoverSelectSpace(sp.id)}
+                    onMouseLeave={cancelSpaceHoverSwitch}
+                    aria-label={railTitle}
+                    aria-current={isSelected ? "page" : undefined}
+                    title={railTitle}
+                    data-testid={`precision-space-rail-item-${sp.id}`}
+                    style={
+                      sp.logo
+                        ? undefined
+                        : {
+                            backgroundColor: isSelected
+                              ? tileColor
+                              : `${tileColor}1f`,
+                            color: isSelected ? "#ffffff" : tileColor,
+                            borderColor: isSelected
+                              ? tileColor
+                              : `${tileColor}48`,
+                          }
+                    }
+                    className={cn(
+                      "relative flex size-8 shrink-0 items-center justify-center rounded-[10px] border text-[13px] font-semibold leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      sp.logo &&
+                        (isSelected
+                          ? "border-brand/60 shadow-xs ring-2 ring-brand/25"
+                          : "border-border-outline hover:border-border"),
+                      !sp.logo &&
+                        (isSelected
+                          ? "shadow-xs ring-2 ring-brand/25"
+                          : "hover:brightness-95 dark:hover:brightness-110"),
+                    )}
+                  >
+                    {sp.logo ? (
+                      <img
+                        src={sp.logo}
+                        alt={sp.name}
+                        className="size-full rounded-[9px] object-cover"
+                      />
+                    ) : (
+                      <span aria-hidden="true">{initial}</span>
+                    )}
+                    {isShared ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`precision-space-rail-shared-${sp.id}`}
+                        className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-brand ring-2 ring-sidebar"
+                      />
+                    ) : null}
+                  </UnstyledAction>
+                </div>
+              );
+            })}
+          </div>
+
+          {onCreateSpace ? (
+            <div className="shrink-0 pt-1" style={noDragRegionStyle}>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                data-testid="precision-space-rail-new"
+                aria-label={isZh ? "新建空间" : "New Space"}
+                title={isZh ? "新建空间（Space）" : "New Space"}
+                onMouseEnter={cancelSpaceHoverSwitch}
+                onClick={() => {
+                  setNewSpaceName("");
+                  setNewSpaceColor("#2563eb");
+                  setNewSpaceError(null);
+                  setNewSpaceOpen(true);
+                }}
+                className="size-8 rounded-[10px] border border-dashed border-border-outline text-foreground-muted transition-colors hover:border-border hover:bg-surface hover:text-foreground"
+              >
+                <Plus size={14} strokeWidth={2} />
+              </IconButton>
+            </div>
+          ) : null}
+        </nav>
+      ) : null}
+
       {/* 236px Inset Sidebar */}
       <aside
-        className="box-border flex min-h-0 w-[236px] shrink-0 select-none flex-col gap-2.5 pt-2 pr-2.5 pb-1 pl-3"
+        className={cn(
+          "box-border flex min-h-0 w-[236px] shrink-0 select-none flex-col gap-2.5 pt-2 pr-2.5 pb-1",
+          showSpaceRail ? "pl-2.5" : "pl-3",
+        )}
         aria-label="Primary navigation"
         data-testid="precision-sidebar"
       >
         {isMacTauri ? (
           <div
-            className="-mt-1 -mr-2.5 -mb-1 -ml-3 h-[18px] shrink-0"
+            className={cn(
+              "-mt-1 -mr-2.5 -mb-1 h-[18px] shrink-0",
+              showSpaceRail ? "-ml-2.5" : "-ml-3",
+            )}
             style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
             data-tauri-drag-region
             aria-hidden="true"
@@ -794,16 +992,7 @@ export function PrecisionSidebar({
 
         {/* Linear/Slack-style Org → Space global switcher (matches Org → Space wireframe) */}
         {onSelectSpace ? (() => {
-          const resolvedOrgName =
-            orgName?.trim() || (isZh ? "我的总部" : "My HQ");
-          const orgInitial =
-            Array.from(resolvedOrgName)[0]?.toUpperCase() || "O";
-          const activeSpace =
-            activeSpaceId === ORG_OVERVIEW_SCOPE_ID
-              ? null
-              : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null);
-          const isOrgOverview = !activeSpace;
-          const copy = spaceSwitcherCopy(orgLayer, isZh);
+          const copy = spaceCopy;
           const triggerCaption = isOrgOverview
             ? copy.overviewCaption
             : spaceTriggerCaption({
@@ -817,6 +1006,7 @@ export function PrecisionSidebar({
             : activeSpace.name;
           return (
             <div
+              className="flex items-center gap-1"
               style={noDragRegionStyle}
               data-testid="precision-org-space-switcher"
             >
@@ -829,7 +1019,7 @@ export function PrecisionSidebar({
                 }}
               >
                 <PopoverTrigger
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-border-outline bg-surface px-2 py-1.5 text-left shadow-xs transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl border border-border-outline bg-surface px-2 py-1.5 text-left shadow-xs transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid="precision-org-space-trigger"
                   onMouseEnter={handleSpaceTriggerPointerEnter}
                   onMouseLeave={handleSpaceAreaPointerLeave}
@@ -1070,6 +1260,38 @@ export function PrecisionSidebar({
                   ) : null}
                 </PopoverPopup>
               </Popover>
+              {activeSpace?.localSpaceId && onOpenSpaceMembers ? (
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  data-testid="precision-active-space-members-btn"
+                  aria-label={
+                    isZh
+                      ? `管理 ${activeSpace.name} 成员与邀请`
+                      : `Manage ${activeSpace.name} members & invites`
+                  }
+                  title={
+                    activeSpace.memberCount && activeSpace.memberCount > 0
+                      ? isZh
+                        ? `成员与邀请（${activeSpace.memberCount} 人）`
+                        : `Members & Invites (${activeSpace.memberCount})`
+                      : isZh
+                        ? "成员 / 邀请"
+                        : "Members & Invites"
+                  }
+                  onMouseEnter={cancelSpaceHoverSwitch}
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    onOpenSpaceMembers({
+                      id: activeSpace.localSpaceId!,
+                      name: activeSpace.name,
+                    });
+                  }}
+                  className="h-[42px] w-8 shrink-0 rounded-xl border border-border-outline bg-surface text-foreground-muted shadow-xs transition-colors hover:bg-surface-hover hover:text-foreground"
+                >
+                  <Users size={13.5} strokeWidth={1.85} />
+                </IconButton>
+              ) : null}
             </div>
           );
         })() : null}
