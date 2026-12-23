@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/android-schema.json",
   "productName": "Offdesk",
-  "version": "0.57.1",
+  "version": "2026.1223.0",
   "build": {
     "beforeBuildCommand": "",
     "beforeDevCommand": ""
@@ -16,6 +16,11 @@
     "security": {
       "csp": null,
       "dangerousDisableAssetCspModification": true
+    }
+  },
+  "bundle": {
+    "android": {
+      "versionCode": 26122300
     }
   }
 }
