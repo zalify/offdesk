@@ -63,6 +63,7 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
 import { ShareControl } from "./draftdb/ShareControl.web";
 import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
@@ -578,6 +579,19 @@ export function DraftArtifactStage({
 
           {/* Public Share */}
           <ShareControl kind="draft" targetId={draft.id} compact={compact} iconOnly />
+
+          {/* Export PDF / Word / Markdown */}
+          <ArtifactExportMenu
+            kind="doc"
+            title={title}
+            getContent={async () => {
+              if (viewingVersion) return viewingVersion.content;
+              if (!effectiveDraft.summary_only) return effectiveDraft.content;
+              return (await hydrateDraft(effectiveDraft)).content;
+            }}
+            isZh={isZh}
+            testId="draft-artifact-stage-export"
+          />
 
           {/* Copy */}
           <IconButton

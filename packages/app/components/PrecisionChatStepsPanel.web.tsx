@@ -17,6 +17,7 @@ import {
   type ChatArtifactItem,
   type ChatArtifactKindFilter,
 } from "@/lib/chatArtifacts";
+import { hydrateDraft } from "@/lib/usePrecisionHubState";
 import {
   getOpenArtifactTypeMeta,
   OPEN_ARTIFACT_TYPES,
@@ -38,6 +39,7 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { OpenArtifactTypeIcon } from "./OpenArtifactStage.web";
+import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
 
 export interface PrecisionChatStepsPanelProps {
   steps: readonly TerminalPlanStep[];
@@ -307,37 +309,69 @@ function ArtifactsBlock({
           {visible.map((item) => {
             const key = chatArtifactKey(item);
             const isActive = activeArtifactKey === key;
+            const canExport = item.kind === "draft" || item.kind === "database";
             return (
-              <UnstyledAction
+              <div
                 key={key}
-                data-testid={
-                  item.kind === "draft"
-                    ? `precision-chat-artifact-${item.id}`
-                    : `precision-chat-${item.kind}-${item.id}`
-                }
-                onClick={() => onOpenArtifact?.(item)}
                 className={cn(
-                  "group flex w-full items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                  "group flex w-full items-start gap-1 rounded-lg border transition-colors",
                   isActive
                     ? "border-brand/60 bg-brand-soft/40"
                     : "border-border-outline/70 bg-surface hover:border-brand/50 hover:bg-surface-hover/50",
                 )}
               >
-                <ArtifactRowIcon item={item} />
-                <div className="min-w-0 flex-1">
-                  <div className="line-clamp-2 text-[12px] font-medium leading-snug text-foreground">
-                    {item.title}
+                <UnstyledAction
+                  data-testid={
+                    item.kind === "draft"
+                      ? `precision-chat-artifact-${item.id}`
+                      : `precision-chat-${item.kind}-${item.id}`
+                  }
+                  onClick={() => onOpenArtifact?.(item)}
+                  className="flex min-w-0 flex-1 items-start gap-2 py-2 pl-2.5 pr-1 text-left"
+                >
+                  <ArtifactRowIcon item={item} />
+                  <div className="min-w-0 flex-1">
+                    <div className="line-clamp-2 text-[12px] font-medium leading-snug text-foreground">
+                      {item.title}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10.5px] text-foreground-muted">
+                      {artifactSubtitle(item, isZh)}
+                    </div>
                   </div>
-                  <div className="mt-0.5 font-mono text-[10.5px] text-foreground-muted">
-                    {artifactSubtitle(item, isZh)}
-                  </div>
+                </UnstyledAction>
+                <div className="flex shrink-0 items-center gap-0.5 pt-1.5 pr-1.5">
+                  {canExport ? (
+                    item.kind === "draft" ? (
+                      <ArtifactExportMenu
+                        kind="doc"
+                        title={item.title}
+                        getContent={async () => (await hydrateDraft(item.draft)).content}
+                        isZh={isZh}
+                        stopPropagation
+                        testId={`precision-chat-artifact-export-${item.id}`}
+                        className="h-6 w-6 text-foreground-muted opacity-65 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                      />
+                    ) : (
+                      <ArtifactExportMenu
+                        kind="table"
+                        dbId={item.id}
+                        title={item.title}
+                        isZh={isZh}
+                        stopPropagation
+                        testId={`precision-chat-database-export-${item.id}`}
+                        className="h-6 w-6 text-foreground-muted opacity-65 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                      />
+                    )
+                  ) : null}
+                  <UnstyledAction
+                    onClick={() => onOpenArtifact?.(item)}
+                    aria-label={isZh ? `打开 ${item.title}` : `Open ${item.title}`}
+                    className="inline-flex h-6 w-5 items-center justify-center text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100"
+                  >
+                    <ArrowUpRight size={12} strokeWidth={1.8} />
+                  </UnstyledAction>
                 </div>
-                <ArrowUpRight
-                  size={12}
-                  strokeWidth={1.8}
-                  className="mt-0.5 shrink-0 text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100"
-                />
-              </UnstyledAction>
+              </div>
             );
           })}
 

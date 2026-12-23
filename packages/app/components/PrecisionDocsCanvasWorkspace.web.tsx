@@ -78,6 +78,7 @@ import {
   mergeSummaryDraftsWithHydrated,
 } from "@/lib/usePrecisionHubState";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
+import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
 import { OpenArtifactsPane } from "./OpenArtifactsPane.web";
 import { DatabasesPane } from "./draftdb/DatabasesPane.web";
 import { LazyShareButton } from "./draftdb/ShareControl.web";
@@ -1547,6 +1548,28 @@ export function PrecisionDocsCanvasWorkspace({
                 onView={(v) => setViewingVersion(v)}
               />
             </span>
+          ) : null}
+
+          {selectedDoc ? (
+            <ArtifactExportMenu
+              kind="doc"
+              title={
+                (viewingVersion ? viewingVersion.title : titleDraft) ||
+                selectedDoc.title ||
+                (isZh ? "未命名文档" : "Untitled")
+              }
+              getContent={async () => {
+                if (viewingVersion) return viewingVersion.content;
+                if (contentDraft) return contentDraft;
+                if (!isCloudOnlyDocId(selectedDoc.id) && selectedDoc.summary_only) {
+                  return (await hydrateDraft(selectedDoc)).content;
+                }
+                return selectedDoc.content || "";
+              }}
+              isZh={isZh}
+              size={compact ? "icon-sm" : "icon-xs"}
+              testId="docs-workspace-export-btn"
+            />
           ) : null}
 
           {!compact && selectedDoc ? (

@@ -35,6 +35,7 @@ import { DatabaseTable } from "./DatabaseTable.web";
 import { REFRESH_MS } from "./usePoll";
 import { RowPage } from "./RowPage.web";
 import { ShareControl } from "./ShareControl.web";
+import { ArtifactExportMenu } from "../ArtifactExportMenu.web";
 import { MONO, Popover } from "./ui.web";
 
 const VIEW_SAVE_DEBOUNCE_MS = 500;
@@ -303,6 +304,15 @@ export function DatabaseView({
             {db.name}
           </UnstyledAction>
         )}
+        <ArtifactExportMenu
+          kind="table"
+          dbId={db.id}
+          title={db.name}
+          db={db}
+          isZh={isZh}
+          size={compact ? "icon-sm" : "icon-xs"}
+          testId="draftdb-export"
+        />
         <ShareControl kind="database" targetId={db.id} viewId={activeView.id} compact={compact} />
         {!compact && (
           <span style={{ fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }}>
