@@ -121,6 +121,9 @@ export interface DraftLike extends Taggable {
   archived?: boolean;
   created_at?: number;
   updated_at?: number;
+  summary_only?: boolean;
+  content_bytes?: number;
+  content_preview?: string;
 }
 
 export interface DraftFilter {
@@ -147,7 +150,8 @@ export function filterDrafts<T extends DraftLike>(drafts: T[], filter: DraftFilt
       if (ts === undefined || localDateKey(ts) !== filter.date) return false;
     }
     if (tokens.length > 0) {
-      const hay = `${d.title}\n${d.content}\n${d.project_group}\n${(d.tags ?? []).join(" ")}`.toLowerCase();
+      const bodyText = d.summary_only ? (d.content_preview ?? d.content) : d.content;
+      const hay = `${d.title}\n${bodyText}\n${d.project_group}\n${(d.tags ?? []).join(" ")}`.toLowerCase();
       for (const tok of tokens) {
         if (tok.startsWith("#") && tok.length > 1) {
           if (!matchesTag(d, tok.slice(1))) return false;
@@ -280,15 +284,42 @@ export function detectArtifactBadges(content: string): string[] {
 
 const DOC_HEADING_RE = /^[ \t]*#{1,3}[ \t]+\S/m;
 
+function draftPreviewOrContent(draft: {
+  content: string;
+  summary_only?: boolean;
+  content_preview?: string;
+}): string {
+  return draft.summary_only ? (draft.content_preview ?? draft.content ?? "") : (draft.content ?? "");
+}
+
+function draftEffectiveBodyLength(draft: {
+  content: string;
+  summary_only?: boolean;
+  content_bytes?: number;
+  content_preview?: string;
+}): number {
+  if (draft.summary_only && typeof draft.content_bytes === "number") {
+    return draft.content_bytes;
+  }
+  return draftPreviewOrContent(draft).trim().length;
+}
+
 /**
  * True when a draft should render directly as a formatted flomo memo card
  * rather than a document-style summary card:
  * no heavy artifacts AND (empty title OR content <= SHORT_MEMO_MAX_CHARS).
  */
-export function isShortMemo(draft: { title: string; content: string }): boolean {
-  if (hasHeavyArtifacts(draft.content)) return false;
+export function isShortMemo(draft: {
+  title: string;
+  content: string;
+  summary_only?: boolean;
+  content_bytes?: number;
+  content_preview?: string;
+}): boolean {
+  const sample = draftPreviewOrContent(draft);
+  if (hasHeavyArtifacts(sample)) return false;
   if (draft.title.trim() === "") return true;
-  return draft.content.trim().length <= SHORT_MEMO_MAX_CHARS;
+  return draftEffectiveBodyLength(draft) <= SHORT_MEMO_MAX_CHARS;
 }
 
 /**
@@ -303,13 +334,21 @@ export function isShortMemo(draft: { title: string; content: string }): boolean 
  * Everything else lives exclusively in 闪念 (Memos) so the two tabs never duplicate items.
  */
 export function isMemoDraft(
-  draft: { title: string; content: string; cloud_id?: string | null },
+  draft: {
+    title: string;
+    content: string;
+    cloud_id?: string | null;
+    summary_only?: boolean;
+    content_bytes?: number;
+    content_preview?: string;
+  },
 ): boolean {
   if (draft.cloud_id) return false;
-  if (hasHeavyArtifacts(draft.content)) return false;
-  if (DOC_HEADING_RE.test(draft.content)) return false;
+  const sample = draftPreviewOrContent(draft);
+  if (hasHeavyArtifacts(sample)) return false;
+  if (DOC_HEADING_RE.test(sample)) return false;
   if (draft.title.trim() === "") return true;
-  return draft.content.trim().length <= SHORT_MEMO_MAX_CHARS;
+  return draftEffectiveBodyLength(draft) <= SHORT_MEMO_MAX_CHARS;
 }
 
 /**
@@ -334,10 +373,18 @@ export function buildPromotedDocPatch(
 }
 
 /** Human-readable title fallback for titleless memos (used for aria-label, detail header, etc.). */
-export function draftDisplayTitle(draft: { title: string; content: string }, max = 80): string {
+export function draftDisplayTitle(
+  draft: {
+    title: string;
+    content: string;
+    summary_only?: boolean;
+    content_preview?: string;
+  },
+  max = 80,
+): string {
   const t = draft.title.trim();
   if (t) return t;
-  const snippet = excerptFromMarkdown(draft.content, max);
+  const snippet = excerptFromMarkdown(draftPreviewOrContent(draft), max);
   return snippet || "(empty memo)";
 }
 

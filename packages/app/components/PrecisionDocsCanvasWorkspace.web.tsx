@@ -72,6 +72,10 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
+import {
+  hydrateDraft,
+  mergeSummaryDraftsWithHydrated,
+} from "@/lib/usePrecisionHubState";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { OpenArtifactsPane } from "./OpenArtifactsPane.web";
 import { DatabasesPane } from "./draftdb/DatabasesPane.web";
@@ -435,6 +439,7 @@ export function PrecisionDocsCanvasWorkspace({
   const [commentInput, setCommentInput] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
   const [spawningTask, setSpawningTask] = useState(false);
+  const [hydratingDocId, setHydratingDocId] = useState<string | null>(null);
 
   const activeHubDrafts = useMemo(
     () => drafts.filter((d) => !d.archived),
@@ -498,8 +503,9 @@ export function PrecisionDocsCanvasWorkspace({
     setDrafts((prev) => {
       const archivedPrev = prev.filter((d) => d.archived);
       const incomingIds = new Set(initialDrafts.map((d) => d.id));
+      const mergedIncoming = mergeSummaryDraftsWithHydrated(prev, initialDrafts);
       const merged = [
-        ...initialDrafts,
+        ...mergedIncoming,
         ...archivedPrev.filter((d) => !incomingIds.has(d.id)),
       ].sort((a, b) => b.updated_at - a.updated_at);
       return merged;
@@ -527,11 +533,14 @@ export function PrecisionDocsCanvasWorkspace({
       setLoading(true);
       setError(null);
       try {
-        const list = await listDrafts({ archived: "all" });
+        const list = await listDrafts({ archived: "all", summaryOnly: true });
         const sorted = [...list].sort((a, b) => b.updated_at - a.updated_at);
         const activeOnly = sorted.filter((d) => !d.archived);
-        setDrafts(sorted);
-        onDraftsChanged?.(activeOnly);
+        setDrafts((prev) => {
+          const merged = mergeSummaryDraftsWithHydrated(prev, sorted);
+          onDraftsChanged?.(merged.filter((d) => !d.archived));
+          return merged;
+        });
         const visible =
           surface === "stage" && sourceTerminalId && stageScope === "thread"
             ? (() => {
@@ -667,11 +676,12 @@ export function PrecisionDocsCanvasWorkspace({
 
   const handlePromoteMemoToDoc = useCallback(
     async (draft: DraftInfo) => {
+      const fullDraft = draft.summary_only ? await hydrateDraft(draft) : draft;
       const patch = buildPromotedDocPatch(
-        draft,
+        fullDraft,
         isZh ? "未命名文档" : "Untitled Doc",
       );
-      const updated = await updateDraft(draft.id, patch);
+      const updated = await updateDraft(fullDraft.id, patch);
       setDrafts((prev) => {
         const next = [updated, ...prev.filter((d) => d.id !== updated.id)].sort(
           (a, b) => b.updated_at - a.updated_at,
@@ -708,37 +718,49 @@ export function PrecisionDocsCanvasWorkspace({
   );
 
   const handleCopyNote = useCallback((draft: DraftInfo) => {
-    const text = draft.title ? `${draft.title}\n\n${draft.content}` : draft.content;
-    void navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedId(draft.id);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+    void (async () => {
+      const full = draft.summary_only
+        ? await hydrateDraft(draft).catch(() => draft)
+        : draft;
+      const body = full.summary_only ? (full.content_preview ?? full.content) : full.content;
+      const text = full.title ? `${full.title}\n\n${body}` : body;
+      await navigator.clipboard?.writeText(text).catch(() => {});
+      setCopiedId(draft.id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+    })();
   }, []);
 
   const handleTurnNoteIntoTodo = useCallback(
     (draft: DraftInfo) => {
-      const title =
-        draft.title.trim() ||
-        draft.content.split(/\r?\n/)[0]?.replace(/^#+\s*/, "").trim().slice(0, 80) ||
-        (isZh ? "来自笔记的任务" : "Note follow-up");
-      if (onSpawnTaskFromDoc) {
-        void onSpawnTaskFromDoc({
+      void (async () => {
+        const full = draft.summary_only
+          ? await hydrateDraft(draft).catch(() => draft)
+          : draft;
+        const body = full.summary_only ? (full.content_preview ?? full.content) : full.content;
+        const title =
+          full.title.trim() ||
+          body.split(/\r?\n/)[0]?.replace(/^#+\s*/, "").trim().slice(0, 80) ||
+          (isZh ? "来自笔记的任务" : "Note follow-up");
+        if (onSpawnTaskFromDoc) {
+          await onSpawnTaskFromDoc({
+            title,
+            notes: body,
+            draftId: full.id,
+          });
+          return;
+        }
+        await createTodo({
           title,
-          notes: draft.content,
-          draftId: draft.id,
+          notes: body,
+          draft_id: full.id,
+          ...(activeSpaceId ? { space_id: activeSpaceId } : {}),
+        }).catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
         });
-        return;
-      }
-      void createTodo({
-        title,
-        notes: draft.content,
-        draft_id: draft.id,
-        ...(activeSpaceId ? { space_id: activeSpaceId } : {}),
-      }).catch((err) => {
-        setError(err instanceof Error ? err.message : String(err));
-      });
+      })();
     },
     [activeSpaceId, isZh, onSpawnTaskFromDoc],
   );
@@ -797,11 +819,48 @@ export function PrecisionDocsCanvasWorkspace({
     if (!selectedDoc) {
       setTitleDraft("");
       setContentDraft("");
+      setHydratingDocId(null);
       return;
     }
     setTitleDraft(selectedDoc.title);
     setContentDraft(selectedDoc.content);
     setSavedAt(null);
+
+    // Lazily hydrate full body when opening a local `summary_only` draft from Hub
+    if (!isCloudOnlyDocId(selectedDoc.id) && selectedDoc.summary_only) {
+      const targetId = selectedDoc.id;
+      let cancelled = false;
+      setHydratingDocId(targetId);
+      void hydrateDraft(selectedDoc)
+        .then((full) => {
+          if (cancelled) return;
+          setDrafts((prev) => {
+            const next = prev.map((d) => (d.id === full.id ? full : d));
+            onDraftsChanged?.(next.filter((d) => !d.archived));
+            return next;
+          });
+          setTitleDraft(full.title);
+          setContentDraft(full.content);
+          const hasArtboards =
+            buildArtboardFromDoc(full.title, full.content).length > 0;
+          if (hasArtboards) {
+            setViewMode("canvas");
+          } else if (full.content.trim().length > 0) {
+            setViewMode((prev) => (prev === "canvas" ? "preview" : prev));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) {
+            setHydratingDocId((cur) => (cur === targetId ? null : cur));
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setHydratingDocId((cur) => (cur === selectedDoc.id ? null : cur));
     const hasArtboards =
       buildArtboardFromDoc(selectedDoc.title, selectedDoc.content).length > 0;
     if (hasArtboards) {
@@ -834,7 +893,7 @@ export function PrecisionDocsCanvasWorkspace({
         cancelled = true;
       };
     }
-  }, [selectedDoc?.id]);
+  }, [selectedDoc?.id, selectedDoc?.summary_only, selectedDoc?.updated_at]);
 
   // Load comments whenever comments drawer is open for the selected doc
   useEffect(() => {
@@ -920,8 +979,15 @@ export function PrecisionDocsCanvasWorkspace({
     }
   };
 
+  const isHydratingSelectedDoc = Boolean(
+    selectedDoc &&
+      !isCloudOnlyDocId(selectedDoc.id) &&
+      selectedDoc.summary_only &&
+      hydratingDocId === selectedDoc.id,
+  );
   const isDirty =
     Boolean(selectedDoc) &&
+    !selectedDoc!.summary_only &&
     (titleDraft !== selectedDoc!.title || contentDraft !== selectedDoc!.content);
 
   const handleSave = useCallback(async () => {
@@ -1070,16 +1136,22 @@ export function PrecisionDocsCanvasWorkspace({
   const filteredDrafts = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return scopedDrafts;
-    return scopedDrafts.filter(
-      (d) =>
+    return scopedDrafts.filter((d) => {
+      const bodyText = d.summary_only ? (d.content_preview ?? d.content) : d.content;
+      return (
         d.title.toLowerCase().includes(q) ||
-        d.content.toLowerCase().includes(q) ||
-        (d.project_group || "").toLowerCase().includes(q),
-    );
+        bodyText.toLowerCase().includes(q) ||
+        (d.project_group || "").toLowerCase().includes(q)
+      );
+    });
   }, [scopedDrafts, search]);
 
   // A pushed HTML / SVG page is a canvas file: it only shows as a canvas, with no 预览 / 编辑
-  const isCanvasFile = isCanvasDocument(selectedDoc?.content ?? "");
+  const isCanvasFile = isCanvasDocument(
+    selectedDoc?.summary_only
+      ? (selectedDoc.content_preview ?? selectedDoc.content ?? "")
+      : (selectedDoc?.content ?? ""),
+  );
   const viewMode: DocViewMode = isCanvasFile ? "canvas" : pickedViewMode;
 
   const selectedLocalDraft = useMemo(
@@ -1737,6 +1809,14 @@ export function PrecisionDocsCanvasWorkspace({
             </Button>
           ) : null}
         </div>
+      ) : isHydratingSelectedDoc && !viewingVersion ? (
+        <div
+          data-testid="docs-workspace-hydrating"
+          className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-foreground-muted"
+        >
+          <Loader2 size={14} className="animate-spin" />
+          <span>{isZh ? "正在加载完整内容…" : "Loading full content…"}</span>
+        </div>
       ) : viewMode === "canvas" ? (
         <div className="min-h-0 flex-1">
           <LiveCanvasStage
@@ -2102,7 +2182,11 @@ export function PrecisionDocsCanvasWorkspace({
                 onReferenceDocInChat
                   ? (draft) =>
                       onReferenceDocInChat(
-                        draft.title || draft.content.slice(0, 60),
+                        draft.title ||
+                          (draft.summary_only
+                            ? (draft.content_preview ?? draft.content)
+                            : draft.content
+                          ).slice(0, 60),
                       )
                   : undefined
               }
@@ -2181,7 +2265,12 @@ export function PrecisionDocsCanvasWorkspace({
                 </div>
               ) : (
                 filteredDrafts.map((doc) => {
-                  const snippet = excerptFromMarkdown(doc.content || "", 90);
+                  const snippet = excerptFromMarkdown(
+                    doc.summary_only
+                      ? (doc.content_preview ?? doc.content ?? "")
+                      : (doc.content || ""),
+                    90,
+                  );
                   return (
                     <UnstyledAction
                       key={doc.id}

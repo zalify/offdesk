@@ -93,6 +93,12 @@ export interface DraftInfo {
   cloud_id?: string | null;
   cloud_ref?: string | null;
   cloud_synced_at?: number | null;
+  /** True when fetched with `summary_only=1` (`content` is omitted until `getDraft(id)`). */
+  summary_only?: boolean;
+  /** Exact UTF-8 byte length of the full body when `summary_only` is true. */
+  content_bytes?: number;
+  /** Leading prefix preview (up to 240 chars) of the body when `summary_only` is true. */
+  content_preview?: string;
 }
 
 export interface DraftStatsDaily {
@@ -125,6 +131,7 @@ export interface ListDraftsOptions {
   sort?: "updated" | "created";
   limit?: number;
   offset?: number;
+  summaryOnly?: boolean;
 }
 
 export const listDrafts = (options?: ListDraftsOptions) => {
@@ -148,9 +155,13 @@ export const listDrafts = (options?: ListDraftsOptions) => {
   if (options?.sort) qs.set("sort", options.sort);
   if (options?.limit !== undefined) qs.set("limit", String(options.limit));
   if (options?.offset !== undefined) qs.set("offset", String(options.offset));
+  if (options?.summaryOnly) qs.set("summary_only", "1");
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return request<DraftInfo[]>("GET", `/api/drafts${suffix}`);
 };
+
+export const getDraft = (draftId: string) =>
+  request<DraftInfo>("GET", `/api/drafts/${encodeURIComponent(draftId)}`);
 
 export const upsertDraft = (payload: {
   title?: string;

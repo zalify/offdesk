@@ -43,6 +43,7 @@ import {
 } from "@/lib/draftTags";
 import { hasStageableArtifact } from "@/lib/artifactStage";
 import type { DraftInfo } from "@/lib/api";
+import { hydrateDraft } from "@/lib/usePrecisionHubState";
 
 const MAX_CHIPS = 4;
 
@@ -89,13 +90,14 @@ export function formatCardTime(ms: number, now: number = Date.now()): string {
  * from CSS colours (`#fff`, `#eee`), so inline tags are dropped in both cases.
  */
 export function resolveFooterTags(
-  draft: Pick<DraftInfo, "tags" | "inline_tags" | "content">,
+  draft: Pick<DraftInfo, "tags" | "inline_tags" | "content" | "summary_only" | "content_preview">,
   shortMemo: boolean,
 ): string[] {
   const tags = draft.tags ?? [];
   const inline = new Set((draft.inline_tags ?? []).map((t) => t.toLowerCase()));
+  const body = draft.summary_only ? (draft.content_preview ?? draft.content) : draft.content;
   const dropInline =
-    (shortMemo && draft.content.trim().length > 0) || isRawMarkupDocument(draft.content);
+    (shortMemo && body.trim().length > 0) || isRawMarkupDocument(body);
   return dropInline ? tags.filter((t) => !inline.has(t.toLowerCase())) : tags;
 }
 
@@ -155,23 +157,24 @@ export function DraftCard({
   const isZh = locale === "zh-CN";
   const t = (zh: string, en: string) => (isZh ? zh : en);
 
-  const shortMemo = useMemo(() => isShortMemo(d), [d.title, d.content]);
-  const stageable = useMemo(() => hasStageableArtifact(d.content), [d.content]);
-  const excerpt = useMemo(() => (shortMemo ? "" : excerptFromMarkdown(d.content)), [shortMemo, d.content]);
-  const badges = useMemo(() => (shortMemo ? [] : detectArtifactBadges(d.content)), [shortMemo, d.content]);
-  const displayTitle = useMemo(() => draftDisplayTitle(d), [d.title, d.content]);
+  const previewContent = d.summary_only ? (d.content_preview ?? d.content) : d.content;
+  const shortMemo = useMemo(() => isShortMemo(d), [d]);
+  const stageable = useMemo(() => hasStageableArtifact(previewContent), [previewContent]);
+  const excerpt = useMemo(() => (shortMemo ? "" : excerptFromMarkdown(previewContent)), [shortMemo, previewContent]);
+  const badges = useMemo(() => (shortMemo ? [] : detectArtifactBadges(previewContent)), [shortMemo, previewContent]);
+  const displayTitle = useMemo(() => draftDisplayTitle(d), [d]);
 
   const inline = useMemo(() => new Set((d.inline_tags ?? []).map((tag) => tag.toLowerCase())), [d.inline_tags]);
   const footerTags = useMemo(
     () => resolveFooterTags(d, shortMemo),
-    [d.tags, d.inline_tags, d.content, shortMemo],
+    [d, shortMemo],
   );
   const shown = footerTags.slice(0, MAX_CHIPS);
   const hidden = footerTags.length - shown.length;
 
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(d.title);
-  const [editContent, setEditContent] = useState(d.content);
+  const [editContent, setEditContent] = useState(previewContent);
   const [editBusy, setEditBusy] = useState(false);
   const [editErr, setEditErr] = useState<string | null>(null);
 
@@ -199,9 +202,21 @@ export function DraftCard({
     setAppending(false);
     setConfirmDelete(false);
     setEditTitle(d.title);
-    setEditContent(d.content);
+    setEditContent(previewContent);
     setEditErr(null);
     setEditing(true);
+    if (d.summary_only) {
+      setEditBusy(true);
+      void hydrateDraft(d)
+        .then((full) => {
+          setEditTitle(full.title);
+          setEditContent(full.content);
+        })
+        .catch(() => {})
+        .finally(() => {
+          setEditBusy(false);
+        });
+    }
   };
 
   const cancelEdit = () => {
@@ -547,11 +562,11 @@ export function DraftCard({
           </div>
         </div>
       ) : shortMemo ? (
-        d.content.trim() ? (
+        previewContent.trim() ? (
           <div className="flex min-w-0 items-start gap-2">
             <div className="max-h-80 min-w-0 flex-1 overflow-hidden text-foreground">
               <CompactMemoMarkdown
-                content={d.content}
+                content={previewContent}
                 sourceMachineId={d.source_machine_id}
                 activeMachineId={activeMachineId}
                 onSelectTag={onSelectTag}

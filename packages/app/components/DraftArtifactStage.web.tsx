@@ -44,6 +44,7 @@ import {
 import { extractWireframeArtboardsFromMarkdown } from "@/lib/canvasArtifacts";
 import { cn } from "@/lib/cn";
 import { draftDisplayTitle } from "@/lib/draftTags";
+import { hydrateDraft } from "@/lib/usePrecisionHubState";
 import { showNotice } from "@/lib/workspaceToast";
 import {
   Badge,
@@ -139,14 +140,64 @@ export function DraftArtifactStage({
   onSendToAgent,
 }: DraftArtifactStageProps) {
   const instanceId = useId();
+  const [hydratedDraft, setHydratedDraft] = useState<DraftInfo | null>(null);
+  const [hydrating, setHydrating] = useState<boolean>(Boolean(draft.summary_only));
+
+  const effectiveDraft = useMemo(() => {
+    if (
+      hydratedDraft &&
+      hydratedDraft.id === draft.id &&
+      !hydratedDraft.summary_only &&
+      hydratedDraft.updated_at >= draft.updated_at
+    ) {
+      return hydratedDraft;
+    }
+    return draft;
+  }, [draft, hydratedDraft]);
+
+  const isSummaryLoading = Boolean(effectiveDraft.summary_only && hydrating);
+
+  useEffect(() => {
+    if (!draft.summary_only) {
+      setHydrating(false);
+      return;
+    }
+    if (
+      hydratedDraft &&
+      hydratedDraft.id === draft.id &&
+      !hydratedDraft.summary_only &&
+      hydratedDraft.updated_at >= draft.updated_at
+    ) {
+      setHydrating(false);
+      return;
+    }
+    let cancelled = false;
+    setHydrating(true);
+    void hydrateDraft(draft)
+      .then((full) => {
+        if (cancelled) return;
+        setHydratedDraft(full);
+        setTitleDraft(full.title || "");
+        setContentDraft(full.content || "");
+        setHydrating(false);
+        onDraftUpdated?.(full);
+      })
+      .catch(() => {
+        if (!cancelled) setHydrating(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.id, draft.summary_only, draft.updated_at]);
+
   const [view, setView] = useState<"preview" | "edit" | "source">(initialView);
   const [viewport, setViewport] = useState<ArtifactViewport>("desktop");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
   // Inline title & content editing state
   const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(draft.title || "");
-  const [contentDraft, setContentDraft] = useState(draft.content || "");
+  const [titleDraft, setTitleDraft] = useState(effectiveDraft.title || "");
+  const [contentDraft, setContentDraft] = useState(effectiveDraft.content || "");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -162,36 +213,49 @@ export function DraftArtifactStage({
   const [commentBody, setCommentBody] = useState("");
   const [commentBusy, setCommentBusy] = useState(false);
 
-  const displayedContent = viewingVersion ? viewingVersion.content : draft.content;
+  const displayedContent = viewingVersion
+    ? viewingVersion.content
+    : effectiveDraft.content;
   const stage = useMemo(
     () => extractStageArtifact(displayedContent),
     [displayedContent],
   );
   const title =
-    (viewingVersion ? viewingVersion.title : draftDisplayTitle(draft)) ||
+    (viewingVersion ? viewingVersion.title : draftDisplayTitle(effectiveDraft)) ||
     (isZh ? "未命名产物" : "Artifact");
-  const shortId = draft.id.slice(0, 8);
+  const shortId = effectiveDraft.id.slice(0, 8);
   const scriptsBlocked = isAndroidTauri();
   const isCanvasFile = stage.kind === "html" || stage.kind === "svg";
   const showCanvas = isCanvasFile && (compact || scriptsBlocked);
-  const isDirty = contentDraft !== draft.content;
+  const isDirty = !effectiveDraft.summary_only && contentDraft !== effectiveDraft.content;
 
   // Reset per-draft local UI state when switching drafts
   useEffect(() => {
     setRuntimeError(null);
     setEditingTitle(false);
-    setTitleDraft(draft.title || "");
-    setContentDraft(draft.content || "");
+    setTitleDraft(effectiveDraft.title || "");
+    setContentDraft(effectiveDraft.content || "");
     setViewingVersion(null);
     setView(isCanvasFile ? "preview" : initialView);
-  }, [draft.id, initialView, isCanvasFile]);
+  }, [effectiveDraft.id, initialView, isCanvasFile]);
 
   // Keep contentDraft synced when external agent edits arrive (unless user has unsaved local edits)
   useEffect(() => {
     setRuntimeError(null);
-    setTitleDraft((prev) => (editingTitle ? prev : draft.title || ""));
-    setContentDraft((prev) => (view === "edit" && prev !== draft.content ? prev : draft.content || ""));
-  }, [draft.updated_at, draft.content, draft.title, editingTitle, view]);
+    setTitleDraft((prev) => (editingTitle ? prev : effectiveDraft.title || ""));
+    setContentDraft((prev) =>
+      view === "edit" && !effectiveDraft.summary_only && prev !== effectiveDraft.content
+        ? prev
+        : effectiveDraft.content || "",
+    );
+  }, [
+    effectiveDraft.updated_at,
+    effectiveDraft.content,
+    effectiveDraft.summary_only,
+    effectiveDraft.title,
+    editingTitle,
+    view,
+  ]);
 
   // Load comments count & list when switching drafts
   const loadComments = useCallback(async () => {
@@ -249,10 +313,11 @@ export function DraftArtifactStage({
   }, [draft.id, draft.title, isZh, onDraftUpdated, titleDraft]);
 
   const handleSaveContent = useCallback(async () => {
-    if (saving || !isDirty) return;
+    if (saving || !isDirty || effectiveDraft.summary_only) return;
     setSaving(true);
     try {
-      const updated = await updateDraft(draft.id, { content: contentDraft });
+      const updated = await updateDraft(effectiveDraft.id, { content: contentDraft });
+      setHydratedDraft(updated);
       onDraftUpdated?.(updated);
       showNotice(isZh ? "已保存" : "Saved");
     } catch {
@@ -260,7 +325,7 @@ export function DraftArtifactStage({
     } finally {
       setSaving(false);
     }
-  }, [contentDraft, draft.id, isDirty, isZh, onDraftUpdated, saving]);
+  }, [contentDraft, effectiveDraft.id, effectiveDraft.summary_only, isDirty, isZh, onDraftUpdated, saving]);
 
   const handleCopyContent = useCallback(async () => {
     try {
@@ -664,7 +729,15 @@ export function DraftArtifactStage({
 
       {/* Main stage body */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-        {view === "edit" && !viewingVersion ? (
+        {isSummaryLoading && !viewingVersion ? (
+          <div
+            data-testid="draft-artifact-stage-loading"
+            className="flex min-h-0 flex-1 items-center justify-center gap-2 text-xs text-foreground-muted"
+          >
+            <Loader2 size={14} className="animate-spin" />
+            <span>{isZh ? "正在加载完整内容…" : "Loading full content…"}</span>
+          </div>
+        ) : view === "edit" && !viewingVersion ? (
           <div className="flex min-h-0 flex-1 flex-col p-3">
             <Textarea
               value={contentDraft}

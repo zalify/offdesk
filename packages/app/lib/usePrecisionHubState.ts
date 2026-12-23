@@ -29,6 +29,7 @@ import {
   destroyTerminal,
   getBootstrap,
   getDeviceId,
+  getDraft,
   listDrafts,
   listLocalTaskRefs,
   listSpaces,
@@ -790,6 +791,106 @@ const EMPTY_BOTS: TerminalBot[] = [];
 const EMPTY_SPACES: SpaceInfo[] = [];
 const EMPTY_BOT_ASKS: BotAskInfo[] = [];
 
+/**
+ * Merges incoming `summary_only` draft rows with any already-hydrated drafts in
+ * local state so background list refreshes never discard cached full bodies
+ * whose `updated_at` and `title` have not changed.
+ */
+export function mergeSummaryDraftsWithHydrated(
+  prev: readonly DraftInfo[],
+  incoming: readonly DraftInfo[],
+): DraftInfo[] {
+  if (prev.length === 0) return [...incoming];
+  const prevById = new Map<string, DraftInfo>();
+  for (const d of prev) {
+    if (!d.summary_only) prevById.set(d.id, d);
+  }
+  if (prevById.size === 0) return [...incoming];
+  return incoming.map((d) => {
+    if (!d.summary_only) return d;
+    const cached = prevById.get(d.id);
+    if (
+      cached &&
+      cached.updated_at === d.updated_at &&
+      cached.title === d.title
+    ) {
+      return {
+        ...d,
+        content: cached.content,
+        summary_only: false,
+        content_bytes: undefined,
+        content_preview: undefined,
+      };
+    }
+    return d;
+  });
+}
+
+/**
+ * Stores a full hydrated draft back into the shared TanStack Query cache so
+ * reopening the draft from any stage or workspace is instant.
+ */
+export function cacheHydratedDraft(fullDraft: DraftInfo): void {
+  const normalized: DraftInfo = {
+    ...fullDraft,
+    summary_only: false,
+    content_bytes: undefined,
+    content_preview: undefined,
+  };
+  setSharedQueryData<DraftInfo[]>(
+    odkQueryKeys.hubDrafts(),
+    (prev) => {
+      const idx = prev.findIndex((d) => d.id === normalized.id);
+      if (idx === -1) return prev;
+      const next = [...prev];
+      next[idx] = normalized;
+      return next;
+    },
+    EMPTY_DRAFTS,
+  );
+}
+
+const inflightDraftHydrations = new Map<string, Promise<DraftInfo>>();
+
+/**
+ * Transparently hydrates a `summary_only` draft via `GET /api/drafts/:id`,
+ * deduplicating concurrent requests and caching the full body back into
+ * `hubDrafts`. Already-hydrated drafts resolve immediately without network I/O.
+ */
+export async function hydrateDraft(draft: DraftInfo): Promise<DraftInfo> {
+  if (!draft.summary_only) return draft;
+  const cached = odkQueryClient
+    .getQueryData<DraftInfo[]>(odkQueryKeys.hubDrafts())
+    ?.find(
+      (d) =>
+        d.id === draft.id &&
+        !d.summary_only &&
+        d.updated_at === draft.updated_at,
+    );
+  if (cached) return cached;
+
+  const inflightKey = `${draft.id}:${draft.updated_at}`;
+  let pending = inflightDraftHydrations.get(inflightKey);
+  if (!pending) {
+    pending = getDraft(draft.id)
+      .then((full) => {
+        const normalized: DraftInfo = {
+          ...full,
+          summary_only: false,
+          content_bytes: undefined,
+          content_preview: undefined,
+        };
+        cacheHydratedDraft(normalized);
+        return normalized;
+      })
+      .finally(() => {
+        inflightDraftHydrations.delete(inflightKey);
+      });
+    inflightDraftHydrations.set(inflightKey, pending);
+  }
+  return pending;
+}
+
 export function usePrecisionHubState({
   taskRefStore,
   seedIfEmpty,
@@ -1021,10 +1122,12 @@ export function usePrecisionHubState({
     }
     draftsInFlightRef.current = true;
     try {
-      const drafts = await listDrafts().catch(() => null as DraftInfo[] | null);
+      const drafts = await listDrafts({ summaryOnly: true }).catch(
+        () => null as DraftInfo[] | null,
+      );
       if (drafts !== null && Array.isArray(drafts)) {
         lastDraftsSyncAtRef.current = Date.now();
-        setHubDrafts(drafts);
+        setHubDrafts((prev) => mergeSummaryDraftsWithHydrated(prev, drafts));
       }
     } finally {
       draftsInFlightRef.current = false;

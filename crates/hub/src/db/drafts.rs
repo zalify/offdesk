@@ -38,6 +38,15 @@ pub struct DraftRow {
     pub cloud_ref: Option<String>,
     #[serde(default)]
     pub cloud_synced_at: Option<i64>,
+    /// Present and `true` when returned by a `summary_only` list query (`content` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_only: Option<bool>,
+    /// Exact UTF-8 byte length of the stored `content` when `summary_only` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_bytes: Option<usize>,
+    /// Short prefix preview (up to 240 chars) of `content` when `summary_only` is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_preview: Option<String>,
 }
 
 impl DraftRow {
@@ -91,6 +100,11 @@ pub struct DraftListFilter<'a> {
     pub sort: Option<DraftSort>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    /// When `true`, omit the full `content` column from the returned rows
+    /// (`content` is `""`, `summary_only` is `Some(true)`, `content_bytes`
+    /// holds the exact UTF-8 byte length, and `content_preview` holds up to
+    /// 240 leading characters).
+    pub summary_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -123,6 +137,8 @@ impl From<rusqlite::Error> for DraftWriteError {
         DraftWriteError::Db(e)
     }
 }
+
+const SUMMARY_PREVIEW_CHARS: usize = 240;
 
 fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
     let archived_i: i64 = row.get(7)?;
@@ -158,6 +174,61 @@ fn map_draft_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
         cloud_id,
         cloud_ref,
         cloud_synced_at,
+        summary_only: None,
+        content_bytes: None,
+        content_preview: None,
+    })
+}
+
+fn map_draft_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DraftRow> {
+    let archived_i: i64 = row.get(7)?;
+    let updated_at: i64 = row.get(9)?;
+    let database_id: Option<String> = row.get(10)?;
+    let content_bytes: usize = row.get::<_, i64>(17)?.max(0) as usize;
+    let content_preview: String = row.get(18)?;
+    let (tags, inline_tags) = if database_id.is_some() {
+        (Vec::new(), Vec::new())
+    } else {
+        let stored: String = row.get(11)?;
+        let explicit = draft_tags::parse_stored(&stored);
+        if content_bytes <= content_preview.len() {
+            // Entire content fit in the preview window: inline tags are 100% exact.
+            draft_tags::merge(&explicit, &content_preview)
+        } else {
+            // Avoid emitting a half-truncated `#tag` at the 240-char boundary.
+            let safe_prefix = match content_preview.rfind(char::is_whitespace) {
+                Some(idx) => &content_preview[..idx],
+                None => "",
+            };
+            draft_tags::merge(&explicit, safe_prefix)
+        }
+    };
+    let space_id: Option<String> = row.get(12)?;
+    let source_machine_id: Option<String> = row.get(13)?;
+    let cloud_id: Option<String> = row.get(14)?;
+    let cloud_ref: Option<String> = row.get(15)?;
+    let cloud_synced_at: Option<i64> = row.get(16)?;
+    Ok(DraftRow {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        title: row.get(2)?,
+        content: String::new(),
+        project_group: row.get(4)?,
+        source_terminal_id: row.get(5)?,
+        source_machine_id,
+        pinned: false,
+        archived: archived_i != 0,
+        created_at: row.get(8)?,
+        updated_at,
+        tags,
+        inline_tags,
+        space_id,
+        cloud_id,
+        cloud_ref,
+        cloud_synced_at,
+        summary_only: Some(true),
+        content_bytes: Some(content_bytes),
+        content_preview: Some(content_preview),
     })
 }
 
@@ -228,11 +299,79 @@ pub fn list_drafts_filtered(
         DraftSort::Updated => "ORDER BY updated_at DESC, rowid DESC",
         DraftSort::Created => "ORDER BY created_at DESC, rowid DESC",
     };
+    let ts_col = match sort {
+        DraftSort::Updated => "updated_at",
+        DraftSort::Created => "created_at",
+    };
     let space_clause = if filter.include_unscoped {
         "(?3 IS NULL OR space_id = ?3 OR space_id IS NULL)"
     } else {
         "(?3 IS NULL OR space_id = ?3)"
     };
+    let archived_filter = filter.archived.unwrap_or(ArchivedFilter::Active);
+    let archived_clause = match archived_filter {
+        ArchivedFilter::Active => "AND archived = 0",
+        ArchivedFilter::Archived => "AND archived != 0",
+        ArchivedFilter::All => "",
+    };
+    let required_tags: Vec<String> = filter
+        .tags
+        .iter()
+        .map(|t| t.trim().trim_start_matches('#').trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let q_trimmed = filter.q.map(str::trim).filter(|q| !q.is_empty());
+
+    // Fast metadata-only SQL path: never reads multi-MB `content` overflow pages
+    // when `summary_only` is requested and no full-body search/tag filter is active.
+    if filter.summary_only
+        && q_trimmed.is_none()
+        && required_tags.is_empty()
+        && !filter.untagged
+    {
+        let sql = format!(
+            "SELECT id, user_id, title, '' AS content, project_group, source_terminal_id,
+                    pinned, archived, created_at, updated_at, database_id, tags, space_id,
+                    COALESCE(
+                        drafts.source_machine_id,
+                        (SELECT machine_id FROM terminal_sessions WHERE id = drafts.source_terminal_id LIMIT 1)
+                    ),
+                    cloud_id, cloud_ref, cloud_synced_at,
+                    octet_length(content) AS content_bytes,
+                    substr(content, 1, {SUMMARY_PREVIEW_CHARS}) AS content_preview
+             FROM drafts
+             WHERE user_id = ?1
+               AND database_id IS NULL
+               AND (?2 IS NULL OR project_group = ?2)
+               AND {space_clause}
+               {archived_clause}
+               AND (?4 IS NULL OR {ts_col} >= ?4)
+               AND (?5 IS NULL OR {ts_col} <= ?5)
+             {order_clause}
+             LIMIT ?6 OFFSET ?7"
+        );
+        let sql_limit = filter.limit.map(|l| l as i64).unwrap_or(-1);
+        let sql_offset = filter.offset.unwrap_or(0) as i64;
+        let mut stmt = conn.prepare(&sql)?;
+        let iter = stmt.query_map(
+            params![
+                user_id,
+                proj,
+                space,
+                filter.since,
+                filter.until,
+                sql_limit,
+                sql_offset
+            ],
+            map_draft_summary_row,
+        )?;
+        let mut rows = Vec::new();
+        for r in iter {
+            rows.push(r?);
+        }
+        return Ok(rows);
+    }
+
     let sql = format!(
         "SELECT id, user_id, title, content, project_group, source_terminal_id,
                 pinned, archived, created_at, updated_at, database_id, tags, space_id,
@@ -246,32 +385,25 @@ pub fn list_drafts_filtered(
            AND database_id IS NULL
            AND (?2 IS NULL OR project_group = ?2)
            AND {space_clause}
+           {archived_clause}
+           AND (?4 IS NULL OR {ts_col} >= ?4)
+           AND (?5 IS NULL OR {ts_col} <= ?5)
          {order_clause}"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let iter = stmt.query_map(params![user_id, proj, space], map_draft_row)?;
+    let iter = stmt.query_map(
+        params![user_id, proj, space, filter.since, filter.until],
+        map_draft_row,
+    )?;
     let mut rows = Vec::new();
     for r in iter {
         rows.push(r?);
-    }
-
-    let archived_filter = filter.archived.unwrap_or(ArchivedFilter::Active);
-    match archived_filter {
-        ArchivedFilter::Active => rows.retain(|d| !d.archived),
-        ArchivedFilter::Archived => rows.retain(|d| d.archived),
-        ArchivedFilter::All => {}
     }
 
     if filter.untagged {
         rows.retain(|d| d.tags.is_empty() && d.inline_tags.is_empty());
     }
 
-    let required_tags: Vec<String> = filter
-        .tags
-        .iter()
-        .map(|t| t.trim().trim_start_matches('#').trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect();
     if !required_tags.is_empty() {
         rows.retain(|d| {
             required_tags
@@ -280,20 +412,9 @@ pub fn list_drafts_filtered(
         });
     }
 
-    if let Some(q) = filter.q.map(str::trim).filter(|q| !q.is_empty()) {
+    if let Some(q) = q_trimmed {
         let tokens: Vec<&str> = q.split_whitespace().collect();
         rows.retain(|d| tokens.iter().all(|tok| matches_query_token(d, tok)));
-    }
-
-    if filter.since.is_some() || filter.until.is_some() {
-        rows.retain(|d| {
-            let ts = match sort {
-                DraftSort::Created => d.created_at,
-                DraftSort::Updated => d.updated_at,
-            };
-            filter.since.is_none_or(|since| ts >= since)
-                && filter.until.is_none_or(|until| ts <= until)
-        });
     }
 
     if let Some(offset) = filter.offset {
@@ -305,6 +426,20 @@ pub fn list_drafts_filtered(
     }
     if let Some(limit) = filter.limit {
         rows.truncate(limit);
+    }
+
+    // When `summary_only` was combined with full-body `q` / tag filtering, strip
+    // bodies after server-side matching so the response payload stays tiny.
+    if filter.summary_only {
+        for row in &mut rows {
+            let bytes = row.content.len();
+            let preview: String = row.content.chars().take(SUMMARY_PREVIEW_CHARS).collect();
+            row.content.clear();
+            row.content.shrink_to_fit();
+            row.summary_only = Some(true);
+            row.content_bytes = Some(bytes);
+            row.content_preview = Some(preview);
+        }
     }
 
     Ok(rows)
@@ -1363,5 +1498,105 @@ mod tests {
         let listed = list_drafts(&conn, "u1", None, false).unwrap();
         let listed_auto = listed.iter().find(|d| d.id == d_auto.id).unwrap();
         assert_eq!(listed_auto.source_machine_id.as_deref(), Some("m1"));
+    }
+
+    #[test]
+    fn summary_only_omits_multi_kb_body_preserves_metadata_and_supports_full_body_search() {
+        let conn = test_conn();
+        let explicit = tv(&["perf", "architecture/db"]);
+        let large_body = format!(
+            "# Architecture Report\n\nIntro line #inline_head.\n\n{}\n\nDEEP_NEEDLE_TOKEN_98765\n",
+            "A".repeat(32 * 1024)
+        );
+        let short_memo = "Quick thought #memo_tag";
+
+        let d_large = upsert_draft_with_tags(
+            &conn,
+            "u1",
+            "Large Spec",
+            &large_body,
+            "webmux",
+            None,
+            false,
+            false,
+            Some(&explicit),
+        )
+        .unwrap();
+        let d_short = upsert_draft_with_tags(
+            &conn,
+            "u1",
+            "",
+            short_memo,
+            "webmux",
+            None,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        // 1. summary_only = true omits full body and returns accurate byte counts, previews, and tags.
+        let summary_rows = list_drafts_filtered(
+            &conn,
+            "u1",
+            &DraftListFilter {
+                summary_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(summary_rows.len(), 2);
+
+        let large_s = summary_rows.iter().find(|d| d.id == d_large.id).unwrap();
+        assert_eq!(large_s.content, "");
+        assert_eq!(large_s.summary_only, Some(true));
+        assert_eq!(large_s.content_bytes, Some(large_body.len()));
+        assert_eq!(
+            large_s.content_preview.as_deref(),
+            Some(large_body.chars().take(SUMMARY_PREVIEW_CHARS).collect::<String>().as_str())
+        );
+        assert_eq!(large_s.title, "Large Spec");
+        assert_eq!(large_s.project_group, "webmux");
+        assert!(large_s.tags.contains(&"perf".to_string()));
+        assert!(large_s.tags.contains(&"architecture/db".to_string()));
+        assert!(large_s.tags.contains(&"inline_head".to_string()));
+
+        let short_s = summary_rows.iter().find(|d| d.id == d_short.id).unwrap();
+        assert_eq!(short_s.content, "");
+        assert_eq!(short_s.summary_only, Some(true));
+        assert_eq!(short_s.content_bytes, Some(short_memo.len()));
+        assert_eq!(short_s.content_preview.as_deref(), Some(short_memo));
+        assert_eq!(short_s.tags, tv(&["memo_tag"]));
+        assert_eq!(short_s.inline_tags, tv(&["memo_tag"]));
+
+        // 2. summary_only = false (default) returns full content and omits summary fields from JSON.
+        let full_rows = list_drafts_filtered(&conn, "u1", &DraftListFilter::default()).unwrap();
+        let large_f = full_rows.iter().find(|d| d.id == d_large.id).unwrap();
+        assert_eq!(large_f.content, large_body);
+        assert_eq!(large_f.summary_only, None);
+        assert_eq!(large_f.content_bytes, None);
+        assert_eq!(large_f.content_preview, None);
+        let serialized = serde_json::to_value(large_f).unwrap();
+        assert!(serialized.get("summary_only").is_none());
+        assert!(serialized.get("content_bytes").is_none());
+        assert!(serialized.get("content_preview").is_none());
+
+        // 3. Search `q` matching past the 240-char preview still finds the draft while returning summary fields.
+        let searched = list_drafts_filtered(
+            &conn,
+            "u1",
+            &DraftListFilter {
+                q: Some("DEEP_NEEDLE_TOKEN_98765"),
+                summary_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(searched.len(), 1);
+        assert_eq!(searched[0].id, d_large.id);
+        assert_eq!(searched[0].content, "");
+        assert_eq!(searched[0].summary_only, Some(true));
+        assert_eq!(searched[0].content_bytes, Some(large_body.len()));
+        assert!(searched[0].tags.contains(&"perf".to_string()));
     }
 }

@@ -338,7 +338,12 @@ export function buildCloudDocCreatePayload(draft: DraftInfo): {
 export const CLOUD_DOC_MAX_CHARS = 200_000;
 
 /** A local doc whose body Cloud would refuse (usually inline base64 screenshots). */
-export function isDraftTooLargeForCloud(draft: Pick<DraftInfo, "content">): boolean {
+export function isDraftTooLargeForCloud(
+  draft: Pick<DraftInfo, "content" | "summary_only" | "content_bytes">,
+): boolean {
+  if (draft.summary_only && typeof draft.content_bytes === "number") {
+    return draft.content_bytes > CLOUD_DOC_MAX_CHARS;
+  }
   return (draft.content ?? "").length > CLOUD_DOC_MAX_CHARS;
 }
 
