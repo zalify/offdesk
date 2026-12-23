@@ -3138,14 +3138,14 @@ export function PrecisionLiveBridge({
         }
         setActiveThreadId(record.id);
       };
+      // Phones list them from their own header's title (PhoneChatTitle)
       const derivedChip =
-        activeThread && derivedCount > 0 ? (
+        !hideHeader && activeThread && derivedCount > 0 ? (
           <DerivedThreadsChip
             count={derivedCount}
             nodes={derivedThreadTree(activeThread.id, records, threadOrigins)}
             isZh={isZh}
             onOpenThread={openRelatedThread}
-            inBar={hideHeader}
           />
         ) : null;
 
@@ -3231,7 +3231,7 @@ export function PrecisionLiveBridge({
                 "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
             )}
           >
-            {activeThread && (activeOrigin || (hideHeader && derivedChip)) ? (
+            {activeThread && activeOrigin ? (
               <ThreadOriginBar
                 origin={activeOrigin}
                 parent={originParent}
@@ -3240,7 +3240,6 @@ export function PrecisionLiveBridge({
                 }
                 isZh={isZh}
                 onOpenParent={openRelatedThread}
-                trailing={hideHeader ? derivedChip : undefined}
               />
             ) : null}
             {activeThreadHandoffBrowser ? (

@@ -62,6 +62,7 @@ import {
   EMPTY_THREAD_FORKS,
   canBranch,
   derivedThreadCount,
+  derivedThreadTree,
   flatThreadList,
   hiddenDoneThreads,
   formatFoldedDoneToggle,
@@ -71,6 +72,7 @@ import {
 } from "@/lib/threadForks";
 import {
   DerivedStatusBadge,
+  PhoneChatTitle,
   SubtaskGroupRows,
   ThreadOriginIcon,
   ThreadOriginLine,
@@ -3499,50 +3501,34 @@ export function PrecisionMobileShell({
                   mobileThreadTitle.trim().toLowerCase() !==
                     activeAgent.name.trim().toLowerCase(),
               );
-              // A side chat: its short title, and where it came from underneath
-              const sideChatLink =
+              const derivedCount =
                 showingConversation && activeThread
-                  ? threadForks?.get(activeThread.id)
-                  : undefined;
-              if (sideChatLink?.kind === "branch") {
-                const parent = sortedThreads.find((r) => r.id === sideChatLink.parentId);
-                const parentTitle = parent
-                  ? cleanConversationTitle(parent.title, formatThreadDisplayRef(parent))
-                  : "";
+                  ? derivedThreadCount(activeThread.id, threadOrigins)
+                  : 0;
+              // Where a derived conversation came from is in the bar under this header
+              if (showingConversation && activeThread && (mobileHasDistinctTitle || derivedCount > 0)) {
                 return (
-                  <div className="flex min-w-0 flex-col justify-center">
-                    <span
-                      data-testid="precision-mobile-header-thread-title"
-                      className="truncate text-[13.5px] font-semibold leading-tight text-foreground"
-                    >
-                      {mobileThreadTitle}
-                    </span>
-                    <span
-                      data-testid="precision-mobile-header-side-chat-origin"
-                      className="truncate text-[11px] leading-tight text-foreground-muted"
-                    >
-                      {isZh ? "支线" : "Side chat"}
-                      {parentTitle ? ` · ${isZh ? "来自" : "from"} ${parentTitle}` : ""}
-                    </span>
-                  </div>
-                );
-              }
-              if (showingConversation && activeAgent && mobileHasDistinctTitle) {
-                return (
-                  <div className="flex min-w-0 flex-col justify-center">
-                    <span
-                      data-testid="precision-mobile-header-thread-title"
-                      className="truncate text-[13.5px] font-semibold leading-tight text-foreground"
-                    >
-                      {mobileThreadTitle}
-                    </span>
-                    <span
-                      data-testid="precision-mobile-header-agent-name"
-                      className="truncate text-[11px] leading-tight text-foreground-muted"
-                    >
-                      {activeAgent.name}
-                    </span>
-                  </div>
+                  <PhoneChatTitle
+                    key={activeThread.id}
+                    title={
+                      mobileHasDistinctTitle
+                        ? mobileThreadTitle
+                        : activeAgent?.name ?? (mobileThreadTitle || "Offdesk")
+                    }
+                    agentName={mobileHasDistinctTitle ? activeAgent?.name ?? null : null}
+                    derivedCount={derivedCount}
+                    derivedNodes={
+                      derivedCount > 0
+                        ? derivedThreadTree(activeThread.id, sortedThreads, threadOrigins)
+                        : []
+                    }
+                    isZh={isZh}
+                    onOpenThread={(record) => {
+                      const owner = agentByTerminalId.get(record.id);
+                      if (owner) setSelectedAgentId(owner.id);
+                      onSelectThread(record);
+                    }}
+                  />
                 );
               }
               return (

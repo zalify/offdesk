@@ -999,7 +999,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const moreBtn = page.locator('[data-testid="precision-mobile-header-more-menu"]');
     const terminalItem = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
     const profileItem = page.locator('[data-testid="precision-mobile-header-profile-item"]');
-    const headerButtons = page.locator('[data-testid="precision-mobile-phone"] > header button');
+    // The title is one too when conversations came from this one; it isn't an action
+    const headerButtons = page.locator(
+      '[data-testid="precision-mobile-phone"] > header button:not([data-testid="precision-derived-threads-chip"])',
+    );
 
     // Only ☰ on the left and ⋯ on the right
     await expect(headerButtons).toHaveCount(2);
@@ -1042,6 +1045,56 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await context.close();
   });
+
+  for (const width of [360, 390]) {
+    test(`Phone chat lists derived conversations from its title, with no extra row, at ${width}px`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const shot = async (name: string) => {
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `${name}-${width}.png`) });
+        }
+      };
+      const header = page.locator('[data-testid="precision-mobile-phone"] > header');
+      const title = header.locator('[data-testid="precision-derived-threads-chip"]');
+      const originBar = page.locator('[data-testid="precision-thread-origin-bar"]');
+
+      // The Agent's own chat: four came from it, and it came from nowhere, so no second row
+      await page.getByRole("button", { name: /^智能体$/ }).first().click();
+      await page.getByText("ODK开发", { exact: true }).first().click();
+      await expect(title).toContainText("派生 4");
+      await expect(originBar).toHaveCount(0);
+      expect((await title.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+      expect(await auditLayout(page, "phone/derived-title")).toEqual([]);
+      await shot("phone-derived-title");
+
+      await title.tap();
+      const list = page.locator('[data-testid="precision-derived-threads-list"]');
+      await expect(list).toBeVisible();
+      await page.waitForTimeout(300);
+      expect(await auditLayout(page, "phone/derived-list")).toEqual([]);
+      await shot("phone-derived-list");
+
+      // A subtask that has its own side chat: the bar only says where it came from
+      await list.getByText("手机统一路由器（A）").tap();
+      await expect(list).toHaveCount(0);
+      await expect(title).toContainText("手机统一路由器（A）");
+      await expect(title).toContainText("派生 1");
+      await expect(originBar).toContainText("来自");
+      expect(await auditLayout(page, "phone/derived-both")).toEqual([]);
+      await shot("phone-derived-both");
+      await page.locator('[data-testid="precision-thread-origin-open-parent"]').tap();
+      await expect(title).toContainText("派生 4");
+      await context.close();
+    });
+  }
 
   test("Menus use the same font as the page, whatever interface font an old version saved", async ({ browser }) => {
     const context = await browser.newContext({
