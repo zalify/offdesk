@@ -67,7 +67,13 @@ import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
 import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
 import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
 import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
-import { ArrowUpCircle, Plus, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowUpCircle, Check, Copy, LogOut, Plus, RefreshCw, Sparkles } from "lucide-react";
+import { mintLoginCode } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { setDesktopRole } from "@/lib/desktopHub";
+import { isTauri, isTauriMobile } from "@/lib/platform";
+import { forgetSecureConnection } from "@/lib/secureTransport";
+import { getServerUrl } from "@/lib/serverUrl";
 import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { managedUpdateLine } from "@/lib/managedUpdate";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
@@ -439,6 +445,43 @@ export function PrecisionWorkbench({
   const [creatingPmBot, setCreatingPmBot] = useState(false);
   const [pmBotError, setPmBotError] = useState<string | null>(null);
   const [confirmHubUpgrade, setConfirmHubUpgrade] = useState(false);
+  const { logout } = useAuth();
+  const isDesktopApp = isTauri() && !isTauriMobile();
+  const [switchingHub, setSwitchingHub] = useState(false);
+  const [copyingSignInLink, setCopyingSignInLink] = useState(false);
+  const [copiedSignInLink, setCopiedSignInLink] = useState(false);
+
+  const handleSwitchDesktopHub = async () => {
+    if (switchingHub) return;
+    setSwitchingHub(true);
+    try {
+      await setDesktopRole("client").catch(() => {});
+      await forgetSecureConnection().catch(() => {});
+      await logout();
+      window.location.reload();
+    } finally {
+      setSwitchingHub(false);
+    }
+  };
+
+  const handleCopyDeviceSignInLink = async () => {
+    if (copyingSignInLink) return;
+    setCopyingSignInLink(true);
+    try {
+      const { code } = await mintLoginCode();
+      const origin =
+        getServerUrl()?.trim().replace(/\/+$/, "") ||
+        (typeof window !== "undefined" ? window.location.origin : "");
+      const link = `${origin}/?code=${encodeURIComponent(code)}`;
+      await navigator.clipboard.writeText(link);
+      setCopiedSignInLink(true);
+      window.setTimeout(() => setCopiedSignInLink(false), 3000);
+    } catch {
+      // ignore clipboard/network errors
+    } finally {
+      setCopyingSignInLink(false);
+    }
+  };
 
   useEffect(() => {
     if (!confirmHubUpgrade) return;
@@ -1122,6 +1165,52 @@ export function PrecisionWorkbench({
                       >
                         {isZh ? "切换线路" : "Switch route"}
                       </Button>
+                      {hubConnected ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={copyingSignInLink}
+                          onClick={() => void handleCopyDeviceSignInLink()}
+                          className="shrink-0"
+                          data-testid="settings-copy-desktop-signin-link"
+                        >
+                          {copiedSignInLink ? (
+                            <Check size={13} strokeWidth={1.8} />
+                          ) : (
+                            <Copy size={13} strokeWidth={1.8} />
+                          )}
+                          <span>
+                            {copiedSignInLink
+                              ? isZh
+                                ? "已复制登录链接"
+                                : "Sign-in link copied"
+                              : isZh
+                                ? "复制桌面端登录链接"
+                                : "Copy sign-in link"}
+                          </span>
+                        </Button>
+                      ) : null}
+                      {isDesktopApp ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={switchingHub}
+                          onClick={() => void handleSwitchDesktopHub()}
+                          className="shrink-0"
+                          data-testid="settings-switch-hub-btn"
+                        >
+                          <LogOut size={13} strokeWidth={1.8} />
+                          <span>
+                            {switchingHub
+                              ? isZh
+                                ? "切换中…"
+                                : "Switching…"
+                              : isZh
+                                ? "切换 Hub"
+                                : "Switch Hub"}
+                          </span>
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                   {modelUsage.hubVersion?.update_available &&

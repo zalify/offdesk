@@ -881,7 +881,12 @@ function PrecisionCloudConnectPanelContent({
         </form>
       </CardPanel>
 
-      <CardFrameFooter>{copy.localIntactHint}</CardFrameFooter>
+      <CardFrameFooter>
+        {copy.localIntactHint}
+        {locale === "zh-CN"
+          ? " · 若要连接团队自建 Hub 或 Space 邀请链接，请前往左侧「这台设备 → 切换 Hub」。"
+          : " · To connect to a self-hosted Hub or Space invite link, go to This device → Switch Hub."}
+      </CardFrameFooter>
     </CardFrame>
   );
 }
