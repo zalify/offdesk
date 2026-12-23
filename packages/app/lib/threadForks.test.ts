@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   EMPTY_THREAD_FORKS,
+  collectAgentSidebarEntries,
   derivedThreadCount,
   derivedThreadStatus,
   derivedThreadTree,
@@ -15,6 +16,7 @@ import {
   mergeSideChats,
   openSideChatCount,
   parseThreadForkSettings,
+  resolveDerivedThreadOwner,
   resolveThreadOrigins,
   stripRuntimeSuffix,
   threadOriginKind,
@@ -283,5 +285,55 @@ describe("mergeRunChildren", () => {
     ]);
     expect(merged.get("t-w1")?.parentId).toBe("t-other");
     expect(mergeRunChildren(links, [])).toBe(links);
+  });
+});
+
+describe("collectAgentSidebarEntries & resolveDerivedThreadOwner", () => {
+  it("returns only side chats beneath a single-thread Agent and hides done ones unless active", () => {
+    const main = rec("t-main", "AGY 调研问卷", 1);
+    const sideActive = rec("t-side-1", "AGY 调研问卷 · side chat", 2);
+    const sideDone = rec("t-side-done", "已完成支线", 3);
+    const subtask = rec("t-sub", "worker", 4);
+    const all = [main, sideActive, sideDone, subtask];
+    const forks = new Map<string, ThreadForkLink>([
+      ["t-side-1", { parentId: "t-main", kind: "branch", state: "review" }],
+      ["t-side-done", { parentId: "t-main", kind: "branch", state: "done" }],
+      ["t-sub", { parentId: "t-main", kind: "branch", state: "active", fromRun: true, runStatus: "working" }],
+    ]);
+    const origins = resolveThreadOrigins(all, forks);
+
+    const hidden = hiddenDoneThreads(forks, "t-main");
+    const entries = collectAgentSidebarEntries([main], all, origins, hidden);
+    expect(entries.map((e) => [e.record.id, e.depth])).toEqual([["t-side-1", 1]]);
+
+    // When the done side chat itself is active, it stays visible so the user sees where they are
+    const hiddenWithDoneOpen = hiddenDoneThreads(forks, "t-side-done");
+    const entriesWithDoneOpen = collectAgentSidebarEntries([main], all, origins, hiddenWithDoneOpen);
+    expect(entriesWithDoneOpen.map((e) => e.record.id)).toEqual(["t-side-1", "t-side-done"]);
+  });
+
+  it("places each main thread's side chats directly beneath it for multi-thread Agents", () => {
+    const m1 = rec("m1", "Thread 1", 10);
+    const m2 = rec("m2", "Thread 2", 20);
+    const s1 = rec("s1", "Side of m1", 15);
+    const s1b = rec("s1b", "Side of s1", 16);
+    const all = [m2, m1, s1, s1b];
+    const forks = new Map<string, ThreadForkLink>([
+      ["s1", { parentId: "m1", kind: "branch", state: "active" }],
+      ["s1b", { parentId: "s1", kind: "branch", state: "active" }],
+    ]);
+    const origins = resolveThreadOrigins(all, forks);
+    const entries = collectAgentSidebarEntries([m2, m1], all, origins);
+    expect(entries.map((e) => [e.record.id, e.depth])).toEqual([
+      ["m2", 0],
+      ["m1", 0],
+      ["s1", 1],
+      ["s1b", 2],
+    ]);
+
+    const owners = new Map([["m1", "agent-a"]]);
+    expect(resolveDerivedThreadOwner("s1", owners, forks)).toBe("agent-a");
+    expect(resolveDerivedThreadOwner("s1b", owners, forks)).toBe("agent-a");
+    expect(resolveDerivedThreadOwner("unknown", owners, forks)).toBeUndefined();
   });
 });

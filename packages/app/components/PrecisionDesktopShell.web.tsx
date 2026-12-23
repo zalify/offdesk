@@ -39,7 +39,11 @@ import {
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
-import type { ThreadForkMap } from "@/lib/threadForks";
+import {
+  EMPTY_THREAD_FORKS,
+  resolveDerivedThreadOwner,
+  type ThreadForkMap,
+} from "@/lib/threadForks";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
   ORG_OVERVIEW_SCOPE_ID,
@@ -861,15 +865,23 @@ export function PrecisionDesktopShell({
   }, [pinnedThreadIds, sortedThreads]);
 
   const agentByTerminalId = useMemo(() => {
-    const map = new Map<string, PrecisionAgentMember>();
+    const direct = new Map<string, PrecisionAgentMember>();
     for (const a of agents) {
-      if (a.terminalId) map.set(a.terminalId, a);
+      if (a.terminalId) direct.set(a.terminalId, a);
       for (const sid of a.sessionIds ?? []) {
-        if (sid) map.set(sid, a);
+        if (sid) direct.set(sid, a);
       }
     }
+    const forks = threadForks ?? EMPTY_THREAD_FORKS;
+    if (forks.size === 0) return direct;
+    const map = new Map(direct);
+    for (const childId of forks.keys()) {
+      if (map.has(childId)) continue;
+      const owner = resolveDerivedThreadOwner(childId, direct, forks);
+      if (owner) map.set(childId, owner);
+    }
     return map;
-  }, [agents]);
+  }, [agents, threadForks]);
 
   const scopedAgents = useMemo(
     () => filterAgentsByUnifiedScope(agents, activeOfficeSpaceId, unifiedSpaces),

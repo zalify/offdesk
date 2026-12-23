@@ -452,3 +452,91 @@ export function derivedThreadTree(
   walk(rootId, 1);
   return out;
 }
+
+export interface AgentSidebarThreadEntry {
+  record: LocalAgentTaskRecord;
+  /** Direct origin when this row is a side chat or engine switch derived from an Agent thread. */
+  origin: ThreadOrigin | null;
+  /** 0 = main Agent thread, 1+ = nested derived thread (side chat / switched engine). */
+  depth: number;
+}
+
+/**
+ * Build the nested thread entries shown directly beneath an Agent row in the left sidebar.
+ *
+ * - Includes side chats (`kind === "branch"`, non-subtask) and temporary engine switches
+ *   (`kind === "switch"`) derived from any of the Agent's threads (up to 3 levels deep),
+ *   skipping `hidden` (done) threads unless they are currently open.
+ * - When an Agent has only 1 main thread and 1+ visible derived threads, returns only the
+ *   derived threads (clicking the Agent row itself already opens that single main thread).
+ * - When an Agent has 2+ main threads, returns each main thread followed immediately by its
+ *   derived threads.
+ * - When an Agent has <= 1 main thread and no visible derived threads, returns `[]`.
+ */
+export function collectAgentSidebarEntries(
+  agentThreads: readonly LocalAgentTaskRecord[],
+  allThreads: readonly LocalAgentTaskRecord[],
+  origins: ReadonlyMap<string, ThreadOrigin>,
+  hidden?: ReadonlySet<string>,
+): AgentSidebarThreadEntry[] {
+  if (agentThreads.length === 0) return [];
+  const mainIds = new Set(agentThreads.map((t) => t.id));
+  const seenDerived = new Set<string>();
+  const derivedByMain = new Map<string, AgentSidebarThreadEntry[]>();
+
+  for (const main of agentThreads) {
+    const descendants = derivedThreadTree(main.id, allThreads, origins, 3);
+    const list: AgentSidebarThreadEntry[] = [];
+    for (const node of descendants) {
+      if (node.origin.kind === "subtask") continue;
+      if (mainIds.has(node.record.id)) continue;
+      if (hidden?.has(node.record.id)) continue;
+      if (seenDerived.has(node.record.id)) continue;
+      seenDerived.add(node.record.id);
+      list.push({
+        record: node.record,
+        origin: node.origin,
+        depth: node.depth,
+      });
+    }
+    if (list.length > 0) {
+      derivedByMain.set(main.id, list);
+    }
+  }
+
+  if (agentThreads.length === 1) {
+    return derivedByMain.get(agentThreads[0]!.id) ?? [];
+  }
+
+  const out: AgentSidebarThreadEntry[] = [];
+  for (const main of agentThreads) {
+    out.push({ record: main, origin: null, depth: 0 });
+    const children = derivedByMain.get(main.id);
+    if (children) out.push(...children);
+  }
+  return out;
+}
+
+/**
+ * Resolve the owning Agent for a derived thread (side chat or engine switch) by walking
+ * `threadForks` upward (up to 4 hops) until an ancestor terminal in `directOwners` is found.
+ */
+export function resolveDerivedThreadOwner<T>(
+  terminalId: string,
+  directOwners: ReadonlyMap<string, T>,
+  forks: ThreadForkMap,
+): T | undefined {
+  const direct = directOwners.get(terminalId);
+  if (direct !== undefined) return direct;
+  let current = terminalId;
+  const visited = new Set<string>([current]);
+  for (let hop = 0; hop < 4; hop += 1) {
+    const link = forks.get(current);
+    if (!link?.parentId || visited.has(link.parentId)) break;
+    visited.add(link.parentId);
+    const owner = directOwners.get(link.parentId);
+    if (owner !== undefined) return owner;
+    current = link.parentId;
+  }
+  return undefined;
+}
