@@ -561,6 +561,30 @@ impl HubClient {
         .await
     }
 
+    pub async fn oa_patch(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, CliError> {
+        self.db_json(
+            reqwest::Method::PATCH,
+            &format!("/open-artifacts/{id}"),
+            &[],
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn oa_delete(&self, id: &str) -> Result<serde_json::Value, CliError> {
+        self.db_json(
+            reqwest::Method::DELETE,
+            &format!("/open-artifacts/{id}"),
+            &[],
+            None,
+        )
+        .await
+    }
+
     pub async fn db_list(&self, project: Option<&str>) -> Result<serde_json::Value, CliError> {
         let query: Vec<(&str, &str)> = project.map(|p| ("project", p)).into_iter().collect();
         self.db_json(reqwest::Method::GET, "/draft-databases", &query, None)

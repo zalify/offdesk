@@ -40,6 +40,11 @@ import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
+  createHoverDwellController,
+  isFineMousePointer,
+  type HoverDwellController,
+} from "@/lib/sidebarHoverPreferences";
+import {
   EMPTY_THREAD_FORKS,
   resolveDerivedThreadOwner,
   type ThreadForkMap,
@@ -853,6 +858,14 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
+  const pinnedHoverRef = useRef<HoverDwellController | null>(null);
+  if (!pinnedHoverRef.current) {
+    pinnedHoverRef.current = createHoverDwellController({
+      canSwitch: () => isFineMousePointer(),
+    });
+  }
+  useEffect(() => () => pinnedHoverRef.current?.cancel(), []);
+
   const pinnedThreads = useMemo(() => {
     if (pinnedThreadIds.length === 0) return [];
     const byId = new Map(sortedThreads.map((t) => [t.id, t] as const));
@@ -1462,7 +1475,14 @@ export function PrecisionDesktopShell({
           <div
             className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/80 bg-surface/90 px-3 py-1.5"
             data-testid="precision-pinned-threads-bar"
+            data-hover-switch="true"
             style={noDragRegionStyle}
+            onPointerMove={() => {
+              if (pinnedHoverRef.current?.isHeld()) {
+                pinnedHoverRef.current.releaseHold();
+              }
+            }}
+            onMouseLeave={() => pinnedHoverRef.current?.cancel()}
           >
             <Pin
               size={12}
@@ -1502,7 +1522,19 @@ export function PrecisionDesktopShell({
                   )}
                 >
                   <UnstyledAction
-                    onClick={() => handleOpenPinnedThread(rec)}
+                    onClick={() => {
+                      pinnedHoverRef.current?.cancel();
+                      handleOpenPinnedThread(rec);
+                    }}
+                    onMouseEnter={(e) => {
+                      if (!isCurrent) {
+                        pinnedHoverRef.current?.schedule(
+                          () => handleOpenPinnedThread(rec),
+                          { buttons: e.buttons },
+                        );
+                      }
+                    }}
+                    onMouseLeave={() => pinnedHoverRef.current?.cancel()}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     title={label}
                   >
@@ -1510,7 +1542,11 @@ export function PrecisionDesktopShell({
                     <span className="truncate">{label}</span>
                   </UnstyledAction>
                   <UnstyledAction
-                    onClick={() => unpinThread(rec.id)}
+                    onMouseEnter={() => pinnedHoverRef.current?.cancel()}
+                    onClick={() => {
+                      pinnedHoverRef.current?.hold();
+                      unpinThread(rec.id);
+                    }}
                     aria-label={
                       isZh ? `取消固定 ${label}` : `Unpin ${label}`
                     }

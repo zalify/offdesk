@@ -351,6 +351,153 @@ async fn mark_bot_seen(
     Ok(Json(serde_json::json!({ "seen_at": seen_at })))
 }
 
+const AGENT_AVATARS_SETTING_KEY: &str = "agent.avatars";
+const MAX_BOT_AVATAR_IMAGE_DATA_URL_BYTES: usize = 700 * 1024;
+const BUILTIN_AGENT_AVATAR_IDS: &[&str] = &[
+    "product", "dev", "design", "growth", "support", "writing", "data", "qa", "ops", "security",
+    "finance", "legal", "translate", "research", "schedule", "hr", "sales", "marketing", "night",
+    "intern",
+];
+
+fn validate_avatar_id(raw: &str) -> Result<String, ApiErr> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if BUILTIN_AGENT_AVATAR_IDS.contains(&trimmed.as_str()) {
+        Ok(trimmed)
+    } else {
+        Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown avatar_id '{}'; expected one of: {}",
+                raw.trim(),
+                BUILTIN_AGENT_AVATAR_IDS.join(", ")
+            ),
+        ))
+    }
+}
+
+fn validate_avatar_bg(raw: &str) -> Result<String, ApiErr> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit()) {
+        Ok(trimmed.to_ascii_uppercase())
+    } else {
+        Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "avatar_bg must be a #RRGGBB hex color (e.g. #6EE7B7)",
+        ))
+    }
+}
+
+fn validate_avatar_image(raw: &str) -> Result<String, ApiErr> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_BOT_AVATAR_IMAGE_DATA_URL_BYTES {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "avatar_image is too large (max ~512 KB image)",
+        ));
+    }
+    let valid_prefix = [
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/webp;base64,",
+        "data:image/gif;base64,",
+        "data:image/svg+xml;base64,",
+    ]
+    .iter()
+    .any(|p| trimmed.starts_with(p));
+    if !valid_prefix {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "avatar_image must be a base64 data:image/(png|jpeg|webp|gif|svg+xml) URL",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn apply_bot_avatar_patch(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    bot_id: &str,
+    avatar_id: Option<Option<&str>>,
+    avatar_bg: Option<Option<&str>>,
+    avatar_image: Option<Option<&str>>,
+) -> Result<(), ApiErr> {
+    if avatar_id.is_none() && avatar_bg.is_none() && avatar_image.is_none() {
+        return Ok(());
+    }
+    let validated_id = match avatar_id {
+        Some(Some(s)) if !s.trim().is_empty() => Some(Some(validate_avatar_id(s)?)),
+        Some(_) => Some(None),
+        None => None,
+    };
+    let validated_bg = match avatar_bg {
+        Some(Some(s)) if !s.trim().is_empty() => Some(Some(validate_avatar_bg(s)?)),
+        Some(_) => Some(None),
+        None => None,
+    };
+    let validated_image = match avatar_image {
+        Some(Some(s)) if !s.trim().is_empty() => Some(Some(validate_avatar_image(s)?)),
+        Some(_) => Some(None),
+        None => None,
+    };
+
+    let existing_raw = crate::db::settings::get_effective_setting(
+        conn,
+        user_id,
+        AGENT_AVATARS_SETTING_KEY,
+    )
+    .map_err(db_err)?;
+    let mut map: serde_json::Map<String, serde_json::Value> = existing_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let (mut cur_id, mut cur_bg, mut cur_img): (Option<String>, Option<String>, Option<String>) =
+        match map.get(bot_id) {
+            Some(serde_json::Value::String(s)) => (Some(s.clone()), None, None),
+            Some(serde_json::Value::Object(obj)) => (
+                obj.get("avatarId").and_then(|v| v.as_str()).map(ToOwned::to_owned),
+                obj.get("bg").and_then(|v| v.as_str()).map(ToOwned::to_owned),
+                obj.get("imageUrl").and_then(|v| v.as_str()).map(ToOwned::to_owned),
+            ),
+            _ => (None, None, None),
+        };
+
+    if let Some(next_id) = validated_id {
+        cur_id = next_id;
+    }
+    if let Some(next_bg) = validated_bg {
+        cur_bg = next_bg;
+    }
+    if let Some(next_img) = validated_image {
+        cur_img = next_img;
+    }
+
+    if cur_id.is_none() && cur_bg.is_none() && cur_img.is_none() {
+        map.remove(bot_id);
+    } else if cur_bg.is_none() && cur_img.is_none() {
+        map.insert(bot_id.to_string(), serde_json::Value::String(cur_id.unwrap()));
+    } else {
+        let mut entry = serde_json::Map::new();
+        if let Some(id_val) = cur_id {
+            entry.insert("avatarId".into(), serde_json::Value::String(id_val));
+        }
+        if let Some(bg_val) = cur_bg {
+            entry.insert("bg".into(), serde_json::Value::String(bg_val));
+        }
+        if let Some(img_val) = cur_img {
+            entry.insert("imageUrl".into(), serde_json::Value::String(img_val));
+        }
+        map.insert(bot_id.to_string(), serde_json::Value::Object(entry));
+    }
+
+    let serialized = serde_json::Value::Object(map).to_string();
+    crate::db::settings::set_user_setting(conn, user_id, AGENT_AVATARS_SETTING_KEY, &serialized)
+        .map_err(db_err)?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct PatchBotBody {
     #[serde(default)]
@@ -371,6 +518,15 @@ struct PatchBotBody {
     /// Owner only: optional per-Bot idle TTL override in minutes (`null` clears to default).
     #[serde(default, deserialize_with = "double_option_i64")]
     idle_ttl_minutes: Option<Option<i64>>,
+    /// Self or owner: built-in portrait id (e.g. `dev`, `design`), or `null` for automatic.
+    #[serde(default, deserialize_with = "double_option")]
+    avatar_id: Option<Option<String>>,
+    /// Self or owner: `#RRGGBB` portrait background color, or `null` for automatic.
+    #[serde(default, deserialize_with = "double_option")]
+    avatar_bg: Option<Option<String>>,
+    /// Self or owner: custom base64 `data:image/...` avatar, or `null` to clear.
+    #[serde(default, deserialize_with = "double_option")]
+    avatar_image: Option<Option<String>>,
 }
 
 /// A Bot may manage only itself; the owner may manage any of their Bots.
@@ -412,7 +568,7 @@ async fn patch_bot(
                 "only the owner can change bot hibernation settings",
             ));
         }
-        terminal_bots::update_bot(
+        let bot = terminal_bots::update_bot(
             conn,
             &user_id,
             &id,
@@ -426,7 +582,16 @@ async fn patch_bot(
                 idle_ttl_minutes: body.idle_ttl_minutes,
             },
         )
-        .map_err(bot_err)
+        .map_err(bot_err)?;
+        apply_bot_avatar_patch(
+            conn,
+            &user_id,
+            &bot.id,
+            body.avatar_id.as_ref().map(|s| s.as_deref()),
+            body.avatar_bg.as_ref().map(|s| s.as_deref()),
+            body.avatar_image.as_ref().map(|s| s.as_deref()),
+        )?;
+        Ok(bot)
     })
     .await?;
     hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
@@ -2248,5 +2413,107 @@ mod tests {
         let (st, list) = call(&state_a, Method::GET, "/api/terminal-bots", None, None).await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(list[0]["name"], "RenamedBot");
+    }
+
+    #[tokio::test]
+    async fn bot_can_update_own_avatar_color_and_custom_image_but_not_siblings() {
+        let state = test_state();
+        let (_, a) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t1", "name": "Alpha"})),
+        )
+        .await;
+        let (_, b) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t2", "name": "Beta"})),
+        )
+        .await;
+        let a_id = a["id"].as_str().unwrap();
+        let b_id = b["id"].as_str().unwrap();
+
+        // Alpha updates its own name, avatar_id, avatar_bg, and custom PNG data URL
+        let png_url = "data:image/png;base64,iVBORw0KGgo=";
+        let (st, updated) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{a_id}"),
+            Some("t1"),
+            Some(json!({
+                "name": "Alpha Prime",
+                "avatar_id": "research",
+                "avatar_bg": "#7dd3fc",
+                "avatar_image": png_url
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{updated}");
+        assert_eq!(updated["name"], "Alpha Prime");
+
+        let conn = state.db.get().unwrap();
+        let saved_raw = crate::db::settings::get_effective_setting(&conn, "user-a", "agent.avatars")
+            .unwrap()
+            .expect("agent.avatars setting saved");
+        let saved: Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved[a_id]["avatarId"], "research");
+        assert_eq!(saved[a_id]["bg"], "#7DD3FC");
+        assert_eq!(saved[a_id]["imageUrl"], png_url);
+        drop(conn);
+
+        // Alpha cannot edit Beta's avatar (403)
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{b_id}"),
+            Some("t1"),
+            Some(json!({"avatar_id": "dev"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Invalid avatar_id or non-image data URL is rejected (400)
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{a_id}"),
+            Some("t1"),
+            Some(json!({"avatar_id": "nonexistent"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{a_id}"),
+            Some("t1"),
+            Some(json!({"avatar_image": "javascript:alert(1)"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Clearing avatar_image preserves avatar_id & avatar_bg
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{a_id}"),
+            Some("t1"),
+            Some(json!({"avatar_image": null})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let conn = state.db.get().unwrap();
+        let saved_raw = crate::db::settings::get_effective_setting(&conn, "user-a", "agent.avatars")
+            .unwrap()
+            .unwrap();
+        let saved: Value = serde_json::from_str(&saved_raw).unwrap();
+        assert_eq!(saved[a_id]["avatarId"], "research");
+        assert_eq!(saved[a_id]["bg"], "#7DD3FC");
+        assert!(saved[a_id].get("imageUrl").is_none());
     }
 }

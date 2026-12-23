@@ -1191,6 +1191,12 @@ enum ArtifactAction {
 
 #[derive(Subcommand)]
 enum OpenArtifactAction {
+    /// List supported Open Artifact types and their file layouts
+    Types {
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a new Open Artifact (slides|design|design-system|whiteboard|sheets|data|docs|motion|page)
     Create {
         /// Artifact type
@@ -1264,12 +1270,108 @@ enum OpenArtifactAction {
     },
     /// List comment threads on an Open Artifact
     Comments {
-        /// Artifact id (`oa_...`)
+        /// Artifact id (`oa_...` or unique prefix)
         id: String,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
     },
+    /// Show metadata and file listing of an Open Artifact
+    Show {
+        /// Artifact id (`oa_...` or unique prefix)
+        id: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rename an Open Artifact
+    Rename {
+        /// Artifact id (`oa_...` or unique prefix)
+        id: String,
+        /// New title
+        #[arg(short = 't', long)]
+        title: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete an Open Artifact
+    #[command(visible_alias = "delete")]
+    Rm {
+        /// Artifact id (`oa_...` or unique prefix)
+        id: String,
+    },
+}
+
+async fn run_open_artifact_action(
+    hub_client: &client::HubClient,
+    action: OpenArtifactAction,
+) -> Result<(), CliError> {
+    match action {
+        OpenArtifactAction::Types { json } => {
+            commands::open_artifact::list_types(json);
+            Ok(())
+        }
+        OpenArtifactAction::Create {
+            kind,
+            title,
+            space,
+            dir,
+            json,
+        } => {
+            commands::open_artifact::create(
+                hub_client,
+                &kind,
+                &title,
+                space.as_deref(),
+                dir.as_deref(),
+                json,
+            )
+            .await
+        }
+        OpenArtifactAction::Ls { kind, space, json } => {
+            commands::open_artifact::list(hub_client, kind.as_deref(), space.as_deref(), json).await
+        }
+        OpenArtifactAction::Show { id, json } => {
+            commands::open_artifact::show(hub_client, &id, json).await
+        }
+        OpenArtifactAction::Rename { id, title, json } => {
+            commands::open_artifact::rename(hub_client, &id, &title, json).await
+        }
+        OpenArtifactAction::Rm { id } => commands::open_artifact::remove(hub_client, &id).await,
+        OpenArtifactAction::Push {
+            id,
+            dir,
+            note,
+            json,
+        } => {
+            commands::open_artifact::push_dir(hub_client, &id, &dir, note.as_deref(), json).await
+        }
+        OpenArtifactAction::Pull { id, dir } => {
+            commands::open_artifact::pull_dir(hub_client, &id, &dir).await
+        }
+        OpenArtifactAction::Write {
+            id,
+            path,
+            file,
+            content,
+        } => {
+            commands::open_artifact::write_single(
+                hub_client,
+                &id,
+                &path,
+                file.as_deref(),
+                content.as_deref(),
+            )
+            .await
+        }
+        OpenArtifactAction::Read { id, path } => {
+            commands::open_artifact::read_single(hub_client, &id, &path).await
+        }
+        OpenArtifactAction::Comments { id, json } => {
+            commands::open_artifact::comments(hub_client, &id, json).await
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1628,6 +1730,12 @@ enum Commands {
     Artifact {
         #[command(subcommand)]
         action: ArtifactAction,
+    },
+    /// Create & update interactive Studio Open Artifacts: slides (PPT), sheets, whiteboard, design, data dashboards, and pages
+    #[command(visible_alias = "open-artifact")]
+    Oa {
+        #[command(subcommand)]
+        action: OpenArtifactAction,
     },
     /// Flomo-style notes, memos & markdown documents (for agents & humans across desktop/mobile)
     #[command(name = "note", visible_alias = "draft", alias = "notes")]
@@ -3495,74 +3603,9 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 )
                 .await
             }
-            ArtifactAction::Oa { action } => match action {
-                OpenArtifactAction::Create {
-                    kind,
-                    title,
-                    space,
-                    dir,
-                    json,
-                } => {
-                    commands::open_artifact::create(
-                        &hub_client,
-                        &kind,
-                        &title,
-                        space.as_deref(),
-                        dir.as_deref(),
-                        json,
-                    )
-                    .await
-                }
-                OpenArtifactAction::Ls { kind, space, json } => {
-                    commands::open_artifact::list(
-                        &hub_client,
-                        kind.as_deref(),
-                        space.as_deref(),
-                        json,
-                    )
-                    .await
-                }
-                OpenArtifactAction::Push {
-                    id,
-                    dir,
-                    note,
-                    json,
-                } => {
-                    commands::open_artifact::push_dir(
-                        &hub_client,
-                        &id,
-                        &dir,
-                        note.as_deref(),
-                        json,
-                    )
-                    .await
-                }
-                OpenArtifactAction::Pull { id, dir } => {
-                    commands::open_artifact::pull_dir(&hub_client, &id, &dir).await
-                }
-                OpenArtifactAction::Write {
-                    id,
-                    path,
-                    file,
-                    content,
-                } => {
-                    commands::open_artifact::write_single(
-                        &hub_client,
-                        &id,
-                        &path,
-                        file.as_deref(),
-                        content.as_deref(),
-                    )
-                    .await
-                }
-                OpenArtifactAction::Read { id, path } => {
-                    commands::open_artifact::read_single(&hub_client, &id, &path).await
-                }
-                OpenArtifactAction::Comments { id, json } => {
-                    commands::open_artifact::comments(&hub_client, &id, json).await
-                }
-            },
+            ArtifactAction::Oa { action } => run_open_artifact_action(&hub_client, action).await,
         },
+        Commands::Oa { action } => run_open_artifact_action(&hub_client, action).await,
         Commands::Draft { action } => match action {
             DraftAction::Add(args) => {
                 commands::draft::add(
@@ -4144,8 +4187,58 @@ mod tests {
                     space: None,
                     manager: false,
                     no_manager: false,
+                    ..
                 }
             } if bot.as_deref() == Some("@atlas") && name.as_deref() == Some("Atlas 2")
+        ));
+        assert!(matches!(
+            parse(&[
+                "bot", "set", "--name", "Nova", "--avatar", "research", "--color", "#7DD3FC",
+                "--avatar-file", "/tmp/a.png"
+            ])
+            .unwrap()
+            .command,
+            Commands::Bot {
+                action: BotAction::Set {
+                    bot: None,
+                    ref name,
+                    ref avatar,
+                    ref color,
+                    ref avatar_file,
+                    clear_avatar_image: false,
+                    ..
+                }
+            } if name.as_deref() == Some("Nova")
+                && avatar.as_deref() == Some("research")
+                && color.as_deref() == Some("#7DD3FC")
+                && avatar_file.as_deref() == Some("/tmp/a.png")
+        ));
+        assert!(matches!(
+            parse(&["bot", "avatars", "--json"]).unwrap().command,
+            Commands::Bot { action: BotAction::Avatars { json: true } }
+        ));
+        assert!(matches!(
+            parse(&["oa", "types", "--json"]).unwrap().command,
+            Commands::Oa { action: OpenArtifactAction::Types { json: true } }
+        ));
+        assert!(matches!(
+            parse(&["oa", "create", "--type", "slides", "--title", "Q1 Deck"]).unwrap().command,
+            Commands::Oa {
+                action: OpenArtifactAction::Create { ref kind, ref title, .. }
+            } if kind == "slides" && title == "Q1 Deck"
+        ));
+        assert!(matches!(
+            parse(&["oa", "show", "oa_1234", "--json"]).unwrap().command,
+            Commands::Oa { action: OpenArtifactAction::Show { ref id, json: true } } if id == "oa_1234"
+        ));
+        assert!(matches!(
+            parse(&["oa", "rename", "oa_1234", "--title", "New"]).unwrap().command,
+            Commands::Oa { action: OpenArtifactAction::Rename { ref id, ref title, json: false } }
+                if id == "oa_1234" && title == "New"
+        ));
+        assert!(matches!(
+            parse(&["oa", "rm", "oa_1234"]).unwrap().command,
+            Commands::Oa { action: OpenArtifactAction::Rm { ref id } } if id == "oa_1234"
         ));
         assert!(matches!(
             parse(&["bot", "set", "@atlas", "--manager"]).unwrap().command,

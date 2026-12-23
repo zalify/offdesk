@@ -63,7 +63,8 @@ describe("agent avatars", () => {
     );
   });
 
-  it("prefers picked portraits and background colors, supporting both legacy strings and objects", () => {
+  it("prefers picked portraits, background colors, and custom images while rejecting unsafe URLs", () => {
+    const pngUrl = "data:image/png;base64,iVBORw0KGgo=";
     const choices = parseAgentAvatarChoices(
       JSON.stringify({
         a1: "night",
@@ -71,13 +72,15 @@ describe("agent avatars", () => {
         a3: 7,
         a4: { avatarId: "design", bg: "#ffd84d" },
         a5: { bg: "#7dd3fc" },
-        a6: { bg: "javascript:alert(1)" },
+        a6: { bg: "javascript:alert(1)", imageUrl: "javascript:alert(1)" },
+        a7: { avatarId: "research", bg: "#6ee7b7", imageUrl: pngUrl },
       }),
     );
     expect(choices).toEqual({
       a1: { avatarId: "night", bg: null },
       a4: { avatarId: "design", bg: "#FFD84D" },
       a5: { avatarId: null, bg: "#7DD3FC" },
+      a7: { avatarId: "research", bg: "#6EE7B7", imageUrl: pngUrl },
     });
     expect(resolveAgentAvatar(choices, { id: "a1", name: "开发助手" }).id).toBe("night");
     expect(resolveAgentAvatar(choices, { id: "a2", name: "开发助手" }).id).toBe("dev");
@@ -87,6 +90,10 @@ describe("agent avatars", () => {
     const a5 = resolveAgentAvatar(choices, { id: "a5", name: "开发助手" });
     expect(a5.id).toBe("dev");
     expect(a5.bg).toBe("#7DD3FC");
+    const a7 = resolveAgentAvatar(choices, { id: "a7", name: "开发助手" });
+    expect(a7.id).toBe("custom");
+    expect(a7.src).toBe(pngUrl);
+    expect(a7.isCustomImage).toBe(true);
     expect(parseAgentAvatarChoices("not json")).toEqual({});
     expect(parseAgentAvatarChoices("[1]")).toEqual({});
     expect(agentAvatarById("missing")).toBeNull();

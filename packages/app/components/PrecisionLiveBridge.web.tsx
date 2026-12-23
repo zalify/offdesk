@@ -134,7 +134,7 @@ import {
 } from "@/lib/odkUiStore";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { useTerminalThreadIds } from "@/lib/terminalThreads";
-import { odkQueryClient } from "@/lib/queryClient";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   CloudApiError,
   CloudClient,
@@ -621,6 +621,11 @@ export function PrecisionLiveBridge({
         return;
       }
       if (routed.kind === "state-sync") {
+        if (routed.eventType === "terminal_bots_changed") {
+          void odkQueryClient.invalidateQueries({
+            queryKey: odkQueryKeys.hubAgentAvatars(),
+          });
+        }
         if (applyHubWsDelta(rawEvent)) {
           return;
         }
