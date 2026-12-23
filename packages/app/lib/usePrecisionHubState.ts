@@ -116,7 +116,6 @@ export function parseCloudTaskRefBinding(
   const match = CLOUD_TASK_REF_RE.exec(trimmed);
   if (!match) return undefined;
   const listKey = match[1].toUpperCase();
-  if (listKey === "ODK") return undefined;
   return {
     cloudRef: `${listKey}-${match[2]}`,
     listKey,
@@ -2281,7 +2280,7 @@ export function usePrecisionHubState({
       options?: {
         title?: string;
         taskRef?: string;
-        /** What links the run to its task, when it isn't `taskRef` (`todo:<id>` for a local task). */
+        /** What links the run to its task, when it isn't `taskRef`: `todo:<id>` for a local task, "" for none. */
         externalRef?: string;
         initialPrompt?: string;
         fallbackMachineId?: string;
@@ -2401,8 +2400,9 @@ export function usePrecisionHubState({
           status: "in-progress",
         });
 
+      // A run given a reference of its own isn't on a Cloud task
       const taskCloudBinding = parseCloudTaskRefBinding(
-        options?.taskRef,
+        options?.externalRef === undefined ? options?.taskRef : undefined,
         term.id,
       );
       if (taskCloudBinding) {
@@ -2679,7 +2679,10 @@ export function promoteTaskToCloudList(params: {
     void cloudOverride.onMoveToCloud(task, targetListKey);
     return;
   }
-  if (cloudWorkspace.status === "connected" && isOdkRef(task.ref)) {
+  if (
+    cloudWorkspace.status === "connected" &&
+    (task.isLocalOnly ?? isOdkRef(task.ref))
+  ) {
     const targetList = cloudWorkspace.lists.find(
       (l) => l.key.toUpperCase() === targetListKey.toUpperCase(),
     );

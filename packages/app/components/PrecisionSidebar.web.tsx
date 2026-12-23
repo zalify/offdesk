@@ -1098,7 +1098,7 @@ export function PrecisionSidebar({
       const isTaskSession =
         !isDerived &&
         !isPrimarySession &&
-        (Boolean(taskRef) || /^#\d+\b/.test(displayTitle));
+        (Boolean(taskRef) || /^(?:#\d+|[A-Z][A-Z0-9]*-\d+)\b/.test(displayTitle));
       const sessionRole = isDerived
         ? "side-chat"
         : isPrimarySession

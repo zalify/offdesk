@@ -283,7 +283,16 @@ export function deriveMergedListsAndTasks(params: {
     ...Array.from(hubGroupLists.values()),
     ...normalizedCloudLists,
   ];
-  const mergedTasks: CloudTaskItem[] = [...hubTaskItems, ...cloudTasks];
+  // The person's own tasks are one list, whatever their refs: what their agents took on is
+  // ODK-* among them
+  const mergedTasks: CloudTaskItem[] = [
+    ...hubTaskItems,
+    ...cloudTasks.map((task) =>
+      cloudPersonalList && !task.teamId && task.listKey !== cloudPersonalList.key
+        ? { ...task, listKey: cloudPersonalList.key }
+        : task,
+    ),
+  ];
   return { mergedLists, mergedTasks };
 }
 

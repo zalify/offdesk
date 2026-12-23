@@ -1019,7 +1019,7 @@ mod tests {
         }
         let given = SendInput { chat: Some("new"), from_chat: Some("side-m"), ..handoff("@worker", "Fix tax") };
         let given = send_message(&conn, "u1", &b(&m), &given).unwrap();
-        assert_eq!(chat_label(&given), "#1 Fix tax");
+        assert_eq!(chat_label(&given), "ODK-1 Fix tax");
         mark_opened(&conn, &given.id, "side-w").unwrap();
         let item = given.item_id.unwrap();
         let review = ReviewInput { note: Some("done"), ..Default::default() };
@@ -1058,7 +1058,7 @@ mod tests {
         assert_eq!(item.done_means, "tests pass");
         assert_eq!(
             delivery_text(&msg),
-            "[Offdesk] @manager 移交给你 #1：Fix the login redirect（验收标准：tests pass）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review 1 交回。"
+            "[Offdesk] @manager 移交给你 ODK-1：Fix the login redirect（验收标准：tests pass）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review ODK-1 交回。"
         );
         // The made event is credited to the sender.
         let events = list_events(&conn, &item.id).unwrap();
@@ -1072,7 +1072,7 @@ mod tests {
         assert_eq!(list_items(&conn, "u1", &ItemFilter { include_closed: true, ..Default::default() }, now_ms(), 3).unwrap().len(), before);
         // The owner may hand off too: labelled 用户, no requester.
         let owner = send_message(&conn, "u1", &Actor::Owner, &handoff("@worker", "Owner task")).unwrap();
-        assert!(delivery_text(&owner).starts_with("[Offdesk] 用户 移交给你 #3：Owner task"));
+        assert!(delivery_text(&owner).starts_with("[Offdesk] 用户 移交给你 ODK-3：Owner task"));
         assert_eq!(find_item(&conn, "u1", "3").unwrap().unwrap().requested_by_bot_id, None);
     }
 
@@ -1287,7 +1287,7 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(
             delivery_text(&notices[0]),
-            format!("[Offdesk] @worker 交回 #{n} 待验收：附了 diff small。对照验收标准检查后用 offdesk item accept {n} --note \"…\" 或 offdesk item reject {n} --note \"…\"")
+            format!("[Offdesk] @worker 交回 ODK-{n} 待审核：附了 diff small。对照验收标准检查后用 offdesk item accept ODK-{n} --note \"…\" 或 offdesk item reject ODK-{n} --note \"…\"")
         );
         assert_eq!(notices[0].to_bot_id, m.id);
         // Already in review.
@@ -1300,7 +1300,7 @@ mod tests {
         assert!(matches!(review_item(&conn2, "u1", &b(&w2), &k2, &ReviewInput { pr: Some("https://x/pr/2"), ..Default::default() }), Err(BotError::Invalid(_))));
         review_item(&conn2, "u1", &b(&w2), &k2, &ReviewInput { pr: Some("https://x/pr/2"), note: Some("see PR"), ..Default::default() }).unwrap();
         let notices = list_messages(&conn2, "u1", &MessageFilter { involving_bot: Some(&m2.id), kind: Some("notice"), ..Default::default() }).unwrap();
-        assert!(delivery_text(&notices[0]).contains("待验收：https://x/pr/2 see PR。"));
+        assert!(delivery_text(&notices[0]).contains("待审核：https://x/pr/2 see PR。"));
     }
 
     #[test]
@@ -1334,7 +1334,7 @@ mod tests {
         let rejected = to_worker.iter().find(|x| x.to_bot_id == w.id).unwrap();
         assert_eq!(
             delivery_text(rejected),
-            format!("[Offdesk] #{n} 被退回，需要修改：Missing the redirect test。改完用 offdesk item review {n} 再次交回。")
+            format!("[Offdesk] ODK-{n} 被退回，需要修改：Missing the redirect test。改完用 offdesk item review ODK-{n} 再次交回。")
         );
         // Not in review any more: nothing to accept.
         assert!(matches!(accept_item(&conn, "u1", &b(&m), &key, "x"), Err(BotError::Conflict(_))));
@@ -1348,7 +1348,7 @@ mod tests {
             .unwrap();
         assert_eq!(journal, 1, "the worker's journal gets the line");
         let notices = list_messages(&conn, "u1", &MessageFilter { involving_bot: Some(&w.id), kind: Some("notice"), ..Default::default() }).unwrap();
-        assert!(notices.iter().any(|x| delivery_text(x) == format!("[Offdesk] #{n} 已验收") && x.to_bot_id == w.id));
+        assert!(notices.iter().any(|x| delivery_text(x) == format!("[Offdesk] ODK-{n} 已通过审核") && x.to_bot_id == w.id));
         // The owner can always accept/reject; here a second item goes through the owner.
         let msg = send_message(&conn, "u1", &b(&m), &handoff("@worker", "Second")).unwrap();
         let k2 = msg.item_number.unwrap().to_string();

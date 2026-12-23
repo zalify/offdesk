@@ -6,6 +6,7 @@ import {
   buildLiveItemsFromSnapshot,
   mergeProtectedBotSessions,
   mergeProtectedThreadsIntoReconciled,
+  parseCloudTaskRefBinding,
   recordLastTranscriptMessageAt,
   resolveLaunchModelAndEffort,
   subscribeLastTranscriptMessageAt,
@@ -906,5 +907,15 @@ describe("resolveLaunchModelAndEffort", () => {
     expect(doneSide?.status).toBe("done");
     expect(doneSide?.machineId).toBe("m1");
     expect(result.lastActivityByTerminalId.get("term-side-done")).toBe(5000);
+  });
+});
+
+describe("parseCloudTaskRefBinding", () => {
+  it("binds a conversation to any task of Cloud, the agents' own ODK-* among them", () => {
+    expect(parseCloudTaskRefBinding("odk-161", "t1")).toEqual({ cloudRef: "ODK-161", listKey: "ODK", taskId: "t1" });
+    expect(parseCloudTaskRefBinding("OFF-216", "t1")?.cloudRef).toBe("OFF-216");
+    // A local task's run is linked by the task's id
+    expect(parseCloudTaskRefBinding("todo:abc", "t1")).toBeUndefined();
+    expect(parseCloudTaskRefBinding("", "t1")).toBeUndefined();
   });
 });

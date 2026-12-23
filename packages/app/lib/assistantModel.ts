@@ -751,20 +751,20 @@ export function threadArtifacts(messages: TerminalTranscriptMessage[]): Artifact
 
 const OPEN_ITEM_STATES: ReadonlySet<string> = new Set(["planned", "working", "waiting", "needs_you", "review"]);
 
-/** 「在做 / 等你 / 待验收」 (and 「待开始」 for a planned one). */
+/** 「进行中 / 等你 / 待审核」 (and 「未开始」 for a planned one). */
 export function itemStateWord(status: WorkItem["status"]): string {
   switch (status) {
     case "working":
-      return "在做";
+      return "进行中";
     case "waiting":
     case "needs_you":
       return "等你";
     case "review":
-      return "待验收";
+      return "待审核";
     case "planned":
-      return "待开始";
+      return "未开始";
     case "done":
-      return "完成";
+      return "已完成";
     default:
       return "已取消";
   }

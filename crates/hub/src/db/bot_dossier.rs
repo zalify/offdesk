@@ -3518,12 +3518,12 @@ mod tests {
         close(two.number, "canceled", "不再需要", &Actor::Owner).unwrap();
         let j = list_journal(&conn, "u1", &b(&a), &a, 50).unwrap();
         assert_eq!(j.len(), 2);
-        let done = j.iter().find(|r| r.line.starts_with(&format!("#{} ", one.number))).unwrap();
-        assert_eq!(done.line, format!("#{} 修复登录 — 完成：已合并 https://github.com/o/r/pull/12).", one.number));
+        let done = j.iter().find(|r| r.line.starts_with(&format!("{} ", one.task_ref))).unwrap();
+        assert_eq!(done.line, format!("{} 修复登录 — 完成：已合并 https://github.com/o/r/pull/12).", one.task_ref));
         assert_eq!(done.link.as_deref(), Some("https://github.com/o/r/pull/12"));
         assert_eq!(done.item_id, one.id);
-        let canceled = j.iter().find(|r| r.line.starts_with(&format!("#{} ", two.number))).unwrap();
-        assert_eq!(canceled.line, format!("#{} 清理缓存 — 取消：不再需要", two.number));
+        let canceled = j.iter().find(|r| r.line.starts_with(&format!("{} ", two.task_ref))).unwrap();
+        assert_eq!(canceled.line, format!("{} 清理缓存 — 取消：不再需要", two.task_ref));
         assert_eq!(canceled.link, None);
         // Moving between non-closing statuses writes nothing.
         let three = mk("x");
@@ -3700,7 +3700,7 @@ mod tests {
             },
         )
         .unwrap();
-        let number = sent.item_number.unwrap();
+        let number = sent.item_ref.unwrap();
         let after = build_dossier(&conn, &worker_row).unwrap().text;
         assert!(after.contains("## 别人交给你的活"), "{after}");
         assert!(after.contains(&format!("offdesk item review {number} --pr")), "{after}");
@@ -3773,7 +3773,7 @@ mod tests {
         .unwrap();
         let d = build_dossier(&conn, &get_bot(&conn, "u1", &a).unwrap().unwrap()).unwrap();
         assert!(d.text.contains("我负责支付模块。") && !d.text.contains("你还没有 SOUL"));
-        assert!(d.text.contains("- #1 [waiting] 接入退款（等待：等待密钥）"), "{}", d.text);
+        assert!(d.text.contains("- ODK-1 [waiting] 接入退款（等待：等待密钥）"), "{}", d.text);
         assert_eq!(d.version, version(&conn, &a));
         // Closed items drop out.
         update_item(&conn, "u1", &b(&a), "1", &ItemPatch { status: Some("canceled"), note: Some("n/a"), ..Default::default() }).unwrap();

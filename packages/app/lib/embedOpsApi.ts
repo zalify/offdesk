@@ -151,6 +151,8 @@ export interface PromoteEmbedGapToWorkItemInput {
 
 export interface PromoteEmbedGapToWorkItemResponse {
   itemNumber: number;
+  /** What the item is called. Absent from older hubs. */
+  itemRef?: string;
   itemId: string;
   title: string;
   action: EmbedOpsGapAction;

@@ -83,7 +83,8 @@ export function bindCloudTaskToLocalSession(
   const byId = store.getBySessionId(task.id);
   if (byId) return byId;
 
-  if (isOdkRef(task.ref)) {
+  const onlyHere = task.isLocalOnly ?? isOdkRef(task.ref);
+  if (onlyHere) {
     const byRef = store.getByRef(task.ref);
     if (byRef) return byRef;
   }
@@ -100,7 +101,7 @@ export function bindCloudTaskToLocalSession(
     status: task.status,
   });
 
-  if (!task.isLocalOnly && !isOdkRef(task.ref)) {
+  if (!onlyHere) {
     const promoted = store.promoteToCloud(allocated.ref, {
       listKey: task.listKey,
       cloudRef: task.ref,

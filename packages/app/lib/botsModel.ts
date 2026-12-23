@@ -202,19 +202,19 @@ export type LedgerSectionKey =
 
 export const LEDGER_SECTIONS: ReadonlyArray<{ key: LedgerSectionKey; label: string }> = [
   { key: "needs_you", label: "需要你" },
-  { key: "working", label: "在做" },
+  { key: "working", label: "进行中" },
   { key: "waiting", label: "等外部" },
-  { key: "review", label: "待验收" },
-  { key: "planned", label: "计划中" },
+  { key: "review", label: "待审核" },
+  { key: "planned", label: "未开始" },
   { key: "closed", label: "最近完成" },
 ];
 
 export const STATUS_LABELS: Record<WorkItemStatus, string> = {
-  planned: "计划中",
-  working: "在做",
+  planned: "未开始",
+  working: "进行中",
   waiting: "等外部",
   needs_you: "需要你",
-  review: "待验收",
+  review: "待审核",
   done: "已完成",
   canceled: "已取消",
 };
@@ -316,7 +316,7 @@ export function eventSummary(event: Pick<WorkItemEvent, "kind" | "payload">): st
     case "review": {
       const what = str(p.pr) ? `PR ${str(p.pr)}` : str(p.diff) ? "附了 diff" : "";
       const note = str(p.note);
-      return `交回验收${what ? `：${what}` : ""}${note ? `（${note}）` : ""}`;
+      return `交回审核${what ? `：${what}` : ""}${note ? `（${note}）` : ""}`;
     }
     default:
       return event.kind;
@@ -388,7 +388,7 @@ export function requestedByLabel(
   return who ? `@${who} 交办` : "其他 Bot 交办";
 }
 
-export const DEFAULT_ACCEPT_NOTE = "验收通过";
+export const DEFAULT_ACCEPT_NOTE = "通过";
 
 /**
  * The note for an owner accept / reject. The hub requires one; accepting falls back to a

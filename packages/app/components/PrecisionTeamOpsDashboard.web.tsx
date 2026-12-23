@@ -160,9 +160,7 @@ export function formatGapActionBadge(
   isZh: boolean,
 ): string {
   if (action.actionType === "work_item") {
-    return action.targetRef.startsWith("#")
-      ? action.targetRef
-      : `#${action.targetRef}`;
+    return action.targetRef;
   }
   if (action.actionType === "bot_rule") {
     return isZh ? "母体规则" : "Bot Rule";
@@ -501,8 +499,8 @@ export function PrecisionTeamOpsDashboard({
       setActionBanner({
         tone: "success",
         title: isZh
-          ? `已创建工作项 #${res.itemNumber}：${res.title}`
-          : `Created Work Item #${res.itemNumber}: ${res.title}`,
+          ? `已创建任务${res.itemRef ? ` ${res.itemRef}` : ""}：${res.title}`
+          : `Created task${res.itemRef ? ` ${res.itemRef}` : ""}: ${res.title}`,
       });
     } catch (err) {
       setActionBanner({

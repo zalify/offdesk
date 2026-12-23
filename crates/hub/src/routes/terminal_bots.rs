@@ -1651,6 +1651,38 @@ mod tests {
         assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("not a bot terminal")));
     }
 
+    /// OFF-216: in a conversation started on a Cloud task, the first item is that task.
+    #[tokio::test]
+    async fn work_in_a_conversation_on_a_task_is_that_task() {
+        let state = test_state();
+        call(&state, Method::POST, "/api/terminal-bots", None, Some(json!({"terminal_id": "t1", "name": "A"}))).await;
+        state
+            .db
+            .get()
+            .unwrap()
+            .execute(
+                "INSERT INTO agent_runs (id, machine_id, terminal_id, agent, status, started_at, updated_at, external_ref)
+                 SELECT 'r1', machine_id, id, 'claude', 'working', 1, 1, 'OFF-216' FROM terminal_sessions WHERE id = 't1'",
+                [],
+            )
+            .unwrap();
+        let add = |title: &str| call(&state, Method::POST, "/api/work-items", Some("t1"), Some(json!({ "title": title })));
+        let (status, first) = add("Merge the tasks").await;
+        assert_eq!((status, first["ref"].as_str(), first["assigned"].as_bool()), (StatusCode::CREATED, Some("OFF-216"), Some(true)), "{first}");
+        // The person gave it out: only they close it
+        let done = Some(json!({"status": "done", "note": "ok"}));
+        let (status, _) = call(&state, Method::PATCH, "/api/work-items/OFF-216", Some("t1"), done.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // A part split off is a task of its own, and the Bot's to close
+        let (_, part) = add("Rename the statuses").await;
+        assert_eq!((part["ref"].as_str(), part["assigned"].as_bool()), (Some("ODK-2"), Some(false)), "{part}");
+        let (status, _) = call(&state, Method::PATCH, "/api/work-items/odk-2", Some("t1"), done).await;
+        assert_eq!(status, StatusCode::OK);
+        // Its old number still opens it
+        let (_, old) = call(&state, Method::GET, "/api/work-items/2", None, None).await;
+        assert_eq!(old["id"], part["id"]);
+    }
+
     #[tokio::test]
     async fn item_flow_with_bot_and_owner_actors() {
         let state = test_state();

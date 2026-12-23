@@ -1024,6 +1024,7 @@ struct PromoteWorkItemRequest {
 #[serde(rename_all = "camelCase")]
 struct PromoteWorkItemResponse {
     item_number: i64,
+    item_ref: String,
     item_id: String,
     title: String,
     action: EmbedGapActionRow,
@@ -1122,6 +1123,7 @@ async fn promote_gap_to_work_item(
         StatusCode::CREATED,
         Json(PromoteWorkItemResponse {
             item_number: item.number,
+            item_ref: item.task_ref,
             item_id: item.id,
             title: item.title,
             action,

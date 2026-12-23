@@ -84,17 +84,17 @@ export function workItemActor(
 }
 
 const STATUS_ZH: Record<string, string> = {
-  planned: "计划中",
+  planned: "未开始",
   working: "进行中",
   waiting: "等待中",
   needs_you: "需你处理",
-  review: "待验收",
+  review: "待审核",
   done: "已完成",
   canceled: "已取消",
 };
 const STATUS_EN: Record<string, string> = {
-  planned: "Planned",
-  working: "Working",
+  planned: "Not started",
+  working: "In progress",
   waiting: "Waiting",
   needs_you: "Needs you",
   review: "In review",
@@ -115,7 +115,7 @@ const LABELS: Record<string, [string, string]> = {
   answered: ["回答了提问", "answered"],
   skipped: ["跳过了提问", "skipped a question"],
   linked: ["交接", "handed over"],
-  review: ["交回验收", "handed back for review"],
+  review: ["交回审核", "handed back for review"],
   progress: ["进展", "progress"],
 };
 

@@ -255,9 +255,12 @@ export interface GroupedTaskList {
   tasks: CloudTaskItem[];
 }
 
-/** True when a task is a local-only `ODK-*` item eligible for promotion to a Cloud team list. */
+/**
+ * True when a task is only on this Hub, so it can still be moved to a Cloud list. Tasks from
+ * Cloud say they aren't: the agents' own are `ODK-*` there too.
+ */
 export function isPromotableLocalTask(task: CloudTaskItem): boolean {
-  return Boolean(task.isLocalOnly || isOdkRef(task.ref));
+  return task.isLocalOnly ?? isOdkRef(task.ref);
 }
 
 /**
