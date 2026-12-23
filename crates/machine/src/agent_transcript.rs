@@ -482,6 +482,38 @@ pub fn claude_context_window(model: Option<&str>, observed_max: u64) -> u64 {
     }
 }
 
+/// The model a Claude `/model` switched to, from the line with its output ("Set model to
+/// `Opus 5.6` and saved…"; an id it doesn't know is printed as is). None for anything
+/// else, "Kept model as…" included.
+fn claude_switched_model(entry: &Value) -> Option<String> {
+    if entry.get("type").and_then(Value::as_str) != Some("user")
+        || entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let output = entry
+        .get("message")?
+        .get("content")?
+        .as_str()?
+        .strip_prefix("<local-command-stdout>Set model to ")?;
+    // Older versions set the name in bold (ESC[1m…ESC[22m) rather than in backticks
+    let output = output.replace("\u{1b}[1m", "`").replace("\u{1b}[22m", "`");
+    let name = match output.strip_prefix('`') {
+        Some(quoted) => quoted.split('`').next()?,
+        None => output.split(['\n', '<']).next()?.split(" and saved").next()?,
+    };
+    let name = name.split(" (").next()?.trim().to_ascii_lowercase();
+    if name.starts_with("claude-") && !name.contains(char::is_whitespace) {
+        return Some(name);
+    }
+    // "Opus 5.6" → claude-opus-5-6
+    let (family, version) = name.split_once(' ')?;
+    (family.chars().all(|c| c.is_ascii_alphabetic())
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    .then(|| format!("claude-{family}-{}", version.replace('.', "-")))
+}
+
 /// Extract live model, context window occupancy, cumulative tokens, and rate-limit
 /// percentages from a Claude Code or Codex JSONL transcript slice.
 pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<SessionUsageSummary> {
@@ -522,6 +554,13 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
 
         match format {
             Format::Claude => {
+                // `/model` applies from the next turn: until that turn's own model is
+                // written, this is the one the session runs
+                if let Some(model) = claude_switched_model(&value) {
+                    summary.model = Some(model);
+                    saw_any = true;
+                    continue;
+                }
                 if value.get("type").and_then(Value::as_str) != Some("assistant") {
                     continue;
                 }
@@ -1665,6 +1704,34 @@ mod tests {
         assert_eq!(usage.total_input_tokens, Some(6_000));
         assert_eq!(usage.cache_read_tokens, Some(280_000));
         assert_eq!(usage.total_output_tokens, Some(450));
+    }
+
+    #[test]
+    fn claude_model_follows_a_switch_before_the_next_turn() {
+        let turn = |model: &str| {
+            format!(r#"{{"type":"assistant","message":{{"id":"m-{model}","model":"{model}","usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#)
+        };
+        let output = |text: &str| {
+            serde_json::json!({"type":"user","isSidechain":false,"message":{"role":"user","content":format!("<local-command-stdout>{text}</local-command-stdout>")}}).to_string()
+        };
+        let model = |lines: &[String]| {
+            extract_usage(Format::Claude, lines.join("\n").as_bytes(), false).and_then(|usage| usage.model)
+        };
+        let before = turn("claude-opus-5-5");
+        for said in [
+            "Set model to `Opus 5.6` and saved as your default for new sessions",
+            "Set model to `claude-opus-5-6` and saved as your default for new sessions\nClaude Code doesn't recognize the model \"claude-opus-5-6\"",
+            "Set model to \u{1b}[1mOpus 5.6 (1M context)\u{1b}[22m",
+            "Set model to claude-opus-5-6",
+        ] {
+            assert_eq!(model(&[before.clone(), output(said)]).as_deref(), Some("claude-opus-5-6"), "{said}");
+        }
+        for said in ["Kept model as `Opus 5.5`", "Set model to `Default`", "Set effort level to high"] {
+            assert_eq!(model(&[before.clone(), output(said)]).as_deref(), Some("claude-opus-5-5"), "{said}");
+        }
+        // The next turn says what it really ran on
+        let after = [before, output("Set model to `Opus 5.6`"), turn("claude-sonnet-5-5")];
+        assert_eq!(model(&after).as_deref(), Some("claude-sonnet-5-5"));
     }
 
     #[test]

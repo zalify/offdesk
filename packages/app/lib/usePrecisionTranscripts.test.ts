@@ -10,6 +10,7 @@ import {
   formatSendErrorMessage,
   readCachedTranscriptTails,
   resolveInitialTranscriptLimit,
+  runVouchesForSentMessage,
   shouldAutoDrainPromptQueue,
   writeCachedTranscriptTail,
 } from "./usePrecisionTranscripts";
@@ -223,6 +224,42 @@ describe("classifySteerError", () => {
     );
     expect(classifySteerError(new ApiError(503, "The machine is offline"))).toBe("fatal");
     expect(classifySteerError(new TypeError("Failed to fetch"))).toBe("fatal");
+  });
+});
+
+describe("runVouchesForSentMessage", () => {
+  const run = (over: object = {}) => ({
+    id: "run-1",
+    terminal_id: "term-1",
+    status: "working" as const,
+    updated_at_ms: 1_000,
+    ...over,
+  });
+  const vouches = (runsAtSend: object[], runsNow: object[], busyAtSend = false) =>
+    runVouchesForSentMessage({
+      terminalId: "term-1",
+      busyAtSend,
+      runsAtSend: runsAtSend.map((r) => run(r)),
+      runsNow: runsNow.map((r) => run(r)),
+    });
+
+  it("doesn't trust a run that said working before the message and hasn't moved", () => {
+    expect(vouches([{}], [{}])).toBe(false);
+  });
+
+  it("trusts a run that started or moved since", () => {
+    expect(vouches([{}], [{ updated_at_ms: 2_000 }])).toBe(true);
+    expect(vouches([{ status: "idle" }], [{}])).toBe(true);
+    expect(vouches([], [{}])).toBe(true);
+  });
+
+  it("trusts the turn in progress when the message was sent into it", () => {
+    expect(vouches([{}], [{}], true)).toBe(true);
+  });
+
+  it("ignores idle runs and other terminals", () => {
+    expect(vouches([], [{ status: "idle" }], true)).toBe(false);
+    expect(vouches([], [{ terminal_id: "term-2" }], true)).toBe(false);
   });
 });
 

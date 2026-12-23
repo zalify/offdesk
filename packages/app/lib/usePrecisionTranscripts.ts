@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type {
+  AgentRunInfo,
   BotSleepState,
   BrowserStateSnapshot,
   LocalAgentTaskRecord,
@@ -465,6 +466,38 @@ export function shouldAutoDrainPromptQueue({
   if (!hasActiveThread || busy || queuedCount <= 0 || paused) return false;
   if (botSleepState && botSleepState !== "active") return false;
   return true;
+}
+
+type AgentRunState = Pick<
+  AgentRunInfo,
+  "id" | "terminal_id" | "status" | "updated_at_ms"
+>;
+
+/**
+ * Whether an agent run vouches for a sent message that hasn't shown up in the
+ * transcript. A message sent into a turn in progress waits for that turn, so a
+ * working run is enough. Sent to an idle agent, the run has to have moved since:
+ * one that already said "working" is stale, and trusting it hides a lost message
+ * (OFF-220).
+ */
+export function runVouchesForSentMessage(input: {
+  terminalId: string;
+  busyAtSend: boolean;
+  runsAtSend: readonly AgentRunState[] | undefined;
+  runsNow: readonly AgentRunState[] | undefined;
+}): boolean {
+  const { terminalId, busyAtSend, runsAtSend, runsNow } = input;
+  return (runsNow ?? []).some((run) => {
+    if (run.terminal_id !== terminalId) return false;
+    if (run.status !== "working" && run.status !== "starting") return false;
+    if (busyAtSend) return true;
+    const before = runsAtSend?.find((r) => r.id === run.id);
+    return (
+      !before ||
+      before.status !== run.status ||
+      before.updated_at_ms !== run.updated_at_ms
+    );
+  });
 }
 
 export interface ComputeThreadAgentActivityInput {
@@ -1634,6 +1667,7 @@ export function usePrecisionTranscripts({
         return next;
       });
       const activity = resolveThreadAgentActivity(targetThread);
+      const runsAtSend = hubSnapshotRef.current?.agent_runs;
       const hasAnyMessages =
         (transcriptsByThread[targetThread.id]?.length ?? 0) > 0;
       const shouldQueue =
@@ -1791,14 +1825,13 @@ export function usePrecisionTranscripts({
           delete unconfirmedTimersRef.current[targetThread.id];
           const currentMsgs = transcriptsByThreadRef.current[targetThread.id] ?? [];
           const stillUnconfirmed = currentMsgs.some((m) => m.id === optId);
-          const hasWorkingRun = Boolean(
-            hubSnapshotRef.current?.agent_runs?.some(
-              (r) =>
-                r.terminal_id === targetThread.id &&
-                (r.status === "working" || r.status === "starting"),
-            ),
-          );
-          if (stillUnconfirmed && !hasWorkingRun) {
+          const received = runVouchesForSentMessage({
+            terminalId: targetThread.id,
+            busyAtSend: activity.busy,
+            runsAtSend,
+            runsNow: hubSnapshotRef.current?.agent_runs,
+          });
+          if (stillUnconfirmed && !received) {
             setPendingTurnSinceByThread((prev) => {
               if (!(targetThread.id in prev)) return prev;
               const next = { ...prev };
