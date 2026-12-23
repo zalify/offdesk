@@ -373,7 +373,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   return (
     <div
       ref={containerRef}
-      className={compact ? "odk-md odk-md--compact" : "odk-md"}
+      className={compact ? "odk-selectable odk-md odk-md--compact" : "odk-selectable odk-md"}
       onClick={(e) => {
         const target = e.target as HTMLElement | null;
         if (!target) return;
@@ -1109,7 +1109,7 @@ function ZoomModal({
             />
           ) : (
             <HtmlContent
-              className="odk-mmd-zoom-canvas rounded-xl border border-border bg-card p-6 shadow-md"
+              className="odk-mmd-zoom-canvas select-none rounded-xl border border-border bg-card p-6 shadow-md"
               style={
                 intrinsicSvg
                   ? {

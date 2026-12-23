@@ -433,7 +433,7 @@ export const NoticeBanner = React.forwardRef<HTMLDivElement, NoticeBannerProps>(
               {icon}
             </span>
           ) : null}
-          <div className="min-w-0 flex-1">
+          <div className="odk-selectable min-w-0 flex-1">
             <div className="text-[13px] leading-snug font-medium text-foreground @lg:text-xs">
               {title}
             </div>

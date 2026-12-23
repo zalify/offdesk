@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, expect, test, webkit, type Page } from "@playwright/test";
+import { chromium, expect, test, webkit, type Locator, type Page } from "@playwright/test";
 
 const DIST_DIR = path.resolve(process.cwd(), "packages/app/dist");
 
@@ -1160,6 +1160,66 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
       await context.close();
     });
+  }
+
+  for (const engine of [chromium, webkit]) {
+    for (const screen of [
+      { name: "phone", width: 390, height: 844 },
+      { name: "foldable", width: 768, height: 960 },
+    ]) {
+      test(`Touch selects text only where people read or write it, on ${screen.name} (${engine.name()})`, async () => {
+        const browser = await engine.launch();
+        const context = await browser.newContext({
+          viewport: { width: screen.width, height: screen.height },
+          hasTouch: true,
+          isMobile: true,
+          locale: "zh-CN",
+        });
+        const page = await context.newPage();
+        await setupApiMocks(page);
+        await hideFeedbackHint(page);
+        await setupLongChat(page);
+        await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+        /** `text` or `none`, as the browser resolves it for the element's own text */
+        const selects = (target: Locator) =>
+          target.first().evaluate((el) => {
+            for (let at: Element | null = el; at; at = at.parentElement) {
+              const style = getComputedStyle(at);
+              const value = style.userSelect || style.webkitUserSelect;
+              if (value !== "auto") return value;
+            }
+            return "auto";
+          });
+
+        // Reading and writing: a chat's messages, and what is typed
+        const message = page.locator(".coss-chat-prose p");
+        await expect(message.first()).toBeVisible();
+        expect(await selects(message)).toBe("text");
+        const composer = page.locator("textarea:visible").first();
+        expect(await selects(composer)).toBe("text");
+        await composer.fill("");
+        await composer.tap();
+        await page.keyboard.type("hello");
+        await expect(composer).toHaveValue("hello");
+        await composer.fill("");
+
+        // Rows, and the sheet a long press on one opens
+        if (screen.name === "phone") await page.locator('[data-testid="precision-mobile-menu-btn"]').tap();
+        const row = page.locator('[data-testid^="precision-mobile-thread-"]:visible').first();
+        await expect(row).toBeVisible();
+        await page.waitForTimeout(350);
+        expect(await selects(row.locator("span"))).toBe("none");
+        const box = (await row.boundingBox())!;
+        const at = { clientX: box.x + 80, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
+        await row.dispatchEvent("pointerdown", at);
+        await page.waitForTimeout(600);
+        await row.dispatchEvent("pointerup", at);
+        const sheet = page.getByRole("dialog").filter({ hasText: "取消" });
+        await expect(sheet).toBeVisible();
+        for (const text of await sheet.locator("h2, span, button").all()) expect(await selects(text)).toBe("none");
+        await browser.close();
+      });
+    }
   }
 
   test("Menus use the same font as the page, whatever interface font an old version saved", async ({ browser }) => {

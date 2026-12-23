@@ -2063,7 +2063,7 @@ export function PrecisionChatPane({
           style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
-          <div className="mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
+          <div className="odk-selectable mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
             {hiddenTurnCount > 0 ? (
               <div className="flex justify-center py-1">
                 <Button

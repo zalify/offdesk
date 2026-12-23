@@ -112,8 +112,8 @@ export function CloudWebDesignSystemsView({
       <div className="mx-auto max-w-3xl">
         <EmptyState>
           <EmptyHeader>
-            <EmptyTitle>{isZh ? "未找到该团队空间" : "Space not found"}</EmptyTitle>
-            <EmptyDescription>{isZh ? "请先从左侧空间切换器选择有效空间。" : "Select a valid space from the switcher."}</EmptyDescription>
+            <EmptyTitle>{isZh ? "未找到这个 Space" : "Space not found"}</EmptyTitle>
+            <EmptyDescription>{isZh ? "请先从左侧切换器选择一个 Space。" : "Select a valid space from the switcher."}</EmptyDescription>
           </EmptyHeader>
         </EmptyState>
       </div>

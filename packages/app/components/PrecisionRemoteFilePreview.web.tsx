@@ -674,7 +674,7 @@ export function PrecisionRemoteFilePreview({
       {/* Save error / conflict banner */}
       {saveError ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-danger/25 bg-danger/10 px-3.5 py-1.5 text-xs text-danger">
-          <span className="min-w-0 flex-1 break-words">{saveError}</span>
+          <span className="odk-selectable min-w-0 flex-1 break-words">{saveError}</span>
           {saveConflict ? (
             <div className="inline-flex shrink-0 items-center gap-1.5">
               {conflictSha256 ? (
@@ -777,7 +777,7 @@ export function PrecisionRemoteFilePreview({
             </div>
           ) : downloadResult?.saved ? (
             <>
-              <span className="min-w-0 flex-1 break-all text-foreground-secondary">
+              <span className="odk-selectable min-w-0 flex-1 break-all text-foreground-secondary">
                 {isZh
                   ? `已保存到 ${downloadResult.saved.location}`
                   : `Saved to ${downloadResult.saved.location}`}
@@ -793,7 +793,7 @@ export function PrecisionRemoteFilePreview({
               ) : null}
             </>
           ) : downloadResult?.error ? (
-            <span className="min-w-0 flex-1 break-all text-danger">
+            <span className="odk-selectable min-w-0 flex-1 break-all text-danger">
               {downloadResult.error}
             </span>
           ) : null}
