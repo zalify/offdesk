@@ -274,7 +274,7 @@ export function DocxViewer({ blobUrl, isZh = true, className }: DocxViewerProps)
       )}
       data-testid="docx-preview-viewer"
     >
-      <div className="mx-auto w-full max-w-[780px] rounded-xl border border-border-outline bg-surface px-6 py-7 shadow-xs sm:px-9 sm:py-9">
+      <div className="odk-selectable mx-auto w-full max-w-[780px] rounded-xl border border-border-outline bg-surface px-6 py-7 shadow-xs sm:px-9 sm:py-9">
         {doc.blocks.length === 0 ? (
           <div className="py-8 text-center text-sm text-foreground-muted">
             {isZh ? "文档内容为空" : "This Word document is empty"}

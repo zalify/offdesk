@@ -488,6 +488,39 @@
     outline-offset: 2px;
   }
 
+  /* Touch: a long press opens a row's menu, so it must not also select the text under the
+     finger (or in the sheet that opens there). Text can be selected only where people read
+     or write it: `.odk-selectable` (chat, docs, comments, error details), multi-line text
+     someone wrote, code, and inputs. Never on a button or a row, wherever it is.
+     With a mouse, nothing changes. */
+  @media (pointer: coarse) {
+    body {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    :where(.odk-selectable, .whitespace-pre-wrap, pre, code) {
+      -webkit-user-select: text;
+      user-select: text;
+      -webkit-touch-callout: default;
+    }
+
+    :where(button, [role="button"]),
+    :where(button, [role="button"]) :where(*) {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    /* Last: Safari can't type into a field that can't be selected */
+    :where(input, textarea, [contenteditable]:not([contenteditable="false"])) {
+      -webkit-user-select: text;
+      user-select: text;
+      -webkit-touch-callout: default;
+    }
+  }
+
   ::selection {
     background: rgb(var(--color-brand-rgb) / 0.22);
     color: rgb(var(--color-fg-0));

@@ -443,7 +443,7 @@ function RecapBlock({
 }) {
   return (
     <div
-      className="flex flex-col gap-1.5"
+      className="odk-selectable flex flex-col gap-1.5"
       data-testid="precision-chat-recap-block"
     >
       {showLabel ? (
