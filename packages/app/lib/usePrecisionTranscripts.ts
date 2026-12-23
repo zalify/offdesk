@@ -51,6 +51,88 @@ import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
 const OPTIMISTIC_TURN_TTL_MS = 90_000;
+const TRANSCRIPT_CACHE_STORAGE_KEY = "odk:transcript-tail-cache:v1";
+const TRANSCRIPT_CACHE_MAX_THREADS = 6;
+const TRANSCRIPT_CACHE_TAIL_MESSAGES = 24;
+const TRANSCRIPT_CACHE_MAX_CHARS = 180_000;
+
+/**
+ * First-paint transcript page size: ~8-14 KiB JSON, small enough to qualify for
+ * the encrypted Noise tunnel's `is_small()` (<= 16 KiB) priority lane so opening
+ * a chat never stalls behind a concurrent bulk transfer.
+ */
+export const FAST_INITIAL_TRANSCRIPT_LIMIT = 24;
+/** Full history window backfilled silently in the background right after first paint. */
+export const FULL_TRANSCRIPT_LIMIT = 200;
+
+export function resolveInitialTranscriptLimit(hasFullHistory: boolean): number {
+  return hasFullHistory ? FULL_TRANSCRIPT_LIMIT : FAST_INITIAL_TRANSCRIPT_LIMIT;
+}
+
+interface StoredTranscriptTailEntry {
+  updatedAt: number;
+  messages: TerminalTranscriptMessage[];
+}
+
+export function readCachedTranscriptTails(
+  storage?: Pick<Storage, "getItem"> | null,
+): Record<string, TerminalTranscriptMessage[]> {
+  const store =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!store) return {};
+  try {
+    const raw = store.getItem(TRANSCRIPT_CACHE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, StoredTranscriptTailEntry>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, TerminalTranscriptMessage[]> = {};
+    for (const [tid, entry] of Object.entries(parsed)) {
+      if (entry && Array.isArray(entry.messages) && entry.messages.length > 0) {
+        out[tid] = entry.messages.slice(-TRANSCRIPT_CACHE_TAIL_MESSAGES);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeCachedTranscriptTail(
+  threadId: string,
+  messages: readonly TerminalTranscriptMessage[],
+  storage?: Pick<Storage, "getItem" | "setItem"> | null,
+): void {
+  const store =
+    storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
+  if (!store || !threadId) return;
+  const real = messages
+    .filter((m) => !m.id.startsWith("optimistic-"))
+    .slice(-TRANSCRIPT_CACHE_TAIL_MESSAGES);
+  if (real.length === 0) return;
+  try {
+    const raw = store.getItem(TRANSCRIPT_CACHE_STORAGE_KEY);
+    const current: Record<string, StoredTranscriptTailEntry> = raw
+      ? (JSON.parse(raw) as Record<string, StoredTranscriptTailEntry>)
+      : {};
+    current[threadId] = { updatedAt: Date.now(), messages: real };
+    // Keep only the most recent N threads and stay comfortably under quota
+    const entries = Object.entries(current)
+      .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
+      .slice(0, TRANSCRIPT_CACHE_MAX_THREADS);
+    let trimmed = Object.fromEntries(entries);
+    let serialized = JSON.stringify(trimmed);
+    while (serialized.length > TRANSCRIPT_CACHE_MAX_CHARS && entries.length > 1) {
+      entries.pop();
+      trimmed = Object.fromEntries(entries);
+      serialized = JSON.stringify(trimmed);
+    }
+    if (serialized.length <= TRANSCRIPT_CACHE_MAX_CHARS) {
+      store.setItem(TRANSCRIPT_CACHE_STORAGE_KEY, serialized);
+    }
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+}
 
 interface StoredOptimisticTurn {
   id: string;
@@ -526,17 +608,19 @@ export function usePrecisionTranscripts({
   const [transcriptsByThread, setTranscriptsByThread] = useState<
     Record<string, TerminalTranscriptMessage[]>
   >(() => {
+    const cached = readCachedTranscriptTails();
     const stored = readStoredOptimisticTurns();
-    const initial: Record<string, TerminalTranscriptMessage[]> = {};
+    const initial: Record<string, TerminalTranscriptMessage[]> = { ...cached };
     for (const [tid, item] of Object.entries(stored)) {
-      initial[tid] = [
-        {
-          id: item.id,
-          role: "user",
-          text: item.text,
-          at_ms: item.at_ms,
-        },
-      ];
+      const optimisticMsg: TerminalTranscriptMessage = {
+        id: item.id,
+        role: "user",
+        text: item.text,
+        at_ms: item.at_ms,
+      };
+      initial[tid] = initial[tid]
+        ? mergeTranscriptMessages(initial[tid], [optimisticMsg], 1200)
+        : [optimisticMsg];
     }
     return initial;
   });
@@ -627,6 +711,8 @@ export function usePrecisionTranscripts({
   hubSnapshotRef.current = hubSnapshot;
   /** Threads whose initial full tail history (`after: undefined`) has been fetched via HTTP. */
   const fullHistoryFetchedRef = useRef<Set<string>>(new Set());
+  /** Threads whose background 200-message backfill is already running or completed. */
+  const deepHistoryBackfilledRef = useRef<Set<string>>(new Set());
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
   const wsLiveThreadsRef = useRef<Set<string>>(new Set());
 
@@ -684,6 +770,7 @@ export function usePrecisionTranscripts({
             return next;
           });
         }
+        writeCachedTranscriptTail(terminalId, merged);
         return { ...prev, [terminalId]: merged };
       });
     },
@@ -702,10 +789,16 @@ export function usePrecisionTranscripts({
       const after = needsFullHistory
         ? undefined
         : transcriptTailRef.current[thread.id];
+      // Two-phase initial paint: fetch a compact 24-message tail first (~8-14 KiB,
+      // fits inside the encrypted Noise tunnel's <= 16 KiB `is_small()` fast lane)
+      // so the chat renders immediately, then backfill the full 200-message history
+      // silently in the background.
+      const fetchLimit = needsFullHistory
+        ? resolveInitialTranscriptLimit(deepHistoryBackfilledRef.current.has(thread.id))
+        : FULL_TRANSCRIPT_LIMIT;
       if (opts?.initial) {
         setTranscriptLoadingId(thread.id);
       }
-      let fetchedOk = false;
       try {
         // Prefer Hub's unified single-call SessionView projection (messages +
         // active run / user questions + prompt queue + authoritative activity).
@@ -716,7 +809,7 @@ export function usePrecisionTranscripts({
           thread.id,
           {
             after,
-            limit: 200,
+            limit: fetchLimit,
             signal: opts?.signal,
           },
         );
@@ -724,10 +817,9 @@ export function usePrecisionTranscripts({
           sessionView ??
           (await getTerminalTranscript(targetMachineId, thread.id, {
             after,
-            limit: 200,
+            limit: fetchLimit,
             signal: opts?.signal,
           }));
-        fetchedOk = true;
         if (needsFullHistory) {
           fullHistoryFetchedRef.current.add(thread.id);
         }
@@ -790,8 +882,42 @@ export function usePrecisionTranscripts({
                 return next;
               });
             }
+            writeCachedTranscriptTail(thread.id, merged);
             return { ...prev, [thread.id]: merged };
           });
+        }
+
+        // Silent Phase-2 backfill: when fast first-paint returned a full 24-message
+        // window, pull the remaining older history (up to 200 messages) in the
+        // background without blocking paint or showing a spinner.
+        if (
+          needsFullHistory &&
+          fetchLimit < FULL_TRANSCRIPT_LIMIT &&
+          !deepHistoryBackfilledRef.current.has(thread.id)
+        ) {
+          deepHistoryBackfilledRef.current.add(thread.id);
+          if (res.messages.length >= fetchLimit) {
+            void getTerminalTranscript(targetMachineId, thread.id, {
+              limit: FULL_TRANSCRIPT_LIMIT,
+            })
+              .then((fullRes) => {
+                if (!fullRes?.messages?.length) return;
+                setTranscriptsByThread((prev) => {
+                  const merged = mergeTranscriptMessages(
+                    prev[thread.id] ?? [],
+                    fullRes.messages,
+                    1200,
+                  );
+                  if (merged === prev[thread.id]) return prev;
+                  writeCachedTranscriptTail(thread.id, merged);
+                  return { ...prev, [thread.id]: merged };
+                });
+              })
+              .catch(() => {
+                // Allow retry next time if background backfill failed transiently
+                deepHistoryBackfilledRef.current.delete(thread.id);
+              });
+          }
         }
 
         if (sessionView) {
@@ -911,7 +1037,7 @@ export function usePrecisionTranscripts({
         // Terminal may not have a JSONL agent transcript yet, or Hub/Relay
         // transport is still reconnecting right after an OTA reload.
       } finally {
-        if (opts?.initial && fetchedOk) {
+        if (opts?.initial) {
           setTranscriptLoadingId((cur) => (cur === thread.id ? null : cur));
         }
       }
@@ -1012,7 +1138,8 @@ export function usePrecisionTranscripts({
       refetchOnReconnect: true,
       refetchInterval: transcriptRefetchInterval,
       refetchIntervalInBackground: false,
-      retry: false,
+      retry: 2,
+      retryDelay: 600,
       queryFn: async ({ signal }) => {
         const current = activeThreadRef.current;
         if (!current || current.id !== queryThreadId) return null;
@@ -1931,6 +2058,7 @@ export function usePrecisionTranscripts({
     });
     delete transcriptTailRef.current[threadId];
     fullHistoryFetchedRef.current.delete(threadId);
+    deepHistoryBackfilledRef.current.delete(threadId);
     transcriptLoadedRef.current.delete(threadId);
     odkQueryClient.removeQueries({
       predicate: (q) =>

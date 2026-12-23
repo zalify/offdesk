@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { ApiError } from "@/lib/api";
 import {
+  FAST_INITIAL_TRANSCRIPT_LIMIT,
+  FULL_TRANSCRIPT_LIMIT,
   classifySteerError,
   computeThreadAgentActivity,
   formatRecallErrorMessage,
   formatSendErrorMessage,
+  readCachedTranscriptTails,
+  resolveInitialTranscriptLimit,
   shouldAutoDrainPromptQueue,
+  writeCachedTranscriptTail,
 } from "./usePrecisionTranscripts";
 
 const NOW = 1_700_000_000_000;
@@ -62,6 +67,33 @@ describe("computeThreadAgentActivity", () => {
       "Computer is offline — message not sent. Retry once it reconnects.",
     );
     expect(activity.canRetrySend).toBe(true);
+  });
+
+  it("uses fast <=16KiB first-paint transcript limit before deep history backfill and caches recent tails safely", () => {
+    expect(resolveInitialTranscriptLimit(false)).toBe(FAST_INITIAL_TRANSCRIPT_LIMIT);
+    expect(resolveInitialTranscriptLimit(true)).toBe(FULL_TRANSCRIPT_LIMIT);
+
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+    };
+    writeCachedTranscriptTail(
+      "term-1",
+      [
+        { id: "10:0", role: "user", text: "hi", at_ms: 1000 },
+        { id: "optimistic-1", role: "user", text: "unconfirmed", at_ms: 1001 },
+        { id: "20:0", role: "agent", text: "hello!", at_ms: 1002 },
+      ],
+      fakeStorage,
+    );
+    const cached = readCachedTranscriptTails(fakeStorage);
+    expect(cached["term-1"]).toEqual([
+      { id: "10:0", role: "user", text: "hi", at_ms: 1000 },
+      { id: "20:0", role: "agent", text: "hello!", at_ms: 1002 },
+    ]);
   });
 
   it("immediately exits busy and surfaces Retry when the 15s unconfirmed-send watchdog fires", () => {
