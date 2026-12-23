@@ -20,12 +20,6 @@ export const SYSTEM_TERMINAL_FONTS = [
   "Maple Mono NF CN", "Noto Sans Mono CJK SC", "Menlo", "Monaco", "Cascadia Code", "Consolas",
   "Hack", "Inconsolata", "Ubuntu Mono", "Noto Sans Mono", "Courier New",
 ];
-// Interface fonts: Geist and Geist Mono ship with the app; the rest are offered
-// only where installed. "System UI" is the platform's own and always there.
-export const BUNDLED_UI_FONTS = ["Geist Mono", "Geist", "System UI"];
-export const SYSTEM_UI_FONTS = [
-  "Inter", "Roboto", "Segoe UI", "Helvetica Neue", "Arial", "SF Pro", "Noto Sans", "Open Sans", "Lato", "Source Sans Pro",
-];
 
 type Measure = (font: string) => number;
 const SAMPLE = "mmmmmmmmmmlli1WQ@#0O中";
@@ -58,9 +52,4 @@ const installed = (font: string) => {
 /** The terminal fonts to offer here: the bundled ones, then those installed. */
 export function availableTerminalFonts(): string[] {
   return [...BUNDLED_TERMINAL_FONTS, ...SYSTEM_TERMINAL_FONTS.filter(installed)];
-}
-
-/** The interface fonts to offer here, the same way. */
-export function availableUiFonts(): string[] {
-  return [...BUNDLED_UI_FONTS, ...SYSTEM_UI_FONTS.filter(installed)];
 }
