@@ -35,6 +35,8 @@ no API changed-file limit. Missing revisions fail CI; unknown events run all
 checks. `CI Result` always runs and rejects missing, cancelled or failed
 applicable checks. Existing platform check names are retained.
 
-Local routing tests: `node --test scripts/ci/changed-scope.test.mjs` from the
-repository root. Browser verification still follows the container commands in
+All jobs and when they run: [docs/ci.md](../docs/ci.md).
+
+Local routing tests: `node --test scripts/ci/*.test.mjs` from the repository
+root. Browser verification still follows the container commands in
 AGENTS.md; this routing change does not switch E2E to a host browser.

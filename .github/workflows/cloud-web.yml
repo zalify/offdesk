@@ -15,9 +15,12 @@ on:
       - ".github/workflows/cloud-web.yml"
   workflow_dispatch:
 
+# Runs publish the bundle one after another in push order. None is cancelled:
+# that would mark its commit with a red X. See docs/ci.md.
 concurrency:
   group: cloud-web-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: write
@@ -25,6 +28,7 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
 

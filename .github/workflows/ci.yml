@@ -5,8 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a pull request cancels its older run. On main every commit has
+# its own group and runs to the end: a cancelled run marks its commit with a
+# red X although nothing failed. See docs/ci.md.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -19,6 +22,7 @@ jobs:
   changes:
     name: Change Scope
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
       android: ${{ steps.scope.outputs.android }}
@@ -28,7 +32,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Test CI routing, the release lines and the binaries manifest
-        run: node --test scripts/ci/changed-scope.test.mjs scripts/release-line.test.mjs scripts/release-binaries/manifest.test.mjs
+        run: node --test scripts/ci/changed-scope.test.mjs scripts/ci/ci-result.test.mjs scripts/release-line.test.mjs scripts/release-binaries/manifest.test.mjs
       - name: Classify changed paths
         id: scope
         run: node scripts/ci/changed-scope.mjs
@@ -38,6 +42,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -60,6 +65,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: Rust Check
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
 
@@ -179,6 +185,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: Native Encryption Check
     runs-on: macos-26
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -209,6 +216,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: Frontend Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
 
@@ -235,6 +243,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: E2E Rust Binaries
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
@@ -270,6 +279,7 @@ jobs:
     if: needs.changes.outputs.runtime == 'true'
     name: E2E (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -306,6 +316,7 @@ jobs:
     if: needs.changes.outputs.android == 'true'
     name: Android Updater Check
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -378,26 +389,10 @@ jobs:
     if: always()
     needs: [changes, site-check, rust-check, windows-check, native-check, frontend-build, e2e-binaries, e2e, android-check]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v6
       - name: Require every applicable check to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          node <<'NODE'
-          const jobs = JSON.parse(process.env.RESULTS);
-          if (jobs.changes.result !== 'success') throw new Error('Change detection failed');
-          for (const key of ['site', 'runtime', 'android']) {
-            if (!['true', 'false'].includes(jobs.changes.outputs[key])) throw new Error(`Invalid ${key} scope`);
-          }
-          const expected = {
-            'site-check': jobs.changes.outputs.site === 'true',
-            ...Object.fromEntries(['rust-check', 'windows-check', 'native-check', 'frontend-build', 'e2e-binaries', 'e2e']
-              .map(name => [name, jobs.changes.outputs.runtime === 'true'])),
-            'android-check': jobs.changes.outputs.android === 'true',
-          };
-          for (const [name, required] of Object.entries(expected)) {
-            const wanted = required ? 'success' : 'skipped';
-            if (jobs[name].result !== wanted) throw new Error(`${name}: ${jobs[name].result}, expected ${wanted}`);
-          }
-          console.log('All applicable checks passed.');
-          NODE
+        run: node scripts/ci/ci-result.mjs

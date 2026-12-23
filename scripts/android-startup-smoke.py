@@ -60,13 +60,10 @@ def dismiss_foreign_anr(root):
               if (m := re.fullmatch(r"(.+) (?:isn't|is not) responding", n.get("text", "")))]
     if not titles or any("offdesk" in t.casefold() for t in titles):
         return False
-    action = next(
-        (n for n in root.iter("node") if n.get("text", "").casefold() == "close app"),
-        None,
-    ) or next(
-        (n for n in root.iter("node") if n.get("text", "").casefold() == "wait"),
-        None,
-    )
+    # Not `next(...) or next(...)`: an Element without children is falsy, so
+    # that always fell through to Wait and the dialog came straight back.
+    buttons = {n.get("text", "").casefold(): n for n in root.iter("node")}
+    action = buttons.get("close app", buttons.get("wait"))
     if action is None:
         return False
     print(f"Dismissing a system dialog: {titles[0]} isn't responding ({action.get('text')})", flush=True)
@@ -158,7 +155,7 @@ def check_webview_input():
             continue  # Retry only an action interrupted by a known prompt.
         assert any(n.get("text") == "http://example.invalid" for n in root.iter("node")), "WebView input is unresponsive"
         return
-    raise AssertionError("Update prompts repeatedly interrupted WebView input")
+    raise AssertionError("Update prompts or system dialogs repeatedly interrupted WebView input")
 
 
 def cpu_times():
@@ -192,6 +189,10 @@ def system_settled():
         return False
     if adb("shell", "pidof", "dex2oat64", "dex2oat32", "dex2oat", timeout=5, check=False).strip():
         return False
+    return home_resumed()
+
+
+def home_resumed():
     home = adb("shell", "cmd", "package", "resolve-activity", "--brief",
                "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME",
                timeout=10, check=False).strip().splitlines()
@@ -201,6 +202,22 @@ def system_settled():
     resumed = [line for line in adb("shell", "dumpsys", "activity", "activities", timeout=15, check=False).splitlines()
                if "ResumedActivity" in line]
     return any(home_package in line for line in resumed)
+
+
+def go_home():
+    # The key press returns before the launcher starts. Starting the App right
+    # away can overtake it, and the launcher then covers the App for good.
+    adb("shell", "input", "keyevent", "3")
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            if home_resumed():
+                return
+            dismiss_foreign_anr(hierarchy())
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(1)
+    raise AssertionError("The launcher did not come to the front within 60 seconds (an emulator problem, not the App)")
 
 
 def wait_for_settled_system():
@@ -247,7 +264,7 @@ try:
     adb("shell", "input", "keyevent", "82")
     adb("shell", "am", "start", "-W", "-n", "dev.offdesk.desktop/.MainActivity")
     check_webview_input()
-    adb("shell", "input", "keyevent", "3")
+    go_home()
     adb("shell", "am", "start", "-W", "-n", "dev.offdesk.desktop/.MainActivity")
     # Cross both the JavaScript and native automatic-update timers.
     time.sleep(10)
