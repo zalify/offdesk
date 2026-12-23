@@ -3,6 +3,7 @@ import {
   Activity,
   Briefcase,
   Building2,
+  ChevronDown,
   ChevronRight,
   Cloud,
   Crown,
@@ -54,7 +55,10 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import type { AgentWorkspaceTab } from "./PrecisionAgentWorkspace.web";
-import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import {
+  resolveThreadDotVariant,
+  type PrecisionAgentMember,
+} from "./PrecisionDesktopShell.web";
 import { PrecisionTeamOpsDashboard } from "./PrecisionTeamOpsDashboard.web";
 
 export const PIXEL_OFFICE_ALL_SPACE_ID = "__all__";
@@ -302,6 +306,12 @@ export interface PrecisionPixelOfficeProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   /** Controlled selected agent ID (kept in sync with Desktop/Foldable shell). */
   selectedAgentId?: string | null;
+  /** Currently active thread ID (highlighted inside the compact mobile Agent session tree). */
+  activeThreadId?: string | null;
+  /** Start a new session for the given Agent directly from the mobile session tree. */
+  onStartAgentThread?: (
+    agent: PrecisionAgentMember,
+  ) => Promise<LocalAgentTaskRecord | null | void> | void;
   /** Optional initial sub-tab when rendering the embedded workspace. */
   workspaceInitialTab?: AgentWorkspaceTab;
   /** When provided, the right Master-Detail column renders the selected Agent's live Chat directly instead of the topic-card overview. */
@@ -354,6 +364,8 @@ export function PrecisionPixelOffice({
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
   selectedAgentId: controlledAgentId,
+  activeThreadId = null,
+  onStartAgentThread,
   workspaceInitialTab = "sessions",
   renderDirectChat,
   renderAgentWorkspace,
@@ -400,6 +412,9 @@ export function PrecisionPixelOffice({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] =
     useState<AgentRosterStatusFilter>("all");
+  const [expandedAgentIds, setExpandedAgentIds] = useState<
+    Record<string, boolean>
+  >({});
   const [viewMode, setViewMode] = useState<"agents" | "ops">("agents");
   const [internalSelectedAgentId, setInternalSelectedAgentId] = useState<
     string | null
@@ -1081,9 +1096,26 @@ export function PrecisionPixelOffice({
                       ) ?? "")
                     : "";
 
+                const agentThreads = meta?.threads ?? [];
+                const hasTreeSessions = compact && agentThreads.length > 1;
+                const defaultTreeExpanded =
+                  hasTreeSessions &&
+                  (agent.id === selectedAgent?.id ||
+                    Boolean(
+                      activeThreadId &&
+                        agentThreads.some((t) => t.id === activeThreadId),
+                    ));
+                const isTreeExpanded =
+                  hasTreeSessions &&
+                  (expandedAgentIds[agent.id] ?? defaultTreeExpanded);
+
                 return (
-                  <UnstyledAction
+                  <div
                     key={agent.id}
+                    className="flex flex-col"
+                    data-testid={`pixel-office-roster-group-${agent.id}`}
+                  >
+                  <UnstyledAction
                     role="listitem"
                     onClick={() => handleSelectRow(agent)}
                     data-testid={`pixel-office-roster-${agent.id}`}
@@ -1206,18 +1238,130 @@ export function PrecisionPixelOffice({
                             </span>
                           </>
                         ) : null}
-                        <span className="shrink-0">
-                          {isZh
-                            ? `${meta?.totalSessions ?? 0} 对话`
-                            : `${meta?.totalSessions ?? 0} ${
-                                (meta?.totalSessions ?? 0) === 1
-                                  ? "chat"
-                                  : "chats"
-                              }`}
-                        </span>
+                        {hasTreeSessions ? (
+                          <UnstyledAction
+                            data-testid={`pixel-office-tree-toggle-${agent.id}`}
+                            aria-expanded={isTreeExpanded}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedAgentIds((prev) => ({
+                                ...prev,
+                                [agent.id]: !(
+                                  prev[agent.id] ?? defaultTreeExpanded
+                                ),
+                              }));
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-outline/70 bg-background-secondary/80 px-1.5 py-0.5 text-[11px] font-medium text-foreground-secondary transition-colors hover:text-foreground"
+                          >
+                            {isTreeExpanded ? (
+                              <ChevronDown size={11} strokeWidth={2} />
+                            ) : (
+                              <ChevronRight size={11} strokeWidth={2} />
+                            )}
+                            <span>
+                              {isZh
+                                ? `${agentThreads.length} 会话`
+                                : `${agentThreads.length} chats`}
+                            </span>
+                          </UnstyledAction>
+                        ) : (
+                          <span className="shrink-0">
+                            {isZh
+                              ? `${meta?.totalSessions ?? 0} 对话`
+                              : `${meta?.totalSessions ?? 0} ${
+                                  (meta?.totalSessions ?? 0) === 1
+                                    ? "chat"
+                                    : "chats"
+                                }`}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </UnstyledAction>
+
+                  {isTreeExpanded ? (
+                    <div
+                      data-testid={`pixel-office-tree-${agent.id}`}
+                      className="mb-2 ml-8 mr-3 flex flex-col gap-0.5 border-l border-border-outline/80 pl-2.5 pt-0.5"
+                    >
+                      {agentThreads.map((rec, idx) => {
+                        const isPrimary =
+                          rec.id === agent.terminalId || idx === 0;
+                        const isRecActive = activeThreadId === rec.id;
+                        const rawTitle = cleanConversationTitle(rec.title, "");
+                        const label =
+                          rawTitle &&
+                          !rawTitle.startsWith("~/") &&
+                          !rawTitle.startsWith("/")
+                            ? rawTitle
+                            : isPrimary
+                              ? isZh
+                                ? `${agent.name} 主会话`
+                                : `${agent.name} Main`
+                              : isZh
+                                ? `会话 ${idx + 1}`
+                                : `Chat ${idx + 1}`;
+                        const recAge =
+                          rec.updatedAt > 0
+                            ? formatThreadActivityAge(rec.updatedAt, nowMs, isZh)
+                            : "";
+                        return (
+                          <UnstyledAction
+                            key={rec.id}
+                            data-testid={`pixel-office-tree-thread-${rec.id}`}
+                            onClick={() => {
+                              onSelectAgent?.(agent);
+                              if (onOpenThread) {
+                                onOpenThread(rec);
+                              } else {
+                                onOpenAgentChat(agent);
+                              }
+                            }}
+                            className={cn(
+                              "flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
+                              isRecActive
+                                ? "bg-brand/10 font-medium text-brand"
+                                : "text-foreground-secondary hover:bg-background-secondary/80 hover:text-foreground",
+                            )}
+                          >
+                            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <StatusDot
+                                tone={resolveThreadDotVariant(rec.status)}
+                                size="sm"
+                                className="shrink-0"
+                              />
+                              <span className="min-w-0 flex-1 truncate">
+                                {label}
+                              </span>
+                              {isPrimary ? (
+                                <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] font-medium text-foreground-muted">
+                                  {isZh ? "主会话" : "Main"}
+                                </span>
+                              ) : null}
+                            </span>
+                            {recAge ? (
+                              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
+                                {recAge}
+                              </span>
+                            ) : null}
+                          </UnstyledAction>
+                        );
+                      })}
+                      {onStartAgentThread ? (
+                        <UnstyledAction
+                          data-testid={`pixel-office-tree-new-${agent.id}`}
+                          onClick={() => {
+                            void onStartAgentThread(agent);
+                          }}
+                          className="flex min-h-[34px] w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-left text-xs font-medium text-foreground-muted transition-colors hover:bg-background-secondary/80 hover:text-foreground"
+                        >
+                          <Plus size={12} strokeWidth={2} />
+                          <span>{isZh ? "新建会话" : "New chat"}</span>
+                        </UnstyledAction>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  </div>
                 );
               })}
             </div>
