@@ -2074,7 +2074,7 @@ export function PrecisionDocsCanvasWorkspace({
                 className="gap-1.5 px-2.5 text-xs"
               >
                 <Table2 size={12.5} strokeWidth={1.85} />
-                <span>{isZh ? "表格" : "Tables"}</span>
+                <span>{isZh ? "多维表" : "Databases"}</span>
                 {dbState.databases.length > 0 ? (
                   <span className="font-mono text-[11px] opacity-65">
                     {dbState.databases.length}
@@ -2089,7 +2089,7 @@ export function PrecisionDocsCanvasWorkspace({
               className="gap-1.5 px-2.5 text-xs"
             >
               <Sparkles size={12.5} strokeWidth={1.85} />
-              <span>{isZh ? "创意工坊" : "Open Artifacts"}</span>
+              <span>{isZh ? "PPT 与画布" : "Studio"}</span>
             </SegmentedControlItem>
           </SegmentedControl>
         </div>

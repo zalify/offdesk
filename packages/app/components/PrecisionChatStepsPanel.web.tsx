@@ -19,8 +19,8 @@ import {
 } from "@/lib/chatArtifacts";
 import { hydrateDraft } from "@/lib/usePrecisionHubState";
 import {
+  CREATABLE_OPEN_ARTIFACT_TYPES,
   getOpenArtifactTypeMeta,
-  OPEN_ARTIFACT_TYPES,
   type OpenArtifactType,
 } from "@/lib/openArtifactsApi";
 import type { TerminalPlanStep } from "@/lib/terminalTranscriptApi";
@@ -106,7 +106,7 @@ function artifactSubtitle(item: ChatArtifactItem, isZh: boolean): string {
     return isZh ? meta.labelZh : meta.labelEn;
   }
   if (item.kind === "database") {
-    return isZh ? "数据表" : "Table";
+    return isZh ? "多维表" : "Database";
   }
   const shortId = item.id.slice(0, 8);
   return item.isInteractive
@@ -198,27 +198,26 @@ function ArtifactsBlock({
                 {onCreateDoc ? (
                   <MenuItem onClick={onCreateDoc}>
                     <FileText size={13} className="text-brand" />
-                    <span>{isZh ? "Markdown 文档" : "Markdown Doc"}</span>
+                    <span>{isZh ? "文档" : "Doc"}</span>
                   </MenuItem>
                 ) : null}
                 {onCreateDatabase ? (
                   <MenuItem onClick={onCreateDatabase}>
                     <Table2 size={13} className="text-brand" />
-                    <span>{isZh ? "结构化数据表" : "Structured Table"}</span>
+                    <span>{isZh ? "多维表" : "Database"}</span>
                   </MenuItem>
                 ) : null}
                 {onCreateOpenArtifact && (onCreateDoc || onCreateDatabase) ? (
                   <MenuSeparator />
                 ) : null}
                 {onCreateOpenArtifact
-                  ? OPEN_ARTIFACT_TYPES.filter(
+                  ? CREATABLE_OPEN_ARTIFACT_TYPES.filter(
                       (t) =>
                         t.id === "slides" ||
                         t.id === "sheets" ||
                         t.id === "whiteboard" ||
                         t.id === "design" ||
                         t.id === "data" ||
-                        t.id === "docs" ||
                         t.id === "page",
                     ).map((meta) => (
                       <MenuItem
@@ -266,7 +265,7 @@ function ArtifactsBlock({
                   onClick={() => setKindFilter("open-artifact")}
                   className="h-6 px-2 text-[11px]"
                 >
-                  {isZh ? `画布/PPT ${kindCounts.oa}` : `Interactive ${kindCounts.oa}`}
+                  {isZh ? `PPT/画布 ${kindCounts.oa}` : `Studio ${kindCounts.oa}`}
                 </Button>
               ) : null}
               {kindCounts.draft > 0 ? (
@@ -286,7 +285,7 @@ function ArtifactsBlock({
                   onClick={() => setKindFilter("database")}
                   className="h-6 px-2 text-[11px]"
                 >
-                  {isZh ? `数据表 ${kindCounts.db}` : `Tables ${kindCounts.db}`}
+                  {isZh ? `多维表 ${kindCounts.db}` : `Databases ${kindCounts.db}`}
                 </Button>
               ) : null}
             </div>

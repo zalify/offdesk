@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
 import {
+  CREATABLE_OPEN_ARTIFACT_TYPES,
   createOpenArtifact,
   deleteOpenArtifact,
   getOpenArtifactTypeMeta,
@@ -68,6 +69,15 @@ export function OpenArtifactsPane({
   useEffect(() => {
     void load();
   }, [load, refreshNonce]);
+
+  const hasLegacyRichDocs = useMemo(
+    () => artifacts.some((a) => a.artifact_type === "docs"),
+    [artifacts],
+  );
+  const filterTypes = useMemo(
+    () => (hasLegacyRichDocs ? OPEN_ARTIFACT_TYPES : CREATABLE_OPEN_ARTIFACT_TYPES),
+    [hasLegacyRichDocs],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -162,7 +172,7 @@ export function OpenArtifactsPane({
             >
               {isZh ? "全部" : "All"}
             </Button>
-            {OPEN_ARTIFACT_TYPES.map((t) => (
+            {filterTypes.map((t) => (
               <Button
                 key={t.id}
                 variant={typeFilter === t.id ? "secondary" : "ghost"}
@@ -183,7 +193,7 @@ export function OpenArtifactsPane({
           data-testid="new-open-artifact-btn"
         >
           <Plus size={14} />
-          <span>{isZh ? "新建 Open Artifact" : "New Open Artifact"}</span>
+          <span>{isZh ? "新建画布 / PPT" : "New Studio Artifact"}</span>
         </Button>
       </div>
 
@@ -202,17 +212,17 @@ export function OpenArtifactsPane({
             <div>
               <div className="text-sm font-semibold text-foreground">
                 {isZh
-                  ? "在这里创建或编辑 PPT、UI 设计、白板、电子表格、看板与动态视频"
-                  : "Create & edit slides, UI designs, whiteboards, sheets, dashboards & motion"}
+                  ? "在这里创建或编辑 PPT 演示、电子表格、无限白板、UI 设计稿与数据看板"
+                  : "Create & edit slides, spreadsheets, whiteboards, UI designs & dashboards"}
               </div>
               <div className="mt-1 text-xs text-foreground-muted">
                 {isZh
-                  ? "所有编辑器已原生内置，支持实时编辑、批注并一键发给 Agent 继续迭代。"
-                  : "All 9 Open Artifacts editors run natively inside Offdesk — edit, comment, and send straight back to your agent."}
+                  ? "所有交互式画布已原生内置，支持实时编辑、批注并一键发给 Agent 继续迭代。"
+                  : "Interactive canvases run natively inside Offdesk — edit, comment, and send straight back to your agent."}
               </div>
             </div>
             <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3">
-              {OPEN_ARTIFACT_TYPES.map((t) => (
+              {CREATABLE_OPEN_ARTIFACT_TYPES.map((t) => (
                 <Button
                   key={t.id}
                   variant="outline"
@@ -292,12 +302,12 @@ export function OpenArtifactsPane({
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogHeader>
           <DialogTitle>
-            {isZh ? "新建 Open Artifact" : "New Open Artifact"}
+            {isZh ? "新建画布 / PPT" : "New Studio Artifact"}
           </DialogTitle>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-4">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {OPEN_ARTIFACT_TYPES.map((t) => {
+            {CREATABLE_OPEN_ARTIFACT_TYPES.map((t) => {
               const active = newType === t.id;
               return (
                 <Button

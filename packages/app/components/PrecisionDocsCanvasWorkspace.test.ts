@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { hydrateHubPrefs } from "@/lib/hubPrefs";
 import { I18nProvider } from "@/lib/i18n";
 import { mergeSummaryDraftsWithHydrated } from "@/lib/usePrecisionHubState";
+import { CREATABLE_OPEN_ARTIFACT_TYPES, OPEN_ARTIFACT_TYPES } from "@/lib/openArtifactsApi";
 import { DatabaseList } from "./draftdb/DatabaseList.web";
 import { QuickComposer } from "./drafts/QuickComposer.web";
 import {
@@ -69,6 +70,11 @@ describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
     expect(html).toContain('data-testid="artifacts-mode-notes"');
     expect(html).toContain("闪念");
     expect(html).toContain('data-testid="artifacts-mode-docs"');
+    expect(html).toContain("多维表");
+    expect(html).toContain("PPT 与画布");
+    expect(html).not.toContain("Open Artifacts");
+    expect(CREATABLE_OPEN_ARTIFACT_TYPES.some((t) => t.id === "docs")).toBe(false);
+    expect(OPEN_ARTIFACT_TYPES.some((t) => t.id === "docs")).toBe(true);
   });
 
   it("splits 闪念 and 文档 counts cleanly with zero overlap", () => {

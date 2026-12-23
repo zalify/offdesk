@@ -24,7 +24,7 @@ export const OPEN_ARTIFACT_TYPES: readonly OpenArtifactTypeMeta[] = [
   {
     id: "slides",
     labelEn: "Slides",
-    labelZh: "演示文稿",
+    labelZh: "PPT 演示",
     descEn: "Editable presentation deck with speaker notes & PPTX/PDF export",
     descZh: "可编辑演示文稿，支持演讲备注与 PPTX/PDF 导出",
   },
@@ -44,10 +44,10 @@ export const OPEN_ARTIFACT_TYPES: readonly OpenArtifactTypeMeta[] = [
   },
   {
     id: "sheets",
-    labelEn: "Sheets",
+    labelEn: "Spreadsheet",
     labelZh: "电子表格",
-    descEn: "WASM spreadsheet with full Excel formula engine & charts",
-    descZh: "内置 WASM 公式引擎与图表的电子表格",
+    descEn: "Excel-style formula spreadsheet with WASM engine & charts",
+    descZh: "类 Excel 公式引擎与图表的电子表格",
   },
   {
     id: "data",
@@ -85,6 +85,15 @@ export const OPEN_ARTIFACT_TYPES: readonly OpenArtifactTypeMeta[] = [
     descZh: "独立交互式 HTML/CSS/JS 微应用",
   },
 ] as const;
+
+/**
+ * Interactive Studio types offered in "Create" menus.
+ * Excludes `"docs"` so users have a single canonical Document type (native Markdown Docs
+ * with CLI, version history, public sharing, Cloud sync, and PDF/Word export); existing
+ * `"docs"` artifacts still open and render normally via `OPEN_ARTIFACT_TYPES`.
+ */
+export const CREATABLE_OPEN_ARTIFACT_TYPES: readonly OpenArtifactTypeMeta[] =
+  OPEN_ARTIFACT_TYPES.filter((t) => t.id !== "docs");
 
 export function getOpenArtifactTypeMeta(type: string): OpenArtifactTypeMeta {
   return (
