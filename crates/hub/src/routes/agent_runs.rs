@@ -106,6 +106,78 @@ fn over_limit(state: &AppState, auth_user: &AuthUser, actions: &[&str], limit: O
         .is_some_and(|done| done >= i64::from(limit))
 }
 
+async fn over_limit_async(
+    state: &AppState,
+    auth_user: &AuthUser,
+    actions: &'static [&'static str],
+    limit: Option<u32>,
+) -> bool {
+    let (Some(limit), Some(token_id)) = (limit, auth_user.api_token_id.clone()) else {
+        return false;
+    };
+    let pool = state.db.clone();
+    let since = crate::db::now_ms() - 3600 * 1000;
+    tokio::task::spawn_blocking(move || {
+        pool.get()
+            .ok()
+            .and_then(|db| crate::db::tokens::count_audit(&db, &token_id, actions, since).ok())
+            .is_some_and(|done| done >= i64::from(limit))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, Refusal>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, Refusal> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(failed)?;
+        f(&conn)
+    })
+    .await
+    .map_err(failed)?
+}
+
+async fn may_reach_machine_async(
+    state: &AppState,
+    auth_user: &AuthUser,
+    machine_id: &str,
+) -> bool {
+    if auth_user.access.is_none() {
+        return true;
+    }
+    let pool = state.db.clone();
+    let auth = auth_user.clone();
+    let mid = machine_id.to_string();
+    tokio::task::spawn_blocking(move || auth.may_reach_machine(&pool, &mid))
+        .await
+        .unwrap_or(false)
+}
+
+async fn audit_async(
+    state: &AppState,
+    auth_user: &AuthUser,
+    action: &str,
+    target: &str,
+    result: &str,
+) {
+    if auth_user.api_token_id.is_none() || auth_user.api_token_name.is_none() {
+        return;
+    }
+    let pool = state.db.clone();
+    let auth = auth_user.clone();
+    let action = action.to_string();
+    let target = target.to_string();
+    let result = result.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        auth.audit(&pool, &action, &target, &result);
+    })
+    .await;
+}
+
 /// How far back ended runs are listed by default.
 const RECENT_MS: i64 = 24 * 3600 * 1000;
 const LIST_LIMIT: i64 = 200;
@@ -124,36 +196,38 @@ async fn list_runs(
     auth_user: AuthUser,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<AgentRunInfo>>, Response> {
-    let db = state.db.get().map_err(internal)?;
-    let ended_since = if query.active {
-        i64::MAX
-    } else {
-        crate::db::now_ms() - RECENT_MS
-    };
-    let rows = agent_runs::list_for_user(
-        &db,
-        &auth_user.user_id,
-        ended_since,
-        query.machine.as_deref(),
-        LIST_LIMIT,
-    )
-    .and_then(|rows| {
-        // The runs subtasks came from, so they still nest after their parent ended
-        if query.active {
-            Ok(rows)
+    let runs = db_blocking(&state, move |db| {
+        let ended_since = if query.active {
+            i64::MAX
         } else {
-            agent_runs::with_ancestors(&db, &auth_user.user_id, rows)
-        }
+            crate::db::now_ms() - RECENT_MS
+        };
+        let rows = agent_runs::list_for_user(
+            db,
+            &auth_user.user_id,
+            ended_since,
+            query.machine.as_deref(),
+            LIST_LIMIT,
+        )
+        .and_then(|rows| {
+            // The runs subtasks came from, so they still nest after their parent ended
+            if query.active {
+                Ok(rows)
+            } else {
+                agent_runs::with_ancestors(db, &auth_user.user_id, rows)
+            }
+        })
+        .map_err(failed)?;
+        let reachable = reachable_machines(db, &auth_user).map_err(failed)?;
+        let level = auth_user.access.as_ref().map(|access| access.content);
+        rows.iter()
+            .filter(|row| reachable.as_ref().is_none_or(|ids| ids.contains(&row.machine_id)))
+            .map(|row| agent_runs::to_info(db, row).map(|run| shown_run(run, level)))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)
     })
-    .map_err(internal)?;
-    let reachable = reachable_machines(&db, &auth_user).map_err(internal)?;
-    let level = auth_user.access.as_ref().map(|access| access.content);
-    let runs = rows
-        .iter()
-        .filter(|row| reachable.as_ref().is_none_or(|ids| ids.contains(&row.machine_id)))
-        .map(|row| agent_runs::to_info(&db, row).map(|run| shown_run(run, level)))
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(internal)?;
+    .await
+    .map_err(IntoResponse::into_response)?;
     Ok(Json(runs))
 }
 
@@ -177,15 +251,19 @@ async fn get_run(
     auth_user: AuthUser,
     Path(run_id): Path<String>,
 ) -> Result<Json<AgentRunInfo>, Response> {
-    let db = state.db.get().map_err(internal)?;
-    let Some(row) = visible_run(&db, &auth_user, &run_id).map_err(internal)? else {
-        return Err((StatusCode::NOT_FOUND, "Agent run not found").into_response());
-    };
-    let level = auth_user.access.as_ref().map(|access| access.content);
-    Ok(Json(shown_run(
-        agent_runs::to_info(&db, &row).map_err(internal)?,
-        level,
-    )))
+    let run = db_blocking(&state, move |db| {
+        let Some(row) = visible_run(db, &auth_user, &run_id).map_err(failed)? else {
+            return Err(refused(StatusCode::NOT_FOUND, "Agent run not found"));
+        };
+        let level = auth_user.access.as_ref().map(|access| access.content);
+        Ok(shown_run(
+            agent_runs::to_info(db, &row).map_err(failed)?,
+            level,
+        ))
+    })
+    .await
+    .map_err(IntoResponse::into_response)?;
+    Ok(Json(run))
 }
 
 #[derive(Deserialize)]
@@ -202,21 +280,23 @@ async fn run_events(
     Path(run_id): Path<String>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, Response> {
-    let db = state.db.get().map_err(internal)?;
-    if visible_run(&db, &auth_user, &run_id)
-        .map_err(internal)?
-        .is_none()
-    {
-        return Err((StatusCode::NOT_FOUND, "Agent run not found").into_response());
-    }
-    let level = auth_user.access.as_ref().map(|access| access.content);
-    Ok(Json(
-        agent_runs::list_events(&db, &run_id, query.after_seq, 500)
-            .map_err(internal)?
+    let events = db_blocking(&state, move |db| {
+        if visible_run(db, &auth_user, &run_id)
+            .map_err(failed)?
+            .is_none()
+        {
+            return Err(refused(StatusCode::NOT_FOUND, "Agent run not found"));
+        }
+        let level = auth_user.access.as_ref().map(|access| access.content);
+        Ok(agent_runs::list_events(db, &run_id, query.after_seq, 500)
+            .map_err(failed)?
             .into_iter()
             .map(|event| shown_event(event, level))
-            .collect(),
-    ))
+            .collect())
+    })
+    .await
+    .map_err(IntoResponse::into_response)?;
+    Ok(Json(events))
 }
 
 /// Why an answer or a start was refused: the HTTP status and the reason.
@@ -236,6 +316,17 @@ fn refuse(auth_user: &AuthUser, state: &AppState, action: &str, target: &str, re
     refused(StatusCode::FORBIDDEN, reason)
 }
 
+async fn refuse_async(
+    auth_user: &AuthUser,
+    state: &AppState,
+    action: &str,
+    target: &str,
+    reason: &str,
+) -> Refusal {
+    audit_async(state, auth_user, action, target, reason).await;
+    refused(StatusCode::FORBIDDEN, reason)
+}
+
 /// Answers a run's open request as `auth_user` (a person, a token, or a bridge acting
 /// with its integration's access): approvals need runs:approve, other answers
 /// runs:answer; the hourly limit and the audit apply. The node types the answer; the
@@ -248,25 +339,28 @@ pub(crate) async fn answer_as(
 ) -> Result<AgentRunInfo, Refusal> {
     use crate::machine_manager::AnswerError;
     // Approvals and answers are separate scopes: saying yes to a command is another thing
-    let kind = {
-        let db = state.db.get().map_err(failed)?;
-        let Some(run) = visible_run(&db, auth_user, run_id).map_err(failed)? else {
+    let auth_clone = auth_user.clone();
+    let rid = run_id.to_string();
+    let req_id = answer.request_id.clone();
+    let kind = db_blocking(state, move |db| {
+        let Some(run) = visible_run(db, &auth_clone, &rid).map_err(failed)? else {
             return Err(refused(StatusCode::NOT_FOUND, "Agent run not found"));
         };
-        agent_runs::open_request(&db, &run.id)
+        Ok(agent_runs::open_request(db, &run.id)
             .map_err(failed)?
-            .filter(|request| request.id == answer.request_id)
-            .map(|request| request.kind)
-    };
+            .filter(|request| request.id == req_id)
+            .map(|request| request.kind))
+    })
+    .await?;
     let action = if kind == Some(AgentRequestKind::Approval) { "approve" } else { "answer" };
     let scope = if action == "approve" { TokenScope::RunsApprove } else { TokenScope::RunsAnswer };
     if !auth_user.allows(scope) {
         let reason = format!("This token can't {action}; it needs {}", scope.as_str());
-        return Err(refuse(auth_user, state, action, run_id, &reason));
+        return Err(refuse_async(auth_user, state, action, run_id, &reason).await);
     }
     let limit = auth_user.access.as_ref().and_then(|access| access.max_answers_per_hour);
-    if over_limit(state, auth_user, &["answer", "approve"], limit) {
-        auth_user.audit(&state.db, action, run_id, "hourly limit reached");
+    if over_limit_async(state, auth_user, &["answer", "approve"], limit).await {
+        audit_async(state, auth_user, action, run_id, "hourly limit reached").await;
         return Err(refused(StatusCode::TOO_MANY_REQUESTS, "This token reached its hourly limit of answers"));
     }
     let level = auth_user.access.as_ref().map(|access| access.content);
@@ -274,8 +368,9 @@ pub(crate) async fn answer_as(
         .manager
         .answer_agent_run(&auth_user.user_id, run_id, answer)
         .await;
-    auth_user.audit(
-        &state.db,
+    audit_async(
+        state,
+        auth_user,
         action,
         run_id,
         match &result {
@@ -284,7 +379,8 @@ pub(crate) async fn answer_as(
             Err(AnswerError::NotFound) => "not found",
             Err(AnswerError::Internal) => "failed",
         },
-    );
+    )
+    .await;
     match result {
         Ok(run) => Ok(shown_run(run, level)),
         Err(AnswerError::NotFound) => Err(refused(StatusCode::NOT_FOUND, "Agent run not found")),
@@ -335,15 +431,18 @@ pub(crate) async fn conversation_as(
     run_id: &str,
     query: ConversationQuery,
 ) -> Result<offdesk_protocol::AgentConversation, Refusal> {
-    {
-        let db = state.db.get().map_err(failed)?;
-        if visible_run(&db, auth_user, run_id)
+    let auth_clone = auth_user.clone();
+    let rid = run_id.to_string();
+    db_blocking(state, move |db| {
+        if visible_run(db, &auth_clone, &rid)
             .map_err(failed)?
             .is_none()
         {
             return Err(refused(StatusCode::NOT_FOUND, "Agent run not found"));
         }
-    }
+        Ok(())
+    })
+    .await?;
     if auth_user
         .access
         .as_ref()
@@ -374,7 +473,7 @@ pub(crate) struct SessionsQuery {
 
 /// A scoped caller (a token, a bridge) reaches a machine's own sessions only if it may
 /// reach the machine and see conversations: their titles are what the person said.
-fn may_see_sessions(
+async fn may_see_sessions(
     state: &AppState,
     auth_user: &AuthUser,
     machine_id: &str,
@@ -382,7 +481,7 @@ fn may_see_sessions(
     if auth_user.access.is_none() {
         return Ok(());
     }
-    if !auth_user.may_reach_machine(&state.db, machine_id) {
+    if !may_reach_machine_async(state, auth_user, machine_id).await {
         return Err(refused(StatusCode::NOT_FOUND, "Machine not found"));
     }
     if auth_user
@@ -406,7 +505,7 @@ pub(crate) async fn sessions_as(
     machine_id: &str,
     query: SessionsQuery,
 ) -> Result<Vec<offdesk_protocol::LocalSession>, Refusal> {
-    may_see_sessions(state, auth_user, machine_id)?;
+    may_see_sessions(state, auth_user, machine_id).await?;
     state
         .manager
         .local_sessions(
@@ -428,7 +527,7 @@ pub(crate) async fn session_conversation_as(
     session_id: &str,
     query: ConversationQuery,
 ) -> Result<offdesk_protocol::AgentConversation, Refusal> {
-    may_see_sessions(state, auth_user, machine_id)?;
+    may_see_sessions(state, auth_user, machine_id).await?;
     state
         .manager
         .local_session_conversation(
@@ -498,30 +597,34 @@ pub(crate) async fn message_as(
     run_id: &str,
     message: offdesk_protocol::AgentRunMessage,
 ) -> Result<AgentRunInfo, Refusal> {
-    {
-        let db = state.db.get().map_err(failed)?;
-        if visible_run(&db, auth_user, run_id)
+    let auth_clone = auth_user.clone();
+    let rid = run_id.to_string();
+    db_blocking(state, move |db| {
+        if visible_run(db, &auth_clone, &rid)
             .map_err(failed)?
             .is_none()
         {
             return Err(refused(StatusCode::NOT_FOUND, "Agent run not found"));
         }
-    }
+        Ok(())
+    })
+    .await?;
     if !auth_user.allows(TokenScope::RunsMessage) {
-        return Err(refuse(
+        return Err(refuse_async(
             auth_user,
             state,
             "message",
             run_id,
             "This token can't send messages; it needs runs:message",
-        ));
+        )
+        .await);
     }
     let limit = auth_user
         .access
         .as_ref()
         .and_then(|access| access.max_answers_per_hour);
-    if over_limit(state, auth_user, &["answer", "approve", "message"], limit) {
-        auth_user.audit(&state.db, "message", run_id, "hourly limit reached");
+    if over_limit_async(state, auth_user, &["answer", "approve", "message"], limit).await {
+        audit_async(state, auth_user, "message", run_id, "hourly limit reached").await;
         return Err(refused(
             StatusCode::TOO_MANY_REQUESTS,
             "This token reached its hourly limit of answers",
@@ -532,8 +635,9 @@ pub(crate) async fn message_as(
         .manager
         .message_agent_run(&auth_user.user_id, run_id, message)
         .await;
-    auth_user.audit(
-        &state.db,
+    audit_async(
+        state,
+        auth_user,
         "message",
         run_id,
         match &result {
@@ -546,7 +650,8 @@ pub(crate) async fn message_as(
             Err(crate::machine_manager::AnswerError::NotFound) => "not found",
             Err(crate::machine_manager::AnswerError::Internal) => "failed",
         },
-    );
+    )
+    .await;
     result
         .map(|run| shown_run(run, level))
         .map_err(answer_refusal)
@@ -587,11 +692,11 @@ pub(crate) async fn start_as(
     // A scoped token: its machines, agents and folders, and its hourly limit
     let mut allowed_dirs = None;
     if let Some(access) = &auth_user.access {
-        if !auth_user.may_reach_machine(&state.db, &machine_id) {
-            return Err(refuse(auth_user, state, "start", &machine_id, "This token can't reach that machine"));
+        if !may_reach_machine_async(state, auth_user, &machine_id).await {
+            return Err(refuse_async(auth_user, state, "start", &machine_id, "This token can't reach that machine").await);
         }
         if !access.allows_agent(start.agent) {
-            return Err(refuse(auth_user, state, "start", &machine_id, "This token can't start that agent"));
+            return Err(refuse_async(auth_user, state, "start", &machine_id, "This token can't start that agent").await);
         }
         // `~` is the machine's home there: a folder given in full matches one given with ~
         let home = state
@@ -601,10 +706,10 @@ pub(crate) async fn start_as(
             .map(|info| info.home_dir)
             .unwrap_or_default();
         if !access.allows_dir_at(start.cwd.trim(), &home) {
-            return Err(refuse(auth_user, state, "start", &machine_id, "That folder isn't one this token may start in"));
+            return Err(refuse_async(auth_user, state, "start", &machine_id, "That folder isn't one this token may start in").await);
         }
-        if over_limit(state, auth_user, &["start"], access.max_starts_per_hour) {
-            auth_user.audit(&state.db, "start", &machine_id, "hourly limit reached");
+        if over_limit_async(state, auth_user, &["start"], access.max_starts_per_hour).await {
+            audit_async(state, auth_user, "start", &machine_id, "hourly limit reached").await;
             return Err(refused(StatusCode::TOO_MANY_REQUESTS, "This token reached its hourly limit of starts"));
         }
         allowed_dirs = access.dirs.clone();
@@ -612,12 +717,13 @@ pub(crate) async fn start_as(
     // Checked before anything starts, so a bad Space never leaves a stray terminal
     let space_id = start.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     if let Some(space_id) = &space_id {
-        let belongs = state
-            .db
-            .get()
-            .ok()
-            .and_then(|conn| crate::db::spaces::space_belongs_to_user(&conn, &user_id, space_id).ok())
-            .unwrap_or(false);
+        let uid = user_id.clone();
+        let sid = space_id.clone();
+        let belongs = db_blocking(state, move |conn| {
+            Ok(crate::db::spaces::space_belongs_to_user(conn, &uid, &sid).unwrap_or(false))
+        })
+        .await
+        .unwrap_or(false);
         if !belongs {
             return Err(refused(StatusCode::NOT_FOUND, "Space not found"));
         }
@@ -640,7 +746,7 @@ pub(crate) async fn start_as(
         Err(StartError::Internal) => "failed".to_string(),
     };
     let target = outcome.strip_prefix("ok: run ").unwrap_or(&machine_id).to_string();
-    auth_user.audit(&state.db, "start", &target, if outcome.starts_with("ok") { "ok" } else { &outcome });
+    audit_async(state, auth_user, "start", &target, if outcome.starts_with("ok") { "ok" } else { &outcome }).await;
     let (run, terminal) = match result {
         Ok(started) => started,
         Err(StartError::BadRequest(reason)) => return Err(refused(StatusCode::BAD_REQUEST, reason)),
@@ -693,13 +799,28 @@ async fn start_side_chat(
         return Err(refused(StatusCode::BAD_REQUEST, "A side chat is a plain conversation").into_response());
     }
     let parent = start.fork_of.as_deref().unwrap_or_default().trim().to_string();
-    super::side_chats::check_room(&state, &auth_user.user_id, &parent).map_err(IntoResponse::into_response)?;
+    {
+        let st = state.clone();
+        let uid = auth_user.user_id.clone();
+        let p = parent.clone();
+        tokio::task::spawn_blocking(move || super::side_chats::check_room(&st, &uid, &p))
+            .await
+            .map_err(|e| failed(e).into_response())?
+            .map_err(IntoResponse::into_response)?;
+    }
     let started = start_as(&state, &auth_user, start)
         .await
         .map_err(IntoResponse::into_response)?;
     // Recorded under its conversation, so every device nests it and tracks its state
-    super::side_chats::record(&state, &auth_user.user_id, &started.terminal.id, &parent)
-        .map_err(IntoResponse::into_response)?;
+    {
+        let st = state.clone();
+        let uid = auth_user.user_id.clone();
+        let tid = started.terminal.id.clone();
+        tokio::task::spawn_blocking(move || super::side_chats::record(&st, &uid, &tid, &parent))
+            .await
+            .map_err(|e| failed(e).into_response())?
+            .map_err(IntoResponse::into_response)?;
+    }
     Ok((StatusCode::CREATED, Json(started)))
 }
 
@@ -716,17 +837,29 @@ async fn start_run(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|t| !t.is_empty())
+        .map(str::to_string)
     {
-        let space = (|| -> Result<Option<String>, Response> {
-            let conn = state.db.get().map_err(|e| failed(format!("DB error: {e}")).into_response())?;
-            let actor = crate::db::terminal_bots::resolve_actor(&conn, &auth_user.user_id, Some(terminal_id))
-                .map_err(|e| refused(StatusCode::BAD_REQUEST, e.to_string()).into_response())?;
+        let uid = auth_user.user_id.clone();
+        let requested_space = start.space_id.clone();
+        let space = db_blocking(&state, move |conn| {
+            let actor = crate::db::terminal_bots::resolve_actor(conn, &uid, Some(&terminal_id))
+                .map_err(|e| refused(StatusCode::BAD_REQUEST, e.to_string()))?;
             let crate::db::terminal_bots::Actor::Bot(bot_id) = actor else {
-                return Err(refused(StatusCode::FORBIDDEN, "Only a Bot terminal can start agents this way").into_response());
+                return Err(refused(
+                    StatusCode::FORBIDDEN,
+                    "Only a Bot terminal can start agents this way",
+                ));
             };
-            crate::db::terminal_bots::check_spawn_actor(&conn, &auth_user.user_id, &bot_id, start.space_id.as_deref())
-                .map_err(|e| refused(StatusCode::FORBIDDEN, e.to_string()).into_response())
-        })()?;
+            crate::db::terminal_bots::check_spawn_actor(
+                conn,
+                &uid,
+                &bot_id,
+                requested_space.as_deref(),
+            )
+            .map_err(|e| refused(StatusCode::FORBIDDEN, e.to_string()))
+        })
+        .await
+        .map_err(IntoResponse::into_response)?;
         if start.manager {
             return Err(refused(StatusCode::FORBIDDEN, "A Bot can't start a manager").into_response());
         }
@@ -750,7 +883,7 @@ async fn machine_agents(
         .manager
         .user_can_access_machine(&auth_user.user_id, &machine_id)
         .await
-        || !auth_user.may_reach_machine(&state.db, &machine_id)
+        || !may_reach_machine_async(&state, &auth_user, &machine_id).await
     {
         return Err((StatusCode::NOT_FOUND, "Machine not found").into_response());
     }
@@ -774,7 +907,7 @@ async fn refresh_machine_agents(
         .manager
         .user_can_access_machine(&auth_user.user_id, &machine_id)
         .await
-        || !auth_user.may_reach_machine(&state.db, &machine_id)
+        || !may_reach_machine_async(&state, &auth_user, &machine_id).await
     {
         return (StatusCode::NOT_FOUND, "Machine not found").into_response();
     }
@@ -794,7 +927,7 @@ async fn upgrade_machine_agent_cli(
         .manager
         .user_can_access_machine(&auth_user.user_id, &machine_id)
         .await
-        || !auth_user.may_reach_machine(&state.db, &machine_id)
+        || !may_reach_machine_async(&state, &auth_user, &machine_id).await
     {
         return (StatusCode::NOT_FOUND, "Machine not found").into_response();
     }
@@ -859,7 +992,7 @@ async fn refresh_machine_usage(
         .manager
         .user_can_access_machine(&auth_user.user_id, &machine_id)
         .await
-        || !auth_user.may_reach_machine(&state.db, &machine_id)
+        || !may_reach_machine_async(&state, &auth_user, &machine_id).await
     {
         return (StatusCode::NOT_FOUND, "Machine not found").into_response();
     }
@@ -894,11 +1027,6 @@ async fn refresh_all_machines_usage(
             .await;
     }
     StatusCode::ACCEPTED
-}
-
-fn internal(error: impl std::fmt::Display) -> Response {
-    tracing::warn!("agent runs: {}", error);
-    (StatusCode::INTERNAL_SERVER_ERROR, "Internal error").into_response()
 }
 
 pub fn router() -> Router<AppState> {
