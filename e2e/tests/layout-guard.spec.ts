@@ -779,6 +779,35 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await new Promise<void>((resolve) => server!.close(() => resolve()));
   });
 
+  // OFF-222: the dialog used to wait for the page capture, 1 to 5 s
+  test("Problem report opens before the page capture is done", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await setupApiMocks(page);
+    let releaseCapture = () => {};
+    const held = new Promise<void>((resolve) => (releaseCapture = resolve));
+    let captureAsked = false;
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    // The screenshot library is the only script loaded from here on
+    await page.route("**/*.js", async (route) => {
+      captureAsked = true;
+      await held;
+      await route.continue();
+    });
+    await page.locator('[data-testid="precision-nav-feedback"]:visible').first().click();
+    await expect(page.getByTestId("precision-feedback-dialog")).toBeVisible();
+    await page.getByTestId("precision-feedback-description").fill("typed while capturing");
+    await expect.poll(() => captureAsked).toBe(true);
+    const shot = page.locator('[data-testid="precision-feedback-shots"] img');
+    await expect(shot).toHaveCount(0);
+    await expect(page.getByTestId("precision-feedback-submit")).toBeDisabled();
+
+    releaseCapture();
+    await expect(shot).toHaveCount(1);
+    await expect(page.getByTestId("precision-feedback-description")).toHaveValue("typed while capturing");
+    await expect(page.getByTestId("precision-feedback-submit")).toBeEnabled();
+    await expect(page.getByTestId("precision-feedback-dialog")).toBeVisible();
+  });
+
   test("Phone (390x844, pointer:coarse touch) has zero overflow or overlap bugs", async ({
     browser,
   }) => {
