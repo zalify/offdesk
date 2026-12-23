@@ -1891,6 +1891,75 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("A task's image opens at once: its thumbnail first, and nothing is downloaded twice", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    // Two pictures of the same shape: the image, and a smaller one as its thumbnail
+    const picture = async (width: number, height: number) => {
+      const blank = await context.newPage();
+      await blank.setViewportSize({ width, height });
+      await blank.setContent('<body style="margin:0;background:linear-gradient(#f60,#06f)">');
+      const png = await blank.screenshot();
+      await blank.close();
+      return png;
+    };
+    const image = await picture(1000, 1200);
+    const small = await picture(200, 240);
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const row = (id: string, name: string | null) => ({
+      id, url: `/api/attachments/${id}`, thumbUrl: `/api/attachments/${id}?thumb`, contentType: "image/png",
+      name, size: image.length, width: 1000, height: 1200, duration: null, createdAt: new Date().toISOString(),
+    });
+    // Uploaded as a file (by this app): Cloud has no thumbnail and answers with the image.
+    // Uploaded by Cloud's own page: it has one, and no name.
+    const rows = [row("as-file", "shot.png"), row("with-thumb", null)];
+    const downloads: string[] = [];
+    let sendFull = () => {};
+    const fullHeld = new Promise<void>((resolve) => { sendFull = resolve; });
+    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization" };
+    await page.route(/^https:\/\/cloud\.test\/api\/(tasks\/task-OFF-1\/attachments|attachments\/)/, async (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().method() !== "GET") return route.fallback();
+      if (url.pathname.endsWith("/task-OFF-1/attachments")) return route.fulfill({ status: 200, headers, json: rows });
+      downloads.push(url.pathname.split("/").pop()! + url.search);
+      const own = url.pathname.endsWith("/with-thumb");
+      if (own && !url.search) await fullHeld;
+      await route.fulfill({ status: 200, headers, contentType: "image/png", body: own && url.search ? small : image });
+    });
+
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await page.locator('[data-testid="precision-tasks-sidebar"]').getByRole("button", { name: /Offdesk/ }).click();
+    await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+    const tiles = page.locator('[data-testid="task-detail-panel"]').getByRole("button", { name: /^预览附件/ });
+    await expect(tiles.locator("img")).toHaveCount(2);
+
+    const preview = page.getByTestId("task-attachment-preview-dialog");
+    const loading = page.getByTestId("task-attachment-preview-thumb");
+    await tiles.first().click();
+    await expect(preview.locator("img")).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    expect(downloads.filter((d) => d.startsWith("as-file"))).toEqual(["as-file?thumb"]);
+
+    // The next one is still on its way: its thumbnail stands in, in the same place
+    await preview.getByRole("button", { name: "下一个附件" }).click();
+    await expect(loading.locator("img")).toBeVisible();
+    // Once the dialog has finished opening
+    await preview.evaluate((el) => Promise.all(el.getAnimations({ subtree: false }).map((a) => a.finished)));
+    const before = (await preview.locator("img").boundingBox())!;
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "attachment-thumb-first.png") });
+    sendFull();
+    await expect(loading).toHaveCount(0);
+    await expect.poll(() => preview.locator("img").evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1000);
+    const after = (await preview.locator("img").boundingBox())!;
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "attachment-full.png") });
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.height - before.height)).toBeLessThanOrEqual(1);
+    expect(downloads.filter((d) => d.startsWith("with-thumb"))).toEqual(["with-thumb?thumb", "with-thumb"]);
+    await context.close();
+  });
+
   // The desktop app on macOS and the iPhone app are WebKit, which has no scroll anchoring
   // to hide a height change above the viewport, so both engines run.
   for (const engine of [chromium, webkit]) {
