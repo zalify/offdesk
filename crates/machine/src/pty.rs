@@ -275,6 +275,80 @@ pub struct HibernatedSession {
     pub agent: Option<offdesk_protocol::RunAgent>,
 }
 
+/// How long a resolved `(agent, transcript path)` entry stays valid on the 5s
+/// metadata poll before re-scanning the process table (catches `/clear` / `/resume`
+/// session rotations while eliminating `/proc` + `open_files` scans on steady ticks).
+const TRANSCRIPT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long resolved Codex pane titles stay valid when pane PID / command haven't
+/// changed.
+const CODEX_TITLE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long resolved revive commands stay valid when pane PID / command haven't
+/// changed (hibernation and rewind always re-probe fresh on demand).
+const REVIVE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedTranscriptMeta {
+    pub(crate) pane_pid: Option<u32>,
+    pub(crate) pane_title: Option<String>,
+    pub(crate) current_command: Option<String>,
+    pub(crate) pane_activity_ms: Option<i64>,
+    pub(crate) agent: Option<offdesk_protocol::RunAgent>,
+    pub(crate) format: Option<crate::agent_transcript::Format>,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) file_len: u64,
+    pub(crate) file_mtime_ns: Option<u128>,
+    pub(crate) transcript_mtime_ms: Option<i64>,
+    pub(crate) last_message_ms: Option<i64>,
+    pub(crate) resolved_at: std::time::Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CodexPaneFingerprint {
+    pane_pid: Option<u32>,
+    current_command: Option<String>,
+    untitled_activity_ms: Option<i64>,
+}
+
+#[derive(Debug, Default)]
+struct CachedCodexTitles {
+    fingerprints: HashMap<String, CodexPaneFingerprint>,
+    titles: HashMap<String, String>,
+    resolved_at: Option<std::time::Instant>,
+}
+
+type AgentTranscriptPoll = (
+    HashMap<String, Option<offdesk_protocol::RunAgent>>,
+    HashMap<String, i64>,
+    HashMap<String, i64>,
+);
+
+#[derive(Debug, Clone)]
+struct CachedReviveProbe {
+    pane_pid: Option<u32>,
+    current_command: Option<String>,
+    activity_ms: Option<i64>,
+    has_resume: bool,
+    resolved_at: std::time::Instant,
+}
+
+/// Single `stat` syscall returning `(file_len, mtime_ns, mtime_ms)` for cache
+/// invalidation without opening or reading the transcript file.
+fn file_stat_fingerprint(path: &std::path::Path) -> Option<(u64, Option<u128>, Option<i64>)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let len = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    let mtime_ms = mtime_ns
+        .and_then(|ns| i64::try_from(ns / 1_000_000).ok())
+        .filter(|ms| *ms > 0);
+    Some((len, mtime_ns, mtime_ms))
+}
+
 /// Lightweight metadata holder for tmux-backed terminals.
 ///
 /// The new architecture spawns one `tmux attach` subprocess per browser
@@ -283,8 +357,16 @@ pub struct HibernatedSession {
 /// their metadata to disk, and answers metadata queries.
 pub struct PtyManager {
     codex_titles: crate::codex_title::SessionTitles,
-    /// Last message time by transcript, with the mtime it was read at
-    last_messages: Arc<Mutex<HashMap<std::path::PathBuf, (i64, Option<i64>)>>>,
+    /// Per-terminal cached agent + transcript path/stat/last_message metadata
+    /// so steady 5s polls only run `stat()` instead of `/proc` + `open_files` +
+    /// JSONL tail reads.
+    transcript_cache: Mutex<HashMap<String, CachedTranscriptMeta>>,
+    /// Cached Codex pane titles for `try_pane_infos` so steady 5s polls skip
+    /// repeated `/proc` + `open_files` + SQLite lookups.
+    codex_title_cache: Mutex<CachedCodexTitles>,
+    /// Per-terminal cache for `update_revive_snapshots` so steady 5s polls skip
+    /// repeated `/proc` + `open_files` + `~/.claude/sessions` scans.
+    revive_cache: Mutex<HashMap<String, CachedReviveProbe>>,
     sessions: Arc<Mutex<HashMap<String, SessionInfo>>>,
     /// Intentionally hibernated terminals, keyed by terminal id.
     hibernated_sessions: Arc<Mutex<HashMap<String, HibernatedSession>>>,
@@ -307,7 +389,9 @@ impl PtyManager {
             }
             return Self {
                 codex_titles: Default::default(),
-                last_messages: Default::default(),
+                transcript_cache: Mutex::new(HashMap::new()),
+                codex_title_cache: Mutex::new(CachedCodexTitles::default()),
+                revive_cache: Mutex::new(HashMap::new()),
                 sessions: Arc::new(Mutex::new(HashMap::new())),
                 hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
                 resume_commands: Mutex::new(HashMap::new()),
@@ -325,7 +409,9 @@ impl PtyManager {
         ensure_tmux_config();
         Self {
             codex_titles: Default::default(),
-            last_messages: Default::default(),
+            transcript_cache: Mutex::new(HashMap::new()),
+            codex_title_cache: Mutex::new(CachedCodexTitles::default()),
+            revive_cache: Mutex::new(HashMap::new()),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
             resume_commands: Mutex::new(HashMap::new()),
@@ -504,10 +590,14 @@ impl PtyManager {
             #[cfg(not(any(unix, windows)))]
             tmux_kill_session(id);
             self.resume_commands.lock().unwrap().remove(id);
+            self.transcript_cache.lock().unwrap().remove(id);
+            self.revive_cache.lock().unwrap().remove(id);
             self.persist();
             Ok(())
         } else if removed_hibernated.is_some() {
             self.resume_commands.lock().unwrap().remove(id);
+            self.transcript_cache.lock().unwrap().remove(id);
+            self.revive_cache.lock().unwrap().remove(id);
             self.persist();
             Ok(())
         } else {
@@ -715,77 +805,226 @@ impl PtyManager {
     }
 
     /// The coding agent in each terminal's foreground (agent runs); a process
-    /// snapshot is taken only when some pane's foreground is `node`.
+    /// snapshot is taken only when some pane's foreground is `node` or an agent
+    /// terminal needs resolution.
     /// Detect the coding agent running in each terminal and, when a transcript
     /// file exists on disk (Claude / Codex / Antigravity), read its `mtime` in
     /// epoch milliseconds so `TerminalActivity` reflects the last real message
     /// rather than tmux restart / reconnect / redraw timestamps. The third map is when
-    /// each transcript's last message was written, for `TerminalLastMessage`; a
-    /// transcript is read again only once its mtime moves.
+    /// each transcript's last message was written, for `TerminalLastMessage`.
+    ///
+    /// Uses a per-terminal cache (`transcript_cache`) so steady 5s polls only run
+    /// a single `stat()` syscall per cached transcript path — zero `/proc` walks,
+    /// zero `open_files` scans, and zero JSONL reads unless `(len, mtime_ns)` moves.
     pub fn terminal_agents_and_transcript_mtimes(
         &self,
         panes: &HashMap<String, PaneInfo>,
-    ) -> (
-        HashMap<String, Option<offdesk_protocol::RunAgent>>,
-        HashMap<String, i64>,
-        HashMap<String, i64>,
-    ) {
-        let processes = if panes.values().any(|pane| {
-            crate::agent_detect::needs_processes(pane.current_command.as_deref())
-                || crate::agent_detect::agent_for_pane(pane.current_command.as_deref(), None, &[])
-                    .is_some()
-        }) {
-            crate::codex_title::snapshot_processes()
-        } else {
-            Vec::new()
+    ) -> AgentTranscriptPoll {
+        self.terminal_agents_and_transcript_mtimes_with(
+            panes,
+            std::time::Instant::now(),
+            crate::codex_title::snapshot_processes,
+            crate::agent_detect::agent_for_pane,
+            crate::agent_transcript::locate_with_hint,
+            |format, path| {
+                crate::agent_transcript::last_message_ms(format, path).unwrap_or_default()
+            },
+        )
+    }
+
+    fn terminal_agents_and_transcript_mtimes_with(
+        &self,
+        panes: &HashMap<String, PaneInfo>,
+        now: std::time::Instant,
+        mut snapshot_procs: impl FnMut() -> Vec<crate::codex_title::Process>,
+        detect_agent: impl Fn(
+            Option<&str>,
+            Option<u32>,
+            &[crate::codex_title::Process],
+        ) -> Option<offdesk_protocol::RunAgent>,
+        mut locate: impl FnMut(
+            u32,
+            Option<&str>,
+            &[crate::codex_title::Process],
+        ) -> Option<(crate::agent_transcript::Format, PathBuf)>,
+        mut read_last_message: impl FnMut(
+            crate::agent_transcript::Format,
+            &std::path::Path,
+        ) -> Option<i64>,
+    ) -> AgentTranscriptPoll {
+        let terminal_ids = self.list_terminal_ids();
+        let live_set: std::collections::HashSet<&str> =
+            terminal_ids.iter().map(String::as_str).collect();
+
+        // Snapshot cache without holding the lock across syscalls / file reads,
+        // pruning any destroyed terminals immediately.
+        let cache_snapshot = {
+            let mut cache = self.transcript_cache.lock().unwrap();
+            cache.retain(|id, _| live_set.contains(id.as_str()));
+            cache.clone()
         };
-        let mut agents = HashMap::new();
+
+        let mut agents = HashMap::with_capacity(terminal_ids.len());
         let mut transcript_mtimes = HashMap::new();
         let mut last_messages = HashMap::new();
-        let known = self.last_messages.lock().unwrap().clone();
-        let mut read = HashMap::new();
-        for id in self.list_terminal_ids() {
-            let pane = panes.get(&id);
-            let agent = pane.and_then(|p| {
-                crate::agent_detect::agent_for_pane(p.current_command.as_deref(), p.pid, &processes)
-            });
-            if matches!(
-                agent,
-                Some(
-                    offdesk_protocol::RunAgent::Claude
-                        | offdesk_protocol::RunAgent::Codex
-                        | offdesk_protocol::RunAgent::Antigravity
-                )
-            ) {
-                if let Some(pid) = pane.and_then(|p| p.pid) {
-                    let title_hint = pane.and_then(|p| p.title.as_deref());
-                    if let Some((format, path)) =
-                        crate::agent_transcript::locate_with_hint(pid, title_hint, &processes)
-                    {
-                        if let Some(mtime_ms) = std::fs::metadata(&path)
-                            .ok()
-                            .and_then(|m| m.modified().ok())
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_millis() as i64)
-                            .filter(|ms| *ms > 0)
-                        {
-                            transcript_mtimes.insert(id.clone(), mtime_ms);
-                            let last_message = match known.get(&path) {
-                                Some((at, last)) if *at == mtime_ms => *last,
-                                _ => crate::agent_transcript::last_message_ms(format, &path)
-                                    .unwrap_or_default(),
-                            };
-                            if let Some(at_ms) = last_message {
+        let mut needs_resolve = Vec::new();
+        let mut updated_entries = HashMap::new();
+
+        // Pass 1: Fast path — serve cached entries with at most a single `stat()`.
+        for id in &terminal_ids {
+            let pane = panes.get(id);
+            let pane_pid = pane.and_then(|p| p.pid);
+            let current_command = pane.and_then(|p| p.current_command.as_deref());
+            let pane_activity_ms = pane.and_then(|p| p.activity_ms);
+
+            if let Some(cached) = cache_snapshot.get(id) {
+                let fresh = cached.pane_pid == pane_pid
+                    && cached.current_command.as_deref() == current_command
+                    && now.saturating_duration_since(cached.resolved_at) < TRANSCRIPT_CACHE_TTL;
+                if fresh {
+                    if let (Some(format), Some(path)) = (cached.format, cached.path.as_ref()) {
+                        if let Some((len, mtime_ns, mtime_ms)) = file_stat_fingerprint(path) {
+                            if len == cached.file_len && mtime_ns == cached.file_mtime_ns {
+                                // Unchanged file: zero `/proc`, zero `open_files`, zero JSONL parse.
+                                agents.insert(id.clone(), cached.agent);
+                                if let Some(ms) = cached.transcript_mtime_ms {
+                                    transcript_mtimes.insert(id.clone(), ms);
+                                }
+                                if let Some(ms) = cached.last_message_ms {
+                                    last_messages.insert(id.clone(), ms);
+                                }
+                                continue;
+                            }
+                            // File `(len, mtime_ns)` changed: re-read ONLY `last_message_ms`
+                            // on this single file (still skipping `/proc` and `open_files`).
+                            let new_last = mtime_ms.and_then(|_| read_last_message(format, path));
+                            if let Some(ms) = mtime_ms {
+                                transcript_mtimes.insert(id.clone(), ms);
+                            }
+                            if let Some(at_ms) = new_last {
                                 last_messages.insert(id.clone(), at_ms);
                             }
-                            read.insert(path, (mtime_ms, last_message));
+                            agents.insert(id.clone(), cached.agent);
+                            let mut next = cached.clone();
+                            next.pane_title = pane.and_then(|p| p.title.clone());
+                            next.pane_activity_ms = pane_activity_ms;
+                            next.file_len = len;
+                            next.file_mtime_ns = mtime_ns;
+                            next.transcript_mtime_ms = mtime_ms;
+                            next.last_message_ms = new_last;
+                            updated_entries.insert(id.clone(), next);
+                            continue;
                         }
+                        // Cached path vanished on disk -> fall through to full re-resolution.
+                    } else if cached.agent.is_none()
+                        || cached.pane_activity_ms == pane_activity_ms
+                    {
+                        // Non-agent pane or idle zero-turn agent with no new output.
+                        agents.insert(id.clone(), cached.agent);
+                        continue;
                     }
                 }
             }
-            agents.insert(id, agent);
+
+            needs_resolve.push(id.clone());
         }
-        *self.last_messages.lock().unwrap() = read;
+
+        // Pass 2: Full resolution ONLY for stale / new / changed / vanished terminals.
+        if !needs_resolve.is_empty() {
+            let need_proc_snapshot = needs_resolve.iter().any(|id| {
+                panes.get(id).is_some_and(|pane| {
+                    crate::agent_detect::needs_processes(pane.current_command.as_deref())
+                        || detect_agent(pane.current_command.as_deref(), None, &[]).is_some()
+                })
+            });
+            let processes = if need_proc_snapshot {
+                snapshot_procs()
+            } else {
+                Vec::new()
+            };
+
+            for id in needs_resolve {
+                let pane = panes.get(&id);
+                let pane_pid = pane.and_then(|p| p.pid);
+                let current_command = pane.and_then(|p| p.current_command.clone());
+                let pane_title = pane.and_then(|p| p.title.clone());
+                let pane_activity_ms = pane.and_then(|p| p.activity_ms);
+                let agent =
+                    pane.and_then(|p| detect_agent(p.current_command.as_deref(), p.pid, &processes));
+
+                let mut entry = CachedTranscriptMeta {
+                    pane_pid,
+                    pane_title: pane_title.clone(),
+                    current_command,
+                    pane_activity_ms,
+                    agent,
+                    format: None,
+                    path: None,
+                    file_len: 0,
+                    file_mtime_ns: None,
+                    transcript_mtime_ms: None,
+                    last_message_ms: None,
+                    resolved_at: now,
+                };
+
+                if matches!(
+                    agent,
+                    Some(
+                        offdesk_protocol::RunAgent::Claude
+                            | offdesk_protocol::RunAgent::Codex
+                            | offdesk_protocol::RunAgent::Antigravity
+                    )
+                ) {
+                    if let Some(pid) = pane_pid {
+                        if let Some((format, path)) =
+                            locate(pid, pane_title.as_deref(), &processes)
+                        {
+                            if let Some((len, mtime_ns, Some(mtime_ms))) =
+                                file_stat_fingerprint(&path)
+                            {
+                                // Even after a 30s TTL re-resolve, skip re-parsing JSONL if
+                                // the located file's `(path, len, mtime_ns)` hasn't moved.
+                                let reused_last = cache_snapshot.get(&id).and_then(|prev| {
+                                    (prev.path.as_ref() == Some(&path)
+                                        && prev.format == Some(format)
+                                        && prev.file_len == len
+                                        && prev.file_mtime_ns == mtime_ns)
+                                        .then_some(prev.last_message_ms)
+                                });
+                                let last_message = match reused_last {
+                                    Some(cached_last) => cached_last,
+                                    None => read_last_message(format, &path),
+                                };
+                                transcript_mtimes.insert(id.clone(), mtime_ms);
+                                if let Some(at_ms) = last_message {
+                                    last_messages.insert(id.clone(), at_ms);
+                                }
+                                entry.format = Some(format);
+                                entry.path = Some(path);
+                                entry.file_len = len;
+                                entry.file_mtime_ns = mtime_ns;
+                                entry.transcript_mtime_ms = Some(mtime_ms);
+                                entry.last_message_ms = last_message;
+                            }
+                        }
+                    }
+                }
+
+                agents.insert(id.clone(), agent);
+                updated_entries.insert(id, entry);
+            }
+        }
+
+        if !updated_entries.is_empty() {
+            let mut cache = self.transcript_cache.lock().unwrap();
+            for (id, entry) in updated_entries {
+                if live_set.contains(id.as_str()) {
+                    cache.insert(id, entry);
+                }
+            }
+            cache.retain(|id, _| live_set.contains(id.as_str()));
+        }
+
         (agents, transcript_mtimes, last_messages)
     }
 
@@ -1445,7 +1684,11 @@ impl PtyManager {
                 .output();
             panes_from_tmux(output)?
         };
-        let titles = crate::codex_title::resolve(&panes);
+        let titles = self.resolve_codex_titles_with(
+            &panes,
+            std::time::Instant::now(),
+            crate::codex_title::resolve,
+        );
         for (id, title) in &titles {
             if let Some(pane) = panes.get_mut(id) {
                 pane.title = Some(title.clone());
@@ -1456,14 +1699,120 @@ impl PtyManager {
         Ok(panes)
     }
 
+    fn resolve_codex_titles_with(
+        &self,
+        panes: &HashMap<String, PaneInfo>,
+        now: std::time::Instant,
+        mut resolve: impl FnMut(&HashMap<String, PaneInfo>) -> HashMap<String, String>,
+    ) -> HashMap<String, String> {
+        let mut codex_panes = Vec::new();
+        for (id, pane) in panes {
+            if pane.pid.is_some()
+                && matches!(pane.current_command.as_deref(), Some("codex" | "node"))
+            {
+                codex_panes.push((id, pane));
+            }
+        }
+        if codex_panes.is_empty() {
+            let mut cache = self.codex_title_cache.lock().unwrap();
+            cache.fingerprints.clear();
+            cache.titles.clear();
+            cache.resolved_at = None;
+            return HashMap::new();
+        }
+
+        {
+            let cache = self.codex_title_cache.lock().unwrap();
+            if let Some(resolved_at) = cache.resolved_at {
+                if now.saturating_duration_since(resolved_at) < CODEX_TITLE_CACHE_TTL
+                    && cache.fingerprints.len() == codex_panes.len()
+                    && codex_panes.iter().all(|(id, pane)| {
+                        let untitled_activity_ms = (!cache.titles.contains_key(*id))
+                            .then_some(pane.activity_ms)
+                            .flatten();
+                        cache.fingerprints.get(*id)
+                            == Some(&CodexPaneFingerprint {
+                                pane_pid: pane.pid,
+                                current_command: pane.current_command.clone(),
+                                untitled_activity_ms,
+                            })
+                    })
+                {
+                    return cache.titles.clone();
+                }
+            }
+        }
+
+        let titles = resolve(panes);
+        let fingerprints = codex_panes
+            .into_iter()
+            .map(|(id, pane)| {
+                let untitled_activity_ms = (!titles.contains_key(id))
+                    .then_some(pane.activity_ms)
+                    .flatten();
+                (
+                    id.clone(),
+                    CodexPaneFingerprint {
+                        pane_pid: pane.pid,
+                        current_command: pane.current_command.clone(),
+                        untitled_activity_ms,
+                    },
+                )
+            })
+            .collect();
+        let mut cache = self.codex_title_cache.lock().unwrap();
+        cache.fingerprints = fingerprints;
+        cache.titles = titles.clone();
+        cache.resolved_at = Some(now);
+        titles
+    }
+
     /// Merge live cwd + agent resume snapshots from the pane poll into the
     /// persisted state. Writes sessions.json only when something actually
     /// changed (persist() is atomic and stamps the boot id).
+    ///
+    /// Caches per-terminal revive probes across 5s ticks so steady terminals do
+    /// not repeat `/proc` + `open_files` + `~/.claude/sessions` scans every 5s.
     fn update_revive_snapshots(&self, panes: &HashMap<String, PaneInfo>) {
-        let resolved = crate::revive::resolve_resume_commands(panes);
-        let mut changed = false;
+        self.update_revive_snapshots_with(
+            panes,
+            std::time::Instant::now(),
+            crate::revive::resolve_resume_commands,
+        );
+    }
+
+    fn update_revive_snapshots_with(
+        &self,
+        panes: &HashMap<String, PaneInfo>,
+        now: std::time::Instant,
+        mut resolve: impl FnMut(
+            &HashMap<String, PaneInfo>,
+        ) -> HashMap<String, Option<crate::revive::ResumeCommand>>,
+    ) {
+        let mut stale_panes = HashMap::new();
         {
+            let mut cache = self.revive_cache.lock().unwrap();
+            cache.retain(|id, _| panes.contains_key(id));
+            for (id, pane) in panes {
+                let fresh = cache.get(id).is_some_and(|cached| {
+                    cached.pane_pid == pane.pid
+                        && cached.current_command == pane.current_command
+                        && now.saturating_duration_since(cached.resolved_at) < REVIVE_CACHE_TTL
+                        && (cached.has_resume
+                            || pane.current_command.is_none()
+                            || cached.activity_ms == pane.activity_ms)
+                });
+                if !fresh {
+                    stale_panes.insert(id.clone(), pane.clone());
+                }
+            }
+        }
+
+        let mut changed = false;
+        if !stale_panes.is_empty() {
+            let resolved = resolve(&stale_panes);
             let mut commands = self.resume_commands.lock().unwrap();
+            let mut cache = self.revive_cache.lock().unwrap();
             for (id, state) in resolved {
                 match state {
                     Some(command) => {
@@ -1478,6 +1827,19 @@ impl PtyManager {
                         }
                     }
                 }
+            }
+            for (id, pane) in stale_panes {
+                let has_resume = commands.contains_key(&id);
+                cache.insert(
+                    id,
+                    CachedReviveProbe {
+                        pane_pid: pane.pid,
+                        current_command: pane.current_command,
+                        activity_ms: pane.activity_ms,
+                        has_resume,
+                        resolved_at: now,
+                    },
+                );
             }
         }
         {
@@ -1944,6 +2306,8 @@ impl PtyManager {
                 .insert(id.to_string(), cmd.clone());
         }
         self.cpu_tick_samples.lock().unwrap().remove(id);
+        self.transcript_cache.lock().unwrap().remove(id);
+        self.revive_cache.lock().unwrap().remove(id);
         self.persist();
 
         // Graceful process-tree teardown (SIGTERM -> 3s wait -> SIGKILL stragglers).
@@ -4624,7 +4988,9 @@ mod tests {
     fn hibernate_terminal_is_idempotent_for_hibernated_and_rejects_unknown() {
         let pty = PtyManager {
             codex_titles: Default::default(),
-            last_messages: Default::default(),
+            transcript_cache: Mutex::new(HashMap::new()),
+            codex_title_cache: Mutex::new(CachedCodexTitles::default()),
+            revive_cache: Mutex::new(HashMap::new()),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
             resume_commands: Mutex::new(HashMap::new()),
@@ -4899,5 +5265,563 @@ mod tests {
         assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
         assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
         assert!(agy_gate.poll(Some(RunAgent::Antigravity), &agy_fresh));
+    }
+
+    fn test_pty_manager(ids: &[&str]) -> PtyManager {
+        let mut sessions = HashMap::new();
+        for id in ids {
+            sessions.insert(
+                (*id).to_string(),
+                SessionInfo {
+                    id: (*id).to_string(),
+                    title: String::new(),
+                    cwd: "/tmp".to_string(),
+                    cols: 120,
+                    rows: 40,
+                },
+            );
+        }
+        PtyManager {
+            codex_titles: Default::default(),
+            transcript_cache: Mutex::new(HashMap::new()),
+            codex_title_cache: Mutex::new(CachedCodexTitles::default()),
+            revive_cache: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(sessions)),
+            hibernated_sessions: Arc::new(Mutex::new(HashMap::new())),
+            resume_commands: Mutex::new(HashMap::new()),
+            cpu_tick_samples: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn write_claude_line(path: &std::path::Path, ts: &str, text: &str, append: bool) {
+        use std::io::Write;
+        let line = format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{ts}\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(append)
+            .truncate(!append)
+            .open(path)
+            .unwrap();
+        file.write_all(line.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    #[test]
+    fn transcript_cache_hits_skip_proc_locate_and_jsonl_reparse() {
+        use crate::agent_transcript::Format;
+        use offdesk_protocol::RunAgent;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-pty-cache-hit-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        write_claude_line(&file, "2026-05-01T10:00:00Z", "hello", false);
+        let expected_ms = chrono::DateTime::parse_from_rfc3339("2026-05-01T10:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let pty = test_pty_manager(&["t1"]);
+        let panes = HashMap::from([(
+            "t1".to_string(),
+            PaneInfo {
+                pid: Some(4242),
+                current_command: Some("claude".into()),
+                ..Default::default()
+            },
+        )]);
+
+        let snapshot_calls = AtomicUsize::new(0);
+        let locate_calls = AtomicUsize::new(0);
+        let parse_calls = AtomicUsize::new(0);
+
+        let t0 = Instant::now();
+        let (a1, m1, l1) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0,
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |pid, _, _| {
+                assert_eq!(pid, 4242);
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                Some((Format::Claude, file.clone()))
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(a1.get("t1"), Some(&Some(RunAgent::Claude)));
+        assert!(m1.contains_key("t1"));
+        assert_eq!(l1.get("t1"), Some(&expected_ms));
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+
+        // Repeat 5 times within the 30s TTL with an unchanged file: ZERO proc scans,
+        // ZERO locate calls, and ZERO JSONL parses.
+        for step in 1..=5 {
+            let (a2, m2, l2) = pty.terminal_agents_and_transcript_mtimes_with(
+                &panes,
+                t0 + Duration::from_secs(step * 5),
+                || {
+                    snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                    Vec::new()
+                },
+                crate::agent_detect::agent_for_pane,
+                |_, _, _| {
+                    locate_calls.fetch_add(1, Ordering::SeqCst);
+                    Some((Format::Claude, file.clone()))
+                },
+                |fmt, path| {
+                    parse_calls.fetch_add(1, Ordering::SeqCst);
+                    crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                },
+            );
+            assert_eq!(a2, a1);
+            assert_eq!(m2, m1);
+            assert_eq!(l2, l1);
+        }
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcript_cache_append_reparses_without_re_resolving_path() {
+        use crate::agent_transcript::Format;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-pty-cache-append-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        write_claude_line(&file, "2026-05-01T10:00:00Z", "first", false);
+        let first_ms = chrono::DateTime::parse_from_rfc3339("2026-05-01T10:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let second_ms = chrono::DateTime::parse_from_rfc3339("2026-05-01T10:05:00Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let pty = test_pty_manager(&["t1"]);
+        let panes = HashMap::from([(
+            "t1".to_string(),
+            PaneInfo {
+                pid: Some(5001),
+                current_command: Some("claude".into()),
+                ..Default::default()
+            },
+        )]);
+
+        let snapshot_calls = AtomicUsize::new(0);
+        let locate_calls = AtomicUsize::new(0);
+        let parse_calls = AtomicUsize::new(0);
+        let t0 = Instant::now();
+
+        let (_, _, l1) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0,
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |_, _, _| {
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                Some((Format::Claude, file.clone()))
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(l1.get("t1"), Some(&first_ms));
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+
+        // Append a new message -> file len changes -> fast path re-parses ONLY
+        // `last_message_ms` WITHOUT calling `snapshot_procs` or `locate`.
+        write_claude_line(&file, "2026-05-01T10:05:00Z", "second message", true);
+        let (_, _, l2) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0 + Duration::from_secs(5),
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |_, _, _| {
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                Some((Format::Claude, file.clone()))
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(l2.get("t1"), Some(&second_ms));
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 2);
+
+        // Next poll with no further writes hits cache again (no 3rd parse).
+        let (_, _, l3) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0 + Duration::from_secs(10),
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |_, _, _| {
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                Some((Format::Claude, file.clone()))
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(l3.get("t1"), Some(&second_ms));
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcript_cache_pid_change_and_file_deletion_force_re_resolution() {
+        use crate::agent_transcript::Format;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-pty-cache-invalidate-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file1 = dir.join("s1.jsonl");
+        let file2 = dir.join("s2.jsonl");
+        write_claude_line(&file1, "2026-05-01T10:00:00Z", "session one", false);
+        write_claude_line(&file2, "2026-05-01T11:00:00Z", "session two", false);
+        let ms1 = chrono::DateTime::parse_from_rfc3339("2026-05-01T10:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let ms2 = chrono::DateTime::parse_from_rfc3339("2026-05-01T11:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+
+        let pty = test_pty_manager(&["t1"]);
+        let snapshot_calls = AtomicUsize::new(0);
+        let locate_calls = AtomicUsize::new(0);
+        let t0 = Instant::now();
+
+        // Initial resolve for pid 100 -> file1
+        let panes_100 = HashMap::from([(
+            "t1".to_string(),
+            PaneInfo {
+                pid: Some(100),
+                current_command: Some("claude".into()),
+                ..Default::default()
+            },
+        )]);
+        let (_, _, l1) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes_100,
+            t0,
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |pid, _, _| {
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                match pid {
+                    100 => Some((Format::Claude, file1.clone())),
+                    200 => Some((Format::Claude, file2.clone())),
+                    _ => None,
+                }
+            },
+            |fmt, path| crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default(),
+        );
+        assert_eq!(l1.get("t1"), Some(&ms1));
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
+
+        // Changing pane_pid (100 -> 200) forces re-resolution even within 30s TTL.
+        let panes_200 = HashMap::from([(
+            "t1".to_string(),
+            PaneInfo {
+                pid: Some(200),
+                current_command: Some("claude".into()),
+                ..Default::default()
+            },
+        )]);
+        let (_, _, l2) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes_200,
+            t0 + Duration::from_secs(5),
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |pid, _, _| {
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                match pid {
+                    200 => Some((Format::Claude, file2.clone())),
+                    _ => None,
+                }
+            },
+            |fmt, path| crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default(),
+        );
+        assert_eq!(l2.get("t1"), Some(&ms2));
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 2);
+
+        // Deleting file2 causes `stat()` to fail -> forces clean re-resolution.
+        std::fs::remove_file(&file2).unwrap();
+        let (_, m3, l3) = pty.terminal_agents_and_transcript_mtimes_with(
+            &panes_200,
+            t0 + Duration::from_secs(10),
+            || {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Vec::new()
+            },
+            crate::agent_detect::agent_for_pane,
+            |_, _, _| {
+                locate_calls.fetch_add(1, Ordering::SeqCst);
+                None
+            },
+            |fmt, path| crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default(),
+        );
+        assert!(!m3.contains_key("t1"));
+        assert!(!l3.contains_key("t1"));
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(locate_calls.load(Ordering::SeqCst), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcript_cache_ttl_only_resolves_stale_terminals_and_prunes_destroyed() {
+        use crate::agent_transcript::Format;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-pty-cache-ttl-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file1 = dir.join("s1.jsonl");
+        let file2 = dir.join("s2.jsonl");
+        write_claude_line(&file1, "2026-05-01T10:00:00Z", "one", false);
+        write_claude_line(&file2, "2026-05-01T10:01:00Z", "two", false);
+
+        let pty = test_pty_manager(&["t1"]);
+        let mut panes = HashMap::from([(
+            "t1".to_string(),
+            PaneInfo {
+                pid: Some(101),
+                current_command: Some("claude".into()),
+                ..Default::default()
+            },
+        )]);
+
+        let located_pids: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        let parse_calls = AtomicUsize::new(0);
+        let t0 = Instant::now();
+
+        // Populate t1 at t0.
+        pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0,
+            Vec::new,
+            crate::agent_detect::agent_for_pane,
+            |pid, _, _| {
+                located_pids.lock().unwrap().push(pid);
+                Some((Format::Claude, file1.clone()))
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(*located_pids.lock().unwrap(), vec![101]);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+
+        // Add t2 at t0 + 15s: only t2 should be located, NOT t1.
+        pty.sessions.lock().unwrap().insert(
+            "t2".into(),
+            SessionInfo {
+                id: "t2".into(),
+                title: String::new(),
+                cwd: "/tmp".into(),
+                cols: 120,
+                rows: 40,
+            },
+        );
+        panes.insert(
+            "t2".into(),
+            PaneInfo {
+                pid: Some(202),
+                current_command: Some("claude".into()),
+                ..Default::default()
+            },
+        );
+        located_pids.lock().unwrap().clear();
+        pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0 + Duration::from_secs(15),
+            Vec::new,
+            crate::agent_detect::agent_for_pane,
+            |pid, _, _| {
+                located_pids.lock().unwrap().push(pid);
+                match pid {
+                    101 => Some((Format::Claude, file1.clone())),
+                    202 => Some((Format::Claude, file2.clone())),
+                    _ => None,
+                }
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(*located_pids.lock().unwrap(), vec![202]);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 2);
+
+        // At t0 + 31s: t1's 30s TTL expired, t2 is still fresh (16s old).
+        // ONLY t1 should be re-located, and because file1's `(len, mtime_ns)` is
+        // unchanged, JSONL parse count MUST NOT increase!
+        located_pids.lock().unwrap().clear();
+        pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0 + Duration::from_secs(31),
+            Vec::new,
+            crate::agent_detect::agent_for_pane,
+            |pid, _, _| {
+                located_pids.lock().unwrap().push(pid);
+                match pid {
+                    101 => Some((Format::Claude, file1.clone())),
+                    202 => Some((Format::Claude, file2.clone())),
+                    _ => None,
+                }
+            },
+            |fmt, path| {
+                parse_calls.fetch_add(1, Ordering::SeqCst);
+                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+            },
+        );
+        assert_eq!(*located_pids.lock().unwrap(), vec![101]);
+        assert_eq!(parse_calls.load(Ordering::SeqCst), 2);
+
+        // Removing t1 from live sessions prunes its cache entry on the next poll.
+        pty.sessions.lock().unwrap().remove("t1");
+        pty.terminal_agents_and_transcript_mtimes_with(
+            &panes,
+            t0 + Duration::from_secs(36),
+            Vec::new,
+            crate::agent_detect::agent_for_pane,
+            |_, _, _| None,
+            |_, _| None,
+        );
+        let cache = pty.transcript_cache.lock().unwrap();
+        assert!(!cache.contains_key("t1"));
+        assert!(cache.contains_key("t2"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revive_and_codex_title_caches_skip_redundant_proc_scans_on_steady_polls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let pty = test_pty_manager(&["c1"]);
+        let panes = HashMap::from([(
+            "c1".to_string(),
+            PaneInfo {
+                pid: Some(777),
+                current_command: Some("codex".into()),
+                activity_ms: Some(1000),
+                ..Default::default()
+            },
+        )]);
+
+        let title_calls = AtomicUsize::new(0);
+        let revive_calls = AtomicUsize::new(0);
+        let t0 = Instant::now();
+
+        let titles1 = pty.resolve_codex_titles_with(&panes, t0, |_| {
+            title_calls.fetch_add(1, Ordering::SeqCst);
+            HashMap::from([("c1".to_string(), "Ship perf fix".to_string())])
+        });
+        assert_eq!(titles1.get("c1").map(String::as_str), Some("Ship perf fix"));
+        assert_eq!(title_calls.load(Ordering::SeqCst), 1);
+
+        // Repeated steady polls within TTL reuse cached titles with 0 resolve calls.
+        let titles2 = pty.resolve_codex_titles_with(&panes, t0 + Duration::from_secs(10), |_| {
+            title_calls.fetch_add(1, Ordering::SeqCst);
+            HashMap::new()
+        });
+        assert_eq!(titles2, titles1);
+        assert_eq!(title_calls.load(Ordering::SeqCst), 1);
+
+        // Revive snapshot probe caches steady terminals too.
+        pty.update_revive_snapshots_with(&panes, t0, |stale| {
+            revive_calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(stale.len(), 1);
+            HashMap::from([(
+                "c1".to_string(),
+                Some(crate::revive::ResumeCommand {
+                    agent: crate::revive::AgentKind::Codex,
+                    argv: vec!["codex".into(), "resume".into(), "thread-1".into()],
+                }),
+            )])
+        });
+        assert_eq!(revive_calls.load(Ordering::SeqCst), 1);
+
+        // Steady poll 10s later skips `resolve_resume_commands` entirely.
+        pty.update_revive_snapshots_with(&panes, t0 + Duration::from_secs(10), |_| {
+            revive_calls.fetch_add(1, Ordering::SeqCst);
+            HashMap::new()
+        });
+        assert_eq!(revive_calls.load(Ordering::SeqCst), 1);
+
+        // Changing pane_pid immediately invalidates both caches.
+        let panes_new_pid = HashMap::from([(
+            "c1".to_string(),
+            PaneInfo {
+                pid: Some(888),
+                current_command: Some("codex".into()),
+                activity_ms: Some(2000),
+                ..Default::default()
+            },
+        )]);
+        pty.resolve_codex_titles_with(&panes_new_pid, t0 + Duration::from_secs(15), |_| {
+            title_calls.fetch_add(1, Ordering::SeqCst);
+            HashMap::from([("c1".to_string(), "New session".to_string())])
+        });
+        pty.update_revive_snapshots_with(&panes_new_pid, t0 + Duration::from_secs(15), |_| {
+            revive_calls.fetch_add(1, Ordering::SeqCst);
+            HashMap::new()
+        });
+        assert_eq!(title_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(revive_calls.load(Ordering::SeqCst), 2);
     }
 }
