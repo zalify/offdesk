@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn finds_programs_with_pathext() {
-        let dir = std::env::temp_dir().join(format!("offdesk-launch-pathext-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("offdesk-launch-ext-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("codex.cmd"), b"").unwrap();
         let path = std::env::join_paths([&dir]).unwrap();
