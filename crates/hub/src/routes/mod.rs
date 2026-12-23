@@ -34,7 +34,7 @@ mod bot_routines;
 mod terminal_bots;
 mod terminal_rewind;
 mod terminal_transcript;
-mod terminals;
+pub(crate) mod terminals;
 mod todos;
 mod vault;
 mod version;

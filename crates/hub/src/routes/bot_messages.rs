@@ -18,7 +18,8 @@ use serde::Deserialize;
 use super::terminal_bots::{actor_from_headers, bot_err, db_err, ApiErr};
 use crate::auth::AuthUser;
 use crate::db::bot_messages::{self, MessageFilter, MessageRow, SendInput};
-use crate::db::terminal_bots::{self, Actor};
+use crate::db::now_ms;
+use crate::db::terminal_bots::{self, Actor, TERMINAL_ID_HEADER};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -41,23 +42,46 @@ struct SendBody {
     /// Handoff: `general` (default) or `code`.
     #[serde(default)]
     work_kind: Option<String>,
+    /// Question or handoff: `new`, `main` or a conversation's id. Missing (an older CLI):
+    /// the main conversation.
+    #[serde(default)]
+    chat: Option<String>,
 }
 
-/// Try to type what is waiting for this Bot's terminal right now (a no-op while a guard holds).
-/// If the target Bot is hibernated or previously failed to wake, triggers an on-demand wake.
+/// Try to deliver what is waiting for this Bot right now: open the new conversations, and
+/// type into the ones it has (a no-op while a guard holds). Something for the main
+/// conversation of a Bot that is hibernated or failed to wake triggers an on-demand wake.
 pub(super) async fn kick_delivery(state: &AppState, user_id: &str, bot_id: &str) {
     let bot = match state.db.get() {
         Ok(conn) => terminal_bots::get_bot(&conn, user_id, bot_id).ok().flatten(),
         Err(_) => None,
     };
-    if let Some(bot) = bot {
-        if matches!(
-            bot.sleep_state,
-            offdesk_protocol::BotSleepState::Hibernated | offdesk_protocol::BotSleepState::WakeFailed
-        ) {
+    let Some(bot) = bot else { return };
+    let due: Vec<MessageRow> = match state.db.get() {
+        Ok(conn) => bot_messages::due_messages(&conn, now_ms())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.to_bot_id == bot.id)
+            .collect(),
+        Err(_) => return,
+    };
+    if due.iter().any(|m| m.needs_new_chat) {
+        crate::bot_chats::open_due(state, Some(&bot.id)).await;
+    }
+    let mut terminals: Vec<&str> =
+        due.iter().filter(|m| !m.needs_new_chat).map(|m| m.to_terminal_id.as_str()).collect();
+    terminals.sort_unstable();
+    terminals.dedup();
+    for terminal_id in terminals {
+        if terminal_id == bot.terminal_id
+            && matches!(
+                bot.sleep_state,
+                offdesk_protocol::BotSleepState::Hibernated | offdesk_protocol::BotSleepState::WakeFailed
+            )
+        {
             let _ = state.manager.ensure_bot_awake(&bot.id).await;
         }
-        state.manager.deliver_bot_messages_for_terminal(&bot.terminal_id).await;
+        state.manager.deliver_bot_messages_for_terminal(terminal_id).await;
     }
 }
 
@@ -83,6 +107,8 @@ async fn send(
                 item: body.item.as_deref(),
                 reply_to: body.reply_to.as_deref(),
                 work_kind: body.work_kind.as_deref(),
+                chat: body.chat.as_deref(),
+                from_chat: headers.get(TERMINAL_ID_HEADER).and_then(|v| v.to_str().ok()),
             },
         )
         .map_err(bot_err)?

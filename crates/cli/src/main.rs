@@ -1548,9 +1548,9 @@ enum Commands {
     },
     /// Ask the owner a question with options and return immediately; the answer is typed into this terminal
     Ask(commands::terminal_bots::AskArgs),
-    /// Hand work to another Bot in your Space: it takes the responsibility and hands it back with `item review`
+    /// Hand work to another Bot, in any Space: it takes the responsibility and hands it back with `item review`
     Handoff(commands::delegation::HandoffArgs),
-    /// Ask another Bot a question and keep the responsibility; it answers with `offdesk reply`
+    /// Ask another Bot (in any Space) a question and keep the responsibility; it answers with `offdesk reply`
     Question(commands::delegation::QuestionArgs),
     /// Answer a question another Bot asked you
     Reply(commands::delegation::ReplyArgs),
@@ -4232,7 +4232,11 @@ mod tests {
         assert!(parse(&["handoff", "@dev", "Fix tax"]).is_err(), "--done-means is required");
         assert!(matches!(
             parse(&["question", "@dev", "which db?"]).unwrap().command,
-            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?"
+            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?" && a.chat == "new"
+        ));
+        assert!(matches!(
+            parse(&["question", "@dev", "and the port?", "--chat", "55b2e072"]).unwrap().command,
+            Commands::Question(ref a) if a.chat == "55b2e072"
         ));
         assert!(matches!(
             parse(&["reply", "ab12cd", "postgres"]).unwrap().command,
