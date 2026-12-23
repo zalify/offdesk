@@ -392,11 +392,11 @@ export function PrecisionAgentDossierPanel({
         flashNotice(
           res.scope_key
             ? isZh
-              ? `已绑定客户：${resolvedLabel}`
-              : `Bound scope: ${resolvedLabel}`
+              ? `已绑定作用域：${resolvedLabel}`
+              : `Scope set: ${resolvedLabel}`
             : isZh
-              ? "已解除客户绑定"
-              : "Scope cleared",
+              ? "已恢复通用记忆"
+              : "Reset to Global",
         );
       } catch {
         flashNotice(isZh ? "作用域更新失败" : "Failed to update scope");
@@ -477,6 +477,18 @@ export function PrecisionAgentDossierPanel({
                   Manager
                 </Badge>
               ) : null}
+              {boundScopeInfo ? (
+                <Badge
+                  variant="brand"
+                  size="sm"
+                  className="cursor-pointer"
+                  onClick={() => setSubTab("memory")}
+                  data-testid="dossier-header-scope-badge"
+                >
+                  <Tag size={10} className="mr-0.5" />
+                  {boundScopeInfo.scopeLabel}
+                </Badge>
+              ) : null}
             </div>
             {onEditProfile ? (
               <Button
@@ -502,143 +514,6 @@ export function PrecisionAgentDossierPanel({
                 ? "暂未设置职责简介，可通过对话让智能体自动补充。"
                 : "No role summary yet — refine it through chat."}
           </p>
-
-          {targetTerminalId ? (
-            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border-outline pt-2.5">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <Tag size={12} className="shrink-0 text-foreground-muted" />
-                <span className="truncate text-[11.5px] text-foreground-muted">
-                  {activeThreadTitle
-                    ? isZh
-                      ? "当前对话客户"
-                      : "Session scope"
-                    : isZh
-                      ? "会话客户隔离"
-                      : "Session scope"}
-                </span>
-                <Badge
-                  variant={boundScopeInfo ? "brand" : "neutral"}
-                  size="sm"
-                  data-testid="dossier-session-scope-badge"
-                >
-                  {boundScopeInfo
-                    ? boundScopeInfo.scopeLabel
-                    : isZh
-                      ? "通用"
-                      : "Global"}
-                </Badge>
-              </div>
-              <Popover
-                open={scopePopoverOpen}
-                onOpenChange={setScopePopoverOpen}
-              >
-                <PopoverTrigger
-                  render={
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      data-testid="dossier-session-scope-btn"
-                    />
-                  }
-                >
-                  {isZh ? "绑定客户" : "Bind scope"}
-                </PopoverTrigger>
-                <PopoverPopup align="end" className="w-64 p-3">
-                  <PopoverTitle className="text-[12.5px] font-semibold">
-                    {isZh ? "绑定当前会话作用域" : "Bind Session Memory Scope"}
-                  </PopoverTitle>
-                  <PopoverDescription className="mt-0.5 text-[11px] leading-relaxed text-foreground-muted">
-                    {isZh
-                      ? "绑定后该对话仅读写此客户与通用记忆，防止跨客串台。"
-                      : "Isolates this session's memories to one customer plus global notes."}
-                  </PopoverDescription>
-
-                  {scopeOptions.length > 0 ? (
-                    <div className="mt-2.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
-                      {scopeOptions.map((opt) => {
-                        const isSelected =
-                          boundScopeInfo?.scopeKey === opt.scopeKey;
-                        return (
-                          <Button
-                            key={opt.scopeKey}
-                            variant={isSelected ? "default" : "ghost"}
-                            size="xs"
-                            fullWidth
-                            disabled={bindingScope}
-                            className="justify-between"
-                            onClick={() =>
-                              void handleBindSessionScope({
-                                scope_key: opt.scopeKey,
-                                label: opt.label,
-                              })
-                            }
-                          >
-                            <span className="truncate">{opt.label}</span>
-                            <span className="font-mono text-[10px] opacity-75">
-                              {opt.count}
-                            </span>
-                          </Button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-
-                  <div className="mt-2.5 flex items-center gap-1.5">
-                    <Input
-                      size="sm"
-                      value={newScopeLabel}
-                      onChange={(e) => setNewScopeLabel(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && newScopeLabel.trim()) {
-                          e.preventDefault();
-                          void handleBindSessionScope({
-                            scope_key: null,
-                            label: newScopeLabel.trim(),
-                          });
-                        }
-                      }}
-                      placeholder={
-                        isZh ? "新客户名（如 Alex）" : "Customer label…"
-                      }
-                      className="min-w-0 flex-1"
-                      data-testid="dossier-new-scope-input"
-                    />
-                    <Button
-                      variant="default"
-                      size="xs"
-                      disabled={!newScopeLabel.trim() || bindingScope}
-                      onClick={() =>
-                        void handleBindSessionScope({
-                          scope_key: null,
-                          label: newScopeLabel.trim(),
-                        })
-                      }
-                      data-testid="dossier-new-scope-submit"
-                    >
-                      {isZh ? "绑定" : "Bind"}
-                    </Button>
-                  </div>
-
-                  {boundScopeInfo ? (
-                    <div className="mt-2 border-t border-border-outline pt-2">
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        fullWidth
-                        disabled={bindingScope}
-                        onClick={() =>
-                          void handleBindSessionScope({ scope_key: null })
-                        }
-                        data-testid="dossier-clear-scope-btn"
-                      >
-                        {isZh ? "解除绑定（仅通用记忆）" : "Unbind (Global only)"}
-                      </Button>
-                    </div>
-                  ) : null}
-                </PopoverPopup>
-              </Popover>
-            </div>
-          ) : null}
         </div>
 
         {/* Members of the Space this Bot is shared with (共享 Bot) */}
@@ -866,6 +741,151 @@ export function PrecisionAgentDossierPanel({
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {/* Optional per-session memory scope isolation */}
+            {targetTerminalId ? (
+              <div
+                title={activeThreadTitle ?? undefined}
+                className="flex items-center justify-between gap-2 rounded-xl border border-border-outline bg-background px-3 py-2"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Tag size={12} className="shrink-0 text-foreground-muted" />
+                  <span className="truncate text-[11.5px] text-foreground-muted">
+                    {isZh ? "当前会话作用域" : "Session scope"}
+                  </span>
+                  <Badge
+                    variant={boundScopeInfo ? "brand" : "neutral"}
+                    size="sm"
+                    data-testid="dossier-session-scope-badge"
+                  >
+                    {boundScopeInfo
+                      ? boundScopeInfo.scopeLabel
+                      : isZh
+                        ? "通用"
+                        : "Global"}
+                  </Badge>
+                </div>
+                <Popover
+                  open={scopePopoverOpen}
+                  onOpenChange={setScopePopoverOpen}
+                >
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        data-testid="dossier-session-scope-btn"
+                      />
+                    }
+                  >
+                    {boundScopeInfo
+                      ? isZh
+                        ? "切换"
+                        : "Change"
+                      : isZh
+                        ? "设置隔离"
+                        : "Isolate"}
+                  </PopoverTrigger>
+                  <PopoverPopup align="end" className="w-64 p-3">
+                    <PopoverTitle className="text-[12.5px] font-semibold">
+                      {isZh ? "设置当前会话记忆作用域" : "Session Memory Scope"}
+                    </PopoverTitle>
+                    <PopoverDescription className="mt-0.5 text-[11px] leading-relaxed text-foreground-muted">
+                      {isZh
+                        ? "绑定后该对话仅读写此作用域与通用记忆，避免不同项目、客户或主题互相串台。"
+                        : "Isolates this session to this scope plus global memories, preventing mixups across projects, clients, or topics."}
+                    </PopoverDescription>
+
+                    {scopeOptions.length > 0 ? (
+                      <div className="mt-2.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
+                        {scopeOptions.map((opt) => {
+                          const isSelected =
+                            boundScopeInfo?.scopeKey === opt.scopeKey;
+                          return (
+                            <Button
+                              key={opt.scopeKey}
+                              variant={isSelected ? "default" : "ghost"}
+                              size="xs"
+                              fullWidth
+                              disabled={bindingScope}
+                              className="justify-between"
+                              onClick={() =>
+                                void handleBindSessionScope({
+                                  scope_key: opt.scopeKey,
+                                  label: opt.label,
+                                })
+                              }
+                            >
+                              <span className="truncate">{opt.label}</span>
+                              <span className="font-mono text-[10px] opacity-75">
+                                {opt.count}
+                              </span>
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    <div className="mt-2.5 flex items-center gap-1.5">
+                      <Input
+                        size="sm"
+                        value={newScopeLabel}
+                        onChange={(e) => setNewScopeLabel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && newScopeLabel.trim()) {
+                            e.preventDefault();
+                            void handleBindSessionScope({
+                              scope_key: null,
+                              label: newScopeLabel.trim(),
+                            });
+                          }
+                        }}
+                        placeholder={
+                          isZh
+                            ? "作用域名称（如项目、客户、主题）"
+                            : "Scope name (project, client)…"
+                        }
+                        className="min-w-0 flex-1"
+                        data-testid="dossier-new-scope-input"
+                      />
+                      <Button
+                        variant="default"
+                        size="xs"
+                        disabled={!newScopeLabel.trim() || bindingScope}
+                        onClick={() =>
+                          void handleBindSessionScope({
+                            scope_key: null,
+                            label: newScopeLabel.trim(),
+                          })
+                        }
+                        data-testid="dossier-new-scope-submit"
+                      >
+                        {isZh ? "应用" : "Apply"}
+                      </Button>
+                    </div>
+
+                    {boundScopeInfo ? (
+                      <div className="mt-2 border-t border-border-outline pt-2">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          fullWidth
+                          disabled={bindingScope}
+                          onClick={() =>
+                            void handleBindSessionScope({ scope_key: null })
+                          }
+                          data-testid="dossier-clear-scope-btn"
+                        >
+                          {isZh
+                            ? "恢复通用（不隔离）"
+                            : "Reset to Global"}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </PopoverPopup>
+                </Popover>
+              </div>
+            ) : null}
+
             {/* Search & scope filters */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center gap-1.5">
@@ -874,8 +894,8 @@ export function PrecisionAgentDossierPanel({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={
                     isZh
-                      ? "搜索记忆（中文关键词 / SKU / 报价）…"
-                      : "Search memories (keywords, SKUs, quotes)…"
+                      ? "搜索记忆（关键词 / 编号 / 偏好）…"
+                      : "Search memories (keywords, IDs, notes)…"
                   }
                   groupClassName="flex-1"
                   data-testid="dossier-memory-search"
