@@ -19,10 +19,6 @@ const f = t.features;
       <h1 class="mt-3 max-w-3xl text-[2rem] font-semibold leading-[1.15] text-ink sm:text-[3rem]">
         {f.title}
       </h1>
-      <p class="mt-4 max-w-2xl text-base leading-relaxed text-ink-muted sm:text-lg">
-        {f.lead}
-      </p>
-
       <nav class="mt-8 flex flex-wrap gap-2">
         {
           f.sections.map((section) => (
@@ -44,7 +40,6 @@ const f = t.features;
         <section id={section.id} class="px-4 py-16 sm:px-6 sm:py-20">
           <div class="mx-auto max-w-5xl">
             <h2 class="text-2xl font-semibold text-ink sm:text-3xl">{section.title}</h2>
-            <p class="mt-2.5 max-w-2xl text-base text-ink-muted">{section.lead}</p>
 
             {"endpoint" in section && section.endpoint && (
               <div class="mt-6 inline-flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle px-4 py-2.5 text-xs">
@@ -73,9 +68,7 @@ const f = t.features;
                       <div class="coss-panel h-full p-5">
                         <div class="text-sm font-semibold text-ink">{client.name}</div>
                         {client.commands.length > 0 && (
-                          <pre class="mt-2.5 overflow-x-auto rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-xs text-ink">
-                            <code>{client.commands.join("\n")}</code>
-                          </pre>
+                          <pre tabindex="0" class="mt-2.5 overflow-x-auto rounded-lg border border-line bg-subtle px-3 py-2 font-mono text-xs text-ink"><code>{client.commands.join("\n")}</code></pre>
                         )}
                         <p class="mt-2.5 text-xs leading-relaxed text-ink-muted">{client.how}</p>
                       </div>

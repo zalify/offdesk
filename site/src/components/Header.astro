@@ -11,9 +11,9 @@ interface Props {
 const { lang, otherLang, otherPath } = Astro.props;
 const t = strings(lang);
 const nav = [
-  { href: localePath(lang, "/#why"), label: t.chrome.nav.why },
-  { href: localePath(lang, "/#workspace"), label: t.chrome.nav.workspace },
-  { href: localePath(lang, "/#offdesk"), label: t.chrome.nav.offdesk },
+  { href: localePath(lang, "/#agents"), label: t.chrome.nav.agents },
+  { href: localePath(lang, "/#chat"), label: t.chrome.nav.chat },
+  { href: localePath(lang, "/#tasks"), label: t.chrome.nav.tasks },
   { href: localePath(lang, "/features"), label: t.chrome.nav.features },
   { href: localePath(lang, "/#waitlist"), label: t.chrome.nav.cloud },
 ];

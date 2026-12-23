@@ -21,7 +21,7 @@ const enUrl = new URL(localePath("en", path), site).href;
 const zhUrl = new URL(localePath("zh", path), site).href;
 const otherLang: Lang = zh ? "en" : "zh";
 const otherPath = localePath(otherLang, translated ? path : "/");
-const ogImage = new URL("/_site/og.png", site).href;
+const ogImage = new URL(zh ? "/_site/og-zh.png" : "/_site/og.png", site).href;
 const jsonLd = {
   "@context": "https://schema.org",
   "@graph": [

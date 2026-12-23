@@ -156,6 +156,14 @@
   });
 
   document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      var menu = document.querySelector("details[data-mobile-menu][open]");
+      if (menu) {
+        menu.removeAttribute("open");
+        menu.querySelector("summary").focus();
+        return;
+      }
+    }
     var target = event.target;
     if (!(target instanceof Element)) return;
     var tabBtn = target.closest('[data-coss-tabs] [role="tab"]');

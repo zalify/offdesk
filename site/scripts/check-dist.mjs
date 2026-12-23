@@ -1,4 +1,4 @@
-// Checks the built site in dist/ for canonical, metadata, sitemap, robots.txt, and zero inline scripts.
+// Checks the built site in dist/ for canonical, metadata, share images, sitemap, robots.txt, and zero inline scripts.
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,10 @@ for (const file of expectedFiles) {
     const doc = readFileSync(full, "utf8");
     if (!/<title>[^<]+<\/title>/.test(doc)) fail(file, "missing <title>");
     if (!/rel="canonical"\s+href="https:\/\/offdesk\.so/.test(doc)) fail(file, "missing offdesk.so canonical");
+    const og = doc.match(/property="og:image"\s+content="https:\/\/offdesk\.so\/([^"]+)"/)?.[1];
+    if (!og) fail(file, "missing og:image");
+    else if (!existsSync(join(dist, og))) fail(file, `og:image ${og} is missing from dist/`);
+    if (!/name="description"\s+content="[^"]+"/.test(doc)) fail(file, "missing description");
     const withoutLd = doc.replace(/<script[^>]*type="application\/ld\+json"[^>]*>/gi, "");
     if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(withoutLd)) fail(file, "contains inline <script>");
   }

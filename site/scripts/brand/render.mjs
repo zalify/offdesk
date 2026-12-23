@@ -1,4 +1,4 @@
-// Rasterise the banner, the share card, the avatar and the DMG background
+// Rasterise the banner, the share cards, the avatar and the DMG background
 // from the HTML beside this file, with Chrome. Run from the repo root after
 // site/scripts/brand.mjs:
 //
@@ -15,11 +15,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 const media = join(root, "docs/media");
-const types = { ".html": "text/html", ".svg": "image/svg+xml", ".png": "image/png" };
+const shots = join(root, "site/public/_site/shots");
+const types = { ".html": "text/html", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp" };
 
 const server = createServer((req, res) => {
   const name = req.url.slice(1).split("?")[0];
-  const file = [join(here, name), join(media, name)].find((f) => existsSync(f));
+  const file = [join(here, name), join(media, name), join(shots, name)].find((f) => existsSync(f));
   if (!file) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
   res.end(readFileSync(file));
@@ -30,6 +31,8 @@ const browser = await chromium.launch({ channel: "chrome" });
 for (const [file, sel, w, h, dpr, out] of [
   ["banner.html", ".banner", 1600, 900, 2, "docs/media/hero-banner.png"],
   ["og.html", ".og", 1200, 630, 1, "docs/media/og-1200x630.png"],
+  ["site-og.html", ".og", 1200, 630, 1, "site/public/_site/og.png"],
+  ["site-og.html?lang=zh", ".og", 1200, 630, 1, "site/public/_site/og-zh.png"],
   ["avatar.html", ".a", 400, 400, 1, "docs/media/avatar-400.png"],
   ["dmg.html", ".d", 600, 400, 1, "packages/desktop/src-tauri/dmg/background.png"],
 ]) {
