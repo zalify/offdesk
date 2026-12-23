@@ -2519,6 +2519,218 @@ impl MachineManager {
         }
     }
 
+    /// Synthesize a minimal engine-specific resume argv when recovering an unexpectedly
+    /// lost Bot terminal (e.g. after sudden host power loss / reboot) where `offdesk-node`
+    /// never got a chance to run a graceful `HibernateTerminal` capture.
+    pub(crate) fn synthesize_resume_argv(
+        agent: Option<RunAgent>,
+        session_id: Option<&str>,
+    ) -> Vec<String> {
+        let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        if !offdesk_protocol::is_session_id(sid) {
+            return Vec::new();
+        }
+        match agent {
+            Some(RunAgent::Claude) => vec![
+                "claude".to_string(),
+                "--resume".to_string(),
+                sid.to_string(),
+            ],
+            Some(RunAgent::Antigravity) => vec![
+                "agy".to_string(),
+                "--conversation".to_string(),
+                sid.to_string(),
+            ],
+            Some(RunAgent::Codex) => vec![
+                "codex".to_string(),
+                "resume".to_string(),
+                sid.to_string(),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Reconcile a Bot terminal (primary or `terminal_bot_sessions` sub-session) that
+    /// disappeared across a machine reconnect (e.g. sudden host power loss or reboot):
+    /// instead of permanently marking it destroyed, transition it to `hibernated` while
+    /// preserving its best known `BotResumeSnapshot` / `agent_session_ref` so the next
+    /// user message wakes and resumes it automatically.
+    ///
+    /// Returns `true` when the terminal belonged to an active Bot and was recovered to
+    /// `hibernated` (caller must skip `mark_destroyed` and `prune_auto_tab_if_empty`).
+    /// NOTE: Caller may hold `self.machines` mutex; this method must NOT lock `self.machines`.
+    pub(super) fn recover_lost_bot_terminal_to_hibernated(
+        &self,
+        machine_id: &str,
+        target_user_id: Option<String>,
+        old_terminal: &offdesk_protocol::TerminalInfo,
+    ) -> bool {
+        let Ok(db) = self.db.get() else {
+            return false;
+        };
+        let Ok(Some(bot)) =
+            terminal_bots::find_active_bot_by_terminal(&db, &old_terminal.id)
+        else {
+            return false;
+        };
+
+        self.cancel_hibernate_watchdog(&old_terminal.id);
+        self.sub_session_states
+            .lock()
+            .unwrap()
+            .remove(&old_terminal.id);
+
+        let is_primary = bot.terminal_id == old_terminal.id;
+        let session_row = terminal_sessions::find_by_id(&db, &old_terminal.id)
+            .ok()
+            .flatten();
+        let latest_run = agent_runs::latest_for_terminal(&db, &old_terminal.id)
+            .ok()
+            .flatten();
+
+        let existing_snapshot: Option<BotResumeSnapshot> = if is_primary {
+            bot.parsed_resume().or_else(|| {
+                session_row
+                    .as_ref()
+                    .and_then(|s| s.resume_json.as_deref())
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+            })
+        } else {
+            // Sub-sessions strictly own their own resume snapshot; never inherit primary's.
+            session_row
+                .as_ref()
+                .and_then(|s| s.resume_json.as_deref())
+                .and_then(|raw| serde_json::from_str(raw).ok())
+        };
+
+        let existing_session_ref: Option<String> = if is_primary {
+            bot.agent_session_ref
+                .clone()
+                .or_else(|| session_row.as_ref().and_then(|s| s.agent_session_ref.clone()))
+        } else {
+            session_row
+                .as_ref()
+                .and_then(|s| s.agent_session_ref.clone())
+        };
+        let clean_session = existing_session_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let effective_agent = existing_snapshot
+            .as_ref()
+            .and_then(|s| s.agent)
+            .or_else(|| latest_run.as_ref().map(|r| r.agent))
+            .or_else(|| bot.engine.as_deref().map(RunAgent::from_name));
+
+        let cwd = if !old_terminal.cwd.trim().is_empty() {
+            old_terminal.cwd.clone()
+        } else {
+            existing_snapshot
+                .as_ref()
+                .map(|s| s.cwd.clone())
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| latest_run.as_ref().map(|r| r.cwd.clone()))
+                .unwrap_or_else(|| "~".to_string())
+        };
+        let cols = if old_terminal.cols > 0 {
+            old_terminal.cols
+        } else {
+            existing_snapshot.as_ref().map(|s| s.cols).unwrap_or(120)
+        };
+        let rows = if old_terminal.rows > 0 {
+            old_terminal.rows
+        } else {
+            existing_snapshot.as_ref().map(|s| s.rows).unwrap_or(36)
+        };
+
+        let argv = existing_snapshot
+            .as_ref()
+            .map(|s| s.argv.clone())
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| Self::synthesize_resume_argv(effective_agent, clean_session));
+
+        let snapshot = BotResumeSnapshot {
+            agent: effective_agent,
+            argv,
+            cwd: cwd.clone(),
+            cols,
+            rows,
+            bot: true,
+            manager: bot.is_manager,
+            permission_mode: existing_snapshot
+                .as_ref()
+                .and_then(|s| s.permission_mode)
+                .or(Some(AgentPermissionMode::Auto)),
+        };
+        let resume_json = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".to_string());
+        let now = now_ms();
+
+        if let Err(e) = terminal_sessions::mark_hibernated_with_resume(
+            &db,
+            &old_terminal.id,
+            now,
+            &cwd,
+            cols,
+            rows,
+            Some(&resume_json),
+            clean_session,
+        ) {
+            tracing::warn!(
+                terminal_id = %old_terminal.id,
+                "power-loss recovery mark_hibernated_with_resume failed: {e}"
+            );
+        }
+
+        if is_primary {
+            let engine_name = effective_agent.map(|a| a.as_str());
+            if let Err(e) = terminal_bots::mark_hibernated(
+                &db,
+                &bot.id,
+                now,
+                &resume_json,
+                clean_session,
+                engine_name,
+            ) {
+                tracing::warn!(
+                    bot_id = %bot.id,
+                    "power-loss recovery terminal_bots::mark_hibernated failed: {e}"
+                );
+            }
+            self.end_terminal_runs(target_user_id, &old_terminal.id);
+            self.emit_bot_sleep_state(
+                bot.user_id.clone(),
+                bot.id.clone(),
+                machine_id.to_string(),
+                old_terminal.id.clone(),
+                BotSleepState::Hibernated,
+                Some(now),
+            );
+        } else {
+            self.end_terminal_runs(target_user_id.clone(), &old_terminal.id);
+            // Drop stale live-terminal entry from connected UIs while keeping the
+            // hibernated Bot sub-session intact in SQLite for on-demand wake.
+            self.send_event(
+                target_user_id.or(Some(bot.user_id)),
+                BrowserEvent::TerminalDestroyed {
+                    machine_id: machine_id.to_string(),
+                    terminal_id: old_terminal.id.clone(),
+                },
+            );
+        }
+
+        tracing::info!(
+            machine_id = %machine_id,
+            terminal_id = %old_terminal.id,
+            bot_id = %bot.id,
+            is_primary,
+            "Recovered lost Bot terminal into hibernated state after machine reconnect"
+        );
+        true
+    }
+
     /// Handle `MachineToHub::TerminalHibernateRejected`.
     pub(super) async fn on_terminal_hibernate_rejected(
         &self,
@@ -5276,6 +5488,152 @@ mod tests {
         assert_eq!(mems[0].scope_key.as_deref(), Some("c:alex"));
         assert_eq!(mems[0].source, "extract");
         assert_eq!(mems[0].topic, "SKU报价");
+    }
+
+    #[tokio::test]
+    async fn power_loss_reconnect_auto_hibernates_bot_primary_and_sub_sessions_only() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let mut events = manager.subscribe_events();
+
+        // 1. Machine is online with 3 live terminals: Bot primary, Bot sub-session, and plain ad-hoc shell.
+        let (conn_id, _rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+
+        let now = now_ms();
+        let mut t_main = live_term("t-bot-main", Some(now));
+        t_main.cwd = "/work/bot-main".into();
+        let mut t_sub = live_term("t-bot-sub", Some(now));
+        t_sub.cwd = "/work/bot-sub".into();
+        let mut t_adhoc = live_term("t-adhoc", Some(now));
+        t_adhoc.cwd = "/work/adhoc".into();
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![t_main, t_sub, t_adhoc],
+                },
+            )
+            .await;
+
+        let bot = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-bot-main",
+                    name: "Resilient Bot",
+                    role: Some("ops"),
+                    handle: Some("resilient"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_bots SET engine = 'claude', agent_session_ref = ?1 WHERE id = ?2",
+                rusqlite::params!["11111111-1111-1111-1111-111111111111", &b.id],
+            )
+            .unwrap();
+            terminal_bots::attach_session(&conn, "u1", &b.id, "t-bot-sub", None).unwrap();
+            conn.execute(
+                "UPDATE terminal_sessions SET agent_session_ref = ?1 WHERE id = ?2",
+                rusqlite::params!["22222222-2222-2222-2222-222222222222", "t-bot-sub"],
+            )
+            .unwrap();
+            b
+        };
+
+        // Drain initial events before power-loss simulation.
+        while events.try_recv().is_ok() {}
+
+        // 2. Simulate sudden host power outage + reboot:
+        //    machine disconnects, then reconnects reporting ExistingTerminals = [].
+        manager.unregister_machine("m1", &conn_id).await;
+        let (_conn_id_2, _rx_2) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: Vec::new(),
+                },
+            )
+            .await;
+
+        let conn = pool.get().unwrap();
+
+        let main_ts = terminal_sessions::find_by_id(&conn, "t-bot-main").unwrap().unwrap();
+        assert!(main_ts.destroyed_at.is_none(), "Bot primary must NOT be marked destroyed");
+        assert!(main_ts.hibernated_at.is_some(), "Bot primary must be auto-hibernated");
+        let main_bot = terminal_bots::find_active_bot_by_terminal(&conn, "t-bot-main")
+            .unwrap()
+            .unwrap();
+        assert_eq!(main_bot.id, bot.id);
+        assert_eq!(main_bot.sleep_state, BotSleepState::Hibernated);
+        let main_snap = main_bot.parsed_resume().expect("resume snapshot persisted");
+        assert_eq!(main_snap.agent, Some(RunAgent::Claude));
+        assert_eq!(
+            main_snap.argv,
+            vec!["claude", "--resume", "11111111-1111-1111-1111-111111111111"]
+        );
+        assert_eq!(main_snap.cwd, "/work/bot-main");
+
+        let sub_ts = terminal_sessions::find_by_id(&conn, "t-bot-sub").unwrap().unwrap();
+        assert!(sub_ts.destroyed_at.is_none(), "Bot sub-session must NOT be marked destroyed");
+        assert!(sub_ts.hibernated_at.is_some(), "Bot sub-session must be auto-hibernated");
+        let sub_snap: BotResumeSnapshot =
+            serde_json::from_str(sub_ts.resume_json.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            sub_snap.argv,
+            vec!["claude", "--resume", "22222222-2222-2222-2222-222222222222"]
+        );
+        assert_eq!(sub_snap.cwd, "/work/bot-sub");
+
+        let adhoc_ts = terminal_sessions::find_by_id(&conn, "t-adhoc").unwrap().unwrap();
+        assert!(adhoc_ts.destroyed_at.is_some(), "Non-Bot ad-hoc terminal should be marked destroyed");
+        assert!(adhoc_ts.hibernated_at.is_none());
+
+        let mut saw_bot_hibernated = false;
+        while let Ok(env) = events.try_recv() {
+            if let BrowserEvent::BotSleepStateChanged {
+                bot_id,
+                sleep_state,
+                ..
+            } = env.event
+            {
+                if bot_id == main_bot.id && sleep_state == BotSleepState::Hibernated {
+                    saw_bot_hibernated = true;
+                }
+            }
+        }
+        assert!(saw_bot_hibernated, "expected BotSleepStateChanged(Hibernated) event");
+
+        assert_eq!(
+            MachineManager::synthesize_resume_argv(
+                Some(RunAgent::Antigravity),
+                Some("33333333-3333-3333-3333-333333333333"),
+            ),
+            vec!["agy", "--conversation", "33333333-3333-3333-3333-333333333333"]
+        );
+        assert_eq!(
+            MachineManager::synthesize_resume_argv(
+                Some(RunAgent::Codex),
+                Some("44444444-4444-4444-4444-444444444444"),
+            ),
+            vec!["codex", "resume", "44444444-4444-4444-4444-444444444444"]
+        );
     }
 }
 

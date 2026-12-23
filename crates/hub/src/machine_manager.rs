@@ -4176,6 +4176,17 @@ impl MachineManager {
                                 continue;
                             }
                             died.push(&old_terminal.id);
+                            // Power-loss / reboot self-healing: if a lost terminal belongs to
+                            // an active Bot (primary or sub-session), transition it to
+                            // `hibernated` instead of permanently destroying it so the next
+                            // message wakes and resumes seamlessly.
+                            if self.recover_lost_bot_terminal_to_hibernated(
+                                machine_id,
+                                target_user_id.clone(),
+                                old_terminal,
+                            ) {
+                                continue;
+                            }
                             if let Ok(db_conn) = self.db.get() {
                                 if let Err(e) = crate::db::terminal_sessions::mark_destroyed(
                                     &db_conn,
