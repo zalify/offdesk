@@ -100,6 +100,8 @@ export interface CloudTaskItem {
   createdAt?: string | null
   updatedAt?: string | null
   agentName?: string
+  /** Who works on it, as Cloud names them: a Bot, or an agent and its computer. */
+  workedOnBy?: string | null
   machineName?: string
   prLabel?: string
   hasDoc?: boolean

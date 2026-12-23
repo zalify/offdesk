@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import type { CloudTaskItem } from "@offdesk/shared";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
@@ -49,6 +50,11 @@ export interface PrecisionWorkItemDetailProps {
   /** Active conversation reference (e.g. `ODK-27`) so stage tasks stay scoped to this thread. */
   threadRef?: string | null;
   onSelectItemNumber?: (num: number | null) => void;
+  /** The task the conversation was started on: shown first. */
+  conversationTask?: CloudTaskItem | null;
+  /** Tasks on Offdesk Cloud. An item that is one of them opens on the task's own page. */
+  cloudTasks?: readonly CloudTaskItem[];
+  onOpenCloudTask?: (task: CloudTaskItem) => void;
 }
 
 function getStatusMeta(
@@ -61,7 +67,7 @@ function getStatusMeta(
     case "review":
       return { label: isZh ? "待审核" : "In review", dot: "wa" };
     case "needs_you":
-      return { label: isZh ? "需你处理" : "Needs you", dot: "err" };
+      return { label: isZh ? "等你" : "Needs you", dot: "err" };
     case "waiting":
       return { label: isZh ? "等待中" : "Waiting", dot: "wa" };
     case "done":
@@ -93,6 +99,9 @@ export function PrecisionWorkItemDetail({
   botId,
   threadRef,
   onSelectItemNumber,
+  conversationTask,
+  cloudTasks,
+  onOpenCloudTask,
 }: PrecisionWorkItemDetailProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -236,8 +245,15 @@ export function PrecisionWorkItemDetail({
     } else {
       list = items;
     }
-    return [...list].sort((a, b) => b.updated_at - a.updated_at);
-  }, [botId, items, threadRef]);
+    return list
+      .filter((it) => !conversationTask || workItemRef(it) !== conversationTask.ref)
+      .sort((a, b) => b.updated_at - a.updated_at);
+  }, [botId, conversationTask, items, threadRef]);
+  const cloudTaskByRef = useMemo(
+    () => new Map((cloudTasks ?? []).map((task) => [task.ref, task])),
+    [cloudTasks],
+  );
+  const listCount = visibleList.length + (conversationTask ? 1 : 0);
 
   // ── Detail view when itemNumber is selected ──────────────────────────────
   if (typeof itemNumber === "number") {
@@ -472,11 +488,11 @@ export function PrecisionWorkItemDetail({
         <span className="text-[13px] font-semibold text-foreground">
           {isThreadScoped
             ? isZh
-              ? `关联任务 (${visibleList.length})`
-              : `Linked Tasks (${visibleList.length})`
+              ? `关联任务 (${listCount})`
+              : `Linked Tasks (${listCount})`
             : isZh
-              ? `任务 (${visibleList.length})`
-              : `Tasks (${visibleList.length})`}
+              ? `任务 (${listCount})`
+              : `Tasks (${listCount})`}
         </span>
         <Button
           variant="ghost"
@@ -489,12 +505,32 @@ export function PrecisionWorkItemDetail({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-3">
+        {conversationTask ? (
+          <NavRow
+            density="comfortable"
+            data-testid="conversation-task"
+            onClick={() => onOpenCloudTask?.(conversationTask)}
+            trailing={
+              <Badge variant="outline">
+                {isZh ? "当前任务" : "This conversation"}
+              </Badge>
+            }
+            className="rounded-xl border-border-outline bg-background px-3 py-2.5 hover:bg-surface-hover/50"
+          >
+            <span className="shrink-0 font-mono text-xs font-semibold text-brand">
+              {conversationTask.ref}
+            </span>
+            <span className="truncate text-[13px] font-medium text-foreground">
+              {conversationTask.title}
+            </span>
+          </NavRow>
+        ) : null}
         {listLoading ? (
           <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
             <Loader2 size={14} className="animate-spin" />
             <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
           </div>
-        ) : visibleList.length === 0 ? (
+        ) : listCount === 0 ? (
           <div className="rounded-xl bg-background p-4 text-[13px] text-foreground-muted">
             {isThreadScoped
               ? isZh
@@ -511,7 +547,11 @@ export function PrecisionWorkItemDetail({
               <NavRow
                 key={item.id}
                 density="comfortable"
-                onClick={() => onSelectItemNumber?.(item.number)}
+                onClick={() => {
+                  const task = cloudTaskByRef.get(workItemRef(item));
+                  if (task && onOpenCloudTask) onOpenCloudTask(task);
+                  else onSelectItemNumber?.(item.number);
+                }}
                 trailing={
                   <Badge variant="outline">
                     <StatusDot tone={meta.dot} size="xs" />

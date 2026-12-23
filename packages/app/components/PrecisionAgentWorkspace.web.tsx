@@ -38,6 +38,7 @@ import {
   type ThreadFeedPreview,
 } from "@/lib/agentThreadFeed";
 import { isTaskEnded } from "@/lib/taskStatus";
+import { tasksForAgent } from "@/lib/agentTasks";
 import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
 import {
   useAgentThreadPreviews,
@@ -563,6 +564,31 @@ export function PrecisionAgentWorkspace({
     return map;
   }, [agent.sessionTaskRefs, agentThreads]);
 
+  const { own: ownTasks, free: freeTasks } = useMemo(
+    () =>
+      tasksForAgent(openTasks, {
+        name: agent.name,
+        taskRefs: new Set(threadsByTaskRef.keys()),
+      }),
+    [agent.name, openTasks, threadsByTaskRef],
+  );
+  const taskSections = [
+    {
+      key: "own",
+      title: isZh
+        ? `${agent.name} 的任务 (${ownTasks.length})`
+        : `${agent.name}'s tasks (${ownTasks.length})`,
+      tasks: ownTasks,
+    },
+    {
+      key: "free",
+      title: isZh
+        ? `可以指派给 ${agent.name} (${freeTasks.length})`
+        : `Can be given to ${agent.name} (${freeTasks.length})`,
+      tasks: freeTasks,
+    },
+  ].filter((section) => section.tasks.length > 0);
+
   const handleSend = async () => {
     const trimmed = draft.trim();
     if (launching || !trimmed) return;
@@ -892,7 +918,7 @@ export function PrecisionAgentWorkspace({
                     <CheckSquare size={12.5} className="opacity-75" />
                     <span>{isZh ? "任务" : "Tasks"}</span>
                     <span className="font-mono text-[10px] text-foreground-muted">
-                      {openTasks.length}
+                      {ownTasks.length}
                     </span>
                   </TabsTab>
                   <TabsTab
@@ -960,21 +986,21 @@ export function PrecisionAgentWorkspace({
             <div className="min-h-0 flex-1 overflow-y-auto bg-background-secondary/35">
         {panelTab === "tasks" ? (
           <div className="mx-auto flex w-full flex-col gap-2.5 px-3 py-3">
-            <div className="px-1 text-[12px] font-medium text-foreground-muted">
-              {isZh
-                ? `可指派给 ${agent.name} 执行的任务 (${openTasks.length})`
-                : `Tasks to assign to ${agent.name} (${openTasks.length})`}
-            </div>
-            {openTasks.length === 0 ? (
+            {taskSections.length === 0 ? (
               <CardFrame>
                 <CardPanel className="py-10 text-center text-[12.5px] text-foreground-muted">
                   {isZh ? "当前没有待办任务" : "No open tasks"}
                 </CardPanel>
               </CardFrame>
             ) : (
+              taskSections.map((section) => (
+              <React.Fragment key={section.key}>
+              <div className="px-1 text-[12px] font-medium text-foreground-muted">
+                {section.title}
+              </div>
               <CardFrame>
                 <div className="flex flex-col gap-1">
-                  {openTasks.map((task) => {
+                  {section.tasks.map((task) => {
                     const linkedThreads = threadsByTaskRef.get(task.ref) ?? [];
                     return (
                       <CardPanel
@@ -1006,14 +1032,14 @@ export function PrecisionAgentWorkspace({
                           </div>
                           {onAssignTask ? (
                             <Button
-                              variant={linkedThreads.length > 0 ? "outline" : "default"}
+                              variant={section.key === "own" ? "outline" : "default"}
                               size="xs"
                               onClick={() => onAssignTask(task, agent)}
                               className="shrink-0"
                             >
                               <Sparkles size={12} />
                               <span>
-                                {linkedThreads.length > 0
+                                {section.key === "own"
                                   ? isZh
                                     ? "再开新对话"
                                     : "New chat"
@@ -1054,6 +1080,8 @@ export function PrecisionAgentWorkspace({
                   })}
                 </div>
               </CardFrame>
+              </React.Fragment>
+              ))
             )}
           </div>
         ) : null}

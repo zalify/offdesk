@@ -817,6 +817,17 @@ export function PrecisionWorkbench({
               : null
           }
           onSelectItemNumber={onSelectWorkItemNumber}
+          conversationTask={
+            surface === "stage" && activeThread?.cloudBinding
+              ? (cloudTasks?.find(
+                  (task) => task.ref === activeThread.cloudBinding?.cloudRef,
+                ) ?? null)
+              : null
+          }
+          cloudTasks={cloudTasks}
+          onOpenCloudTask={(task) =>
+            useOdkUiStore.getState().focusTask(task.id, task.listKey)
+          }
         />
       ) : hubConnected ? (
         <div className="flex h-full min-h-0 flex-col">

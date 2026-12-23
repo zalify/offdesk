@@ -30,7 +30,7 @@ export function taskStatusLabel(status: string, isZh: boolean): string {
     case "in-progress":
       return isZh ? "进行中" : "In Progress";
     case "in-review":
-      return isZh ? "评审中" : "In Review";
+      return isZh ? "待审核" : "In Review";
     case "done":
       return isZh ? "已完成" : "Done";
     case "canceled":
