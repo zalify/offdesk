@@ -43,6 +43,7 @@ pub fn resolve(panes: &HashMap<String, PaneInfo>) -> HashMap<String, String> {
 /// Normalize a process's display name so versioned Claude Code native binaries
 /// (e.g. `~/.local/share/claude/versions/2.1.346`, whose macOS `p.name()` is
 /// `"2.1.346"` while `argv[0]` is `"claude"`) are still recognized as `"claude"`.
+#[cfg(not(target_os = "linux"))]
 fn normalized_process_name(p: &sysinfo::Process) -> String {
     let raw = p.name().to_string_lossy().into_owned();
     if raw == "claude" || raw == "codex" || raw == "agy" {
@@ -65,9 +66,208 @@ fn normalized_process_name(p: &sysinfo::Process) -> String {
     raw
 }
 
-/// One sysinfo process snapshot, shared by the title poll and the revive
-/// resolver.
+/// How long a process snapshot is reused across concurrent node pollers
+/// (`transcript_watcher`, `title_fallback_task`, `revive`, `local_sessions`).
+/// Zero in unit tests so newly-spawned test processes are always seen immediately.
+#[cfg(not(test))]
+const PROCESS_SNAPSHOT_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(test)]
+const PROCESS_SNAPSHOT_TTL: std::time::Duration = std::time::Duration::ZERO;
+
+/// One process snapshot, shared across pollers via a short TTL cache.
+///
+/// On Linux we read `/proc/<pid>/stat` directly on the calling thread and only
+/// inspect `cmdline`/`exe`/`cwd` for candidate coding-agent processes. This
+/// avoids `sysinfo`'s 32-thread rayon full-machine `/proc` sweep (which burned
+/// 100–300% kernel sys CPU on busy 1,500+ process Linux hosts).
 pub(crate) fn snapshot_processes() -> Vec<Process> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<Process>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+
+    if !PROCESS_SNAPSHOT_TTL.is_zero() {
+        if let Ok(guard) = cache.lock() {
+            if let Some((at, procs)) = guard.as_ref() {
+                if at.elapsed() < PROCESS_SNAPSHOT_TTL {
+                    return procs.clone();
+                }
+            }
+        }
+    }
+
+    let fresh = snapshot_processes_uncached();
+
+    if !PROCESS_SNAPSHOT_TTL.is_zero() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), fresh.clone()));
+        }
+    }
+
+    fresh
+}
+
+#[cfg(target_os = "linux")]
+fn linux_boot_time_secs() -> u64 {
+    use std::sync::OnceLock;
+    static BOOT_TIME: OnceLock<u64> = OnceLock::new();
+    *BOOT_TIME.get_or_init(|| {
+        std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|line| {
+                    line.strip_prefix("btime ")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                })
+            })
+            .unwrap_or(0)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_clk_tck() -> u64 {
+    use std::sync::OnceLock;
+    static CLK_TCK: OnceLock<u64> = OnceLock::new();
+    *CLK_TCK.get_or_init(|| {
+        // SAFETY: `sysconf(_SC_CLK_TCK)` is thread-safe and has no preconditions.
+        let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        if v > 0 { v as u64 } else { 100 }
+    })
+}
+
+/// Parse `(comm, ppid, start_ticks)` from a Linux `/proc/<pid>/stat` line.
+/// Handles spaces and nested parentheses inside `(comm)` by anchoring on the
+/// first `(` and last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_proc_stat(stat: &str) -> Option<(String, Option<u32>, u64)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let comm = stat[open + 1..close].to_string();
+    let rest = stat.get(close + 2..)?;
+    let mut fields = rest.split_ascii_whitespace();
+    let _state = fields.next()?; // field 3 (index 0 after ')')
+    let ppid = fields
+        .next()?
+        .parse::<u32>()
+        .ok()
+        .filter(|&p| p > 0); // field 4 (index 1)
+    // field 22 (starttime) is index 19 after ')': skip indices 2..=18 (17 fields)
+    let start_ticks = fields
+        .nth(17)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((comm, ppid, start_ticks))
+}
+
+#[cfg(target_os = "linux")]
+fn is_agent_enrichment_candidate(comm: &str) -> bool {
+    matches!(
+        comm,
+        "claude" | "codex" | "agy" | "node" | "node-MainThread" | "MainThread"
+    ) || crate::agent_detect::is_native_claude(comm)
+        || comm.starts_with("claude")
+        || comm.starts_with("codex")
+        || comm.starts_with("agy")
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_cmdline(pid: u32) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return Vec::new();
+    };
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    bytes
+        .split(|&b| b == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn normalized_linux_name(comm: String, cmd: &[String], pid: u32) -> String {
+    if comm == "claude" || comm == "codex" || comm == "agy" {
+        return comm;
+    }
+    if let Some(arg0) = cmd.first() {
+        let base = Path::new(arg0)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(arg0.as_str());
+        if matches!(base, "claude" | "codex" | "agy") {
+            return base.to_string();
+        }
+    }
+    if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Some(exe_str) = exe.to_str() {
+            if exe_str.contains("/claude/versions/") {
+                return "claude".to_string();
+            }
+        }
+    }
+    comm
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_processes_uncached() -> Vec<Process> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let boot_time = linux_boot_time_secs();
+    let clk_tck = linux_clk_tck();
+    let mut out = Vec::with_capacity(512);
+
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name_str) = file_name.to_str() else {
+            continue;
+        };
+        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = name_str.parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some((comm, parent, start_ticks)) = parse_linux_proc_stat(&stat) else {
+            continue;
+        };
+        let start_time = boot_time.saturating_add(start_ticks / clk_tck);
+
+        let (name, cmd, cwd) = if is_agent_enrichment_candidate(&comm) {
+            let cmd = read_linux_cmdline(pid);
+            let name = normalized_linux_name(comm, &cmd, pid);
+            let cwd = if name == "codex" {
+                std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+            } else {
+                None
+            };
+            (name, cmd, cwd)
+        } else {
+            (comm, Vec::new(), None)
+        };
+
+        out.push(Process {
+            pid,
+            parent,
+            name,
+            cmd,
+            cwd,
+            start_time,
+        });
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn snapshot_processes_uncached() -> Vec<Process> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
@@ -1415,5 +1615,35 @@ mod tests {
         );
         assert!(find_named_descendants(&windows_agy_with_nested_claude, 50, "claude.exe").is_empty());
         assert!(find_named_descendants(&windows_agy_with_nested_claude, 50, "claude").is_empty());
+    }
+
+    #[test]
+    fn parse_linux_proc_stat_handles_spaces_parens_and_starttime() {
+        // Real `/proc/<pid>/stat` format: pid (comm with (parens) & space) state ppid ... starttime(field 22)
+        let stat = "12345 (my (weird) proc) S 999 12345 999 0 -1 4194304 100 0 0 0 10 5 0 0 20 0 4 0 9876543 1024000 500 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
+        let (comm, ppid, start_ticks) = parse_linux_proc_stat(stat).expect("parsed");
+        assert_eq!(comm, "my (weird) proc");
+        assert_eq!(ppid, Some(999));
+        assert_eq!(start_ticks, 9876543);
+
+        // Init process (ppid == 0) yields parent: None
+        let init = "1 (systemd) S 0 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 42 0 0";
+        let (comm, ppid, start_ticks) = parse_linux_proc_stat(init).expect("init parsed");
+        assert_eq!(comm, "systemd");
+        assert_eq!(ppid, None);
+        assert_eq!(start_ticks, 42);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_snapshot_processes_finds_self_fast() {
+        let t0 = std::time::Instant::now();
+        let procs = snapshot_processes();
+        let elapsed = t0.elapsed();
+        let me = std::process::id();
+        assert!(
+            procs.iter().any(|p| p.pid == me && p.start_time > 1_700_000_000),
+            "current process {me} missing or invalid start_time (elapsed={elapsed:?})"
+        );
     }
 }

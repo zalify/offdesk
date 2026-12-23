@@ -28,7 +28,7 @@ use crate::pty::PtyManager;
 /// Metadata poll cadence for active agent transcript files.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Minimum interval between lazy `locate_with_hint` (`/proc` / `open_files`) re-resolutions.
-pub const RESOLVE_INTERVAL: Duration = Duration::from_secs(15);
+pub const RESOLVE_INTERVAL: Duration = Duration::from_secs(45);
 /// Hard cap on concurrently watched active terminals.
 pub const MAX_WATCHED_TERMINALS: usize = 64;
 /// Maximum newly-appended bytes read per terminal per 250ms tick.
@@ -457,17 +457,35 @@ impl TranscriptWatcher {
         self.path_cache.retain(|id| live_ids.contains(id));
 
         let now = Instant::now();
-        let needs_resolve: Vec<String> = live_ids
-            .iter()
-            .filter(|id| match self.entries.get(*id) {
-                None => self.entries.len() < self.max_watched || self.subscribed.contains(*id),
-                Some(entry) => match entry.last_resolved_at {
-                    None => true,
-                    Some(at) => now.saturating_duration_since(at) >= self.resolve_interval,
-                },
-            })
-            .cloned()
-            .collect();
+        let any_due = live_ids.iter().any(|id| match self.entries.get(id) {
+            None => self.entries.len() < self.max_watched || self.subscribed.contains(id),
+            Some(entry) => match entry.last_resolved_at {
+                None => true,
+                Some(at) => now.saturating_duration_since(at) >= self.resolve_interval,
+            },
+        });
+        // Coalesce re-resolution across terminals: when any terminal triggers a
+        // process snapshot, also refresh entries past half their TTL in the same
+        // batch so N live terminals lock-step into 1 sweep per RESOLVE_INTERVAL
+        // instead of N staggered sweeps.
+        let half_interval = self.resolve_interval / 2;
+        let needs_resolve: Vec<String> = if any_due {
+            live_ids
+                .iter()
+                .filter(|id| match self.entries.get(*id) {
+                    None => {
+                        self.entries.len() < self.max_watched || self.subscribed.contains(*id)
+                    }
+                    Some(entry) => match entry.last_resolved_at {
+                        None => true,
+                        Some(at) => now.saturating_duration_since(at) >= half_interval,
+                    },
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let mut deltas = Vec::new();
 
