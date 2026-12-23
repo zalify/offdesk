@@ -188,11 +188,36 @@ export function PreferredNameSettingsCard({
           : "What Offdesk's Bots and terminal agents call you. Left empty, they just say \"you\"."
       }
       data-testid="preferred-name-settings"
+      actions={
+        <>
+          {saved ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void save("")}
+              data-testid="preferred-name-settings-clear"
+            >
+              {isZh ? "清空" : "Clear"}
+            </Button>
+          ) : null}
+          <Button
+            type="submit"
+            form="preferred-name-settings-form"
+            variant="primary"
+            size="sm"
+            disabled={busy || !changed}
+          >
+            {isZh ? "保存" : "Save"}
+          </Button>
+        </>
+      }
     >
       <div className="flex flex-col gap-3">
         {error ? <NoticeBanner tone="danger" title={error} /> : null}
         <form
-          className="flex flex-col gap-2 sm:flex-row"
+          id="preferred-name-settings-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (changed) void save(value);
@@ -207,22 +232,6 @@ export function PreferredNameSettingsCard({
             aria-label={isZh ? "称呼" : "Preferred name"}
             data-testid="preferred-name-settings-input"
           />
-          <div className="flex shrink-0 gap-2">
-            <Button type="submit" disabled={busy || !changed}>
-              {isZh ? "保存" : "Save"}
-            </Button>
-            {saved ? (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void save("")}
-                data-testid="preferred-name-settings-clear"
-              >
-                {isZh ? "清空" : "Clear"}
-              </Button>
-            ) : null}
-          </div>
         </form>
         <Preview name={value} isZh={isZh} />
       </div>

@@ -36,13 +36,8 @@ import { useI18n, type Locale } from "@/lib/i18n";
 import {
   Badge,
   Button,
-  CardFrame,
-  CardFrameDescription,
-  CardFrameFooter,
-  CardFrameHeader,
-  CardFrameTitle,
-  CardPanel,
   Input,
+  SectionCard,
 } from "@/components/odk-ui";
 
 export type CloudConnectValidationErrorKey = "invalidUrl" | "missingToken";
@@ -460,27 +455,22 @@ function PrecisionCloudConnectPanelContent({
     : workspace.error;
 
   return (
-    <CardFrame
+    <SectionCard
       role="region"
-      data-testid="precision-cloud-connect-panel"
       aria-label={copy.title}
+      data-testid="precision-cloud-connect-panel"
       className={cn("text-foreground", className)}
-    >
-      <CardFrameHeader className="flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2.5">
-        <div className="flex w-full min-w-0 flex-1 flex-col gap-0.5 sm:w-auto">
-          <div className="flex items-center gap-2">
-            <Cloud
-              size={15}
-              strokeWidth={1.8}
-              aria-hidden="true"
-              className="shrink-0 text-foreground-secondary"
-            />
-            <CardFrameTitle>{copy.title}</CardFrameTitle>
-          </div>
-          <CardFrameDescription>{copy.subtitle}</CardFrameDescription>
-        </div>
-
-        {/* Neutral hairline status badge with 6px status dot */}
+      icon={
+        <Cloud
+          size={15}
+          strokeWidth={1.8}
+          aria-hidden="true"
+          className="shrink-0 text-foreground-secondary"
+        />
+      }
+      title={copy.title}
+      description={copy.subtitle}
+      action={
         <Badge
           variant="outline"
           data-testid="cloud-connect-status"
@@ -494,110 +484,268 @@ function PrecisionCloudConnectPanelContent({
           />
           <span>{statusLabel}</span>
         </Badge>
-      </CardFrameHeader>
-
-      <CardPanel className="flex flex-col gap-3.5">
-        {/* Sync summary strip (subtle inset surface inside white CardPanel) */}
-        <div className="grid grid-cols-3 gap-2.5 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5 max-sm:grid-cols-1">
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="font-sans text-[11px] text-foreground-muted">
-              {copy.endpointLabel}
-            </span>
-            <span
-              className="truncate font-mono text-xs text-foreground"
-              title={workspace.baseUrl}
+      }
+      footer={
+        <>
+          {copy.localIntactHint}
+          {locale === "zh-CN"
+            ? " · 若要连接团队自建 Hub 或 Space 邀请链接，请前往左侧「这台设备 → 切换 Hub」。"
+            : " · To connect to a self-hosted Hub or Space invite link, go to This device → Switch Hub."}
+        </>
+      }
+      actions={
+        <>
+          {canDisconnect ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isBusy}
+              data-testid="cloud-disconnect-btn"
+              onClick={handleDisconnect}
+              className="text-foreground-secondary"
             >
-              {workspace.baseUrl}
-            </span>
+              <LogOut size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>{copy.disconnect}</span>
+            </Button>
+          ) : null}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={checkingHealth || isBusy}
+            data-testid="cloud-health-btn"
+            onClick={() => {
+              void handleTestHealth();
+            }}
+          >
+            <Activity size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span>{checkingHealth ? copy.testingHealth : copy.testHealth}</span>
+          </Button>
+
+          {isConnected ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isBusy}
+              data-testid="cloud-refresh-btn"
+              onClick={handleRefresh}
+            >
+              <RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>{copy.refresh}</span>
+            </Button>
+          ) : null}
+
+          <Button
+            type="submit"
+            form="precision-cloud-connect-form"
+            variant="default"
+            size="sm"
+            disabled={isBusy}
+            data-testid="cloud-connect-submit"
+          >
+            <Link2 size={13} strokeWidth={2} aria-hidden="true" />
+            <span>{isBusy ? copy.connecting : copy.connectAndSync}</span>
+          </Button>
+        </>
+      }
+    >
+      {/* Sync summary strip (subtle inset surface inside white CardPanel) */}
+      <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5 @md:grid-cols-3">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-sans text-[11px] text-foreground-muted">
+            {copy.endpointLabel}
+          </span>
+          <span
+            className="truncate font-mono text-xs text-foreground"
+            title={workspace.baseUrl}
+          >
+            {workspace.baseUrl}
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-0.5">
+          <span className="font-sans text-[11px] text-foreground-muted">
+            {copy.listsLabel}
+          </span>
+          <span
+            data-testid="cloud-synced-lists-count"
+            className="font-mono text-xs text-foreground"
+          >
+            {workspace.lists.length}
+            {workspace.status === "connected"
+              ? ` · ${workspace.tasks.length}T / ${workspace.docs.length}D`
+              : ""}
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-0.5">
+          <span className="font-sans text-[11px] text-foreground-muted">
+            {workspace.me?.name ? workspace.me.name : copy.lastSyncLabel}
+          </span>
+          <span
+            data-testid="cloud-last-synced"
+            className="truncate font-mono text-xs text-foreground"
+            title={workspace.me?.email ?? undefined}
+          >
+            {workspace.me?.email ??
+              formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
+          </span>
+        </div>
+      </div>
+
+      {/* OAuth one-click sign-in */}
+      <div className="flex flex-col gap-2.5 rounded-lg border border-border-outline bg-surface-muted/40 px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-[1_1_14rem]">
+            <p className="font-sans text-xs font-medium text-foreground">
+              {locale === "zh-CN"
+                ? "使用 Offdesk 账号一键登录"
+                : "Sign in with Offdesk Account"}
+            </p>
+            <p className="font-sans text-[11px] text-foreground-muted">
+              {locale === "zh-CN"
+                ? "登录后任务与产出将自动切到 Cloud，并支持一键迁移本地数据"
+                : "Switches tasks & outputs to Cloud and enables one-click local migration"}
+            </p>
           </div>
-
-          <div className="flex flex-col gap-0.5">
-            <span className="font-sans text-[11px] text-foreground-muted">
-              {copy.listsLabel}
-            </span>
-            <span
-              data-testid="cloud-synced-lists-count"
-              className="font-mono text-xs text-foreground"
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={oauthStarting}
+              data-testid="cloud-oauth-signin-btn"
+              onClick={() => {
+                void (async () => {
+                  setOauthStarting(true);
+                  setOauthError(null);
+                  try {
+                    const origin = normalizeCloudBaseUrl(baseUrlInput);
+                    const redirectUri = resolveCloudOAuthRedirectUri({
+                      isIos: isTauriIos(),
+                      webOrigin:
+                        !isTauri() && typeof window !== "undefined"
+                          ? window.location.origin
+                          : undefined,
+                    });
+                    const built = await buildCloudAuthorizeUrl({
+                      baseUrl: origin,
+                      redirectUri,
+                    });
+                    savePendingPkce({
+                      baseUrl: origin,
+                      verifier: built.verifier,
+                      state: built.state,
+                      redirectUri: built.redirectUri,
+                      createdAt: Date.now(),
+                    });
+                    await openExternalUrl(built.url);
+                    if (isTauri()) {
+                      setOauthAwaitingCallback(true);
+                    }
+                  } catch (err) {
+                    setOauthError(
+                      err instanceof Error
+                        ? err.message
+                        : locale === "zh-CN"
+                          ? "启动登录失败"
+                          : "Failed to start sign-in",
+                    );
+                  } finally {
+                    setOauthStarting(false);
+                  }
+                })();
+              }}
             >
-              {workspace.lists.length}
-              {workspace.status === "connected"
-                ? ` · ${workspace.tasks.length}T / ${workspace.docs.length}D`
-                : ""}
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-0.5">
-            <span className="font-sans text-[11px] text-foreground-muted">
-              {workspace.me?.name ? workspace.me.name : copy.lastSyncLabel}
-            </span>
-            <span
-              data-testid="cloud-last-synced"
-              className="truncate font-mono text-xs text-foreground"
-              title={workspace.me?.email ?? undefined}
-            >
-              {workspace.me?.email ??
-                formatLastSynced(workspace.lastSyncedAt, locale, copy.neverSynced)}
-            </span>
+              <Cloud size={13} />
+              <span>
+                {oauthStarting
+                  ? locale === "zh-CN"
+                    ? "正在打开浏览器…"
+                    : "Opening browser…"
+                  : locale === "zh-CN"
+                    ? "登录 Offdesk Cloud"
+                    : "Sign in to Cloud"}
+              </span>
+            </Button>
           </div>
         </div>
 
-        {/* OAuth one-click sign-in */}
-        <div className="flex flex-col gap-2.5 rounded-lg border border-border-outline bg-surface-muted/40 px-3 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <p className="font-sans text-xs font-medium text-foreground">
-                {locale === "zh-CN"
-                  ? "使用 Offdesk 账号一键登录"
-                  : "Sign in with Offdesk Account"}
-              </p>
-              <p className="font-sans text-[11px] text-foreground-muted">
-                {locale === "zh-CN"
-                  ? "登录后任务与产出将自动切到 Cloud，并支持一键迁移本地数据"
-                  : "Switches tasks & outputs to Cloud and enables one-click local migration"}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+        {oauthAwaitingCallback && !isConnected ? (
+          <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-2">
+            <p className="font-sans text-[11px] text-foreground-muted">
+              {locale === "zh-CN"
+                ? "在浏览器授权完成后，如果未自动跳回 App，可将地址栏回调链接（dev.offdesk.odk:/oauth/callback?code=…）粘贴到下方完成登录："
+                : "After approving in your browser, if the app does not open automatically, paste the callback URL (dev.offdesk.odk:/oauth/callback?code=…) below:"}
+            </p>
+            <div className="flex items-center gap-1.5">
+              <Input
+                size="sm"
+                type="text"
+                value={oauthCallbackInput}
+                onChange={(e) => {
+                  setOauthCallbackInput(e.target.value);
+                  setOauthError(null);
+                }}
+                placeholder="dev.offdesk.odk:/oauth/callback?code=..."
+                className="flex-1 font-mono text-[11.5px]"
+                data-testid="cloud-oauth-callback-input"
+              />
               <Button
                 type="button"
                 size="sm"
-                variant="default"
-                disabled={oauthStarting}
-                data-testid="cloud-oauth-signin-btn"
+                variant="outline"
+                disabled={!oauthCallbackInput.trim() || oauthStarting}
                 onClick={() => {
                   void (async () => {
+                    const raw = oauthCallbackInput.trim();
+                    const pending = loadPendingPkce();
+                    if (!pending) {
+                      setOauthError(
+                        locale === "zh-CN"
+                          ? "登录会话已过期，请重新点击「登录 Offdesk Cloud」。"
+                          : "Sign-in session expired. Click Sign in to Cloud again.",
+                      );
+                      return;
+                    }
+                    const parsed = parseCloudOAuthCallback(raw);
+                    const code = parsed?.code ?? (!raw.includes("://") && !raw.includes("?") ? raw : null);
+                    if (!code) {
+                      setOauthError(
+                        locale === "zh-CN"
+                          ? "未识别到授权码（code），请粘贴完整回调链接。"
+                          : "Could not find authorization code in the pasted URL.",
+                      );
+                      return;
+                    }
                     setOauthStarting(true);
                     setOauthError(null);
                     try {
-                      const origin = normalizeCloudBaseUrl(baseUrlInput);
-                      const redirectUri = resolveCloudOAuthRedirectUri({
-                        isIos: isTauriIos(),
-                        webOrigin:
-                          !isTauri() && typeof window !== "undefined"
-                            ? window.location.origin
-                            : undefined,
+                      const tokens = await exchangeCloudOAuthCode({
+                        baseUrl: pending.baseUrl,
+                        code,
+                        verifier: pending.verifier,
+                        redirectUri: pending.redirectUri,
                       });
-                      const built = await buildCloudAuthorizeUrl({
-                        baseUrl: origin,
-                        redirectUri,
+                      clearPendingPkce();
+                      setOauthAwaitingCallback(false);
+                      setOauthCallbackInput("");
+                      await workspace.connect({
+                        baseUrl: pending.baseUrl,
+                        token: tokens.accessToken,
+                        refreshToken: tokens.refreshToken,
+                        expiresAt: tokens.expiresAt,
                       });
-                      savePendingPkce({
-                        baseUrl: origin,
-                        verifier: built.verifier,
-                        state: built.state,
-                        redirectUri: built.redirectUri,
-                        createdAt: Date.now(),
-                      });
-                      await openExternalUrl(built.url);
-                      if (isTauri()) {
-                        setOauthAwaitingCallback(true);
-                      }
                     } catch (err) {
                       setOauthError(
                         err instanceof Error
                           ? err.message
                           : locale === "zh-CN"
-                            ? "启动登录失败"
-                            : "Failed to start sign-in",
+                            ? "授权码兑换失败，请重试。"
+                            : "Failed to exchange authorization code.",
                       );
                     } finally {
                       setOauthStarting(false);
@@ -605,289 +753,132 @@ function PrecisionCloudConnectPanelContent({
                   })();
                 }}
               >
-                <Cloud size={13} />
-                <span>
-                  {oauthStarting
-                    ? locale === "zh-CN"
-                      ? "正在打开浏览器…"
-                      : "Opening browser…"
-                    : locale === "zh-CN"
-                      ? "登录 Offdesk Cloud"
-                      : "Sign in to Cloud"}
-                </span>
+                {locale === "zh-CN" ? "完成登录" : "Complete"}
               </Button>
             </div>
           </div>
+        ) : null}
 
-          {oauthAwaitingCallback && !isConnected ? (
-            <div className="flex flex-col gap-1.5 border-t border-border-outline/70 pt-2">
-              <p className="font-sans text-[11px] text-foreground-muted">
-                {locale === "zh-CN"
-                  ? "在浏览器授权完成后，如果未自动跳回 App，可将地址栏回调链接（dev.offdesk.odk:/oauth/callback?code=…）粘贴到下方完成登录："
-                  : "After approving in your browser, if the app does not open automatically, paste the callback URL (dev.offdesk.odk:/oauth/callback?code=…) below:"}
-              </p>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  size="sm"
-                  type="text"
-                  value={oauthCallbackInput}
-                  onChange={(e) => {
-                    setOauthCallbackInput(e.target.value);
-                    setOauthError(null);
-                  }}
-                  placeholder="dev.offdesk.odk:/oauth/callback?code=..."
-                  className="flex-1 font-mono text-[11.5px]"
-                  data-testid="cloud-oauth-callback-input"
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={!oauthCallbackInput.trim() || oauthStarting}
-                  onClick={() => {
-                    void (async () => {
-                      const raw = oauthCallbackInput.trim();
-                      const pending = loadPendingPkce();
-                      if (!pending) {
-                        setOauthError(
-                          locale === "zh-CN"
-                            ? "登录会话已过期，请重新点击「登录 Offdesk Cloud」。"
-                            : "Sign-in session expired. Click Sign in to Cloud again.",
-                        );
-                        return;
-                      }
-                      const parsed = parseCloudOAuthCallback(raw);
-                      const code = parsed?.code ?? (!raw.includes("://") && !raw.includes("?") ? raw : null);
-                      if (!code) {
-                        setOauthError(
-                          locale === "zh-CN"
-                            ? "未识别到授权码（code），请粘贴完整回调链接。"
-                            : "Could not find authorization code in the pasted URL.",
-                        );
-                        return;
-                      }
-                      setOauthStarting(true);
-                      setOauthError(null);
-                      try {
-                        const tokens = await exchangeCloudOAuthCode({
-                          baseUrl: pending.baseUrl,
-                          code,
-                          verifier: pending.verifier,
-                          redirectUri: pending.redirectUri,
-                        });
-                        clearPendingPkce();
-                        setOauthAwaitingCallback(false);
-                        setOauthCallbackInput("");
-                        await workspace.connect({
-                          baseUrl: pending.baseUrl,
-                          token: tokens.accessToken,
-                          refreshToken: tokens.refreshToken,
-                          expiresAt: tokens.expiresAt,
-                        });
-                      } catch (err) {
-                        setOauthError(
-                          err instanceof Error
-                            ? err.message
-                            : locale === "zh-CN"
-                              ? "授权码兑换失败，请重试。"
-                              : "Failed to exchange authorization code.",
-                        );
-                      } finally {
-                        setOauthStarting(false);
-                      }
-                    })();
-                  }}
-                >
-                  {locale === "zh-CN" ? "完成登录" : "Complete"}
-                </Button>
-              </div>
-            </div>
-          ) : null}
+        {oauthError ? (
+          <p className="font-sans text-[11.5px] text-danger" role="alert">
+            {oauthError}
+          </p>
+        ) : null}
+      </div>
 
-          {oauthError ? (
-            <p className="font-sans text-[11.5px] text-danger" role="alert">
-              {oauthError}
-            </p>
-          ) : null}
+      {/* Connection form */}
+      <form
+        onSubmit={(e) => {
+          void handleConnect(e);
+        }}
+        id="precision-cloud-connect-form"
+        className="flex flex-col gap-3"
+      >
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor="precision-cloud-url-input"
+            className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+          >
+            {copy.cloudUrlLabel}
+          </label>
+          <Input
+            id="precision-cloud-url-input"
+            data-testid="cloud-url-input"
+            size="sm"
+            type="text"
+            inputMode="url"
+            autoComplete="url"
+            spellCheck={false}
+            value={baseUrlInput}
+            onChange={(e) => {
+              setBaseUrlInput(e.target.value);
+              if (validationError === "invalidUrl") setValidationError(null);
+            }}
+            placeholder={copy.cloudUrlPlaceholder}
+            className="font-mono text-[12.5px]"
+          />
         </div>
 
-        {/* Connection form */}
-        <form
-          onSubmit={(e) => {
-            void handleConnect(e);
-          }}
-          className="flex flex-col gap-3"
-        >
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="precision-cloud-url-input"
-              className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
-            >
-              {copy.cloudUrlLabel}
-            </label>
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor="precision-cloud-token-input"
+            className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+          >
+            {copy.tokenLabel}
+          </label>
+          <div className="relative flex items-center">
             <Input
-              id="precision-cloud-url-input"
-              data-testid="cloud-url-input"
+              id="precision-cloud-token-input"
+              data-testid="cloud-token-input"
               size="sm"
-              type="text"
-              inputMode="url"
-              autoComplete="url"
+              type={showToken ? "text" : "password"}
+              autoComplete="off"
               spellCheck={false}
-              value={baseUrlInput}
+              value={tokenInput}
               onChange={(e) => {
-                setBaseUrlInput(e.target.value);
-                if (validationError === "invalidUrl") setValidationError(null);
+                setTokenInput(e.target.value);
+                if (validationError === "missingToken") setValidationError(null);
               }}
-              placeholder={copy.cloudUrlPlaceholder}
-              className="font-mono text-[12.5px]"
+              placeholder={copy.tokenPlaceholder}
+              className="pr-10 font-mono text-[12.5px]"
             />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="precision-cloud-token-input"
-              className="font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
-            >
-              {copy.tokenLabel}
-            </label>
-            <div className="relative flex items-center">
-              <Input
-                id="precision-cloud-token-input"
-                data-testid="cloud-token-input"
-                size="sm"
-                type={showToken ? "text" : "password"}
-                autoComplete="off"
-                spellCheck={false}
-                value={tokenInput}
-                onChange={(e) => {
-                  setTokenInput(e.target.value);
-                  if (validationError === "missingToken") setValidationError(null);
-                }}
-                placeholder={copy.tokenPlaceholder}
-                className="pr-10 font-mono text-[12.5px]"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                data-testid="cloud-token-visibility-toggle"
-                aria-label={showToken ? copy.hideToken : copy.showToken}
-                title={showToken ? copy.hideToken : copy.showToken}
-                onClick={() => setShowToken((prev) => !prev)}
-                className="absolute right-1 text-foreground-secondary"
-              >
-                {showToken ? (
-                  <EyeOff size={14} strokeWidth={1.8} />
-                ) : (
-                  <Eye size={14} strokeWidth={1.8} />
-                )}
-              </Button>
-            </div>
-          </div>
-
-          {/* Inline health check result (neutral flat surface + 6px dot) */}
-          {healthResult ? (
-            <div
-              data-testid="cloud-health-result"
-              role="status"
-              className="flex items-center gap-2 rounded-lg bg-background px-3 py-2 font-sans text-xs text-foreground-secondary"
-            >
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 shrink-0 rounded-full",
-                  healthResult.ok ? "bg-success" : "bg-danger",
-                )}
-                aria-hidden="true"
-              />
-              <span>
-                {healthResult.ok
-                  ? copy.healthOk(healthResult.latencyMs, healthResult.serverVersion)
-                  : copy.healthFailed}
-              </span>
-            </div>
-          ) : null}
-
-          {/* Inline error display (neutral flat surface + red 6px dot; NO colored left border) */}
-          {activeErrorMessage ? (
-            <div
-              data-testid="cloud-connect-error"
-              role="alert"
-              className="flex items-center gap-2 rounded-lg bg-background px-3 py-2 font-sans text-xs leading-relaxed text-foreground-secondary"
-            >
-              <span
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
-                aria-hidden="true"
-              />
-              <span>{activeErrorMessage}</span>
-            </div>
-          ) : null}
-
-          {/* Actions */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button
-              type="submit"
-              variant="default"
-              size="sm"
-              disabled={isBusy}
-              data-testid="cloud-connect-submit"
-            >
-              <Link2 size={13} strokeWidth={2} aria-hidden="true" />
-              <span>{isBusy ? copy.connecting : copy.connectAndSync}</span>
-            </Button>
-
             <Button
               type="button"
-              variant="outline"
-              size="sm"
-              disabled={checkingHealth || isBusy}
-              data-testid="cloud-health-btn"
-              onClick={() => {
-                void handleTestHealth();
-              }}
+              variant="ghost"
+              size="icon-xs"
+              data-testid="cloud-token-visibility-toggle"
+              aria-label={showToken ? copy.hideToken : copy.showToken}
+              title={showToken ? copy.hideToken : copy.showToken}
+              onClick={() => setShowToken((prev) => !prev)}
+              className="absolute right-1 text-foreground-secondary"
             >
-              <Activity size={13} strokeWidth={1.8} aria-hidden="true" />
-              <span>{checkingHealth ? copy.testingHealth : copy.testHealth}</span>
+              {showToken ? (
+                <EyeOff size={14} strokeWidth={1.8} />
+              ) : (
+                <Eye size={14} strokeWidth={1.8} />
+              )}
             </Button>
-
-            {isConnected ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isBusy}
-                data-testid="cloud-refresh-btn"
-                onClick={handleRefresh}
-              >
-                <RefreshCw size={13} strokeWidth={1.8} aria-hidden="true" />
-                <span>{copy.refresh}</span>
-              </Button>
-            ) : null}
-
-            {canDisconnect ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={isBusy}
-                data-testid="cloud-disconnect-btn"
-                onClick={handleDisconnect}
-                className="ml-auto text-foreground-secondary"
-              >
-                <LogOut size={13} strokeWidth={1.8} aria-hidden="true" />
-                <span>{copy.disconnect}</span>
-              </Button>
-            ) : null}
           </div>
-        </form>
-      </CardPanel>
+        </div>
 
-      <CardFrameFooter>
-        {copy.localIntactHint}
-        {locale === "zh-CN"
-          ? " · 若要连接团队自建 Hub 或 Space 邀请链接，请前往左侧「这台设备 → 切换 Hub」。"
-          : " · To connect to a self-hosted Hub or Space invite link, go to This device → Switch Hub."}
-      </CardFrameFooter>
-    </CardFrame>
+        {/* Inline health check result (neutral flat surface + 6px dot) */}
+        {healthResult ? (
+          <div
+            data-testid="cloud-health-result"
+            role="status"
+            className="flex items-center gap-2 rounded-lg bg-background px-3 py-2 font-sans text-xs text-foreground-secondary"
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 shrink-0 rounded-full",
+                healthResult.ok ? "bg-success" : "bg-danger",
+              )}
+              aria-hidden="true"
+            />
+            <span>
+              {healthResult.ok
+                ? copy.healthOk(healthResult.latencyMs, healthResult.serverVersion)
+                : copy.healthFailed}
+            </span>
+          </div>
+        ) : null}
+
+        {/* Inline error display (neutral flat surface + red 6px dot; NO colored left border) */}
+        {activeErrorMessage ? (
+          <div
+            data-testid="cloud-connect-error"
+            role="alert"
+            className="flex items-center gap-2 rounded-lg bg-background px-3 py-2 font-sans text-xs leading-relaxed text-foreground-secondary"
+          >
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
+              aria-hidden="true"
+            />
+            <span>{activeErrorMessage}</span>
+          </div>
+        ) : null}
+      </form>
+    </SectionCard>
   );
 }
 

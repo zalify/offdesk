@@ -27,11 +27,7 @@ import { QrImage } from "./QrImage";
 import {
   Badge,
   Button,
-  CardFrame,
-  CardFrameDescription,
-  CardFrameHeader,
-  CardFrameTitle,
-  CardPanel,
+  SectionCard,
   StatusDot,
 } from "@/components/odk-ui";
 
@@ -240,247 +236,245 @@ export function PrecisionPairMobileCard() {
   };
 
   return (
-    <CardFrame data-testid="precision-pair-mobile-card">
-      <CardFrameHeader>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Smartphone size={15} strokeWidth={1.8} className="text-foreground-secondary" />
-            <CardFrameTitle>
-              {isZh ? "配对新设备（端到端加密）" : "Pair Another Device (E2E Encrypted)"}
-            </CardFrameTitle>
-          </div>
-          <Badge variant="outline">
-            <StatusDot tone="ok" size="xs" />
-            offdesk://pair
-          </Badge>
-        </div>
-        <CardFrameDescription>
-          {isZh
-            ? "无需打开电脑：在任意已登录设备上亮出一次性加密二维码，用另一台 iOS / Android 设备的 Offdesk「扫码连接」直接接入当前 Hub。"
-            : "No computer needed: display a one-time encrypted QR code on any signed-in device and scan it from Offdesk on another iOS or Android phone."}
-        </CardFrameDescription>
-      </CardFrameHeader>
-
-      <CardPanel className="flex flex-col gap-4">
-        {newlyPairedDevice ? (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300"
-          >
-            <div className="flex items-center gap-2 font-medium">
-              <CheckCircle2 size={15} className="shrink-0" />
-              <span>
-                {isZh
-                  ? `新设备「${newlyPairedDevice}」已配对成功！`
-                  : `New device "${newlyPairedDevice}" paired successfully!`}
-              </span>
-            </div>
+    <SectionCard
+      data-testid="precision-pair-mobile-card"
+      icon={
+        <Smartphone size={15} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />
+      }
+      title={isZh ? "配对新设备（端到端加密）" : "Pair another device (end-to-end encrypted)"}
+      description={
+        isZh
+          ? "无需打开电脑：在任意已登录设备上亮出一次性加密二维码，用另一台 iOS / Android 设备的 Offdesk「扫码连接」直接接入当前 Hub。"
+          : "No computer needed: display a one-time encrypted QR code on any signed-in device and scan it from Offdesk on another iOS or Android phone."
+      }
+      action={
+        <Badge variant="outline">
+          <StatusDot tone="ok" size="xs" />
+          offdesk://pair
+        </Badge>
+      }
+      actions={
+        pairing && !expired && qrSvg ? (
+          <>
             <Button
               variant="outline"
-              size="xs"
-              disabled={busy}
-              onClick={() => void handleGenerate(pairing?.hub_url)}
-            >
-              <QrCode size={12} />
-              <span>{isZh ? "继续配对另一台" : "Pair another"}</span>
-            </Button>
-          </div>
-        ) : null}
-
-        {pairing && !expired && qrSvg ? (
-          <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start sm:gap-5">
-            <div className="flex h-[212px] w-[212px] shrink-0 items-center justify-center rounded-xl border border-border-outline bg-white p-2.5 shadow-xs">
-              <QrImage
-                svg={qrSvg}
-                size={192}
-                label="Encrypted device pairing QR code"
-              />
-            </div>
-
-            <div className="flex w-full min-w-[200px] flex-1 flex-col gap-2.5">
-              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                <ShieldCheck size={15} strokeWidth={1.8} className="text-success" />
-                <span>
-                  {isZh ? "用另一台设备的 Offdesk App 扫描" : "Scan with Offdesk on your other device"}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
-                <span>
-                  {isZh ? `有效倒计时 ${clock}` : `Expires in ${clock}`}
-                </span>
-                <Badge variant="mono">{formatRouteHost(pairing.hub_url)}</Badge>
-                {pairing.connection_check?.identity_verified ? (
-                  <Badge variant="mono">
-                    {pairing.connection_check.handshake_ms != null
-                      ? `${pairing.connection_check.handshake_ms}ms`
-                      : "verified"}
-                  </Badge>
-                ) : null}
-              </div>
-
-              {selectableRoutes.length > 1 ? (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  {selectableRoutes.map((route) => {
-                    const active = route.hub_url === pairing.hub_url;
-                    return (
-                      <Button
-                        key={route.hub_url}
-                        type="button"
-                        variant={active ? "secondary" : "outline"}
-                        size="xs"
-                        disabled={busy || active}
-                        onClick={() => void handleGenerate(route.hub_url)}
-                        data-testid={`precision-pair-route-${route.kind}`}
-                      >
-                        {route.kind === "remote" ? (
-                          <Globe size={12} />
-                        ) : (
-                          <Wifi size={12} />
-                        )}
-                        <span>
-                          {route.kind === "remote"
-                            ? isZh
-                              ? "云端中继（跨网可用）"
-                              : "Cloud Relay"
-                            : isZh
-                              ? `局域网直连 (${formatRouteHost(route.hub_url)})`
-                              : `LAN (${formatRouteHost(route.hub_url)})`}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
-              ) : null}
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button variant="outline" size="sm" onClick={() => void handleCopy()}>
-                  {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
-                  <span>
-                    {copied
-                      ? isZh
-                        ? "已复制链接"
-                        : "Copied"
-                      : isZh
-                        ? "复制配对链接"
-                        : "Copy pairing link"}
-                  </span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void handleGenerate(pairing.hub_url)}
-                >
-                  {busy ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <RotateCcw size={13} />
-                  )}
-                  <span>{isZh ? "重新生成" : "Regenerate"}</span>
-                </Button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-background px-4 py-3">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[13.5px] font-medium text-foreground">
-                {expired
-                  ? isZh
-                    ? "配对二维码已过期"
-                    : "Pairing code expired"
-                  : isZh
-                    ? "生成一次性配对二维码"
-                    : "Create a one-time pairing QR code"}
-              </span>
-              <span className="text-xs text-foreground-muted">
-                {isZh
-                  ? "支持 iPhone / Android / 折叠屏互扫直连或通过云端中继加密接入"
-                  : "Works across iPhone, Android, and foldables over LAN or Cloud Relay"}
-              </span>
-            </div>
-            <Button
-              variant="default"
               size="sm"
               disabled={busy}
-              onClick={() => void handleGenerate()}
-              data-testid="precision-generate-pair-qr-btn"
+              onClick={() => void handleGenerate(pairing.hub_url)}
             >
               {busy ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={13} className="animate-spin" />
               ) : (
-                <QrCode size={14} strokeWidth={1.8} />
+                <RotateCcw size={13} />
               )}
+              <span>{isZh ? "重新生成" : "Regenerate"}</span>
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => void handleCopy()}>
+              {copied ? <Check size={13} /> : <Copy size={13} />}
               <span>
-                {busy
+                {copied
                   ? isZh
-                    ? "生成中…"
-                    : "Generating…"
+                    ? "已复制链接"
+                    : "Copied"
                   : isZh
-                    ? "生成配对二维码"
-                    : "Generate QR code"}
+                    ? "复制配对链接"
+                    : "Copy pairing link"}
               </span>
             </Button>
-          </div>
-        )}
-
-        {error ? (
-          <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
-            {error}
-          </div>
-        ) : null}
-
-        {devices.length > 0 ? (
-          <div className="flex flex-col gap-1.5 border-t border-border-outline pt-3">
-            <div className="text-xs font-medium text-foreground-muted">
+          </>
+        ) : (
+          <Button
+            variant="default"
+            size="sm"
+            disabled={busy}
+            onClick={() => void handleGenerate()}
+            data-testid="precision-generate-pair-qr-btn"
+          >
+            {busy ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <QrCode size={14} strokeWidth={1.8} />
+            )}
+            <span>
+              {busy
+                ? isZh
+                  ? "生成中…"
+                  : "Generating…"
+                : isZh
+                  ? "生成配对二维码"
+                  : "Generate QR code"}
+            </span>
+          </Button>
+        )
+      }
+      panelClassName="gap-4"
+    >
+      {newlyPairedDevice ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <CheckCircle2 size={15} className="shrink-0" />
+            <span>
               {isZh
-                ? `已配对设备 (${devices.length})`
-                : `Paired devices (${devices.length})`}
+                ? `新设备「${newlyPairedDevice}」已配对成功！`
+                : `New device "${newlyPairedDevice}" paired successfully!`}
+            </span>
+          </div>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={busy}
+            onClick={() => void handleGenerate(pairing?.hub_url)}
+          >
+            <QrCode size={12} />
+            <span>{isZh ? "继续配对另一台" : "Pair another"}</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {pairing && !expired && qrSvg ? (
+        <div className="flex flex-col items-center gap-4 @lg:flex-row @lg:items-start @lg:gap-5">
+          <div className="flex h-[212px] w-[212px] shrink-0 items-center justify-center rounded-xl border border-border-outline bg-white p-2.5 shadow-xs">
+            <QrImage
+              svg={qrSvg}
+              size={192}
+              label="Encrypted device pairing QR code"
+            />
+          </div>
+
+          <div className="flex w-full min-w-[200px] flex-1 flex-col gap-2.5">
+            <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+              <ShieldCheck size={15} strokeWidth={1.8} className="text-success" />
+              <span>
+                {isZh ? "用另一台设备的 Offdesk App 扫描" : "Scan with Offdesk on your other device"}
+              </span>
             </div>
-            {devices.map((dev) => (
-              <div
-                key={dev.id}
-                className="flex items-center justify-between gap-2 rounded-lg bg-background px-3 py-2 text-xs"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-foreground">
-                    {dev.name || dev.id}
-                  </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
+              <span>
+                {isZh ? `有效倒计时 ${clock}` : `Expires in ${clock}`}
+              </span>
+              <Badge variant="mono">{formatRouteHost(pairing.hub_url)}</Badge>
+              {pairing.connection_check?.identity_verified ? (
+                <Badge variant="mono">
+                  {pairing.connection_check.handshake_ms != null
+                    ? `${pairing.connection_check.handshake_ms}ms`
+                    : "verified"}
+                </Badge>
+              ) : null}
+            </div>
+
+            {selectableRoutes.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {selectableRoutes.map((route) => {
+                  const active = route.hub_url === pairing.hub_url;
+                  return (
+                    <Button
+                      key={route.hub_url}
+                      type="button"
+                      variant={active ? "secondary" : "outline"}
+                      size="xs"
+                      disabled={busy || active}
+                      onClick={() => void handleGenerate(route.hub_url)}
+                      data-testid={`precision-pair-route-${route.kind}`}
+                    >
+                      {route.kind === "remote" ? (
+                        <Globe size={12} />
+                      ) : (
+                        <Wifi size={12} />
+                      )}
+                      <span>
+                        {route.kind === "remote"
+                          ? isZh
+                            ? "云端中继（跨网可用）"
+                            : "Cloud Relay"
+                          : isZh
+                            ? `局域网直连 (${formatRouteHost(route.hub_url)})`
+                            : `LAN (${formatRouteHost(route.hub_url)})`}
+                      </span>
+                    </Button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-0.5">
+          <span className="text-[13.5px] font-medium text-foreground">
+            {expired
+              ? isZh
+                ? "配对二维码已过期"
+                : "Pairing code expired"
+              : isZh
+                ? "生成一次性配对二维码"
+                : "Create a one-time pairing QR code"}
+          </span>
+          <span className="text-xs text-foreground-muted">
+            {isZh
+              ? "支持 iPhone / Android / 折叠屏互扫直连或通过云端中继加密接入"
+              : "Works across iPhone, Android, and foldables over LAN or Cloud Relay"}
+          </span>
+        </div>
+      )}
+
+      {error ? (
+        <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
+          {error}
+        </div>
+      ) : null}
+
+      {devices.length > 0 ? (
+        <div className="flex flex-col gap-1.5 border-t border-border-outline pt-3">
+          <div className="text-xs font-medium text-foreground-muted">
+            {isZh
+              ? `已配对设备 (${devices.length})`
+              : `Paired devices (${devices.length})`}
+          </div>
+          {devices.map((dev) => (
+            <div
+              key={dev.id}
+              className="flex items-center justify-between gap-2 rounded-lg bg-background px-3 py-2 text-xs"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium text-foreground">
+                  {dev.name || dev.id}
                 </div>
-                {confirmRevokeId === dev.id ? (
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="destructive"
-                      size="xs"
-                      onClick={() => void handleRevoke(dev.id)}
-                    >
-                      {isZh ? "确认撤销" : "Confirm"}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => setConfirmRevokeId(null)}
-                    >
-                      {isZh ? "取消" : "Cancel"}
-                    </Button>
-                  </div>
-                ) : (
+              </div>
+              {confirmRevokeId === dev.id ? (
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="destructive"
+                    size="xs"
+                    onClick={() => void handleRevoke(dev.id)}
+                  >
+                    {isZh ? "确认撤销" : "Confirm"}
+                  </Button>
                   <Button
                     variant="ghost"
                     size="xs"
-                    onClick={() => setConfirmRevokeId(dev.id)}
-                    title={isZh ? "撤销配对" : "Revoke device"}
+                    onClick={() => setConfirmRevokeId(null)}
                   >
-                    <Trash2 size={12} />
+                    {isZh ? "取消" : "Cancel"}
                   </Button>
-                )}
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </CardPanel>
-    </CardFrame>
+                </div>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setConfirmRevokeId(dev.id)}
+                  title={isZh ? "撤销配对" : "Revoke device"}
+                >
+                  <Trash2 size={12} />
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </SectionCard>
   );
 }
 

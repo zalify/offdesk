@@ -7,11 +7,7 @@ import {
   writeSidebarHoverPreferences,
 } from "@/lib/sidebarHoverPreferences";
 import {
-  CardFrame,
-  CardFrameDescription,
-  CardFrameHeader,
-  CardFrameTitle,
-  CardPanel,
+  SectionCard,
   SegmentedControl,
   SegmentedControlItem,
   SelectableCard,
@@ -139,207 +135,205 @@ export function PrecisionAppearancePanel({
   const { hoverSwitch } = useSidebarHoverPreferences();
 
   return (
-    <CardFrame
+    <SectionCard
       role="region"
       data-testid="precision-appearance-panel"
       aria-label={t("settings.appearanceTitle")}
       className={cn("text-foreground", className)}
-    >
-      <CardFrameHeader>
-        <CardFrameTitle>{t("settings.appearanceTitle")}</CardFrameTitle>
-        <CardFrameDescription>
+      title={t("settings.appearanceTitle")}
+      description={
+        <>
           {t("settings.appearanceMode")} · {t("settings.accentTheme")} ·{" "}
           {t("settings.language")}
-        </CardFrameDescription>
-      </CardFrameHeader>
+        </>
+      }
+      panelClassName="gap-5"
+    >
+      {/* Language segmented switcher */}
+      <div className="flex flex-col gap-2">
+        <span
+          id="precision-language-label"
+          className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+        >
+          <Globe size={13} strokeWidth={1.75} aria-hidden="true" />
+          {t("settings.language")}
+        </span>
+        <SegmentedControl
+          role="radiogroup"
+          aria-labelledby="precision-language-label"
+          className="grid w-full grid-cols-3"
+        >
+          {LOCALE_OPTIONS.map((option) => {
+            const selected = localePreference === option.value;
+            return (
+              <SegmentedControlItem
+                key={option.value}
+                role="radio"
+                aria-checked={selected}
+                data-checked={selected ? "" : undefined}
+                data-testid={`locale-option-${option.value}`}
+                onClick={() => setLocalePreference(option.value)}
+                className="min-h-[34px] truncate text-[12.5px]"
+              >
+                {t(option.labelKey)}
+              </SegmentedControlItem>
+            );
+          })}
+        </SegmentedControl>
+      </div>
 
-      <CardPanel className="flex flex-col gap-5">
-        {/* Language segmented switcher */}
-        <div className="flex flex-col gap-2">
-          <span
-            id="precision-language-label"
-            className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
-          >
-            <Globe size={13} strokeWidth={1.75} aria-hidden="true" />
-            {t("settings.language")}
-          </span>
-          <SegmentedControl
-            role="radiogroup"
-            aria-labelledby="precision-language-label"
-            className="grid w-full grid-cols-3"
-          >
-            {LOCALE_OPTIONS.map((option) => {
-              const selected = localePreference === option.value;
-              return (
-                <SegmentedControlItem
-                  key={option.value}
-                  role="radio"
-                  aria-checked={selected}
-                  data-checked={selected ? "" : undefined}
-                  data-testid={`locale-option-${option.value}`}
-                  onClick={() => setLocalePreference(option.value)}
-                  className="min-h-[34px] truncate text-[12.5px]"
-                >
-                  {t(option.labelKey)}
-                </SegmentedControlItem>
-              );
-            })}
-          </SegmentedControl>
-        </div>
+      {/* Appearance mode segmented switcher */}
+      <div className="flex flex-col gap-2">
+        <span
+          id="precision-appearance-mode-label"
+          className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+        >
+          {t("settings.appearanceMode")}
+        </span>
+        <SegmentedControl
+          role="radiogroup"
+          aria-labelledby="precision-appearance-mode-label"
+          className="grid w-full grid-cols-3"
+        >
+          {APPEARANCE_OPTIONS.map(({ value, labelKey, Icon }) => {
+            const selected = appearance === value;
+            return (
+              <SegmentedControlItem
+                key={value}
+                role="radio"
+                aria-checked={selected}
+                data-checked={selected ? "" : undefined}
+                data-testid={`appearance-option-${value}`}
+                onClick={() => onAppearanceChange(value)}
+                className="min-h-[34px] text-[12.5px]"
+              >
+                <Icon size={13} strokeWidth={1.8} />
+                <span>{t(labelKey)}</span>
+              </SegmentedControlItem>
+            );
+          })}
+        </SegmentedControl>
+      </div>
 
-        {/* Appearance mode segmented switcher */}
-        <div className="flex flex-col gap-2">
-          <span
-            id="precision-appearance-mode-label"
-            className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
-          >
-            {t("settings.appearanceMode")}
-          </span>
-          <SegmentedControl
-            role="radiogroup"
-            aria-labelledby="precision-appearance-mode-label"
-            className="grid w-full grid-cols-3"
-          >
-            {APPEARANCE_OPTIONS.map(({ value, labelKey, Icon }) => {
-              const selected = appearance === value;
-              return (
-                <SegmentedControlItem
-                  key={value}
-                  role="radio"
-                  aria-checked={selected}
-                  data-checked={selected ? "" : undefined}
-                  data-testid={`appearance-option-${value}`}
-                  onClick={() => onAppearanceChange(value)}
-                  className="min-h-[34px] text-[12.5px]"
-                >
-                  <Icon size={13} strokeWidth={1.8} />
-                  <span>{t(labelKey)}</span>
-                </SegmentedControlItem>
-              );
-            })}
-          </SegmentedControl>
-        </div>
+      {/* 5 Accent Theme options */}
+      <div className="flex flex-col gap-2">
+        <span
+          id="precision-accent-label"
+          className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
+        >
+          {t("settings.accentTheme")}
+        </span>
+        <div
+          role="radiogroup"
+          aria-labelledby="precision-accent-label"
+          className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-2"
+        >
+          {ACCENT_OPTIONS.map((option) => {
+            const selected = accent === option.id;
+            const swatchBg = option.duotone
+              ? `linear-gradient(135deg, ${option.swatch} 50%, ${option.swatchSecondary} 50%)`
+              : `linear-gradient(135deg, ${option.swatch} 0%, ${option.swatchSecondary} 100%)`;
 
-        {/* 5 Accent Theme options */}
-        <div className="flex flex-col gap-2">
-          <span
-            id="precision-accent-label"
-            className="flex items-center gap-1.5 font-sans text-xs font-semibold tracking-wide text-foreground-secondary"
-          >
-            {t("settings.accentTheme")}
-          </span>
-          <div
-            role="radiogroup"
-            aria-labelledby="precision-accent-label"
-            className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-2"
-          >
-            {ACCENT_OPTIONS.map((option) => {
-              const selected = accent === option.id;
-              const swatchBg = option.duotone
-                ? `linear-gradient(135deg, ${option.swatch} 50%, ${option.swatchSecondary} 50%)`
-                : `linear-gradient(135deg, ${option.swatch} 0%, ${option.swatchSecondary} 100%)`;
-
-              return (
-                <SelectableCard
-                  key={option.id}
-                  selected={selected}
-                  role="radio"
-                  aria-checked={selected}
-                  data-testid={`accent-card-${option.id}`}
-                  onClick={() => onAccentChange(option.id)}
-                  className="min-h-[44px]"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-outline"
-                      style={{ background: swatchBg }}
-                    />
-                    <span
-                      className={cn(
-                        "truncate font-sans text-[12.5px]",
-                        selected ? "font-semibold" : "font-medium",
-                      )}
-                    >
-                      {t(option.labelKey)}
-                    </span>
+            return (
+              <SelectableCard
+                key={option.id}
+                selected={selected}
+                role="radio"
+                aria-checked={selected}
+                data-testid={`accent-card-${option.id}`}
+                onClick={() => onAccentChange(option.id)}
+                className="min-h-[44px]"
+              >
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-outline"
+                    style={{ background: swatchBg }}
+                  />
+                  <span
+                    className={cn(
+                      "truncate font-sans text-[12.5px]",
+                      selected ? "font-semibold" : "font-medium",
+                    )}
+                  >
+                    {t(option.labelKey)}
                   </span>
-                  {selected ? (
-                    <Check
-                      size={14}
-                      strokeWidth={2.5}
-                      className="shrink-0 text-brand"
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </SelectableCard>
-              );
-            })}
-          </div>
+                </span>
+                {selected ? (
+                  <Check
+                    size={14}
+                    strokeWidth={2.5}
+                    className="shrink-0 text-brand"
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </SelectableCard>
+            );
+          })}
         </div>
+      </div>
 
-        {/* Terminal dark-surface toggle */}
-        <div className="flex items-center justify-between gap-3 border-t border-border-outline pt-3.5">
-          <div className="flex min-w-0 items-start gap-2.5">
+      {/* Terminal dark-surface toggle */}
+      <div className="flex items-center justify-between gap-3 border-t border-border-outline pt-3.5">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span
+            aria-hidden="true"
+            className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-outline bg-background-secondary text-foreground"
+          >
+            <Terminal size={14} strokeWidth={1.8} />
+          </span>
+          <div className="flex min-w-0 flex-col gap-0.5">
             <span
-              aria-hidden="true"
-              className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-outline bg-background-secondary text-foreground"
+              id="precision-terminal-dark-label"
+              className="font-sans text-[13px] font-medium text-foreground"
             >
-              <Terminal size={14} strokeWidth={1.8} />
+              {t("settings.terminalAlwaysDark")}
             </span>
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span
-                id="precision-terminal-dark-label"
-                className="font-sans text-[13px] font-medium text-foreground"
-              >
-                {t("settings.terminalAlwaysDark")}
-              </span>
-              <span className="font-sans text-xs text-foreground-muted">
-                {t("settings.terminalAlwaysDarkHint")}
-              </span>
-            </div>
+            <span className="font-sans text-xs text-foreground-muted">
+              {t("settings.terminalAlwaysDarkHint")}
+            </span>
           </div>
-
-          <Switch
-            checked={terminalDark}
-            onCheckedChange={onTerminalDarkChange}
-            aria-labelledby="precision-terminal-dark-label"
-            data-testid="terminal-dark-toggle"
-          />
         </div>
 
-        {/* Sidebar hover-to-switch toggle */}
-        <div className="flex items-center justify-between gap-3 border-t border-border-outline pt-3.5">
-          <div className="flex min-w-0 items-start gap-2.5">
+        <Switch
+          checked={terminalDark}
+          onCheckedChange={onTerminalDarkChange}
+          aria-labelledby="precision-terminal-dark-label"
+          data-testid="terminal-dark-toggle"
+        />
+      </div>
+
+      {/* Sidebar hover-to-switch toggle */}
+      <div className="flex items-center justify-between gap-3 border-t border-border-outline pt-3.5">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span
+            aria-hidden="true"
+            className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-outline bg-background-secondary text-foreground"
+          >
+            <MousePointerClick size={14} strokeWidth={1.8} />
+          </span>
+          <div className="flex min-w-0 flex-col gap-0.5">
             <span
-              aria-hidden="true"
-              className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border-outline bg-background-secondary text-foreground"
+              id="precision-sidebar-hover-switch-label"
+              className="font-sans text-[13px] font-medium text-foreground"
             >
-              <MousePointerClick size={14} strokeWidth={1.8} />
+              {t("settings.sidebarHoverSwitch")}
             </span>
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span
-                id="precision-sidebar-hover-switch-label"
-                className="font-sans text-[13px] font-medium text-foreground"
-              >
-                {t("settings.sidebarHoverSwitch")}
-              </span>
-              <span className="font-sans text-xs text-foreground-muted">
-                {t("settings.sidebarHoverSwitchHint")}
-              </span>
-            </div>
+            <span className="font-sans text-xs text-foreground-muted">
+              {t("settings.sidebarHoverSwitchHint")}
+            </span>
           </div>
-
-          <Switch
-            checked={hoverSwitch}
-            onCheckedChange={(checked) =>
-              writeSidebarHoverPreferences({ hoverSwitch: checked })
-            }
-            aria-labelledby="precision-sidebar-hover-switch-label"
-            data-testid="sidebar-hover-switch-toggle"
-          />
         </div>
-      </CardPanel>
-    </CardFrame>
+
+        <Switch
+          checked={hoverSwitch}
+          onCheckedChange={(checked) =>
+            writeSidebarHoverPreferences({ hoverSwitch: checked })
+          }
+          aria-labelledby="precision-sidebar-hover-switch-label"
+          data-testid="sidebar-hover-switch-toggle"
+        />
+      </div>
+    </SectionCard>
   );
 }

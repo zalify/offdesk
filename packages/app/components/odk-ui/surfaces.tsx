@@ -222,50 +222,88 @@ export function CardFrameFooter({
   );
 }
 
-export interface SectionCardProps {
+export interface SectionCardProps
+  extends Omit<React.ComponentProps<typeof Frame>, "title"> {
+  /** Header, left: what this card is about. */
   title: React.ReactNode;
+  /** Header, under the title at full width: one sentence. */
   description?: React.ReactNode;
+  /** Header, before the title: a 15–16px icon. */
   icon?: React.ReactNode;
+  /** Header, right: one small thing about the whole card (a status badge, a count, "Refresh all"). */
   action?: React.ReactNode;
-  footer?: React.ReactNode;
+  /** Body: content and fields. */
   children: React.ReactNode;
-  className?: string;
+  /**
+   * The body is a list of rows with hairlines between them. Each row brings its own
+   * `px-4 py-3`, which lines its text up with the title.
+   */
+  rows?: boolean;
+  /** Footer, left: a hint or state in words ("Unsaved changes"). */
+  footer?: React.ReactNode;
+  /** Footer, right: the buttons that act on the card (save, check, switch, delete), main one last. */
+  actions?: React.ReactNode;
+  /** Layout inside the body only (gap, text). Padding belongs to the card. */
   panelClassName?: string;
-  "data-testid"?: string;
 }
 
 /**
- * ODK SectionCard — strict slot-based card container built on CardFrame.
- * Pages pass `title`, `description`, `icon`, `action`, `footer`, and `children`
- * without hand-styling card chrome or typography.
+ * ODK SectionCard — the one card layout: header / body / footer, filled through slots.
+ *
+ * It lays itself out by its own width, never the screen's: on a foldable or in a split
+ * pane the card is much narrower than the viewport, so `sm:` / `md:` would put text and
+ * buttons side by side with no room for the text. Title and `action`, and hint and
+ * `actions`, share a row while both fit and wrap when they don't. The card is a
+ * container, so its content uses `@md:` / `@lg:` in the same way.
  */
 export function SectionCard({
   title,
   description,
   icon,
   action,
-  footer,
   children,
+  rows = false,
+  footer,
+  actions,
   className,
   panelClassName,
-  "data-testid": dataTestId,
+  ...props
 }: SectionCardProps): React.ReactElement {
   return (
-    <CardFrame className={className} data-testid={dataTestId}>
-      <CardFrameHeader className="flex-col items-start gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-        <div className="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto">
-          <CardFrameTitle className="flex items-center gap-2">
+    <CardFrame className={cn("@container", className)} {...props}>
+      <CardFrameHeader>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+          <CardFrameTitle className="flex min-w-0 flex-auto items-center gap-2">
             {icon}
-            <span>{title}</span>
+            <span className="min-w-0">{title}</span>
           </CardFrameTitle>
-          {description ? (
-            <CardFrameDescription>{description}</CardFrameDescription>
+          {action ? (
+            <div className="flex max-w-full shrink-0 items-center gap-2">{action}</div>
           ) : null}
         </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
+        {description ? (
+          <CardFrameDescription>{description}</CardFrameDescription>
+        ) : null}
       </CardFrameHeader>
-      <CardPanel className={panelClassName}>{children}</CardPanel>
-      {footer ? <CardFrameFooter>{footer}</CardFrameFooter> : null}
+      <CardPanel
+        className={cn(
+          "flex flex-col",
+          rows ? "divide-y divide-border p-1" : "gap-3",
+          panelClassName,
+        )}
+      >
+        {children}
+      </CardPanel>
+      {footer || actions ? (
+        <CardFrameFooter className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {footer ? <div className="min-w-0 flex-[1_1_12rem]">{footer}</div> : null}
+          {actions ? (
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+              {actions}
+            </div>
+          ) : null}
+        </CardFrameFooter>
+      ) : null}
     </CardFrame>
   );
 }

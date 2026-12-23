@@ -208,6 +208,38 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("lays out every Settings card through SectionCard, by the card's width (foldables squeeze sm:/md: rows)", () => {
+    // On a foldable the Settings nav takes a third of the screen, so a card is ~450px wide
+    // while `sm:` / `md:` already match. SectionCard owns header / body / footer; content
+    // inside it uses container variants (`@md:`, `@lg:`).
+    const violations: string[] = [];
+    const settingsCardFiles = [
+      "PrecisionAppearancePanel.web.tsx",
+      "PrecisionCloudConnectPanel.web.tsx",
+      "PrecisionDesktopUpdateCard.web.tsx",
+      "PrecisionLocalSpaceSettings.web.tsx",
+      "PrecisionMcpServersView.web.tsx",
+      "PrecisionPairMobileCard.web.tsx",
+      "PrecisionPreferredName.web.tsx",
+      "PrecisionUiUpdateCard.web.tsx",
+      "cloud/CloudWebOrgViews.web.tsx",
+      "cloud/CloudWebSettingsViews.web.tsx",
+    ];
+    for (const file of [...settingsCardFiles, "PrecisionWorkbench.web.tsx", "PrecisionFeedback.web.tsx"]) {
+      const src: string = fs.readFileSync(path.join(COMPONENTS_DIR, file), "utf8");
+      for (const m of src.matchAll(/<CardFrame(?:Header|Title|Description|Footer)\b/g)) {
+        violations.push(`${file}: ${m[0]}> (use <SectionCard>)`);
+      }
+    }
+    for (const file of settingsCardFiles) {
+      const src: string = fs.readFileSync(path.join(COMPONENTS_DIR, file), "utf8");
+      for (const m of src.matchAll(/(?<![\w@-])(?:max-)?(?:sm|md|lg|xl|2xl):[\w[-]+/g)) {
+        violations.push(`${file}: ${m[0]} (use a container variant such as @md:)`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("forbids legacy Primitives imports across all web components and routes", () => {
     const violations: string[] = [];
     const legacyPrimitivesImport = /Primitives\.(web|css)/;
