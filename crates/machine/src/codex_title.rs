@@ -95,9 +95,29 @@ pub(crate) fn snapshot_processes() -> Vec<Process> {
         .collect()
 }
 
+/// Whether `name` identifies a recognized coding agent process boundary.
+/// Traversal stops at any recognized agent so a nested CLI invocation
+/// (e.g. `agy -> bash -> claude -p` or `codex -> bash -> claude -p`)
+/// cannot hijack the host pane's agent identity, transcript, or revive state.
+fn is_recognized_agent_name(name: &str) -> bool {
+    matches!(
+        name,
+        "claude" | "claude.exe" | "codex" | "codex.exe" | "agy" | "agy.exe"
+    ) || crate::agent_detect::is_native_claude(name)
+}
+
+/// Whether a process with name `proc_name` satisfies a search for `target`.
+/// Native Claude Code binaries can appear as bare semver strings (e.g. `2.1.357`)
+/// if `normalized_process_name` could not inspect `argv[0]`/`exe`.
+fn matches_agent_target(proc_name: &str, target: &str) -> bool {
+    proc_name == target
+        || (target == "claude" && crate::agent_detect::is_native_claude(proc_name))
+}
+
 /// Pids of the processes named `name` under `root` (inclusive), walking
-/// parent links. The walk never descends into a match, so a nested agent is
-/// not mistaken for the pane's own.
+/// parent links. The walk never descends past any recognized agent process
+/// boundary, so a nested agent (same or different engine) is never mistaken
+/// for the pane's own host agent.
 pub(crate) fn find_named_descendants(processes: &[Process], root: u32, name: &str) -> Vec<u32> {
     let mut pending = vec![root];
     let mut visited = std::collections::HashSet::new();
@@ -106,10 +126,17 @@ pub(crate) fn find_named_descendants(processes: &[Process], root: u32, name: &st
         if !visited.insert(pid) {
             continue;
         }
-        if processes.iter().any(|p| p.pid == pid && p.name == name) {
-            found.push(pid);
-            // Do not descend into this agent's tools or subagents.
-            continue;
+        if let Some(proc) = processes.iter().find(|p| p.pid == pid) {
+            if matches_agent_target(&proc.name, name) {
+                found.push(pid);
+                // Do not descend into this agent's tools or subagents.
+                continue;
+            }
+            if is_recognized_agent_name(&proc.name) {
+                // Stop at any other recognized agent boundary so nested CLI
+                // invocations cannot hijack the host pane.
+                continue;
+            }
         }
         pending.extend(
             processes
@@ -1316,5 +1343,77 @@ mod tests {
         let (_, resolved_id, resolved_path) = rollout_for_pane(&p, &processes, files).unwrap();
         assert_eq!(resolved_id, id);
         assert_eq!(resolved_path, path);
+    }
+
+    #[test]
+    fn find_named_descendants_stops_at_any_recognized_agent_boundary() {
+        // 1. Host agy invoking nested `claude -p`: zsh -> agy -> bash -> claude
+        let agy_with_nested_claude = vec![
+            process(10, 1, "zsh"),
+            process(11, 10, "agy"),
+            process(12, 11, "bash"),
+            process(13, 12, "claude"),
+        ];
+        assert_eq!(
+            find_named_descendants(&agy_with_nested_claude, 10, "agy"),
+            vec![11]
+        );
+        assert!(find_named_descendants(&agy_with_nested_claude, 10, "claude").is_empty());
+        assert!(find_named_descendants(&agy_with_nested_claude, 10, "codex").is_empty());
+
+        // 2. Host npm-shimmed codex invoking nested `claude -p`: zsh -> node -> codex -> bash -> claude
+        let codex_with_nested_claude = vec![
+            process(20, 1, "zsh"),
+            process(21, 20, "node"),
+            process(22, 21, "codex"),
+            process(23, 22, "bash"),
+            process(24, 23, "claude"),
+        ];
+        assert_eq!(
+            find_named_descendants(&codex_with_nested_claude, 20, "codex"),
+            vec![22]
+        );
+        assert!(find_named_descendants(&codex_with_nested_claude, 20, "claude").is_empty());
+        assert!(find_named_descendants(&codex_with_nested_claude, 20, "agy").is_empty());
+
+        // 3. Host claude invoking nested `claude -p`: zsh -> claude -> bash -> claude
+        let claude_with_nested_claude = vec![
+            process(30, 1, "zsh"),
+            process(31, 30, "claude"),
+            process(32, 31, "bash"),
+            process(33, 32, "claude"),
+        ];
+        assert_eq!(
+            find_named_descendants(&claude_with_nested_claude, 30, "claude"),
+            vec![31]
+        );
+
+        // 4. Native-claude version binary (e.g. `2.1.357`) acts as a claude boundary
+        let native_claude_with_nested_tools = vec![
+            process(40, 1, "zsh"),
+            process(41, 40, "2.1.357"),
+            process(42, 41, "bash"),
+            process(43, 42, "codex"),
+            process(44, 42, "claude"),
+        ];
+        assert_eq!(
+            find_named_descendants(&native_claude_with_nested_tools, 40, "claude"),
+            vec![41]
+        );
+        assert!(find_named_descendants(&native_claude_with_nested_tools, 40, "codex").is_empty());
+
+        // 5. Windows `.exe` binaries also act as agent boundaries
+        let windows_agy_with_nested_claude = vec![
+            process(50, 1, "pwsh.exe"),
+            process(51, 50, "agy.exe"),
+            process(52, 51, "bash.exe"),
+            process(53, 52, "claude.exe"),
+        ];
+        assert_eq!(
+            find_named_descendants(&windows_agy_with_nested_claude, 50, "agy.exe"),
+            vec![51]
+        );
+        assert!(find_named_descendants(&windows_agy_with_nested_claude, 50, "claude.exe").is_empty());
+        assert!(find_named_descendants(&windows_agy_with_nested_claude, 50, "claude").is_empty());
     }
 }

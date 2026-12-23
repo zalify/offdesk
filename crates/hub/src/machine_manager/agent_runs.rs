@@ -313,6 +313,33 @@ impl MachineManager {
             }
         );
         let Ok(db) = self.db.get() else { return };
+        let latest = match agent_runs::latest_for_terminal(&db, terminal_id) {
+            Ok(latest) => latest,
+            Err(e) => {
+                tracing::warn!("Failed to update agent runs of {}: {}", terminal_id, e);
+                return;
+            }
+        };
+        // Ignore hook signals from a different engine than the terminal's open run
+        // (e.g. a nested `claude -p` subprocess firing Claude hooks inside a host
+        // Antigravity or Codex session) before mutating status or work item progress.
+        if source == "hooks" {
+            if let (Some(sig_agent), Some(open_run)) = (
+                agent,
+                latest.as_ref().filter(|run| run.ended_at.is_none()),
+            ) {
+                if open_run.agent != RunAgent::Other && sig_agent != open_run.agent {
+                    tracing::debug!(
+                        terminal_id,
+                        run_id = %open_run.id,
+                        run_agent = ?open_run.agent,
+                        signal_agent = ?sig_agent,
+                        "ignoring mismatched-engine hook signal for open agent run"
+                    );
+                    return;
+                }
+            }
+        }
         // What the agent reported itself also goes into the log of the Bot work item
         // this terminal is on (deduplicated, merged within a minute).
         if let Some(uid) = user_id.as_deref() {
@@ -320,7 +347,6 @@ impl MachineManager {
         }
         let mut todo_changed = Vec::new();
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
-            let latest = agent_runs::latest_for_terminal(&db, terminal_id)?;
             let (run, opened) = match latest.clone().filter(|run| run.ended_at.is_none()) {
                 Some(run) => (run, false),
                 // Nothing to open a run for: an unknown signal, or a finish with no work open
@@ -1566,5 +1592,210 @@ fn sync_work_item_progress(db: &rusqlite::Connection, user_id: &str, terminal_id
     let report = ProgressReport { text: &text, link, source };
     if let Err(e) = record_progress(db, user_id, terminal_id, &report, now_ms()) {
         tracing::warn!("could not write progress to the work item of terminal {terminal_id}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use offdesk_protocol::{MachineInfo, MachineToHub};
+
+    fn test_db(machine_id: &str) -> crate::db::DbPool {
+        let pool = crate::db::create_pool(":memory:").unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(&conn, "user-1", "test", "u1", "User 1", None, "admin")
+                .unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                machine_id,
+                "user-1",
+                &format!("machine-{machine_id}"),
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+        }
+        pool
+    }
+
+    async fn setup_manager_with_terminal(
+        machine_id: &str,
+        terminal_id: &str,
+    ) -> (MachineManager, crate::db::DbPool) {
+        let pool = test_db(machine_id);
+        let manager = MachineManager::new(pool.clone());
+        manager
+            .register_machine(
+                MachineInfo {
+                    id: machine_id.to_string(),
+                    name: format!("machine-{machine_id}"),
+                    os: "linux".to_string(),
+                    home_dir: "/tmp".to_string(),
+                    production: false,
+                },
+                Some("user-1".to_string()),
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                machine_id,
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: terminal_id.to_string(),
+                        machine_id: machine_id.to_string(),
+                        title: format!("Terminal {terminal_id}"),
+                        cwd: "/tmp/repo".to_string(),
+                        title_source: Default::default(),
+                        workspace_group_id: None,
+                        cols: 120,
+                        rows: 36,
+                        attention: None,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        last_message_ms: None,
+                        custom_title: None,
+                        reachable: true,
+                    }],
+                },
+            )
+            .await;
+        (manager, pool)
+    }
+
+    #[tokio::test]
+    async fn mismatched_engine_hook_signal_is_ignored_while_open_run_active() {
+        let (manager, pool) = setup_manager_with_terminal("m1", "t1").await;
+
+        // Open an Antigravity run in Working status.
+        manager
+            .on_terminal_agent("m1", "t1", Some(RunAgent::Antigravity))
+            .await;
+        let initial = {
+            let db = pool.get().unwrap();
+            agent_runs::latest_for_terminal(&db, "t1").unwrap().unwrap()
+        };
+        assert_eq!(initial.agent, RunAgent::Antigravity);
+        assert_eq!(initial.status, AgentRunStatus::Working);
+        assert!(initial.ended_at.is_none());
+
+        // Nested `claude -p` emits Claude hook signals (Idle, Waiting, Finished report).
+        // All of them must be ignored while the Antigravity run is open.
+        manager
+            .on_agent_signal("m1", "t1", Some(RunAgent::Claude), "hooks", AgentSignal::Idle)
+            .await;
+        manager
+            .on_agent_signal(
+                "m1",
+                "t1",
+                Some(RunAgent::Claude),
+                "hooks",
+                AgentSignal::Waiting {
+                    request: AgentRequestKind::Approval,
+                    prompt: Some("Bash: echo hi".into()),
+                    options: vec![],
+                },
+            )
+            .await;
+        manager
+            .on_agent_signal(
+                "m1",
+                "t1",
+                Some(RunAgent::Claude),
+                "hooks",
+                AgentSignal::Report {
+                    kind: AgentReportKind::Finished,
+                    text: "nested claude done".into(),
+                    link: None,
+                },
+            )
+            .await;
+
+        {
+            let db = pool.get().unwrap();
+            let after_claude = agent_runs::latest_for_terminal(&db, "t1").unwrap().unwrap();
+            assert_eq!(after_claude.id, initial.id);
+            assert_eq!(after_claude.agent, RunAgent::Antigravity);
+            assert_eq!(after_claude.status, AgentRunStatus::Working);
+            assert!(after_claude.ended_at.is_none());
+            assert!(after_claude.report.is_none());
+            assert!(agent_runs::open_request(&db, &initial.id).unwrap().is_none());
+        }
+
+        // A matching Antigravity hook signal still updates the open run normally.
+        manager
+            .on_agent_signal(
+                "m1",
+                "t1",
+                Some(RunAgent::Antigravity),
+                "hooks",
+                AgentSignal::Idle,
+            )
+            .await;
+        {
+            let db = pool.get().unwrap();
+            let after_agy = agent_runs::latest_for_terminal(&db, "t1").unwrap().unwrap();
+            assert_eq!(after_agy.id, initial.id);
+            assert_eq!(after_agy.status, AgentRunStatus::Idle);
+        }
+
+        // Non-hook reports (e.g. `offdesk report`) are never dropped by the hook guard.
+        manager
+            .on_agent_signal(
+                "m1",
+                "t1",
+                Some(RunAgent::Claude),
+                "report",
+                AgentSignal::Report {
+                    kind: AgentReportKind::Note,
+                    text: "progress note".into(),
+                    link: None,
+                },
+            )
+            .await;
+        {
+            let db = pool.get().unwrap();
+            let after_report = agent_runs::latest_for_terminal(&db, "t1").unwrap().unwrap();
+            assert_eq!(
+                after_report.report.as_ref().map(|r| r.text.as_str()),
+                Some("progress note")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_signal_still_applies_to_open_other_agent_run() {
+        let (manager, pool) = setup_manager_with_terminal("m1", "t-other").await;
+
+        {
+            let db = pool.get().unwrap();
+            agent_runs::insert(
+                &db,
+                "m1",
+                "t-other",
+                RunAgent::Other,
+                "/tmp/repo",
+                AgentRunStatus::Working,
+            )
+            .unwrap();
+        }
+
+        manager
+            .on_agent_signal(
+                "m1",
+                "t-other",
+                Some(RunAgent::Claude),
+                "hooks",
+                AgentSignal::Idle,
+            )
+            .await;
+
+        let db = pool.get().unwrap();
+        let run = agent_runs::latest_for_terminal(&db, "t-other")
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.agent, RunAgent::Other);
+        assert_eq!(run.status, AgentRunStatus::Idle);
     }
 }
