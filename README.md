@@ -205,9 +205,13 @@ Agents run as your user, with your files and your permissions. An Agent's own pe
 
 ## Open source and Offdesk Cloud
 
-The Hub, node, CLI, protocol crate, and encryption crate are MIT licensed. The Web UI and the desktop and phone apps are source-available under FSL-1.1-MIT: you can read, audit, build, modify, and use them, including at work, as long as you do not offer them as a competing product. Each version becomes MIT two years after its release. See [LICENSE](LICENSE) for license details and [TRADEMARKS.md](TRADEMARKS.md) for names and logos.
+The Hub, node, CLI, protocol crate, and encryption crate are MIT licensed. The Web UI, its in-browser terminal renderer (`crates/term-wasm`), and the desktop and phone apps are source-available under FSL-1.1-MIT: you can read, audit, build, modify, and use them, including at work, as long as you do not offer them as a competing product. Each version becomes MIT two years after its release. See [LICENSE](LICENSE) for license details and [TRADEMARKS.md](TRADEMARKS.md) for names and logos.
 
 Offdesk Cloud ([offdesk.so](https://offdesk.so)) is a separate, closed-source hosted service that is invite-only for now. It provides shared task lists for teams, a morning summary of the day before, and the encrypted relay. The Hub works without it.
+
+## Credits
+
+The interface is built with [Coss UI](https://coss.com/ui), an MIT-licensed component library based on [Base UI](https://base-ui.com). Thank you to the people who make it.
 
 ## Contributing
 

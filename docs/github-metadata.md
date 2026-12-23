@@ -8,7 +8,7 @@ code — set it in the GitHub UI.
 Settings → General, or the "About" gear on the repo home page.
 
 ```
-Vibe code from your phone on the terminal you left at home.
+Run a team of AI Agents on your own computers. Self-hosted, with Claude Code, Codex and Antigravity.
 ```
 
 ## Website
@@ -27,6 +27,7 @@ terminal
 self-hosted
 claude-code
 codex
+antigravity
 ai-agents
 remote-development
 rust

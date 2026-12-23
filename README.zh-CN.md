@@ -213,9 +213,13 @@ Agent 以你的系统用户身份运行，访问的是你的文件，拥有的�
 
 ## 开源与 Offdesk Cloud
 
-Hub、Node、CLI、协议 crate 和加密 crate 采用 MIT 协议开源。Web UI 以及桌面端、手机端应用采用 FSL-1.1-MIT 源码可用协议：只要不将其作为竞品对外提供，你可以阅读、审计、构建、修改和使用，包括在工作中使用。每个版本在发布两年后转为 MIT 协议。协议详情见 [LICENSE](LICENSE)，名称与标识的使用规范见 [TRADEMARKS.md](TRADEMARKS.md)。
+Hub、Node、CLI、协议 crate 和加密 crate 采用 MIT 协议开源。Web UI、它在浏览器里用的终端渲染器（`crates/term-wasm`）以及桌面端、手机端应用采用 FSL-1.1-MIT 源码可用协议：只要不将其作为竞品对外提供，你可以阅读、审计、构建、修改和使用，包括在工作中使用。每个版本在发布两年后转为 MIT 协议。协议详情见 [LICENSE](LICENSE)，名称与标识的使用规范见 [TRADEMARKS.md](TRADEMARKS.md)。
 
 Offdesk Cloud（[offdesk.so](https://offdesk.so)）是一项独立的闭源托管服务，目前仅限受邀使用。它提供团队共享任务列表、前一日的晨间摘要，以及加密中继。不接入它，Hub 也能正常使用。
+
+## 致谢
+
+Offdesk 的界面用 [Coss UI](https://coss.com/ui) 搭建。它是一套 MIT 协议的开源组件库，底层是 [Base UI](https://base-ui.com)。感谢 Coss UI 的作者们。
 
 ## 参与贡献
 

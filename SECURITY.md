@@ -66,9 +66,13 @@ out.
 
 ## Hub configuration that decides how exposed you are
 
-- **`JWT_SECRET` defaults to the literal string `dev-secret-change-me`.** A hub
-  deployed without setting it signs sessions with a value published in this
-  repository, so anyone can mint a valid session for any user. Set it.
+- **`JWT_SECRET` signs every session.** If you do not set it, the hub generates
+  a random one on first start and keeps it in a `jwt_secret` file beside the
+  database, readable only by your user on macOS and Linux. Anyone who has it can
+  mint a valid session for any user.
+- **`OFFDESK_VAULT_KEY` encrypts saved secrets.** If you do not set it, the key
+  is derived from `JWT_SECRET`. Changing `JWT_SECRET` then also makes the saved
+  secrets unreadable, so set `OFFDESK_VAULT_KEY` before you save any.
 - **`OFFDESK_DEV_MODE=true` disables sign-in.** The web client calls the
   dev-login endpoint on its own, unprompted, and everyone who opens the URL
   lands on the same shared account. It exists for local development and a
@@ -112,24 +116,39 @@ SQLite, at the path in `DATABASE_PATH`.
 machine's name, OS, home directory, last-seen time and bcrypt-hashed secret;
 SHA-256 hashes of API and registration tokens; per-terminal **titles, working
 directories** and window sizes; bookmarks, workspace groups and saved layouts;
-and, for structured agent sessions, the full event stream including prompts and
-responses.
+for structured agent sessions, the full event stream including prompts and
+responses; your Agents, with their dossiers, memories, tasks and the messages
+between them; docs, tables and canvases; latest-message previews and the
+conversation excerpts used to extract memories; and the secrets in your vault,
+encrypted with ChaCha20-Poly1305.
 
 **It does not store** terminal output or scrollback for ordinary terminals.
 Those live only in tmux on the machine, with a 10,000-line history limit, and
 are gone when the session ends.
 
 Practically: a stolen hub database does not replay your terminal sessions, but
-it does reveal what you were working on, where, and when — and every prompt and
-answer from structured agent sessions.
+it does reveal what you were working on, where, and when, every prompt and
+answer from structured agent sessions, and everything else in the list above.
+Vault secrets stay encrypted unless the `jwt_secret` file or your vault key was
+taken too.
 
 ## Transport
 
-Traffic between the browser, the hub, and each machine is WebSocket. offdesk
-does not terminate TLS itself. Put it behind a reverse proxy that does
-(`docs/setup-public.md`), or keep it on a network where plaintext is acceptable
-(`docs/setup-lan.md`). There is no end-to-end encryption: the hub sees
-everything in the clear, which is the trade you make for it being your hub.
+| Path | Protection |
+|---|---|
+| Paired desktop or phone app to the hub | End-to-end encrypted (Noise IK), on your network or through the Offdesk relay |
+| Browser to the hub | None of its own; needs HTTPS |
+| App signed in with an ordinary link, not paired | None of its own; needs HTTPS |
+| Machine to the hub | None of its own; needs TLS or a private network when the machine is remote |
+
+offdesk does not terminate TLS itself. For the unencrypted paths, put the hub
+behind a reverse proxy that does (`docs/setup-public.md`), or keep it on a
+network where plaintext is acceptable (`docs/setup-lan.md`).
+
+The hub is one of the ends, so it sees everything in the clear. The relay
+cannot read what it forwards, but it sees IP addresses, timing and sizes. The
+encryption has not been independently audited. Details:
+`docs/encrypted-connections.md`.
 
 ## Reporting a vulnerability
 
