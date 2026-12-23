@@ -1415,8 +1415,18 @@ export function usePrecisionHubState({
   );
 
   useEffect(() => {
-    void syncFromRealHub(FULL_HUB_SYNC_SCOPE);
+    // Hydrate fast core shell (`bootstrap`, `bots`, `spaces`, `localTaskRefs`,
+    // `botAsks`) immediately at t=0 so the single encrypted Noise tunnel stays
+    // 100% free for the active chat's first-paint transcript (avoiding head-of-line
+    // blocking behind multi-megabyte `/api/drafts` payloads in `outbound.rs`).
+    void syncFromRealHub({ core: true, botAsks: true });
     if (typeof window === "undefined") return;
+    const todosTimer = window.setTimeout(() => {
+      void syncFromRealHub({ todos: true });
+    }, 500);
+    const draftsTimer = window.setTimeout(() => {
+      void syncFromRealHub({ drafts: true });
+    }, 1_800);
     // Event-driven revalidation only (WS `/ws/events` handles live updates;
     // refocus / visibility / online revalidates core immediately and only
     // refreshes heavy drafts/todos when stale so tab switches stay lightweight).
@@ -1441,6 +1451,8 @@ export function usePrecisionHubState({
       document.addEventListener("visibilitychange", onVisibility);
     }
     return () => {
+      window.clearTimeout(todosTimer);
+      window.clearTimeout(draftsTimer);
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = null;
