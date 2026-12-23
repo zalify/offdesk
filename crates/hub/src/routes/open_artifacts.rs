@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use crate::auth::AuthUser;
+use crate::auth::{AuthError, AuthUser};
 use crate::db::open_artifacts::{
     self, is_valid_type, normalize_rel_path, DbWriteOp, ListFilter, OpenArtifactRow,
 };
@@ -484,14 +484,33 @@ async fn publish_files(
     Ok(Json(json!({ "hashes": hashes })))
 }
 
+fn resolve_artifact_user(
+    state: &AppState,
+    auth: Result<AuthUser, AuthError>,
+    frame_token: Option<&str>,
+    artifact_id: &str,
+) -> Result<String, StatusCode> {
+    if let Ok(user) = auth {
+        return Ok(user.user_id);
+    }
+    if let Some(tok) = frame_token {
+        if let Some(uid) = verify_frame_token(&state.jwt_secret, tok, artifact_id) {
+            return Ok(uid);
+        }
+    }
+    Err(StatusCode::UNAUTHORIZED)
+}
+
 async fn upload_blob(
     State(state): State<AppState>,
-    auth: AuthUser,
+    auth: Result<AuthUser, AuthError>,
     Path(id): Path<String>,
+    Query(q): Query<FrameQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let user_id = resolve_artifact_user(&state, auth, q.oa_t.as_deref(), &id)?;
+    let _ = require_artifact(&state, &user_id, &id)?;
     if body.is_empty() || body.len() > 25 * 1024 * 1024 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -809,10 +828,12 @@ async fn restore_history_rev(
 
 async fn events_sse(
     State(state): State<AppState>,
-    auth: AuthUser,
+    auth: Result<AuthUser, AuthError>,
     Path(id): Path<String>,
+    Query(q): Query<FrameQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let _ = require_artifact(&state, &auth.user_id, &id)?;
+    let user_id = resolve_artifact_user(&state, auth, q.oa_t.as_deref(), &id)?;
+    let _ = require_artifact(&state, &user_id, &id)?;
     let rx = subscribe_artifact(&id);
     let initial = futures::stream::once(async { Ok(Event::default().event("ready").data("{}")) });
     let updates = futures::stream::unfold(rx, |mut rx| async move {
@@ -849,7 +870,10 @@ struct AssetsState {
 pub fn assets_router(hub: AppState, assets_dir: PathBuf) -> Router {
     let st = AssetsState { hub, assets_dir };
     Router::new()
-        .route("/oa-assets/{*path}", get(serve_shared_asset))
+        .route(
+            "/oa-assets/{*path}",
+            get(serve_shared_asset).options(preflight_shared_asset),
+        )
         .route("/oa/{artifact_type}/{id}", get(redirect_oa_slash))
         .route("/oa/{artifact_type}/{id}/", get(serve_oa_index))
         .route("/oa/{artifact_type}/{id}/{*rel}", get(serve_oa_subpath))
@@ -897,11 +921,47 @@ fn check_frame_auth(
     None
 }
 
-fn cookie_header_for(artifact_type: &str, id: &str, tok: &str) -> Option<HeaderValue> {
+fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+fn cookie_header_for(
+    artifact_type: &str,
+    id: &str,
+    tok: &str,
+    https: bool,
+) -> Option<HeaderValue> {
+    let attrs = if https {
+        "HttpOnly; SameSite=None; Secure; Partitioned"
+    } else {
+        "HttpOnly; SameSite=Lax"
+    };
     HeaderValue::from_str(&format!(
-        "oa_frame_{id}={tok}; HttpOnly; SameSite=Lax; Path=/oa/{artifact_type}/{id}/; Max-Age=43200"
+        "oa_frame_{id}={tok}; {attrs}; Path=/oa/{artifact_type}/{id}/; Max-Age=43200"
     ))
     .ok()
+}
+
+fn attach_shared_asset_cors(headers: &mut HeaderMap) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+}
+
+async fn preflight_shared_asset() -> Response {
+    let mut headers = HeaderMap::new();
+    attach_shared_asset_cors(&mut headers);
+    (StatusCode::NO_CONTENT, headers).into_response()
 }
 
 async fn serve_shared_asset(
@@ -912,7 +972,11 @@ async fn serve_shared_asset(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let full = st.assets_dir.join(&norm);
-    serve_disk_file(&full, &norm, true).await
+    let mut resp = serve_disk_file(&full, &norm, true).await;
+    if resp.status().is_success() {
+        attach_shared_asset_cors(resp.headers_mut());
+    }
+    resp
 }
 
 async fn serve_oa_index(
@@ -953,7 +1017,7 @@ async fn serve_oa_index(
     };
 
     if let Some((_, Some(tok))) = auth_info {
-        if let Some(hv) = cookie_header_for(&artifact_type, &id, &tok) {
+        if let Some(hv) = cookie_header_for(&artifact_type, &id, &tok, is_https_request(&headers)) {
             resp.headers_mut().append(header::SET_COOKIE, hv);
         }
     }
@@ -1122,4 +1186,53 @@ pub fn resolve_assets_dir(explicit: Option<&str>, static_dir: Option<&str>) -> P
         }
     }
     PathBuf::from("vendor/open-artifacts/dist/server")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_asset_cors_headers_allow_tauri_and_web_origins() {
+        let mut headers = HeaderMap::new();
+        attach_shared_asset_cors(&mut headers);
+        assert_eq!(
+            headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        assert_eq!(
+            headers
+                .get("cross-origin-resource-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("cross-origin")
+        );
+    }
+
+    #[test]
+    fn frame_token_is_scoped_to_specific_artifact() {
+        let secret = "test-secret-key";
+        let tok = sign_frame_token(secret, "user_1", "oa_target").expect("sign");
+        assert_eq!(
+            verify_frame_token(secret, &tok, "oa_target").as_deref(),
+            Some("user_1")
+        );
+        assert_eq!(verify_frame_token(secret, &tok, "oa_other"), None);
+    }
+
+    #[test]
+    fn frame_cookie_uses_cross_site_partitioned_attributes_over_https() {
+        let https = cookie_header_for("sheets", "oa_1", "tok", true)
+            .expect("https cookie")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(https.contains("SameSite=None; Secure; Partitioned"));
+        let http = cookie_header_for("sheets", "oa_1", "tok", false)
+            .expect("http cookie")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(http.contains("SameSite=Lax"));
+        assert!(!http.contains("Secure"));
+    }
 }

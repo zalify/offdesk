@@ -62,7 +62,7 @@ import { MEDIA_TRANSPORT_METHODS, createMediaCapability, type MediaEndEvent, typ
 import { SAMPLE_TRANSPORT_METHODS, createSampleFunction, type SampleEndEvent, type SampleGrantState, type SampleTransport } from './sample.ts';
 import { PendingCalls } from '@openartifactsai/protocol/pending';
 import { SAMPLE_ACKED_WAIT_MS } from '@openartifactsai/protocol/sample';
-import { shellOrigin } from './shell.ts';
+import { matchesShellOrigin, shellOrigin, shellPostOrigin } from './shell.ts';
 
 /**
  * The methods the broker carries, per capability. The Shell runs nothing
@@ -173,11 +173,12 @@ export function createShellProvider(options: ShellProviderOptions = {}): Capabil
   const grants = new Map<string, Array<(grant: Extract<CapToPage, { openArtifacts: 'cap_grant' }> | null) => void>>();
   const listeners = new Map<string, Set<(data: unknown) => void>>();
 
+  const targetOrigin = shellPostOrigin(origin);
   const post = (message: CapToShell, gesture = false): void => {
     // `includeUserActivation` lets the Shell see a click behind the call
     // (Chromium); other browsers ignore the option.
     // Both envelope keys: a Shell from before the rename reads `openArtifact`.
-    target.postMessage(withLegacyEnvelope(message), gesture ? ({ targetOrigin: origin, includeUserActivation: true } as WindowPostMessageOptions) : { targetOrigin: origin });
+    target.postMessage(withLegacyEnvelope(message), gesture ? ({ targetOrigin, includeUserActivation: true } as WindowPostMessageOptions) : { targetOrigin });
   };
 
   /** Ends a call that will get no answer. */
@@ -203,11 +204,11 @@ export function createShellProvider(options: ShellProviderOptions = {}): Capabil
       };
       permissionAsks.set(id, done);
       const message: PageToShell = { openArtifacts: 'sample_permission', id, op: 'request' };
-      target.postMessage(withLegacyEnvelope(message), { targetOrigin: origin, includeUserActivation: true } as WindowPostMessageOptions);
+      target.postMessage(withLegacyEnvelope(message), { targetOrigin, includeUserActivation: true } as WindowPostMessageOptions);
     });
 
   const onMessage = (event: MessageEvent): void => {
-    if (event.source !== target || event.origin !== origin) return;
+    if (event.source !== target || !matchesShellOrigin(event.origin, origin)) return;
     const data = adoptLegacyEnvelope(event.data) as CapToPage | null;
     const answer = data as { openArtifacts?: unknown; id?: unknown; state?: unknown } | null;
     if (answer?.openArtifacts === 'sample_permission_r' && typeof answer.id === 'string') {
