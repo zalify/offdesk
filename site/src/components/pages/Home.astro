@@ -1,8 +1,11 @@
 ---
 import Base from "../../layouts/Base.astro";
+import EngineLogos from "../EngineLogos.astro";
+import IphoneFrame from "../IphoneFrame.astro";
 import PhoneDownload from "../PhoneDownload.astro";
 import WaitlistForm from "../WaitlistForm.astro";
 import { localePath, strings, type Lang } from "../../strings";
+import { AGENT_AVATARS } from "../../../../packages/app/lib/agentAvatars";
 
 interface Props {
   lang: Lang;
@@ -11,68 +14,79 @@ interface Props {
 const { lang } = Astro.props;
 const t = strings(lang);
 const h = t.home;
-// On a phone these tabs show the app's phone screen instead of the desktop one
-const smallShots: Record<string, string> = { chat: "chat-small", tasks: "tasks-small", results: "phone-doc" };
 const [mac, , , iphone, android] = h.download.platforms;
 const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
+const closingIds = ["product", "dev", "design", "growth", "qa", "night"];
+const closingAvatars = closingIds
+  .map((id) => AGENT_AVATARS.find((a) => a.id === id))
+  .filter((a): a is (typeof AGENT_AVATARS)[number] => Boolean(a));
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- ═══ ACT 1 · HERO: The Thesis + Real Desktop & Pocket View ═══ -->
-  <section class="relative overflow-x-clip px-4 pb-20 pt-14 sm:px-6 sm:pb-28 sm:pt-20">
+  <!-- ═══ HERO · Clean Typography + Official Engine Logos + 3 Dynamic Island iPhones ═══ -->
+  <section class="relative overflow-x-clip px-4 pb-16 pt-12 sm:px-6 sm:pb-24 sm:pt-20">
     <div class="mx-auto max-w-6xl">
       <div class="mx-auto max-w-3xl text-center">
-        <h1 class="text-[2rem] lg:-mx-16 font-semibold leading-[1.12] tracking-[-0.035em] text-ink sm:text-[3.5rem] sm:leading-[1.08]">
+        <h1 class="text-[2.15rem] font-semibold leading-[1.1] tracking-[-0.035em] text-ink sm:text-[3.6rem] sm:leading-[1.08] lg:-mx-12">
           {h.hero.titleLine1}
-          <span class:list={["block text-ink-muted", lang === "zh" && "mt-3 text-[0.56em] font-medium leading-[1.3] tracking-[-0.01em]"]}>{h.hero.titleLine2}</span>
+          <span class:list={["block text-ink-muted", lang === "zh" ? "mt-2.5 text-[0.58em] font-medium leading-[1.3] tracking-[-0.01em]" : "mt-1.5 font-medium"]}>
+            {h.hero.titleLine2}
+          </span>
         </h1>
 
-        <p class="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.125rem] sm:leading-[1.65]">
+        <p class="mx-auto mt-5 max-w-2xl text-[15.5px] leading-relaxed text-ink-muted sm:mt-6 sm:text-[1.0625rem] sm:leading-[1.65]">
           {h.hero.lead}
         </p>
 
-        <!-- On a computer: the Mac app. theme.js puts data-device="phone" on <html>. -->
+        <!-- On a computer: Mac CTA + Phone CTA -->
         <div class="on-computer">
-          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
-            <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">
+          <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+            <a href={`${localePath(lang, "/download/mac")}?start=1`} class="coss-btn coss-btn-primary !min-h-[46px] !px-5.5 text-[15px]">
               {h.hero.macCta}
             </a>
-            <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">
+            <a href={localePath(lang, "/#download")} class="coss-btn coss-btn-outline !min-h-[46px] !px-5.5 text-[15px]">
               {h.hero.howCta}
             </a>
           </div>
-          <p class="mt-4 text-sm text-ink-muted">
+          <p class="mt-3.5 text-[13px] text-ink-subtle">
             {h.hero.macNote} · {h.hero.macOthers.before}<a href="/windows" class="underline underline-offset-4 hover:text-ink">{h.hero.macOthers.windows}</a>{h.hero.macOthers.between}<a href="/linux" class="underline underline-offset-4 hover:text-ink">{h.hero.macOthers.linux}</a>{h.hero.macOthers.after}
           </p>
         </div>
 
-        <!-- On a phone: a .dmg is no use here, so email the link to open on the computer. -->
+        <!-- On a phone: email the Mac download link -->
         <div class="on-phone">
-          <p class="mt-6 text-base text-ink-muted">{h.hero.phoneLead}</p>
+          <p class="mt-6 text-[15px] text-ink-muted">{h.hero.phoneLead}</p>
           <PhoneDownload lang={lang} id="hero-link" />
-          <p class="mt-4 text-sm text-ink-muted">
+          <p class="mt-4 text-[13px] text-ink-subtle">
             {h.hero.phoneNote}{" "}
             <a href={localePath(lang, "/#download")} class="font-medium text-ink underline underline-offset-4">{h.hero.phoneLink}</a>
           </p>
         </div>
 
-        <p class="mt-2 text-sm text-ink-muted">
+        <p class="mt-2 text-[13px] text-ink-subtle">
           {h.hero.cloudNote}{" "}
           <a href={localePath(lang, "/#waitlist")} class="font-medium text-ink underline underline-offset-4 hover:opacity-80">{h.hero.cloudLink}</a>
         </p>
+
+        <!-- Clean inline supported engine logos -->
+        <EngineLogos label={h.hero.enginesLabel} />
       </div>
 
-      <!-- The project on a phone: tasks, chat, tables. A narrow screen swipes through them. -->
-      <ul class="-mx-4 mt-12 flex snap-x snap-mandatory gap-5 overflow-x-auto px-[calc(50%-130px)] pb-4 sm:mx-0 sm:mt-16 sm:justify-center sm:gap-6 sm:overflow-visible sm:px-0 lg:gap-10" tabindex="0" aria-label={h.hero.howCta}>
+      <!-- 3 real mobile app screens in latest Dynamic Island iPhone frames -->
+      <ul
+        class="-mx-4 mt-12 flex snap-x snap-mandatory gap-4.5 overflow-x-auto px-[calc(50%-137px)] pb-4 sm:mx-0 sm:mt-14 sm:justify-center sm:gap-8 sm:overflow-visible sm:px-0"
+        tabindex="0"
+        aria-label={h.hero.howCta}
+      >
         {
           h.hero.shots.map((item, idx) => (
-            <li class:list={["w-[260px] shrink-0 snap-center sm:w-auto sm:max-w-[296px] sm:shrink sm:basis-1/3", idx !== 1 && "sm:pt-12"]}>
-              <div class="phone-bezel">
-                <div class="phone-screen">
-                  <img src={shot(item.name)} alt={item.alt} width="780" height="1560" decoding="async" fetchpriority={idx === 0 ? "high" : undefined} class="block h-auto w-full" />
-                </div>
-              </div>
-              <p class="mt-4 text-center text-sm font-medium text-ink-muted">{item.label}</p>
+            <li class:list={["shrink-0 snap-center", idx !== 1 && "sm:pt-9"]}>
+              <IphoneFrame
+                src={shot(item.name)}
+                alt={item.alt}
+                label={item.label}
+                priority={idx === 0}
+              />
             </li>
           ))
         }
@@ -80,48 +94,148 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
     </div>
   </section>
 
-  <!-- ═══ ACT 2 · WHY WE STILL BUILT THIS ═══ -->
-  <section id="why" class="border-y border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
-    <div class="mx-auto max-w-5xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.why.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.why.title}
+  <!-- ═══ ACT 1 · AGENTS: Dedicated Role per Agent + 20 Built-in Portraits ═══ -->
+  <section id="agents" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-2xl">
+        <p class="text-[13px] font-medium text-ink-subtle">{h.agents.kicker}</p>
+        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
+          {h.agents.title}
         </h2>
-        <div class="mt-6 space-y-4 text-base leading-[1.75] text-ink-muted sm:text-[1.0625rem]">
-          <p>{h.why.p1}</p>
-          <p class="font-medium text-ink">{h.why.p2}</p>
+        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
+          {h.agents.lead}
+        </p>
+      </div>
+
+      <div class="mt-9">
+        <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
+          <img src={shot("agents")} alt={h.agents.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
         </div>
+        <div class="flex justify-center sm:hidden">
+          <IphoneFrame src={shot("agents-small")} alt={h.agents.shotAlt} class="!w-[292px]" />
+        </div>
+      </div>
+
+      <div class="mt-8">
+        <p class="text-[13px] text-ink-subtle">{h.agents.castCaption}</p>
+        <ul class="mt-3 flex flex-wrap gap-2">
+          {
+            AGENT_AVATARS.map((avatar) => (
+              <li class="inline-flex items-center gap-1.5 rounded-[9px] border border-line bg-panel py-1 pl-1 pr-2.5 text-[12.5px] font-medium text-ink-muted">
+                <img
+                  src={avatar.src}
+                  alt={lang === "zh" ? avatar.labelZh : avatar.labelEn}
+                  width="24"
+                  height="24"
+                  loading="lazy"
+                  decoding="async"
+                  class="block size-6 rounded-md"
+                />
+                <span>{lang === "zh" ? avatar.labelZh : avatar.labelEn}</span>
+              </li>
+            ))
+          }
+        </ul>
       </div>
     </div>
   </section>
 
-  <!-- ═══ ACT 3 · WHAT IT CAN DO FOR YOU: one real screen per job ═══ -->
-  <section id="can" class="px-4 py-20 sm:px-6 sm:py-28">
+  <!-- ═══ ACT 2 · CHAT & COLLABORATION ═══ -->
+  <section id="chat" class="border-t border-line px-4 py-14 sm:px-6 sm:py-22">
     <div class="mx-auto max-w-6xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.can.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
-          {h.can.title}
+      <div class="max-w-2xl">
+        <p class="text-[13px] font-medium text-ink-subtle">{h.chat.kicker}</p>
+        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
+          {h.chat.title}
         </h2>
-        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
-          {h.can.lead}
+        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
+          {h.chat.lead}
         </p>
       </div>
 
-      <div data-coss-tabs class="mt-10">
-        <div role="tablist" aria-label={h.can.eyebrow} class="coss-tabs-list w-full sm:w-auto">
+      <div class="mt-9">
+        <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
+          <img src={shot("chat")} alt={h.chat.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
+        </div>
+        <div class="flex justify-center sm:hidden">
+          <IphoneFrame src={shot("chat-small")} alt={h.chat.shotAlt} class="!w-[292px]" />
+        </div>
+      </div>
+
+      <div class="mt-7 grid gap-4 md:grid-cols-3 md:gap-6">
+        {
+          h.chat.points.map((point) => (
+            <div class="border-t border-line pt-4">
+              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
+              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 3 · TASKS ═══ -->
+  <section id="tasks" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-2xl">
+        <p class="text-[13px] font-medium text-ink-subtle">{h.tasks.kicker}</p>
+        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
+          {h.tasks.title}
+        </h2>
+        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
+          {h.tasks.lead}
+        </p>
+      </div>
+
+      <div class="mt-9">
+        <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
+          <img src={shot("tasks")} alt={h.tasks.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
+        </div>
+        <div class="flex justify-center sm:hidden">
+          <IphoneFrame src={shot("tasks-small")} alt={h.tasks.shotAlt} class="!w-[292px]" />
+        </div>
+      </div>
+
+      <div class="mt-7 grid gap-4 md:grid-cols-3 md:gap-6">
+        {
+          h.tasks.points.map((point) => (
+            <div class="border-t border-line pt-4">
+              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
+              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 4 · DELIVERABLES ═══ -->
+  <section id="deliverables" class="border-t border-line px-4 py-14 sm:px-6 sm:py-22">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-2xl">
+        <p class="text-[13px] font-medium text-ink-subtle">{h.deliverables.kicker}</p>
+        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
+          {h.deliverables.title}
+        </h2>
+        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
+          {h.deliverables.lead}
+        </p>
+      </div>
+
+      <div data-coss-tabs class="mt-7">
+        <div role="tablist" aria-label={h.deliverables.kicker} class="coss-tabs-list w-full sm:w-auto">
           {
-            h.can.tabs.map((tab, idx) => (
+            h.deliverables.tabs.map((tab, idx) => (
               <button
                 type="button"
                 role="tab"
-                id={`can-tab-${tab.id}`}
-                aria-controls={`can-${tab.id}`}
+                id={`deliv-tab-${tab.id}`}
+                aria-controls={`deliv-${tab.id}`}
                 data-tab={tab.id}
                 aria-selected={idx === 0 ? "true" : "false"}
                 tabindex={idx === 0 ? "0" : "-1"}
-                class="coss-tab flex-1 whitespace-nowrap !px-2 sm:flex-initial sm:!px-4"
+                class="coss-tab flex-1 whitespace-nowrap !px-2.5 sm:flex-initial sm:!px-4"
               >
                 {tab.label}
               </button>
@@ -129,33 +243,26 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
           }
         </div>
 
-        <div class="mt-7">
+        <div class="mt-6">
           {
-            h.can.tabs.map((tab, idx) => (
-              <div role="tabpanel" id={`can-${tab.id}`} aria-labelledby={`can-tab-${tab.id}`} data-panel={tab.id} hidden={idx !== 0}>
-                <div class="mb-7 grid gap-2 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)] md:gap-10">
-                  <h3 class="text-lg font-semibold leading-snug text-ink sm:text-xl">{tab.title}</h3>
-                  <p class="text-sm leading-relaxed text-ink-muted sm:text-base">{tab.caption}</p>
-                </div>
-                <div class="coss-frame-lg">
-                  <!-- On a phone: the app's own phone screen, or the part of the desktop one that matters -->
-                  <div class="coss-panel-lg overflow-hidden bg-white">
-                    <picture>
-                      {smallShots[tab.id] && (
-                        <source media="(max-width: 639px)" srcset={shot(smallShots[tab.id])} width="780" height="1560" />
-                      )}
-                      <img
-                        src={shot(tab.id)}
-                        alt={tab.shotAlt}
-                        width="2560"
-                        height="1600"
-                        loading="lazy"
-                        decoding="async"
-                        class:list={["block w-full sm:h-auto", smallShots[tab.id] ? "h-auto" : "h-[26rem] object-cover object-right-top"]}
-                      />
-                    </picture>
+            h.deliverables.tabs.map((tab, idx) => (
+              <div role="tabpanel" id={`deliv-${tab.id}`} aria-labelledby={`deliv-tab-${tab.id}`} data-panel={tab.id} hidden={idx !== 0}>
+                <p class="max-w-2xl text-[14.5px] leading-relaxed text-ink-muted">{tab.caption}</p>
+
+                {tab.deskShot ? (
+                  <div class="mt-7 grid items-center gap-7 lg:grid-cols-[minmax(0,1fr)_274px]">
+                    <div class="hidden sm:block overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
+                      <img src={shot(tab.deskShot)} alt={tab.shotAlt} width="2560" height="1600" loading="lazy" decoding="async" class="block h-auto w-full" />
+                    </div>
+                    <div class="flex justify-center">
+                      <IphoneFrame src={shot(tab.phoneShot)} alt={tab.shotAlt} class="sm:!w-[274px] !w-[292px]" />
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div class="mt-8 flex justify-center">
+                    <IphoneFrame src={shot(tab.phoneShot)} alt={tab.shotAlt} class="!w-[292px]" />
+                  </div>
+                )}
               </div>
             ))
           }
@@ -164,77 +271,137 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
     </div>
   </section>
 
-  <!-- ═══ ACT 6 · ALL PLATFORMS + CLOSING MANIFESTO + COLLAPSED SELF-HOST ═══ -->
-  <section id="download" class="border-t border-line bg-subtle px-4 py-20 sm:px-6 sm:py-28">
+  <!-- ═══ ACT 5 · PROFILES & RULES ═══ -->
+  <section id="profile" class="border-t border-line bg-subtle px-4 py-14 sm:px-6 sm:py-22">
     <div class="mx-auto max-w-6xl">
-      <div class="max-w-3xl">
-        <p class="eyebrow">{h.download.eyebrow}</p>
-        <h2 class="mt-3 text-[1.75rem] font-semibold leading-[1.2] text-ink sm:text-[2.5rem] sm:leading-[1.15]">
+      <div class="max-w-2xl">
+        <p class="text-[13px] font-medium text-ink-subtle">{h.profile.kicker}</p>
+        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
+          {h.profile.title}
+        </h2>
+        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
+          {h.profile.lead}
+        </p>
+      </div>
+
+      <div class="mt-9 overflow-hidden rounded-2xl border border-line-strong bg-white shadow-[0_24px_60px_-28px_rgba(24,24,27,0.2),0_4px_12px_-4px_rgba(24,24,27,0.06)] dark:shadow-[0_24px_60px_-24px_rgba(0,0,0,0.7)]">
+        <img
+          src={shot("profile")}
+          alt={h.profile.shotAlt}
+          width="2560"
+          height="1600"
+          loading="lazy"
+          decoding="async"
+          class="block h-[27rem] w-full object-cover object-right-top sm:h-auto"
+        />
+      </div>
+
+      <div class="mt-7 grid gap-4 md:grid-cols-3 md:gap-6">
+        {
+          h.profile.points.map((point) => (
+            <div class="border-t border-line pt-4">
+              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
+              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ ACT 6 · LOCAL RUNTIME + DOWNLOAD + CLOSING + SELF-HOST ═══ -->
+  <section id="download" class="border-t border-line px-4 py-14 sm:px-6 sm:py-22">
+    <div class="mx-auto max-w-6xl">
+      <div class="max-w-2xl">
+        <p class="text-[13px] font-medium text-ink-subtle">{h.download.eyebrow}</p>
+        <h2 class="mt-2.5 text-[1.65rem] font-semibold leading-[1.16] text-ink sm:text-[2.45rem] sm:leading-[1.14]">
           {h.download.title}
         </h2>
-        <p class="mt-4 text-base leading-relaxed text-ink-muted sm:text-lg">
+        <p class="mt-3.5 text-[15px] leading-[1.7] text-ink-muted sm:text-base">
           {h.download.lead}
         </p>
       </div>
 
-      <div class="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div class="mt-8 grid gap-4 md:grid-cols-3 md:gap-6">
+        {
+          h.download.points.map((point) => (
+            <div class="border-t border-line pt-4">
+              <h3 class="text-[15px] font-semibold text-ink">{point.title}</h3>
+              <p class="mt-1.5 text-sm leading-[1.65] text-ink-muted">{point.body}</p>
+            </div>
+          ))
+        }
+      </div>
+
+      <div class="mt-11 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {
           h.download.platforms.map((p) => (
-            <a href={p.href.startsWith("/") ? localePath(lang, p.href) : p.href} class="coss-frame group block transition-transform hover:-translate-y-0.5">
-              <div class="coss-panel flex h-full items-center justify-between gap-4 p-5">
-                <div>
-                  <div class="text-base font-semibold text-ink">{p.name}</div>
-                  <div class="mt-1 text-xs text-ink-muted">{p.detail}</div>
-                </div>
-                <span class="coss-btn coss-btn-outline !min-h-8 !px-3 text-xs group-hover:bg-muted">
-                  {p.action}
-                </span>
+            <a href={p.href.startsWith("/") ? localePath(lang, p.href) : p.href} class="group flex items-center justify-between gap-4 rounded-xl border border-line bg-panel px-4.5 py-4 transition-colors hover:border-line-strong">
+              <div>
+                <div class="text-[15px] font-semibold text-ink">{p.name}</div>
+                <div class="mt-0.5 text-xs text-ink-subtle">{p.detail}</div>
               </div>
+              <span class="coss-btn coss-btn-outline !min-h-8 !px-3 text-xs group-hover:bg-muted">
+                {p.action}
+              </span>
             </a>
           ))
         }
       </div>
 
-      <!-- Closing Manifesto Card + Waitlist -->
-      <div class="mt-16 coss-frame-lg">
-        <div class="coss-panel-lg px-6 py-12 text-center sm:px-12 sm:py-16">
-          <h2 class="mx-auto max-w-2xl text-[1.75rem] font-semibold leading-[1.18] text-ink sm:text-[2.625rem]">
-            {h.download.closingTitle}
-          </h2>
-          <p class="mx-auto mt-4 max-w-xl text-base text-ink-muted sm:text-lg">
-            {h.download.closingLead}
-          </p>
-          <div class="on-phone">
-            <PhoneDownload lang={lang} id="closing-link" />
+      <!-- Closing Card + Waitlist (single clean border, zero nested frame) -->
+      <div class="mt-14 rounded-[20px] border border-line bg-panel px-5 py-10 text-center sm:px-12 sm:py-14">
+        <div class="mb-4.5 flex justify-center">
+          {
+            closingAvatars.map((avatar, idx) => (
+              <img
+                src={avatar.src}
+                alt={lang === "zh" ? avatar.labelZh : avatar.labelEn}
+                width="38"
+                height="38"
+                loading="lazy"
+                decoding="async"
+                class:list={["size-[38px] rounded-[10px] border-2 border-panel", idx > 0 && "-ml-2"]}
+              />
+            ))
+          }
+        </div>
+        <h2 class="mx-auto max-w-xl text-[1.6rem] font-semibold leading-[1.18] text-ink sm:text-[2.35rem]">
+          {h.download.closingTitle}
+        </h2>
+        <p class="mx-auto mt-3 max-w-lg text-[15px] text-ink-muted sm:text-base">
+          {h.download.closingLead}
+        </p>
+        <div class="on-phone">
+          <PhoneDownload lang={lang} id="closing-link" />
+        </div>
+        <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <div class="on-computer">
+            <a href={localePath(lang, mac.href)} class="coss-btn coss-btn-primary !min-h-[46px] !px-5.5 text-[15px]">{h.hero.macCta}</a>
           </div>
-          <div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
-            <div class="on-computer">
-              <a href={localePath(lang, mac.href)} class="coss-btn coss-btn-primary !min-h-12 !px-6 text-base">{h.hero.macCta}</a>
-            </div>
-            <a href={iphone.href} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{iphone.name}</a>
-            <a href={android.href} class="coss-btn coss-btn-outline !min-h-12 !px-6 text-base">{android.name}</a>
-          </div>
+          <a href={iphone.href} class="coss-btn coss-btn-outline !min-h-[46px] !px-5.5 text-[15px]">{iphone.name}</a>
+          <a href={android.href} class="coss-btn coss-btn-outline !min-h-[46px] !px-5.5 text-[15px]">{android.name}</a>
+        </div>
 
-          <div class="mx-auto mt-12 max-w-2xl border-t border-line pt-10">
-            <h3 class="text-lg font-semibold text-ink sm:text-xl">{h.download.cloudTitle}</h3>
-            <p class="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-ink-muted">{h.download.cloudLead}</p>
-            <div class="mt-6">
-              <WaitlistForm lang={lang} id="waitlist" />
-            </div>
+        <div class="mx-auto mt-10 max-w-xl border-t border-line pt-8">
+          <h3 class="text-[17px] font-semibold text-ink">{h.download.cloudTitle}</h3>
+          <p class="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed text-ink-muted">{h.download.cloudLead}</p>
+          <div class="mt-5">
+            <WaitlistForm lang={lang} id="waitlist" />
           </div>
         </div>
       </div>
 
-      <!-- Quiet Collapsed Self-Host Disclosure for Technical Teams -->
-      <div class="mx-auto mt-10 max-w-3xl">
-        <details class="coss-frame group">
-          <summary class="coss-panel flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3.5 text-sm font-medium text-ink-muted transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+      <!-- Collapsed Self-Host Hub Disclosure (single border) -->
+      <div class="mx-auto mt-6 max-w-2xl">
+        <details class="group rounded-xl border border-line bg-panel">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-3.5 text-[13.5px] font-medium text-ink-muted transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
             <span>{h.download.selfHostSummary}</span>
             <svg class="size-4 shrink-0 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
               <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.168l3.71-3.938a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z" clip-rule="evenodd" />
             </svg>
           </summary>
-          <div class="px-5 pb-5 pt-4 text-sm text-ink-muted">
+          <div class="px-4.5 pb-4.5 text-[13.5px] text-ink-muted">
             <p>{h.download.selfHostLead}</p>
             {[
               { label: h.download.selfHostCommandLabel, command: h.download.selfHostCommand },
@@ -242,7 +409,7 @@ const shot = (name: string) => `/_site/shots/${name}-${lang}.webp`;
             ].map((row) => (
               <div class="mt-3">
                 <p class="mb-1.5 text-xs font-medium text-ink">{row.label}</p>
-                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-bg px-4 py-2.5 font-mono text-xs text-ink">
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle px-3.5 py-2.5 font-mono text-xs text-ink">
                   <code class="overflow-x-auto">{row.command}</code>
                   <button
                     type="button"

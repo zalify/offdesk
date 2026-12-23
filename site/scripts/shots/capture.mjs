@@ -171,6 +171,8 @@ await Promise.all(["zh", "en"].map(async (lang) => {
       await p.locator('[data-testid="precision-stage-expand"]').first().click();
       await p.getByText(/^(规则|Rules) \(\d+\)$/).first().click();
     } }),
+    shoot(lang, "agents", { open: "eng", now: at("19:44"), size: DESK, act: (p) => p.locator('[data-testid="precision-nav-bots"]').first().click() }),
+    shoot(lang, "agents-small", { open: "eng", now: at("19:44"), phone: true, size: PHONE, act: (p) => p.locator('[data-testid="precision-mobile-dock"]').getByText(/^(智能体|Agents)$/).click() }),
     shoot(lang, "chat", { open: "csv", now: at("14:36"), size: DESK }),
     shoot(lang, "tasks", { open: "pm", now: at("19:44"), size: DESK, act: (p) => p.locator('[data-testid="precision-nav-tasks"]').first().click() }),
     // The same two screens for visitors on a phone, where the desktop ones are too small to read

@@ -6,26 +6,31 @@
   html,body{margin:0}
   .og{position:relative;width:1200px;height:630px;box-sizing:border-box;padding:64px 0 60px 72px;background:#fafafa;color:#18181b;font-family:Inter,"PingFang SC",sans-serif;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden}
   .logo{height:44px;align-self:flex-start}
-  h1{margin:0;font-weight:600;font-size:58px;line-height:1.12;letter-spacing:-.035em;max-width:680px}
-  h1 span{display:block;color:#52525b}
-  :lang(zh) h1{font-size:72px;letter-spacing:-.015em;white-space:nowrap}
-  :lang(zh) h1 span{font-size:34px;font-weight:500;margin-top:14px;letter-spacing:0}
-  p{margin:24px 0 0;max-width:600px;font-size:25px;line-height:1.5;color:#52525b}
+  h1{margin:0;font-weight:600;font-size:56px;line-height:1.12;letter-spacing:-.035em;max-width:680px}
+  h1 span{display:block;color:#52525b;margin-top:6px}
+  :lang(zh) h1{font-size:66px;letter-spacing:-.015em;white-space:nowrap}
+  :lang(zh) h1 span{font-size:36px;font-weight:500;margin-top:14px;letter-spacing:0}
+  p{margin:24px 0 0;max-width:610px;font-size:24px;line-height:1.5;color:#52525b}
   .url{font-size:21px;font-weight:500;color:#52525b}
-  .phone{position:absolute;right:76px;top:66px;width:322px;border-radius:50px;background:#141417;padding:11px;box-shadow:0 30px 70px -20px #18181b59,0 0 0 1px #18181b1a}
-  .phone img{display:block;width:100%;border-radius:40px}
+  .phone{position:absolute;right:74px;top:56px;width:326px;border-radius:52px;background:linear-gradient(155deg,#323238 0%,#141417 48%,#26262c 100%);padding:10px;box-shadow:0 30px 70px -20px #18181b59,inset 0 0 0 1px rgba(255,255,255,.22),inset 0 0 0 2.5px rgba(0,0,0,.85)}
+  .screen{border-radius:42px;overflow:hidden;background:#fff}
+  .bar{height:38px;padding:0 22px;background:#fff;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+  .bar span{font-size:12px;font-weight:600;color:#111113}
+  .island{width:84px;height:23px;border-radius:999px;background:#09090b;display:flex;align-items:center;justify-content:flex-end;padding-right:7px}
+  .island i{display:block;width:9px;height:9px;border-radius:999px;background:radial-gradient(circle at 35% 35%,#2b3c63 0%,#0e1320 65%,#000 100%)}
+  .screen img{display:block;width:100%}
 </style>
 <div class="og">
   <img class="logo" src="logo.svg"><div><h1></h1><p></p></div><span class="url">offdesk.so</span>
-  <div class="phone"><img></div>
+  <div class="phone"><div class="screen"><div class="bar"><span>9:41</span><div class="island"><i></i></div><span></span></div><img></div></div>
 </div>
 <script>
   const copy = {
-    en: ["Out of office. <span>Your AI isn't.</span>", "AI works on your computer. You assign tasks and check results from your phone."],
-    zh: ["工位撤离计划<span>AI 留在电脑前干活，人先撤。</span>", "AI 在你的电脑上干活，你在手机上派任务、看进度、收成果。"],
+    en: ["Put your Agents on the job.<span>Leave the work to them.</span>", "They run on your computer, hand work to each other, and let you approve from your phone."],
+    zh: ["让你的 Agents 上岗<span>工作留给它们，你先撤。</span>", "给每个岗位配一个 Agent，在你的电脑上干活，你在手机上看进度、拍板验收。"],
   };
   const lang = new URLSearchParams(location.search).get("lang") ?? "en";
   document.documentElement.lang = lang;
   document.querySelectorAll("h1, p").forEach((el, i) => { el.innerHTML = copy[lang][i]; });
-  document.querySelector(".phone img").src = `tasks-small-${lang}.webp`;
+  document.querySelector(".screen img").src = `agents-small-${lang}.webp`;
 </script>
