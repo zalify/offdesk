@@ -547,11 +547,15 @@ export function PrecisionChatStepsPanel({
 
     return (
       <div
-        className="shrink-0 border-b border-border-outline bg-background/85 px-3.5 py-2 @[900px]:hidden"
+        className={cn(
+          "flex shrink-0 flex-col border-b border-border-outline bg-background/85 px-3.5 py-2 @[900px]:hidden",
+          // A long list scrolls in here, so the composer stays on screen
+          expanded && "max-h-[70%]",
+        )}
         data-testid="precision-chat-steps-bar"
       >
         <UnstyledAction
-          className="flex w-full items-center justify-between gap-2 text-left"
+          className="flex w-full shrink-0 items-center justify-between gap-2 text-left"
           onClick={() => setExpanded((prev) => !prev)}
         >
           <span className="inline-flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
@@ -608,7 +612,10 @@ export function PrecisionChatStepsPanel({
         </UnstyledAction>
 
         {expanded ? (
-          <div className="mt-2.5 flex flex-col gap-3 border-t border-border-outline pt-2.5">
+          <div
+            data-testid="precision-chat-steps-bar-body"
+            className="-mx-3.5 mt-2.5 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain border-t border-border-outline px-3.5 pt-2.5 pb-1 [&>*]:shrink-0"
+          >
             {hasArtifacts || canCreate ? (
               <ArtifactsBlock
                 items={resolvedArtifacts}
@@ -754,7 +761,10 @@ export function PrecisionChatStepsPanel({
         )}
 
         {expanded ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3">
+          <div
+            data-testid="precision-chat-steps-rail-body"
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3"
+          >
             {showArtifactsSection ? (
               <ArtifactsBlock
                 items={resolvedArtifacts}
