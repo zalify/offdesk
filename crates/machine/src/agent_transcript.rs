@@ -369,6 +369,93 @@ pub fn read_tail_with_offset(
     })
 }
 
+/// Result of a transcript read with optional `after` cursor validation.
+#[derive(Debug, Clone)]
+pub struct CheckedTranscriptRead {
+    pub messages: Vec<AgentMessage>,
+    pub usage: Option<SessionUsageSummary>,
+    /// `true` when the caller's `after` cursor was stale (out of bounds, mid-line after
+    /// switching files such as `transcript.jsonl` -> `transcript_full.jsonl`, or lagged by
+    /// more than `limit` / `AFTER_BYTES`) and the returned window jumped to the live tail.
+    pub reset: bool,
+}
+
+/// Returns `true` when `offset` sits cleanly at the start of a JSONL line in `file`.
+/// Byte 0 is always a valid line boundary; any non-zero offset must be immediately
+/// preceded by `\n`. A cursor produced by a different file (e.g. compact vs full
+/// Antigravity transcript, or a rotated rollout) almost always fails this check.
+fn is_line_boundary(file: &mut std::fs::File, offset: u64) -> bool {
+    if offset == 0 {
+        return true;
+    }
+    if file.seek(SeekFrom::Start(offset - 1)).is_err() {
+        return false;
+    }
+    let mut prev = [0u8; 1];
+    matches!(file.read_exact(&mut prev), Ok(())) && prev[0] == b'\n'
+}
+
+/// Messages plus live model / token / context-window usage summary from `path`,
+/// along with whether the client's `after` cursor required a tail reset.
+pub fn read_with_usage_checked(
+    format: Format,
+    path: &Path,
+    after: Option<&str>,
+    limit: usize,
+) -> std::io::Result<CheckedTranscriptRead> {
+    let limit = limit.clamp(1, MAX_MESSAGES);
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+
+    let requested_after = after.and_then(parse_id);
+    let valid_after = requested_after.filter(|(offset, _)| {
+        *offset < len
+            && len.saturating_sub(*offset) <= AFTER_BYTES
+            && is_line_boundary(&mut file, *offset)
+    });
+    let mut reset = requested_after.is_some() && valid_after.is_none();
+
+    let (start, max) = match valid_after {
+        Some((offset, _)) => (offset, AFTER_BYTES),
+        None => (len.saturating_sub(TAIL_BYTES), TAIL_BYTES),
+    };
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes)?;
+    let skip_first = valid_after.is_none() && start > 0;
+    let mut messages = parse(format, &bytes, start, skip_first);
+    let mut usage = extract_usage(format, &bytes, skip_first);
+    // For Claude, incremental `after` reads only scan the tail slice starting at
+    // `after`'s byte offset (often just a single turn). Drop cumulative totals on
+    // incremental reads so clients don't overwrite full-session totals with a
+    // single-turn slice, while still keeping live `model` & `context_*` fresh.
+    if valid_after.is_some() && matches!(format, Format::Claude) {
+        if let Some(u) = usage.as_mut() {
+            u.total_input_tokens = None;
+            u.cache_read_tokens = None;
+            u.total_output_tokens = None;
+        }
+    }
+    if let Some(after_id) = valid_after {
+        messages.retain(|message| parse_id(&message.id).is_some_and(|id| id > after_id));
+        if messages.len() > limit {
+            // Always keep the LATEST `limit` messages right at the live tip rather than
+            // truncating forward from an old cursor (which would strand Chat in the past
+            // while Terminal continues live), and signal `reset: true` because earlier
+            // messages in the gap were skipped.
+            messages.drain(..messages.len() - limit);
+            reset = true;
+        }
+    } else if messages.len() > limit {
+        messages.drain(..messages.len() - limit);
+    }
+    Ok(CheckedTranscriptRead {
+        messages,
+        usage,
+        reset,
+    })
+}
+
 /// Messages plus live model / token / context-window usage summary from `path`.
 pub fn read_with_usage(
     format: Format,
@@ -376,38 +463,8 @@ pub fn read_with_usage(
     after: Option<&str>,
     limit: usize,
 ) -> std::io::Result<(Vec<AgentMessage>, Option<SessionUsageSummary>)> {
-    let limit = limit.clamp(1, MAX_MESSAGES);
-    let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let after = after.and_then(parse_id).filter(|(offset, _)| *offset < len);
-    let (start, max) = match after {
-        Some((offset, _)) => (offset, AFTER_BYTES),
-        None => (len.saturating_sub(TAIL_BYTES), TAIL_BYTES),
-    };
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(max).read_to_end(&mut bytes)?;
-    let skip_first = after.is_none() && start > 0;
-    let mut messages = parse(format, &bytes, start, skip_first);
-    let mut usage = extract_usage(format, &bytes, skip_first);
-    // For Claude, incremental `after` reads only scan the tail slice starting at
-    // `after`'s byte offset (often just a single turn). Drop cumulative totals on
-    // incremental reads so clients don't overwrite full-session totals with a
-    // single-turn slice, while still keeping live `model` & `context_*` fresh.
-    if after.is_some() && matches!(format, Format::Claude) {
-        if let Some(u) = usage.as_mut() {
-            u.total_input_tokens = None;
-            u.cache_read_tokens = None;
-            u.total_output_tokens = None;
-        }
-    }
-    if let Some(after) = after {
-        messages.retain(|message| parse_id(&message.id).is_some_and(|id| id > after));
-        messages.truncate(limit);
-    } else if messages.len() > limit {
-        messages.drain(..messages.len() - limit);
-    }
-    Ok((messages, usage))
+    let checked = read_with_usage_checked(format, path, after, limit)?;
+    Ok((checked.messages, checked.usage))
 }
 
 /// Look up `runtime.max_input_tokens` for a Claude model ID from Claude Code's local
@@ -1789,5 +1846,57 @@ mod tests {
         assert_eq!(usage.total_input_tokens, Some(20_000));
         assert_eq!(usage.cache_read_tokens, Some(80_000));
         assert_eq!(usage.total_output_tokens, Some(5_000));
+    }
+
+    #[test]
+    fn after_cursor_recovers_to_live_tail_on_midline_file_switch_and_large_backlog() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-cursor-sync-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript_full.jsonl");
+        let entries: Vec<Value> = (0..10)
+            .map(|i| {
+                serde_json::json!({
+                    "source": "USER",
+                    "type": "USER_INPUT",
+                    "content": format!("msg-{i:02}-padding-for-offset")
+                })
+            })
+            .collect();
+        std::fs::write(&path, lines(&entries)).unwrap();
+
+        let all = read(Format::Antigravity, &path, None, 50).unwrap();
+        assert_eq!(all.len(), 10);
+
+        // 1. Normal small incremental catch-up keeps reset = false.
+        let small = read_with_usage_checked(Format::Antigravity, &path, Some(&all[7].id), 10).unwrap();
+        assert!(!small.reset);
+        assert_eq!(small.messages.len(), 2);
+        assert_eq!(small.messages[0].text, "msg-08-padding-for-offset");
+        assert_eq!(small.messages[1].text, "msg-09-padding-for-offset");
+
+        // 2. Large backlog (> limit) jumps straight to the LATEST `limit` messages + reset = true
+        //    instead of returning the oldest messages and stranding Chat behind Terminal.
+        let backlog = read_with_usage_checked(Format::Antigravity, &path, Some(&all[0].id), 3).unwrap();
+        assert!(backlog.reset);
+        assert_eq!(backlog.messages.len(), 3);
+        assert_eq!(backlog.messages[0].text, "msg-07-padding-for-offset");
+        assert_eq!(backlog.messages[1].text, "msg-08-padding-for-offset");
+        assert_eq!(backlog.messages[2].text, "msg-09-padding-for-offset");
+
+        // 3. Mid-line cursor (from switching transcript.jsonl -> transcript_full.jsonl)
+        //    resets cleanly to the live tail + reset = true.
+        let (valid_off, _) = parse_id(&all[2].id).unwrap();
+        let midline_cursor = format!("{}:0", valid_off + 7);
+        let switched =
+            read_with_usage_checked(Format::Antigravity, &path, Some(&midline_cursor), 2).unwrap();
+        assert!(switched.reset);
+        assert_eq!(switched.messages.len(), 2);
+        assert_eq!(switched.messages[0].text, "msg-08-padding-for-offset");
+        assert_eq!(switched.messages[1].text, "msg-09-padding-for-offset");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

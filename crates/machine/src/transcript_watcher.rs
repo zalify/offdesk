@@ -283,7 +283,8 @@ impl TranscriptWatcher {
             if let Ok(meta) = std::fs::metadata(&path) {
                 let inode = file_inode(&meta);
                 let len = meta.len();
-                let read = agent_transcript::read_with_usage(format, &path, after, MAX_MESSAGES);
+                let read =
+                    agent_transcript::read_with_usage_checked(format, &path, after, MAX_MESSAGES);
                 let entry = self
                     .entries
                     .entry(terminal_id.to_string())
@@ -298,13 +299,13 @@ impl TranscriptWatcher {
                 entry.last_seen_len = len;
                 entry.last_resolved_at = Some(Instant::now());
 
-                if let Ok((messages, usage)) = read {
+                if let Ok(checked) = read {
                     return MachineToHub::AgentTranscriptDelta {
                         terminal_id: terminal_id.to_string(),
-                        messages,
+                        messages: checked.messages,
                         found: true,
-                        reset: false,
-                        usage,
+                        reset: checked.reset,
+                        usage: checked.usage,
                     };
                 }
             }
