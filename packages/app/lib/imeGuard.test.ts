@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  clearImeCompositionState,
+  isActiveImeComposingEvent,
   isImeComposingEvent,
+  isPostCompositionTrailingEnter,
   markImeCompositionEnd,
   markImeCompositionStart,
   resetImeGuardForTests,
@@ -43,29 +46,65 @@ describe("imeGuard", () => {
     ).toBe(true);
   });
 
-  it("blocks Enter during composition and within 120ms after compositionend (macOS WKWebView)", () => {
+  it("blocks synchronous WKWebView trailing Enter (< 35ms) but allows fast human Space+Enter (50ms+)", () => {
     markImeCompositionStart();
     expect(
-      isImeComposingEvent(
-        { key: "Enter", nativeEvent: { isComposing: false, keyCode: 13 } },
-        1000,
-      ),
+      isActiveImeComposingEvent({
+        key: "Enter",
+        nativeEvent: { isComposing: false, keyCode: 13 },
+      }),
     ).toBe(true);
 
     markImeCompositionEnd(1000);
-    // 20ms later: WKWebView fires Enter right after compositionend
     expect(
-      isImeComposingEvent(
+      isActiveImeComposingEvent({
+        key: "Enter",
+        nativeEvent: { isComposing: false, keyCode: 13 },
+      }),
+    ).toBe(false);
+    // 15ms later: WKWebView fires trailing Enter synchronously right after compositionend
+    expect(
+      isPostCompositionTrailingEnter(
         { key: "Enter", nativeEvent: { isComposing: false, keyCode: 13 } },
-        1020,
+        1015,
       ),
     ).toBe(true);
-    // 150ms later: genuine user Enter to submit
     expect(
       isImeComposingEvent(
         { key: "Enter", nativeEvent: { isComposing: false, keyCode: 13 } },
-        1150,
+        1015,
       ),
+    ).toBe(true);
+    // 50ms later: fast human Space -> Enter should submit instead of inserting a newline
+    expect(
+      isPostCompositionTrailingEnter(
+        { key: "Enter", nativeEvent: { isComposing: false, keyCode: 13 } },
+        1050,
+      ),
+    ).toBe(false);
+    expect(
+      isImeComposingEvent(
+        { key: "Enter", nativeEvent: { isComposing: false, keyCode: 13 } },
+        1050,
+      ),
+    ).toBe(false);
+  });
+
+  it("clears stuck active composition state on blur / thread switch", () => {
+    markImeCompositionStart();
+    expect(
+      isActiveImeComposingEvent({
+        key: "Enter",
+        nativeEvent: { isComposing: false, keyCode: 13 },
+      }),
+    ).toBe(true);
+
+    clearImeCompositionState();
+    expect(
+      isActiveImeComposingEvent({
+        key: "Enter",
+        nativeEvent: { isComposing: false, keyCode: 13 },
+      }),
     ).toBe(false);
   });
 });

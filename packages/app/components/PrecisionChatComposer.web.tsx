@@ -7,7 +7,9 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import {
-  isImeComposingEvent,
+  clearImeCompositionState,
+  isActiveImeComposingEvent,
+  isPostCompositionTrailingEnter,
   markImeCompositionEnd,
   markImeCompositionStart,
 } from "@/lib/imeGuard";
@@ -262,7 +264,6 @@ export function PrecisionChatComposer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isComposingRef = useRef<boolean>(false);
-  const lastCompositionEndAtRef = useRef<number>(0);
   const onResizeRef = useRef(onResize);
   onResizeRef.current = onResize;
 
@@ -985,13 +986,20 @@ export function PrecisionChatComposer({
 
   useReloadBlocker("precision-chat-composer", composerValue.trim().length > 0);
 
+  useEffect(() => {
+    isComposingRef.current = false;
+    clearImeCompositionState();
+  }, [threadKey]);
+
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (
-        isImeComposingEvent(e) ||
-        isComposingRef.current ||
-        Date.now() - lastCompositionEndAtRef.current < 120
-      ) {
+      if (isActiveImeComposingEvent(e) || isComposingRef.current) {
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && isPostCompositionTrailingEnter(e)) {
+        // Swallow WKWebView's synchronous trailing Enter right after
+        // `compositionend` without inserting a stray newline.
+        e.preventDefault();
         return;
       }
       if (showInlineMention && filteredMentionAgents.length > 0) {
@@ -1596,8 +1604,11 @@ export function PrecisionChatComposer({
               }}
               onCompositionEnd={() => {
                 isComposingRef.current = false;
-                lastCompositionEndAtRef.current = Date.now();
-                markImeCompositionEnd(lastCompositionEndAtRef.current);
+                markImeCompositionEnd();
+              }}
+              onBlur={() => {
+                isComposingRef.current = false;
+                clearImeCompositionState();
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
