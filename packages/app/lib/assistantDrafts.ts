@@ -34,7 +34,12 @@ let inflight: Promise<DraftInfo[]> | null = null;
 
 async function loadDrafts(): Promise<DraftInfo[]> {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.drafts;
-  inflight ??= listDrafts({ includeArchived: true, sort: "updated", limit: 500 })
+  inflight ??= listDrafts({
+    includeArchived: true,
+    sort: "updated",
+    limit: 500,
+    summaryOnly: true,
+  })
     .then((drafts) => {
       cache = { at: Date.now(), drafts };
       return drafts;

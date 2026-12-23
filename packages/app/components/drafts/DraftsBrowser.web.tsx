@@ -49,6 +49,7 @@ import {
   type DraftSmartView,
 } from "@/lib/draftTags";
 import type { DraftInfo } from "@/lib/api";
+import { hydrateDraft } from "@/lib/usePrecisionHubState";
 
 /** Drawer content width from which the flomo sidebar becomes a persistent left column. */
 const WIDE_LAYOUT_MIN = 640;
@@ -134,19 +135,41 @@ export function DraftsBrowser({
   const [sheetErr, setSheetErr] = useState<string | null>(null);
   const [sheetConfirmDelete, setSheetConfirmDelete] = useState(false);
   const [sheetPromoting, setSheetPromoting] = useState(false);
+  const [sheetHydrated, setSheetHydrated] = useState<DraftInfo | null>(null);
+  const [sheetHydrating, setSheetHydrating] = useState(false);
 
-  const activeMemo = useMemo(
-    () => (activeMemoId ? drafts.find((d) => d.id === activeMemoId) ?? null : null),
-    [activeMemoId, drafts],
-  );
+  const activeMemo = useMemo(() => {
+    if (!activeMemoId) return null;
+    if (sheetHydrated && sheetHydrated.id === activeMemoId && !sheetHydrated.summary_only) {
+      return sheetHydrated;
+    }
+    return drafts.find((d) => d.id === activeMemoId) ?? null;
+  }, [activeMemoId, drafts, sheetHydrated]);
 
   const openMemoSheet = (draft: DraftInfo) => {
     setActiveMemoId(draft.id);
     setSheetEditing(false);
     setSheetTitle(draft.title);
-    setSheetContent(draft.content);
+    setSheetContent(draft.summary_only ? (draft.content_preview ?? draft.content) : draft.content);
     setSheetErr(null);
     setSheetConfirmDelete(false);
+    if (draft.summary_only) {
+      setSheetHydrated(null);
+      setSheetHydrating(true);
+      void hydrateDraft(draft)
+        .then((full) => {
+          setSheetHydrated(full);
+          setSheetTitle(full.title);
+          setSheetContent(full.content);
+        })
+        .catch(() => {})
+        .finally(() => {
+          setSheetHydrating(false);
+        });
+    } else {
+      setSheetHydrated(draft);
+      setSheetHydrating(false);
+    }
   };
 
   const closeMemoSheet = () => {
@@ -154,10 +177,12 @@ export function DraftsBrowser({
     setSheetEditing(false);
     setSheetErr(null);
     setSheetConfirmDelete(false);
+    setSheetHydrated(null);
+    setSheetHydrating(false);
   };
 
   const handleSaveMemoSheet = async () => {
-    if (!activeMemo || sheetBusy) return;
+    if (!activeMemo || sheetBusy || sheetHydrating) return;
     if (!sheetTitle.trim() && !sheetContent.trim()) {
       setSheetErr(isZh ? "闪念内容不能为空" : "Memo cannot be empty.");
       return;

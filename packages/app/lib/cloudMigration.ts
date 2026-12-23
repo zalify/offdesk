@@ -1,5 +1,6 @@
 import { DEFAULT_CLOUD_BASE_URL } from "./cloudClient";
 import {
+  getDraft,
   getTodoAttachment,
   patchTodo,
   updateDraft,
@@ -253,6 +254,7 @@ export interface MigrateLocalDataOptions {
       todoId: string,
       attachmentId: string,
     ) => Promise<{ filename: string; mime: string; data_base64: string }>;
+    loadDraft?: (draftId: string) => Promise<DraftInfo>;
   };
 }
 
@@ -302,6 +304,8 @@ async function runMigrateLocalDataToCloud(
   const loadTodoAttachment =
     options.hubAdapters?.loadTodoAttachment ??
     ((todoId, attachmentId) => getTodoAttachment(todoId, attachmentId));
+  const loadDraft =
+    options.hubAdapters?.loadDraft ?? ((draftId) => getDraft(draftId));
 
   const unmigrated = listUnmigratedLocalItems(todos, drafts);
   const total = unmigrated.total;
@@ -355,8 +359,13 @@ async function runMigrateLocalDataToCloud(
         targetCloudId = existingMatch.id;
         targetCloudRef = existingMatch.ref || "";
       } else {
-        const payload = buildCloudDocCreatePayload(draft);
-        const created = await createOrAdoptCloudRecord(cloud, draft.id, payload);
+        const fullDraft = draft.summary_only ? await loadDraft(draft.id) : draft;
+        if (isDraftTooLargeForCloud(fullDraft)) {
+          completed += 1;
+          continue;
+        }
+        const payload = buildCloudDocCreatePayload(fullDraft);
+        const created = await createOrAdoptCloudRecord(cloud, fullDraft.id, payload);
         targetCloudId = created.id;
         targetCloudRef = created.ref;
         cloudUpdatedAt = isoToMs(created.updatedAt);
@@ -506,8 +515,12 @@ export function listDraftsWithUnsyncedEdits(drafts: readonly DraftInfo[]): Draft
 }
 
 /** A cheap fingerprint of what a draft's Cloud copy shows (title and text). */
-export function draftEditFingerprint(draft: Pick<DraftInfo, "title" | "content">): string {
-  const text = `${draft.title}\u0000${draft.content}`;
+export function draftEditFingerprint(
+  draft: Pick<DraftInfo, "title" | "content" | "summary_only" | "updated_at" | "content_bytes">,
+): string {
+  const text = draft.summary_only
+    ? `summary:${draft.title}\u0000${draft.updated_at ?? 0}:${draft.content_bytes ?? 0}`
+    : `${draft.title}\u0000${draft.content}`;
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i += 1) {
     hash ^= text.charCodeAt(i);
@@ -543,11 +556,16 @@ function isoToMs(iso: string | null | undefined): number {
 export async function pushLocalDraftEditsToCloud(options: {
   cloud: CloudAuthContext;
   drafts: readonly DraftInfo[];
-  hubAdapters?: Pick<NonNullable<MigrateLocalDataOptions["hubAdapters"]>, "stampDraft">;
+  hubAdapters?: Pick<
+    NonNullable<MigrateLocalDataOptions["hubAdapters"]>,
+    "stampDraft" | "loadDraft"
+  >;
 }): Promise<PushDraftEditsResult> {
   const { cloud } = options;
   const stampDraft =
     options.hubAdapters?.stampDraft ?? ((draftId, anchor) => updateDraft(draftId, anchor));
+  const loadDraft =
+    options.hubAdapters?.loadDraft ?? ((draftId) => getDraft(draftId));
   const result: PushDraftEditsResult = { pushed: 0, unchanged: 0, skipped: [], errors: [] };
 
   for (const draft of listDraftsWithUnsyncedEdits(options.drafts)) {
@@ -555,6 +573,10 @@ export async function pushLocalDraftEditsToCloud(options: {
     const syncedAt = draft.cloud_synced_at as number;
     const title = draft.title || "Untitled doc";
     try {
+      const fullDraft = draft.summary_only ? await loadDraft(draft.id) : draft;
+      if (isDraftTooLargeForCloud(fullDraft)) {
+        continue;
+      }
       let current: CloudTaskRecord;
       try {
         current = await cloudJsonRequest<CloudTaskRecord>(
@@ -570,7 +592,7 @@ export async function pushLocalDraftEditsToCloud(options: {
         throw err;
       }
 
-      const { name, description } = buildCloudDocCreatePayload(draft);
+      const { name, description } = buildCloudDocCreatePayload(fullDraft);
       let cloudUpdatedAt = isoToMs(current.updatedAt);
       if (current.name === name && (current.description ?? null) === description) {
         result.unchanged += 1;

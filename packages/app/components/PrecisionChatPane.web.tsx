@@ -890,7 +890,7 @@ export function PrecisionChatPane({
       (d) =>
         !d.archived &&
         d.source_terminal_id === activeThread.id &&
-        (hasStageableArtifact(d.content) ||
+        (hasStageableArtifact(d.summary_only ? (d.content_preview ?? d.content) : d.content) ||
           d.tags?.some((t) => t.toLowerCase() === "#artifact" || t.toLowerCase() === "artifact")),
     );
     const prev = seenThreadArtifactUpdatedRef.current;
