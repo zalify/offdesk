@@ -1,11 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { ArrowLeftRight, GitBranch, Globe, MessageSquare, PanelRight, Pencil, Pin, RotateCw, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
-import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
-import { useOdkUiStore } from "@/lib/odkUiStore";
+import { Globe, MessageSquare, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, SlidersHorizontal, Terminal, UserCheck } from "lucide-react";
+import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
-import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
-import { canBranch } from "@/lib/threadForks";
 import { useI18n } from "@/lib/i18n";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import type {
@@ -18,10 +15,14 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import { ChatMenuItems, hasChatMenuItems } from "./PrecisionChatMenuItems.web";
 import {
-  Button,
   IconButton,
   Input,
+  Menu as DropdownMenu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   SegmentedControl,
   SegmentedControlItem,
   StatusDot,
@@ -62,7 +63,7 @@ export interface PrecisionLiveChatHeaderProps {
   onOpenBrowser?: () => void;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
-   * When set, the header shows a 终端 / 对话 switch instead of the open-terminal button;
+   * When set, the header shows an icon-only 终端 / 对话 switch instead of the open-terminal button;
    * a plain shell ("terminal-only") has no chat, so it shows neither.
    */
   mainView?: "terminal" | "chat" | "terminal-only";
@@ -78,7 +79,8 @@ const DOT_TONE: Record<string, StatusDotTone> = {
 };
 
 /**
- * Pure Coss UI chat header (48px muted frame header) + 40px flush session context strip.
+ * Pure Coss UI chat header (48px muted frame header), for desktop and foldable.
+ * The right side is icon-only: profile, terminal and the side panel stay out, the rest is in ⋯.
  */
 export function PrecisionLiveChatHeader({
   activeThread,
@@ -105,11 +107,6 @@ export function PrecisionLiveChatHeader({
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
   const { locale } = useI18n();
-  const reloadRunning = useOdkUiStore((s) =>
-    activeThread
-      ? s.actionStates[chatReloadActionKey(activeThread.id)]?.status === "running"
-      : false,
-  );
   const isZh = locale === "zh-CN";
   const tauriDesktop = isTauri() && !isTauriMobile();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -152,12 +149,24 @@ export function PrecisionLiveChatHeader({
       cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
   );
 
+  const canHandoff = !activeAgent && Boolean(onHandoffThread);
+  const hasSharedMenuItems = Boolean(
+    activeThread &&
+      hasChatMenuItems({
+        thread: activeThread,
+        onSwitchThreadRuntime,
+        onReloadThread,
+        reloadAvailabilityFor,
+        onBranchThread,
+      }),
+  );
+
   return (
     <>
       {!hideHeader ? (
         <div
           data-tauri-drag-region={tauriDesktop ? true : undefined}
-          className="@container/chathead flex h-12 shrink-0 select-none items-center justify-between gap-2 px-4"
+          className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-4"
           style={
             tauriDesktop
               ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
@@ -344,11 +353,19 @@ export function PrecisionLiveChatHeader({
             style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           >
             {onOpenBrowser && browserCount > 0 ? (
-              <Button
+              <IconButton
                 variant={browserNeedsYou ? "primary" : "outline"}
-                size="sm"
+                size="icon-sm"
                 data-testid="precision-header-browser-btn"
-                aria-label={isZh ? "打开实时浏览器" : "Open live browser"}
+                aria-label={
+                  browserNeedsYou
+                    ? isZh
+                      ? "打开实时浏览器，等你操作"
+                      : "Open live browser, needs you"
+                    : isZh
+                      ? "打开实时浏览器"
+                      : "Open live browser"
+                }
                 onClick={onOpenBrowser}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 title={
@@ -361,168 +378,31 @@ export function PrecisionLiveChatHeader({
                       : `Open live browser (${browserCount})`
                 }
               >
-                <Globe size={13} strokeWidth={1.85} />
-                <span className="hidden @2xl/chathead:inline">
-                  {browserNeedsYou
-                    ? isZh
-                      ? "浏览器 · 等你操作"
-                      : "Browser · Needs you"
-                    : isZh
-                      ? `浏览器${browserCount > 1 ? ` (${browserCount})` : ""}`
-                      : `Browser${browserCount > 1 ? ` (${browserCount})` : ""}`}
-                </span>
+                <Globe size={15} strokeWidth={1.75} />
                 {browserNeedsYou ? (
-                  <StatusDot tone="err" size="xs" />
+                  <span className="absolute -top-0.5 -right-0.5 inline-flex">
+                    <StatusDot tone="err" size="xs" />
+                  </span>
                 ) : null}
-              </Button>
+              </IconButton>
             ) : null}
 
             {derivedChip}
 
-            {activeThread && onTogglePinThread ? (
-              <IconButton
-                variant={isPinned ? "secondary" : "ghost"}
-                size="icon-sm"
-                data-testid="precision-header-pin-btn"
-                aria-pressed={isPinned}
-                aria-label={
-                  isPinned
-                    ? isZh
-                      ? "取消顶部固定"
-                      : "Unpin from top bar"
-                    : isZh
-                      ? "固定到顶部栏"
-                      : "Pin to top bar"
-                }
-                title={
-                  isPinned
-                    ? isZh
-                      ? "取消顶部固定"
-                      : "Unpin from top bar"
-                    : isZh
-                      ? "固定到顶部栏，随时一键切换"
-                      : "Pin to top bar for quick switching"
-                }
-                onClick={() => onTogglePinThread(activeThread)}
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-              >
-                <Pin
-                  size={14}
-                  strokeWidth={1.85}
-                  className={isPinned ? "text-brand" : undefined}
-                />
-              </IconButton>
-            ) : null}
-
-            {activeThread && onBranchThread && canBranch(activeThread) ? (
-              <Button
-                variant="outline"
-                size="sm"
-                data-testid="precision-header-branch-btn"
-                aria-label={isZh ? "支线" : "Side chat"}
-                onClick={() => onBranchThread(activeThread)}
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                title={
-                  isZh
-                    ? "开一个支线对话：带着这里的上下文顺手处理别的事，不打断这个对话"
-                    : "Open a side chat: handle something else with this chat's context, without interrupting it"
-                }
-              >
-                <GitBranch size={13} strokeWidth={1.8} />
-                <span className="hidden @4xl/chathead:inline">{isZh ? "支线" : "Side chat"}</span>
-              </Button>
-            ) : null}
-
-            {activeThread && onSwitchThreadRuntime ? (
-              <Button
-                variant="outline"
-                size="sm"
-                data-testid="precision-header-switch-runtime-btn"
-                aria-label={isZh ? "临时切换引擎" : "Switch engine"}
-                onClick={() => onSwitchThreadRuntime(activeThread)}
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                title={
-                  isZh
-                    ? "临时切换当前对话引擎（不修改智能体默认引擎）"
-                    : "Temporarily switch runtime for this chat"
-                }
-              >
-                <ArrowLeftRight size={13} strokeWidth={1.8} />
-                <span className="hidden @4xl/chathead:inline">
-                  {activeThread.agentKind && activeThread.agentKind !== "terminal"
-                    ? formatRuntimeDisplayName(activeThread.agentKind)
-                    : isZh
-                      ? "切引擎"
-                      : "Switch"}
-                </span>
-              </Button>
-            ) : null}
-
-            {(() => {
-              if (!activeThread || !onReloadThread || !reloadAvailabilityFor) return null;
-              const reload = reloadAvailabilityFor(activeThread);
-              if (!reload.shown) return null;
-              const label = isZh ? "重载对话" : "Reload chat";
-              return (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-testid="precision-header-reload-btn"
-                  aria-label={label}
-                  disabled={reloadRunning || Boolean(reload.disabledReason)}
-                  onClick={() => onReloadThread(activeThread)}
-                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                  title={
-                    reload.disabledReason ??
-                    (isZh
-                      ? "重启 Agent 并接上这个对话，重新连接 MCP，历史不丢"
-                      : "Restart the agent on this chat to reconnect its MCP servers; history stays")
-                  }
-                >
-                  <RotateCw
-                    size={13}
-                    strokeWidth={1.8}
-                    className={reloadRunning ? "animate-spin" : undefined}
-                  />
-                  <span className="hidden @4xl/chathead:inline">
-                    {reloadRunning ? (isZh ? "重载中…" : "Reloading…") : label}
-                  </span>
-                </Button>
-              );
-            })()}
-
             {activeAgent ? (
-              <Button
+              <IconButton
                 variant="outline"
-                size="sm"
+                size="icon-sm"
                 data-testid="precision-agent-dossier-btn"
                 aria-label={isZh ? "档案与记忆" : "Profile"}
                 onClick={() => onSelectStageTab("agent")}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 title={
-                  isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"
+                  isZh ? "档案与记忆：人设、规则与记忆" : "Profile: Soul, Rules & Memory"
                 }
               >
-                <SlidersHorizontal size={13} strokeWidth={1.8} />
-                <span className="hidden @4xl/chathead:inline">{isZh ? "档案与记忆" : "Profile"}</span>
-              </Button>
-            ) : activeThread && onHandoffThread ? (
-              <Button
-                variant="outline"
-                size="sm"
-                data-testid="precision-header-handoff-btn"
-                aria-label={isZh ? "交给 Agent" : "Hand off"}
-                onClick={() => onHandoffThread(activeThread)}
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-                title={
-                  isZh
-                    ? "将此对话交给已有智能体接管"
-                    : "Hand off this chat to an existing Agent"
-                }
-              >
-                <UserCheck size={13} strokeWidth={1.8} />
-                <span className="hidden @4xl/chathead:inline">{isZh ? "交给 Agent" : "Hand off"}</span>
-              </Button>
+                <SlidersHorizontal size={15} strokeWidth={1.75} />
+              </IconButton>
             ) : null}
 
             {mainView === "terminal-only" ? null : activeThread && mainView && onSelectMainView ? (
@@ -534,26 +414,28 @@ export function PrecisionLiveChatHeader({
               >
                 <SegmentedControlItem
                   aria-pressed={mainView === "terminal"}
+                  aria-label={isZh ? "终端" : "Terminal"}
+                  title={isZh ? "主区域显示终端" : "Show the terminal"}
                   onClick={() => onSelectMainView("terminal")}
                   data-testid="precision-main-view-terminal"
-                  className="gap-1 px-2 text-xs"
+                  className="px-2"
                 >
-                  <Terminal size={13} strokeWidth={1.8} />
-                  <span>{isZh ? "终端" : "Terminal"}</span>
+                  <Terminal size={14} strokeWidth={1.8} />
                 </SegmentedControlItem>
                 <SegmentedControlItem
                   aria-pressed={mainView === "chat"}
+                  aria-label={isZh ? "对话" : "Chat"}
+                  title={isZh ? "主区域显示对话" : "Show the chat"}
                   onClick={() => onSelectMainView("chat")}
                   data-testid="precision-main-view-chat"
-                  className="gap-1 px-2 text-xs"
+                  className="px-2"
                 >
-                  <MessageSquare size={13} strokeWidth={1.8} />
-                  <span>{isZh ? "对话" : "Chat"}</span>
+                  <MessageSquare size={14} strokeWidth={1.8} />
                 </SegmentedControlItem>
               </SegmentedControl>
             ) : activeThread ? (
               <IconButton
-                variant="ghost"
+                variant="outline"
                 size="icon-sm"
                 data-testid="precision-header-terminal-btn"
                 onClick={() => onSelectStageTab("terminal")}
@@ -569,6 +451,61 @@ export function PrecisionLiveChatHeader({
               >
                 <Terminal size={15} strokeWidth={1.75} />
               </IconButton>
+            ) : null}
+
+            {activeThread && (onTogglePinThread || canHandoff || hasSharedMenuItems) ? (
+              <DropdownMenu>
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      variant="outline"
+                      size="icon-sm"
+                      data-testid="precision-header-more-menu"
+                      aria-label={isZh ? "更多对话操作" : "More chat actions"}
+                      title={isZh ? "更多对话操作" : "More chat actions"}
+                      style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                    />
+                  }
+                >
+                  <MoreHorizontal size={15} strokeWidth={1.85} />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  <ChatMenuItems
+                    thread={activeThread}
+                    isZh={isZh}
+                    onSwitchThreadRuntime={onSwitchThreadRuntime}
+                    onReloadThread={onReloadThread}
+                    reloadAvailabilityFor={reloadAvailabilityFor}
+                    onBranchThread={onBranchThread}
+                  />
+                  {canHandoff ? (
+                    <MenuItem
+                      data-testid="precision-header-handoff-item"
+                      onClick={() => onHandoffThread?.(activeThread)}
+                    >
+                      <UserCheck size={14} />
+                      <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
+                    </MenuItem>
+                  ) : null}
+                  {onTogglePinThread ? (
+                    <MenuItem
+                      data-testid="precision-header-pin-item"
+                      onClick={() => onTogglePinThread(activeThread)}
+                    >
+                      {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+                      <span>
+                        {isPinned
+                          ? isZh
+                            ? "取消顶部固定"
+                            : "Unpin from top bar"
+                          : isZh
+                            ? "固定到顶部栏"
+                            : "Pin to top bar"}
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                </MenuPopup>
+              </DropdownMenu>
             ) : null}
 
             {!stageOpen ? (

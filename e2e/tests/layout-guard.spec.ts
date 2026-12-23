@@ -779,7 +779,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(allFindings).toEqual([]);
   });
 
-  test("Phone chat header: Profile and Terminal buttons open different panels (OFF-209)", async ({
+  test("Phone chat header: one button, whose Profile and Terminal items open different panels (OFF-209, OFF-221)", async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -795,11 +795,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     const sheet = page.locator('[data-testid="precision-mobile-stage-sheet"]');
     const selectedTab = sheet.locator('[role="tab"][aria-selected="true"]');
-    const terminalBtn = page.locator('[data-testid="precision-mobile-header-terminal-btn"]');
-    const profileBtn = page.locator('[data-testid="precision-mobile-header-profile-btn"]');
+    const moreBtn = page.locator('[data-testid="precision-mobile-header-more-menu"]');
+    const terminalItem = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
+    const profileItem = page.locator('[data-testid="precision-mobile-header-profile-item"]');
+    const headerButtons = page.locator('[data-testid="precision-mobile-phone"] > header button');
 
-    await expect(terminalBtn).toHaveAttribute("aria-label", "打开终端");
-    await terminalBtn.click();
+    // Only ☰ on the left and ⋯ on the right
+    await expect(headerButtons).toHaveCount(2);
+    await expect(moreBtn).toHaveAttribute("aria-label", "更多对话操作");
+    await moreBtn.click();
+    // This chat has no agent, so no Profile
+    await expect(terminalItem).toHaveText("打开终端");
+    await expect(profileItem).toHaveCount(0);
+    await terminalItem.click();
     await expect(selectedTab).toHaveText("终端");
     if (process.env.LAYOUT_SHOTS) {
       await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off209-terminal.png") });
@@ -807,13 +815,19 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await sheet.getByRole("button", { name: "关闭" }).click();
     await expect(sheet).toBeHidden();
 
-    // A chat with an agent also has the Profile button
-    await expect(profileBtn).toHaveCount(0);
+    // A chat with an agent also has Profile in the menu
     await page.getByRole("button", { name: /^智能体$/ }).first().click();
     await page.getByText("ODK开发", { exact: true }).first().click();
     await page.getByRole("button", { name: /查看话题/ }).first().click();
-    await expect(profileBtn).toHaveAttribute("aria-label", "档案与记忆");
-    await profileBtn.click();
+    await expect(headerButtons).toHaveCount(2);
+    await moreBtn.click();
+    await expect(profileItem).toHaveText("档案与记忆");
+    await expect(page.locator('[data-testid="precision-chat-menu-switch-runtime"]')).toBeVisible();
+    expect(await auditLayout(page, "phone/chat-header-menu")).toEqual([]);
+    if (process.env.LAYOUT_SHOTS) {
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off221-phone-menu.png") });
+    }
+    await profileItem.click();
     await expect(selectedTab).toHaveText("档案");
     if (process.env.LAYOUT_SHOTS) {
       await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off209-profile.png") });
@@ -821,8 +835,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await sheet.getByRole("button", { name: "关闭" }).click();
     await expect(sheet).toBeHidden();
 
-    // The terminal button goes to the terminal even right after the profile was open
-    await terminalBtn.click();
+    // Terminal goes to the terminal even right after the profile was open
+    await moreBtn.click();
+    await terminalItem.click();
     await expect(selectedTab).toHaveText("终端");
 
     await context.close();
@@ -1007,8 +1022,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const allFindings: LayoutFinding[] = [];
     allFindings.push(...(await auditLayout(page, "foldable/chat-initial")));
 
-    // A parent with derived conversations and an agent: the header buttons go icon-only so
-    // the title keeps its room (派生 N, 支线, engine, profile, terminal, panel)
+    // A parent with derived conversations and an agent: the header is icon-only so the
+    // title keeps its room (derived count, profile, terminal, ⋯, panel)
     const openParent = page.locator('[data-testid="precision-thread-origin-open-parent"]').first();
     if (await openParent.isVisible().catch(() => false)) {
       await openParent.click();
@@ -1023,6 +1038,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "foldable-derived-parent-header.png") });
       }
+      await page.locator('[data-testid="precision-header-more-menu"]').click();
+      await expect(page.locator('[data-testid="precision-header-pin-item"]')).toBeVisible();
+      allFindings.push(...(await auditLayout(page, "foldable/chat-header-menu")));
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "off221-foldable-menu.png") });
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
     }
 
     for (const nav of ["bots", "tasks", "files", "settings"] as const) {
@@ -1149,6 +1172,13 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(page.locator('[data-testid="precision-derived-threads-list"]').first()).toBeVisible();
     allFindings.push(...(await auditLayout(page, "desktop/derived-popover")));
     await shot("desktop-derived-popover");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    // The rest of the conversation's actions are in the header's ⋯ menu
+    await page.locator('[data-testid="precision-header-more-menu"]').click();
+    await expect(page.locator('[data-testid="precision-chat-menu-switch-runtime"]')).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "desktop/chat-header-menu")));
+    await shot("off221-desktop-menu");
     await page.keyboard.press("Escape");
     await page.waitForTimeout(200);
 

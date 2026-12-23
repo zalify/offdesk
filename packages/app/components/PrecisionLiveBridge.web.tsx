@@ -3056,7 +3056,6 @@ export function PrecisionLiveBridge({
             nodes={derivedThreadTree(activeThread.id, records, threadOrigins)}
             isZh={isZh}
             onOpenThread={openRelatedThread}
-            labelClassName={hideHeader ? undefined : "hidden @4xl/chathead:inline"}
             inBar={hideHeader}
           />
         ) : null;

@@ -2,7 +2,6 @@ import { useHubPref } from "@/lib/useHubPref";
 import { AgentPortrait } from "./AgentPortrait.web";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeftRight,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
@@ -30,9 +29,8 @@ import {
   UserPlus,
   X,
   CornerLeftUp,
-  RotateCw,
 } from "lucide-react";
-import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
+import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import {
@@ -42,7 +40,6 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
-import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
@@ -114,6 +111,7 @@ import {
   Menu as DropdownMenu,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuTrigger,
   NavRow,
   Logo,
@@ -139,6 +137,7 @@ import {
   collectAgentThreads,
 } from "./PrecisionPixelOffice.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import {
   WorkspaceLogoPicker,
   WorkspaceSquareLogo,
@@ -538,7 +537,6 @@ export function PrecisionMobileShell({
     [threadForks, activeThreadId, nowMs],
   );
   const foldedDoneThreadsShown = useOdkUiStore((s) => s.foldedDoneThreadsShown);
-  const actionStates = useOdkUiStore((s) => s.actionStates);
   const setFoldedDoneThreadsShown = useOdkUiStore((s) => s.setFoldedDoneThreadsShown);
   const hiddenThreadIds = foldedDoneThreadsShown ? NO_HIDDEN_THREADS : foldedDoneThreadIds;
   const flatThreadEntries = useMemo(
@@ -2301,137 +2299,89 @@ export function PrecisionMobileShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {showingConversation && activeAgent && renderAgentDossier ? (
-            <IconButton
-              variant="outline"
-              size="icon-sm"
-              onClick={() => handleOpenStageTab("agent")}
-              aria-label={isZh ? "档案与记忆" : "Profile"}
-              title={isZh ? "打开人设、规则与记忆" : "Open Soul, Rules & Memory"}
-              data-testid="precision-mobile-header-profile-btn"
-            >
-              <SlidersHorizontal size={15} strokeWidth={1.8} />
-            </IconButton>
-          ) : null}
-          {showingConversation &&
-          activeThread &&
-          (onSwitchThreadRuntime ||
-            (onReloadThread && reloadAvailabilityFor?.(activeThread).shown) ||
-            onBranchThread ||
-            (!activeAgent && (onAdoptThread || onHandoffThread)) ||
-            onDeleteThread) ? (
+          {/* One button on phones, so the title keeps its room: every action is in the menu */}
+          {showingConversation ? (
             <DropdownMenu>
               <MenuTrigger
-                aria-label={isZh ? "更多对话操作" : "More chat actions"}
-                data-testid="precision-mobile-header-more-menu"
-                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border-outline bg-surface text-foreground-muted transition-colors hover:text-foreground"
+                render={
+                  <IconButton
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label={isZh ? "更多对话操作" : "More chat actions"}
+                    title={isZh ? "更多对话操作" : "More chat actions"}
+                    data-testid="precision-mobile-header-more-menu"
+                  />
+                }
               >
                 <MoreHorizontal size={16} strokeWidth={1.85} />
               </MenuTrigger>
               <MenuPopup align="end">
-                {onSwitchThreadRuntime ? (
+                <MenuItem
+                  data-testid="precision-mobile-header-terminal-item"
+                  onClick={() => handleOpenStageTab("terminal")}
+                >
+                  <Terminal size={14} />
+                  <span>{isZh ? "打开终端" : "Open terminal"}</span>
+                </MenuItem>
+                {activeAgent && renderAgentDossier ? (
                   <MenuItem
-                    data-testid="precision-mobile-switch-runtime-item"
-                    onClick={() => onSwitchThreadRuntime(activeThread)}
+                    data-testid="precision-mobile-header-profile-item"
+                    onClick={() => handleOpenStageTab("agent")}
                   >
-                    <ArrowLeftRight size={14} />
-                    <span className="flex-1">
-                      {isZh ? "切换当前对话引擎" : "Switch chat runtime"}
-                    </span>
-                    {activeThread.agentKind &&
-                    activeThread.agentKind !== "terminal" ? (
-                      <span className="text-[11px] text-foreground-muted">
-                        {formatRuntimeDisplayName(activeThread.agentKind)}
-                      </span>
+                    <SlidersHorizontal size={14} />
+                    <span>{isZh ? "档案与记忆" : "Profile"}</span>
+                  </MenuItem>
+                ) : null}
+                {activeThread ? (
+                  <>
+                    <ChatMenuItems
+                      thread={activeThread}
+                      isZh={isZh}
+                      onSwitchThreadRuntime={onSwitchThreadRuntime}
+                      onReloadThread={onReloadThread}
+                      reloadAvailabilityFor={reloadAvailabilityFor}
+                      onBranchThread={onBranchThread}
+                    />
+                    {onUnnestThread && threadForks?.has(activeThread.id) && !threadForks.get(activeThread.id)?.fromRun ? (
+                      <MenuItem
+                        data-testid="precision-mobile-header-unnest-thread"
+                        onClick={() => onUnnestThread(activeThread)}
+                      >
+                        <CornerLeftUp size={14} />
+                        <span>{isZh ? "转为主对话" : "Move to main list"}</span>
+                      </MenuItem>
                     ) : null}
-                  </MenuItem>
-                ) : null}
-                {(() => {
-                  if (!onReloadThread || !reloadAvailabilityFor) return null;
-                  const reload = reloadAvailabilityFor(activeThread);
-                  if (!reload.shown) return null;
-                  const running =
-                    actionStates[chatReloadActionKey(activeThread.id)]?.status === "running";
-                  return (
-                    <MenuItem
-                      data-testid="precision-mobile-reload-thread-item"
-                      disabled={running || Boolean(reload.disabledReason)}
-                      onClick={() => onReloadThread(activeThread)}
-                    >
-                      <RotateCw size={14} className={running ? "animate-spin" : undefined} />
-                      <span className="flex-1">
-                        {running
-                          ? isZh
-                            ? "重载中…"
-                            : "Reloading…"
-                          : isZh
-                            ? "重载对话"
-                            : "Reload chat"}
-                      </span>
-                      {reload.disabledReason ? (
-                        <span className="text-[11px] text-foreground-muted">
-                          {reload.disabledReason}
-                        </span>
-                      ) : null}
-                    </MenuItem>
-                  );
-                })()}
-                {onBranchThread && canBranch(activeThread) ? (
-                  <MenuItem
-                    data-testid="precision-mobile-header-branch-thread"
-                    onClick={() => onBranchThread(activeThread)}
-                  >
-                    <GitBranch size={14} />
-                    <span>{isZh ? "开支线对话" : "Open side chat"}</span>
-                  </MenuItem>
-                ) : null}
-                {onUnnestThread && threadForks?.has(activeThread.id) && !threadForks.get(activeThread.id)?.fromRun ? (
-                  <MenuItem
-                    data-testid="precision-mobile-header-unnest-thread"
-                    onClick={() => onUnnestThread(activeThread)}
-                  >
-                    <CornerLeftUp size={14} />
-                    <span>{isZh ? "转为主对话" : "Move to main list"}</span>
-                  </MenuItem>
-                ) : null}
-                {!activeAgent && onAdoptThread ? (
-                  <MenuItem
-                    data-testid="precision-mobile-header-adopt-thread"
-                    onClick={() => onAdoptThread(activeThread)}
-                  >
-                    <UserPlus size={14} />
-                    <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
-                  </MenuItem>
-                ) : null}
-                {!activeAgent && onHandoffThread ? (
-                  <MenuItem onClick={() => onHandoffThread(activeThread)}>
-                    <UserCheck size={14} />
-                    <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
-                  </MenuItem>
-                ) : null}
-                {onDeleteThread ? (
-                  <MenuItem
-                    variant="destructive"
-                    onClick={() => setDeleteConfirmThread(activeThread)}
-                  >
-                    <Trash2 size={14} />
-                    <span>{isZh ? "关闭并删除对话" : "Close & delete chat"}</span>
-                  </MenuItem>
+                    {!activeAgent && onAdoptThread ? (
+                      <MenuItem
+                        data-testid="precision-mobile-header-adopt-thread"
+                        onClick={() => onAdoptThread(activeThread)}
+                      >
+                        <UserPlus size={14} />
+                        <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
+                      </MenuItem>
+                    ) : null}
+                    {!activeAgent && onHandoffThread ? (
+                      <MenuItem onClick={() => onHandoffThread(activeThread)}>
+                        <UserCheck size={14} />
+                        <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
+                      </MenuItem>
+                    ) : null}
+                    {onDeleteThread ? (
+                      <>
+                        <MenuSeparator />
+                        <MenuItem
+                          variant="destructive"
+                          onClick={() => setDeleteConfirmThread(activeThread)}
+                        >
+                          <Trash2 size={14} />
+                          <span>{isZh ? "关闭并删除对话" : "Close & delete chat"}</span>
+                        </MenuItem>
+                      </>
+                    ) : null}
+                  </>
                 ) : null}
               </MenuPopup>
             </DropdownMenu>
-          ) : null}
-          {showingConversation ? (
-            <IconButton
-              variant="outline"
-              size="icon-sm"
-              onClick={() => handleOpenStageTab("terminal")}
-              aria-label={isZh ? "打开终端" : "Open terminal"}
-              title={isZh ? "打开终端" : "Open terminal"}
-              data-testid="precision-mobile-header-terminal-btn"
-            >
-              <Terminal size={15} strokeWidth={1.8} />
-            </IconButton>
           ) : null}
         </div>
       </header>
