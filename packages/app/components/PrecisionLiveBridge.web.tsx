@@ -3654,6 +3654,8 @@ export function PrecisionLiveBridge({
         taskRef?: string;
         externalRef?: string;
         background?: boolean;
+        model?: string;
+        effort?: string;
       },
     ): Promise<LocalAgentTaskRecord> => {
       const record = await startAgentSession(agent, {
@@ -3848,6 +3850,9 @@ export function PrecisionLiveBridge({
         onAgentUpdated={updateAgent}
         onSwitchAgentRuntime={handleSwitchAgentRuntime}
         onStartAgentSession={handleStartAgentSession}
+        onDispatchToAgent={(targetAgent, body) =>
+          handleDispatchMentionToAgent(null, targetAgent, body)
+        }
         chatAside={<ConnectPhoneAside />}
         sidebarNotice={<ConnectPhoneRow />}
         relay={relayStatus}

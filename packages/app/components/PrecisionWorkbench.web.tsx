@@ -217,8 +217,19 @@ export interface PrecisionWorkbenchProps {
   /** Spawn a brand-new independent conversation under an AI Member (1:N). */
   onStartAgentSession?: (
     agent: PrecisionAgentMember,
-    options?: { initialPrompt?: string; title?: string; taskRef?: string },
+    options?: {
+      initialPrompt?: string;
+      title?: string;
+      taskRef?: string;
+      model?: string;
+      effort?: string;
+    },
   ) => Promise<LocalAgentTaskRecord | void> | void;
+  /** Send a message that starts with `@agent` to that Agent, from outside a conversation. */
+  onDispatchToAgent?: (
+    agent: PrecisionAgentMember,
+    body: string,
+  ) => Promise<void> | void;
   /** Optional relay status override for the bottom sidebar pill. */
   relay?: PrecisionRelayStatus;
   /** Called when the user clicks the bottom relay pill. */
@@ -413,6 +424,7 @@ export function PrecisionWorkbench({
   onAgentUpdated,
   onSwitchAgentRuntime,
   onStartAgentSession,
+  onDispatchToAgent,
   relay,
   onRelayClick,
   chatAside,
@@ -741,6 +753,7 @@ export function PrecisionWorkbench({
         onRenameThread={onRenameThread}
         onDeleteThread={onDeleteThread}
         onOpenArtifact={(draft) => useOdkUiStore.getState().focusDoc(draft.id)}
+        onDispatchToAgent={onDispatchToAgent}
         onStartNewSession={async (targetAgent, opts) => {
           if (onStartAgentSession) {
             const created = await onStartAgentSession(targetAgent, opts);

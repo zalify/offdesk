@@ -43,6 +43,7 @@ import {
   getComposerEngineSpec,
   resolveComposerEngineBrand,
   isDestructiveSlashCommand,
+  newThreadEngineSpec,
   readThreadComposerPrefs,
   subscribeThreadComposerPrefs,
   writeThreadComposerPrefs,
@@ -68,6 +69,7 @@ import {
 import {
   chooseChatUploadChunkBytes,
   composeMessageWithAttachments,
+  isTooLongForFirstPrompt,
   isTooLongForPrompt,
   longTextAsFile,
   MAX_PROMPT_CHARS,
@@ -170,6 +172,18 @@ export interface PrecisionChatComposerProps {
   attachNotice: string | null;
   onAttachNoticeChange: (next: string | null) => void;
   onResize?: () => void;
+  /**
+   * Each message starts a new thread instead of continuing one: the model choice is
+   * kept for that start (read it from the thread prefs under `threadKey`), and there
+   * are no session commands.
+   */
+  newThread?: boolean;
+  /** A line under the box saying what sending does, where key hints would crowd it. */
+  hint?: React.ReactNode;
+  autoFocus?: boolean;
+  /** Lines the box up with what is above it. */
+  dockClassName?: string;
+  contentClassName?: string;
 }
 
 async function readBlobWithFileReader(file: Blob): Promise<ArrayBuffer> {
@@ -263,6 +277,11 @@ export function PrecisionChatComposer({
   attachNotice,
   onAttachNoticeChange,
   onResize,
+  newThread = false,
+  hint,
+  autoFocus,
+  dockClassName,
+  contentClassName,
 }: PrecisionChatComposerProps) {
   const composerShellRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -297,15 +316,21 @@ export function PrecisionChatComposer({
     return machineAgents.find((a) => a.agent === targetAgent)?.models ?? null;
   }, [engineBrand, machineAgents]);
 
-  const engineSpec = useMemo(
-    () =>
-      getComposerEngineSpec(
-        engineBrand,
-        dynamicModels,
-        sessionUsage?.model || enginePrefs.model,
-      ),
-    [engineBrand, dynamicModels, enginePrefs.model, sessionUsage?.model],
-  );
+  const engineSpec = useMemo(() => {
+    const spec = getComposerEngineSpec(
+      engineBrand,
+      dynamicModels,
+      sessionUsage?.model || enginePrefs.model,
+    );
+    return spec && newThread ? newThreadEngineSpec(spec, isZh) : spec;
+  }, [
+    engineBrand,
+    dynamicModels,
+    enginePrefs.model,
+    isZh,
+    newThread,
+    sessionUsage?.model,
+  ]);
 
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const [pendingEffort, setPendingEffort] = useState<string | null>(null);
@@ -376,6 +401,13 @@ export function PrecisionChatComposer({
   const handleSelectModel = useCallback(
     (modelId: string) => {
       if (!engineSpec) return;
+      if (newThread) {
+        // Nothing runs yet: keep it for the start, at the model's own effort
+        setEnginePrefs(
+          writeThreadComposerPrefs(threadKey, { model: modelId, effort: undefined }),
+        );
+        return;
+      }
       const command = engineSpec.formatModelCommand(modelId);
       const label =
         engineSpec.models.find((m) => m.id === modelId)?.shortLabel ||
@@ -416,6 +448,7 @@ export function PrecisionChatComposer({
       agentActivity?.busy,
       engineSpec,
       isZh,
+      newThread,
       onAttachNoticeChange,
       onSend,
       onSwitchModel,
@@ -426,6 +459,10 @@ export function PrecisionChatComposer({
   const handleSelectEffort = useCallback(
     (effortId: string) => {
       if (!engineSpec) return;
+      if (newThread) {
+        setEnginePrefs(writeThreadComposerPrefs(threadKey, { effort: effortId }));
+        return;
+      }
       const command = engineSpec.formatEffortCommand(effortId);
       const label =
         engineSpec.efforts.find((e) => e.id === effortId)?.label || effortId;
@@ -467,6 +504,7 @@ export function PrecisionChatComposer({
       agentActivity?.busy,
       engineSpec,
       isZh,
+      newThread,
       onAttachNoticeChange,
       onSend,
       onSwitchEffort,
@@ -764,18 +802,24 @@ export function PrecisionChatComposer({
     ],
   );
 
+  const isTooLong = newThread ? isTooLongForFirstPrompt : isTooLongForPrompt;
+
   // Text too long for the agent to take as a message goes as a Markdown attachment
   const attachLongText = useCallback(
     (text: string) => {
       const file = longTextAsFile(text);
       addFiles([file]);
       onAttachNoticeChange(
-        isZh
-          ? `内容超过 ${MAX_PROMPT_CHARS.toLocaleString()} 字，已转成附件 ${file.name}`
-          : `Over ${MAX_PROMPT_CHARS.toLocaleString()} characters: attached as ${file.name}`,
+        newThread
+          ? isZh
+            ? `内容太长，已转成附件 ${file.name}`
+            : `Too long for one message: attached as ${file.name}`
+          : isZh
+            ? `内容超过 ${MAX_PROMPT_CHARS.toLocaleString()} 字，已转成附件 ${file.name}`
+            : `Over ${MAX_PROMPT_CHARS.toLocaleString()} characters: attached as ${file.name}`,
       );
     },
-    [addFiles, isZh, onAttachNoticeChange],
+    [addFiles, isZh, newThread, onAttachNoticeChange],
   );
 
 
@@ -929,7 +973,7 @@ export function PrecisionChatComposer({
       void onDispatchToAgent(leadingDispatch.agent, dispatchBody);
       return;
     }
-    if (isTooLongForPrompt(composerValue)) {
+    if (isTooLong(composerValue)) {
       // Typed or edited past the limit: attach it, the person sends once it's uploaded
       attachLongText(composerValue);
       onComposerChange("");
@@ -964,6 +1008,7 @@ export function PrecisionChatComposer({
     canSend,
     composerValue,
     doneAttachments,
+    isTooLong,
     isZh,
     leadingDispatch,
     onAttachNoticeChange,
@@ -1080,18 +1125,21 @@ export function PrecisionChatComposer({
         return;
       }
       const pastedText = e.clipboardData?.getData("text/plain") ?? "";
-      if (isTooLongForPrompt(pastedText)) {
+      if (isTooLong(pastedText)) {
         e.preventDefault();
         attachLongText(pastedText);
       }
     },
-    [addFiles, attachLongText],
+    [addFiles, attachLongText, isTooLong],
   );
 
   const targetLabel = displayRef?.trim() || "";
 
-  const composerPlaceholder =
-    botSleepState === "waking" || agentActivity?.waking
+  const composerPlaceholder = newThread
+    ? isZh
+      ? `给 ${targetLabel} 开新话题…`
+      : `New thread with ${targetLabel}…`
+    : botSleepState === "waking" || agentActivity?.waking
       ? targetLabel
         ? isZh
           ? `正在唤醒 ${targetLabel}，消息将自动排队发送…`
@@ -1134,8 +1182,13 @@ export function PrecisionChatComposer({
   return (
     <>
       {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
-      <ComposerDock ref={composerShellRef}>
-        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-1.5">
+      <ComposerDock ref={composerShellRef} className={dockClassName}>
+        <div
+          className={cn(
+            "mx-auto flex w-full max-w-[780px] flex-col gap-1.5",
+            contentClassName,
+          )}
+        >
           {queuedPrompts.length > 0 ? (
             <div
               className="mb-1 flex flex-col overflow-hidden rounded-xl border border-border-outline bg-background"
@@ -1386,9 +1439,11 @@ export function PrecisionChatComposer({
                   <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
                     @{leadingDispatch.handle}
                   </span>
-                  <span className="hidden truncate text-[11px] text-foreground-muted sm:inline">
-                    {isZh ? "· 自动附带当前对话上下文" : "· includes recent context"}
-                  </span>
+                  {newThread ? null : (
+                    <span className="hidden truncate text-[11px] text-foreground-muted sm:inline">
+                      {isZh ? "· 自动附带当前对话上下文" : "· includes recent context"}
+                    </span>
+                  )}
                 </span>
                 <UnstyledAction
                   onClick={() =>
@@ -1562,7 +1617,10 @@ export function PrecisionChatComposer({
             {/* Multi-line adaptive textarea */}
             <ComposerTextarea
               ref={textareaRef}
-              data-testid="precision-chat-composer"
+              data-testid={
+                newThread ? "agent-workspace-quick-input" : "precision-chat-composer"
+              }
+              autoFocus={autoFocus}
               onHeightChange={() => onResizeRef.current?.()}
               value={composerValue}
               onChange={(e) => {
@@ -1594,7 +1652,15 @@ export function PrecisionChatComposer({
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={composerPlaceholder}
-              aria-label={isZh ? "发送消息" : "Send message"}
+              aria-label={
+                newThread
+                  ? isZh
+                    ? "开新话题"
+                    : "New thread"
+                  : isZh
+                    ? "发送消息"
+                    : "Send message"
+              }
             />
 
             {/* Bottom action bar (Coss UI ComposerActions) */}
@@ -1705,7 +1771,9 @@ export function PrecisionChatComposer({
                     sending={isSending}
                     disabled={!canSend}
                     onClick={handleSubmit}
-                    data-testid="coss-composer-send-btn"
+                    data-testid={
+                      newThread ? "agent-workspace-new-session" : "coss-composer-send-btn"
+                    }
                   />
                 ) : null}
               </div>
@@ -1715,7 +1783,10 @@ export function PrecisionChatComposer({
           <div
             className={cn(
               "items-center justify-between gap-2 px-1 text-xs text-foreground-muted",
-              attachNotice || agentActivity?.sendError || uploadProgressSummary
+              attachNotice ||
+                agentActivity?.sendError ||
+                uploadProgressSummary ||
+                hint
                 ? "flex"
                 : "hidden md:flex",
             )}
@@ -1733,6 +1804,8 @@ export function PrecisionChatComposer({
                 {attachNotice ??
                   agentActivity?.sendError ??
                   uploadProgressSummary?.label ??
+                  // An @agent message goes to that Agent; the line keeps its height
+                  (hint && leadingDispatch && onDispatchToAgent ? "\u00a0" : hint) ??
                   ""}
               </span>
               {!attachNotice &&
@@ -1750,7 +1823,10 @@ export function PrecisionChatComposer({
                 </Button>
               ) : null}
             </div>
-            <ComposerKeyHint isZh={isZh} pasteImages />
+            <ComposerKeyHint
+              isZh={isZh}
+              className={hint ? "lg:hidden @[640px]:inline" : undefined}
+            />
           </div>
         </div>
       </ComposerDock>

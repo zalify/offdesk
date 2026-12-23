@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import {
+  DEFAULT_MODEL_ID,
   formatCompactTokens,
   formatShortModelLabel,
   isDestructiveSlashCommand,
@@ -468,6 +469,19 @@ export function PrecisionComposerControls({
     isZh,
   });
 
+  // "Default model" alone: its effort isn't known either
+  const showEffort =
+    spec.efforts.length > 0 &&
+    !(resolved.activeModelId === DEFAULT_MODEL_ID && resolved.effortSource === "none");
+  const hasCommands = spec.slashCommands.length > 0;
+  const plusLabel = hasCommands
+    ? isZh
+      ? "附件与快捷指令"
+      : "Attach & commands"
+    : isZh
+      ? "添加附件"
+      : "Attach files";
+
   // What the session runs right now, apart from a switch still waiting for the turn to end
   const current = queuedNextTurn
     ? resolveEffectiveModelAndEffort({
@@ -669,8 +683,8 @@ export function PrecisionComposerControls({
             data-testid="coss-composer-attach-btn"
             className="size-9 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
             onClick={() => setPlusSheetOpen(true)}
-            aria-label={isZh ? "附件与快捷指令" : "Attach & commands"}
-            title={isZh ? "附件与快捷指令" : "Attach & commands"}
+            aria-label={plusLabel}
+            title={plusLabel}
           >
             <Plus size={18} strokeWidth={2} />
           </Button>
@@ -684,7 +698,7 @@ export function PrecisionComposerControls({
               <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border-outline/90" />
               <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
                 <SheetTitle className="font-sans text-[14px] font-semibold text-foreground">
-                  {isZh ? "添加与快捷指令" : "Attach & Commands"}
+                  {hasCommands ? (isZh ? "添加与快捷指令" : "Attach & Commands") : plusLabel}
                 </SheetTitle>
                 <IconButton
                   variant="ghost"
@@ -786,8 +800,14 @@ export function PrecisionComposerControls({
                 disabled={disabled}
                 data-testid="coss-composer-attach-btn"
                 className="size-8 shrink-0 rounded-full text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground"
-                aria-label={isZh ? "附件与快捷指令" : "Attach & commands"}
-                title={isZh ? "附件与快捷指令（也可在输入框输入 /）" : "Attach & commands (or type /)"}
+                aria-label={plusLabel}
+                title={
+                  hasCommands
+                    ? isZh
+                      ? "附件与快捷指令（也可在输入框输入 /）"
+                      : "Attach & commands (or type /)"
+                    : plusLabel
+                }
               />
             }
           >
@@ -863,7 +883,7 @@ export function PrecisionComposerControls({
             size="sm"
             disabled={disabled}
             data-testid="composer-model-trigger"
-            className="h-9 max-w-[240px] gap-1 rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
+            className="h-9 min-w-0 shrink max-w-[240px] gap-1 rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
             onClick={() => setConfigOpen(true)}
             title={
               isZh
@@ -877,7 +897,7 @@ export function PrecisionComposerControls({
             <span className="truncate font-medium text-foreground">
               {resolved.modelLabel}
             </span>
-            {spec.efforts.length > 0 ? (
+            {showEffort ? (
               <>
                 <span className="text-foreground-muted/60">·</span>
                 <span className="shrink-0 font-normal text-foreground-muted">
@@ -936,7 +956,7 @@ export function PrecisionComposerControls({
                 size="sm"
                 disabled={disabled}
                 data-testid="composer-model-trigger"
-                className="h-8 max-w-[280px] gap-1 rounded-lg px-2 text-xs hover:bg-surface-hover/70"
+                className="h-8 min-w-0 shrink max-w-[280px] gap-1 rounded-lg px-2 text-xs hover:bg-surface-hover/70"
                 title={
                   isZh
                     ? `配置 ${spec.engineLabel} 模型与思考强度`
@@ -951,7 +971,7 @@ export function PrecisionComposerControls({
             <span className="truncate font-medium text-foreground">
               {resolved.modelLabel}
             </span>
-            {spec.efforts.length > 0 ? (
+            {showEffort ? (
               <>
                 <span className="text-foreground-muted/60">·</span>
                 <span className="shrink-0 font-normal text-foreground-muted">

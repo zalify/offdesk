@@ -12,6 +12,7 @@ import {
   extractHubDeltaEvent,
 } from "@/lib/hubDeltaPatch";
 import {
+  agentStartEngine,
   splitModelEffort,
   writeThreadComposerPrefs,
   type SessionUsageSummary,
@@ -2289,6 +2290,9 @@ export function usePrecisionHubState({
         cwdOverride?: string;
         /** Start it without making it the open conversation. */
         background?: boolean;
+        /** Model and effort to start with; the CLI's own default without them. */
+        model?: string;
+        effort?: string;
       },
     ): Promise<LocalAgentTaskRecord> => {
       const targetMachineId = agent.machineId || options?.fallbackMachineId;
@@ -2301,14 +2305,7 @@ export function usePrecisionHubState({
       } catch {
         // Best-effort control lease acquisition
       }
-      const rawEngine = (agent.engine ?? "").toLowerCase();
-      const engine: "claude" | "codex" | "antigravity" =
-        options?.engineOverride ??
-        (rawEngine.includes("codex")
-          ? "codex"
-          : rawEngine.includes("antigravity") || rawEngine === "agy"
-            ? "antigravity"
-            : "claude");
+      const engine = options?.engineOverride ?? agentStartEngine(agent.engine);
       const cwd =
         options?.cwdOverride || agent.cwd || options?.fallbackCwd || "~";
       const rawLabel =
@@ -2353,6 +2350,8 @@ export function usePrecisionHubState({
         device_id: deviceId,
         bot: true,
         permission_mode: "auto",
+        model: options?.model,
+        effort: options?.effort,
       });
 
       const term = started.terminal;
@@ -2410,6 +2409,14 @@ export function usePrecisionHubState({
       }
 
       protectSessionRecord(record, { botId: agent.id, link });
+
+      if (options?.model || options?.effort) {
+        // The chat shows the choice until the session reports its own model
+        writeThreadComposerPrefs(record.id, {
+          model: options.model,
+          effort: options.effort,
+        });
+      }
 
       setHubSnapshot((prev) =>
         prev

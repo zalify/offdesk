@@ -28,6 +28,13 @@ import {
 import type { CloudTaskItem, LocalAgentTaskRecord } from "@offdesk/shared";
 import type { DraftInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import {
+  agentStartEngine,
+  newThreadComposerKey,
+  readThreadComposerPrefs,
+  startOptionsFromPrefs,
+} from "@/lib/composerEngineControls";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import { cn } from "@/lib/cn";
 import type { UnifiedSpace } from "@/lib/unifiedSpaces";
 import {
@@ -49,12 +56,6 @@ import {
   Button,
   CardFrame,
   CardPanel,
-  ComposerActions,
-  ComposerCard,
-  ComposerDock,
-  ComposerKeyHint,
-  ComposerSendButton,
-  ComposerTextarea,
   Dialog,
   DialogDescription,
   DialogFooter,
@@ -69,6 +70,7 @@ import {
   UnstyledAction,
   type StatusDotTone,
 } from "@/components/odk-ui";
+import { PrecisionChatComposer, type ChatQueuedPrompt } from "./PrecisionChatComposer.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
   AgentAvatarBadge,
@@ -80,6 +82,8 @@ import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export type AgentWorkspaceTab = "sessions" | "tasks" | "dossier" | "artifacts";
+const NO_QUEUED_PROMPTS: readonly ChatQueuedPrompt[] = [];
+
 type AgentPanelTab = Exclude<AgentWorkspaceTab, "sessions">;
 
 export interface PrecisionAgentWorkspaceProps {
@@ -114,7 +118,18 @@ export interface PrecisionAgentWorkspaceProps {
   /** Spawn a brand-new independent conversation (a new thread) under this Agent. */
   onStartNewSession: (
     agent: PrecisionAgentMember,
-    options?: { initialPrompt?: string; title?: string; taskRef?: string },
+    options?: {
+      initialPrompt?: string;
+      title?: string;
+      taskRef?: string;
+      model?: string;
+      effort?: string;
+    },
+  ) => Promise<void> | void;
+  /** Send a message that starts with `@agent` to that Agent instead. */
+  onDispatchToAgent?: (
+    agent: PrecisionAgentMember,
+    body: string,
   ) => Promise<void> | void;
   /** Dispatch a task to this Agent (spawns a dedicated task session). */
   onAssignTask?: (task: CloudTaskItem, agent: PrecisionAgentMember) => void;
@@ -459,6 +474,7 @@ export function PrecisionAgentWorkspace({
   onRenameThread,
   onDeleteThread,
   onStartNewSession,
+  onDispatchToAgent,
   onAssignTask,
   onAgentUpdated,
   onMoveAgentToSpace,
@@ -473,7 +489,12 @@ export function PrecisionAgentWorkspace({
   const [panelTab, setPanelTab] = useState<AgentPanelTab | null>(
     initialTab === "sessions" || compact ? null : initialTab,
   );
-  const [draft, setDraft] = useState("");
+  const composerKey = newThreadComposerKey(agent.id, agent.engine);
+  // In the shared store: the feed is remounted when it moves beside an open thread
+  const draft = useOdkUiStore((s) => s.composerDraftsByThread[composerKey] ?? "");
+  const setDraft = useOdkUiStore((s) => s.setComposerDraft);
+  const [attachNotice, setAttachNotice] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [showFinished, setShowFinished] = useState(false);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -593,16 +614,33 @@ export function PrecisionAgentWorkspace({
     },
   ].filter((section) => section.tasks.length > 0);
 
-  const handleSend = async () => {
-    const trimmed = draft.trim();
-    if (launching || !trimmed) return;
+  const spaceNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of spaces) {
+      map[s.id] = s.name;
+      if (s.localSpaceId) map[s.localSpaceId] = s.name;
+    }
+    return map;
+  }, [spaces]);
+
+  /** `finalText` is the draft with its attachments; false keeps both in the box. */
+  const handleSend = async (finalText: string): Promise<boolean> => {
+    if (launching) return false;
     setLaunching(true);
+    setSendError(null);
     try {
       await onStartNewSession(agent, {
-        initialPrompt: trimmed,
-        title: trimmed.slice(0, 48),
+        initialPrompt: finalText,
+        title: draft.trim().slice(0, 48) || undefined,
+        ...startOptionsFromPrefs(readThreadComposerPrefs(composerKey)),
       });
-      setDraft("");
+      // Opening the thread can take a while: keep what was typed meanwhile
+      setDraft(composerKey, (prev) => (prev === draft ? "" : prev));
+      return true;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      setSendError(isZh ? `没能开新话题：${detail}` : `Couldn't start the thread: ${detail}`);
+      return false;
     } finally {
       setLaunching(false);
     }
@@ -847,56 +885,48 @@ export function PrecisionAgentWorkspace({
           </div>
 
           {/* Composer: every message starts a new thread */}
-          <ComposerDock className="px-0 sm:px-0">
-            <div
-              className={cn(
-                "mx-auto flex w-full max-w-[820px] flex-col gap-1.5",
-                compact ? "px-2.5" : "px-3.5 @[600px]:px-6",
-              )}
-            >
-              <ComposerCard>
-                <ComposerTextarea
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (isImeComposingEvent(e)) return;
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSend();
-                    }
-                  }}
-                  autoFocus={!compact && agentThreads.length === 0}
-                  placeholder={
-                    isZh
-                      ? `给 ${agent.name} 开新话题…`
-                      : `New thread with ${agent.name}…`
-                  }
-                  aria-label={isZh ? "开新话题" : "New thread"}
-                  data-testid="agent-workspace-quick-input"
-                />
-                <ComposerActions>
-                  <span className="min-w-0 flex-1 truncate pl-1.5 text-xs text-foreground-muted">
-                    {isZh ? "每条消息开一个新话题" : "Each message starts a new thread"}
-                    <span className="hidden @[480px]:inline">
-                      {isZh
-                        ? "；要接着聊，点话题回复"
-                        : "; to continue one, open it and reply"}
-                    </span>
-                  </span>
-                  <ComposerSendButton
-                    isZh={isZh}
-                    sending={launching}
-                    disabled={launching || !draft.trim()}
-                    onClick={() => void handleSend()}
-                    data-testid="agent-workspace-new-session"
-                  />
-                </ComposerActions>
-              </ComposerCard>
-              <div className="hidden justify-end px-1 text-xs text-foreground-muted md:flex">
-                <ComposerKeyHint isZh={isZh} />
-              </div>
-            </div>
-          </ComposerDock>
+          <PrecisionChatComposer
+            newThread
+            threadKey={composerKey}
+            machineId={agent.machineId}
+            displayRef={agent.name}
+            isZh={isZh}
+            agentBrand={agentStartEngine(agent.engine)}
+            agentActivity={{
+              busy: false,
+              phase: "idle",
+              sending: launching,
+              sendError,
+            }}
+            queuedPrompts={NO_QUEUED_PROMPTS}
+            composerValue={draft}
+            onComposerChange={(next) => {
+              setDraft(composerKey, next);
+              setSendError(null);
+            }}
+            onSend={handleSend}
+            agents={agents}
+            activeAgentId={agent.id}
+            currentSpaceId={agent.spaceId}
+            spaceNameById={spaceNameById}
+            onDispatchToAgent={onDispatchToAgent}
+            attachNotice={attachNotice}
+            onAttachNoticeChange={setAttachNotice}
+            autoFocus={!compact && agentThreads.length === 0}
+            hint={
+              <>
+                {isZh ? "每条消息开一个新话题" : "Each message starts a new thread"}
+                <span className="hidden @[480px]:inline">
+                  {isZh ? "；要接着聊，点话题回复" : "; to continue one, open it and reply"}
+                </span>
+              </>
+            }
+            dockClassName="px-0 sm:px-0"
+            contentClassName={cn(
+              "max-w-[820px]",
+              compact ? "px-2.5" : "px-3.5 @[600px]:px-6",
+            )}
+          />
         </div>
 
         {/* Side panel: tasks, profile and artifacts, beside the feed */}
