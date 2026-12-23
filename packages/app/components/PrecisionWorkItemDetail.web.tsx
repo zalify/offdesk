@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import type { CloudTaskItem } from "@offdesk/shared";
 import { useQuery } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
@@ -19,6 +20,7 @@ import {
   getWorkItem,
   listWorkItems,
   rejectWorkItem,
+  workItemRef,
   type WorkItem,
   type WorkItemDetail,
   type WorkItemStatus,
@@ -41,13 +43,18 @@ import {
 } from "@/components/odk-ui";
 
 export interface PrecisionWorkItemDetailProps {
-  /** Specific work item number (e.g. `9` from `#9`) to open directly. */
+  /** The task to open, by the number old `odk://item/9` links use. */
   itemNumber?: number | null;
   /** Optional Agent/Bot id to scope the list view to the active Bot conversation. */
   botId?: string | null;
   /** Active conversation reference (e.g. `ODK-27`) so stage tasks stay scoped to this thread. */
   threadRef?: string | null;
   onSelectItemNumber?: (num: number | null) => void;
+  /** The task the conversation was started on: shown first. */
+  conversationTask?: CloudTaskItem | null;
+  /** Tasks on Offdesk Cloud. An item that is one of them opens on the task's own page. */
+  cloudTasks?: readonly CloudTaskItem[];
+  onOpenCloudTask?: (task: CloudTaskItem) => void;
 }
 
 function getStatusMeta(
@@ -56,20 +63,20 @@ function getStatusMeta(
 ): { label: string; dot: StatusDotTone } {
   switch (status) {
     case "working":
-      return { label: isZh ? "进行中" : "Working", dot: "run" };
+      return { label: isZh ? "进行中" : "In progress", dot: "run" };
     case "review":
-      return { label: isZh ? "待验收" : "In review", dot: "wa" };
+      return { label: isZh ? "待审核" : "In review", dot: "wa" };
     case "needs_you":
-      return { label: isZh ? "需你处理" : "Needs you", dot: "err" };
+      return { label: isZh ? "等你" : "Needs you", dot: "err" };
     case "waiting":
       return { label: isZh ? "等待中" : "Waiting", dot: "wa" };
     case "done":
-      return { label: isZh ? "已验收" : "Done", dot: "ok" };
+      return { label: isZh ? "已完成" : "Done", dot: "ok" };
     case "canceled":
       return { label: isZh ? "已取消" : "Canceled", dot: "idle" };
     case "planned":
     default:
-      return { label: isZh ? "计划中" : "Planned", dot: "idle" };
+      return { label: isZh ? "未开始" : "Not started", dot: "idle" };
   }
 }
 
@@ -92,6 +99,9 @@ export function PrecisionWorkItemDetail({
   botId,
   threadRef,
   onSelectItemNumber,
+  conversationTask,
+  cloudTasks,
+  onOpenCloudTask,
 }: PrecisionWorkItemDetailProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -181,8 +191,8 @@ export function PrecisionWorkItemDetail({
       reviewNote.trim() ||
       (action === "accept"
         ? isZh
-          ? "验收通过"
-          : "Accepted"
+          ? "通过"
+          : "Approved"
         : isZh
           ? "请按意见修改"
           : "Please revise");
@@ -235,8 +245,15 @@ export function PrecisionWorkItemDetail({
     } else {
       list = items;
     }
-    return [...list].sort((a, b) => b.updated_at - a.updated_at);
-  }, [botId, items, threadRef]);
+    return list
+      .filter((it) => !conversationTask || workItemRef(it) !== conversationTask.ref)
+      .sort((a, b) => b.updated_at - a.updated_at);
+  }, [botId, conversationTask, items, threadRef]);
+  const cloudTaskByRef = useMemo(
+    () => new Map((cloudTasks ?? []).map((task) => [task.ref, task])),
+    [cloudTasks],
+  );
+  const listCount = visibleList.length + (conversationTask ? 1 : 0);
 
   // ── Detail view when itemNumber is selected ──────────────────────────────
   if (typeof itemNumber === "number") {
@@ -260,7 +277,7 @@ export function PrecisionWorkItemDetail({
               <ArrowLeft size={14} strokeWidth={1.8} />
             </Button>
             <span className="font-mono text-xs font-semibold text-foreground">
-              #{itemNumber}
+              {active ? workItemRef(active) : null}
             </span>
             {statusMeta ? (
               <Badge variant="outline">
@@ -287,18 +304,18 @@ export function PrecisionWorkItemDetail({
           {listLoading || (detailLoading && !active) ? (
             <div className="flex items-center gap-2 py-4 text-[13px] text-foreground-muted">
               <Loader2 size={14} className="animate-spin" />
-              <span>{isZh ? `正在加载任务 #${itemNumber}…` : `Loading #${itemNumber}…`}</span>
+              <span>{isZh ? "正在加载任务…" : "Loading the task…"}</span>
             </div>
           ) : !active ? (
             <div className="flex flex-col gap-2 rounded-xl bg-background p-4 text-[13px] text-foreground-secondary">
               <div className="font-medium text-foreground">
-                {isZh ? `未在 Hub 中找到任务 #${itemNumber}` : `Work item #${itemNumber} not found on Hub`}
+                {isZh ? "没找到这个任务" : "Task not found"}
               </div>
               <div className="text-foreground-muted">
                 {error ??
                   (isZh
-                    ? "该编号可能属于其他 Space 或尚未同步到当前 Hub。"
-                    : "It may belong to another Space or has not synced yet.")}
+                    ? "它可能在另一台电脑上，或者已经删除。"
+                    : "It may be on another computer, or deleted.")}
               </div>
             </div>
           ) : (
@@ -359,7 +376,7 @@ export function PrecisionWorkItemDetail({
               {active.status === "review" ? (
                 <div className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-background p-3.5">
                   <div className="text-xs font-semibold text-foreground">
-                    {isZh ? "待验收操作" : "Review decision"}
+                    {isZh ? "审核" : "Review"}
                   </div>
                   <Input
                     size="sm"
@@ -367,8 +384,8 @@ export function PrecisionWorkItemDetail({
                     onChange={(e) => setReviewNote(e.target.value)}
                     placeholder={
                       isZh
-                        ? "验收备注或修改意见（可选）…"
-                        : "Acceptance note or revision feedback…"
+                        ? "审核备注或修改意见（可选）…"
+                        : "Note or what to change (optional)…"
                     }
                   />
                   <div className="flex items-center gap-2">
@@ -379,7 +396,7 @@ export function PrecisionWorkItemDetail({
                       onClick={() => void handleReviewAction("accept")}
                     >
                       <Check size={13} strokeWidth={2} />
-                      <span>{isZh ? "验收通过" : "Accept"}</span>
+                      <span>{isZh ? "通过" : "Approve"}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -461,7 +478,7 @@ export function PrecisionWorkItemDetail({
     );
   }
 
-  // ── List overview when Task tab opened directly without a specific #N ────
+  // ── List overview when Task tab opened directly without a specific task ────
   return (
     <div
       data-testid="precision-work-items-list"
@@ -471,11 +488,11 @@ export function PrecisionWorkItemDetail({
         <span className="text-[13px] font-semibold text-foreground">
           {isThreadScoped
             ? isZh
-              ? `关联任务 (${visibleList.length})`
-              : `Linked Tasks (${visibleList.length})`
+              ? `关联任务 (${listCount})`
+              : `Linked Tasks (${listCount})`
             : isZh
-              ? `Hub 任务 (${visibleList.length})`
-              : `Work Items (${visibleList.length})`}
+              ? `任务 (${listCount})`
+              : `Tasks (${listCount})`}
         </span>
         <Button
           variant="ghost"
@@ -488,20 +505,40 @@ export function PrecisionWorkItemDetail({
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-3">
+        {conversationTask ? (
+          <NavRow
+            density="comfortable"
+            data-testid="conversation-task"
+            onClick={() => onOpenCloudTask?.(conversationTask)}
+            trailing={
+              <Badge variant="outline">
+                {isZh ? "当前任务" : "This conversation"}
+              </Badge>
+            }
+            className="rounded-xl border-border-outline bg-background px-3 py-2.5 hover:bg-surface-hover/50"
+          >
+            <span className="shrink-0 font-mono text-xs font-semibold text-brand">
+              {conversationTask.ref}
+            </span>
+            <span className="truncate text-[13px] font-medium text-foreground">
+              {conversationTask.title}
+            </span>
+          </NavRow>
+        ) : null}
         {listLoading ? (
           <div className="flex items-center gap-2 px-1 py-4 text-[13px] text-foreground-muted">
             <Loader2 size={14} className="animate-spin" />
             <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
           </div>
-        ) : visibleList.length === 0 ? (
+        ) : listCount === 0 ? (
           <div className="rounded-xl bg-background p-4 text-[13px] text-foreground-muted">
             {isThreadScoped
               ? isZh
                 ? `当前对话${threadRef ? `（${threadRef}）` : ""}暂无关联任务。点击对话中的任务链接即可直接查看详情。`
                 : `No tasks linked to this conversation${threadRef ? ` (${threadRef})` : ""} yet. Click a task link in chat to inspect it.`
               : isZh
-                ? "当前 Hub 还没有工作任务。点击对话中的 #编号 即可直接打开对应任务详情。"
-                : "No Hub work items yet. Click any #number reference in chat to open its details."}
+                ? "还没有任务。智能体接下的事会出现在这里。"
+                : "No tasks yet. What your agents take on shows up here."}
           </div>
         ) : (
           visibleList.map((item) => {
@@ -510,7 +547,11 @@ export function PrecisionWorkItemDetail({
               <NavRow
                 key={item.id}
                 density="comfortable"
-                onClick={() => onSelectItemNumber?.(item.number)}
+                onClick={() => {
+                  const task = cloudTaskByRef.get(workItemRef(item));
+                  if (task && onOpenCloudTask) onOpenCloudTask(task);
+                  else onSelectItemNumber?.(item.number);
+                }}
                 trailing={
                   <Badge variant="outline">
                     <StatusDot tone={meta.dot} size="xs" />
@@ -523,7 +564,7 @@ export function PrecisionWorkItemDetail({
                 )}
               >
                 <span className="shrink-0 font-mono text-xs font-semibold text-brand">
-                  #{item.number}
+                  {workItemRef(item)}
                 </span>
                 <span className="truncate text-[13px] font-medium text-foreground">
                   {item.title}

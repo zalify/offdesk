@@ -300,6 +300,24 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !super::column_exists(conn, "bot_work_items", "kind")? {
         conn.execute("ALTER TABLE bot_work_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'", [])?;
     }
+    // OFF-216: an item is a task like any other, `ODK-<n>` until Cloud gives it a ref. Those
+    // from before get theirs in the order they were made.
+    if !super::column_exists(conn, "bot_work_items", "ref_seq")? {
+        conn.execute("ALTER TABLE bot_work_items ADD COLUMN ref_seq INTEGER", [])?;
+        // Apps used to start runs with a local task's place in the list as its reference, and
+        // a resumed run keeps the one it had. From now on `ODK-1` names one task.
+        if super::column_exists(conn, "agent_runs", "external_ref")? {
+            conn.execute("UPDATE agent_runs SET external_ref = NULL WHERE external_ref LIKE 'ODK-%'", [])?;
+        }
+    }
+    let unnumbered: Vec<String> = conn
+        .prepare("SELECT id FROM bot_work_items WHERE ref_seq IS NULL ORDER BY created_at, number")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in unnumbered {
+        let seq = super::local_task_refs::take_seq(conn)?;
+        conn.execute("UPDATE bot_work_items SET ref_seq = ?1 WHERE id = ?2", params![seq, id])?;
+    }
     // Agent Memory v2: per-session scope binding with optimistic binding_version.
     if !super::column_exists(conn, "terminal_bot_sessions", "scope_key")? {
         conn.execute("ALTER TABLE terminal_bot_sessions ADD COLUMN scope_key TEXT", [])?;
@@ -1694,6 +1712,30 @@ pub(crate) mod tests {
 
     pub(crate) fn add_terminal(conn: &Connection, id: &str, machine: &str) {
         terminal_sessions::insert(conn, id, machine, "t", "/tmp", 80, 24).unwrap();
+    }
+
+    #[test]
+    fn runs_from_before_items_had_refs_lose_their_place_in_the_list() {
+        let conn = test_conn();
+        add_terminal(&conn, "t1", "m1");
+        for (id, on) in [("r1", "ODK-1"), ("r2", "OFF-216"), ("r3", "todo:abc")] {
+            conn.execute(
+                "INSERT INTO agent_runs (id, machine_id, terminal_id, agent, status, started_at, updated_at, external_ref)
+                 VALUES (?1, 'm1', 't1', 'claude', 'done', 1, 1, ?2)",
+                params![id, on],
+            )
+            .unwrap();
+        }
+        let refs = || -> Vec<Option<String>> {
+            conn.prepare("SELECT external_ref FROM agent_runs ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        conn.execute("ALTER TABLE bot_work_items DROP COLUMN ref_seq", []).unwrap();
+        init_schema(&conn).unwrap();
+        assert_eq!(refs(), [None, Some("OFF-216".into()), Some("todo:abc".into())]);
+        // Only then: an ODK ref from now on is a task's
+        conn.execute("UPDATE agent_runs SET external_ref = 'ODK-7' WHERE id = 'r1'", []).unwrap();
+        init_schema(&conn).unwrap();
+        assert_eq!(refs()[0].as_deref(), Some("ODK-7"));
     }
 
     fn adopt(conn: &Connection, term: &str, name: &str) -> Result<TerminalBotRow, BotError> {

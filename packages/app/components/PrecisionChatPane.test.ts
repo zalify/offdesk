@@ -150,7 +150,7 @@ describe("PrecisionChatPane helpers", () => {
       "[Image #10] [Image #11] 看看 #9",
     );
     expect(linkifyTaskRefsInMarkdown("请查看 odk://item/9 和 odk-item://12")).toBe(
-      "请查看 [#9](odk://item/9) 和 [#12](odk://item/12)",
+      "请查看 [Task 9](odk://item/9) 和 [Task 12](odk://item/12)",
     );
     expect(
       linkifyTaskRefsInMarkdown("Keep `odk://item/9` in code and [方案](odk://item/9)"),

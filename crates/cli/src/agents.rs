@@ -280,7 +280,7 @@ pub fn hook(agent: &str, event: &str, args: &[String], preferred_name: Option<&s
         }
         return;
     }
-    let signal = {
+    let (signal, milestone) = {
         let mut input = String::new();
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {
@@ -291,11 +291,11 @@ pub fn hook(agent: &str, event: &str, args: &[String], preferred_name: Option<&s
         }
         let value = serde_json::from_str(&input).unwrap_or(Value::Null);
         match run_agent {
-            RunAgent::Antigravity => antigravity_hook_signal(event, &value),
-            _ => hook_signal(event, &value),
+            RunAgent::Antigravity => (antigravity_hook_signal(event, &value), None),
+            _ => (hook_signal(event, &value), crate::milestones::milestone_signal(event, &value)),
         }
     };
-    if let Some(signal) = signal {
+    for signal in [signal, milestone].into_iter().flatten() {
         let _ = report(Some(run_agent), "hooks", signal);
     }
     if event == "SessionStart" && in_odk_terminal() {
@@ -341,7 +341,7 @@ pub fn adds_session_context(agent: &str) -> bool {
     matches!(agent, "claude" | "antigravity" | "agy")
 }
 
-const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
+const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). That is for the user's to-dos: work you are doing yourself needs none in a conversation started on a task (report on it with `offdesk run note|done`), and is an `offdesk item` otherwise. For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
 
 /// The context a SessionStart hook adds in an Offdesk terminal: the task hint, then how to
 /// address the person when the hub said (`Some("")`: they haven't set a name).

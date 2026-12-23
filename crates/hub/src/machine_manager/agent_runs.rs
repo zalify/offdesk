@@ -345,6 +345,9 @@ impl MachineManager {
         if let Some(uid) = user_id.as_deref() {
             sync_work_item_progress(&db, uid, terminal_id, &signal);
         }
+        if matches!(signal, AgentSignal::Milestone { .. }) {
+            return;
+        }
         let mut todo_changed = Vec::new();
         let result = (|| -> rusqlite::Result<Vec<AgentRunRow>> {
             let (run, opened) = match latest.clone().filter(|run| run.ended_at.is_none()) {
@@ -472,7 +475,7 @@ impl MachineManager {
                         _ => reported,
                     }
                 }
-                AgentSignal::Other => None,
+                AgentSignal::Milestone { .. } | AgentSignal::Other => None,
             };
             Ok(match (changed, opened) {
                 (Some(row), _) => vec![row],
@@ -1572,9 +1575,10 @@ fn begin(
 
 /// Copy an agent's own progress report (`offdesk run progress` with a step, or
 /// `offdesk report`) into the log of the Bot work item its terminal is on. Hook signals
-/// (working / idle / waiting) carry no words of the agent's and are left out.
+/// (working / idle / waiting) carry no words of the agent's and are left out; milestones
+/// (tests, a build, a PR) are read off the commands it ran.
 fn sync_work_item_progress(db: &rusqlite::Connection, user_id: &str, terminal_id: &str, signal: &AgentSignal) {
-    use crate::db::bot_item_progress::{progress_step_text, record_progress, ProgressReport};
+    use crate::db::bot_item_progress::{progress_step_text, record_progress, ProgressReport, MILESTONE};
     let (text, link, source) = match signal {
         AgentSignal::Progress(progress) => (
             progress_step_text(progress.done, progress.total, progress.current.as_deref()),
@@ -1587,6 +1591,7 @@ fn sync_work_item_progress(db: &rusqlite::Connection, user_id: &str, terminal_id
         {
             (text.clone(), link.as_deref(), kind.as_str())
         }
+        AgentSignal::Milestone { text, link } => (text.clone(), link.as_deref(), MILESTONE),
         _ => return,
     };
     let report = ProgressReport { text: &text, link, source };

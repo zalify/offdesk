@@ -3678,7 +3678,11 @@ export function PrecisionLiveBridge({
       // with it; Cloud does for its own tasks. It needs the whole task and how to report.
       const cloud =
         !todo && !task.isLocalOnly && cloudWorkspace.status === "connected";
-      const externalRef = todo ? localTodoExternalRef(todo.id) : undefined;
+      const externalRef = todo
+        ? localTodoExternalRef(todo.id)
+        : task.isLocalOnly
+          ? ""
+          : undefined;
       let description = todo?.notes ?? task.description ?? null;
       if (cloud) {
         // The list only carries the start of the description

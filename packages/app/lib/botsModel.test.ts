@@ -116,10 +116,10 @@ describe("groupLedgerItems", () => {
     ]);
     expect(groups.map((g) => g.label)).toEqual([
       "需要你",
-      "在做",
+      "进行中",
       "等外部",
-      "待验收",
-      "计划中",
+      "待审核",
+      "未开始",
       "最近完成",
     ]);
     expect(groups[1].items.map((i) => i.number)).toEqual([3, 2, 1]);
@@ -160,10 +160,10 @@ describe("labels", () => {
     expect(eventSummary({ kind: "made", payload: { title: "T", status: "working" } })).toBe("创建：T");
     expect(
       eventSummary({ kind: "status", payload: { from: "waiting", to: "working" } }),
-    ).toBe("等外部 → 在做");
+    ).toBe("等外部 → 进行中");
     expect(
       eventSummary({ kind: "status", payload: { from: "working", to: "waiting", waiting_on: "CI" } }),
-    ).toBe("在做 → 等外部（等：CI）");
+    ).toBe("进行中 → 等外部（等：CI）");
     expect(eventSummary({ kind: "answered", payload: { question: "Q?", answer: "A" } })).toBe(
       "回答「Q?」：A",
     );
@@ -301,10 +301,10 @@ describe("delegation review", () => {
 
   it("summarizes a review event", () => {
     expect(eventSummary({ kind: "review", payload: { pr: "https://e.com/1", note: "ok" } })).toBe(
-      "交回验收：PR https://e.com/1（ok）",
+      "交回审核：PR https://e.com/1（ok）",
     );
-    expect(eventSummary({ kind: "review", payload: { diff: "+x" } })).toBe("交回验收：附了 diff");
-    expect(eventSummary({ kind: "review", payload: { note: "done" } })).toBe("交回验收（done）");
+    expect(eventSummary({ kind: "review", payload: { diff: "+x" } })).toBe("交回审核：附了 diff");
+    expect(eventSummary({ kind: "review", payload: { note: "done" } })).toBe("交回审核（done）");
   });
 
   it("labels the requester Bot", () => {
@@ -316,7 +316,7 @@ describe("delegation review", () => {
   });
 
   it("needs a note to reject but defaults one for accept", () => {
-    expect(reviewDecisionNote("accept", "  ")).toBe("验收通过");
+    expect(reviewDecisionNote("accept", "  ")).toBe("通过");
     expect(reviewDecisionNote("accept", " ok ")).toBe("ok");
     expect(reviewDecisionNote("reject", " ")).toBeNull();
     expect(reviewDecisionNote("reject", "add a test")).toBe("add a test");

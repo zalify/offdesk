@@ -622,7 +622,7 @@ export function linkifyTaskRefsInMarkdown(
               .replace(
                 EXPLICIT_ODK_ITEM_URI_RE,
                 (_match, lead: string, _uri: string, digits: string) =>
-                  `${lead}[#${digits}](odk://item/${digits})`,
+                  `${lead}[Task ${digits}](odk://item/${digits})`,
               )
               .replace(
                 EXPLICIT_ODK_OA_URI_RE,

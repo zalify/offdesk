@@ -22,6 +22,8 @@ export interface BotAskInfo {
   terminal_id: string;
   item_id: string | null;
   item_number: number | null;
+  /** What the item is called (`OFF-187`, `ODK-12`). Absent from older hubs. */
+  item_ref?: string | null;
   question: string;
   options: AgentQuestionOption[];
   recommended: string | null;

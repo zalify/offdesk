@@ -106,7 +106,9 @@ export interface TerminalBot {
 
 export interface WorkItem {
   id: string;
-  /** Per-user number shown as #n. */
+  /** What it's called: its Cloud task's ref (`OFF-187`), or `ODK-12`. Absent from older hubs. */
+  ref?: string;
+  /** The number it had; old `odk://item/<n>` links still name it by that. */
   number: number;
   space_id: string | null;
   bot_id: string;
@@ -128,7 +130,12 @@ export interface WorkItem {
   requested_by_bot_id?: string | null;
   requested_by_name?: string | null;
   requested_by_handle?: string | null;
+  /** Its task on Offdesk Cloud, once it has one. */
+  cloud_ref?: string | null;
+  cloud_task_id?: string | null;
 }
+
+export const workItemRef = (item: Pick<WorkItem, "ref" | "number">) => item.ref ?? `#${item.number}`;
 
 export interface WorkItemEvent {
   id: string;

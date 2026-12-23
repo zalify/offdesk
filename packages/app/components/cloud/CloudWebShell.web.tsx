@@ -1244,7 +1244,7 @@ export function CloudWebShell() {
                   const kindLabel =
                     item.source === "agent-review"
                       ? isZh
-                        ? "待你验收"
+                        ? "待你审核"
                         : "Ready for review"
                       : item.source === "agent-blocked"
                         ? isZh
@@ -1267,7 +1267,7 @@ export function CloudWebShell() {
                     item.summary ||
                     (item.source === "agent-review"
                       ? isZh
-                        ? "AI 队友已提交阶段成果，请验收确认。"
+                        ? "AI 队友已提交阶段成果，请审核。"
                         : "AI teammate handed back finished work for your review."
                       : item.source === "agent-blocked"
                         ? isZh

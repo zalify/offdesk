@@ -484,11 +484,11 @@ describe("detail rail helpers", () => {
   });
   it("names the states in words", () => {
     expect(["working", "waiting", "needs_you", "review", "planned"].map((s) => itemStateWord(s as WorkItem["status"]))).toEqual([
-      "在做",
+      "进行中",
       "等你",
       "等你",
-      "待验收",
-      "待开始",
+      "待审核",
+      "未开始",
     ]);
   });
 });

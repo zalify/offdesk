@@ -53,6 +53,7 @@ export interface NeedsYouItem {
   bot_name?: string | null;
   item_id?: string | null;
   item_number?: number | null;
+  item_ref?: string | null;
   ask_id?: string | null;
   /** kind "bot_rule": the proposed rule. */
   rule_id?: string | null;

@@ -82,7 +82,7 @@ async fn open(state: &AppState, msg: &MessageRow) {
     let agent = engine_of(&bot);
     let text = bot_messages::opening_text(msg);
     let label = bot_messages::chat_label(msg);
-    let task_ref = msg.item_number.map(|n| format!("#{n}"));
+    let task_ref = msg.item_ref.clone();
     // Claude gets its dossier through its own hooks; the others are told to read it
     let prompt = if agent == RunAgent::Claude {
         text
@@ -347,17 +347,17 @@ mod tests {
             assert_eq!(started.len(), 1);
             let (_, start) = &started[0];
             assert_eq!(start.agent, RunAgent::Antigravity);
-            assert_eq!(start.label.as_deref(), Some("#1 修复首页导航"));
+            assert_eq!(start.label.as_deref(), Some("ODK-1 修复首页导航"));
             let prompt = start.prompt.as_deref().unwrap();
             assert!(prompt.starts_with("[Offdesk] 你是 Bot「App」。运行 offdesk dossier"));
-            assert!(prompt.contains("[Offdesk] @asker 移交给你 #1：修复首页导航"));
+            assert!(prompt.contains("[Offdesk] @asker 移交给你 ODK-1：修复首页导航"));
         }
         let conn = state.db.get().unwrap();
         let row = terminal_sessions::find_by_id(&conn, "chat-1").unwrap().unwrap();
-        assert_eq!(row.custom_title.as_deref(), Some("#1 修复首页导航"));
+        assert_eq!(row.custom_title.as_deref(), Some("ODK-1 修复首页导航"));
         let bot = find_bot_for_terminal(&conn, "u1", "chat-1").unwrap().unwrap();
         let sessions = terminal_bots::list_sessions_by_bot(&conn, "u1").unwrap();
         let link = sessions.get(&bot.id).unwrap().iter().find(|s| s.terminal_id == "chat-1").unwrap();
-        assert_eq!(link.task_ref.as_deref(), Some("#1"));
+        assert_eq!(link.task_ref.as_deref(), Some("ODK-1"));
     }
 }

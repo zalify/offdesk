@@ -52,6 +52,8 @@ describe("CloudMultiListView pure helpers", () => {
     expect(isPromotableLocalTask(localOdk)).toBe(true);
     expect(isPromotableLocalTask(implicitOdk)).toBe(true);
     expect(isPromotableLocalTask(teamTask)).toBe(false);
+    // An agent's own task, on Cloud
+    expect(isPromotableLocalTask({ ...implicitOdk, isLocalOnly: false })).toBe(false);
   });
 
   it("filters tasks by listKey, statusTab, and search query", () => {

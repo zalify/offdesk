@@ -1024,6 +1024,7 @@ struct PromoteWorkItemRequest {
 #[serde(rename_all = "camelCase")]
 struct PromoteWorkItemResponse {
     item_number: i64,
+    item_ref: String,
     item_id: String,
     title: String,
     action: EmbedGapActionRow,
@@ -1106,7 +1107,7 @@ async fn promote_gap_to_work_item(
         .as_deref()
         .and_then(|s| clean_opt(Some(s)))
         .or(item.space_id.as_deref());
-    let target_ref = format!("#{}", item.number);
+    let target_ref = item.task_ref.clone();
     let action = embed_sessions::insert_gap_action(
         &conn,
         &auth_user.user_id,
@@ -1122,6 +1123,7 @@ async fn promote_gap_to_work_item(
         StatusCode::CREATED,
         Json(PromoteWorkItemResponse {
             item_number: item.number,
+            item_ref: item.task_ref,
             item_id: item.id,
             title: item.title,
             action,

@@ -48,6 +48,8 @@ export interface CloudTaskRecord {
     username: string | null;
     image: string | null;
   } | null;
+  /** The agent on it, last known. */
+  agent?: { name: string } | null;
   team: { id: string; name: string } | null;
   path: string;
   commentCount: number;

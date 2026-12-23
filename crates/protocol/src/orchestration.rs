@@ -342,6 +342,9 @@ pub struct NeedsYouItem {
     pub item_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_number: Option<i64>,
+    /// What the item is called: `OFF-187`, or `ODK-12` before Cloud has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_ref: Option<String>,
     /// A Bot ask's id (answer it with `kind: bot_ask`, `ask_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_id: Option<String>,

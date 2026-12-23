@@ -20,6 +20,10 @@ pub const PROGRESS_MERGE_MS: i64 = 60_000;
 pub const MAX_PROGRESS_TEXT: usize = 600;
 /// At most this many PR links on one event.
 const MAX_PR_LINKS: usize = 8;
+/// The source of a report read off a command the agent ran (tests, a build, a PR), not
+/// its own words.
+pub const MILESTONE: &str = "milestone";
+const MILESTONE_JOIN: &str = " → ";
 
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -110,14 +114,17 @@ pub fn item_for_terminal(
     }
 }
 
-/// A session `task_ref` that names a local work item: `#51` or `51` (an item id is kept
-/// as is). Cloud refs such as `OFF-187` or `ODK-3` name no local item.
+/// A session `task_ref` that may name a work item: its ref (`OFF-187`, `ODK-3`), its id, or
+/// the number it had (`#51`, `51`).
 pub fn item_key_from_task_ref(task_ref: &str) -> Option<String> {
     let key = task_ref.trim().trim_start_matches('#');
     if key.is_empty() {
         return None;
     }
     if key.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(key.to_string());
+    }
+    if offdesk_protocol::LocalTaskRef::parse_ref(key).is_some() {
         return Some(key.to_string());
     }
     // A uuid (what `find_item` also accepts): 36 chars of hex and dashes.
@@ -267,25 +274,45 @@ pub fn record_progress(
     let last_payload: Option<Value> = last
         .as_ref()
         .map(|(_, _, p, _)| serde_json::from_str(p).unwrap_or(Value::Null));
+    // Milestones and the agent's own words are compared and merged each with their own
+    // kind: a test run must not replace what the agent just wrote
+    let milestone = report.source == MILESTONE;
     let last_progress_text: Option<String> = conn
         .query_row(
             "SELECT payload_json FROM bot_work_item_events WHERE item_id = ?1 AND kind = 'progress'
+               AND (COALESCE(json_extract(payload_json, '$.source'), '') = ?2) = ?3
              ORDER BY seq DESC LIMIT 1",
-            params![item.id],
+            params![item.id, MILESTONE, milestone],
             |r| r.get::<_, String>(0),
         )
         .optional()?
         .and_then(|p| serde_json::from_str::<Value>(&p).ok())
         .and_then(|p| p.get("text").and_then(Value::as_str).map(str::to_string));
 
+    // Of milestones merged into one line, the latest is what a repeat is compared with
+    let last_said = last_progress_text.as_deref().map(|said| match milestone {
+        true => said.rsplit(MILESTONE_JOIN).next().unwrap_or(said),
+        false => said,
+    });
+    let same_kind = last_payload
+        .as_ref()
+        .is_some_and(|p| (p["source"] == MILESTONE) == milestone);
     let action = progress_action(
         last.as_ref()
             .zip(last_payload.as_ref())
+            .filter(|_| same_kind)
             .map(|((_, kind, _, at), payload)| (kind.as_str(), payload, *at)),
-        last_progress_text.as_deref(),
+        last_said,
         &text,
         now,
     );
+    // Tests and then a PR within a minute are both worth keeping
+    let text = match (&action, last_progress_text) {
+        (ProgressAction::Merge, Some(said)) if milestone => {
+            clip(&format!("{said}{MILESTONE_JOIN}{text}"), MAX_PROGRESS_TEXT)
+        }
+        _ => text,
+    };
     let tx = conn.unchecked_transaction()?;
     match action {
         ProgressAction::Skip => return Ok(None),
@@ -411,8 +438,8 @@ mod tests {
     fn task_refs_that_name_local_items() {
         assert_eq!(item_key_from_task_ref("#51").as_deref(), Some("51"));
         assert_eq!(item_key_from_task_ref(" 7 ").as_deref(), Some("7"));
-        assert_eq!(item_key_from_task_ref("OFF-187"), None);
-        assert_eq!(item_key_from_task_ref("ODK-3"), None);
+        assert_eq!(item_key_from_task_ref("OFF-187").as_deref(), Some("OFF-187"));
+        assert_eq!(item_key_from_task_ref("todo:abc"), None);
         assert_eq!(item_key_from_task_ref(""), None);
         let id = "ad45ab29-1111-4222-8333-944455556666";
         assert_eq!(item_key_from_task_ref(id).as_deref(), Some(id));
@@ -577,5 +604,30 @@ mod tests {
             item_for_terminal(&conn, "u1", "t1").unwrap().map(|i| i.id),
             Some(item.id)
         );
+    }
+
+    #[test]
+    fn milestones_join_up_and_leave_the_agents_words_alone() {
+        let conn = test_conn();
+        let bot_id = bot(&conn, "t1", "Alpha");
+        let new = NewItem { title: "x", body: "", done_means: "", status: None };
+        let item = create_item(&conn, "u1", &Actor::Bot(bot_id), None, &new).unwrap();
+        link_terminal(&conn, "t1", &item.id, 0).unwrap();
+        let say = |text: &str, source: &str, at: i64| {
+            record_progress(&conn, "u1", "t1", &ProgressReport { text, link: None, source }, at).unwrap();
+        };
+        say("found the cause", "note", 1_000);
+        say("✗ cargo test", MILESTONE, 2_000);
+        say("✓ cargo test", MILESTONE, 3_000);
+        say("✓ cargo test", MILESTONE, 4_000);
+        say("PR #9", MILESTONE, 5_000);
+        say("ready", "note", 6_000);
+        let said: Vec<String> = list_events(&conn, &item.id)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "progress")
+            .map(|e| e.payload["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(said, ["found the cause", "✗ cargo test → ✓ cargo test → PR #9", "ready"]);
     }
 }

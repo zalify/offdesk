@@ -493,6 +493,7 @@ function cloudTaskRecordToItem(
     recurrence: rec.recurrence ?? null,
     assigneeId: rec.assignee?.id ?? null,
     assigneeName: rec.assignee?.name ?? null,
+    workedOnBy: rec.agent?.name ?? null,
     commentCount: typeof rec.commentCount === 'number' ? rec.commentCount : 0,
     attachmentCount: typeof rec.attachmentCount === 'number' ? rec.attachmentCount : 0,
     publicToken: rec.publicToken ?? null,

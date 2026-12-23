@@ -317,7 +317,7 @@ fn upload_bridge(id: &str, scopes: Vec<TokenScope>) -> Integration {
 }
 
 async fn send(state: &AppState, bridge: &Integration, command: Value) -> Value {
-    handle(state, bridge, &command.to_string()).await.expect("a result")
+    handle(state, bridge, &items::Outgoing::default(), &command.to_string()).await.expect("a result")
 }
 
 #[tokio::test]
@@ -530,4 +530,76 @@ async fn a_member_talks_to_a_shared_bot_only_within_the_share() {
     .unwrap();
     let result = send(&state, &bridge, start("s4", "cloud-dad")).await;
     assert_eq!((result["status"].as_u64(), result["error"].as_str()), (Some(403), Some("This Bot is paused for now")));
+}
+
+/// OFF-187: a Bot's item goes up as a task, once; what the person does to
+/// its task comes back into the ledger, once, and to the Bot.
+#[tokio::test]
+async fn work_items_go_up_and_changes_come_back() {
+    use crate::db::terminal_bots::{adopt_terminal, Actor, AdoptRequest};
+    use crate::db::{bot_asks, bot_work_items as ledger, spaces};
+    let (state, path, _, _) = upload_state();
+    let conn = state.db.get().unwrap();
+    spaces::create_space(&conn, "s1", "user-a", "App", None, None, None, 0).unwrap();
+    db::terminal_sessions::insert(&conn, "t1", "machine-a", "t", "/tmp", 80, 24).unwrap();
+    let adopt = AdoptRequest { terminal_id: "t1", name: "app", role: None, handle: None, space_id: Some("s1"), is_manager: false };
+    let bot = Actor::Bot(adopt_terminal(&conn, "user-a", &adopt).unwrap().id);
+    let new = ledger::NewItem { title: "Christmas pack", body: "", done_means: "", status: None };
+    let item = ledger::create_item(&conn, "user-a", &bot, None, &new).unwrap();
+    let options = vec!["+20%".to_string(), "Buy one get one".to_string()];
+    let new = bot_asks::NewAsk { question: "How much?", options: &options, recommended: None, allow_free_text: true, item: Some(&item.id), terminal: Some("t1") };
+    let ask = bot_asks::create_ask(&conn, "user-a", &bot, &new).unwrap().id;
+
+    let mut bridge = upload_bridge("bridge-i", vec![TokenScope::RunsRead, TokenScope::RunsAnswer]);
+    bridge.access.content = ContentLevel::Conversation;
+    integrations::insert(&conn, &bridge).unwrap();
+    let out = items::Outgoing::default();
+    let mut elsewhere = bridge.clone();
+    elsewhere.url = "wss://example.com/bridge".into();
+    assert!(out.next(&state, &elsewhere).await.is_none(), "another server never gets them");
+    let mut quiet = bridge.clone();
+    quiet.access.content = ContentLevel::Requests;
+    assert!(out.next(&state, &quiet).await.is_none(), "its content level doesn't cover notes");
+
+    let sent = out.next(&state, &bridge).await.expect("the item");
+    assert_eq!((sent["type"].as_str(), sent["items"][0]["number"].as_i64()), (Some("items"), Some(1)));
+    assert_eq!(sent["items"][0]["events"][1]["ask"]["options"][1]["label"], "Buy one get one");
+    assert!(out.next(&state, &bridge).await.is_none(), "one at a time");
+    let ack = json!({ "type": "items_ack", "items": [{ "id": item.id, "seq": 2, "task_id": "task-1", "ref": "APP-1" }] });
+    assert!(handle(&state, &bridge, &out, &ack.to_string()).await.is_none());
+    assert!(out.next(&state, &bridge).await.is_none(), "Cloud has it all");
+
+    // Answered on the phone; a repeat of it does nothing
+    let change = json!({ "type": "item_change", "change_id": 4, "item_id": item.id, "change": { "kind": "answer", "askId": ask, "option": 1, "text": null } });
+    for _ in 0..2 {
+        let reply = send(&state, &bridge, change.clone()).await;
+        assert_eq!((reply["type"].as_str(), reply["change_id"].as_i64(), reply["ok"].as_bool()), (Some("item_change_ack"), Some(4), Some(true)), "{reply}");
+    }
+    let answered = bot_asks::find_ask(&conn, "user-a", &ask).unwrap().unwrap();
+    assert_eq!((answered.status.as_str(), answered.answer_text.as_deref()), ("answered", Some("Buy one get one")));
+
+    // A status needs runs:message; then it's written as Cloud's, and the Bot is told
+    let done = |id: i64| json!({ "type": "item_change", "change_id": id, "item_id": item.id, "change": { "kind": "status", "status": "done", "byOwner": true } });
+    assert_eq!(send(&state, &bridge, done(5)).await["ok"], false);
+    bridge.access.scopes.push(TokenScope::RunsMessage);
+    assert_eq!(send(&state, &bridge, done(6)).await["ok"], true);
+    let now = ledger::find_item(&conn, "user-a", &item.id).unwrap().unwrap();
+    assert_eq!(now.status, "done");
+    let events = ledger::list_events(&conn, &item.id).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!((last.kind.as_str(), last.payload["via"].as_str()), ("status", Some("cloud")));
+    let notices: i64 = conn
+        .query_row("SELECT COUNT(*) FROM bot_messages WHERE item_id = ?1 AND kind = 'notice'", [&item.id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(notices, 1);
+    // A teammate reopening it is written down; nothing is typed to the Bot
+    let reopen = json!({ "type": "item_change", "change_id": 7, "item_id": item.id, "change": { "kind": "status", "status": "in-progress" } });
+    assert_eq!(send(&state, &bridge, reopen).await["ok"], true);
+    assert_eq!(ledger::find_item(&conn, "user-a", &item.id).unwrap().unwrap().status, "working");
+    let after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM bot_messages WHERE item_id = ?1 AND kind = 'notice'", [&item.id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, 1);
+    drop(conn);
+    let _ = std::fs::remove_file(path);
 }

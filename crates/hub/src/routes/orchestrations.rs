@@ -364,6 +364,7 @@ pub(crate) async fn collect_needs_you_scoped(
                 bot_name: Some(ask.bot_name.clone()),
                 item_id: ask.item_id.clone(),
                 item_number: ask.item_number,
+                item_ref: ask.item_ref.clone(),
                 ask_id: Some(ask.id.clone()),
                 allow_free_text: Some(ask.allow_free_text),
                 ..Default::default()
@@ -386,6 +387,7 @@ pub(crate) async fn collect_needs_you_scoped(
                 bot_name: Some(ask.bot_name.clone()),
                 item_id: ask.item_id.clone(),
                 item_number: ask.item_number,
+                item_ref: ask.item_ref.clone(),
                 ask_id: Some(ask.id.clone()),
                 allow_free_text: Some(ask.allow_free_text),
                 delivery_status: ask.delivery_status.clone(),
@@ -468,6 +470,7 @@ pub(crate) async fn collect_needs_you_scoped(
                 bot_name: bot.map(|b| b.name),
                 item_id: Some(item.id.clone()),
                 item_number: Some(item.number),
+                item_ref: Some(item.task_ref.clone()),
                 stale: view.stale,
                 waited_days: Some(view.waited_days),
                 ..Default::default()
