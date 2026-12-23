@@ -1573,6 +1573,7 @@ export function PrecisionWorkbench({
           onNewChatInCwd={onNewChatInCwd}
           onNewTask={onNewTask}
           onNewAgent={onNewAgent}
+          onStartAgentThread={onStartAgentSession}
           agents={agents}
           threadLiveActivityById={threadLiveActivityById}
           threadForks={threadForks}

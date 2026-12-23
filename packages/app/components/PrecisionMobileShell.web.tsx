@@ -174,6 +174,10 @@ export interface PrecisionMobileShellProps {
   onNewChatInCwd?: (cwd: string) => void;
   onNewTask?: () => void;
   onNewAgent?: () => void;
+  /** Start a new session for a specific Agent directly from the foldable/phone Agent tree. */
+  onStartAgentThread?: (
+    agent: PrecisionAgentMember,
+  ) => Promise<LocalAgentTaskRecord | null | void> | void;
   agents?: readonly PrecisionAgentMember[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Temporary engine-switch links (child → parent) used to nest chats. */
@@ -274,6 +278,7 @@ export function PrecisionMobileShell({
   onNewChatInCwd,
   onNewTask,
   onNewAgent,
+  onStartAgentThread,
   agents = [],
   threadLiveActivityById,
   threadForks,
@@ -338,8 +343,28 @@ export function PrecisionMobileShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   // Foldable focus-mode collapse state: false = [Left List | Right Chat], true = full-width Chat
   const [foldableListCollapsed, setFoldableListCollapsed] = useState(false);
+  // Per-Agent expandable session tree state (matches PC sidebar tree on Foldable & Phone)
+  const [expandedAgentIds, setExpandedAgentIds] = useState<
+    Record<string, boolean>
+  >({});
   const foldableArtifactSplitOpen = useOdkUiStore(
     (s) => s.foldableArtifactSplitCount > 0,
+  );
+
+  const handleStartAgentSession = useCallback(
+    async (agent: PrecisionAgentMember) => {
+      if (!onStartAgentThread) return;
+      setSelectedAgentId(agent.id);
+      setExpandedAgentIds((prev) => ({ ...prev, [agent.id]: true }));
+      const created = await onStartAgentThread(agent);
+      if (created) {
+        onSelectThread(created);
+        setAgentWorkspaceOpen(false);
+        setBotChatOpen(true);
+        setDrawerOpen(false);
+      }
+    },
+    [onSelectThread, onStartAgentThread, setSelectedAgentId],
   );
   const [threadActionTarget, setThreadActionTarget] =
     useState<LocalAgentTaskRecord | null>(null);
@@ -1305,82 +1330,195 @@ export function PrecisionMobileShell({
                 const active = selectedAgentId
                   ? selectedAgentId === agent.id
                   : activeThread?.id === agent.terminalId;
+                const agentThreads = collectAgentThreads(agent, sortedThreads);
+                const hasMultipleSessions = agentThreads.length > 1;
+                const defaultExpanded =
+                  hasMultipleSessions &&
+                  (active ||
+                    Boolean(
+                      activeThread &&
+                        agentThreads.some((t) => t.id === activeThread.id),
+                    ));
+                const isExpanded =
+                  hasMultipleSessions &&
+                  (expandedAgentIds[agent.id] ?? defaultExpanded);
                 return (
-                  <NavRow
-                    key={agent.id}
-                    role="listitem"
-                    active={active}
-                    className="h-auto min-h-[44px] shrink-0 items-center gap-2.5 py-1.5"
-                    onClick={() => {
-                      setSelectedAgentId(agent.id);
-                      setActiveNav("bots");
-                      const matched =
-                        resolveAgentPrimaryThread(agent, sortedThreads);
-                      if (matched) {
-                        onSelectThread(matched);
-                        setAgentWorkspaceOpen(false);
-                        setBotChatOpen(true);
-                      } else if (renderAgentWorkspace) {
-                        setAgentWorkspaceOpen(true);
-                        setBotChatOpen(false);
-                      } else {
-                        onSelectAgent?.(agent);
-                        setBotChatOpen(true);
+                  <div key={agent.id} className="flex flex-col gap-0.5">
+                    <NavRow
+                      role="listitem"
+                      active={active && !isExpanded}
+                      className="h-auto min-h-[44px] shrink-0 items-center gap-2.5 py-1.5"
+                      onClick={() => {
+                        setSelectedAgentId(agent.id);
+                        setActiveNav("bots");
+                        const matched = resolveAgentPrimaryThread(
+                          agent,
+                          sortedThreads,
+                        );
+                        if (matched) {
+                          onSelectThread(matched);
+                          setAgentWorkspaceOpen(false);
+                          setBotChatOpen(true);
+                        } else if (renderAgentWorkspace) {
+                          setAgentWorkspaceOpen(true);
+                          setBotChatOpen(false);
+                        } else {
+                          onSelectAgent?.(agent);
+                          setBotChatOpen(true);
+                        }
+                        setDrawerOpen(false);
+                      }}
+                      leading={
+                        <span className="relative inline-flex h-7 w-7 shrink-0">
+                          <span className="size-full overflow-hidden rounded-full">
+                            <AgentPortrait agent={agent} />
+                          </span>
+                          <StatusDot
+                            tone={
+                              agent.status === "working"
+                                ? "run"
+                                : agent.status === "idle"
+                                  ? "ok"
+                                  : agent.status === "waiting"
+                                    ? "wa"
+                                    : "offline"
+                            }
+                            size="sm"
+                            className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                          />
+                        </span>
                       }
-                      setDrawerOpen(false);
-                    }}
-                    leading={
-                      <span className="relative inline-flex h-7 w-7 shrink-0">
-                        <span className="size-full overflow-hidden rounded-full">
-                          <AgentPortrait agent={agent} />
+                      trailing={
+                        <span className="flex shrink-0 items-center gap-1">
+                          {(agent.waitingCount ?? 0) > 0 ? (
+                            <Badge
+                              variant="warning"
+                              size="sm"
+                              className="shrink-0 font-mono text-[10px]"
+                            >
+                              {agent.waitingCount}
+                            </Badge>
+                          ) : agent.unread ? (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20" />
+                          ) : null}
+                          {hasMultipleSessions ? (
+                            <UnstyledAction
+                              aria-expanded={isExpanded}
+                              aria-label={
+                                isExpanded
+                                  ? isZh
+                                    ? `收起 ${agent.name} 的会话`
+                                    : `Collapse ${agent.name} sessions`
+                                  : isZh
+                                    ? `展开 ${agent.name} 的 ${agentThreads.length} 个会话`
+                                    : `Expand ${agentThreads.length} sessions`
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedAgentIds((prev) => ({
+                                  ...prev,
+                                  [agent.id]: !(
+                                    prev[agent.id] ?? defaultExpanded
+                                  ),
+                                }));
+                              }}
+                              className="inline-flex h-6 items-center gap-0.5 rounded-md px-1 text-[10.5px] font-medium text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+                            >
+                              <span className="font-mono">
+                                {agentThreads.length}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronDown size={12} strokeWidth={2} />
+                              ) : (
+                                <ChevronRight size={12} strokeWidth={2} />
+                              )}
+                            </UnstyledAction>
+                          ) : null}
                         </span>
-                        <StatusDot
-                          tone={
-                            agent.status === "working"
-                              ? "run"
-                              : agent.status === "idle"
-                                ? "ok"
-                                : agent.status === "waiting"
-                                  ? "wa"
-                                  : "offline"
-                          }
-                          size="sm"
-                          className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
-                        />
-                      </span>
-                    }
-                    trailing={
-                      (agent.waitingCount ?? 0) > 0 ? (
-                        <Badge
-                          variant="warning"
-                          size="sm"
-                          className="shrink-0 font-mono text-[10px]"
+                      }
+                    >
+                      <span className="flex min-w-0 flex-col">
+                        <span
+                          className={cn(
+                            "truncate text-[13px]",
+                            agent.unread
+                              ? "font-semibold text-foreground"
+                              : "font-medium text-foreground",
+                          )}
                         >
-                          {agent.waitingCount}
-                        </Badge>
-                      ) : agent.unread ? (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20" />
-                      ) : undefined
-                    }
-                  >
-                    <span className="flex min-w-0 flex-col">
-                      <span
-                        className={cn(
-                          "truncate text-[13px]",
-                          agent.unread
-                            ? "font-semibold text-foreground"
-                            : "font-medium text-foreground",
-                        )}
-                      >
-                        {agent.name}
-                      </span>
-                      {agent.role ? (
-                        <span className="truncate text-[11px] text-foreground-muted">
-                          {agent.role}
+                          {agent.name}
                         </span>
-                      ) : null}
-                    </span>
-                  </NavRow>
+                        {agent.role ? (
+                          <span className="truncate text-[11px] text-foreground-muted">
+                            {agent.role}
+                          </span>
+                        ) : null}
+                      </span>
+                    </NavRow>
+                    {isExpanded ? (
+                      <div className="ml-5 flex flex-col gap-0.5 border-l border-border-outline/80 pl-2 pb-1">
+                        {agentThreads.map((rec, idx) => {
+                          const isPrimary =
+                            rec.id === agent.terminalId || idx === 0;
+                          const isRecActive = activeThread?.id === rec.id;
+                          const rawTitle = cleanConversationTitle(
+                            rec.title,
+                            "",
+                          );
+                          const label =
+                            rawTitle &&
+                            !rawTitle.startsWith("~/") &&
+                            !rawTitle.startsWith("/")
+                              ? rawTitle
+                              : isPrimary
+                                ? isZh
+                                  ? `${agent.name} 主会话`
+                                  : `${agent.name} Main`
+                                : formatThreadDisplayRef(rec) ||
+                                  (isZh
+                                    ? `会话 ${idx + 1}`
+                                    : `Chat ${idx + 1}`);
+                          return (
+                            <UnstyledAction
+                              key={rec.id}
+                              onClick={() => {
+                                setSelectedAgentId(agent.id);
+                                setActiveNav("bots");
+                                onSelectThread(rec);
+                                setAgentWorkspaceOpen(false);
+                                setBotChatOpen(true);
+                                setDrawerOpen(false);
+                              }}
+                              className={cn(
+                                "flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left text-xs transition-colors",
+                                isRecActive
+                                  ? "bg-brand/10 font-medium text-brand"
+                                  : "text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                              )}
+                            >
+                              <span className="min-w-0 flex-1 truncate">
+                                {label}
+                              </span>
+                              {isPrimary ? (
+                                <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] text-foreground-muted">
+                                  {isZh ? "主会话" : "Main"}
+                                </span>
+                              ) : null}
+                            </UnstyledAction>
+                          );
+                        })}
+                        {onStartAgentThread ? (
+                          <UnstyledAction
+                            onClick={() => void handleStartAgentSession(agent)}
+                            className="flex min-h-[32px] w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs font-medium text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+                          >
+                            <Plus size={11} strokeWidth={2} />
+                            <span>{isZh ? "新建会话" : "New chat"}</span>
+                          </UnstyledAction>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 );
               };
 
@@ -2172,16 +2310,23 @@ export function PrecisionMobileShell({
       const isSelected = activeAgent
         ? activeAgent.id === agent.id
         : selectedAgentId === agent.id;
-      const agentThreads = isSelected
-        ? collectAgentThreads(agent, sortedThreads)
-        : [];
-      const showSubThreads = isSelected && agentThreads.length > 1;
+      const agentThreads = collectAgentThreads(agent, sortedThreads);
+      const hasMultipleSessions = agentThreads.length > 1;
+      const defaultExpanded = hasMultipleSessions && isSelected;
+      const isExpanded =
+        hasMultipleSessions &&
+        (expandedAgentIds[agent.id] ?? defaultExpanded);
       const primaryThread = resolveAgentPrimaryThread(agent, sortedThreads);
+      const isOnPrimaryThread = Boolean(
+        primaryThread && activeThread?.id === primaryThread.id,
+      );
       const rawSummary = primaryThread
         ? cleanConversationTitle(primaryThread.title, "")
         : "";
       const summaryDistinct =
         rawSummary &&
+        !rawSummary.startsWith("~/") &&
+        !rawSummary.startsWith("/") &&
         rawSummary.trim().toLowerCase() !== agent.name.trim().toLowerCase();
       const subtitle = summaryDistinct
         ? rawSummary
@@ -2201,13 +2346,29 @@ export function PrecisionMobileShell({
           : "";
 
       return (
-        <div key={agent.id} className="flex flex-col gap-0.5">
+        <div
+          key={agent.id}
+          className="flex flex-col gap-0.5"
+          data-testid={`foldable-agent-group-${agent.id}`}
+        >
           <NavRow
             role="listitem"
-            active={isSelected}
+            active={isSelected && (!isExpanded || isOnPrimaryThread)}
             data-testid={`foldable-agent-row-${agent.id}`}
             className="h-auto min-h-[48px] shrink-0 items-center gap-2.5 rounded-xl px-2.5 py-2"
-            onClick={() => handleFoldableSelectAgent(agent)}
+            onClick={() => {
+              if (isSelected && isOnPrimaryThread && hasMultipleSessions) {
+                setExpandedAgentIds((prev) => ({
+                  ...prev,
+                  [agent.id]: !(prev[agent.id] ?? defaultExpanded),
+                }));
+                return;
+              }
+              if (hasMultipleSessions) {
+                setExpandedAgentIds((prev) => ({ ...prev, [agent.id]: true }));
+              }
+              handleFoldableSelectAgent(agent);
+            }}
             leading={
               <span className="relative inline-flex h-8 w-8 shrink-0">
                 <span className="size-full overflow-hidden rounded-full">
@@ -2229,11 +2390,26 @@ export function PrecisionMobileShell({
               </span>
             }
             trailing={
-              <span className="flex shrink-0 flex-col items-end gap-0.5">
-                {ageLabel ? (
-                  <span className="font-mono text-[10px] tabular-nums text-foreground-muted">
-                    {ageLabel}
-                  </span>
+              <span className="flex shrink-0 items-center gap-1">
+                {onStartAgentThread ? (
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    data-testid={`foldable-agent-new-thread-${agent.id}`}
+                    aria-label={
+                      isZh
+                        ? `与 ${agent.name} 新建会话`
+                        : `New chat with ${agent.name}`
+                    }
+                    title={isZh ? "新建会话" : "New chat"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleStartAgentSession(agent);
+                    }}
+                    className="h-6 w-6 rounded-md text-foreground-muted hover:text-foreground"
+                  >
+                    <Plus size={12} strokeWidth={2} />
+                  </IconButton>
                 ) : null}
                 {(agent.waitingCount ?? 0) > 0 ? (
                   <Badge
@@ -2245,6 +2421,40 @@ export function PrecisionMobileShell({
                   </Badge>
                 ) : agent.unread ? (
                   <span className="h-2 w-2 rounded-full bg-brand ring-2 ring-brand/20" />
+                ) : null}
+                {hasMultipleSessions ? (
+                  <UnstyledAction
+                    data-testid={`foldable-agent-tree-toggle-${agent.id}`}
+                    aria-expanded={isExpanded}
+                    aria-label={
+                      isExpanded
+                        ? isZh
+                          ? `收起 ${agent.name} 的会话`
+                          : `Collapse ${agent.name} threads`
+                        : isZh
+                          ? `展开 ${agent.name} 的 ${agentThreads.length} 个会话`
+                          : `Expand ${agentThreads.length} threads`
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedAgentIds((prev) => ({
+                        ...prev,
+                        [agent.id]: !(prev[agent.id] ?? defaultExpanded),
+                      }));
+                    }}
+                    className="inline-flex h-6 items-center gap-0.5 rounded-md bg-background-secondary/80 px-1.5 text-[10.5px] font-medium text-foreground-muted transition-colors hover:text-foreground"
+                  >
+                    <span className="font-mono">{agentThreads.length}</span>
+                    {isExpanded ? (
+                      <ChevronDown size={11} strokeWidth={2} />
+                    ) : (
+                      <ChevronRight size={11} strokeWidth={2} />
+                    )}
+                  </UnstyledAction>
+                ) : ageLabel ? (
+                  <span className="font-mono text-[10px] tabular-nums text-foreground-muted">
+                    {ageLabel}
+                  </span>
                 ) : null}
               </span>
             }
@@ -2266,27 +2476,39 @@ export function PrecisionMobileShell({
             </span>
           </NavRow>
 
-          {showSubThreads ? (
+          {isExpanded ? (
             <div
               data-testid={`foldable-agent-subthreads-${agent.id}`}
               className="ml-5 flex flex-col gap-0.5 border-l border-border-outline/80 pl-2.5 pb-1"
             >
-              {agentThreads.slice(0, 6).map((rec, idx) => {
+              {agentThreads.map((rec, idx) => {
+                const isPrimary = rec.id === agent.terminalId || idx === 0;
                 const isRecActive = activeThread?.id === rec.id;
-                const label = cleanConversationTitle(
-                  rec.title,
-                  formatThreadDisplayRef(rec) ||
-                    (idx === 0
+                const rawTitle = cleanConversationTitle(rec.title, "");
+                const label =
+                  rawTitle &&
+                  !rawTitle.startsWith("~/") &&
+                  !rawTitle.startsWith("/")
+                    ? rawTitle
+                    : isPrimary
                       ? isZh
-                        ? "主会话"
-                        : "Main"
-                      : isZh
-                        ? "会话"
-                        : "Chat"),
-                );
+                        ? `${agent.name} 主会话`
+                        : `${agent.name} Main`
+                      : formatThreadDisplayRef(rec) ||
+                        (isZh ? `会话 ${idx + 1}` : `Chat ${idx + 1}`);
+                const recAge =
+                  rec.updatedAt > 0
+                    ? formatThreadActivityAge(rec.updatedAt, nowMs, isZh)
+                    : "";
                 return (
                   <UnstyledAction
                     key={rec.id}
+                    data-testid={`foldable-agent-subthread-${rec.id}`}
+                    onPointerDown={(e) => startThreadLongPress(rec, e)}
+                    onPointerMove={moveThreadLongPress}
+                    onPointerUp={clearLongPress}
+                    onPointerCancel={clearLongPress}
+                    onContextMenu={(e) => openThreadActions(rec, e)}
                     onClick={() => {
                       setSelectedAgentId(agent.id);
                       onSelectThread(rec);
@@ -2298,15 +2520,37 @@ export function PrecisionMobileShell({
                         : "text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
-                    {idx === 0 ? (
-                      <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] text-foreground-muted">
-                        {isZh ? "主" : "Main"}
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <StatusDot
+                        tone={resolveThreadDotVariant(rec.status)}
+                        size="sm"
+                        className="shrink-0"
+                      />
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                      {isPrimary ? (
+                        <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] font-medium text-foreground-muted">
+                          {isZh ? "主会话" : "Main"}
+                        </span>
+                      ) : null}
+                    </span>
+                    {recAge ? (
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-foreground-muted">
+                        {recAge}
                       </span>
                     ) : null}
                   </UnstyledAction>
                 );
               })}
+              {onStartAgentThread ? (
+                <UnstyledAction
+                  data-testid={`foldable-agent-subthreads-new-${agent.id}`}
+                  onClick={() => void handleStartAgentSession(agent)}
+                  className="flex min-h-[32px] w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs font-medium text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                >
+                  <Plus size={11} strokeWidth={2} />
+                  <span>{isZh ? "新建会话" : "New chat"}</span>
+                </UnstyledAction>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -3455,12 +3699,24 @@ export function PrecisionMobileShell({
               onRenameOrg={onRenameOrg}
               threads={threads}
               selectedSpaceId={activeOfficeSpaceId}
+              selectedAgentId={selectedAgentId}
+              activeThreadId={activeThread?.id ?? null}
               onSelectSpace={handleSelectOfficeSpace}
               onCreateSpace={onCreateSpace}
               onMoveAgentToSpace={onMoveAgentToSpace}
               cloudSignedIn={cloudSignedIn}
               onPromoteSpaceToCloud={onPromoteSpaceToCloud}
               cloudTeamMembers={cloudTeamMembers}
+              onOpenThread={(record) => {
+                const owner = agentByTerminalId.get(record.id);
+                if (owner) setSelectedAgentId(owner.id);
+                onSelectThread(record);
+                setAgentWorkspaceOpen(false);
+                setBotChatOpen(true);
+              }}
+              onStartAgentThread={
+                onStartAgentThread ? handleStartAgentSession : undefined
+              }
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
                 const matched = collectAgentThreads(agent, sortedThreads)[0];
