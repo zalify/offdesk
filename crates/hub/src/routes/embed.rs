@@ -253,6 +253,32 @@ pub fn compute_member_root(tenant_id: &str, external_user_id: &str) -> String {
     format!("{shared_root}/{slug}/{safe_uid}")
 }
 
+/// Sanitize a customer id into a single safe directory name under `outputs/`.
+pub fn sanitize_customer_dir(customer_id: &str) -> String {
+    let mut out = String::new();
+    for ch in customer_id.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let cleaned = out.trim_matches('.').to_string();
+    let truncated: String = cleaned.chars().take(96).collect();
+    if truncated.is_empty() || truncated == "." || truncated == ".." {
+        "customer".to_string()
+    } else {
+        truncated
+    }
+}
+
+/// Host directory storing generated outputs for one `(salesperson, customer)` pair:
+/// `<member_root>/outputs/<safe_customer_id>`.
+pub fn compute_customer_outputs_dir(member_root: &str, customer_id: &str) -> String {
+    let safe_cid = sanitize_customer_dir(customer_id);
+    format!("{member_root}/outputs/{safe_cid}")
+}
+
 pub fn embed_readonly_dirs() -> Vec<String> {
     if let Ok(raw) = std::env::var("OFFDESK_EMBED_READONLY_DIRS") {
         let dirs: Vec<String> = raw
@@ -400,8 +426,9 @@ async fn list_outputs_best_effort(
     state: &AppState,
     machine_id: &str,
     member_root: &str,
+    customer_id: &str,
 ) -> Vec<EmbedOutputFile> {
-    let outputs_dir = format!("{member_root}/outputs");
+    let outputs_dir = compute_customer_outputs_dir(member_root, customer_id);
     match state
         .manager
         .list_directory(machine_id, &outputs_dir, false)
@@ -637,7 +664,7 @@ fn build_embed_system_prompt(
          You are operating inside an isolated per-salesperson sandbox (also see `{rules_ref}` mounted read-only in this sandbox).\n\
          1. Read-only CRM access: Use `kitik` CLI with the member's isolated `KITIK_CONFIG_DIR`. NEVER send external messages (`communication.send`), issue official invoices (`invoice.issue`), merge customers, or mutate CRM records on the salesperson's behalf.\n\
          2. Draft hygiene gate: Before presenting an English customer reply draft, validate it with `jiashun check` when available, then present clean copyable English plus a Chinese translation.\n\
-         3. Visual outputs: Write generated images, comparison boards, and quote sheets into `./outputs/` so the salesperson can preview and download them directly in chat.\n\
+         3. Visual outputs: Write generated images, comparison boards, and quote sheets into `$JIASHUN_OUTPUTS_DIR` (i.e. `./outputs/`, physically isolated on the host per customer at `outputs/<customer_id>/`) so only this customer's session can preview and download them.\n\
          4. Knowledge gaps: Record missing rules/processes via `jiashun gap add` (stored in `$JIASHUN_GAPS_DIR`) instead of editing shared files.\n\
          5. Controlled read-only consultation: When you need to verify finance/production status with a whitelisted same-Space teammate (e.g. `@bot-81b4`), use `offdesk-embed-tool consult --to <handle> \"<question>\"` (list allowed targets with `offdesk-embed-tool consult-targets`). Never attempt to contact denylisted outbound Bots.\n\
          6. Customer long-term memory: Use `offdesk-embed-tool memory search \"<query>\"`, `offdesk-embed-tool memory list`, `offdesk-embed-tool memory add --topic <topic> \"<fact>\"`, and `offdesk-embed-tool memory forget <id>` to read/write facts strictly scoped to the current customer (`customer:<id>`).\n\
@@ -865,8 +892,13 @@ async fn resolve_session(
         (embed_row, agent_status, events, last_seq)
     };
 
-    let outputs =
-        list_outputs_best_effort(&state, &embed_row.machine_id, &embed_row.member_root).await;
+    let outputs = list_outputs_best_effort(
+        &state,
+        &embed_row.machine_id,
+        &embed_row.member_root,
+        &embed_row.customer_id,
+    )
+    .await;
 
     Ok(Json(ResolveSessionResponse {
         session_id: embed_row.id,
@@ -1211,6 +1243,10 @@ async fn send_turn(
         let mut env_vars = HashMap::new();
         env_vars.insert("KITIK_CONFIG_DIR".to_string(), kitik_config_dir.clone());
         env_vars.insert("JIASHUN_GAPS_DIR".to_string(), jiashun_gaps_dir.clone());
+        env_vars.insert(
+            "JIASHUN_OUTPUTS_DIR".to_string(),
+            format!("{}/outputs", embed_row.member_root),
+        );
         env_vars.insert("OFFDESK_SANDBOX_TOKEN".to_string(), sandbox_token);
         env_vars.insert(
             "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
@@ -1531,8 +1567,13 @@ async fn list_outputs(
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         load_owned_embed_session(&conn, &session_id, &auth_user, embed)?
     };
-    let files =
-        list_outputs_best_effort(&state, &embed_row.machine_id, &embed_row.member_root).await;
+    let files = list_outputs_best_effort(
+        &state,
+        &embed_row.machine_id,
+        &embed_row.member_root,
+        &embed_row.customer_id,
+    )
+    .await;
     Ok(Json(EmbedOutputsListResponse { files }))
 }
 
@@ -1631,7 +1672,9 @@ async fn download_output(
         load_owned_embed_session(&conn, &session_id, &auth_user, embed)?
     };
     let clean_rel = validate_output_filename(&filename)?;
-    let full_path = format!("{}/outputs/{clean_rel}", embed_row.member_root);
+    let outputs_dir =
+        compute_customer_outputs_dir(&embed_row.member_root, &embed_row.customer_id);
+    let full_path = format!("{outputs_dir}/{clean_rel}");
     let bytes = read_binary_from_machine(&state, &embed_row.machine_id, &full_path).await?;
     let mime = detect_mime(&clean_rel);
     let basename = safe_disposition_basename(&clean_rel);
@@ -3429,7 +3472,7 @@ mod tests {
                     request_id, path, ..
                 } => {
                     assert!(
-                        path.ends_with("/jiashun/mary/outputs/quote-sheet.png"),
+                        path.ends_with("/jiashun/mary/outputs/cust-img/quote-sheet.png"),
                         "unexpected path: {path}"
                     );
                     state_for_node
@@ -4441,5 +4484,122 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK, "{forgotten}");
         assert!(forgotten["memory"]["forgotten_at"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn outputs_are_isolated_per_customer_for_same_salesperson() {
+        let (state, _bot_id) = make_state_with_bot();
+        let mut cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        let mary = mint_and_redeem(
+            &state,
+            &api_token,
+            "prod-jiashun",
+            "mary",
+            "Mary",
+            "bot-6867",
+        )
+        .await;
+        let mary_jwt = mary["token"].as_str().unwrap();
+
+        let (st_a, res_a) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-alpha" })),
+        )
+        .await;
+        assert_eq!(st_a, StatusCode::OK);
+        let sid_a = res_a["sessionId"].as_str().unwrap().to_string();
+
+        let (st_b, res_b) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-beta" })),
+        )
+        .await;
+        assert_eq!(st_b, StatusCode::OK);
+        let sid_b = res_b["sessionId"].as_str().unwrap().to_string();
+
+        while cmd_rx.try_recv().is_ok() {}
+
+        // Listing outputs for Customer A and Customer B hits distinct customer subdirectories.
+        let state_for_node = state.clone();
+        let node_task = tokio::spawn(async move {
+            let mut seen_paths = Vec::new();
+            for _ in 0..2 {
+                let cmd = cmd_rx.recv().await.expect("FsListDir command");
+                match cmd {
+                    HubToMachine::FsListDir {
+                        request_id, path, ..
+                    } => {
+                        let entries = if path.ends_with("/jiashun/mary/outputs/cust-alpha") {
+                            vec![offdesk_protocol::DirEntry {
+                                name: "alpha-quote.png".to_string(),
+                                path: format!("{path}/alpha-quote.png"),
+                                is_dir: false,
+                                size: Some(128),
+                                modified_ms: Some(1000),
+                                git_status: None,
+                            }]
+                        } else if path.ends_with("/jiashun/mary/outputs/cust-beta") {
+                            vec![offdesk_protocol::DirEntry {
+                                name: "beta-board.png".to_string(),
+                                path: format!("{path}/beta-board.png"),
+                                is_dir: false,
+                                size: Some(256),
+                                modified_ms: Some(2000),
+                                git_status: None,
+                            }]
+                        } else {
+                            panic!("unexpected outputs list path: {path}");
+                        };
+                        seen_paths.push(path);
+                        state_for_node
+                            .manager
+                            .handle_machine_message(
+                                "machine-1",
+                                MachineToHub::FsListResult {
+                                    request_id,
+                                    entries,
+                                },
+                            )
+                            .await;
+                    }
+                    other => panic!("expected FsList, got {other:?}"),
+                }
+            }
+            seen_paths
+        });
+
+        let (st_la, list_a) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid_a}/outputs"),
+            Some(mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_la, StatusCode::OK);
+        let (st_lb, list_b) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid_b}/outputs"),
+            Some(mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_lb, StatusCode::OK);
+
+        let seen = node_task.await.unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(list_a["files"].as_array().unwrap().len(), 1);
+        assert_eq!(list_a["files"][0]["name"], "alpha-quote.png");
+        assert_eq!(list_b["files"].as_array().unwrap().len(), 1);
+        assert_eq!(list_b["files"][0]["name"], "beta-board.png");
     }
 }

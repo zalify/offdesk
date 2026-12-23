@@ -641,7 +641,12 @@ impl HeadlessActor {
         for (name, secret) in &self.env_vars {
             if matches!(
                 name.as_str(),
-                "OFFDESK_SANDBOX_API_URL" | "OFFDESK_SANDBOX_CUSTOMER_ID"
+                "OFFDESK_SANDBOX_API_URL"
+                    | "OFFDESK_SANDBOX_CUSTOMER_ID"
+                    | "JIASHUN_OUTPUTS_DIR"
+                    | "JIASHUN_GAPS_DIR"
+                    | "JIASHUN_SHARED_DIR"
+                    | "KITIK_CONFIG_DIR"
             ) {
                 continue;
             }

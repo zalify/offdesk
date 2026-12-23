@@ -260,6 +260,25 @@ pub fn find_bwrap_binary() -> Result<PathBuf, String> {
     Err("bubblewrap (`bwrap`) binary not found in PATH or /usr/bin/bwrap".to_string())
 }
 
+/// Sanitize a customer id into a single safe directory name under `outputs/`.
+pub fn sanitize_customer_dir(customer_id: &str) -> String {
+    let mut out = String::new();
+    for ch in customer_id.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let cleaned = out.trim_matches('.').to_string();
+    let truncated: String = cleaned.chars().take(96).collect();
+    if truncated.is_empty() || truncated == "." || truncated == ".." {
+        "customer".to_string()
+    } else {
+        truncated
+    }
+}
+
 /// Construct a `tokio::process::Command` executing `binary` with `agy_args`
 /// inside a Linux bubblewrap (`bwrap`) mount/PID namespace sandbox.
 ///
@@ -301,6 +320,30 @@ pub fn build_bwrap_command(
     cmd.arg("--bind")
         .arg(&prepared.member_root)
         .arg(&prepared.member_root);
+
+    // Physical per-customer outputs isolation: when `OFFDESK_SANDBOX_CUSTOMER_ID` is set,
+    // bind-mount `<member_root>/outputs/<safe_customer_id>` directly onto `<member_root>/outputs`
+    // inside the sandbox. Existing skills writing `./outputs/...` or `$JIASHUN_OUTPUTS_DIR/...`
+    // automatically land in the active customer's host subdir, while other customers' outputs
+    // are physically unreachable (`ENOENT`) inside this sandbox.
+    let sandbox_outputs_dir = prepared.member_root.join("outputs");
+    if let Some(raw_cid) = extra_env
+        .get("OFFDESK_SANDBOX_CUSTOMER_ID")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let host_customer_outputs = sandbox_outputs_dir.join(sanitize_customer_dir(raw_cid));
+        std::fs::create_dir_all(&host_customer_outputs).map_err(|e| {
+            format!(
+                "failed to create customer outputs dir {}: {e}",
+                host_customer_outputs.display()
+            )
+        })?;
+        cmd.arg("--bind")
+            .arg(&host_customer_outputs)
+            .arg(&sandbox_outputs_dir);
+    }
 
     // Lock `<agy_home>/bin` read-only at its member_root path as well so the sandbox
     // cannot tamper with `offdesk-embed-tool` through the writable member_root bind.
@@ -423,7 +466,10 @@ pub fn build_bwrap_command(
         .arg(&prepared.kitik_config_dir)
         .arg("--setenv")
         .arg("JIASHUN_GAPS_DIR")
-        .arg(&prepared.jiashun_gaps_dir);
+        .arg(&prepared.jiashun_gaps_dir)
+        .arg("--setenv")
+        .arg("JIASHUN_OUTPUTS_DIR")
+        .arg(&sandbox_outputs_dir);
 
     if let Some(shared_dir) = detected_jiashun_shared_dir {
         if !extra_env.contains_key("JIASHUN_SHARED_DIR") {
@@ -442,7 +488,7 @@ pub fn build_bwrap_command(
         if is_blocked_sandbox_env(key)
             || matches!(
                 key.as_str(),
-                "HOME" | "PATH" | "KITIK_CONFIG_DIR" | "JIASHUN_GAPS_DIR"
+                "HOME" | "PATH" | "KITIK_CONFIG_DIR" | "JIASHUN_GAPS_DIR" | "JIASHUN_OUTPUTS_DIR"
             )
         {
             continue;
@@ -1355,11 +1401,15 @@ echo "EMBED_TOOL_BWRAP_OK"
         );
         assert!(stdout.contains("EMBED_TOOL_BWRAP_OK"), "stdout={stdout}");
 
-        // Verify EROFS on both paths
-        let ro_err_1 =
-            std::fs::read_to_string(prepared.member_root.join("outputs/tool_ro_1.err")).unwrap();
-        let ro_err_2 =
-            std::fs::read_to_string(prepared.member_root.join("outputs/tool_ro_2.err")).unwrap();
+        // Verify EROFS on both paths (outputs are isolated under outputs/cust-888/)
+        let ro_err_1 = std::fs::read_to_string(
+            prepared.member_root.join("outputs/cust-888/tool_ro_1.err"),
+        )
+        .unwrap();
+        let ro_err_2 = std::fs::read_to_string(
+            prepared.member_root.join("outputs/cust-888/tool_ro_2.err"),
+        )
+        .unwrap();
         assert!(
             ro_err_1.contains("Read-only file system"),
             "expected EROFS on PATH tool, got: {ro_err_1}"
@@ -1371,7 +1421,7 @@ echo "EMBED_TOOL_BWRAP_OK"
 
         // Verify 403 error JSON on stderr
         let err_403: serde_json::Value = serde_json::from_str(
-            std::fs::read_to_string(prepared.member_root.join("outputs/out8.stderr"))
+            std::fs::read_to_string(prepared.member_root.join("outputs/cust-888/out8.stderr"))
                 .unwrap()
                 .trim(),
         )
@@ -1534,13 +1584,15 @@ echo "DENY_OK"
         assert!(String::from_utf8_lossy(&deny_out.stdout).contains("DENY_OK"));
 
         let deny_search_err: serde_json::Value = serde_json::from_str(
-            std::fs::read_to_string(prepared.member_root.join("outputs/deny_search.err"))
-                .unwrap()
-                .trim(),
+            std::fs::read_to_string(
+                prepared.member_root.join("outputs/cust-999/deny_search.err"),
+            )
+            .unwrap()
+            .trim(),
         )
         .unwrap();
         let deny_add_err: serde_json::Value = serde_json::from_str(
-            std::fs::read_to_string(prepared.member_root.join("outputs/deny_add.err"))
+            std::fs::read_to_string(prepared.member_root.join("outputs/cust-999/deny_add.err"))
                 .unwrap()
                 .trim(),
         )
@@ -1613,6 +1665,108 @@ echo "ALLOW_OK"
                 r#"filter={"id":"cust-999"}"#,
                 "--json"
             ]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn bwrap_isolates_outputs_per_customer_for_same_salesperson() {
+        if find_bwrap_binary().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-bwrap-cust-outputs-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let fake_home = root.join("home");
+        let member_root = fake_home.join("Offdesk/shared/jiashun/mary");
+        std::fs::create_dir_all(&fake_home).unwrap();
+
+        let cfg = HeadlessSandboxConfig {
+            member_root: member_root.to_string_lossy().into_owned(),
+            readonly_dirs: vec![],
+            kitik_config_dir: None,
+            jiashun_gaps_dir: None,
+            use_bwrap: true,
+        };
+        let prepared = prepare_member_sandbox(&cfg, &fake_home).unwrap();
+
+        // Turn 1: Mary chatting about Customer A writes ./outputs/quote.png and checks $JIASHUN_OUTPUTS_DIR
+        let mut env_a = HashMap::new();
+        env_a.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-alpha".to_string(),
+        );
+        let script_a = vec![
+            "-c".to_string(),
+            r#"set -e
+printf 'ALPHA_QUOTE' > ./outputs/quote.png
+printf 'ALPHA_ENV' > "$JIASHUN_OUTPUTS_DIR/env.txt"
+echo "A_OK""#
+                .to_string(),
+        ];
+        let out_a = build_bwrap_command(&prepared, "/bin/sh", &script_a, &env_a)
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out_a.status.success(),
+            "cust-alpha bwrap failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out_a.stdout),
+            String::from_utf8_lossy(&out_a.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(prepared.member_root.join("outputs/cust-alpha/quote.png"))
+                .unwrap(),
+            "ALPHA_QUOTE"
+        );
+        assert_eq!(
+            std::fs::read_to_string(prepared.member_root.join("outputs/cust-alpha/env.txt"))
+                .unwrap(),
+            "ALPHA_ENV"
+        );
+
+        // Turn 2: Same salesperson Mary switches to Customer B -> MUST NOT see Customer A's outputs
+        // and writing ./outputs/quote.png MUST land in outputs/cust-beta/quote.png without clobbering A!
+        let mut env_b = HashMap::new();
+        env_b.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            "cust-beta".to_string(),
+        );
+        let script_b = vec![
+            "-c".to_string(),
+            r#"set -e
+if [ -e ./outputs/quote.png ]; then echo "LEAKED_ALPHA_QUOTE"; exit 1; fi
+if [ -e ./outputs/cust-alpha ]; then echo "LEAKED_ALPHA_DIR"; exit 1; fi
+printf 'BETA_QUOTE' > ./outputs/quote.png
+echo "B_OK""#
+                .to_string(),
+        ];
+        let out_b = build_bwrap_command(&prepared, "/bin/sh", &script_b, &env_b)
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out_b.status.success(),
+            "cust-beta bwrap failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out_b.stdout),
+            String::from_utf8_lossy(&out_b.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out_b.stdout).contains("B_OK"));
+
+        // Verify both host customer directories remain intact and completely separated!
+        assert_eq!(
+            std::fs::read_to_string(prepared.member_root.join("outputs/cust-alpha/quote.png"))
+                .unwrap(),
+            "ALPHA_QUOTE"
+        );
+        assert_eq!(
+            std::fs::read_to_string(prepared.member_root.join("outputs/cust-beta/quote.png"))
+                .unwrap(),
+            "BETA_QUOTE"
         );
 
         let _ = std::fs::remove_dir_all(&root);
