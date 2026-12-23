@@ -112,20 +112,23 @@ describe("PrecisionLiveChatHeader icon buttons (OFF-221)", () => {
     expect(SRC).toContain('data-testid="precision-header-handoff-item"');
   });
 
-  it("has one button for the side panel, which holds the profile", () => {
+  it("has one button for the right workspace panel (Artifacts, Files, Tasks, Profile)", () => {
     const panelButtons = (props: Partial<PrecisionLiveChatHeaderProps>) =>
       buttons(renderHeader(props))
         .map(({ attrs }) => /data-testid="([^"]+)"/.exec(attrs)?.[1])
         .filter((id) => id === "precision-header-terminal-btn" || id === "precision-stage-expand");
     expect(renderHeader()).not.toContain('data-testid="precision-agent-dossier-btn"');
-    expect(renderHeader()).toContain("打开侧边面板：档案与记忆、终端");
-    // Foldable, no agent: the panel is only the terminal, which has its own button
-    expect(panelButtons({ activeAgent: null })).toEqual(["precision-header-terminal-btn"]);
-    // Desktop switches the main view, so the panel still puts the terminal beside the chat
+    expect(renderHeader()).toContain("打开工作台：产物、文件、任务、档案");
+    // Foldable without mainView keeps terminal shortcut + workspace drawer button
+    expect(panelButtons({ activeAgent: null })).toEqual([
+      "precision-header-terminal-btn",
+      "precision-stage-expand",
+    ]);
+    // Desktop switches Chat/Terminal in the left header, and opens the workspace panel on the right
     expect(
       panelButtons({ activeAgent: null, mainView: "chat", onSelectMainView: () => {} }),
     ).toEqual(["precision-stage-expand"]);
-    // A new chat has no terminal button
+    // A new chat has no terminal button, only the workspace expand button
     expect(panelButtons({ activeAgent: null, activeThread: null })).toEqual([
       "precision-stage-expand",
     ]);

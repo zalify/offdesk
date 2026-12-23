@@ -150,9 +150,6 @@ export function PrecisionLiveChatHeader({
       cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
   );
 
-  // The side panel holds Profile and Terminal. With no agent it's only the terminal, so
-  // next to the open-terminal button it would be the same button twice.
-  const panelIsTerminalOnly = !activeAgent && Boolean(activeThread) && !mainView;
   const canHandoff = !activeAgent && Boolean(onHandoffThread);
   const hasSharedMenuItems = Boolean(
     activeThread &&
@@ -401,16 +398,6 @@ export function PrecisionLiveChatHeader({
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
                 <SegmentedControlItem
-                  aria-pressed={mainView === "terminal"}
-                  aria-label={isZh ? "终端" : "Terminal"}
-                  title={isZh ? "主区域显示终端" : "Show the terminal"}
-                  onClick={() => onSelectMainView("terminal")}
-                  data-testid="precision-main-view-terminal"
-                  className="px-2"
-                >
-                  <Terminal size={14} strokeWidth={1.8} />
-                </SegmentedControlItem>
-                <SegmentedControlItem
                   aria-pressed={mainView === "chat"}
                   aria-label={isZh ? "对话" : "Chat"}
                   title={isZh ? "主区域显示对话" : "Show the chat"}
@@ -419,6 +406,16 @@ export function PrecisionLiveChatHeader({
                   className="px-2"
                 >
                   <MessageSquare size={14} strokeWidth={1.8} />
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  aria-pressed={mainView === "terminal"}
+                  aria-label={isZh ? "终端" : "Terminal"}
+                  title={isZh ? "主区域显示终端" : "Show the terminal"}
+                  onClick={() => onSelectMainView("terminal")}
+                  data-testid="precision-main-view-terminal"
+                  className="px-2"
+                >
+                  <Terminal size={14} strokeWidth={1.8} />
                 </SegmentedControlItem>
               </SegmentedControl>
             ) : activeThread ? (
@@ -496,21 +493,21 @@ export function PrecisionLiveChatHeader({
               </DropdownMenu>
             ) : null}
 
-            {!stageOpen && !panelIsTerminalOnly ? (
+            {!stageOpen ? (
               <IconButton
                 variant="outline"
                 size="icon-sm"
                 data-testid="precision-stage-expand"
                 onClick={onToggleStage}
-                aria-label={isZh ? "打开侧边面板" : "Open side panel"}
+                aria-label={isZh ? "打开右侧工作台" : "Open workspace panel"}
                 title={
                   activeAgent
                     ? isZh
-                      ? "打开侧边面板：档案与记忆、终端"
-                      : "Open side panel: Profile, Terminal"
+                      ? "打开工作台：产物、文件、任务、档案"
+                      : "Open workspace: Artifacts, Files, Tasks, Profile"
                     : isZh
-                      ? "打开侧边面板：终端"
-                      : "Open side panel: Terminal"
+                      ? "打开工作台：产物、文件、任务"
+                      : "Open workspace: Artifacts, Files, Tasks"
                 }
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >

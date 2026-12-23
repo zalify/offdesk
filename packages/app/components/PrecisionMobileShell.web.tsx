@@ -712,7 +712,7 @@ export function PrecisionMobileShell({
   };
 
   const hasStageProfile = Boolean(activeAgent && renderAgentDossier);
-  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile);
+  const shownStageTab = effectiveStageTab(activeStageTab, hasStageProfile, false);
 
   const renderStageBody = () => {
     switch (shownStageTab) {
@@ -734,12 +734,13 @@ export function PrecisionMobileShell({
   };
 
   const stageTabLabels: Partial<Record<PrecisionStageTab, string>> = {
-    agent: isZh ? "档案" : "Profile",
-    task: isZh ? "任务" : "Task",
+    doc: isZh ? "产物" : "Artifacts",
     files: isZh ? "文件" : "Files",
+    task: isZh ? "任务" : "Tasks",
+    agent: isZh ? "档案" : "Profile",
     terminal: isZh ? "终端" : "Terminal",
   };
-  const stageTabs = visibleStageTabs(shownStageTab, hasStageProfile).map(
+  const stageTabs = visibleStageTabs(shownStageTab, hasStageProfile, false).map(
     (id) => ({ id, label: stageTabLabels[id] ?? id }),
   );
 
