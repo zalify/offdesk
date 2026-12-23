@@ -114,5 +114,18 @@ mod tests {
         );
         assert_eq!(agent_for_pane(Some("node"), Some(20), &processes), None);
         assert_eq!(agent_for_pane(Some("node"), None, &processes), None);
+
+        // Nested `claude -p` under `node -> codex` must not hijack the Codex badge
+        let nested = [
+            process(10, None, "zsh"),
+            process(11, Some(10), "node"),
+            process(12, Some(11), "codex"),
+            process(13, Some(12), "bash"),
+            process(14, Some(13), "claude"),
+        ];
+        assert_eq!(
+            agent_for_pane(Some("node"), Some(10), &nested),
+            Some(RunAgent::Codex)
+        );
     }
 }
