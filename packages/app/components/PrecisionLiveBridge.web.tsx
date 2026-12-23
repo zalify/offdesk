@@ -410,6 +410,8 @@ export function PrecisionLiveBridge({
     launchNewTerminal,
     startAgentSession,
     handoffThreadToAgent,
+    markAgentSeen,
+    markAllAgentsSeen,
   } = usePrecisionHubState({
     taskRefStore,
     seedIfEmpty,
@@ -1175,6 +1177,56 @@ export function PrecisionLiveBridge({
     );
     return bot?.shared_role === "member";
   }, [activeUnifiedSpace?.role, effectiveActiveThread?.id, hubBots]);
+
+  const activeNav = useOdkUiStore((s) => s.activeNav);
+  const activeViewedUnreadBotId = useMemo(() => {
+    if (activeNav !== "chat" && activeNav !== "bots") return null;
+    const tid = effectiveActiveThread?.id;
+    if (!tid) return null;
+    const bot = hubBots.find(
+      (b) =>
+        !b.archived_at &&
+        b.unread &&
+        (b.terminal_id === tid ||
+          b.sessions?.some((s) => s.terminal_id === tid)),
+    );
+    return bot?.id ?? null;
+  }, [activeNav, effectiveActiveThread?.id, hubBots]);
+
+  // Clear the active Agent's unread badge on the Hub once the user stays on it
+  // for 350ms while the tab/window is visible (avoids accidental clears while
+  // sweeping the cursor over sidebar rows).
+  useEffect(() => {
+    if (!activeViewedUnreadBotId) return;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        markAgentSeen(activeViewedUnreadBotId);
+      }, 350);
+    };
+    schedule();
+    const onResume = () => schedule();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onResume);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onResume);
+    }
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onResume);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onResume);
+      }
+    };
+  }, [activeViewedUnreadBotId, markAgentSeen]);
 
   useEffect(() => {
     const cloudListId = activeUnifiedSpace?.cloudListId;
@@ -3724,6 +3776,7 @@ export function PrecisionLiveBridge({
             : []
         }
         onSelectAgent={selectAgent}
+        onMarkAllAgentsRead={markAllAgentsSeen}
         onAdoptThread={(record) =>
           openAdoptThread(record, effectiveMentionSpaceId)
         }

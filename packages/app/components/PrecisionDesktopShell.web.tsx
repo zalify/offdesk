@@ -533,6 +533,8 @@ export interface PrecisionDesktopShellProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   /** Called when the user selects an AI Member to open its direct chat. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
+  /** Called when the user marks multiple unread AI Members as read at once. */
+  onMarkAllAgentsRead?: (agentIds: readonly string[]) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   /** 支线对话: branch a conversation into a side chat nested under it. */
@@ -669,6 +671,7 @@ export function PrecisionDesktopShell({
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
   onSelectAgent,
+  onMarkAllAgentsRead,
   onAdoptThread,
   onBranchThread,
   onUnnestThread,
@@ -1218,6 +1221,7 @@ export function PrecisionDesktopShell({
       controlledNav,
       controlledThreadId,
       onSelectAgent,
+  onMarkAllAgentsRead,
       onSelectNav,
       onSelectThread,
       renderAgentWorkspace,
@@ -1419,6 +1423,8 @@ export function PrecisionDesktopShell({
         onCreateSpace={onCreateSpace}
         onOpenSpaceMembers={onOpenSpaceMembers}
         agents={scopedAgents}
+        allAgents={agents}
+        onMarkAllAgentsRead={onMarkAllAgentsRead}
         hubLoading={hubLoading}
         selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
         isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}

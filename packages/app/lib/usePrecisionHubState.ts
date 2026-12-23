@@ -68,6 +68,7 @@ import {
   archiveTerminalBot,
   attachBotSession,
   listTerminalBots,
+  markBotSeen,
   patchTerminalBot,
   sendToBot,
   startAgentRun,
@@ -2383,6 +2384,46 @@ export function usePrecisionHubState({
     [isZh],
   );
 
+  const markAgentSeen = useCallback(
+    (botId: string) => {
+      if (!botId) return;
+      setHubBots((prev) => {
+        let changed = false;
+        const next = prev.map((b) => {
+          if (b.id === botId && b.unread) {
+            changed = true;
+            return { ...b, unread: false };
+          }
+          return b;
+        });
+        return changed ? next : prev;
+      });
+      void markBotSeen(botId).catch(() => {});
+    },
+    [setHubBots],
+  );
+
+  const markAllAgentsSeen = useCallback(
+    (botIds: readonly string[]) => {
+      const unique = Array.from(new Set(botIds.filter(Boolean)));
+      if (unique.length === 0) return;
+      const targetSet = new Set(unique);
+      setHubBots((prev) => {
+        let changed = false;
+        const next = prev.map((b) => {
+          if (targetSet.has(b.id) && b.unread) {
+            changed = true;
+            return { ...b, unread: false };
+          }
+          return b;
+        });
+        return changed ? next : prev;
+      });
+      void Promise.allSettled(unique.map((id) => markBotSeen(id)));
+    },
+    [setHubBots],
+  );
+
   return {
     hubSnapshot,
     hubHydrating,
@@ -2410,6 +2451,8 @@ export function usePrecisionHubState({
     launchNewTerminal,
     startAgentSession,
     handoffThreadToAgent,
+    markAgentSeen,
+    markAllAgentsSeen,
   };
 }
 

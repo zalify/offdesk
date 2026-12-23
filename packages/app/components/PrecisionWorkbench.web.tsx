@@ -173,6 +173,8 @@ export interface PrecisionWorkbenchProps {
   cloudTeamMembers?: readonly CloudTeamMember[];
   /** Called when the user selects an AI Member in the sidebar. */
   onSelectAgent?: (agent: PrecisionAgentMember) => void;
+  /** Called when the user marks multiple unread AI Members as read at once. */
+  onMarkAllAgentsRead?: (agentIds: readonly string[]) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
   /** 支线对话: branch a conversation into a side chat nested under it. */
@@ -391,6 +393,7 @@ export function PrecisionWorkbench({
   onDeleteSpace,
   cloudTeamMembers = [],
   onSelectAgent,
+  onMarkAllAgentsRead,
   onAdoptThread,
   onBranchThread,
   onUnnestThread,
@@ -1630,6 +1633,7 @@ export function PrecisionWorkbench({
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}
         cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
+        onMarkAllAgentsRead={onMarkAllAgentsRead}
         onAdoptThread={onAdoptThread}
         onBranchThread={onBranchThread}
         onUnnestThread={onUnnestThread}

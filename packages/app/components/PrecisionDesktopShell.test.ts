@@ -1248,4 +1248,83 @@ describe("resolveScopedActiveThread", () => {
       ),
     ).toEqual({ left: 1052, top: 8 });
   });
+
+  it("shows unread count pill, unread filter, mark-all-read button, and cross-Space rail unread badges", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    const unreadSiteAgent = {
+      ...alexAgent,
+      id: "agent-site-unread",
+      name: "营纯运营",
+      spaceId: "sp-site",
+      unread: true,
+    };
+    const unreadTradeAgent = {
+      ...alexAgent,
+      id: "agent-trade-unread",
+      terminalId: "term-trade",
+      name: "嘉顺外贸",
+      spaceId: "sp-trade",
+      unread: true,
+    };
+    const readSiteAgent = {
+      ...alexAgent,
+      id: "agent-site-read",
+      terminalId: "term-site-read",
+      name: "沃威运营",
+      spaceId: "sp-site",
+      unread: false,
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          activeSpaceId: "sp-site",
+          onSelectSpace: () => {},
+          onMarkAllAgentsRead: () => {},
+          agents: [unreadSiteAgent, readSiteAgent, unreadTradeAgent],
+          unifiedSpaces: [
+            {
+              id: "sp-site",
+              name: "建站运营",
+              kind: "local",
+              color: "#2563eb",
+              localSpaceId: "sp-site",
+              cloudListId: null,
+              cloudListKey: null,
+              orgId: null,
+              orgName: null,
+              orgSlug: null,
+              openTaskCount: 0,
+            },
+            {
+              id: "sp-trade",
+              name: "嘉顺贸易",
+              kind: "local",
+              color: "#16a34a",
+              localSpaceId: "sp-trade",
+              cloudListId: null,
+              cloudListKey: null,
+              orgId: null,
+              orgName: null,
+              orgSlug: null,
+              openTaskCount: 0,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-nav-bots-unread-count"');
+    expect(html).toContain('data-testid="precision-agents-unread-filter"');
+    expect(html).toContain('data-testid="precision-agents-mark-all-read"');
+    expect(html).toContain('data-testid="precision-agent-unread-agent-site-unread"');
+    expect(html).not.toContain('data-testid="precision-agent-unread-agent-site-read"');
+    // Cross-Space unread badges on the far-left Space rail
+    expect(html).toContain('data-testid="precision-space-rail-unread-all"');
+    expect(html).toContain('data-testid="precision-space-rail-unread-sp-site"');
+    expect(html).toContain('data-testid="precision-space-rail-unread-sp-trade"');
+  });
 });
