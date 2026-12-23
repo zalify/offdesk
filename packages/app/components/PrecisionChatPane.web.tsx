@@ -2541,7 +2541,7 @@ export function PrecisionChatPane({
             <div className="flex shrink-0 items-center gap-1">
               <IconButton
                 variant="ghost"
-                size="icon-xs"
+                size="icon-sm"
                 aria-label={
                   openArtifactExpanded
                     ? isZh
@@ -2553,11 +2553,11 @@ export function PrecisionChatPane({
                 }
                 onClick={() => setOpenArtifactExpanded((v) => !v)}
               >
-                {openArtifactExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                {openArtifactExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </IconButton>
               <IconButton
                 variant="ghost"
-                size="icon-xs"
+                size="icon-sm"
                 aria-label={isZh ? "关闭数据表" : "Close table"}
                 onClick={() => {
                   setActiveDatabaseStageId(null);

@@ -9,6 +9,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Palette,
   PenTool,
   Presentation,
@@ -39,6 +40,10 @@ import {
   Button,
   IconButton,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
   Popover,
   PopoverPopup,
   PopoverTrigger,
@@ -365,6 +370,30 @@ export function OpenArtifactStage({
             </Popover>
           ) : null}
 
+          {onArtifactDeleted && session ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <IconButton
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={isZh ? "更多操作" : "More actions"}
+                    title={isZh ? "更多操作" : "More actions"}
+                    data-testid="open-artifact-stage-more"
+                  />
+                }
+              >
+                <MoreHorizontal size={15} />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuItem variant="destructive" onClick={() => void handleDelete()}>
+                  <Trash2 size={14} />
+                  <span>{isZh ? "删除产物" : "Delete artifact"}</span>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
+
           {onToggleExpanded ? (
             <IconButton
               variant="ghost"
@@ -381,18 +410,6 @@ export function OpenArtifactStage({
               }
             >
               {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </IconButton>
-          ) : null}
-
-          {onArtifactDeleted && session ? (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => void handleDelete()}
-              aria-label={isZh ? "删除" : "Delete"}
-              className="text-foreground-muted hover:text-destructive"
-            >
-              <Trash2 size={14} />
             </IconButton>
           ) : null}
 

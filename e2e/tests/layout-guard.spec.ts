@@ -1139,11 +1139,30 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       // 全屏 takes the app's top bar and dock too, and gives them back
       const dock = page.locator('[data-testid="precision-mobile-dock"]');
-      await stage.getByRole("button", { name: /^(加宽预览|Expand)$/ }).click();
+      const more = page.locator('[data-testid="draft-artifact-stage-more"]');
+      const expandItem = page.locator('[data-testid="draft-artifact-stage-expand-item"]');
+      // The header keeps one row: the title, 预览 / 编辑 / 源码, ⋯ and close
+      const titleBox = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
+      expect(titleBox.width).toBeGreaterThan(100);
+      await more.click();
+      await expect(expandItem).toBeVisible();
+      await page.waitForTimeout(300);
+      findings.push(...(await auditLayout(page, `phone-${width}/artifact-menu`)));
+      await shot("artifact-menu");
+      await page.locator('[data-testid="draft-history-button"]').click();
+      const historySheet = page.locator('[data-testid="draft-history-panel"]');
+      await expect(historySheet).toBeVisible();
+      await page.waitForTimeout(400);
+      await expect(historySheet).toBeVisible();
+      await historySheet.getByRole("button", { name: "done" }).click();
+      await expect(historySheet).toHaveCount(0);
+      await more.click();
+      await expandItem.click();
       await expect(dock).toHaveCount(0);
       expect((await stage.boundingBox())!.height).toBeGreaterThan(780);
       await shot("artifact-doc-full");
-      await stage.getByRole("button", { name: /^(还原宽度|Restore width)$/ }).click();
+      await more.click();
+      await expandItem.click();
       await expect(dock).toBeVisible();
       await page.locator('[data-testid="draft-artifact-stage-close"]').click();
       await expect(stage).toHaveCount(0);
@@ -1158,12 +1177,107 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await shot("artifact-canvas");
 
       // Same in 产出: straight to the canvas, no 预览 / 编辑
+      await more.click();
       await page.locator('[data-testid="draft-artifact-stage-open-full"]').click();
       await expect(page.locator('[data-testid="live-canvas-stage"]').first()).toBeVisible();
       await expect(page.getByRole("button", { name: /^(编辑|Edit)$/ })).toHaveCount(0);
       await page.waitForTimeout(400);
       findings.push(...(await auditLayout(page, `phone-${width}/docs-canvas`)));
       await shot("docs-canvas");
+
+      await context.close();
+      expect(findings).toEqual([]);
+    });
+  }
+
+  for (const { name, width, height, touch } of [
+    { name: "foldable", width: 1000, height: 900, touch: true },
+    { name: "laptop", width: 1100, height: 760, touch: false },
+    { name: "desktop", width: 1440, height: 900, touch: false },
+  ]) {
+    test(`Artifact preview beside the chat keeps a one-row header on ${name} (${width}px)`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        viewport: { width, height },
+        hasTouch: touch,
+        isMobile: touch,
+      });
+      const page = await context.newPage();
+      const nowSec = Math.floor(Date.now() / 1000);
+      await setupApiMocks(page, [
+        {
+          id: "27cacdca-html",
+          title: "极力飞商务中心：放在套餐后面还是搜索前面，两种位置对比",
+          content:
+            "<!DOCTYPE html><html><head><title>线稿</title></head><body style='margin:0'><h1>线稿</h1></body></html>",
+          status: "active",
+          user_id: "u1",
+          project_group: "ODK",
+          source_terminal_id: "term-11",
+          pinned: false,
+          archived: false,
+          tags: [],
+          created_at: nowSec - 100,
+          updated_at: nowSec - 50,
+        },
+      ]);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.waitForTimeout(800);
+      const shot = async (label: string) => {
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({
+            path: path.join(process.env.LAYOUT_SHOTS, `artifact-${name}-${label}.png`),
+          });
+        }
+      };
+
+      const stage = page.locator('[data-testid="draft-artifact-stage"]');
+      // With room beside the chat the page can open on its own; otherwise open it from the list
+      if (!(await stage.isVisible())) {
+        const rail = page.locator('[data-testid="precision-chat-steps-rail"]');
+        const bar = page.locator('[data-testid="precision-chat-steps-bar"]');
+        const list = (await rail.isVisible()) ? rail : bar;
+        if ((await list.getByRole("button").count()) < 2) await list.getByRole("button").first().click();
+        await list.getByRole("button").filter({ hasText: "极力飞商务中心" }).last().click();
+      }
+      await expect(stage).toBeVisible();
+      await page.waitForTimeout(400);
+
+      const findings: LayoutFinding[] = [];
+      findings.push(...(await auditLayout(page, `${name}/artifact-stage`)));
+      await shot("stage");
+      const header = (await stage.locator('[data-testid="draft-artifact-stage-header"]').boundingBox())!;
+      expect(header.height).toBeLessThanOrEqual(50);
+      const title = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
+      expect(title.width).toBeGreaterThan(100);
+      for (const id of ["comments-btn", "more", "expand", "close"]) {
+        const b = (await stage.locator(`[data-testid="draft-artifact-stage-${id}"]`).boundingBox())!;
+        expect(b.x + b.width).toBeLessThanOrEqual(width);
+      }
+
+      const more = stage.locator('[data-testid="draft-artifact-stage-more"]');
+      await more.click();
+      await expect(page.locator('[data-testid="draft-artifact-stage-delete"]')).toBeVisible();
+      await page.waitForTimeout(300);
+      findings.push(...(await auditLayout(page, `${name}/artifact-menu`)));
+      await shot("menu");
+
+      // History and share open from the menu and stay open after it closes
+      for (const panel of ["history", "share"]) {
+        if (panel === "share") await more.click();
+        await page.locator(`[data-testid="draft-${panel}-button"]`).click();
+        const popover = page.locator(`[data-testid="draft-${panel}-panel"]`);
+        await expect(popover).toBeVisible();
+        await page.waitForTimeout(500);
+        await expect(popover).toBeVisible();
+        const box = (await popover.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        await shot(panel);
+        await page.keyboard.press("Escape");
+        await expect(popover).toHaveCount(0);
+      }
 
       await context.close();
       expect(findings).toEqual([]);
