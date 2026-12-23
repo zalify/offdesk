@@ -18,7 +18,7 @@ import {
   MenuTrigger,
 } from "@/components/odk-ui";
 
-export type ArtifactExportMenuProps = (
+export type ArtifactExportSource = (
   | {
       kind: "doc";
       title: string;
@@ -33,6 +33,9 @@ export type ArtifactExportMenuProps = (
     }
 ) & {
   isZh: boolean;
+};
+
+export type ArtifactExportMenuProps = ArtifactExportSource & {
   size?: "icon-xs" | "icon-sm";
   className?: string;
   testId?: string;
@@ -40,11 +43,14 @@ export type ArtifactExportMenuProps = (
   stopPropagation?: boolean;
 };
 
-export function ArtifactExportMenu(props: ArtifactExportMenuProps) {
-  const { isZh, size = "icon-xs", className, testId, stopPropagation = false } = props;
+type ExportFormat = "pdf" | "word" | "raw";
+
+/** Lives above the menu, so an export keeps running after the menu closes. */
+export function useArtifactExport(props: ArtifactExportSource) {
+  const { isZh } = props;
   const [busy, setBusy] = useState(false);
 
-  const runExport = async (format: "pdf" | "word" | "raw") => {
+  const runExport = async (format: ExportFormat) => {
     if (busy) return;
     setBusy(true);
     try {
@@ -99,6 +105,67 @@ export function ArtifactExportMenu(props: ArtifactExportMenuProps) {
     }
   };
 
+  return { busy, runExport };
+}
+
+/** The PDF / Word / Markdown (or CSV) items, for any menu that offers an export. */
+export function ArtifactExportMenuItems({
+  kind,
+  isZh,
+  busy,
+  runExport,
+}: {
+  kind: ArtifactExportSource["kind"];
+  isZh: boolean;
+  busy: boolean;
+  runExport: (format: ExportFormat) => Promise<void>;
+}) {
+  return (
+    <>
+      <MenuItem
+        data-testid="artifact-export-pdf"
+        disabled={busy}
+        onClick={() => void runExport("pdf")}
+      >
+        <Printer size={14} />
+        <span>{isZh ? "导出 PDF" : "Export PDF"}</span>
+      </MenuItem>
+      <MenuItem
+        data-testid="artifact-export-word"
+        disabled={busy}
+        onClick={() => void runExport("word")}
+      >
+        <FileText size={14} />
+        <span>{isZh ? "导出 Word (.docx)" : "Export Word (.docx)"}</span>
+      </MenuItem>
+      <MenuItem
+        data-testid={kind === "doc" ? "artifact-export-md" : "artifact-export-csv"}
+        disabled={busy}
+        onClick={() => void runExport("raw")}
+      >
+        {kind === "doc" ? (
+          <Download size={14} />
+        ) : (
+          <FileSpreadsheet size={14} />
+        )}
+        <span>
+          {kind === "doc"
+            ? isZh
+              ? "导出 Markdown (.md)"
+              : "Export Markdown (.md)"
+            : isZh
+              ? "导出表格 (.csv)"
+              : "Export CSV (.csv)"}
+        </span>
+      </MenuItem>
+    </>
+  );
+}
+
+export function ArtifactExportMenu(props: ArtifactExportMenuProps) {
+  const { isZh, size = "icon-xs", className, testId, stopPropagation = false } = props;
+  const { busy, runExport } = useArtifactExport(props);
+
   const stop = (e: React.MouseEvent) => {
     if (stopPropagation) e.stopPropagation();
   };
@@ -122,39 +189,7 @@ export function ArtifactExportMenu(props: ArtifactExportMenuProps) {
         }
       />
       <MenuPopup align="end" className="min-w-[168px]" onClick={stop}>
-        <MenuItem
-          data-testid="artifact-export-pdf"
-          onClick={() => void runExport("pdf")}
-        >
-          <Printer size={13} className="text-brand" />
-          <span>{isZh ? "导出 PDF" : "Export PDF"}</span>
-        </MenuItem>
-        <MenuItem
-          data-testid="artifact-export-word"
-          onClick={() => void runExport("word")}
-        >
-          <FileText size={13} className="text-brand" />
-          <span>{isZh ? "导出 Word (.docx)" : "Export Word (.docx)"}</span>
-        </MenuItem>
-        <MenuItem
-          data-testid={props.kind === "doc" ? "artifact-export-md" : "artifact-export-csv"}
-          onClick={() => void runExport("raw")}
-        >
-          {props.kind === "doc" ? (
-            <Download size={13} className="text-foreground-muted" />
-          ) : (
-            <FileSpreadsheet size={13} className="text-foreground-muted" />
-          )}
-          <span>
-            {props.kind === "doc"
-              ? isZh
-                ? "导出 Markdown (.md)"
-                : "Export Markdown (.md)"
-              : isZh
-                ? "导出表格 (.csv)"
-                : "Export CSV (.csv)"}
-          </span>
-        </MenuItem>
+        <ArtifactExportMenuItems kind={props.kind} isZh={isZh} busy={busy} runExport={runExport} />
       </MenuPopup>
     </Menu>
   );

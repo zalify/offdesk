@@ -13,30 +13,18 @@ import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { MONO, Popover, Sheet } from "./ui.web";
 
-export function HistoryButton({
-  draftId,
-  currentTitle,
-  compact,
-  iconOnly = false,
-  refreshKey,
-  onView,
-}: {
-  draftId: string;
-  currentTitle: string;
-  compact: boolean;
-  /** Render as a compact borderless ghost icon button (used in Notes header). */
-  iconOnly?: boolean;
-  /** Changes whenever the draft is saved, so the list is re-read on next open. */
-  refreshKey?: number | string;
-  onView: (version: DraftVersion) => void;
-}) {
+export interface DraftVersionsState {
+  /** False when the hub has no version history for this draft. */
+  available: boolean | null;
+  versions: DraftVersionInfo[] | null;
+  error: string | null;
+  load: () => Promise<void>;
+}
+
+export function useDraftVersions(draftId: string, refreshKey?: number | string): DraftVersionsState {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [versions, setVersions] = useState<DraftVersionInfo[] | null>(null);
-  const [open, setOpen] = useState(false);
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loadingId, setLoadingId] = useState<string | null>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -52,23 +40,46 @@ export function HistoryButton({
 
   useEffect(() => {
     setVersions(null);
-    setOpen(false);
   }, [draftId]);
 
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
 
-  if (available === false) return null;
+  return { available, versions, error, load };
+}
+
+/** The version list: a bottom sheet on a phone, a popover under `anchor` elsewhere. */
+export function HistoryOverlay({
+  draftId,
+  currentTitle,
+  compact,
+  state,
+  anchor,
+  onClose,
+  onView,
+}: {
+  draftId: string;
+  currentTitle: string;
+  compact: boolean;
+  state: DraftVersionsState;
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  onView: (version: DraftVersion) => void;
+}) {
+  const { versions } = state;
+  const [viewError, setViewError] = useState<string | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const error = viewError ?? state.error;
 
   const select = async (id: string) => {
     setLoadingId(id);
     try {
       const v = await getDraftVersion(draftId, id);
-      setOpen(false);
+      onClose();
       onView(v);
     } catch (err) {
-      setError(hubErrorMessage(err));
+      setViewError(hubErrorMessage(err));
     } finally {
       setLoadingId(null);
     }
@@ -111,6 +122,51 @@ export function HistoryButton({
     </div>
   );
 
+  return compact ? (
+    <Sheet title="Version history" onClose={onClose} testId="draft-history-panel">
+      {list}
+    </Sheet>
+  ) : (
+    <Popover anchor={anchor} onClose={onClose} width={300} testId="draft-history-panel">
+      {list}
+    </Popover>
+  );
+}
+
+export function HistoryButton({
+  draftId,
+  currentTitle,
+  compact,
+  iconOnly = false,
+  refreshKey,
+  onView,
+}: {
+  draftId: string;
+  currentTitle: string;
+  compact: boolean;
+  /** Render as a compact borderless ghost icon button (used in Notes header). */
+  iconOnly?: boolean;
+  /** Changes whenever the draft is saved, so the list is re-read on next open. */
+  refreshKey?: number | string;
+  onView: (version: DraftVersion) => void;
+}) {
+  const state = useDraftVersions(draftId, refreshKey);
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [draftId]);
+
+  if (state.available === false) return null;
+
+  const toggle = () => {
+    setAnchor(btnRef.current);
+    setOpen((o) => !o);
+    void state.load();
+  };
+
   return (
     <>
       {iconOnly ? (
@@ -123,11 +179,7 @@ export function HistoryButton({
           data-testid="draft-history-button"
           title="Version history"
           aria-label="Version history"
-          onClick={() => {
-            setAnchor(btnRef.current);
-            setOpen((o) => !o);
-            void load();
-          }}
+          onClick={toggle}
         >
           <History size={14} />
         </IconButton>
@@ -140,25 +192,22 @@ export function HistoryButton({
           data-testid="draft-history-button"
           title="Version history"
           aria-label="Version history"
-          onClick={() => {
-            setAnchor(btnRef.current);
-            setOpen((o) => !o);
-            void load();
-          }}
+          onClick={toggle}
         >
           history
         </Button>
       )}
-      {open &&
-        (compact ? (
-          <Sheet title="Version history" onClose={() => setOpen(false)} testId="draft-history-panel">
-            {list}
-          </Sheet>
-        ) : (
-          <Popover anchor={anchor} onClose={() => setOpen(false)} width={300} testId="draft-history-panel">
-            {list}
-          </Popover>
-        ))}
+      {open ? (
+        <HistoryOverlay
+          draftId={draftId}
+          currentTitle={currentTitle}
+          compact={compact}
+          state={state}
+          anchor={anchor}
+          onClose={() => setOpen(false)}
+          onView={onView}
+        />
+      ) : null}
     </>
   );
 }

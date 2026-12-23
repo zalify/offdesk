@@ -2,7 +2,6 @@
 // row (a row is a draft) or the open database view.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { Share2 } from "lucide-react";
 
 import { createDraftShare, listDraftShares, revokeDraftShare } from "@/lib/api";
 import type { DraftShare } from "@/lib/api";
@@ -10,7 +9,6 @@ import { hubErrorMessage } from "@/lib/draftDatabases";
 import { EXPIRY_OPTIONS, expiryLabel, relativeAgo, summarizeAssets, truncateMiddle } from "@/lib/draftShares";
 import {
   Button,
-  IconButton,
   Select,
   SelectItem,
   SelectPopup,
@@ -31,29 +29,16 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export function ShareControl({
-  kind,
-  targetId,
-  viewId,
-  compact,
-  iconOnly = false,
-  onCreated,
-}: {
-  kind: "draft" | "database";
-  targetId: string;
-  /** Database shares: the currently open view. */
-  viewId?: string;
-  compact: boolean;
-  /** Render as a compact borderless ghost icon button (used in Notes header). */
-  iconOnly?: boolean;
-  /** Called after a share is created (sharing pins a draft, so callers refresh it). */
-  onCreated?: () => void;
-}) {
+export interface DraftSharesState {
+  /** False when the hub has no sharing for this draft. */
+  available: boolean | null;
+  shares: DraftShare[] | null;
+  load: () => Promise<void>;
+}
+
+export function useDraftShares(targetId: string): DraftSharesState {
   const [shares, setShares] = useState<DraftShare[] | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
-  const [open, setOpen] = useState(false);
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -68,93 +53,116 @@ export function ShareControl({
 
   useEffect(() => {
     setShares(null);
-    setOpen(false);
     void load();
   }, [load]);
 
-  if (available === false) return null;
-  const active = (shares?.length ?? 0) > 0;
+  return { available, shares, load };
+}
 
+/** The share panel: a bottom sheet on a phone, a popover under `anchor` elsewhere. */
+export function ShareOverlay({
+  kind,
+  targetId,
+  viewId,
+  compact,
+  state,
+  anchor,
+  onClose,
+  onCreated,
+}: {
+  kind: "draft" | "database";
+  targetId: string;
+  viewId?: string;
+  compact: boolean;
+  state: DraftSharesState;
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  onCreated?: () => void;
+}) {
   const panel = (
     <SharePanel
       kind={kind}
       targetId={targetId}
       viewId={viewId}
       compact={compact}
-      shares={shares ?? []}
-      reload={load}
+      shares={state.shares ?? []}
+      reload={state.load}
       onCreated={onCreated}
     />
   );
+  return compact ? (
+    <Sheet title="Share" onClose={onClose} testId="draft-share-panel">
+      {panel}
+    </Sheet>
+  ) : (
+    <Popover anchor={anchor} onClose={onClose} width={380} testId="draft-share-panel">
+      {panel}
+    </Popover>
+  );
+}
+
+export function ShareControl({
+  kind,
+  targetId,
+  viewId,
+  compact,
+  onCreated,
+}: {
+  kind: "draft" | "database";
+  targetId: string;
+  /** Database shares: the currently open view. */
+  viewId?: string;
+  compact: boolean;
+  /** Called after a share is created (sharing pins a draft, so callers refresh it). */
+  onCreated?: () => void;
+}) {
+  const state = useDraftShares(targetId);
+  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [targetId]);
+
+  if (state.available === false) return null;
+  const active = (state.shares?.length ?? 0) > 0;
 
   return (
     <>
-      {iconOnly ? (
-        <IconButton
-          ref={btnRef}
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          active={open}
-          data-testid="draft-share-button"
-          title={active ? "Share (link active)" : "Share"}
-          aria-label={active ? "Share (link active)" : "Share"}
-          onClick={() => {
-            setAnchor(btnRef.current);
-            setOpen((o) => !o);
-          }}
-          className="relative"
-          style={{ color: open || active ? colors.accent : undefined }}
-        >
-          <Share2 size={14} />
-          {active && (
-            <span
-              data-testid="draft-share-marker"
-              style={{
-                position: "absolute",
-                top: 4,
-                right: 4,
-                width: 6,
-                height: 6,
-                borderRadius: 999,
-                background: colors.accent,
-              }}
-            />
-          )}
-        </IconButton>
-      ) : (
-        <Button
-          ref={btnRef}
-          type="button"
-          size={compact ? "sm" : "xs"}
-          variant={open ? "secondary" : "outline"}
-          data-testid="draft-share-button"
-          title={active ? "Share (link active)" : "Share"}
-          aria-label={active ? "Share (link active)" : "Share"}
-          onClick={() => {
-            setAnchor(btnRef.current);
-            setOpen((o) => !o);
-          }}
-        >
-          share
-          {active && (
-            <span
-              data-testid="draft-share-marker"
-              style={{ width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }}
-            />
-          )}
-        </Button>
-      )}
-      {open &&
-        (compact ? (
-          <Sheet title="Share" onClose={() => setOpen(false)} testId="draft-share-panel">
-            {panel}
-          </Sheet>
-        ) : (
-          <Popover anchor={anchor} onClose={() => setOpen(false)} width={380} testId="draft-share-panel">
-            {panel}
-          </Popover>
-        ))}
+      <Button
+        ref={btnRef}
+        type="button"
+        size={compact ? "sm" : "xs"}
+        variant={open ? "secondary" : "outline"}
+        data-testid="draft-share-button"
+        title={active ? "Share (link active)" : "Share"}
+        aria-label={active ? "Share (link active)" : "Share"}
+        onClick={() => {
+          setAnchor(btnRef.current);
+          setOpen((o) => !o);
+        }}
+      >
+        share
+        {active && (
+          <span
+            data-testid="draft-share-marker"
+            style={{ width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }}
+          />
+        )}
+      </Button>
+      {open ? (
+        <ShareOverlay
+          kind={kind}
+          targetId={targetId}
+          viewId={viewId}
+          compact={compact}
+          state={state}
+          anchor={anchor}
+          onClose={() => setOpen(false)}
+          onCreated={onCreated}
+        />
+      ) : null}
     </>
   );
 }

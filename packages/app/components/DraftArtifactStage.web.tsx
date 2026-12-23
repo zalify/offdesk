@@ -1,20 +1,23 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Check,
   Code2,
   Copy,
   ExternalLink,
   Eye,
+  Hash,
+  History,
   Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
   Monitor,
+  MoreHorizontal,
   Pencil,
   RotateCcw,
   Save,
   Send,
+  Share2,
   Smartphone,
   Sparkles,
   Tablet,
@@ -47,7 +50,6 @@ import { draftDisplayTitle } from "@/lib/draftTags";
 import { hydrateDraft } from "@/lib/usePrecisionHubState";
 import { showNotice } from "@/lib/workspaceToast";
 import {
-  Badge,
   Button,
   Dialog,
   DialogBody,
@@ -56,6 +58,11 @@ import {
   DialogTitle,
   IconButton,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
   NoticeBanner,
   SegmentedControl,
   SegmentedControlItem,
@@ -63,10 +70,10 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
-import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
+import { ArtifactExportMenuItems, useArtifactExport } from "./ArtifactExportMenu.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
-import { ShareControl } from "./draftdb/ShareControl.web";
-import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
+import { ShareOverlay, useDraftShares } from "./draftdb/ShareControl.web";
+import { HistoryOverlay, VersionBanner, useDraftVersions } from "./draftdb/VersionHistory.web";
 
 export interface DraftArtifactStageProps {
   draft: DraftInfo;
@@ -200,12 +207,19 @@ export function DraftArtifactStage({
   const [titleDraft, setTitleDraft] = useState(effectiveDraft.title || "");
   const [contentDraft, setContentDraft] = useState(effectiveDraft.content || "");
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   // Version history state
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
+
+  // ⋯ menu: history and share open from it, under the same button
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const [morePanel, setMorePanel] = useState<"history" | "share" | null>(null);
+  const versionsState = useDraftVersions(draft.id, draft.updated_at);
+  const sharesState = useDraftShares(draft.id);
+  const shareActive = (sharesState.shares?.length ?? 0) > 0;
+  useEffect(() => setMorePanel(null), [draft.id]);
 
   // Inline comments state
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -224,7 +238,16 @@ export function DraftArtifactStage({
   const title =
     (viewingVersion ? viewingVersion.title : draftDisplayTitle(effectiveDraft)) ||
     (isZh ? "未命名产物" : "Artifact");
-  const shortId = effectiveDraft.id.slice(0, 8);
+  const exporter = useArtifactExport({
+    kind: "doc",
+    title,
+    isZh,
+    getContent: async () => {
+      if (viewingVersion) return viewingVersion.content;
+      if (!effectiveDraft.summary_only) return effectiveDraft.content;
+      return (await hydrateDraft(effectiveDraft)).content;
+    },
+  });
   const scriptsBlocked = isAndroidTauri();
   const isCanvasFile = stage.kind === "html" || stage.kind === "svg";
   const showCanvas = isCanvasFile && (compact || scriptsBlocked);
@@ -328,15 +351,17 @@ export function DraftArtifactStage({
     }
   }, [contentDraft, effectiveDraft.id, effectiveDraft.summary_only, isDirty, isZh, onDraftUpdated, saving]);
 
-  const handleCopyContent = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(displayedContent);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      showNotice(isZh ? "复制失败" : "Copy failed");
-    }
-  }, [displayedContent, isZh]);
+  const handleCopy = useCallback(
+    async (text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showNotice(isZh ? "已复制" : "Copied");
+      } catch {
+        showNotice(isZh ? "复制失败" : "Copy failed");
+      }
+    },
+    [isZh],
+  );
 
   const handleDelete = useCallback(async () => {
     if (deleting) return;
@@ -405,6 +430,22 @@ export function DraftArtifactStage({
   }, [displayedContent, draft.id, iframeSrcDoc, title]);
 
   const viewportWidth = ARTIFACT_VIEWPORTS[viewport].width;
+  const commentsLabel = isZh ? "评论与批注" : "Comments";
+  const expandLabel = expanded
+    ? isZh
+      ? "还原宽度"
+      : "Restore width"
+    : isZh
+      ? "加宽预览"
+      : "Expand";
+  const moreLabel = shareActive
+    ? isZh
+      ? "更多操作（分享链接生效中）"
+      : "More actions (share link active)"
+    : isZh
+      ? "更多操作"
+      : "More actions";
+  const toggleComments = () => setCommentsOpen((prev) => !prev);
 
   return (
     <div
@@ -413,8 +454,11 @@ export function DraftArtifactStage({
       className="@container flex h-full min-h-0 flex-col bg-surface text-foreground"
     >
       {/* Top bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2">
-        <div className="flex min-w-[160px] flex-1 items-center gap-1.5 overflow-hidden">
+      <div
+        data-testid="draft-artifact-stage-header"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {leadingSlot}
           {!leadingSlot ? (
             <Sparkles size={14} strokeWidth={1.85} className="shrink-0 text-brand" />
@@ -439,6 +483,7 @@ export function DraftArtifactStage({
             </div>
           ) : (
             <UnstyledAction
+              data-testid="draft-artifact-stage-title"
               onClick={() => {
                 if (!viewingVersion) setEditingTitle(true);
               }}
@@ -454,19 +499,11 @@ export function DraftArtifactStage({
               ) : null}
             </UnstyledAction>
           )}
-
-          <Badge
-            variant="outline"
-            size="sm"
-            className="hidden shrink-0 font-mono @min-[520px]:inline-flex"
-          >
-            {shortId}
-          </Badge>
         </div>
 
-        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {stage.kind === "html" && !showCanvas && view === "preview" ? (
-            <SegmentedControl size="sm" className="hidden sm:inline-flex">
+            <SegmentedControl size="sm">
               <SegmentedControlItem
                 aria-pressed={viewport === "desktop"}
                 aria-label="Desktop"
@@ -537,119 +574,200 @@ export function DraftArtifactStage({
             </SegmentedControl>
           ) : null}
 
-          {/* Comments toggle */}
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            active={commentsOpen}
-            aria-label={isZh ? "评论与批注" : "Comments"}
-            title={
-              comments.length > 0
-                ? isZh
-                  ? `评论与批注 (${comments.length})`
-                  : `Comments (${comments.length})`
-                : isZh
-                  ? "评论与批注"
-                  : "Comments"
-            }
-            onClick={() => setCommentsOpen((prev) => !prev)}
-            data-testid="draft-artifact-stage-comments-btn"
-            className="relative"
-          >
-            <MessageSquare size={13} />
-            {comments.length > 0 ? (
-              <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-brand px-0.5 font-mono text-[9px] font-semibold text-white">
-                {comments.length}
-              </span>
-            ) : null}
-          </IconButton>
-
-          {/* Version History */}
-          <HistoryButton
-            draftId={draft.id}
-            currentTitle={draft.title}
-            compact={compact}
-            iconOnly
-            refreshKey={draft.updated_at}
-            onView={(ver) => {
-              setViewingVersion(ver);
-              setView("preview");
-            }}
-          />
-
-          {/* Public Share */}
-          <ShareControl kind="draft" targetId={draft.id} compact={compact} iconOnly />
-
-          {/* Export PDF / Word / Markdown */}
-          <ArtifactExportMenu
-            kind="doc"
-            title={title}
-            getContent={async () => {
-              if (viewingVersion) return viewingVersion.content;
-              if (!effectiveDraft.summary_only) return effectiveDraft.content;
-              return (await hydrateDraft(effectiveDraft)).content;
-            }}
-            isZh={isZh}
-            testId="draft-artifact-stage-export"
-          />
-
-          {/* Copy */}
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            aria-label={isZh ? "复制内容" : "Copy content"}
-            title={copied ? (isZh ? "已复制" : "Copied") : isZh ? "复制内容" : "Copy content"}
-            onClick={() => void handleCopyContent()}
-          >
-            {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
-          </IconButton>
-
-          {/* Delete */}
-          {onDraftDeleted ? (
+          {/* On a phone comments and full screen move into ⋯, so the title keeps its room */}
+          {!compact ? (
             <IconButton
               variant="ghost"
-              size="icon-xs"
-              aria-label={isZh ? "删除" : "Delete"}
-              title={isZh ? "删除产物" : "Delete artifact"}
-              onClick={() => setDeleteOpen(true)}
-              className="text-foreground-muted hover:text-danger"
+              size="icon-sm"
+              active={commentsOpen}
+              aria-label={commentsLabel}
+              title={comments.length > 0 ? `${commentsLabel} (${comments.length})` : commentsLabel}
+              onClick={toggleComments}
+              data-testid="draft-artifact-stage-comments-btn"
+              className="relative"
             >
-              <Trash2 size={13} />
+              <MessageSquare size={14} />
+              {comments.length > 0 ? (
+                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-brand px-0.5 font-mono text-[9px] font-semibold text-white">
+                  {comments.length}
+                </span>
+              ) : null}
             </IconButton>
           ) : null}
 
-          {onOpenInArtifacts ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <IconButton
+                  ref={moreRef}
+                  variant="ghost"
+                  size="icon-sm"
+                  active={morePanel !== null}
+                  aria-label={moreLabel}
+                  title={moreLabel}
+                  data-testid="draft-artifact-stage-more"
+                  className="relative"
+                />
+              }
+            >
+              {exporter.busy ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <MoreHorizontal size={15} />
+              )}
+              {shareActive ? (
+                <span
+                  data-testid="draft-share-marker"
+                  className="absolute top-1 right-1 size-1.5 rounded-full bg-brand"
+                />
+              ) : null}
+            </MenuTrigger>
+            <MenuPopup align="end" className="min-w-[200px]">
+              {compact ? (
+                <>
+                  <MenuItem
+                    data-testid="draft-artifact-stage-comments-item"
+                    onClick={toggleComments}
+                  >
+                    <MessageSquare size={14} />
+                    <span className="flex-1">{commentsLabel}</span>
+                    {comments.length > 0 ? (
+                      <span className="text-[11px] text-foreground-muted">{comments.length}</span>
+                    ) : null}
+                  </MenuItem>
+                  <MenuItem
+                    data-testid="draft-artifact-stage-expand-item"
+                    onClick={onToggleExpanded}
+                  >
+                    {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    <span>
+                      {expanded
+                        ? isZh
+                          ? "退出全屏"
+                          : "Exit full screen"
+                        : isZh
+                          ? "全屏"
+                          : "Full screen"}
+                    </span>
+                  </MenuItem>
+                  <MenuSeparator />
+                </>
+              ) : null}
+              {sharesState.available !== false ? (
+                <MenuItem data-testid="draft-share-button" onClick={() => setMorePanel("share")}>
+                  <Share2 size={14} />
+                  <span className="flex-1">{isZh ? "分享链接" : "Share link"}</span>
+                  {shareActive ? (
+                    <span className="text-[11px] text-brand">{isZh ? "生效中" : "Active"}</span>
+                  ) : null}
+                </MenuItem>
+              ) : null}
+              {versionsState.available !== false ? (
+                <MenuItem
+                  data-testid="draft-history-button"
+                  onClick={() => {
+                    setMorePanel("history");
+                    void versionsState.load();
+                  }}
+                >
+                  <History size={14} />
+                  <span>{isZh ? "历史版本" : "Version history"}</span>
+                </MenuItem>
+              ) : null}
+              {onOpenInArtifacts ? (
+                <MenuItem
+                  onClick={() => onOpenInArtifacts(draft)}
+                  data-testid="draft-artifact-stage-open-full"
+                >
+                  <ExternalLink size={14} />
+                  <span>{isZh ? "在产出中打开" : "Open in Artifacts"}</span>
+                </MenuItem>
+              ) : null}
+              <MenuSeparator />
+              <ArtifactExportMenuItems
+                kind="doc"
+                isZh={isZh}
+                busy={exporter.busy}
+                runExport={exporter.runExport}
+              />
+              <MenuSeparator />
+              <MenuItem
+                data-testid="draft-artifact-stage-copy"
+                onClick={() => void handleCopy(displayedContent)}
+              >
+                <Copy size={14} />
+                <span>{isZh ? "复制内容" : "Copy content"}</span>
+              </MenuItem>
+              <MenuItem onClick={() => void handleCopy(draft.id)}>
+                <Hash size={14} />
+                <span className="flex-1">{isZh ? "复制 ID" : "Copy ID"}</span>
+                <span className="font-mono text-[11px] text-foreground-muted">
+                  {draft.id.slice(0, 8)}
+                </span>
+              </MenuItem>
+              {onDraftDeleted ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    variant="destructive"
+                    data-testid="draft-artifact-stage-delete"
+                    onClick={() => setDeleteOpen(true)}
+                  >
+                    <Trash2 size={14} />
+                    <span>{isZh ? "删除产物" : "Delete artifact"}</span>
+                  </MenuItem>
+                </>
+              ) : null}
+            </MenuPopup>
+          </Menu>
+
+          {!compact ? (
             <IconButton
               variant="ghost"
-              size="icon-xs"
-              aria-label={isZh ? "在 Artifacts 中打开" : "Open in Artifacts"}
-              title={isZh ? "在全局 Artifacts 中打开" : "Open in Artifacts library"}
-              onClick={() => onOpenInArtifacts(draft)}
-              data-testid="draft-artifact-stage-open-full"
+              size="icon-sm"
+              aria-label={expandLabel}
+              title={expandLabel}
+              onClick={onToggleExpanded}
+              data-testid="draft-artifact-stage-expand"
             >
-              <ExternalLink size={13} />
+              {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </IconButton>
           ) : null}
 
           <IconButton
             variant="ghost"
-            size="icon-xs"
-            aria-label={expanded ? (isZh ? "还原宽度" : "Restore width") : (isZh ? "加宽预览" : "Expand")}
-            title={expanded ? (isZh ? "还原宽度" : "Restore width") : (isZh ? "加宽预览" : "Expand")}
-            onClick={onToggleExpanded}
-          >
-            {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          </IconButton>
-
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             aria-label={isZh ? "关闭预览" : "Close preview"}
+            title={isZh ? "关闭预览" : "Close preview"}
             onClick={onClose}
             data-testid="draft-artifact-stage-close"
           >
             <X size={14} />
           </IconButton>
+
+          {morePanel === "share" ? (
+            <ShareOverlay
+              kind="draft"
+              targetId={draft.id}
+              compact={compact}
+              state={sharesState}
+              anchor={moreRef.current}
+              onClose={() => setMorePanel(null)}
+            />
+          ) : morePanel === "history" ? (
+            <HistoryOverlay
+              draftId={draft.id}
+              currentTitle={draft.title}
+              compact={compact}
+              state={versionsState}
+              anchor={moreRef.current}
+              onClose={() => setMorePanel(null)}
+              onView={(ver) => {
+                setViewingVersion(ver);
+                setView("preview");
+              }}
+            />
+          ) : null}
         </div>
       </div>
 
