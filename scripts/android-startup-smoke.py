@@ -227,7 +227,7 @@ def wait_for_settled_system():
     print("Waiting for first-boot system services to settle", flush=True)
     started = time.monotonic()
     quiet = 0
-    while time.monotonic() - started < 180:
+    while time.monotonic() - started < 300:
         try:
             quiet = quiet + 1 if system_settled() else 0
         except (subprocess.SubprocessError, ValueError, IndexError):
@@ -235,7 +235,7 @@ def wait_for_settled_system():
         if quiet >= 3:
             print(f"Emulator settled after {time.monotonic() - started:.0f}s", flush=True)
             return
-    raise AssertionError("Emulator did not settle within 180 seconds (an emulator problem, not the App)")
+    raise AssertionError("Emulator did not settle within 300 seconds (an emulator problem, not the App)")
 
 
 def root_emulator():
