@@ -1669,7 +1669,7 @@ enum Commands {
         #[arg(long, requires = "hook")]
         changed: bool,
     },
-    /// Your notes as a Bot (`add`, `list`, `show`, `forget`): durable learnings that outlive this session
+    /// Your notes as a Bot (`add`, `search`, `scopes`, `bind`, `list`, `show`, `forget`): durable learnings that outlive this session
     Memory {
         #[command(subcommand)]
         action: commands::dossier::MemoryAction,
@@ -4415,10 +4415,72 @@ mod tests {
         assert!(parse(&["dossier", "--changed"]).is_err(), "--changed needs --hook");
         assert!(matches!(
             parse(&["memory", "add", "--topic", "deploy", "uses", "fly"]).unwrap().command,
-            Commands::Memory { action: commands::dossier::MemoryAction::Add { ref topic, ref text } }
-                if topic == "deploy" && text.len() == 2
+            Commands::Memory {
+                action: commands::dossier::MemoryAction::Add {
+                    ref topic,
+                    global: false,
+                    kind: None,
+                    pinned: false,
+                    ref text,
+                }
+            } if topic == "deploy" && text.len() == 2
+        ));
+        assert!(matches!(
+            parse(&[
+                "memory", "add", "--topic", "pricing", "--global", "--kind", "decision", "--pinned",
+                "MOQ", "500"
+            ]).unwrap().command,
+            Commands::Memory {
+                action: commands::dossier::MemoryAction::Add {
+                    ref topic,
+                    global: true,
+                    ref kind,
+                    pinned: true,
+                    ref text,
+                }
+            } if topic == "pricing" && kind.as_deref() == Some("decision") && text == &["MOQ", "500"]
         ));
         assert!(parse(&["memory", "add", "no topic"]).is_err());
+        assert!(matches!(
+            parse(&["memory", "search", "报价", "AB-123", "--limit", "5", "--scope", "c:alex", "--json"])
+                .unwrap()
+                .command,
+            Commands::Memory {
+                action: commands::dossier::MemoryAction::Search {
+                    ref query,
+                    limit: 5,
+                    ref scope,
+                    json: true,
+                }
+            } if query == &["报价", "AB-123"] && scope.as_deref() == Some("c:alex")
+        ));
+        assert!(parse(&["memory", "search"]).is_err(), "search requires a query");
+        assert!(matches!(
+            parse(&["memory", "scopes", "--json"]).unwrap().command,
+            Commands::Memory { action: commands::dossier::MemoryAction::Scopes { json: true } }
+        ));
+        assert!(matches!(
+            parse(&["memory", "bind", "顶流咖啡馆"]).unwrap().command,
+            Commands::Memory {
+                action: commands::dossier::MemoryAction::Bind {
+                    ref label,
+                    clear: false,
+                    json: false,
+                }
+            } if label == &["顶流咖啡馆"]
+        ));
+        assert!(matches!(
+            parse(&["memory", "bind", "--clear"]).unwrap().command,
+            Commands::Memory {
+                action: commands::dossier::MemoryAction::Bind {
+                    ref label,
+                    clear: true,
+                    json: false,
+                }
+            } if label.is_empty()
+        ));
+        assert!(parse(&["memory", "bind"]).is_err(), "bind requires a label or --clear");
+        assert!(parse(&["memory", "bind", "Alex", "--clear"]).is_err(), "label conflicts with --clear");
         assert!(matches!(
             parse(&["chat", "title", "查", "OTA", "失败原因"]).unwrap().command,
             Commands::Chat { action: commands::side_chat::ChatAction::Title { ref text } } if text.join(" ") == "查 OTA 失败原因"

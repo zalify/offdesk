@@ -1588,13 +1588,7 @@ impl PtyManager {
             });
             return match (agent, session_id) {
                 (Some(agent), Some(session_id)) => {
-                    crate::local_sessions::read(agent, &session_id, after, limit).map(|opt| {
-                        opt.map(|messages| crate::agent_transcript::CheckedTranscriptRead {
-                            messages,
-                            usage: None,
-                            reset: false,
-                        })
-                    })
+                    crate::local_sessions::read_checked(agent, &session_id, after, limit)
                 }
                 _ => Ok(None),
             };

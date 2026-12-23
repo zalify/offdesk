@@ -1349,7 +1349,7 @@ async fn handle_hub_message(
             let send_tx = send_tx.clone();
             tokio::spawn(async move {
                 let read = tokio::task::spawn_blocking(move || {
-                    crate::local_sessions::read(
+                    crate::local_sessions::read_checked(
                         agent,
                         &session_id,
                         after.as_deref(),
@@ -1359,10 +1359,17 @@ async fn handle_hub_message(
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()));
                 let reply = match read {
-                    Ok(found) => MachineToHub::AgentTranscriptResult {
+                    Ok(Some(checked)) => MachineToHub::AgentTranscriptResult {
                         request_id,
-                        found: found.is_some(),
-                        messages: found.unwrap_or_default(),
+                        found: true,
+                        messages: checked.messages,
+                        usage: checked.usage,
+                        reset: checked.reset,
+                    },
+                    Ok(None) => MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        found: false,
+                        messages: Vec::new(),
                         usage: None,
                         reset: false,
                     },

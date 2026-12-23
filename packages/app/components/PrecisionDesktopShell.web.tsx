@@ -120,6 +120,8 @@ export interface PrecisionAgentMember {
   sessionIds?: string[];
   /** Optional map of `terminalId -> taskRef` (e.g. `OFF-172`) for task-spawned sessions. */
   sessionTaskRefs?: Record<string, string>;
+  /** Optional map of `terminalId -> bound customer/entity memory scope`. */
+  sessionScopes?: Record<string, { scopeKey: string; scopeLabel?: string | null }>;
   /** Authoritative live status per terminal session from Hub `agent_runs`. */
   sessionStatuses?: Record<string, "working" | "waiting" | "idle">;
   /** Number of currently running/active sessions under this AI Member. */

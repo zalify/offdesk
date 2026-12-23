@@ -685,9 +685,17 @@ export function PrecisionWorkbench({
 
   const sharedSlots = {
     renderChat,
-    renderAgentDossier: ({ agent }: { agent: PrecisionAgentMember }) => (
+    renderAgentDossier: ({
+      agent,
+      activeThread,
+    }: {
+      agent: PrecisionAgentMember;
+      activeThread?: LocalAgentTaskRecord | null;
+    }) => (
       <PrecisionAgentDossierPanel
         agent={agent}
+        activeTerminalId={activeThread?.id ?? null}
+        activeThreadTitle={activeThread?.title ?? null}
         onEditProfile={() => setEditingDossierAgent(agent)}
       />
     ),

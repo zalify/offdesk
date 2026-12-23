@@ -180,6 +180,7 @@ interface ThreadCardProps {
   preview: ThreadFeedPreview | undefined;
   asks: BotAskInfo[];
   taskRef?: string;
+  scopeLabel?: string | null;
   selected: boolean;
   compact: boolean;
   sleeping: boolean;
@@ -204,6 +205,7 @@ function ThreadCard({
   preview,
   asks,
   taskRef,
+  scopeLabel,
   selected,
   compact,
   sleeping,
@@ -294,6 +296,15 @@ function ThreadCard({
               >
                 {title}
               </span>
+              {scopeLabel ? (
+                <Badge
+                  variant="brand"
+                  size="sm"
+                  data-testid={`agent-session-scope-${rec.id}`}
+                >
+                  {scopeLabel}
+                </Badge>
+              ) : null}
               {waking ? (
                 <Badge variant="info" size="sm" data-testid={`agent-session-waking-${rec.id}`}>
                   {isZh ? "唤醒中" : "Waking"}
@@ -580,6 +591,13 @@ export function PrecisionAgentWorkspace({
 
   const renderCard = (rec: LocalAgentTaskRecord) => {
     const live = resolveLiveStatus(rec);
+    const scopeEntry = agent.sessionScopes?.[rec.id];
+    const scopeLabel = scopeEntry
+      ? scopeEntry.scopeLabel ??
+        (scopeEntry.scopeKey.startsWith("c:")
+          ? scopeEntry.scopeKey.slice(2)
+          : scopeEntry.scopeKey)
+      : null;
     return (
       <ThreadCard
         key={rec.id}
@@ -588,6 +606,7 @@ export function PrecisionAgentWorkspace({
         preview={previews.get(rec.id)}
         asks={botAsks.asksFor(rec.id)}
         taskRef={agent.sessionTaskRefs?.[rec.id]}
+        scopeLabel={scopeLabel}
         selected={rec.id === selectedThreadId}
         compact={compact}
         sleeping={
@@ -1040,6 +1059,12 @@ export function PrecisionAgentWorkspace({
           <div className="h-full min-h-0">
             <PrecisionAgentDossierPanel
               agent={agent}
+              activeTerminalId={selectedThreadId ?? null}
+              activeThreadTitle={
+                selectedThreadId
+                  ? threads.find((t) => t.id === selectedThreadId)?.title ?? null
+                  : null
+              }
               onEditProfile={() => setEditOpen(true)}
             />
           </div>

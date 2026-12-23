@@ -1,29 +1,38 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Brain,
   Check,
+  ChevronDown,
+  ChevronRight,
   Crown,
   Loader2,
   MessageSquare,
   Pencil,
+  Pin,
+  Quote,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
 import {
   acceptSoul,
+  bindBotSessionScope,
   confirmRule,
   forgetMemory,
   getSoul,
+  listBotMemoryScopes,
   listMemories,
   listRules,
   rejectRule,
   rejectSoul,
   removeRule,
   restoreMemory,
+  searchBotMemories,
+  type BotMemoryScope,
   type MemoryRow,
   type RuleRow,
   type SoulRow,
@@ -38,6 +47,13 @@ import { sendToBot } from "@/lib/terminalBotsApi";
 import {
   Badge,
   Button,
+  Input,
+  Popover,
+  PopoverDescription,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+  SearchInput,
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/odk-ui";
@@ -47,6 +63,10 @@ import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAgentDossierPanelProps {
   agent: PrecisionAgentMember;
+  /** Currently focused terminal session id, used to inspect/bind its customer memory scope. */
+  activeTerminalId?: string | null;
+  /** Optional title of the currently focused thread. */
+  activeThreadTitle?: string | null;
   /** Sends a conversational prompt to this Bot so it interviews the user and updates its own dossier via CLI/MCP. */
   onPromptBot?: (prompt: string) => void;
   /** Opens the Edit Agent dialog for name, avatar, role, space, and sleep settings. */
@@ -54,21 +74,84 @@ export interface PrecisionAgentDossierPanelProps {
 }
 
 type DossierSubTab = "soul" | "rules" | "memory";
+type MemoryScopeFilter = "all" | "global" | string;
 
 interface AgentDossierCache {
   soul: SoulRow | null;
   rules: RuleRow[];
   memories: MemoryRow[];
+  scopes: BotMemoryScope[];
 }
 
 const EMPTY_DOSSIER: AgentDossierCache = {
   soul: null,
   rules: [],
   memories: [],
+  scopes: [],
 };
+
+export interface MemoryScopeOption {
+  scopeKey: string;
+  label: string;
+  count: number;
+}
+
+export function buildMemoryScopeOptions(
+  scopes: readonly BotMemoryScope[],
+  activeMemories: readonly MemoryRow[],
+): MemoryScopeOption[] {
+  const counts = new Map<string, number>();
+  for (const mem of activeMemories) {
+    const key = mem.scope_key?.trim();
+    if (key) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  const byKey = new Map<string, MemoryScopeOption>();
+  for (const scope of scopes) {
+    const key = scope.scope_key.trim();
+    if (!key) continue;
+    byKey.set(key, {
+      scopeKey: key,
+      label: scope.label.trim() || key,
+      count: counts.get(key) ?? scope.memory_count ?? 0,
+    });
+  }
+  for (const [key, count] of counts.entries()) {
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        scopeKey: key,
+        label: key.startsWith("c:") ? key.slice(2) : key,
+        count,
+      });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export function filterMemoriesClientSide(
+  memories: readonly MemoryRow[],
+  scopeFilter: MemoryScopeFilter,
+  query: string,
+): MemoryRow[] {
+  const trimmed = query.trim().toLowerCase();
+  const terms = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
+  return memories.filter((mem) => {
+    if (scopeFilter === "global") {
+      if (mem.scope_key?.trim()) return false;
+    } else if (scopeFilter !== "all") {
+      if (mem.scope_key?.trim() !== scopeFilter) return false;
+    }
+    if (terms.length === 0) return true;
+    const haystack = `${mem.topic}\n${mem.text}\n${mem.evidence ?? ""}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
 
 export function PrecisionAgentDossierPanel({
   agent,
+  activeTerminalId,
+  activeThreadTitle,
   onPromptBot,
   onEditProfile,
 }: PrecisionAgentDossierPanelProps) {
@@ -77,16 +160,28 @@ export function PrecisionAgentDossierPanel({
 
   const [subTab, setSubTab] = useState<DossierSubTab>("soul");
   const [notice, setNotice] = useState<string | null>(null);
+  const [scopeFilter, setScopeFilter] = useState<MemoryScopeFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [serverSearchResults, setServerSearchResults] = useState<MemoryRow[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<Record<string, boolean>>({});
+  const [scopePopoverOpen, setScopePopoverOpen] = useState(false);
+  const [newScopeLabel, setNewScopeLabel] = useState("");
+  const [bindingScope, setBindingScope] = useState(false);
+  const [boundScopeOverrides, setBoundScopeOverrides] = useState<
+    Record<string, { scopeKey: string | null; scopeLabel?: string | null }>
+  >({});
 
   const dossierQuery = useQuery<AgentDossierCache>(
     {
       queryKey: odkQueryKeys.agentDossier(agent.id),
       staleTime: 30_000,
       queryFn: async () => {
-        const [soulRes, rulesRes, memRes] = await Promise.all([
+        const [soulRes, rulesRes, memRes, scopesRes] = await Promise.all([
           getSoul(agent.id).catch(() => null),
           listRules(agent.id).catch(() => [] as RuleRow[]),
           listMemories(agent.id, true).catch(() => [] as MemoryRow[]),
+          listBotMemoryScopes(agent.id).catch(() => [] as BotMemoryScope[]),
         ]);
         return {
           soul: soulRes,
@@ -94,6 +189,7 @@ export function PrecisionAgentDossierPanel({
             (r) => r.status === "active" || r.status === "proposed",
           ),
           memories: memRes,
+          scopes: scopesRes,
         };
       },
     },
@@ -104,6 +200,7 @@ export function PrecisionAgentDossierPanel({
   const soul = dossierQuery.data?.soul ?? null;
   const rules = dossierQuery.data?.rules ?? EMPTY_DOSSIER.rules;
   const memories = dossierQuery.data?.memories ?? EMPTY_DOSSIER.memories;
+  const scopes = dossierQuery.data?.scopes ?? EMPTY_DOSSIER.scopes;
 
   const setSoul = useCallback(
     (next: SoulRow | null) => {
@@ -161,8 +258,178 @@ export function PrecisionAgentDossierPanel({
     [agent.id, flashNotice, isZh, onPromptBot],
   );
 
-  const activeMemories = memories.filter((m) => !m.forgotten_at);
-  const forgottenMemories = memories.filter((m) => Boolean(m.forgotten_at));
+  // Reset per-Bot UI filters when switching to another Bot.
+  useEffect(() => {
+    setScopeFilter("all");
+    setSearchQuery("");
+    setServerSearchResults(null);
+    setExpandedEvidenceIds({});
+    setNewScopeLabel("");
+    setScopePopoverOpen(false);
+  }, [agent.id]);
+
+  const activeMemories = useMemo(
+    () => memories.filter((m) => !m.forgotten_at),
+    [memories],
+  );
+  const forgottenMemories = useMemo(
+    () => memories.filter((m) => Boolean(m.forgotten_at)),
+    [memories],
+  );
+  const globalMemoryCount = useMemo(
+    () => activeMemories.filter((m) => !m.scope_key?.trim()).length,
+    [activeMemories],
+  );
+  const scopeOptions = useMemo(
+    () => buildMemoryScopeOptions(scopes, activeMemories),
+    [scopes, activeMemories],
+  );
+  const scopeLabelByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const opt of scopeOptions) {
+      map.set(opt.scopeKey, opt.label);
+    }
+    return map;
+  }, [scopeOptions]);
+
+  // Debounced server-side memory search with automatic client-side fallback for older Hubs.
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setServerSearchResults(null);
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      const scopeParam =
+        scopeFilter === "all"
+          ? undefined
+          : scopeFilter === "global"
+            ? "global"
+            : scopeFilter;
+      void searchBotMemories(
+        agent.id,
+        trimmed,
+        { limit: 50, scope: scopeParam },
+        controller.signal,
+      )
+        .then((rows) => {
+          if (controller.signal.aborted) return;
+          setServerSearchResults(rows);
+          setSearching(false);
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setServerSearchResults(
+            filterMemoriesClientSide(activeMemories, scopeFilter, trimmed),
+          );
+          setSearching(false);
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [agent.id, searchQuery, scopeFilter, activeMemories]);
+
+  const displayedMemories = useMemo(() => {
+    if (searchQuery.trim()) {
+      return serverSearchResults ?? filterMemoriesClientSide(activeMemories, scopeFilter, searchQuery);
+    }
+    return filterMemoriesClientSide(activeMemories, scopeFilter, "");
+  }, [activeMemories, scopeFilter, searchQuery, serverSearchResults]);
+
+  const filteredForgottenMemories = useMemo(
+    () => filterMemoriesClientSide(forgottenMemories, scopeFilter, searchQuery),
+    [forgottenMemories, scopeFilter, searchQuery],
+  );
+
+  const targetTerminalId = activeTerminalId ?? agent.terminalId ?? null;
+  const boundScopeInfo = useMemo(() => {
+    if (!targetTerminalId) return null;
+    if (Object.prototype.hasOwnProperty.call(boundScopeOverrides, targetTerminalId)) {
+      const ov = boundScopeOverrides[targetTerminalId];
+      return ov?.scopeKey
+        ? { scopeKey: ov.scopeKey, scopeLabel: ov.scopeLabel ?? scopeLabelByKey.get(ov.scopeKey) ?? ov.scopeKey }
+        : null;
+    }
+    const fromAgent = agent.sessionScopes?.[targetTerminalId];
+    if (!fromAgent?.scopeKey) return null;
+    return {
+      scopeKey: fromAgent.scopeKey,
+      scopeLabel:
+        fromAgent.scopeLabel ??
+        scopeLabelByKey.get(fromAgent.scopeKey) ??
+        (fromAgent.scopeKey.startsWith("c:")
+          ? fromAgent.scopeKey.slice(2)
+          : fromAgent.scopeKey),
+    };
+  }, [agent.sessionScopes, boundScopeOverrides, scopeLabelByKey, targetTerminalId]);
+
+  const handleBindSessionScope = useCallback(
+    async (input: { scope_key: string | null; label?: string }) => {
+      if (!targetTerminalId || bindingScope) return;
+      setBindingScope(true);
+      try {
+        const res = await bindBotSessionScope(agent.id, targetTerminalId, input);
+        const resolvedLabel =
+          input.label?.trim() ||
+          (res.scope_key ? scopeLabelByKey.get(res.scope_key) ?? res.scope_key : null);
+        setBoundScopeOverrides((prev) => ({
+          ...prev,
+          [targetTerminalId]: {
+            scopeKey: res.scope_key ?? null,
+            scopeLabel: resolvedLabel,
+          },
+        }));
+        setNewScopeLabel("");
+        setScopePopoverOpen(false);
+        void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.hubBots() });
+        void odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.agentDossier(agent.id) });
+        flashNotice(
+          res.scope_key
+            ? isZh
+              ? `已绑定客户：${resolvedLabel}`
+              : `Bound scope: ${resolvedLabel}`
+            : isZh
+              ? "已解除客户绑定"
+              : "Scope cleared",
+        );
+      } catch {
+        flashNotice(isZh ? "作用域更新失败" : "Failed to update scope");
+      } finally {
+        setBindingScope(false);
+      }
+    },
+    [agent.id, bindingScope, flashNotice, isZh, scopeLabelByKey, targetTerminalId],
+  );
+
+  const handleForgetMemory = useCallback(
+    async (memId: string) => {
+      const updated = await forgetMemory(agent.id, memId);
+      setMemories((prev) => prev.map((m) => (m.id === memId ? updated : m)));
+      setServerSearchResults((prev) =>
+        prev ? prev.filter((m) => m.id !== memId) : prev,
+      );
+    },
+    [agent.id, setMemories],
+  );
+
+  const handleRestoreMemory = useCallback(
+    async (memId: string) => {
+      const updated = await restoreMemory(agent.id, memId);
+      setMemories((prev) => prev.map((m) => (m.id === memId ? updated : m)));
+    },
+    [agent.id, setMemories],
+  );
+
+  const toggleEvidence = useCallback((memId: string) => {
+    setExpandedEvidenceIds((prev) => ({ ...prev, [memId]: !prev[memId] }));
+  }, []);
+
   const soulText = soul?.text?.trim() ?? "";
 
   return (
@@ -192,7 +459,7 @@ export function PrecisionAgentDossierPanel({
 
       {/* Scrollable body */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6 pt-4">
-        {/* Identity summary card with direct Edit trigger */}
+        {/* Identity summary card with direct Edit trigger + current session scope binding */}
         <div className="flex flex-col gap-1.5 rounded-xl border border-border-outline bg-background p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -235,6 +502,143 @@ export function PrecisionAgentDossierPanel({
                 ? "暂未设置职责简介，可通过对话让智能体自动补充。"
                 : "No role summary yet — refine it through chat."}
           </p>
+
+          {targetTerminalId ? (
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border-outline pt-2.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Tag size={12} className="shrink-0 text-foreground-muted" />
+                <span className="truncate text-[11.5px] text-foreground-muted">
+                  {activeThreadTitle
+                    ? isZh
+                      ? "当前对话客户"
+                      : "Session scope"
+                    : isZh
+                      ? "会话客户隔离"
+                      : "Session scope"}
+                </span>
+                <Badge
+                  variant={boundScopeInfo ? "brand" : "neutral"}
+                  size="sm"
+                  data-testid="dossier-session-scope-badge"
+                >
+                  {boundScopeInfo
+                    ? boundScopeInfo.scopeLabel
+                    : isZh
+                      ? "通用"
+                      : "Global"}
+                </Badge>
+              </div>
+              <Popover
+                open={scopePopoverOpen}
+                onOpenChange={setScopePopoverOpen}
+              >
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      data-testid="dossier-session-scope-btn"
+                    />
+                  }
+                >
+                  {isZh ? "绑定客户" : "Bind scope"}
+                </PopoverTrigger>
+                <PopoverPopup align="end" className="w-64 p-3">
+                  <PopoverTitle className="text-[12.5px] font-semibold">
+                    {isZh ? "绑定当前会话作用域" : "Bind Session Memory Scope"}
+                  </PopoverTitle>
+                  <PopoverDescription className="mt-0.5 text-[11px] leading-relaxed text-foreground-muted">
+                    {isZh
+                      ? "绑定后该对话仅读写此客户与通用记忆，防止跨客串台。"
+                      : "Isolates this session's memories to one customer plus global notes."}
+                  </PopoverDescription>
+
+                  {scopeOptions.length > 0 ? (
+                    <div className="mt-2.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
+                      {scopeOptions.map((opt) => {
+                        const isSelected =
+                          boundScopeInfo?.scopeKey === opt.scopeKey;
+                        return (
+                          <Button
+                            key={opt.scopeKey}
+                            variant={isSelected ? "default" : "ghost"}
+                            size="xs"
+                            fullWidth
+                            disabled={bindingScope}
+                            className="justify-between"
+                            onClick={() =>
+                              void handleBindSessionScope({
+                                scope_key: opt.scopeKey,
+                                label: opt.label,
+                              })
+                            }
+                          >
+                            <span className="truncate">{opt.label}</span>
+                            <span className="font-mono text-[10px] opacity-75">
+                              {opt.count}
+                            </span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  <div className="mt-2.5 flex items-center gap-1.5">
+                    <Input
+                      size="sm"
+                      value={newScopeLabel}
+                      onChange={(e) => setNewScopeLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && newScopeLabel.trim()) {
+                          e.preventDefault();
+                          void handleBindSessionScope({
+                            scope_key: null,
+                            label: newScopeLabel.trim(),
+                          });
+                        }
+                      }}
+                      placeholder={
+                        isZh ? "新客户名（如 Alex）" : "Customer label…"
+                      }
+                      className="min-w-0 flex-1"
+                      data-testid="dossier-new-scope-input"
+                    />
+                    <Button
+                      variant="default"
+                      size="xs"
+                      disabled={!newScopeLabel.trim() || bindingScope}
+                      onClick={() =>
+                        void handleBindSessionScope({
+                          scope_key: null,
+                          label: newScopeLabel.trim(),
+                        })
+                      }
+                      data-testid="dossier-new-scope-submit"
+                    >
+                      {isZh ? "绑定" : "Bind"}
+                    </Button>
+                  </div>
+
+                  {boundScopeInfo ? (
+                    <div className="mt-2 border-t border-border-outline pt-2">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        fullWidth
+                        disabled={bindingScope}
+                        onClick={() =>
+                          void handleBindSessionScope({ scope_key: null })
+                        }
+                        data-testid="dossier-clear-scope-btn"
+                      >
+                        {isZh ? "解除绑定（仅通用记忆）" : "Unbind (Global only)"}
+                      </Button>
+                    </div>
+                  ) : null}
+                </PopoverPopup>
+              </Popover>
+            </div>
+          ) : null}
         </div>
 
         {/* Members of the Space this Bot is shared with (共享 Bot) */}
@@ -461,68 +865,221 @@ export function PrecisionAgentDossierPanel({
             )}
           </div>
         ) : (
-          <div className="flex flex-col gap-2.5">
-            {activeMemories.length === 0 ? (
+          <div className="flex flex-col gap-3">
+            {/* Search & scope filters */}
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center gap-1.5">
+                <SearchInput
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={
+                    isZh
+                      ? "搜索记忆（中文关键词 / SKU / 报价）…"
+                      : "Search memories (keywords, SKUs, quotes)…"
+                  }
+                  groupClassName="flex-1"
+                  data-testid="dossier-memory-search"
+                />
+                {searching ? (
+                  <Loader2
+                    size={14}
+                    className="shrink-0 animate-spin text-foreground-muted"
+                  />
+                ) : searchQuery ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setSearchQuery("")}
+                    title={isZh ? "清空搜索" : "Clear search"}
+                  >
+                    <X size={12} />
+                  </Button>
+                ) : null}
+              </div>
+
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="dossier-memory-scope-filters"
+              >
+                <Button
+                  variant={scopeFilter === "all" ? "default" : "outline"}
+                  size="xs"
+                  className="rounded-full"
+                  onClick={() => setScopeFilter("all")}
+                  data-testid="memory-scope-filter-all"
+                >
+                  {isZh
+                    ? `全部 (${activeMemories.length})`
+                    : `All (${activeMemories.length})`}
+                </Button>
+                <Button
+                  variant={scopeFilter === "global" ? "default" : "outline"}
+                  size="xs"
+                  className="rounded-full"
+                  onClick={() => setScopeFilter("global")}
+                  data-testid="memory-scope-filter-global"
+                >
+                  {isZh
+                    ? `通用 (${globalMemoryCount})`
+                    : `Global (${globalMemoryCount})`}
+                </Button>
+                {scopeOptions.map((opt) => (
+                  <Button
+                    key={opt.scopeKey}
+                    variant={
+                      scopeFilter === opt.scopeKey ? "default" : "outline"
+                    }
+                    size="xs"
+                    className="rounded-full"
+                    onClick={() => setScopeFilter(opt.scopeKey)}
+                    data-testid={`memory-scope-filter-${opt.scopeKey}`}
+                  >
+                    {`${opt.label} (${opt.count})`}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            {displayedMemories.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border-outline bg-background/60 p-4 text-[13px] leading-relaxed text-foreground-muted">
-                {isZh
-                  ? "这位智能体还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
-                  : "No persistent memories yet. They accumulate as you collaborate."}
+                {searchQuery.trim()
+                  ? isZh
+                    ? `没有找到与「${searchQuery.trim()}」匹配的记忆。`
+                    : `No memories matching "${searchQuery.trim()}".`
+                  : scopeFilter !== "all"
+                    ? isZh
+                      ? "当前作用域下暂无记忆。"
+                      : "No memories in this scope yet."
+                    : isZh
+                      ? "这位智能体还没有持久记忆。随着你们私聊和协作，它会自动沉淀关键事实。"
+                      : "No persistent memories yet. They accumulate as you collaborate."}
               </div>
             ) : (
-              activeMemories.map((mem) => (
-                <div
-                  key={mem.id}
-                  className="flex flex-col gap-1.5 rounded-[10px] border border-border-outline bg-background px-3 py-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold text-foreground">
-                      {mem.topic}
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={async () => {
-                        const updated = await forgetMemory(agent.id, mem.id);
-                        setMemories((prev) =>
-                          prev.map((m) => (m.id === mem.id ? updated : m)),
-                        );
-                      }}
-                      title={isZh ? "忘记此记忆" : "Forget memory"}
-                    >
-                      <Trash2 size={12} />
-                    </Button>
+              displayedMemories.map((mem) => {
+                const scopeKey = mem.scope_key?.trim() || null;
+                const scopeBadgeLabel = scopeKey
+                  ? scopeLabelByKey.get(scopeKey) ??
+                    (scopeKey.startsWith("c:") ? scopeKey.slice(2) : scopeKey)
+                  : isZh
+                    ? "通用"
+                    : "Global";
+                const isExtracted = mem.source === "extract";
+                const evidence = mem.evidence?.trim() || null;
+                const evidenceExpanded = Boolean(expandedEvidenceIds[mem.id]);
+                return (
+                  <div
+                    key={mem.id}
+                    data-testid={`memory-card-${mem.id}`}
+                    className="flex flex-col gap-1.5 rounded-[10px] border border-border-outline bg-background px-3 py-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="text-[13px] font-semibold text-foreground">
+                          {mem.topic}
+                        </span>
+                        <Badge
+                          variant={scopeKey ? "brand" : "neutral"}
+                          size="sm"
+                          data-testid="memory-scope-badge"
+                        >
+                          {scopeBadgeLabel}
+                        </Badge>
+                        {isExtracted ? (
+                          <Badge
+                            variant="warning"
+                            size="sm"
+                            title={
+                              evidence ??
+                              (isZh
+                                ? "由休眠后自动提炼生成"
+                                : "Auto-extracted from session transcript")
+                            }
+                            data-testid="memory-extract-badge"
+                          >
+                            {isZh ? "自动提炼" : "Auto"}
+                          </Badge>
+                        ) : null}
+                        {mem.pinned ? (
+                          <Badge variant="mono" size="sm">
+                            <Pin size={10} className="mr-0.5" />
+                            {isZh ? "置顶" : "Pinned"}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void handleForgetMemory(mem.id)}
+                        title={isZh ? "忘记此记忆" : "Forget memory"}
+                        className="shrink-0"
+                      >
+                        <Trash2 size={12} />
+                      </Button>
+                    </div>
+                    <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground-secondary">
+                      {mem.text}
+                    </div>
+                    {evidence ? (
+                      <div className="pt-0.5">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => toggleEvidence(mem.id)}
+                          title={evidence}
+                          className="-ml-1.5 h-6 gap-1 px-1.5 text-[11px] text-foreground-muted"
+                          data-testid={`memory-evidence-toggle-${mem.id}`}
+                        >
+                          {evidenceExpanded ? (
+                            <ChevronDown size={11} />
+                          ) : (
+                            <ChevronRight size={11} />
+                          )}
+                          <Quote size={10} />
+                          <span>
+                            {isZh ? "原文依据" : "Source evidence"}
+                          </span>
+                        </Button>
+                        {evidenceExpanded ? (
+                          <div
+                            data-testid={`memory-evidence-quote-${mem.id}`}
+                            className="mt-1 border-l-2 border-border-outline pl-2.5 text-[11.5px] italic leading-relaxed text-foreground-muted"
+                          >
+                            “{evidence}”
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground-secondary">
-                    {mem.text}
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
 
-            {forgottenMemories.length > 0 ? (
+            {filteredForgottenMemories.length > 0 ? (
               <div className="flex flex-col gap-1.5 pt-2">
                 <div className="text-[11.5px] font-medium text-foreground-muted">
                   {isZh
-                    ? `已忘记 (${forgottenMemories.length})`
-                    : `Forgotten (${forgottenMemories.length})`}
+                    ? `已忘记 (${filteredForgottenMemories.length})`
+                    : `Forgotten (${filteredForgottenMemories.length})`}
                 </div>
-                {forgottenMemories.map((mem) => (
+                {filteredForgottenMemories.map((mem) => (
                   <div
                     key={mem.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-border-outline px-2.5 py-2 opacity-65"
                   >
-                    <span className="truncate text-xs text-foreground-muted line-through">
-                      {mem.topic}
-                    </span>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-xs text-foreground-muted line-through">
+                        {mem.topic}
+                      </span>
+                      {mem.source === "extract" ? (
+                        <Badge variant="neutral" size="sm">
+                          {isZh ? "自动提炼" : "Auto"}
+                        </Badge>
+                      ) : null}
+                    </div>
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={async () => {
-                        const updated = await restoreMemory(agent.id, mem.id);
-                        setMemories((prev) =>
-                          prev.map((m) => (m.id === mem.id ? updated : m)),
-                        );
-                      }}
+                      onClick={() => void handleRestoreMemory(mem.id)}
                     >
                       <RotateCcw size={12} />
                       <span>{isZh ? "恢复" : "Restore"}</span>
