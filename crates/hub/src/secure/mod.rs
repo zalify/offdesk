@@ -465,6 +465,57 @@ async fn error(out: &offdesk_secure::outbound::Sender, id: String, message: &str
 fn api_path(path: &str) -> bool {
     path.starts_with("/api/") && !path.contains('#') && !path.contains('\\') && path.len() < 8192
 }
+fn extract_safe_headers(headers: &axum::http::HeaderMap) -> (String, Vec<(String, String)>) {
+    const ALLOWLIST: &[&str] = &[
+        "content-type",
+        "etag",
+        "x-oa-hash",
+        "content-disposition",
+        "cache-control",
+    ];
+    // Stay well below wire::MAX_HTTP_BINARY_META (16 KiB) after JSON serialization.
+    const MAX_HEADER_BYTES: usize = 4_096;
+    let mut content_type = String::new();
+    let mut forwarded = Vec::new();
+    let mut total_bytes = 0usize;
+    for &name in ALLOWLIST {
+        for value in headers.get_all(name) {
+            let Ok(text) = value.to_str() else {
+                continue;
+            };
+            let entry_bytes = name.len() + text.len();
+            if total_bytes + entry_bytes > MAX_HEADER_BYTES {
+                continue;
+            }
+            if name == "content-type" && content_type.is_empty() {
+                content_type = text.to_owned();
+            }
+            total_bytes += entry_bytes;
+            forwarded.push((name.to_owned(), text.to_owned()));
+        }
+    }
+    (content_type, forwarded)
+}
+fn is_binary_content_type(content_type: &str) -> bool {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    mime.starts_with("image/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime.starts_with("font/")
+        || matches!(
+            mime.as_str(),
+            "application/octet-stream"
+                | "application/pdf"
+                | "application/wasm"
+                | "application/zip"
+                | "application/gzip"
+        )
+}
 fn websocket_url(path: &str, token: &str) -> Result<url::Url, String> {
     if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') || path.len() > 8192
     {
@@ -537,6 +588,7 @@ async fn dispatch(
             };
             let router = state.inner.clone();
             let out = out.clone();
+            let supports_binary = out.compression_enabled();
             let is_file_transfer = path.contains("/fs/read")
                 || path.contains("/fs/upload")
                 || path.contains("/fs/zip")
@@ -553,14 +605,46 @@ async fn dispatch(
                 let answer = match response {
                     Ok(Ok(response)) => {
                         let status = response.status().as_u16();
-                        match to_bytes(response.into_body(), MAX_MESSAGE - 1024).await {
-                            Ok(bytes) => match String::from_utf8(bytes.to_vec()) {
-                                Ok(body) => Response::Http { id, status, body },
-                                Err(_) => Response::Error {
-                                    id,
-                                    message: "Unsupported binary API response".into(),
-                                },
-                            },
+                        let (content_type, headers) = extract_safe_headers(response.headers());
+                        let max_body = if supports_binary {
+                            MAX_MESSAGE - offdesk_secure::wire::MAX_HTTP_BINARY_META - 64
+                        } else {
+                            MAX_MESSAGE - 1024
+                        };
+                        match to_bytes(response.into_body(), max_body).await {
+                            Ok(bytes) => {
+                                if supports_binary && is_binary_content_type(&content_type) {
+                                    Response::HttpBinary {
+                                        id,
+                                        status,
+                                        content_type,
+                                        headers,
+                                        data: bytes.to_vec(),
+                                    }
+                                } else {
+                                    match String::from_utf8(bytes.to_vec()) {
+                                        Ok(body) => Response::Http { id, status, body },
+                                        Err(err) if supports_binary => {
+                                            let content_type = if content_type.is_empty() {
+                                                "application/octet-stream".into()
+                                            } else {
+                                                content_type
+                                            };
+                                            Response::HttpBinary {
+                                                id,
+                                                status,
+                                                content_type,
+                                                headers,
+                                                data: err.into_bytes(),
+                                            }
+                                        }
+                                        Err(_) => Response::Error {
+                                            id,
+                                            message: "Unsupported binary API response".into(),
+                                        },
+                                    }
+                                }
+                            }
                             Err(_) => Response::Error {
                                 id,
                                 message: "API response is too large".into(),
@@ -1433,6 +1517,263 @@ mod tests {
                 assert_eq!(body, large_payload);
             }
             _ => panic!("expected Http response"),
+        }
+
+        serving.abort();
+        let _ = serving.await;
+        drop(pool);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn binary_http_responses_use_tag_3_on_v3_sessions_and_preserve_legacy_rejection() {
+        use offdesk_secure::wire::WireMessage;
+        use tokio_tungstenite::tungstenite::Message as ClientWsMessage;
+
+        let root = std::env::temp_dir().join(format!(
+            "offdesk-secure-http-binary-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let database = root.join("hub.db");
+        let database_str = database.to_str().unwrap();
+        let pool = crate::db::create_pool(database_str).unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(
+                &conn,
+                "bin-owner",
+                "test",
+                "bin-owner",
+                "Binary Owner",
+                None,
+                "admin",
+            )
+            .unwrap();
+        }
+        let state = AppState {
+            manager: Arc::new(crate::machine_manager::MachineManager::new(pool.clone())),
+            router: Arc::new(crate::attach_router::HubRouter::new()),
+            db: pool.clone(),
+            jwt_secret: "http-binary-integration-test".into(),
+            base_url: "https://remote.example".into(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        };
+
+        // PNG magic header + 64 KiB of non-UTF8 bytes.
+        let mut png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        png_bytes.extend((0..64 * 1024).map(|i| ((i * 31 + 0x80) % 256) as u8));
+        assert!(std::str::from_utf8(&png_bytes).is_err());
+        let route_png = png_bytes.clone();
+
+        let inner = crate::routes::router()
+            .route(
+                "/api/test/image.png",
+                get(move || {
+                    let body = route_png.clone();
+                    async move {
+                        (
+                            StatusCode::OK,
+                            [
+                                ("content-type", "image/png"),
+                                ("etag", "\"png-v1\""),
+                                ("x-oa-hash", "sha256-0123456789abcdef"),
+                                ("cache-control", "public, max-age=3600"),
+                                ("content-disposition", "inline; filename=\"logo.png\""),
+                                ("x-internal-secret", "must-not-leak"),
+                            ],
+                            body,
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/api/test/raw-non-utf8",
+                get(|| async { (StatusCode::OK, vec![0xffu8, 0xfe, 0x00, 0x80]) }),
+            )
+            .with_state(state.clone());
+
+        let encrypted = router(state, inner, database_str).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, encrypted).await.unwrap();
+        });
+
+        let hub = store::load_identity(database_str).unwrap();
+        let endpoint = Endpoint {
+            hub_url: base.clone(),
+            public_key: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hub.public()),
+        };
+        let (descriptor, _) = store::mint(
+            &pool.get().unwrap(),
+            "bin-owner",
+            &base,
+            &hub,
+            crate::db::now_ms(),
+        )
+        .unwrap();
+        let device = Identity::generate().unwrap();
+
+        // 1. Modern v3 Client::connect (?compress=1) receives Response::HttpBinary with exact bytes
+        //    and safe headers (while filtering out non-allowlisted headers).
+        let (client, _) = Client::connect(
+            &endpoint,
+            &device,
+            Authenticate::Pair {
+                code: descriptor.code,
+                device_name: "Binary Client".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(client.compression_enabled());
+
+        match client
+            .request("GET".into(), "/api/test/image.png".into(), None)
+            .await
+            .unwrap()
+        {
+            Response::HttpBinary {
+                status,
+                content_type,
+                headers,
+                data,
+                ..
+            } => {
+                assert_eq!(status, 200);
+                assert_eq!(content_type, "image/png");
+                assert_eq!(data, png_bytes);
+                assert!(headers.contains(&("content-type".into(), "image/png".into())));
+                assert!(headers.contains(&("etag".into(), "\"png-v1\"".into())));
+                assert!(headers.contains(&("x-oa-hash".into(), "sha256-0123456789abcdef".into())));
+                assert!(headers.contains(&(
+                    "cache-control".into(),
+                    "public, max-age=3600".into()
+                )));
+                assert!(headers.contains(&(
+                    "content-disposition".into(),
+                    "inline; filename=\"logo.png\"".into()
+                )));
+                assert!(!headers.iter().any(|(k, _)| k == "x-internal-secret"));
+            }
+            _ => panic!("expected HttpBinary response on v3 session"),
+        }
+
+        // Non-UTF8 body with non-binary / default content-type also succeeds on v3.
+        match client
+            .request("GET".into(), "/api/test/raw-non-utf8".into(), None)
+            .await
+            .unwrap()
+        {
+            Response::HttpBinary {
+                status,
+                content_type,
+                data,
+                ..
+            } => {
+                assert_eq!(status, 200);
+                assert_eq!(content_type, "application/octet-stream");
+                assert_eq!(data, vec![0xffu8, 0xfe, 0x00, 0x80]);
+            }
+            _ => panic!("expected HttpBinary fallback for non-UTF8 response"),
+        }
+        client.close();
+
+        // Helper for inspecting exact raw decrypted wire bytes on v3 vs legacy sessions.
+        async fn raw_get(ws_url: &str, hub_pub: &[u8; 32], device: &Identity, path: &str) -> Vec<u8> {
+            let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+            let mut handshake = device.initiator(hub_pub).unwrap();
+            let mut wire = vec![0; MAX_RECORD];
+            let n = handshake.write_message(&[], &mut wire).unwrap();
+            wire.truncate(n);
+            socket
+                .send(ClientWsMessage::Binary(wire.into()))
+                .await
+                .unwrap();
+            let hello = match socket.next().await.unwrap().unwrap() {
+                ClientWsMessage::Binary(b) => b,
+                other => panic!("unexpected handshake message: {other:?}"),
+            };
+            assert_eq!(
+                handshake.read_message(&hello, &mut [0; MAX_RECORD]).unwrap(),
+                0
+            );
+            let mut channel = Channel::new(handshake.into_transport_mode().unwrap());
+
+            let auth = serde_json::to_vec(&Authenticate::Resume).unwrap();
+            for rec in channel.encode(&auth).unwrap() {
+                socket
+                    .send(ClientWsMessage::Binary(rec.into()))
+                    .await
+                    .unwrap();
+            }
+            let auth_reply = match socket.next().await.unwrap().unwrap() {
+                ClientWsMessage::Binary(b) => b,
+                other => panic!("unexpected auth message: {other:?}"),
+            };
+            let auth_msgs = channel.decode(&auth_reply).unwrap();
+            assert!(matches!(
+                serde_json::from_slice::<AuthenticationResult>(&auth_msgs[0]).unwrap(),
+                AuthenticationResult::Ready { .. }
+            ));
+
+            let req = Request::Http {
+                id: "bin-req".into(),
+                method: "GET".into(),
+                path: path.to_owned(),
+                body: None,
+            };
+            let req_wire = req.encode().unwrap();
+            for rec in channel.encode(&req_wire).unwrap() {
+                socket
+                    .send(ClientWsMessage::Binary(rec.into()))
+                    .await
+                    .unwrap();
+            }
+
+            loop {
+                let frame = match socket.next().await.unwrap().unwrap() {
+                    ClientWsMessage::Binary(b) => b,
+                    ClientWsMessage::Ping(_) | ClientWsMessage::Pong(_) => continue,
+                    other => panic!("unexpected response frame: {other:?}"),
+                };
+                let mut msgs = channel.decode(&frame).unwrap();
+                if let Some(msg) = msgs.pop() {
+                    return msg;
+                }
+            }
+        }
+
+        // 2. Verify raw v3 (?compress=1) wire uses tag 3 with zero base64 inflation.
+        let legacy_url = endpoint.websocket_url().unwrap();
+        let v3_url = format!("{legacy_url}?compress=1");
+        let v3_wire = raw_get(&v3_url, hub.public(), &device, "/api/test/image.png").await;
+        assert_eq!(v3_wire[0], 3, "v3 binary HTTP response must use wire tag 3");
+        assert!(
+            v3_wire.len() < png_bytes.len() + 512,
+            "expected zero base64 overhead on wire, got {} for {} payload",
+            v3_wire.len(),
+            png_bytes.len()
+        );
+
+        // 3. Legacy session (NO ?compress=1) MUST NOT emit tag 3 and still safely rejects
+        //    non-UTF8 responses with Response::Error on tag 0.
+        let legacy_wire = raw_get(&legacy_url, hub.public(), &device, "/api/test/image.png").await;
+        assert_eq!(
+            legacy_wire[0], 0,
+            "legacy session must stay on tag 0 JSON error"
+        );
+        match offdesk_secure::wire::response(&legacy_wire).unwrap() {
+            Response::Error { message, .. } => {
+                assert_eq!(message, "Unsupported binary API response");
+            }
+            _ => panic!("expected legacy Response::Error for binary API response"),
         }
 
         serving.abort();

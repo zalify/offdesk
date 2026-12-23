@@ -54,6 +54,14 @@ pub enum Response {
         status: u16,
         body: String,
     },
+    HttpBinary {
+        id: String,
+        status: u16,
+        content_type: String,
+        headers: Vec<(String, String)>,
+        #[serde(with = "base64_data")]
+        data: Vec<u8>,
+    },
     Opened {
         id: String,
     },
@@ -79,6 +87,7 @@ impl Response {
         match self {
             Self::Pong { id }
             | Self::Http { id, .. }
+            | Self::HttpBinary { id, .. }
             | Self::Opened { id }
             | Self::Text { id, .. }
             | Self::Binary { id, .. }

@@ -688,4 +688,75 @@ mod tests {
         client.close();
         server.abort();
     }
+
+    #[tokio::test]
+    async fn client_decodes_tag_3_http_binary_responses_over_noise() {
+        use crate::wire::WireMessage;
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+
+        let (client_io, hub_io) = tokio::io::duplex(64 * 1024);
+        let client_socket = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+        let mut hub_socket = WebSocketStream::from_raw_socket(hub_io, Role::Server, None).await;
+        let (client_channel, mut hub_channel) = crate::tests::handshake();
+        let client = Client::start_with_compression(client_socket, client_channel, true);
+
+        let payload = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00];
+        let expected_payload = payload.clone();
+        let server = tokio::spawn(async move {
+            while let Some(Ok(Message::Binary(record))) = hub_socket.next().await {
+                for bytes in hub_channel.decode(&record).unwrap() {
+                    if let Ok(Request::Http { id, .. }) = crate::wire::request(&bytes) {
+                        let reply = Response::HttpBinary {
+                            id,
+                            status: 200,
+                            content_type: "image/png".into(),
+                            headers: vec![
+                                ("content-type".into(), "image/png".into()),
+                                ("x-oa-hash".into(), "hash-123".into()),
+                            ],
+                            data: payload.clone(),
+                        };
+                        let encoded = reply.encode_with(true).unwrap();
+                        assert_eq!(encoded[0], 3);
+                        for frame in hub_channel.encode(&encoded).unwrap() {
+                            hub_socket
+                                .send(Message::Binary(frame.into()))
+                                .await
+                                .unwrap();
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+
+        match client
+            .request("GET".into(), "/api/artifacts/logo.png".into(), None)
+            .await
+            .unwrap()
+        {
+            Response::HttpBinary {
+                status,
+                content_type,
+                headers,
+                data,
+                ..
+            } => {
+                assert_eq!(status, 200);
+                assert_eq!(content_type, "image/png");
+                assert_eq!(
+                    headers,
+                    vec![
+                        ("content-type".into(), "image/png".into()),
+                        ("x-oa-hash".into(), "hash-123".into()),
+                    ]
+                );
+                assert_eq!(data, expected_payload);
+            }
+            _ => panic!("expected HttpBinary response"),
+        }
+
+        client.close();
+        server.abort();
+    }
 }

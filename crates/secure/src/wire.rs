@@ -1,7 +1,8 @@
 //! v3 application codec: JSON control/text (tag 0), raw binary socket data
-//! (tag 1), and raw-deflate compressed JSON (tag 2, negotiated per session).
-//! Metadata is inside Noise. Tauri may still serialize binary as base64 at its
-//! IPC boundary.
+//! (tag 1), raw-deflate compressed JSON (tag 2, negotiated per session), and
+//! raw binary HTTP responses with JSON metadata header (tag 3, negotiated with
+//! v3 sessions). Metadata is inside Noise. Tauri may still serialize binary as
+//! base64 at its IPC boundary.
 use crate::{
     messages::{Request, Response},
     Error, MAX_MESSAGE,
@@ -11,9 +12,20 @@ use std::io::{Read, Write};
 
 /// Minimum uncompressed JSON byte length before attempting deflate compression.
 pub const COMPRESS_THRESHOLD: usize = 1024;
+/// Maximum allowed JSON metadata header size in bytes for tag 3 (`Response::HttpBinary`).
+pub const MAX_HTTP_BINARY_META: usize = 16_384;
 /// HTTP 101 WebSocket upgrade response header echoed by the Hub when deflate
 /// compression (`?compress=1`) is negotiated for the session.
 pub const COMPRESS_HEADER: &str = "x-offdesk-compress";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HttpBinaryMeta {
+    id: String,
+    status: u16,
+    content_type: String,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+}
 
 pub trait WireMessage: Send {
     fn key(&self) -> String;
@@ -78,6 +90,48 @@ fn read_binary(bytes: &[u8]) -> Result<(String, Vec<u8>), Error> {
         .to_owned();
     Ok((id, bytes[n + 2..].to_vec()))
 }
+fn http_binary(
+    id: String,
+    status: u16,
+    content_type: String,
+    headers: Vec<(String, String)>,
+    mut data: Vec<u8>,
+) -> Result<Vec<u8>, Error> {
+    let meta = serde_json::to_vec(&HttpBinaryMeta {
+        id,
+        status,
+        content_type,
+        headers,
+    })
+    .map_err(|_| Error::InvalidMessage)?;
+    if meta.len() > MAX_HTTP_BINARY_META {
+        return Err(Error::InvalidMessage);
+    }
+    let mut frame = Vec::with_capacity(5 + meta.len() + data.len());
+    frame.push(3);
+    frame.extend_from_slice(&(meta.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&meta);
+    frame.append(&mut data);
+    Ok(frame)
+}
+fn read_http_binary(bytes: &[u8]) -> Result<Response, Error> {
+    if bytes.len() < 5 {
+        return Err(Error::InvalidMessage);
+    }
+    let meta_len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
+    if meta_len > MAX_HTTP_BINARY_META || bytes.len() < 5 + meta_len {
+        return Err(Error::InvalidMessage);
+    }
+    let meta: HttpBinaryMeta =
+        serde_json::from_slice(&bytes[5..5 + meta_len]).map_err(|_| Error::InvalidMessage)?;
+    Ok(Response::HttpBinary {
+        id: meta.id,
+        status: meta.status,
+        content_type: meta.content_type,
+        headers: meta.headers,
+        data: bytes[5 + meta_len..].to_vec(),
+    })
+}
 impl WireMessage for Request {
     fn key(&self) -> String {
         match self {
@@ -118,6 +172,13 @@ impl WireMessage for Response {
     fn encode_with(self, compress: bool) -> Result<Vec<u8>, Error> {
         match self {
             Self::Binary { id, data } => binary(id, data),
+            Self::HttpBinary {
+                id,
+                status,
+                content_type,
+                headers,
+                data,
+            } => http_binary(id, status, content_type, headers, data),
             other => json(&other, compress),
         }
     }
@@ -141,6 +202,7 @@ pub fn response(bytes: &[u8]) -> Result<Response, Error> {
             Ok(Response::Binary { id, data })
         }
         Some(2) => read_compressed_json(bytes),
+        Some(3) => read_http_binary(bytes),
         _ => Err(Error::InvalidMessage),
     }
 }
@@ -412,5 +474,116 @@ mod tests {
 
         assert!(matches!(request(&bomb), Err(Error::InvalidMessage)));
         assert!(matches!(response(&bomb), Err(Error::InvalidMessage)));
+    }
+
+    #[test]
+    fn http_binary_round_trips_with_zero_base64_wire_overhead() {
+        let data: Vec<u8> = (0..(1024 * 1024)).map(|i| (i % 256) as u8).collect();
+        let headers = vec![
+            ("content-type".into(), "image/png".into()),
+            ("etag".into(), "\"abc123\"".into()),
+            ("x-oa-hash".into(), "sha256-deadbeef".into()),
+        ];
+        let resp = Response::HttpBinary {
+            id: "req-bin-1".into(),
+            status: 200,
+            content_type: "image/png".into(),
+            headers: headers.clone(),
+            data: data.clone(),
+        };
+        assert_eq!(resp.id(), "req-bin-1");
+
+        // Verify local Tauri JSON IPC serialization still uses base64 and snake_case tag.
+        let ipc_json = serde_json::to_value(Response::HttpBinary {
+            id: "ipc".into(),
+            status: 200,
+            content_type: "image/png".into(),
+            headers: vec![("x-oa-hash".into(), "h1".into())],
+            data: vec![0x89, 0x50, 0x4e, 0x47],
+        })
+        .unwrap();
+        assert_eq!(ipc_json["type"], "http_binary");
+        assert_eq!(ipc_json["data"], "iVBORw==");
+        assert_eq!(ipc_json["content_type"], "image/png");
+
+        for compress in [false, true] {
+            let wire_bytes = resp.clone().encode_with(compress).unwrap();
+            assert_eq!(wire_bytes[0], 3, "HttpBinary must emit tag 3");
+            assert!(
+                wire_bytes.len() < data.len() + 256,
+                "expected zero base64 overhead (< {} bytes), got {}",
+                data.len() + 256,
+                wire_bytes.len()
+            );
+            match response(&wire_bytes).unwrap() {
+                Response::HttpBinary {
+                    id,
+                    status,
+                    content_type,
+                    headers: decoded_headers,
+                    data: decoded_data,
+                } => {
+                    assert_eq!(id, "req-bin-1");
+                    assert_eq!(status, 200);
+                    assert_eq!(content_type, "image/png");
+                    assert_eq!(decoded_headers, headers);
+                    assert_eq!(decoded_data, data);
+                }
+                _ => panic!("expected HttpBinary response"),
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_and_truncated_tag_3_frames_are_rejected() {
+        // Too short to hold 1-byte tag + 4-byte meta_len.
+        for short in [&[3u8][..], &[3, 0], &[3, 0, 0], &[3, 0, 0, 0]] {
+            assert!(matches!(response(short), Err(Error::InvalidMessage)));
+        }
+
+        // Zero-length metadata is not valid JSON.
+        assert!(matches!(
+            response(&[3, 0, 0, 0, 0]),
+            Err(Error::InvalidMessage)
+        ));
+
+        // meta_len exceeds MAX_HTTP_BINARY_META (16_384).
+        let mut oversized = vec![3];
+        oversized.extend_from_slice(&((MAX_HTTP_BINARY_META as u32) + 1).to_be_bytes());
+        oversized.resize(5 + MAX_HTTP_BINARY_META + 1, b' ');
+        assert!(matches!(response(&oversized), Err(Error::InvalidMessage)));
+
+        // meta_len == u32::MAX (must not overflow 5 + meta_len).
+        assert!(matches!(
+            response(&[3, 0xff, 0xff, 0xff, 0xff, b'{', b'}']),
+            Err(Error::InvalidMessage)
+        ));
+
+        // Truncated metadata: claims 50 bytes but only provides 5.
+        let mut truncated = vec![3];
+        truncated.extend_from_slice(&50u32.to_be_bytes());
+        truncated.extend_from_slice(br#"{"id""#);
+        assert!(matches!(response(&truncated), Err(Error::InvalidMessage)));
+
+        // Malformed JSON inside metadata slice.
+        let bad_json = b"not-json";
+        let mut malformed = vec![3];
+        malformed.extend_from_slice(&(bad_json.len() as u32).to_be_bytes());
+        malformed.extend_from_slice(bad_json);
+        malformed.extend_from_slice(&[1, 2, 3]);
+        assert!(matches!(response(&malformed), Err(Error::InvalidMessage)));
+
+        // Encoding metadata larger than MAX_HTTP_BINARY_META is rejected.
+        let huge_meta_resp = Response::HttpBinary {
+            id: "req".into(),
+            status: 200,
+            content_type: "application/octet-stream".into(),
+            headers: vec![("x-oa-hash".into(), "a".repeat(MAX_HTTP_BINARY_META + 1))],
+            data: vec![1, 2, 3],
+        };
+        assert!(matches!(
+            huge_meta_resp.encode_with(true),
+            Err(Error::InvalidMessage)
+        ));
     }
 }
