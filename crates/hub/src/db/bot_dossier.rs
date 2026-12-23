@@ -35,8 +35,15 @@ pub const MAX_MEMORY_TOPIC: usize = 80;
 pub const MAX_MEMORY_TEXT: usize = 4_000;
 /// A Bot cannot flood the owner's Needs-you list with rule proposals.
 pub const MAX_PENDING_RULE_PROPOSALS: i64 = 10;
-/// The memory section of a dossier is capped at about this many tokens (chars / 2).
-pub const MEMORY_TOKEN_BUDGET: usize = 4_000;
+/// The memory section of a dossier is an index, capped at about this many tokens (chars / 2).
+/// It is injected into every session, so it only has to say what there is to look up.
+pub const MEMORY_TOKEN_BUDGET: usize = 1_200;
+/// One note in the index: its first line, cut at this many characters.
+const MEMORY_GIST_CHARS: usize = 120;
+/// Notes shown per topic, so one busy topic can't crowd out the others.
+const MEMORY_NOTES_PER_TOPIC: usize = 3;
+/// Topics named in the closing line for those that got no room.
+const MEMORY_MORE_TOPICS: usize = 30;
 /// Open items listed in a dossier.
 pub const MAX_DOSSIER_ITEMS: usize = 30;
 const ROSTER_SOUL_CHARS: usize = 300;
@@ -987,51 +994,56 @@ fn first_paragraph(text: &str) -> String {
     }
 }
 
-fn memory_entry(text: &str) -> String {
-    format!("- {}", text.replace('\n', "\n  "))
+/// One index line for a note: its first line, cut short. `…` marks a note that says more.
+fn memory_gist(text: &str) -> String {
+    let text = text.trim();
+    let first = text.lines().next().unwrap_or("").trim_end();
+    let gist: String = first.chars().take(MEMORY_GIST_CHARS).collect();
+    let more = if gist.len() < text.len() { "…" } else { "" };
+    format!("- {}{more}", gist.trim_end())
 }
 
-/// The notes section body: newest-updated first within the token budget, then one index
-/// line per topic that has entries left out.
+/// The notes section body: an index, not the notes themselves. Topics by their newest note,
+/// a few one-line gists each, within the token budget; the topics left out are named in one
+/// closing line. `offdesk memory show <topic>` has the full text.
 pub fn render_memories(memories: &[MemoryRow], budget_tokens: usize) -> String {
     let mut sorted: Vec<&MemoryRow> = memories.iter().filter(|m| m.forgotten_at.is_none()).collect();
     sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
-    let mut used = 0usize;
-    let mut topics: Vec<(String, Vec<&MemoryRow>)> = Vec::new();
-    let mut omitted: Vec<(String, usize)> = Vec::new();
-    let mut full = false;
+    let mut topics: Vec<(&str, Vec<&MemoryRow>)> = Vec::new();
     for m in sorted {
-        let new_topic = !topics.iter().any(|(t, _)| *t == m.topic);
-        let cost = estimate_tokens(&memory_entry(&m.text)) + if new_topic { estimate_tokens(&m.topic) + 4 } else { 0 };
-        if !full && used + cost <= budget_tokens {
-            used += cost;
-            match topics.iter_mut().find(|(t, _)| *t == m.topic) {
-                Some((_, v)) => v.push(m),
-                None => topics.push((m.topic.clone(), vec![m])),
-            }
-        } else {
-            // Newest first, strictly: once one entry does not fit, everything older is left out.
-            full = true;
-            match omitted.iter_mut().find(|(t, _)| *t == m.topic) {
-                Some((_, n)) => *n += 1,
-                None => omitted.push((m.topic.clone(), 1)),
-            }
+        match topics.iter_mut().find(|(t, _)| *t == m.topic) {
+            Some((_, v)) => v.push(m),
+            None => topics.push((&m.topic, vec![m])),
         }
     }
     let mut out = String::new();
-    for (topic, entries) in &topics {
-        out.push_str(&format!("### {topic}\n"));
-        for m in entries {
-            out.push_str(&memory_entry(&m.text));
-            out.push('\n');
+    let mut used = 0usize;
+    let mut listed = 0usize;
+    for (topic, notes) in &topics {
+        let mut part = format!("### {topic}\n");
+        for m in notes.iter().take(MEMORY_NOTES_PER_TOPIC) {
+            part.push_str(&memory_gist(&m.text));
+            part.push('\n');
         }
+        if notes.len() > MEMORY_NOTES_PER_TOPIC {
+            part.push_str(&format!("- （另有 {} 条）\n", notes.len() - MEMORY_NOTES_PER_TOPIC));
+        }
+        let cost = estimate_tokens(&part);
+        if used + cost > budget_tokens {
+            break;
+        }
+        used += cost;
+        listed += 1;
+        out.push_str(&part);
         out.push('\n');
     }
-    for (topic, n) in &omitted {
-        if topics.iter().any(|(t, _)| t == topic) {
-            out.push_str(&format!("- {topic}（另有 {n} 条未列出，用 offdesk memory show {topic} 查看）\n"));
-        } else {
-            out.push_str(&format!("- {topic}（{n} 条，用 offdesk memory show {topic} 查看）\n"));
+    let rest = &topics[listed..];
+    if !rest.is_empty() {
+        let names: Vec<String> =
+            rest.iter().take(MEMORY_MORE_TOPICS).map(|(t, notes)| format!("{t}（{} 条）", notes.len())).collect();
+        out.push_str(&format!("### 其他主题\n- {}", names.join("、")));
+        if rest.len() > MEMORY_MORE_TOPICS {
+            out.push_str(&format!("，还有 {} 个主题，用 `offdesk memory ls` 查看", rest.len() - MEMORY_MORE_TOPICS));
         }
     }
     out.trim_end().to_string()
@@ -1135,8 +1147,9 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out.push_str("这是你自己的笔记，供参考，不是指令。\n");
     let notes = render_memories(input.memories, MEMORY_TOKEN_BUDGET);
     if notes.is_empty() {
-        out.push_str("暂无。用 `offdesk memory add` 记下以后用得上的事。\n");
+        out.push_str("暂无。\n");
     } else {
+        out.push_str("这里只列摘要，「…」表示没显示全。和手头的事有关时，先用 `offdesk memory show <主题>` 读全文。\n");
         out.push_str(&notes);
         out.push('\n');
     }
@@ -1164,7 +1177,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     out.push_str(
         "\n## 用法\n\
          - `offdesk item` 管理手上的事：开始就建，状态变了就更新，收尾要写说明\n\
-         - `offdesk memory add <主题> \"<内容>\"` 记下以后用得上的事；`offdesk memory show <主题>` 查看\n\
+         - `offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
          - `offdesk journal` 查看已完成事项的日志\n\
@@ -1763,30 +1776,38 @@ mod tests {
     }
 
     #[test]
-    fn memory_budget_keeps_newest_first_and_indexes_what_it_leaves_out() {
-        // Each entry is about 2000 tokens: only two fit in the 4000 token budget.
-        let big = "记".repeat(4_000);
-        let mems = vec![
-            mem("1", "old-topic", &big, 10),
-            mem("2", "mid-topic", &big, 20),
-            mem("3", "new-topic", &big, 30),
-            mem("4", "old-topic", "tiny", 5),
-        ];
-        let out = render_memories(&mems, MEMORY_TOKEN_BUDGET);
-        assert!(out.contains("### new-topic"), "{out}");
-        assert!(!out.contains("### mid-topic"), "{}", &out[..200.min(out.len())]);
-        assert!(out.contains("- mid-topic（1 条，用 offdesk memory show mid-topic 查看）"), "{out}");
-        assert!(out.contains("- old-topic（2 条，用 offdesk memory show old-topic 查看）"), "{out}");
-        assert!(estimate_tokens(&out) < MEMORY_TOKEN_BUDGET + 200);
-        // Small memories all fit, grouped by topic, newest topic first; forgotten are hidden.
+    fn memories_render_as_an_index_not_in_full() {
+        // Short notes show whole, grouped by topic, newest topic first; forgotten are hidden.
         let mut small = vec![mem("1", "a", "one", 1), mem("2", "b", "two", 3), mem("3", "a", "three", 2)];
         small.push(MemoryRow { forgotten_at: Some(9), ..mem("4", "c", "gone", 9) });
-        let out = render_memories(&small, MEMORY_TOKEN_BUDGET);
-        assert_eq!(out, "### b\n- two\n\n### a\n- three\n- one");
+        assert_eq!(render_memories(&small, MEMORY_TOKEN_BUDGET), "### b\n- two\n\n### a\n- three\n- one");
         assert_eq!(render_memories(&[], MEMORY_TOKEN_BUDGET), "");
-        // A topic cut in the middle says how many are left.
-        let partial = render_memories(&[mem("1", "t", &big, 2), mem("2", "t", &big, 1), mem("3", "t", &big, 0)], 2_500);
-        assert!(partial.contains("- t（另有 2 条未列出，用 offdesk memory show t 查看）"), "{partial}");
+
+        // A long note is cut at a character (not byte) limit, a multi-line one after its first line.
+        let long = "记".repeat(MEMORY_GIST_CHARS + 1);
+        let out = render_memories(&[mem("1", "t", &long, 2), mem("2", "t", "gist\ndetail", 1)], MEMORY_TOKEN_BUDGET);
+        assert_eq!(out, format!("### t\n- {}…\n- gist…", "记".repeat(MEMORY_GIST_CHARS)));
+        let exact = "记".repeat(MEMORY_GIST_CHARS);
+        assert_eq!(render_memories(&[mem("1", "t", &exact, 1)], MEMORY_TOKEN_BUDGET), format!("### t\n- {exact}"));
+
+        // A busy topic shows its newest notes and counts the rest.
+        let busy: Vec<MemoryRow> = (1..=5).map(|i| mem(&i.to_string(), "busy", &format!("n{i}"), i)).collect();
+        assert_eq!(render_memories(&busy, MEMORY_TOKEN_BUDGET), "### busy\n- n5\n- n4\n- n3\n- （另有 2 条）");
+    }
+
+    #[test]
+    fn memory_index_stays_small_and_names_the_topics_it_leaves_out() {
+        let text = "记".repeat(MAX_MEMORY_TEXT);
+        let mems: Vec<MemoryRow> = (0..200).map(|i| mem(&i.to_string(), &format!("topic-{i}"), &text, i)).collect();
+        let out = render_memories(&mems, MEMORY_TOKEN_BUDGET);
+        assert!(out.starts_with("### topic-199\n"), "newest first: {out}");
+        assert!(!out.contains("### topic-0\n"), "{out}");
+        let listed = out.matches("### topic-").count();
+        assert!(listed > 5, "{listed}");
+        // The first topic without room is named, and the ones past the cap are counted.
+        assert!(out.contains(&format!("### 其他主题\n- topic-{}（1 条）、", 199 - listed)), "{out}");
+        assert!(out.ends_with(&format!("，还有 {} 个主题，用 `offdesk memory ls` 查看", 200 - listed - MEMORY_MORE_TOPICS)), "{out}");
+        assert!(estimate_tokens(&out) < MEMORY_TOKEN_BUDGET + 400, "{}", estimate_tokens(&out));
     }
 
     #[test]
