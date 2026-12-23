@@ -217,7 +217,7 @@ impl AgentBrowserManager {
     /// Manager rooted at `<config dir>/agent-browser`. Kills a Chromium left
     /// over from a previous node run.
     pub fn new() -> Self {
-        Self::with_dir(offdesk_protocol::config_dir().join("agent-browser"))
+        Self::with_dir(crate::config::dir().join("agent-browser"))
     }
 
     pub fn with_dir(dir: PathBuf) -> Self {
