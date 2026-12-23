@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { chromium, expect, test, webkit, type Page } from "@playwright/test";
 
 const DIST_DIR = path.resolve(process.cwd(), "packages/app/dist");
 
@@ -309,6 +309,138 @@ async function setupApiMocks(page: Page, extraDrafts: Record<string, unknown>[] 
     if (p.includes("/messages") || p.includes("/transcript")) return json({ messages: [] });
     return json({});
   });
+}
+
+const CHAT_SCROLLER = '[style*="overflow-anchor"]';
+const LONG_CHAT_TURNS = 120;
+/** Sidebar titles of the chats used, with the text of each one's last turn */
+const CHAT_LAST: Record<string, string> = {
+  "ZAL-363 Acme": `term-3 #${LONG_CHAT_TURNS - 1} `,
+  "CAN-45 提取视频": `term-4 #${LONG_CHAT_TURNS - 1} `,
+};
+
+/** Chats with 120 turns each, of very different heights; `append` adds turns that the next poll returns. */
+async function setupLongChat(page: Page) {
+  const turn = (tid: string, i: number) => ({
+    id: `${(i + 1) * 100}:0`,
+    role: i % 2 === 0 ? "user" : "agent",
+    text: `${tid} #${i} ` + (i % 2 === 0 ? "问题" : Array.from({ length: 1 + ((i * 7) % 11) }, (_, k) => `第 ${k + 1} 段。${"这是一段比较长的回复内容。".repeat(6)}`).join("\n\n")),
+    at_ms: Date.now() - (400 - i) * 60_000,
+  });
+  const chats: Record<string, ReturnType<typeof turn>[]> = {};
+  const state = {
+    /** Chats whose full history, loaded after the first 24 messages, was sent */
+    backfilled: new Set<string>(),
+    /** Returns the text that marks the last one */
+    append(tid: string, n: number) {
+      for (let k = 0; k < n; k++) chats[tid].push(turn(tid, chats[tid].length));
+      return `${tid} #${chats[tid].length - 1} `;
+    },
+  };
+  await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, async (route) => {
+    const url = new URL(route.request().url());
+    const tid = /\/terminals\/([^/]+)\//.exec(url.pathname)![1];
+    chats[tid] ??= Array.from({ length: LONG_CHAT_TURNS }, (_, i) => turn(tid, i));
+    // An older Hub: the app falls back to /transcript
+    if (!url.pathname.endsWith("/transcript")) return route.fulfill({ status: 404, body: "" });
+    const after = url.searchParams.get("after");
+    const limit = Number(url.searchParams.get("limit") ?? 200);
+    const rows = after ? chats[tid].filter((m) => parseInt(m.id) > parseInt(after)) : chats[tid];
+    if (!after && limit >= 200) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages: rows.slice(-limit) }) });
+    if (!after && limit >= 200) state.backfilled.add(tid);
+  });
+  return state;
+}
+
+
+const distanceFromBottom = (page: Page) =>
+  page.evaluate((sel) => {
+    const el = document.querySelector<HTMLElement>(sel)!;
+    return el.scrollHeight - el.scrollTop - el.clientHeight;
+  }, CHAT_SCROLLER);
+
+/** Scroll to one end in steps; a jump is a visible row that moved by anything but the step. */
+function scrollAndMeasure(page: Page, step: number) {
+  return page.evaluate(
+    async ([sel, by]) => {
+      const el = document.querySelector<HTMLElement>(sel as string)!;
+      const dy = by as number;
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const jumps: { at: number; by: number }[] = [];
+      let steps = 0;
+      for (; steps < 2000; steps++) {
+        const box = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll<HTMLElement>(".coss-chat-prose")];
+        const row = rows.find((r) => r.getBoundingClientRect().bottom > box.top + box.height / 2);
+        if (!row) break;
+        const before = row.getBoundingClientRect().top;
+        const from = el.scrollTop;
+        const room = dy < 0 ? from : el.scrollHeight - el.clientHeight - from;
+        if (room < 1) break;
+        const expected = Math.min(Math.abs(dy), room) * Math.sign(dy);
+        el.scrollTop = from + dy;
+        await frame();
+        await frame();
+        const off = before - row.getBoundingClientRect().top - expected;
+        if (Math.abs(off) > 2) jumps.push({ at: Math.round(from), by: Math.round(off) });
+      }
+      return { steps, jumps };
+    },
+    [CHAT_SCROLLER, step] as const,
+  );
+}
+
+/** How far the row in the middle of the view moves while the messages `append` adds arrive. */
+async function watchDrift(page: Page, append: () => string) {
+  await page.evaluate((sel) => {
+    const el = document.querySelector<HTMLElement>(sel)!;
+    const box = el.getBoundingClientRect();
+    const row = [...el.querySelectorAll<HTMLElement>(".coss-chat-prose")].find((r) => r.getBoundingClientRect().bottom > box.top + box.height / 2)!;
+    // A new object per call: the previous call's loop stops when it is replaced
+    const w = window as unknown as { __drift: { max: number } };
+    const drift = (w.__drift = { max: 0 });
+    const top = row.getBoundingClientRect().top;
+    const tick = () => {
+      if (w.__drift !== drift) return;
+      drift.max = Math.max(drift.max, row.isConnected ? Math.abs(row.getBoundingClientRect().top - top) : 9999);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, CHAT_SCROLLER);
+  const last = append();
+  await expect(page.locator(CHAT_SCROLLER).getByText(last).first()).toBeAttached({ timeout: 20_000 });
+  await page.waitForTimeout(300);
+  return page.evaluate(() => (window as unknown as { __drift: { max: number } }).__drift.max);
+}
+
+/** Distance from the bottom in every painted frame that shows the chat whose rows contain `marker`. */
+async function framesAfterSwitch(page: Page, act: () => Promise<void>, marker: string) {
+  await page.evaluate(
+    ([sel, text]) => {
+      const w = window as unknown as { __frames: number[] };
+      w.__frames = [];
+      const tick = () => {
+        // After this frame's effects and callbacks, i.e. what the frame painted
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          const el = document.querySelector<HTMLElement>(sel);
+          if (el?.querySelector(".coss-chat-prose")?.textContent?.includes(text)) {
+            w.__frames.push(el.scrollHeight - el.scrollTop - el.clientHeight);
+          }
+        };
+        channel.port2.postMessage(0);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+    [CHAT_SCROLLER, marker] as const,
+  );
+  await act();
+  await page.waitForTimeout(800);
+  return page.evaluate(() => (window as unknown as { __frames: number[] }).__frames);
 }
 
 /** Offdesk Cloud with four Spaces, each with its own tasks; creating a task adds it. */
@@ -1465,4 +1597,76 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(uploads[0].task).not.toBe("task-OFF-1");
     await context.close();
   });
+
+  // The desktop app on macOS and the iPhone app are WebKit, which has no scroll anchoring
+  // to hide a height change above the viewport, so both engines run.
+  for (const engine of [chromium, webkit]) {
+    const withLongChat = async (
+      run: (page: Page, chat: Awaited<ReturnType<typeof setupLongChat>>, open: (title: string) => Promise<void>) => Promise<void>,
+    ) => {
+      test.skip(!fs.existsSync(engine.executablePath()), `${engine.name()} is not installed`);
+      const browser = await engine.launch();
+      try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+        await setupApiMocks(page);
+        const chat = await setupLongChat(page);
+        await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+        await run(page, chat, async (title) => {
+          await page.getByText(title).first().click();
+          await expect(page.locator(CHAT_SCROLLER).getByText(CHAT_LAST[title]).first()).toBeInViewport();
+        });
+      } finally {
+        await browser.close();
+      }
+    };
+
+    test(`Chat opens at the bottom and scrolls without jumps (OFF-223, ${engine.name()})`, async () => {
+      await withLongChat(async (page, chat, open) => {
+        await open("ZAL-363 Acme");
+        await expect.poll(() => chat.backfilled.has("term-3")).toBeTruthy();
+        await page.waitForTimeout(300);
+        expect.soft(await distanceFromBottom(page), "at the bottom after older history arrived").toBeLessThan(2);
+
+        // Up through everything, earlier pages included: what you read moves only by what you scrolled
+        const up = await scrollAndMeasure(page, -240);
+        expect(up.steps).toBeGreaterThan(20);
+        expect.soft(up.jumps, "jumps while scrolling up").toEqual([]);
+        await expect(page.locator(CHAT_SCROLLER).getByText("term-3 #0 ").first()).toBeInViewport();
+        const down = await scrollAndMeasure(page, 240);
+        expect.soft(down.jumps, "jumps while scrolling down").toEqual([]);
+      });
+    });
+
+    test(`Messages arriving don't move the ones being read (OFF-223, ${engine.name()})`, async () => {
+      await withLongChat(async (page, chat, open) => {
+        await open("CAN-45 提取视频");
+        await expect.poll(() => chat.backfilled.has("term-4")).toBeTruthy();
+        await page.waitForTimeout(300);
+        for (const position of ["middle", "top"] as const) {
+          // "top" is the first loaded turn, just short of loading earlier ones
+          await page.evaluate(
+            ([sel, where]) => {
+              const el = document.querySelector<HTMLElement>(sel)!;
+              el.scrollTop = where === "top" ? 200 : el.scrollHeight / 2;
+            },
+            [CHAT_SCROLLER, position] as const,
+          );
+          await page.waitForTimeout(100);
+          const drift = await watchDrift(page, () => chat.append("term-4", 8));
+          expect.soft(drift, `moved when messages arrived (${position})`).toBeLessThan(2);
+        }
+      });
+    });
+
+    test(`Switching chats never paints another chat's scroll position (OFF-223, ${engine.name()})`, async () => {
+      await withLongChat(async (page, _chat, open) => {
+        await open("ZAL-363 Acme");
+        await open("CAN-45 提取视频");
+        await page.evaluate((sel) => (document.querySelector<HTMLElement>(sel)!.scrollTop = 900), CHAT_SCROLLER);
+        const frames = await framesAfterSwitch(page, () => open("ZAL-363 Acme"), "term-3 #");
+        expect(frames.length).toBeGreaterThan(0);
+        expect(Math.max(...frames), "distance from the bottom in any painted frame").toBeLessThan(2);
+      });
+    });
+  }
 });

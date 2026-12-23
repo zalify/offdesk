@@ -307,7 +307,6 @@ export function bottomWaitingRequest(
 
 export const INITIAL_VISIBLE_TURNS = 40;
 export const VISIBLE_TURNS_STEP = 60;
-const TAIL_NO_CONTENT_VISIBILITY_COUNT = 6;
 const AUTO_LOAD_EARLIER_SCROLL_TOP_PX = 120;
 
 export interface VisibleMessageWindow {
@@ -320,10 +319,13 @@ export interface VisibleMessageWindow {
  * Compute the trailing visible window slice for progressive message rendering.
  * Always keeps the latest `visibleLimit` turns mounted while deferring older
  * turns until the user scrolls near the top or clicks "Show earlier messages".
+ * `keepFromIndex` (the first mounted turn while the user reads older messages)
+ * keeps turns arriving at the end from unmounting the ones being read.
  */
 export function computeVisibleMessageWindow(
   totalCount: number,
   visibleLimit: number,
+  keepFromIndex = -1,
 ): VisibleMessageWindow {
   const safeTotal = Math.max(0, Math.floor(totalCount));
   const safeLimit = Math.max(0, Math.floor(visibleLimit));
@@ -334,18 +336,81 @@ export function computeVisibleMessageWindow(
       hiddenCount: 0,
     };
   }
-  const startIndex = safeTotal - safeLimit;
+  const tailStart = safeTotal - safeLimit;
+  const startIndex =
+    keepFromIndex >= 0 ? Math.min(keepFromIndex, tailStart) : tailStart;
   return {
     startIndex,
-    visibleCount: safeLimit,
+    visibleCount: safeTotal - startIndex,
     hiddenCount: startIndex,
   };
 }
 
-const OFF_TAIL_ROW_STYLE: React.CSSProperties = {
-  contentVisibility: "auto",
-  containIntrinsicSize: "auto 96px",
-};
+/** A block's first message: a tool group's own id changes when earlier tools join it. */
+function blockFirstMessageId(block: ChatStreamBlock): string {
+  return block.kind === "tool-group" ? block.tools[0].id : block.message.id;
+}
+
+function blockHasMessage(block: ChatStreamBlock, id: string): boolean {
+  return block.kind === "tool-group"
+    ? block.tools.some((tool) => tool.id === id)
+    : block.message.id === id;
+}
+
+interface ChatScrollAnchorProps {
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  /** The mounted turns: the position is kept whenever this changes. */
+  rows: unknown;
+  children: React.ReactNode;
+}
+
+type ChatScrollSnapshot = { el: Element; top: number }[] | null;
+
+/**
+ * Keeps the turn being read where it is when turns above it mount or unmount
+ * (earlier pages, history arriving after the first paint, the window moving).
+ * A class because only getSnapshotBeforeUpdate can measure right before the DOM
+ * changes. This is the one place that corrects the position: the scroller has
+ * `overflow-anchor: none` and WebKit has no scroll anchoring, so rows must have
+ * their real height from the start (no `content-visibility`, OFF-223).
+ */
+class ChatScrollAnchor extends React.Component<ChatScrollAnchorProps> {
+  private listRef = React.createRef<HTMLDivElement>();
+
+  getSnapshotBeforeUpdate(prev: ChatScrollAnchorProps): ChatScrollSnapshot {
+    const scroller = this.props.scrollRef.current;
+    const list = this.listRef.current;
+    if (prev.rows === this.props.rows || !scroller || !list) return null;
+    const viewTop = scroller.getBoundingClientRect().top;
+    const inView: { el: Element; top: number }[] = [];
+    for (const el of Array.from(list.children)) {
+      const rect = el.getBoundingClientRect();
+      // Later rows are the fallback for a first row that React replaces
+      if (rect.bottom > viewTop) inView.push({ el, top: rect.top });
+    }
+    return inView;
+  }
+
+  componentDidUpdate(
+    _prevProps: ChatScrollAnchorProps,
+    _prevState: unknown,
+    snapshot: ChatScrollSnapshot,
+  ) {
+    const scroller = this.props.scrollRef.current;
+    const anchor = snapshot?.find(({ el }) => el.isConnected);
+    if (!scroller || !anchor) return;
+    const moved = anchor.el.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+  }
+
+  render() {
+    return (
+      <div ref={this.listRef} className="flex w-full min-w-0 flex-col gap-4">
+        {this.props.children}
+      </div>
+    );
+  }
+}
 
 const WorkingElapsedBadge = React.memo(function WorkingElapsedBadge({
   startedAtMs,
@@ -411,7 +476,6 @@ interface ToolGroupRowProps {
   tools: readonly TerminalTranscriptMessage[];
   open: boolean;
   isZh: boolean;
-  isTail: boolean;
   onToggle: (id: string) => void;
 }
 
@@ -423,7 +487,6 @@ function areToolGroupRowPropsEqual(
     prev.id !== next.id ||
     prev.open !== next.open ||
     prev.isZh !== next.isZh ||
-    prev.isTail !== next.isTail ||
     prev.onToggle !== next.onToggle ||
     prev.tools.length !== next.tools.length
   ) {
@@ -447,7 +510,6 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   tools,
   open,
   isZh,
-  isTail,
   onToggle,
 }: ToolGroupRowProps) {
   const uniqueNames = useMemo(
@@ -456,7 +518,7 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   );
   const handleToggle = useCallback(() => onToggle(id), [id, onToggle]);
   return (
-    <div style={isTail ? undefined : OFF_TAIL_ROW_STYLE}>
+    <div>
       <ChatEventDisclosure
         open={open}
         onToggle={handleToggle}
@@ -517,7 +579,6 @@ interface TranscriptMessageRowProps {
   ) => Promise<void> | void;
   hasNudgeQuestionConfirm: boolean;
   onNudgeQuestionConfirm: () => Promise<void> | void;
-  isTail: boolean;
 }
 
 function areTranscriptMessageRowPropsEqual(
@@ -543,8 +604,7 @@ function areTranscriptMessageRowPropsEqual(
     prev.questionResolved !== next.questionResolved ||
     prev.onSubmitQuestions !== next.onSubmitQuestions ||
     prev.hasNudgeQuestionConfirm !== next.hasNudgeQuestionConfirm ||
-    prev.onNudgeQuestionConfirm !== next.onNudgeQuestionConfirm ||
-    prev.isTail !== next.isTail
+    prev.onNudgeQuestionConfirm !== next.onNudgeQuestionConfirm
   ) {
     return false;
   }
@@ -580,16 +640,14 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   onSubmitQuestions,
   hasNudgeQuestionConfirm,
   onNudgeQuestionConfirm,
-  isTail,
 }: TranscriptMessageRowProps) {
-  const rowStyle = isTail ? undefined : OFF_TAIL_ROW_STYLE;
   const timeStr = chatBubbleTimeLabel(msg.at_ms, isZh);
   const timeTitle = chatBubbleFullTime(msg.at_ms, isZh);
 
   if (msg.role === "user") {
     if (isCompactionSummaryMessage(msg.text)) {
       return (
-        <div style={rowStyle}>
+        <div>
           <ChatEventDisclosure
             data-testid="precision-compaction-card"
             open={compactionOpen}
@@ -630,7 +688,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       Boolean(cleanText || paths.length > 0);
 
     return (
-      <div className="flex flex-col items-end gap-1" style={rowStyle}>
+      <div className="flex flex-col items-end gap-1">
         {userImageMedia.length > 0 ? (
           <div className="mb-1 flex max-w-[min(82%,600px)] justify-end">
             <ChatFileMediaStrip
@@ -744,7 +802,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   if (msg.role === "tool") {
     const arg = cleanToolDisplayText(msg.tool_name, msg.text);
     return (
-      <div className="flex flex-col gap-2" style={rowStyle}>
+      <div className="flex flex-col gap-2">
         {arg || msg.tool_name ? (
           <ChatEventCard>
             <ChatEventRow
@@ -775,10 +833,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
   // Agent Markdown prose
   return (
-    <div
-      className="flex w-full flex-col items-start gap-1"
-      style={rowStyle}
-    >
+    <div className="flex w-full flex-col items-start gap-1">
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
@@ -800,7 +855,6 @@ interface FallbackMessageRowProps {
   msg: HubChatMessage;
   knownDraftRefs: readonly KnownDraftRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
-  isTail: boolean;
 }
 
 function areFallbackMessageRowPropsEqual(
@@ -809,8 +863,7 @@ function areFallbackMessageRowPropsEqual(
 ): boolean {
   if (
     prev.knownDraftRefs !== next.knownDraftRefs ||
-    prev.onProseClick !== next.onProseClick ||
-    prev.isTail !== next.isTail
+    prev.onProseClick !== next.onProseClick
   ) {
     return false;
   }
@@ -827,12 +880,10 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
   msg,
   knownDraftRefs,
   onProseClick,
-  isTail,
 }: FallbackMessageRowProps) {
-  const rowStyle = isTail ? undefined : OFF_TAIL_ROW_STYLE;
   if (msg.role === "user") {
     return (
-      <div className="flex flex-col items-end gap-1" style={rowStyle}>
+      <div className="flex flex-col items-end gap-1">
         <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
           <MarkdownBubble
             text={msg.text}
@@ -848,10 +899,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
     );
   }
   return (
-    <div
-      className="flex w-full flex-col items-start gap-1"
-      style={rowStyle}
-    >
+    <div className="flex w-full flex-col items-start gap-1">
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
@@ -1041,16 +1089,15 @@ export function PrecisionChatPane({
   const lastScrolledThreadIdRef = useRef<string | null>(null);
   const forceScrollBottomRef = useRef<boolean>(false);
   const pendingInitialScrollRef = useRef<boolean>(false);
-  const pendingPrependScrollRef = useRef<{
-    threadKey: string;
-    prevScrollHeight: number;
-    prevScrollTop: number;
-  } | null>(null);
+  /** The first mounted turn, kept mounted while the user reads older messages. */
+  const firstVisibleTurnRef = useRef<{ threadKey: string; id: string } | null>(null);
 
   const [expandedToolGroups, setExpandedToolGroups] = useState<
     Record<string, boolean>
   >({});
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const showJumpLatestRef = useRef(showJumpLatest);
+  showJumpLatestRef.current = showJumpLatest;
   const [attachNotice, setAttachNotice] = useState<string | null>(null);
   const [botAsksExpanded, setBotAsksExpanded] = useState(false);
   const [waitingChoiceByRequestId, setWaitingChoiceByRequestId] = useState<
@@ -1090,10 +1137,19 @@ export function PrecisionChatPane({
     () => groupTranscriptBlocks(transcriptMessages),
     [transcriptMessages],
   );
-  const blockWindow = useMemo(
-    () => computeVisibleMessageWindow(blocks.length, visibleTurnLimit),
-    [blocks.length, visibleTurnLimit],
-  );
+  // Reads refs on purpose: the window moves when messages change, never mid-scroll.
+  const blockWindow = useMemo(() => {
+    const first = firstVisibleTurnRef.current;
+    const keepFromIndex =
+      showJumpLatestRef.current && first?.threadKey === threadKey
+        ? blocks.findIndex((block) => blockHasMessage(block, first.id))
+        : -1;
+    return computeVisibleMessageWindow(
+      blocks.length,
+      visibleTurnLimit,
+      keepFromIndex,
+    );
+  }, [blocks, visibleTurnLimit, threadKey]);
   const visibleBlocks = useMemo(
     () =>
       blockWindow.startIndex === 0
@@ -1117,6 +1173,15 @@ export function PrecisionChatPane({
     blocks.length > 0 ? blockWindow.hiddenCount : fallbackWindow.hiddenCount;
   const hiddenTurnCountRef = useRef(hiddenTurnCount);
   hiddenTurnCountRef.current = hiddenTurnCount;
+  const visibleTurnCountRef = useRef(0);
+  visibleTurnCountRef.current =
+    blocks.length > 0 ? blockWindow.visibleCount : fallbackWindow.visibleCount;
+  useLayoutEffect(() => {
+    firstVisibleTurnRef.current =
+      visibleBlocks.length > 0
+        ? { threadKey, id: blockFirstMessageId(visibleBlocks[0]) }
+        : null;
+  }, [threadKey, visibleBlocks]);
   const latestPlanSteps = useMemo(
     () => extractLatestPlanSteps(transcriptMessages),
     [transcriptMessages],
@@ -1468,42 +1533,21 @@ export function PrecisionChatPane({
     }
   }, [activeThread?.id, hubDrafts]);
 
-  // Preserve viewport scroll position when prepending earlier turns at the top.
-  useLayoutEffect(() => {
-    const pending = pendingPrependScrollRef.current;
-    if (!pending) return;
-    pendingPrependScrollRef.current = null;
-    if (pending.threadKey !== threadKey) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const delta = el.scrollHeight - pending.prevScrollHeight;
-    if (delta > 0) {
-      el.scrollTop = pending.prevScrollTop + delta;
-    }
-  }, [visibleTurnLimit, threadKey]);
-
+  // ChatScrollAnchor keeps the position when the earlier turns mount.
   const handleLoadEarlierTurns = useCallback(() => {
     if (hiddenTurnCountRef.current <= 0) return;
-    if (pendingPrependScrollRef.current !== null) return;
-    const el = scrollRef.current;
-    if (el) {
-      pendingPrependScrollRef.current = {
-        threadKey,
-        prevScrollHeight: el.scrollHeight,
-        prevScrollTop: el.scrollTop,
-      };
-    }
-    setVisibleTurnsState((prev) => {
-      const base =
-        prev.threadKey === threadKey ? prev.limit : INITIAL_VISIBLE_TURNS;
-      return { threadKey, limit: base + VISIBLE_TURNS_STEP };
+    setVisibleTurnsState({
+      threadKey,
+      limit: visibleTurnCountRef.current + VISIBLE_TURNS_STEP,
     });
   }, [threadKey]);
 
   // Only scroll to bottom once when opening a thread (after messages load)
   // or immediately after the user sends a message. Never fight native scroll
   // with ResizeObserver / visualViewport / touch-gesture pinning listeners.
-  useEffect(() => {
+  // Before paint, so a chat never shows at the previous chat's position; again
+  // on the next frame for anything around the stream that settles after it.
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const threadId = activeThread?.id ?? null;
@@ -1516,6 +1560,7 @@ export function PrecisionChatPane({
       lastScrolledThreadIdRef.current = threadId;
       forceScrollBottomRef.current = false;
       pendingInitialScrollRef.current = true;
+      scrollToBottom();
       requestAnimationFrame(() => {
         scrollToBottom();
         pendingInitialScrollRef.current = false;
@@ -1526,6 +1571,7 @@ export function PrecisionChatPane({
     if (forceScrollBottomRef.current) {
       forceScrollBottomRef.current = false;
       pendingInitialScrollRef.current = true;
+      scrollToBottom();
       requestAnimationFrame(() => {
         scrollToBottom();
         pendingInitialScrollRef.current = false;
@@ -1742,9 +1788,6 @@ export function PrecisionChatPane({
         </div>
       ) : visibleBlocks.length > 0 ? (
         visibleBlocks.map((block, localIdx) => {
-          const isTail =
-            localIdx >=
-            visibleBlocks.length - TAIL_NO_CONTENT_VISIBILITY_COUNT;
           if (block.kind === "tool-group") {
             return (
               <ToolGroupRow
@@ -1753,7 +1796,6 @@ export function PrecisionChatPane({
                 tools={block.tools}
                 open={Boolean(expandedToolGroups[block.id])}
                 isZh={isZh}
-                isTail={isTail}
                 onToggle={handleToggleExpandedGroup}
               />
             );
@@ -1790,21 +1832,16 @@ export function PrecisionChatPane({
               onSubmitQuestions={handleSubmitQuestionsStable}
               hasNudgeQuestionConfirm={hasNudgeQuestionConfirm}
               onNudgeQuestionConfirm={handleNudgeQuestionConfirmStable}
-              isTail={isTail}
             />
           );
         })
       ) : visibleFallbackMessages.length > 0 ? (
-        visibleFallbackMessages.map((msg, localIdx) => (
+        visibleFallbackMessages.map((msg) => (
           <FallbackMessageRow
             key={msg.id}
             msg={msg}
             knownDraftRefs={knownDraftRefs}
             onProseClick={handleProseClick}
-            isTail={
-              localIdx >=
-              visibleFallbackMessages.length - TAIL_NO_CONTENT_VISIBILITY_COUNT
-            }
           />
         ))
       ) : (
@@ -1995,7 +2032,12 @@ export function PrecisionChatPane({
                 </Button>
               </div>
             ) : null}
-            {renderedMessages}
+            <ChatScrollAnchor
+              scrollRef={scrollRef}
+              rows={blocks.length > 0 ? visibleBlocks : visibleFallbackMessages}
+            >
+              {renderedMessages}
+            </ChatScrollAnchor>
 
             {agentActivity?.busy ? (
               <div
