@@ -992,10 +992,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await sheet.getByRole("button", { name: "关闭" }).click();
     await expect(sheet).toBeHidden();
 
-    // A chat with an agent also has Profile in the menu
+    // A chat with an agent also has Profile in the menu (tapping the Agent opens its live chat directly)
     await page.getByRole("button", { name: /^智能体$/ }).first().click();
     await page.getByText("ODK开发", { exact: true }).first().click();
-    await page.getByRole("button", { name: /查看话题/ }).first().click();
     await expect(headerButtons).toHaveCount(2);
     await moreBtn.click();
     await expect(profileItem).toHaveText("档案与记忆");
