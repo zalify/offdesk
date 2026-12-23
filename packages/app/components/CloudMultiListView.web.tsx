@@ -11,6 +11,7 @@ import {
   selectTaskFiles,
   taskUploadErrorMessage,
 } from "@/lib/taskAttachments";
+import { AttachmentBlobCache } from "@/lib/attachmentBlobCache";
 import {
   clearTaskAiError,
   clearTaskAiRewrite,
@@ -1021,26 +1022,7 @@ type TaskCommentRow = ItemCommentInfo & { attachments?: CloudAttachmentItem[] };
 
 // Module-level blob URL cache for Cloud task attachments so thumbnails and
 // full-resolution previews survive background polling and task switches without flickering.
-const cloudAttachmentBlobCache = new Map<string, string>();
-
-function evictCloudAttachmentBlob(baseUrl: string, attachmentId: string): void {
-  const thumbKey = `${baseUrl}:${attachmentId}:thumb`;
-  const fullKey = `${baseUrl}:${attachmentId}:full`;
-  const urls = new Set<string>();
-  const thumbUrl = cloudAttachmentBlobCache.get(thumbKey);
-  const fullUrl = cloudAttachmentBlobCache.get(fullKey);
-  if (thumbUrl) urls.add(thumbUrl);
-  if (fullUrl) urls.add(fullUrl);
-  cloudAttachmentBlobCache.delete(thumbKey);
-  cloudAttachmentBlobCache.delete(fullKey);
-  for (const url of urls) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {
-      // Ignore revoke errors.
-    }
-  }
-}
+const cloudAttachmentBlobs = new AttachmentBlobCache();
 
 export function CloudMultiListView({
   lists = MOCK_CLOUD_TASK_LISTS,
@@ -1586,8 +1568,7 @@ export function CloudMultiListView({
         const seeded: Record<string, string> = {};
         const missing: CloudAttachmentItem[] = [];
         for (const att of imageItems) {
-          const cacheKey = `${cloudBaseUrl}:${att.id}:thumb`;
-          const cached = cloudAttachmentBlobCache.get(cacheKey);
+          const cached = cloudAttachmentBlobs.peek(cloudBaseUrl, att.id, "thumb");
           if (cached) {
             seeded[att.id] = cached;
           } else {
@@ -1601,11 +1582,11 @@ export function CloudMultiListView({
         const pairs = await Promise.all(
           missing.map(async (att) => {
             try {
-              const url = await cw.fetchAttachmentBlobUrl(
-                att.thumbUrl || att.url,
+              const url = await cloudAttachmentBlobs.loadThumb(
+                cloudBaseUrl,
+                att,
+                cw.fetchAttachmentBlobUrl,
               );
-              const cacheKey = `${cloudBaseUrl}:${att.id}:thumb`;
-              cloudAttachmentBlobCache.set(cacheKey, url);
               return [att.id, url] as const;
             } catch {
               return null;
@@ -1659,14 +1640,7 @@ export function CloudMultiListView({
         setTaskAttachments((prev) => [...prev, created]);
         if (classifyAttachmentKind(created) === "image") {
           const blobUrl = URL.createObjectURL(file);
-          cloudAttachmentBlobCache.set(
-            `${cloudBaseUrl}:${created.id}:thumb`,
-            blobUrl,
-          );
-          cloudAttachmentBlobCache.set(
-            `${cloudBaseUrl}:${created.id}:full`,
-            blobUrl,
-          );
+          cloudAttachmentBlobs.putOriginal(cloudBaseUrl, created.id, blobUrl);
           setAttachmentBlobUrls((prev) => ({ ...prev, [created.id]: blobUrl }));
         }
       }
@@ -1686,54 +1660,45 @@ export function CloudMultiListView({
     setTaskAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
     setPreviewAttachmentIndex(null);
     setPreviewCommentAttachments(null);
-    evictCloudAttachmentBlob(cloudBaseUrl, attachmentId);
+    cloudAttachmentBlobs.evict(cloudBaseUrl, attachmentId);
     await cloudWorkspace.deleteAttachment(task.id, attachmentId).catch(() => {});
   };
 
   const resolveTaskAttachmentFullBlobUrl = useCallback(
     async (att: CloudAttachmentItem): Promise<string> => {
-      const cacheKey = `${cloudBaseUrl}:${att.id}:full`;
-      const cached = cloudAttachmentBlobCache.get(cacheKey);
-      if (cached) return cached;
       const cw = cloudWorkspaceRef.current;
       if (!cw) {
         throw new Error("Cloud workspace unavailable");
       }
-      let url = await cw.fetchAttachmentBlobUrl(att.url);
-      // Cloud serves a video or a recording uploaded as a file as a plain download; give
-      // the copy its real type (from its name) so the player accepts it
-      const kind = classifyAttachmentKind(att);
-      if (kind === "video" || kind === "audio") {
+      return cloudAttachmentBlobs.loadFull(cloudBaseUrl, att, async (path) => {
+        const url = await cw.fetchAttachmentBlobUrl(path);
+        // Cloud serves a video or a recording uploaded as a file as a plain download; give
+        // the copy its real type (from its name) so the player accepts it
+        const kind = classifyAttachmentKind(att);
+        if (kind !== "video" && kind !== "audio") return url;
         try {
           const blob = await (await fetch(url)).blob();
           const mime = resolveAttachmentMime(att);
-          if (blob.type !== mime) {
-            const typed = URL.createObjectURL(new Blob([blob], { type: mime }));
-            URL.revokeObjectURL(url);
-            url = typed;
-          }
+          if (blob.type === mime) return url;
+          const typed = URL.createObjectURL(new Blob([blob], { type: mime }));
+          URL.revokeObjectURL(url);
+          return typed;
         } catch {
           // Keep the copy as served
+          return url;
         }
-      }
-      cloudAttachmentBlobCache.set(cacheKey, url);
-      return url;
+      });
     },
     [cloudBaseUrl],
   );
 
   const resolveTaskAttachmentThumbBlobUrl = useCallback(
     async (att: CloudAttachmentItem): Promise<string> => {
-      const cacheKey = `${cloudBaseUrl}:${att.id}:thumb`;
-      const cached = cloudAttachmentBlobCache.get(cacheKey);
-      if (cached) return cached;
       const cw = cloudWorkspaceRef.current;
       if (!cw) {
         throw new Error("Cloud workspace unavailable");
       }
-      const url = await cw.fetchAttachmentBlobUrl(att.thumbUrl || att.url);
-      cloudAttachmentBlobCache.set(cacheKey, url);
-      return url;
+      return cloudAttachmentBlobs.loadThumb(cloudBaseUrl, att, cw.fetchAttachmentBlobUrl);
     },
     [cloudBaseUrl],
   );
@@ -1831,9 +1796,12 @@ export function CloudMultiListView({
         staged.forEach((item, i) => {
           const sent = uploaded[i];
           if (!sent || !item.previewUrl) return;
-          const key = `${cloudBaseUrl}:${sent.id}:thumb`;
-          if (!cloudAttachmentBlobCache.has(key)) {
-            cloudAttachmentBlobCache.set(key, URL.createObjectURL(item.file));
+          if (!cloudAttachmentBlobs.peek(cloudBaseUrl, sent.id, "thumb")) {
+            cloudAttachmentBlobs.putOriginal(
+              cloudBaseUrl,
+              sent.id,
+              URL.createObjectURL(item.file),
+            );
           }
         });
         commentFiles.clear();
@@ -4340,6 +4308,7 @@ export function CloudMultiListView({
         activeIndex={previewAttachmentIndex ?? -1}
         onSelectIndex={(idx) => setPreviewAttachmentIndex(idx)}
         resolveBlobUrl={resolveTaskAttachmentFullBlobUrl}
+        resolveThumbUrl={resolveTaskAttachmentThumbBlobUrl}
         isZh={isZh}
       />
     </section>

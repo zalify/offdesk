@@ -114,6 +114,8 @@ export interface TaskAttachmentPreviewDialogProps {
   activeIndex: number;
   onSelectIndex: (index: number) => void;
   resolveBlobUrl: (att: CloudAttachmentItem) => Promise<string>;
+  /** An image's thumbnail, usually on screen already: shown while the full image loads. */
+  resolveThumbUrl?: (att: CloudAttachmentItem) => Promise<string>;
   isZh: boolean;
 }
 
@@ -124,6 +126,7 @@ export function TaskAttachmentPreviewDialog({
   activeIndex,
   onSelectIndex,
   resolveBlobUrl,
+  resolveThumbUrl,
   isZh,
 }: TaskAttachmentPreviewDialogProps): React.ReactElement {
   const activeAtt =
@@ -132,6 +135,7 @@ export function TaskAttachmentPreviewDialog({
       : null;
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -152,6 +156,7 @@ export function TaskAttachmentPreviewDialog({
   useEffect(() => {
     if (!open || !activeAtt) {
       setBlobUrl(null);
+      setThumbUrl(null);
       setTextPreview(null);
       setError(null);
       setLoading(false);
@@ -165,11 +170,20 @@ export function TaskAttachmentPreviewDialog({
     setLoading(true);
     setError(null);
     setBlobUrl(null);
+    setThumbUrl(null);
     setTextPreview(null);
     setZoom(1);
     setPdfPageCount(null);
     setDownloadNote(null);
 
+    // First, so an image that is its own thumbnail is downloaded once
+    if (resolveThumbUrl && classifyAttachmentKind(activeAtt) === "image") {
+      void resolveThumbUrl(activeAtt)
+        .then((url) => {
+          if (!cancelled) setThumbUrl(url);
+        })
+        .catch(() => {});
+    }
     void resolveBlobUrl(activeAtt)
       .then(async (url) => {
         if (cancelled) return;
@@ -202,7 +216,7 @@ export function TaskAttachmentPreviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, activeAtt, resolveBlobUrl, isZh]);
+  }, [open, activeAtt, resolveBlobUrl, resolveThumbUrl, isZh]);
 
   // Keyboard navigation (Left / Right) when dialog is open
   useEffect(() => {
@@ -295,7 +309,27 @@ export function TaskAttachmentPreviewDialog({
           </DialogHeader>
 
           <DialogBody className="flex flex-col items-center gap-3">
-            {loading ? (
+            {loading && thumbUrl ? (
+              <div
+                className="relative flex max-h-[68vh] w-full items-center justify-center overflow-hidden rounded-xl border border-border-outline bg-surface-muted/30 p-2"
+                data-testid="task-attachment-preview-thumb"
+              >
+                <img
+                  src={thumbUrl}
+                  alt={activeAtt.name || "attachment"}
+                  width={activeAtt.width || undefined}
+                  height={activeAtt.height || undefined}
+                  className="max-h-[64vh] max-w-full rounded-lg object-contain"
+                />
+                <span
+                  className="absolute right-3 bottom-3 flex rounded-full border border-border-outline bg-surface p-1.5 text-foreground-muted"
+                  role="status"
+                  aria-label={isZh ? "正在加载原图" : "Loading the full image"}
+                >
+                  <Loader2 size={14} className="animate-spin" />
+                </span>
+              </div>
+            ) : loading ? (
               <div className="flex h-[50vh] w-full flex-col items-center justify-center gap-2 rounded-xl border border-border-outline bg-surface-muted/30 text-xs text-foreground-muted">
                 <Loader2 size={22} className="animate-spin" />
                 <span>{isZh ? "正在加载附件…" : "Loading attachment…"}</span>
@@ -374,8 +408,8 @@ export function TaskAttachmentPreviewDialog({
               )
             ) : null}
 
-            {/* Metadata + Zoom bar */}
-            <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs text-foreground-muted">
+            {/* Metadata + Zoom bar: as tall without the zoom buttons, so nothing moves when they show */}
+            <div className="flex min-h-7 w-full flex-wrap items-center justify-between gap-2 text-xs text-foreground-muted sm:min-h-6">
               <div className="flex items-center gap-2 font-mono">
                 <span>{formatBytes(activeAtt.size)}</span>
                 {pdfPageCount ? (
