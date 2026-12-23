@@ -524,7 +524,7 @@ pub fn resolve_fork(
 /// The command line that starts `start` in the terminal `terminal_id`, after writing
 /// its files to the config directory.
 pub fn startup_command(terminal_id: &str, start: &AgentStart) -> Result<String, String> {
-    let dir = offdesk_protocol::config_dir().join("agent-start");
+    let dir = crate::config::dir().join("agent-start");
     let tools = known_tools();
     let hooks = Hooks {
         cli: tools.cli.as_deref(),
@@ -726,7 +726,7 @@ const SHARED_BASE_TOOLS: [&str; 6] = ["Read", "Edit", "Write", "Glob", "Grep", "
 /// What the person's files a shared Bot's commands must never read, besides everything
 /// outside its folder: Offdesk's own key and the agents' logins.
 fn shared_deny_reads(home: Option<&Path>) -> Vec<String> {
-    let mut paths = vec![offdesk_protocol::config_dir().to_string_lossy().into_owned()];
+    let mut paths = vec![crate::config::dir().to_string_lossy().into_owned()];
     if let Some(home) = home {
         for rel in [".claude", ".claude.json", ".codex", ".ssh", ".aws", ".config"] {
             paths.push(home.join(rel).to_string_lossy().into_owned());
@@ -824,7 +824,7 @@ pub fn ensure_claude_settings_file(
     permission_mode: Option<AgentPermissionMode>,
     resume_argv: Option<&[String]>,
 ) -> Result<Option<PathBuf>, String> {
-    let dir = offdesk_protocol::config_dir().join("agent-start");
+    let dir = crate::config::dir().join("agent-start");
     let tools = known_tools();
     let hooks = Hooks {
         cli: tools.cli.as_deref(),
@@ -1007,7 +1007,7 @@ fn ensure_claude_settings_file_in(
 /// notify hook. Returns `Ok(None)` when hooks are already globally installed or `offdesk`
 /// CLI is unavailable.
 pub fn ensure_codex_notify_word(terminal_id: &str) -> Result<Option<String>, String> {
-    let dir = offdesk_protocol::config_dir().join("agent-start");
+    let dir = crate::config::dir().join("agent-start");
     let tools = known_tools();
     let hooks = Hooks {
         cli: tools.cli.as_deref(),

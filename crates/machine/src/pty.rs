@@ -3443,7 +3443,7 @@ fn systemd_scope_available() -> bool {
 }
 
 fn offdesk_dir() -> PathBuf {
-    offdesk_protocol::config_dir()
+    crate::config::dir()
 }
 
 fn tmux_config_path() -> PathBuf {

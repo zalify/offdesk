@@ -34,11 +34,30 @@ pub struct MachineConfig {
     pub acp_agents: HashMap<String, Vec<String>>,
 }
 
+/// Where this node keeps its files (`offdesk_protocol::config_dir`). Use this one in this
+/// crate: under test it is a throwaway directory, so `cargo test` on a machine that runs
+/// Offdesk can't overwrite the running node's `sessions.json` (its list of terminals) or
+/// clean up its agents' settings.
+pub fn dir() -> PathBuf {
+    #[cfg(not(test))]
+    return offdesk_protocol::config_dir();
+    #[cfg(test)]
+    {
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("offdesk-test-config-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        })
+        .clone()
+    }
+}
+
 /// Get the config file path, e.g. `~/.config/offdesk/machine.json` on
 /// Linux. See `offdesk_protocol::config_dir` for the macOS location and
 /// the one-time move from the old `webmux` directory.
 pub fn config_path() -> PathBuf {
-    offdesk_protocol::config_dir().join("machine.json")
+    dir().join("machine.json")
 }
 
 pub fn load_config() -> Result<MachineConfig, String> {
@@ -98,5 +117,23 @@ mod tests {
 
         assert!(config.restore_on_reboot);
         assert!(config.resume_agents);
+    }
+
+    /// Tests write `sessions.json` and prune `agent-start`: never the real ones, and nothing
+    /// in this crate may go around `dir()` to reach them.
+    #[test]
+    fn tests_never_touch_the_real_config_dir() {
+        assert!(super::dir().starts_with(std::env::temp_dir()));
+        let direct = concat!("offdesk_protocol::", "config_dir()");
+        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/config.rs") {
+                    assert!(!std::fs::read_to_string(&path).unwrap().contains(direct), "{} uses {direct}", path.display());
+                }
+            }
+        }
     }
 }

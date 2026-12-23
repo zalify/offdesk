@@ -234,7 +234,7 @@ fn claude_raw_entry(name: &str) -> Result<Option<serde_json::Value>, String> {
 
 /// Where Claude Code servers that are turned off wait: `{"claude": {name: config}}`.
 fn stash_path() -> PathBuf {
-    offdesk_protocol::config_dir().join("mcp-disabled.json")
+    crate::config::dir().join("mcp-disabled.json")
 }
 
 fn read_stash(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
