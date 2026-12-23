@@ -3,8 +3,8 @@ import { legal } from "./legal";
 const en = {
   meta: {
     siteName: "Offdesk",
-    homeTitle: "Offdesk: Put your Agents on the job.",
-    homeDescription: "Set up an Agent for product, engineering, design, or growth. They run Claude Code, Codex, and Antigravity on your computer while you follow along and approve from your phone.",
+    homeTitle: "Offdesk: Hire a whole AI team.",
+    homeDescription: "Product, engineering, design, growth—spin up an Agent for every role on your own computer. They take tasks, hand work to each other, and send finished docs and canvases straight to your phone.",
     featuresTitle: "Features — Offdesk",
     featuresDescription: "Everything in Offdesk: Agents, chats, tasks, docs, canvases, the phone app, MCP, and apps for every platform.",
     macTitle: "Install Offdesk on your Mac",
@@ -13,7 +13,7 @@ const en = {
     privacyDescription: "What Offdesk stores, why, who processes it, and how to delete your account.",
     termsTitle: "Terms of service — Offdesk",
     termsDescription: "Terms for using Offdesk at offdesk.so and in the Offdesk apps.",
-    ogAlt: "Offdesk: Put your Agents on the job. Leave the work to them.",
+    ogAlt: "Offdesk: Hire a whole AI team. Leave the work to them.",
   },
 
   chrome: {
@@ -31,7 +31,7 @@ const en = {
     signIn: "Sign in",
     getApp: "Download",
     footer: {
-      tagline: "Put your Agents on the job. Leave the work to them.",
+      tagline: "Hire a whole AI team. Leave the work to them.",
       product: "Product",
       agents: "Agents",
       features: "All features",
@@ -86,9 +86,9 @@ const en = {
 
   home: {
     hero: {
-      titleLine1: "Put your Agents on the job.",
+      titleLine1: "Hire a whole AI team.",
       titleLine2: "Leave the work to them.",
-      lead: "Set up an Agent for product, engineering, design, or growth. They run on your computer, hand work to each other, and deliver docs and canvases—while you follow along and approve from your phone.",
+      lead: "Product, engineering, design, growth—spin up an Agent for every role on your own computer. They take tasks, hand work to each other, and send finished docs and canvases straight to your phone.",
       macCta: "Download for Mac",
       howCta: "Get the phone app",
       macNote: "Open source · Code stays on your computer · No account on local Wi-Fi",
@@ -202,8 +202,8 @@ const en = {
         { name: "Android", detail: "APK file", action: "Download", href: "https://offdesk.so/apk" },
         { name: "Web", detail: "app.offdesk.so", action: "Sign in", href: "https://app.offdesk.so/sign-in" },
       ],
-      closingTitle: "Hand your first task to an Agent.",
-      closingLead: "Install the Mac app and set up your first Agent. Scan on local Wi-Fi with no account, or sign in to stay connected anywhere.",
+      closingTitle: "Hire your first team of Agents.",
+      closingLead: "Install the Mac app and spin up your Agents. Scan on local Wi-Fi with no account, or sign in to stay connected anywhere.",
       cloudTitle: "Offdesk Cloud for teams",
       cloudLead: "A shared task list, and a summary of yesterday at 8 every morning.",
       selfHostSummary: "Host the open-source Hub yourself",
