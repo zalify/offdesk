@@ -623,11 +623,134 @@ pub async fn archive(client: &HubClient, bot: Option<String>) -> Result<(), CliE
     Ok(())
 }
 
+const MAX_AVATAR_FILE_BYTES: usize = 512 * 1024;
+
+pub const BUILTIN_AVATARS: &[(&str, &str, &str)] = &[
+    ("product", "产品", "Product"),
+    ("dev", "开发", "Engineering"),
+    ("design", "设计", "Design"),
+    ("growth", "增长", "Growth"),
+    ("support", "客服", "Support"),
+    ("writing", "写作", "Writing"),
+    ("data", "数据", "Data"),
+    ("qa", "测试", "QA"),
+    ("ops", "运维", "Ops"),
+    ("security", "安全", "Security"),
+    ("finance", "财务", "Finance"),
+    ("legal", "法务", "Legal"),
+    ("translate", "翻译", "Translation"),
+    ("research", "研究", "Research"),
+    ("schedule", "日程", "Scheduling"),
+    ("hr", "人事", "HR"),
+    ("sales", "销售", "Sales"),
+    ("marketing", "市场", "Marketing"),
+    ("night", "值班", "On-call"),
+    ("intern", "助理", "Assistant"),
+];
+
+pub const PRESET_AVATAR_COLORS: &[&str] = &[
+    "#6EE7B7", "#FFD84D", "#FFA3A8", "#7DD3FC", "#C4B5FD", "#FDBA74",
+    "#67E8F9", "#BEF264", "#F9A8D4", "#818CF8", "#F2D3B3", "#5EEAD4",
+];
+
+pub struct SetBotArgs {
+    pub bot: Option<String>,
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub avatar: Option<String>,
+    pub color: Option<String>,
+    pub avatar_file: Option<String>,
+    pub clear_avatar_image: bool,
+    pub space: Option<String>,
+    pub is_manager: Option<bool>,
+}
+
+fn is_auto_reset(raw: &str) -> bool {
+    let v = raw.trim();
+    v.is_empty() || v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("none")
+}
+
+fn sniff_image_mime(path: &std::path::Path, bytes: &[u8]) -> Result<&'static str, CliError> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Ok("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Ok("image/gif");
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("svg") => Ok("image/svg+xml"),
+        Some("png") => Ok("image/png"),
+        Some("jpg") | Some("jpeg") => Ok("image/jpeg"),
+        Some("webp") => Ok("image/webp"),
+        Some("gif") => Ok("image/gif"),
+        _ => Err(CliError::Usage(format!(
+            "unsupported image format for '{}'; use PNG, JPEG, WebP, GIF, or SVG",
+            path.display()
+        ))),
+    }
+}
+
+fn encode_avatar_file(file_path: &str) -> Result<String, CliError> {
+    use base64::Engine;
+    let path = std::path::Path::new(file_path);
+    let bytes = std::fs::read(path)
+        .map_err(|e| CliError::Usage(format!("failed to read avatar file '{file_path}': {e}")))?;
+    if bytes.is_empty() {
+        return Err(CliError::Usage(format!("avatar file '{file_path}' is empty")));
+    }
+    if bytes.len() > MAX_AVATAR_FILE_BYTES {
+        return Err(CliError::Usage(format!(
+            "avatar file '{file_path}' is {} bytes (max {} bytes; resize to e.g. 256x256 PNG/WebP first)",
+            bytes.len(),
+            MAX_AVATAR_FILE_BYTES
+        )));
+    }
+    let mime = sniff_image_mime(path, &bytes)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+pub fn list_avatars(json_out: bool) {
+    if json_out {
+        let payload = json!({
+            "avatars": BUILTIN_AVATARS
+                .iter()
+                .map(|(id, zh, en)| json!({ "id": id, "label_zh": zh, "label_en": en }))
+                .collect::<Vec<_>>(),
+            "colors": PRESET_AVATAR_COLORS,
+        });
+        if let Ok(text) = super::json_pretty(&payload) {
+            super::out_line(&text);
+        }
+        return;
+    }
+    super::out_line("Built-in Agent avatars (`offdesk bot set --avatar <id> --color <hex>`):");
+    for (id, zh, en) in BUILTIN_AVATARS {
+        super::out_line(&format!("  {id:<12} {zh} / {en}"));
+    }
+    super::out_line("");
+    super::out_line(&format!("Preset colors: {}", PRESET_AVATAR_COLORS.join(" ")));
+    super::out_line("Custom image:  offdesk bot set --avatar-file <path-to-png-or-webp>");
+}
+
 fn build_set_patch_body(
     name: Option<String>,
     role: Option<String>,
     space_id: Option<Option<String>>,
     is_manager: Option<bool>,
+    avatar_id: Option<Option<String>>,
+    avatar_bg: Option<Option<String>>,
+    avatar_image: Option<Option<String>>,
 ) -> serde_json::Map<String, Value> {
     let mut body = serde_json::Map::new();
     if let Some(name) = name {
@@ -643,28 +766,68 @@ fn build_set_patch_body(
     if let Some(is_manager) = is_manager {
         body.insert("is_manager".into(), json!(is_manager));
     }
+    if let Some(avatar_id) = avatar_id {
+        body.insert("avatar_id".into(), json!(avatar_id));
+    }
+    if let Some(avatar_bg) = avatar_bg {
+        body.insert("avatar_bg".into(), json!(avatar_bg));
+    }
+    if let Some(avatar_image) = avatar_image {
+        body.insert("avatar_image".into(), json!(avatar_image));
+    }
     body
 }
 
-pub async fn set(
-    client: &HubClient,
-    bot: Option<String>,
-    name: Option<String>,
-    role: Option<String>,
-    space: Option<String>,
-    is_manager: Option<bool>,
-) -> Result<(), CliError> {
-    if name.is_none() && role.is_none() && space.is_none() && is_manager.is_none() {
+pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
+    if args.name.is_none()
+        && args.role.is_none()
+        && args.space.is_none()
+        && args.is_manager.is_none()
+        && args.avatar.is_none()
+        && args.color.is_none()
+        && args.avatar_file.is_none()
+        && !args.clear_avatar_image
+    {
         return Err(CliError::Usage(
-            "nothing to change — pass --name, --role, --space, --manager or --no-manager".into(),
+            "nothing to change — pass --name, --role, --avatar, --color, --avatar-file, --clear-avatar-image, --space, --manager or --no-manager".into(),
         ));
     }
-    let target = target_bot(client, bot.as_deref()).await?;
-    let space_id = match space {
+    let avatar_id = args.avatar.map(|raw| {
+        if is_auto_reset(&raw) {
+            None
+        } else {
+            Some(raw.trim().to_ascii_lowercase())
+        }
+    });
+    let avatar_bg = args.color.map(|raw| {
+        if is_auto_reset(&raw) {
+            None
+        } else {
+            Some(raw.trim().to_string())
+        }
+    });
+    let avatar_image = if args.clear_avatar_image {
+        Some(None)
+    } else if let Some(ref file_path) = args.avatar_file {
+        Some(Some(encode_avatar_file(file_path)?))
+    } else {
+        None
+    };
+
+    let target = target_bot(client, args.bot.as_deref()).await?;
+    let space_id = match args.space {
         Some(ref s) => Some(resolve_space_arg(client, s).await?),
         None => None,
     };
-    let body = build_set_patch_body(name, role, space_id, is_manager);
+    let body = build_set_patch_body(
+        args.name,
+        args.role,
+        space_id,
+        args.is_manager,
+        avatar_id,
+        avatar_bg,
+        avatar_image,
+    );
     let path = format!("/terminal-bots/{}", target.id);
     let updated: TerminalBot = client
         .call_bot(Method::PATCH, &path, Some(&Value::Object(body)), terminal_id_from_env().as_deref())
@@ -974,16 +1137,60 @@ mod tests {
     }
 
     #[test]
-    fn set_patch_body_includes_is_manager_when_requested() {
-        let promote = build_set_patch_body(None, None, None, Some(true));
+    fn set_patch_body_includes_is_manager_and_avatar_fields_when_requested() {
+        let promote = build_set_patch_body(None, None, None, Some(true), None, None, None);
         assert_eq!(Value::Object(promote), json!({ "is_manager": true }));
 
-        let demote = build_set_patch_body(None, None, Some(None), Some(false));
+        let demote = build_set_patch_body(None, None, Some(None), Some(false), None, None, None);
         assert_eq!(Value::Object(demote), json!({ "space_id": null, "is_manager": false }));
 
-        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None);
+        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None, None, None, None);
         assert!(!rename_only.contains_key("is_manager"));
         assert_eq!(Value::Object(rename_only), json!({ "name": "Atlas" }));
+
+        let avatar_update = build_set_patch_body(
+            Some("Nova".into()),
+            Some("Growth strategist".into()),
+            None,
+            None,
+            Some(Some("growth".into())),
+            Some(Some("#7DD3FC".into())),
+            Some(Some("data:image/png;base64,AAAA".into())),
+        );
+        assert_eq!(
+            Value::Object(avatar_update),
+            json!({
+                "name": "Nova",
+                "role": "Growth strategist",
+                "avatar_id": "growth",
+                "avatar_bg": "#7DD3FC",
+                "avatar_image": "data:image/png;base64,AAAA"
+            })
+        );
+
+        let clear_img = build_set_patch_body(None, None, None, None, Some(None), None, Some(None));
+        assert_eq!(Value::Object(clear_img), json!({ "avatar_id": null, "avatar_image": null }));
+    }
+
+    #[test]
+    fn encode_avatar_file_sniffs_png_and_rejects_oversized() {
+        let dir = std::env::temp_dir().join(format!("offdesk-cli-avatar-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let png_path = dir.join("avatar.png");
+        let png_bytes = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+        std::fs::write(&png_path, &png_bytes).unwrap();
+        let encoded = encode_avatar_file(png_path.to_str().unwrap()).unwrap();
+        assert!(encoded.starts_with("data:image/png;base64,"));
+
+        let big_path = dir.join("huge.png");
+        std::fs::write(&big_path, vec![0x89u8; MAX_AVATAR_FILE_BYTES + 1]).unwrap();
+        assert!(encode_avatar_file(big_path.to_str().unwrap()).is_err());
+
+        let bad_path = dir.join("notes.txt");
+        std::fs::write(&bad_path, b"hello").unwrap();
+        assert!(encode_avatar_file(bad_path.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

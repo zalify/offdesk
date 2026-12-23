@@ -86,7 +86,7 @@ pub enum BotAction {
         /// Bot @handle or id
         bot: Option<String>,
     },
-    /// Rename a Terminal Bot or change its role, Space or manager status; default: this terminal's Bot
+    /// Rename a Terminal Bot or change its role, avatar, color, Space or manager status; default: this terminal's Bot
     Set {
         /// Bot @handle or id
         bot: Option<String>,
@@ -96,6 +96,18 @@ pub enum BotAction {
         /// New role (one line)
         #[arg(long)]
         role: Option<String>,
+        /// Built-in portrait id (e.g. `dev`, `design`, `research`; `auto` resets; run `offdesk bot avatars` to list)
+        #[arg(long)]
+        avatar: Option<String>,
+        /// Portrait background color `#RRGGBB` (e.g. `#6EE7B7`; `auto` resets)
+        #[arg(long)]
+        color: Option<String>,
+        /// Upload a local PNG/JPEG/WebP/GIF/SVG image as this Bot's custom avatar (max ~512 KB)
+        #[arg(long, conflicts_with = "clear_avatar_image")]
+        avatar_file: Option<String>,
+        /// Remove the custom uploaded avatar image and revert to the built-in portrait
+        #[arg(long, conflicts_with = "avatar_file")]
+        clear_avatar_image: bool,
         /// Space name, id or prefix (`default` = the Default Space)
         #[arg(long)]
         space: Option<String>,
@@ -105,6 +117,12 @@ pub enum BotAction {
         /// Remove manager status from this Bot (owner only)
         #[arg(long, conflicts_with = "manager")]
         no_manager: bool,
+    },
+    /// List all 20 built-in Agent portrait IDs and curated background colors
+    Avatars {
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
     },
     /// Read or update a Bot's SOUL.md
     Soul {
@@ -386,7 +404,18 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         }
         BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
         BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,
-        BotAction::Set { bot, name, role, space, manager, no_manager } => {
+        BotAction::Set {
+            bot,
+            name,
+            role,
+            avatar,
+            color,
+            avatar_file,
+            clear_avatar_image,
+            space,
+            manager,
+            no_manager,
+        } => {
             let is_manager = if manager {
                 Some(true)
             } else if no_manager {
@@ -394,7 +423,25 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
             } else {
                 None
             };
-            super::terminal_bots::set(client, bot, name, role, space, is_manager).await
+            super::terminal_bots::set(
+                client,
+                super::terminal_bots::SetBotArgs {
+                    bot,
+                    name,
+                    role,
+                    avatar,
+                    color,
+                    avatar_file,
+                    clear_avatar_image,
+                    space,
+                    is_manager,
+                },
+            )
+            .await
+        }
+        BotAction::Avatars { json } => {
+            super::terminal_bots::list_avatars(json);
+            Ok(())
         }
         BotAction::Ls { space, terminal: true, json } => {
             let bots = super::terminal_bots::list_bots_raw(client, space.as_deref()).await?;

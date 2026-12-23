@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { AlertTriangle, ArrowLeftRight, Check, Crown, Loader2, ShieldAlert } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { AlertTriangle, ArrowLeftRight, Check, Crown, ImagePlus, Loader2, ShieldAlert, X } from "lucide-react";
+import { prepareSquareLogo } from "@/lib/workspaceLogos";
 import { useDialogOpenInit } from "@/lib/useDialogOpenInit";
 import {
   saveAgentAvatarChoice,
@@ -35,6 +36,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FileInput,
   Input,
   NoticeBanner,
   NoticeBannerAction,
@@ -64,6 +66,8 @@ export interface AgentAvatarBadgeProps {
   previewAvatar?: string | null;
   /** Portrait background hex to preview before saving; `null` previews automatic. */
   previewAvatarBg?: string | null;
+  /** Custom avatar image data URL to preview before saving; `null` previews without custom image. */
+  previewAvatarImageUrl?: string | null;
   className?: string;
 }
 
@@ -87,6 +91,7 @@ export function AgentAvatarBadge({
   previewColor,
   previewAvatar,
   previewAvatarBg,
+  previewAvatarImageUrl,
   className,
 }: AgentAvatarBadgeProps) {
   const saved = useAgentAvatarPref(agent.id);
@@ -117,7 +122,12 @@ export function AgentAvatarBadge({
           className,
         )}
       >
-        <AgentPortrait agent={agent} preview={previewAvatar} previewBg={previewAvatarBg} />
+        <AgentPortrait
+          agent={agent}
+          preview={previewAvatar}
+          previewBg={previewAvatarBg}
+          previewImageUrl={previewAvatarImageUrl}
+        />
       </span>
     );
   }
@@ -253,6 +263,9 @@ export function PrecisionAgentEditDialog({
   const [avatarId, setAvatarId] = useState<string | null>(null);
   /** The picked portrait background hex; `null` leaves it automatic by name. */
   const [avatarBg, setAvatarBg] = useState<string | null>(null);
+  const [avatarImageUrl, setAvatarImageUrl] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const avatarFileRef = useRef<HTMLInputElement>(null);
   const [spaceVal, setSpaceVal] = useState<string>(UNASSIGNED_SPACE_VAL);
   const [isManager, setIsManager] = useState(false);
   const [keepAwake, setKeepAwake] = useState(false);
@@ -277,6 +290,7 @@ export function PrecisionAgentEditDialog({
     setColor(savedAvatar?.color ?? "default");
     setAvatarId(avatarChoices[agent.id]?.avatarId ?? null);
     setAvatarBg(avatarChoices[agent.id]?.bg ?? null);
+    setAvatarImageUrl(avatarChoices[agent.id]?.imageUrl ?? null);
     setSpaceVal(agent.spaceId ?? UNASSIGNED_SPACE_VAL);
     setIsManager(Boolean(agent.isManager));
     setKeepAwake(Boolean(agent.keepAwake));
@@ -339,8 +353,13 @@ export function PrecisionAgentEditDialog({
       });
       const prevAvatarId = avatarChoices[agent.id]?.avatarId ?? null;
       const prevAvatarBg = avatarChoices[agent.id]?.bg ?? null;
-      if (prevAvatarId !== avatarId || prevAvatarBg !== avatarBg) {
-        await saveAgentAvatarChoice(agent.id, avatarId, avatarBg);
+      const prevAvatarImageUrl = avatarChoices[agent.id]?.imageUrl ?? null;
+      if (
+        prevAvatarId !== avatarId ||
+        prevAvatarBg !== avatarBg ||
+        prevAvatarImageUrl !== avatarImageUrl
+      ) {
+        await saveAgentAvatarChoice(agent.id, avatarId, avatarBg, avatarImageUrl);
       }
       const prevIsManager = Boolean(agent.isManager);
       const isManagerChanged = isManager !== prevIsManager;
@@ -432,6 +451,7 @@ export function PrecisionAgentEditDialog({
               previewColor={color}
               previewAvatar={avatarId}
               previewAvatarBg={avatarBg}
+              previewAvatarImageUrl={avatarImageUrl}
             />
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-foreground">
@@ -444,6 +464,72 @@ export function PrecisionAgentEditDialog({
                 )}
               </div>
             </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <FileInput
+                inputRef={avatarFileRef}
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                data-testid="edit-agent-avatar-file-input"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file || uploadingAvatar) return;
+                  setUploadingAvatar(true);
+                  setError(null);
+                  try {
+                    const prepared = await prepareSquareLogo(file);
+                    setAvatarImageUrl(prepared.dataUrl);
+                    setEmoji(null);
+                  } catch (err) {
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : isZh
+                          ? "头像图片处理失败"
+                          : "Failed to process avatar image",
+                    );
+                  } finally {
+                    setUploadingAvatar(false);
+                  }
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={uploadingAvatar}
+                data-testid="edit-agent-avatar-upload-btn"
+                onClick={() => avatarFileRef.current?.click()}
+                className="gap-1"
+              >
+                {uploadingAvatar ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <ImagePlus size={12} />
+                )}
+                <span>
+                  {avatarImageUrl
+                    ? isZh
+                      ? "更换图片"
+                      : "Replace"
+                    : isZh
+                      ? "上传图片"
+                      : "Upload"}
+                </span>
+              </Button>
+              {avatarImageUrl ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="edit-agent-avatar-clear-image-btn"
+                  onClick={() => setAvatarImageUrl(null)}
+                  title={isZh ? "移除自定义头像" : "Remove custom image"}
+                  className="px-1.5 text-foreground-muted hover:text-foreground"
+                >
+                  <X size={12} />
+                </Button>
+              ) : null}
+            </div>
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -454,13 +540,14 @@ export function PrecisionAgentEditDialog({
               <UnstyledAction
                 onClick={() => {
                   setAvatarId(null);
+                  setAvatarImageUrl(null);
                   setEmoji(null);
                 }}
-                aria-pressed={avatarId === null && !emoji}
+                aria-pressed={avatarId === null && !avatarImageUrl && !emoji}
                 title={isZh ? "按名字和职责自动选" : "Picked from the name and role"}
                 className={cn(
                   "flex h-9 items-center justify-center rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                  avatarId === null && !emoji
+                  avatarId === null && !avatarImageUrl && !emoji
                     ? "border-brand bg-card text-foreground ring-1 ring-brand/20 shadow-xs/5"
                     : "border-border-outline bg-surface text-foreground-secondary hover:bg-background-secondary",
                 )}
@@ -468,12 +555,13 @@ export function PrecisionAgentEditDialog({
                 {isZh ? "自动" : "Auto"}
               </UnstyledAction>
               {AGENT_AVATARS.map((item) => {
-                const selected = avatarId === item.id && !emoji;
+                const selected = avatarId === item.id && !avatarImageUrl && !emoji;
                 return (
                   <UnstyledAction
                     key={item.id}
                     onClick={() => {
                       setAvatarId(item.id);
+                      setAvatarImageUrl(null);
                       setEmoji(null);
                     }}
                     aria-label={isZh ? item.labelZh : item.labelEn}

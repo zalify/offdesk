@@ -1180,6 +1180,8 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - `offdesk memory add --topic <主题> \"<内容>\"` 只记这件事结束后仍然有用的事实、决定和约定，第一句写重点；主题按内容取名，不用任务编号。进度、合并记录、草稿和待办不要记进笔记，写到 `offdesk item comment <编号> --text \"<内容>\"`；过期的用 `offdesk memory forget <id>` 删掉\n\
          - `offdesk rule propose \"<规矩>\"` 添加一条新规矩，`offdesk rule edit <id> \"<新内容>\"` 改、`offdesk rule rm <id>` 删，都立即生效（`offdesk rule ls` 看 id）\n\
          - `offdesk soul propose < 文件` 起草或修改你的 SOUL，立即生效\n\
+         - `offdesk bot set --name \"<名字>\" --role \"<职责>\" --avatar <头像id> --color \"#HEX\" --avatar-file <图片>` 修改自己的名字、职责和头像（`offdesk bot avatars` 查看可选内置头像与色板）\n\
+         - `offdesk oa create --type slides|sheets|whiteboard|design|data|page --title \"<标题>\"` 创建 PPT、电子表格、白板、设计稿或数据看板（`offdesk oa types` 查看各类型文件格式，`offdesk oa write/push` 实时更新）\n\
          - `offdesk journal` 查看已完成事项的日志\n\
          - `offdesk dossier` 重新读取这份档案\n",
     );

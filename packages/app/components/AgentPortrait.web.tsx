@@ -10,6 +10,7 @@ export function AgentPortrait({
   agent,
   preview,
   previewBg,
+  previewImageUrl,
   className,
 }: {
   agent: { id?: string | null; name: string; role?: string | null };
@@ -17,12 +18,15 @@ export function AgentPortrait({
   preview?: string | null;
   /** A background color choice not saved yet: a `#RRGGBB` hex, or `null` for automatic. */
   previewBg?: string | null;
+  /** A custom avatar image data URL not saved yet, or `null` to preview without custom image. */
+  previewImageUrl?: string | null;
   className?: string;
 }) {
   const choices = useAgentAvatarChoices();
   const resolved = resolveAgentAvatar(choices, agent, {
     ...(preview !== undefined ? { avatarId: preview } : {}),
     ...(previewBg !== undefined ? { bg: previewBg } : {}),
+    ...(previewImageUrl !== undefined ? { imageUrl: previewImageUrl } : {}),
   });
   return (
     <img
