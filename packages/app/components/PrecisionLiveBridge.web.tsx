@@ -218,7 +218,10 @@ import {
   usePrecisionRelayStatus,
 } from "@/lib/usePrecisionHubState";
 import { usePrecisionRemoteFiles } from "@/lib/usePrecisionRemoteFiles";
-import { usePrecisionTranscripts } from "@/lib/usePrecisionTranscripts";
+import {
+  resolveThreadSleepState,
+  usePrecisionTranscripts,
+} from "@/lib/usePrecisionTranscripts";
 import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import {
   type AssignTaskToBotOptions,
@@ -3329,7 +3332,11 @@ export function PrecisionLiveBridge({
                     : "")
                 }
                 activeBotName={activeAgent?.name ?? null}
-                botSleepState={activeAgent?.sleepState ?? null}
+                botSleepState={
+                  resolveThreadSleepState(hubBots, activeThread?.id) ??
+                  activeAgent?.sleepState ??
+                  null
+                }
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}

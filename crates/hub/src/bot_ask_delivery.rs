@@ -20,7 +20,6 @@ use crate::db::bot_asks::{self, BotAskRow};
 use crate::db::bot_dossier;
 use crate::db::bot_messages;
 use crate::db::bot_routines;
-use crate::db::terminal_bots;
 use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
@@ -139,13 +138,7 @@ impl MachineManager {
         let (agent_is_running, sleep_state) = match self.db.get() {
             Ok(conn) => {
                 let running = agent_running(&conn, terminal_id);
-                let sleep = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
-                    .ok()
-                    .flatten()
-                    // Only the main conversation sleeps; the Bot's others stay as they are
-                    .filter(|b| b.terminal_id == terminal_id)
-                    .map(|b| b.sleep_state)
-                    .unwrap_or(BotSleepState::Active);
+                let sleep = self.terminal_sleep_state(&conn, terminal_id);
                 (running, sleep)
             }
             Err(_) => (false, BotSleepState::Active),
@@ -180,7 +173,7 @@ impl MachineManager {
     pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
         let (ctx, machine_id) = self.delivery_context(&ask.user_id, &ask.terminal_id).await;
         if ctx.sleep_state == BotSleepState::Hibernated {
-            let status = match self.ensure_bot_awake(&ask.bot_id).await {
+            let status = match self.ensure_terminal_awake(&ask.terminal_id).await {
                 Ok(_) => "held_waking",
                 Err(_) => "pending",
             };
@@ -315,7 +308,7 @@ impl MachineManager {
             if msg.kind == "context_handoff" {
                 return false;
             }
-            let status = match self.ensure_bot_awake(&msg.to_bot_id).await {
+            let status = match self.ensure_terminal_awake(&msg.to_terminal_id).await {
                 Ok(_) => "held_waking",
                 Err(_) => "pending",
             };

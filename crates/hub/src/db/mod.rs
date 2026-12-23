@@ -552,6 +552,20 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
 
+    if !column_exists(conn, "terminal_sessions", "resume_json")? {
+        conn.execute(
+            "ALTER TABLE terminal_sessions ADD COLUMN resume_json TEXT",
+            [],
+        )?;
+    }
+
+    if !column_exists(conn, "terminal_sessions", "agent_session_ref")? {
+        conn.execute(
+            "ALTER TABLE terminal_sessions ADD COLUMN agent_session_ref TEXT",
+            [],
+        )?;
+    }
+
     if !column_exists(conn, "workspace_groups", "auto_created")? {
         conn.execute(
             "ALTER TABLE workspace_groups ADD COLUMN auto_created INTEGER NOT NULL DEFAULT 0",

@@ -473,6 +473,9 @@ pub struct MachineManager {
     /// Pending manual `POST /hibernate` waiters keyed by `request_id`: `(machine_id, tx)`.
     hibernate_waiters:
         Arc<std::sync::Mutex<HashMap<String, (String, oneshot::Sender<Result<(), String>>)>>>,
+    /// Transient `Hibernating` / `Waking` states for Bot sub-sessions (`terminal_bot_sessions`)
+    /// keyed by `terminal_id`. Durable `Hibernated` lives in `terminal_sessions.hibernated_at`.
+    sub_session_states: Arc<std::sync::Mutex<HashMap<String, offdesk_protocol::BotSleepState>>>,
     /// Pending temporary per-terminal runtime switches keyed by `terminal_id`, flushed on `TerminalPromptReady`.
     pending_terminal_switches:
         Arc<std::sync::Mutex<HashMap<String, bot_hibernation::PendingTerminalSwitch>>>,
@@ -576,6 +579,7 @@ impl MachineManager {
             bot_hibernate_watchdogs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             bot_last_freed_bytes: Arc::new(std::sync::Mutex::new(HashMap::new())),
             hibernate_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            sub_session_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_terminal_switches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             reload_wake_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
             wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
@@ -3898,6 +3902,12 @@ impl MachineManager {
                                     );
                                 }
                             }
+                            // Clear any in-memory sub-session hibernation state now that the node
+                            // reports this terminal as live.
+                            self.sub_session_states
+                                .lock()
+                                .unwrap()
+                                .remove(&terminal.id);
                             // If this terminal belongs to a Bot previously marked sleeping/waking/failed
                             // and the node now reports it as live, reconcile it back to active.
                             if let Ok(Some(bot)) =
@@ -3906,7 +3916,9 @@ impl MachineManager {
                                     &terminal.id,
                                 )
                             {
-                                if bot.sleep_state != offdesk_protocol::BotSleepState::Active {
+                                if bot.terminal_id == terminal.id
+                                    && bot.sleep_state != offdesk_protocol::BotSleepState::Active
+                                {
                                     let _ = crate::db::terminal_bots::compare_and_set_sleep_state(
                                         &db_conn,
                                         &bot.id,

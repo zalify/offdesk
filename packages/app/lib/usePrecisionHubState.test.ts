@@ -647,6 +647,81 @@ describe("buildLiveItemsFromSnapshot", () => {
       spaceId: "space-site",
     });
   });
+
+  it("retains independently hibernated Bot sub-sessions in liveItems with preserved title and timestamp", () => {
+    const { liveItems, lastActivityByTerminalId } = buildLiveItemsFromSnapshot({
+      snapshot: {
+        workspace_groups: [],
+        agent_sessions: [],
+        terminals: [
+          {
+            id: "term-primary",
+            machine_id: "mac-1",
+            title: "自动回复",
+            cwd: "/work/auto",
+            cols: 120,
+            rows: 36,
+            reachable: true,
+            last_activity_ms: 1_700_000_010_000,
+          },
+        ],
+        agent_runs: [],
+      },
+      bots: [
+        {
+          id: "bot-auto",
+          space_id: "space-sales",
+          terminal_id: "term-primary",
+          machine_id: "mac-1",
+          name: "自动回复",
+          handle: "auto-reply",
+          role: "",
+          engine: "antigravity",
+          cwd: "/work/auto",
+          sleep_state: "active",
+          reachable: true,
+          machine_online: true,
+          created_at: 1_699_000_000_000,
+          updated_at: 1_700_000_010_000,
+          sessions: [
+            {
+              terminal_id: "term-sub-hib",
+              task_ref: null,
+              created_at: 1_699_500_000_000,
+              hibernated_at: 1_700_000_005_000,
+              title: "Alex",
+              last_message_at: 1_699_900_000_000,
+            },
+            {
+              terminal_id: "term-sub-destroyed",
+              task_ref: null,
+              created_at: 1_699_600_000_000,
+              hibernated_at: null,
+              title: "Gone",
+              last_message_at: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(liveItems.map((item) => item.id)).toEqual([
+      "term-primary",
+      "term-sub-hib",
+    ]);
+    expect(liveItems.find((item) => item.id === "term-sub-hib")).toMatchObject({
+      id: "term-sub-hib",
+      title: "Alex",
+      cwd: "/work/auto",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      spaceId: "space-sales",
+      status: "not-started",
+    });
+    expect(lastActivityByTerminalId.get("term-sub-hib")).toBe(
+      1_699_900_000_000,
+    );
+  });
 });
 
 describe("recordLastTranscriptMessageAt", () => {

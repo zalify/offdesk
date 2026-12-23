@@ -143,4 +143,9 @@ pub struct TerminalSessionRow {
     /// When the agent conversation's last message was written (ms); see
     /// `terminal_sessions::record_last_message`.
     pub last_message_at: Option<i64>,
+    /// Serialized `BotResumeSnapshot` persisted when this session hibernates.
+    pub resume_json: Option<String>,
+    /// Coding agent session ID (e.g. Claude/Codex/Antigravity conversation ID)
+    /// persisted on hibernation so offline transcript reads work without waking.
+    pub agent_session_ref: Option<String>,
 }
