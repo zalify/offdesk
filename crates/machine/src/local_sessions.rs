@@ -371,9 +371,11 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = Value> + '_ {
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
 }
 
-/// The first line of what the person first said, shortened.
+/// The first line of what the person first said, shortened, with Offdesk Bot
+/// dossier/delegation/side-chat system prefixes stripped.
 fn title_from(text: &str) -> String {
-    let line = text
+    let cleaned = agent_transcript::strip_offdesk_system_prefix(text);
+    let line = cleaned
         .lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or_default();
@@ -428,10 +430,11 @@ fn claude_session(
         if title.is_none() {
             title = agent_transcript::claude_entries(&value)
                 .into_iter()
-                .find(|(role, text)| {
+                .filter(|(role, text)| {
                     *role == offdesk_protocol::AgentMessageRole::User && !continued(text)
                 })
-                .map(|(_, text)| title_from(&text));
+                .map(|(_, text)| title_from(&text))
+                .find(|t| !t.is_empty());
         }
         if cwd.is_some() && title.is_some() {
             break;
@@ -509,10 +512,11 @@ fn codex_session(bytes: &[u8], id: &str, updated_at_ms: i64) -> Option<LocalSess
         if title.is_none() {
             title = agent_transcript::codex_entries(&value)
                 .into_iter()
-                .find(|(role, text)| {
+                .filter(|(role, text)| {
                     *role == offdesk_protocol::AgentMessageRole::User && !continued(text)
                 })
-                .map(|(_, text)| title_from(&text));
+                .map(|(_, text)| title_from(&text))
+                .find(|t| !t.is_empty());
         }
         if cwd.is_some() && title.is_some() {
             break;

@@ -81,6 +81,8 @@ async fn open(state: &AppState, msg: &MessageRow) {
 
     let agent = engine_of(&bot);
     let text = bot_messages::opening_text(msg);
+    let label = bot_messages::chat_label(msg);
+    let task_ref = msg.item_number.map(|n| format!("#{n}"));
     // Claude gets its dossier through its own hooks; the others are told to read it
     let prompt = if agent == RunAgent::Claude {
         text
@@ -93,7 +95,7 @@ async fn open(state: &AppState, msg: &MessageRow) {
         agent,
         cwd,
         prompt: Some(prompt),
-        label: Some(bot_messages::chat_label(msg)),
+        label: Some(label.clone()),
         external_ref: None,
         permission_mode: Some(AgentPermissionMode::Auto),
         resume: None,
@@ -121,9 +123,21 @@ async fn open(state: &AppState, msg: &MessageRow) {
         }
     };
 
+    // Persist the clean task/message label as custom_title so non-Claude engines
+    // (Codex/Antigravity) never overwrite the sidebar title with the dossier notice.
+    if let Err(error) = state
+        .manager
+        .set_terminal_custom_title(&bot.user_id, &bot.machine_id, &terminal.id, Some(label))
+        .await
+    {
+        tracing::warn!(terminal = %terminal.id, "could not set conversation custom title: {error}");
+    }
+
     // Attached first: the agent asks for its Bot's dossier as it starts
     if let Ok(conn) = state.db.get() {
-        if let Err(error) = terminal_bots::attach_session(&conn, &bot.user_id, &bot.id, &terminal.id, None) {
+        if let Err(error) =
+            terminal_bots::attach_session(&conn, &bot.user_id, &bot.id, &terminal.id, task_ref.as_deref())
+        {
             tracing::warn!(terminal = %terminal.id, "could not attach the conversation to its Bot: {error}");
         }
         let _ = bot_messages::mark_opened(&conn, &msg.id, &terminal.id);
@@ -302,5 +316,48 @@ mod tests {
         open_due(&state, None).await;
         assert_eq!(started.lock().unwrap().len(), 1);
         assert_eq!(read(&state, &msg.id).delivery_status, "failed");
+    }
+
+    #[tokio::test]
+    async fn a_handoff_for_non_claude_bot_persists_clean_ticket_title_and_task_ref() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute("UPDATE terminal_bots SET engine = 'antigravity' WHERE handle = 'app'", []).unwrap();
+        }
+        let (started, _) = connect(&state, true).await;
+        let _msg = {
+            let conn = state.db.get().unwrap();
+            let asker = find_bot_for_terminal(&conn, "u1", "t-asker").unwrap().unwrap();
+            let input = SendInput {
+                kind: "handoff",
+                to: Some("@app"),
+                title: Some("修复首页导航"),
+                text: "修复首页导航样式错位",
+                done_means: Some("tests pass"),
+                chat: Some("new"),
+                from_chat: Some("t-asker"),
+                ..Default::default()
+            };
+            send_message(&conn, "u1", &Actor::Bot(asker.id), &input).unwrap()
+        };
+        open_due(&state, None).await;
+        {
+            let started = started.lock().unwrap();
+            assert_eq!(started.len(), 1);
+            let (_, start) = &started[0];
+            assert_eq!(start.agent, RunAgent::Antigravity);
+            assert_eq!(start.label.as_deref(), Some("#1 修复首页导航"));
+            let prompt = start.prompt.as_deref().unwrap();
+            assert!(prompt.starts_with("[Offdesk] 你是 Bot「App」。运行 offdesk dossier"));
+            assert!(prompt.contains("[Offdesk] @asker 移交给你 #1：修复首页导航"));
+        }
+        let conn = state.db.get().unwrap();
+        let row = terminal_sessions::find_by_id(&conn, "chat-1").unwrap().unwrap();
+        assert_eq!(row.custom_title.as_deref(), Some("#1 修复首页导航"));
+        let bot = find_bot_for_terminal(&conn, "u1", "chat-1").unwrap().unwrap();
+        let sessions = terminal_bots::list_sessions_by_bot(&conn, "u1").unwrap();
+        let link = sessions.get(&bot.id).unwrap().iter().find(|s| s.terminal_id == "chat-1").unwrap();
+        assert_eq!(link.task_ref.as_deref(), Some("#1"));
     }
 }

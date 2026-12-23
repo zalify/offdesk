@@ -213,11 +213,21 @@ pub fn opening_text(msg: &MessageRow) -> String {
     text
 }
 
-/// What the new conversation is called in the lists: who asked, and about what.
+/// What the new conversation is called in the lists: ticket `#N <title>` for handoffs,
+/// or who asked and about what for questions.
 pub fn chat_label(msg: &MessageRow) -> String {
     let about = msg.item_title.clone().unwrap_or_else(|| first_line_title(&msg.text));
     let about: String = about.chars().filter(|c| !c.is_control()).collect();
-    format!("{} · {}", msg.from_label(), clip(&about, 60))
+    let about = about.trim();
+    if msg.kind == "handoff" {
+        if let Some(n) = msg.item_number {
+            if !about.is_empty() {
+                return format!("#{n} {}", clip(about, 60));
+            }
+            return format!("#{n}");
+        }
+    }
+    format!("{} · {}", msg.from_label(), clip(about, 60))
 }
 
 fn text_for_agent(msg: &MessageRow, limit: usize) -> String {
@@ -984,7 +994,7 @@ mod tests {
         }
         let given = SendInput { chat: Some("new"), from_chat: Some("side-m"), ..handoff("@worker", "Fix tax") };
         let given = send_message(&conn, "u1", &b(&m), &given).unwrap();
-        assert_eq!(chat_label(&given), "@manager · Fix tax");
+        assert_eq!(chat_label(&given), "#1 Fix tax");
         mark_opened(&conn, &given.id, "side-w").unwrap();
         let item = given.item_id.unwrap();
         let review = ReviewInput { note: Some("done"), ..Default::default() };

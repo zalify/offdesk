@@ -1,4 +1,5 @@
 import React from "react";
+import { stripOffdeskSystemTitlePrefix } from "@/lib/threadTitleAndRecap";
 
 export type ConversationAgentBrand =
   | "claude"
@@ -28,7 +29,14 @@ export function cleanConversationTitle(title: string, fallback = ""): string {
   const cleaned = trimmed
     .replace(/^[\s✳✴✶✻✽✦✧*•\u2800-\u28FF]+/, "")
     .trim();
-  return cleaned || fallback || trimmed;
+  if (!cleaned) return fallback || trimmed;
+  const unwrapped = stripOffdeskSystemTitlePrefix(cleaned);
+  if (!unwrapped) {
+    // Pure system boilerplate (e.g. truncated "[Offdesk] 你是 Bot「...").
+    // Never leak the raw system prefix back into the sidebar title.
+    return fallback;
+  }
+  return unwrapped;
 }
 
 /**

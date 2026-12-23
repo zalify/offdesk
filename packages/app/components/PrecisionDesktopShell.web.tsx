@@ -65,6 +65,7 @@ import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import {
   PrecisionPixelOffice,
   collectAgentThreads,
+  resolveAgentPrimaryThread,
 } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
 import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
@@ -442,7 +443,7 @@ export function resolveScopedActiveThread(
     if (exact) return exact;
   }
   if (scopeAgent) {
-    return collectAgentThreads(scopeAgent, threads)[0] ?? null;
+    return resolveAgentPrimaryThread(scopeAgent, threads);
   }
   return threads[0] ?? null;
 }
@@ -1229,10 +1230,10 @@ export function PrecisionDesktopShell({
     (agent: PrecisionAgentMember) => {
       setSelectedAgentId(agent.id);
       setAgentWorkspaceInitialTab("sessions");
-      // Clicking an Agent jumps straight into its most recent conversation
-      // (with its thread feed column alongside on wide screens). Only fall
-      // back to the Agent workspace landing screen when it has no threads yet.
-      const matched = collectAgentThreads(agent, sortedThreads)[0] ?? null;
+      // Clicking an Agent jumps straight into its primary conversation
+      // (falling back to its most recent thread if the primary isn't loaded yet).
+      // Only fall back to the Agent workspace landing screen when it has no threads yet.
+      const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
         setAgentViewMode("thread");
         if (controlledThreadId === undefined) {

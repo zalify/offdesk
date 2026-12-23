@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { AgentRunInfo, LocalAgentTaskRecord } from "@offdesk/shared";
 import {
   EMPTY_THREAD_FORKS,
+  collectAgentArchivedEntries,
   collectAgentSidebarEntries,
   derivedThreadCount,
   derivedThreadStatus,
   derivedThreadTree,
   flatThreadList,
+  formatAgentArchivedToggle,
   formatDerivedThreadStatus,
   formatSubtaskGroupTitle,
   formatThreadOriginKind,
@@ -335,5 +337,26 @@ describe("collectAgentSidebarEntries & resolveDerivedThreadOwner", () => {
     expect(resolveDerivedThreadOwner("s1", owners, forks)).toBe("agent-a");
     expect(resolveDerivedThreadOwner("s1b", owners, forks)).toBe("agent-a");
     expect(resolveDerivedThreadOwner("unknown", owners, forks)).toBeUndefined();
+  });
+
+  it("collects folded completed side chats newest-first via collectAgentArchivedEntries", () => {
+    const main = rec("t-main", "主会话", 10);
+    const activeSide = rec("t-side-active", "进行中支线", 20);
+    const doneOlder = rec("t-side-done-1", "问卷调研", 30);
+    const doneNewer = rec("t-side-done-2", "竞品汇总", 50);
+    const all = [main, activeSide, doneOlder, doneNewer];
+    const forks = new Map<string, ThreadForkLink>([
+      ["t-side-active", { parentId: "t-main", kind: "branch", state: "active" }],
+      ["t-side-done-1", { parentId: "t-main", kind: "branch", state: "done", summary: "问卷已回收" }],
+      ["t-side-done-2", { parentId: "t-main", kind: "branch", state: "done", summary: "汇总已提交" }],
+    ]);
+    const origins = resolveThreadOrigins(all, forks);
+    const hidden = hiddenDoneThreads(forks, "t-main");
+
+    const archived = collectAgentArchivedEntries([main], all, origins, hidden);
+    expect(archived.map((e) => e.record.id)).toEqual(["t-side-done-2", "t-side-done-1"]);
+    expect(formatAgentArchivedToggle(2, false, true)).toBe("已结单 / 历史会话 (2)");
+    expect(formatAgentArchivedToggle(2, true, true)).toBe("收起已结单 / 历史会话 (2)");
+    expect(formatAgentArchivedToggle(2, false, false)).toBe("Completed / Archived (2)");
   });
 });

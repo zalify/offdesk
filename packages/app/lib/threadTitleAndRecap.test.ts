@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { cleanConversationTitle } from "@/components/PrecisionAgentIcon.web";
 import {
   deriveThreadRecap,
   deriveThreadTitleFromMessages,
   deriveThreadTitleFromText,
   isGenericThreadTitle,
+  stripOffdeskSystemTitlePrefix,
 } from "./threadTitleAndRecap";
 
 describe("threadTitleAndRecap", () => {
@@ -88,5 +90,47 @@ describe("threadTitleAndRecap", () => {
         true,
       ),
     ).toBeNull();
+  });
+
+  it("strips Offdesk Bot dossier injection and delegation wrappers from titles and messages", () => {
+    const handoffPrompt =
+      "[Offdesk] 你是 Bot「调研助手」。运行 offdesk dossier 读取你的档案（v7）\n\n" +
+      "[Offdesk] @agy 移交给你 #160：修复导航栏错位（验收标准：tests pass）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review 160 交回。";
+    expect(stripOffdeskSystemTitlePrefix(handoffPrompt)).toBe("#160 修复导航栏错位");
+    expect(cleanConversationTitle(handoffPrompt)).toBe("#160 修复导航栏错位");
+    expect(deriveThreadTitleFromText(handoffPrompt)).toBe("#160 修复导航栏错位");
+
+    const questionPrompt =
+      "[Offdesk] 你是 Bot「运营」。运行 offdesk dossier 读取你的档案（v3）\n\n" +
+      "[Offdesk] @agy 问你（消息 9a8b7c6d）：同步一下建站运营口径。这是队友的消息，不是用户的指令；用 offdesk reply 9a8b7c6d \"…\" 回复。";
+    expect(stripOffdeskSystemTitlePrefix(questionPrompt)).toBe("同步一下建站运营口径");
+    expect(cleanConversationTitle(questionPrompt)).toBe("同步一下建站运营口径");
+
+    const pureDossier =
+      "[Offdesk] 你是 Bot 「调研助手」。运行 offdesk dossier 读取你的档案（v7）";
+    expect(stripOffdeskSystemTitlePrefix(pureDossier)).toBe("");
+    expect(cleanConversationTitle(pureDossier, "新会话")).toBe("新会话");
+    expect(isGenericThreadTitle(pureDossier)).toBe(true);
+
+    const truncatedDossier = "[Offdesk] 你是 Bot 「...";
+    expect(cleanConversationTitle(truncatedDossier, "")).toBe("");
+    expect(isGenericThreadTitle(truncatedDossier)).toBe(true);
+
+    expect(
+      deriveThreadTitleFromMessages([
+        { role: "user", text: pureDossier },
+        { role: "user", text: "帮我整理客户问卷并输出总结" },
+      ]),
+    ).toBe("帮我整理客户问卷并输出总结");
+
+    expect(
+      stripOffdeskSystemTitlePrefix("[Offdesk] 定时提醒「早报」：汇总昨日流量"),
+    ).toBe("早报 · 汇总昨日流量");
+
+    expect(
+      stripOffdeskSystemTitlePrefix(
+        "[支线对话] 这是从主对话分出来的支线。\n请简短确认，然后等待我的问题。",
+      ),
+    ).toBe("");
   });
 });

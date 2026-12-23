@@ -177,11 +177,32 @@ export function collectAgentThreads(
   return threads
     .filter((t) => ids.has(t.id))
     .sort((a, b) => {
+      // Keep the Bot's primary session anchored first so temporary handoff/question
+      // sessions never push the main conversation out of view.
+      const aPrimary = a.id === agent.terminalId;
+      const bPrimary = b.id === agent.terminalId;
+      if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
       const ra = rank(a);
       const rb = rank(b);
       if (ra !== rb) return rb - ra;
       return b.updatedAt - a.updatedAt;
     });
+}
+
+/**
+ * Resolve the primary conversation to open when clicking a Bot's top row:
+ * always prefer its canonical primary terminal (`agent.terminalId`) so
+ * temporary handoff/question threads never hijack the main row click.
+ */
+export function resolveAgentPrimaryThread(
+  agent: PrecisionAgentMember,
+  threads: readonly LocalAgentTaskRecord[],
+): LocalAgentTaskRecord | null {
+  if (agent.terminalId) {
+    const primary = threads.find((t) => t.id === agent.terminalId);
+    if (primary) return primary;
+  }
+  return collectAgentThreads(agent, threads)[0] ?? null;
 }
 
 /**
@@ -196,7 +217,10 @@ export function sortAgentsByPriority(
   const latestByAgent = new Map<string, number>();
   for (const agent of agents) {
     const matched = collectAgentThreads(agent, threads);
-    latestByAgent.set(agent.id, matched[0]?.updatedAt ?? 0);
+    latestByAgent.set(
+      agent.id,
+      matched.reduce((max, t) => Math.max(max, t.updatedAt), 0),
+    );
   }
   return [...agents].sort((a, b) => {
     const pa = agentStatusPriority(a.status);

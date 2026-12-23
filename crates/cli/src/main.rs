@@ -4350,12 +4350,16 @@ mod tests {
         assert!(matches!(
             parse(&["handoff", "@dev", "Fix tax", "--done-means", "tests pass", "--title", "Tax", "--item", "#3", "--code"]).unwrap().command,
             Commands::Handoff(ref a) if a.bot == "@dev" && a.goal == "Fix tax" && a.done_means == "tests pass"
-                && a.title.as_deref() == Some("Tax") && a.item.as_deref() == Some("#3") && a.code
+                && a.title.as_deref() == Some("Tax") && a.item.as_deref() == Some("#3") && a.code && a.chat == "main"
         ));
         assert!(parse(&["handoff", "@dev", "Fix tax"]).is_err(), "--done-means is required");
         assert!(matches!(
             parse(&["question", "@dev", "which db?"]).unwrap().command,
-            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?" && a.chat == "new"
+            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?" && a.chat == "main"
+        ));
+        assert!(matches!(
+            parse(&["question", "@dev", "parallel check", "--chat", "new"]).unwrap().command,
+            Commands::Question(ref a) if a.chat == "new"
         ));
         assert!(matches!(
             parse(&["question", "@dev", "and the port?", "--chat", "55b2e072"]).unwrap().command,

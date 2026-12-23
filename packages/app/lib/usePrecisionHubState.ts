@@ -256,7 +256,7 @@ export function dispatchAgentTranscriptDeltaFrame(
 export function buildLiveItemsFromSnapshot(params: {
   snapshot: Pick<
     BrowserStateSnapshot,
-    "agent_sessions" | "terminals" | "agent_runs" | "workspace_groups"
+    "agent_sessions" | "terminals" | "agent_runs" | "workspace_groups" | "side_chats"
   >;
   bots?: readonly TerminalBot[] | null;
   existingById?: ReadonlyMap<
@@ -264,7 +264,8 @@ export function buildLiveItemsFromSnapshot(params: {
     Pick<
       LocalAgentTaskRecord,
       "agentKind" | "spaceId" | "groupId" | "cloudBinding"
-    >
+    > &
+      Partial<Pick<LocalAgentTaskRecord, "title" | "cwd" | "machineId" | "createdAt">>
   >;
   lastTranscriptMessageAtById?: ReadonlyMap<string, number>;
   /** Reference wall-clock time (ms) for stale-working checks. Defaults to Date.now(). */
@@ -654,6 +655,54 @@ export function buildLiveItemsFromSnapshot(params: {
         ...(derivedBinding ? { cloudBinding: derivedBinding } : null),
       });
     }
+  }
+
+  // Preserve confirmed/hibernated/offline side chats (`snapshot.side_chats`) whose
+  // terminal isn't in `snapshot.terminals` so users can still open and inspect
+  // completed side chats (`chat done`) from the sidebar history drawer.
+  for (const sc of snapshot.side_chats ?? []) {
+    const sid = sc.terminal_id;
+    if (!sid || mergedById.has(sid)) continue;
+    const parent = mergedById.get(sc.parent_terminal_id);
+    const prev = existingById?.get(sid);
+    if (!parent && !prev) continue;
+    if (sc.updated_at_ms > 0) {
+      recordMax(lastActivityByTerminalId, sid, sc.updated_at_ms);
+    }
+    mergedById.set(sid, {
+      id: sid,
+      title:
+        customTitleById.get(sid) ||
+        sc.title?.trim() ||
+        runLabelByTerminalId.get(sid) ||
+        prev?.title ||
+        sc.summary?.trim() ||
+        "Side chat",
+      cwd: parent?.cwd || prev?.cwd || "~",
+      machineId: sc.machine_id || parent?.machineId || prev?.machineId || "",
+      agentKind:
+        runAgentByTerminalId.get(sid) ||
+        parent?.agentKind ||
+        prev?.agentKind ||
+        "terminal",
+      status:
+        sc.state === "done"
+          ? "done"
+          : sc.state === "review"
+            ? "in-review"
+            : "not-started",
+      createdAt: sc.created_at_ms || prev?.createdAt || 0,
+      spaceId:
+        parent?.spaceId ??
+        termSpaceById.get(sid) ??
+        prev?.spaceId ??
+        null,
+      groupId:
+        parent?.groupId ??
+        termGroupById.get(sid) ??
+        prev?.groupId ??
+        null,
+    });
   }
 
   const liveItems = Array.from(mergedById.values());

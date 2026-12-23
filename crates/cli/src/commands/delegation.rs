@@ -35,9 +35,10 @@ pub struct HandoffArgs {
     /// Code work: it can only be handed back for review with a PR or a diff
     #[arg(long)]
     pub code: bool,
-    /// Which of its conversations: `new` opens one for this, `main` is its main one, an id
-    /// (shown when you sent the earlier message) continues that one
-    #[arg(long, default_value = "new", value_name = "new|main|ID")]
+    /// Which of its conversations: `main` (default) reuses and wakes its main conversation,
+    /// `new` opens a separate parallel one, an id (shown when you sent the earlier message)
+    /// continues that one
+    #[arg(long, default_value = "main", value_name = "main|new|ID")]
     pub chat: String,
     /// Machine-readable JSON on stdout
     #[arg(long)]
@@ -51,9 +52,10 @@ pub struct QuestionArgs {
     pub bot: String,
     /// The question
     pub text: String,
-    /// Which of its conversations: `new` opens one for this, `main` is its main one, an id
-    /// (shown when you sent the earlier message) continues that one
-    #[arg(long, default_value = "new", value_name = "new|main|ID")]
+    /// Which of its conversations: `main` (default) reuses and wakes its main conversation,
+    /// `new` opens a separate parallel one, an id (shown when you sent the earlier message)
+    /// continues that one
+    #[arg(long, default_value = "main", value_name = "main|new|ID")]
     pub chat: String,
     /// Machine-readable JSON on stdout
     #[arg(long)]
