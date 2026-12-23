@@ -1105,4 +1105,75 @@ describe("resolveScopedActiveThread", () => {
     expect(useOdkUiStore.getState().pinnedThreadIds).toEqual(["term-alex"]);
     useOdkUiStore.getState().resetUiStore();
   });
+
+  it("renders far-left vertical Space rail when unifiedSpaces are present and omits it when empty", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+
+    const withoutSpacesHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          onSelectSpace: () => {},
+          unifiedSpaces: [],
+        }),
+      }),
+    );
+    expect(withoutSpacesHtml).not.toContain('data-testid="precision-space-rail"');
+
+    const withSpacesHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          activeSpaceId: "sp-site",
+          onSelectSpace: () => {},
+          onOpenSpaceMembers: () => {},
+          unifiedSpaces: [
+            {
+              id: "sp-site",
+              name: "建站运营",
+              kind: "local",
+              color: "#2563eb",
+              localSpaceId: "sp-site",
+              cloudListId: null,
+              cloudListKey: null,
+              orgId: null,
+              orgName: null,
+              orgSlug: null,
+              openTaskCount: 0,
+              role: "owner",
+              memberCount: 2,
+            },
+            {
+              id: "sp-trade",
+              name: "嘉顺贸易",
+              kind: "local",
+              color: "#16a34a",
+              localSpaceId: "sp-trade",
+              cloudListId: null,
+              cloudListKey: null,
+              orgId: null,
+              orgName: null,
+              orgSlug: null,
+              openTaskCount: 0,
+              role: "member",
+              memberCount: 3,
+            },
+          ],
+          onCreateSpace: async () => undefined,
+        }),
+      }),
+    );
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail"');
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-all"');
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-item-sp-site"');
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-item-sp-trade"');
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-shared-sp-site"');
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-shared-sp-trade"');
+    expect(withSpacesHtml).toContain('data-testid="precision-space-rail-new"');
+    expect(withSpacesHtml).toContain('data-testid="precision-active-space-members-btn"');
+  });
 });
