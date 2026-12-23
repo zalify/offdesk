@@ -2361,7 +2361,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       ["task-OFF-1", "spec.pdf", true],
       ["task-OFF-1", "image.png", true],
     ]);
-    expect(posted).toEqual([{ body: "录屏和方案都在这里", attachmentIds: ["att-1", "att-2", "att-3", "att-4"] }]);
+    // `bots`: Cloud hands the task to the Bots a comment mentions (OFF-227)
+    expect(posted).toEqual([{ body: "录屏和方案都在这里", attachmentIds: ["att-1", "att-2", "att-3", "att-4"], bots: true }]);
     await expect(detail.locator('[data-testid="task-comment-attachments"] [data-kind="video"]')).toContainText("demo.mp4");
     await shot("off-215-comment-posted");
 
