@@ -1,5 +1,8 @@
 import { useHubPref } from "@/lib/useHubPref";
-import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
+import { listWorkItems, type WorkItem } from "@/lib/terminalBotsApi";
 import type {
   CloudTaskItem,
   CloudTaskList,
@@ -442,6 +445,60 @@ export function PrecisionWorkbench({
   const isZh = locale === "zh-CN";
   const modelUsage = useMachineModelUsage(Boolean(hubConnected));
   const taskAi = useTaskAiSettings(Boolean(hubConnected));
+  const stageWorkItemsQuery = useQuery<WorkItem[], Error>(
+    {
+      queryKey: odkQueryKeys.hubWorkItems(),
+      queryFn: ({ signal }) => listWorkItems({ includeClosed: true }, signal),
+      enabled: Boolean(hubConnected),
+      staleTime: 15_000,
+    },
+    odkQueryClient,
+  );
+  const stageWorkItems = stageWorkItemsQuery.data;
+
+  const getStageTabCounts = useCallback(
+    ({
+      activeThread,
+      activeAgent,
+    }: {
+      activeThread: LocalAgentTaskRecord | null;
+      activeAgent: PrecisionAgentMember | null;
+    }) => {
+      const counts: Partial<Record<"doc" | "task", number>> = {};
+      if (activeThread && hubDrafts && hubDrafts.length > 0) {
+        const docCount = hubDrafts.filter(
+          (d) => !d.archived && d.source_terminal_id === activeThread.id,
+        ).length;
+        if (docCount > 0) counts.doc = docCount;
+      }
+      if (stageWorkItems && stageWorkItems.length > 0) {
+        const botId = activeAgent?.id ?? null;
+        const threadRef =
+          activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? null;
+        let openTasks = 0;
+        if (botId) {
+          openTasks = stageWorkItems.filter(
+            (it) =>
+              it.bot_id === botId &&
+              it.status !== "done" &&
+              it.status !== "canceled",
+          ).length;
+        } else if (threadRef) {
+          const needle = threadRef.trim().toLowerCase();
+          openTasks = stageWorkItems.filter(
+            (it) =>
+              it.status !== "done" &&
+              it.status !== "canceled" &&
+              (it.title.toLowerCase().includes(needle) ||
+                it.body.toLowerCase().includes(needle)),
+          ).length;
+        }
+        if (openTasks > 0) counts.task = openTasks;
+      }
+      return counts;
+    },
+    [hubDrafts, stageWorkItems],
+  );
   const [creatingPmBot, setCreatingPmBot] = useState(false);
   const [pmBotError, setPmBotError] = useState<string | null>(null);
   const [confirmHubUpgrade, setConfirmHubUpgrade] = useState(false);
@@ -718,7 +775,11 @@ export function PrecisionWorkbench({
           itemNumber={focusedWorkItemNumber}
           botId={
             activeThread
-              ? (agents?.find((a) => a.terminalId === activeThread.id)?.id ?? null)
+              ? (agents?.find(
+                  (a) =>
+                    a.terminalId === activeThread.id ||
+                    a.sessionIds?.includes(activeThread.id),
+                )?.id ?? null)
               : null
           }
           threadRef={
@@ -1562,7 +1623,8 @@ export function PrecisionWorkbench({
         onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
         onCreateSpace={onCreateSpace}
         onOpenSpaceMembers={onOpenSpaceMembers}
-        hideStageTerminal={hideStageTerminal}
+        hideStageTerminal={true}
+        getStageTabCounts={getStageTabCounts}
         onMoveAgentToSpace={onMoveAgentToSpace}
         cloudSignedIn={cloudSignedIn}
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}

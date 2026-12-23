@@ -78,17 +78,35 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     ]);
   });
 
-  it("hides Artifacts / Task / Files from the stage tab bar unless a chat link opened them", () => {
-    // Default ("doc") and Canvas aren't offered: the stage shows Profile, or Terminal without one.
-    expect(effectiveStageTab("doc", true)).toBe("agent");
-    expect(effectiveStageTab("doc", false)).toBe("terminal");
-    expect(effectiveStageTab("canvas", true)).toBe("agent");
-    expect(effectiveStageTab("agent", false)).toBe("terminal");
+  it("exposes Artifacts / Files / Tasks / Profile on Desktop stage and hides duplicate Terminal by default", () => {
+    // Desktop hides duplicate Terminal (terminal lives in the left chat header switch).
+    expect(effectiveStageTab("doc", true)).toBe("doc");
+    expect(effectiveStageTab("doc", false)).toBe("doc");
+    expect(effectiveStageTab("canvas", true)).toBe("doc");
+    expect(effectiveStageTab("terminal", true)).toBe("doc");
+    expect(effectiveStageTab("terminal", false)).toBe("doc");
+    expect(effectiveStageTab("agent", true)).toBe("agent");
+    expect(effectiveStageTab("agent", false)).toBe("doc");
     expect(effectiveStageTab("files", true)).toBe("files");
     expect(effectiveStageTab("task", false)).toBe("task");
 
-    expect(visibleStageTabs("agent", true)).toEqual(["agent", "terminal"]);
-    expect(visibleStageTabs("terminal", false)).toEqual(["terminal"]);
+    expect(visibleStageTabs("doc", true)).toEqual(["doc", "files", "task", "agent"]);
+    expect(visibleStageTabs("doc", false)).toEqual(["doc", "files", "task"]);
+    // Mobile/foldable passes hideTerminal=false so Terminal stays accessible in the sheet.
+    expect(effectiveStageTab("terminal", true, false)).toBe("terminal");
+    expect(visibleStageTabs("doc", true, false)).toEqual([
+      "doc",
+      "files",
+      "task",
+      "agent",
+      "terminal",
+    ]);
+    expect(visibleStageTabs("doc", false, false)).toEqual([
+      "doc",
+      "files",
+      "task",
+      "terminal",
+    ]);
   });
 
   it("hides the side-by-side Agent thread-feed column when an Agent has 0 or 1 thread or is collapsed", () => {
@@ -110,9 +128,6 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     expect(
       shouldShowAgentFeedColumn({ ...base, activeNav: "chat", threadCount: 3 }),
     ).toBe(false);
-    // A file link or task ref in the chat opens its panel; its tab shows while it's open.
-    expect(visibleStageTabs("files", true)).toEqual(["agent", "files", "terminal"]);
-    expect(visibleStageTabs("task", false)).toEqual(["task", "terminal"]);
   });
 
   it("transitions nav, stage tab, and active thread state cleanly", () => {
@@ -350,11 +365,11 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-slot="chat">ODK-1');
     expect(html).toContain('data-slot="files">Wire desktop shell');
-    // Only Files (opened from a chat link) and Terminal are listed; Artifacts / Task stay hidden.
+    // Desktop stage exposes Artifacts / Files / Tasks (with optional count badges) and hides duplicate Terminal.
+    expect(html).toContain('data-testid="precision-stage-tab-doc"');
     expect(html).toContain('data-testid="precision-stage-tab-files"');
-    expect(html).toContain('data-testid="precision-stage-tab-terminal"');
-    expect(html).not.toContain('data-testid="precision-stage-tab-doc"');
-    expect(html).not.toContain('data-testid="precision-stage-tab-task"');
+    expect(html).toContain('data-testid="precision-stage-tab-task"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-terminal"');
     expect(html).toContain('data-testid="precision-stage-collapse"');
 
     const collapsedHtml = renderToStaticMarkup(
@@ -1175,5 +1190,41 @@ describe("resolveScopedActiveThread", () => {
     expect(withSpacesHtml).toContain('data-testid="precision-space-rail-shared-sp-trade"');
     expect(withSpacesHtml).toContain('data-testid="precision-space-rail-new"');
     expect(withSpacesHtml).toContain('data-testid="precision-active-space-members-btn"');
+  });
+
+  it("renders live count badges on Desktop Workspace stage tabs when getStageTabCounts returns positive counts", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: alexAgent.terminalId,
+      title: "Alex · Audit",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          defaultStageOpen: true,
+          agents: [alexAgent],
+          renderAgentDossier: () => createElement("div", null, "profile"),
+          getStageTabCounts: () => ({ doc: 4, task: 2 }),
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-stage-tab-doc"');
+    expect(html).toContain('data-testid="precision-stage-tab-files"');
+    expect(html).toContain('data-testid="precision-stage-tab-task"');
+    expect(html).toContain('data-testid="precision-stage-tab-agent"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-terminal"');
+    expect(html).toContain('data-testid="precision-stage-tab-count-doc"');
+    expect(html).toContain(">4<");
+    expect(html).toContain('data-testid="precision-stage-tab-count-task"');
+    expect(html).toContain(">2<");
   });
 });

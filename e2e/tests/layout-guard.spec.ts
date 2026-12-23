@@ -1460,17 +1460,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await page.waitForTimeout(200);
 
-    // The conversation stage lists only Profile / Terminal: Artifacts, Task and Files aren't
-    // tied to the conversation yet, so their tabs stay hidden (Files and Task open from chat links).
+    // Desktop stage exposes the persistent Workspace tabs (Artifacts, Files, Tasks, Profile)
+    // and hides the duplicate Terminal tab (Terminal lives in the left chat header switch).
     await page.locator('[data-testid="precision-stage-expand"]').first().click();
     await page.waitForTimeout(300);
     await expect(page.locator('[data-testid="precision-live-stage"]')).toBeVisible();
-    // The panel is the way to the profile, so it opens there
-    await expect(page.locator('[data-testid="precision-stage-panel-agent"]')).toBeVisible();
-    await expect(page.locator('[data-testid="precision-stage-tab-terminal"]')).toBeVisible();
-    for (const hidden of ["doc", "task", "files", "canvas"]) {
-      await expect(page.locator(`[data-testid="precision-stage-tab-${hidden}"]`)).toHaveCount(0);
+    await expect(page.locator('[data-testid="precision-stage-panel-doc"]')).toBeVisible();
+    for (const visible of ["doc", "files", "task", "agent"]) {
+      await expect(page.locator(`[data-testid="precision-stage-tab-${visible}"]`)).toBeVisible();
     }
+    await expect(page.locator('[data-testid="precision-stage-tab-terminal"]')).toHaveCount(0);
     allFindings.push(...(await auditLayout(page, "desktop/stage-tabs")));
     await shot("desktop-stage-tabs");
     await page.locator('[data-testid="precision-stage-collapse"]').first().click();

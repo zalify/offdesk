@@ -9,12 +9,17 @@ import React, {
 } from "react";
 import {
   ArrowLeft,
+  CheckSquare,
+  FolderOpen,
   Maximize2,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   Pin,
+  Sparkles,
+  Terminal,
+  UserRound,
   X,
 } from "lucide-react";
 import type {
@@ -164,37 +169,32 @@ export const PRECISION_STAGE_TABS: readonly {
 ] as const;
 
 /**
- * The conversation stage's Artifacts / Task / Files panels aren't tied to the conversation
- * yet, so the tab bar hides them: it always offers Profile (when there's an AI member) and
- * Terminal. Task and Files still open from links in the chat (a task ref, a file path); while
- * one of them is showing, its tab is listed so you can see where you are.
+ * Right-side Workspace Inspector tabs:
+ * Desktop uses the left chat header's `[Chat | Terminal]` switch as the single
+ * Terminal entry, so the right Stage stays focused on the Agent's deliverables
+ * and context: Artifacts (`doc`), Files (`files`), Tasks (`task`), and Profile
+ * (`agent` when an AI member is active). Mobile/foldable passes
+ * `hideTerminal = false` so Terminal stays reachable in its bottom sheet.
  */
-const LINK_OPENED_STAGE_TABS: ReadonlySet<PrecisionStageTab> = new Set([
-  "task",
-  "files",
-]);
-
-/** The tab the stage actually shows: hidden panels (Artifacts, Canvas) fall back to Profile or Terminal. */
 export function effectiveStageTab(
   tab: PrecisionStageTab,
   hasProfile: boolean,
-  hideTerminal = false,
+  hideTerminal = true,
 ): PrecisionStageTab {
-  if (hideTerminal && tab === "terminal") return hasProfile ? "agent" : "task";
-  if (tab === "agent") return hasProfile ? "agent" : hideTerminal ? "task" : "terminal";
-  if (tab === "doc" || tab === "canvas") return hasProfile ? "agent" : hideTerminal ? "task" : "terminal";
+  if (tab === "terminal") return hideTerminal ? "doc" : "terminal";
+  if (tab === "agent") return hasProfile ? "agent" : "doc";
+  if (tab === "canvas") return "doc";
   return tab;
 }
 
-/** Tabs listed in the stage's tab bar, in order, for the tab it shows. */
+/** Tabs listed in the stage's tab bar, in order. */
 export function visibleStageTabs(
-  shown: PrecisionStageTab,
+  _shown: PrecisionStageTab,
   hasProfile: boolean,
-  hideTerminal = false,
+  hideTerminal = true,
 ): PrecisionStageTab[] {
-  const tabs: PrecisionStageTab[] = [];
+  const tabs: PrecisionStageTab[] = ["doc", "files", "task"];
   if (hasProfile) tabs.push("agent");
-  if (LINK_OPENED_STAGE_TABS.has(shown)) tabs.push(shown);
   if (!hideTerminal) tabs.push("terminal");
   return tabs;
 }
@@ -521,6 +521,11 @@ export interface PrecisionDesktopShellProps {
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
   hideStageTerminal?: boolean;
+  /** Optional live count badges for the right-side Workspace stage tabs (e.g. Artifacts / Tasks). */
+  getStageTabCounts?: (ctx: {
+    activeThread: LocalAgentTaskRecord | null;
+    activeAgent: PrecisionAgentMember | null;
+  }) => Partial<Record<PrecisionStageTab, number>>;
   /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   cloudSignedIn?: boolean;
@@ -657,7 +662,8 @@ export function PrecisionDesktopShell({
   onSelectSpace,
   onCreateSpace,
   onOpenSpaceMembers,
-  hideStageTerminal = false,
+  hideStageTerminal = true,
+  getStageTabCounts,
   onMoveAgentToSpace,
   cloudSignedIn = false,
   onPromoteSpaceToCloud,
@@ -1863,30 +1869,71 @@ export function PrecisionDesktopShell({
                       aria-label="Live stage views"
                       style={noDragRegionStyle}
                     >
-                      {visibleStageTabs(
-                        shownStageTab,
-                        hasStageProfile,
-                        hideStageTerminal,
-                      ).map(
-                        (id) => (
-                          <TabsTab
-                            key={id}
-                            value={id}
-                            style={noDragRegionStyle}
-                            data-testid={`precision-stage-tab-${id}`}
-                            className="h-7 px-[11px] text-[13px]"
-                          >
-                            {id === "agent"
+                      {(() => {
+                        const tabCounts = getStageTabCounts?.({
+                          activeThread,
+                          activeAgent,
+                        });
+                        return visibleStageTabs(
+                          shownStageTab,
+                          hasStageProfile,
+                          hideStageTerminal,
+                        ).map((id) => {
+                          const count = tabCounts?.[id] ?? 0;
+                          const label =
+                            id === "doc"
                               ? isZh
-                                ? "档案"
-                                : "Profile"
-                              : t(
-                                  PRECISION_STAGE_TABS.find((tab) => tab.id === id)
-                                    ?.labelKey ?? "stage.terminal",
-                                )}
-                          </TabsTab>
-                        ),
-                      )}
+                                ? "产物"
+                                : "Artifacts"
+                              : id === "files"
+                                ? isZh
+                                  ? "文件"
+                                  : "Files"
+                                : id === "task"
+                                  ? isZh
+                                    ? "任务"
+                                    : "Tasks"
+                                  : id === "agent"
+                                    ? isZh
+                                      ? "档案"
+                                      : "Profile"
+                                    : isZh
+                                      ? "终端"
+                                      : "Terminal";
+                          const icon =
+                            id === "doc" ? (
+                              <Sparkles size={13} strokeWidth={1.8} />
+                            ) : id === "files" ? (
+                              <FolderOpen size={13} strokeWidth={1.8} />
+                            ) : id === "task" ? (
+                              <CheckSquare size={13} strokeWidth={1.8} />
+                            ) : id === "agent" ? (
+                              <UserRound size={13} strokeWidth={1.8} />
+                            ) : (
+                              <Terminal size={13} strokeWidth={1.8} />
+                            );
+                          return (
+                            <TabsTab
+                              key={id}
+                              value={id}
+                              style={noDragRegionStyle}
+                              data-testid={`precision-stage-tab-${id}`}
+                              className="h-7 gap-1.5 px-2.5 text-[12.5px]"
+                            >
+                              {icon}
+                              <span>{label}</span>
+                              {count > 0 ? (
+                                <span
+                                  data-testid={`precision-stage-tab-count-${id}`}
+                                  className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground/[0.08] px-1 font-mono text-[10.5px] font-medium leading-none text-foreground-secondary"
+                                >
+                                  {count > 99 ? "99+" : count}
+                                </span>
+                              ) : null}
+                            </TabsTab>
+                          );
+                        });
+                      })()}
                     </TabsList>
                   </Tabs>
                   <div
