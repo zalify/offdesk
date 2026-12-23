@@ -209,21 +209,25 @@
   text-decoration-color: var(--color-brand, #4f46e5);
 }
 
-.coss-chat-prose a.odk-file-link {
+.coss-chat-prose a.odk-file-link,
+.coss-chat-prose a.odk-external-link {
   cursor: pointer;
 }
 
-.coss-chat-prose a.odk-file-link code {
+.coss-chat-prose a.odk-file-link code,
+.coss-chat-prose a.odk-external-link code {
   color: var(--color-brand, #4f46e5);
   background: rgb(var(--color-brand-rgb, 79 70 229) / 0.08);
   transition: background-color 120ms ease;
 }
 
-.coss-chat-prose a.odk-file-link:hover code {
+.coss-chat-prose a.odk-file-link:hover code,
+.coss-chat-prose a.odk-external-link:hover code {
   background: rgb(var(--color-brand-rgb, 79 70 229) / 0.16);
 }
 
-.coss-chat-prose pre a.odk-file-link {
+.coss-chat-prose pre a.odk-file-link,
+.coss-chat-prose pre a.odk-external-link {
   color: var(--color-brand, #4f46e5);
   text-decoration: underline;
   text-decoration-color: rgb(var(--color-brand-rgb, 79 70 229) / 0.45);

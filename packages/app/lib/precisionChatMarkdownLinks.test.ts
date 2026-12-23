@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractClickableExternalUrl,
   renderSafeMarkdownHtml,
   simplifyLinksInHtml,
   simplifyUrlLabel,
@@ -87,5 +88,36 @@ describe("simplifyLinksInHtml / renderSafeMarkdownHtml({ simplifyLinks })", () =
   it("does not touch rendering when simplifyLinks is off", () => {
     const html = renderSafeMarkdownHtml("https://github.com/zalify/Offdesk/pull/1068");
     expect(html).not.toContain("odk-smart-link");
+  });
+
+  it("linkifies inline-code URLs and bare web domains while keeping filenames untouched", () => {
+    expect(
+      extractClickableExternalUrl("https://sfw-yingchun-pr-120.chareice.workers.dev/contact/?certificate=gots-tc"),
+    ).toBe("https://sfw-yingchun-pr-120.chareice.workers.dev/contact/?certificate=gots-tc");
+    expect(extractClickableExternalUrl("wa.me/8618825760920")).toBe(
+      "https://wa.me/8618825760920",
+    );
+    expect(extractClickableExternalUrl("yingchunorganic.com")).toBe(
+      "https://yingchunorganic.com",
+    );
+    expect(extractClickableExternalUrl("demo.kitik.ai")).toBe("https://demo.kitik.ai");
+    // Must not falsely linkify code files or generic tokens
+    expect(extractClickableExternalUrl("package.json")).toBeNull();
+    expect(extractClickableExternalUrl("logo.ai")).toBeNull();
+    expect(extractClickableExternalUrl("index.ts")).toBeNull();
+    expect(extractClickableExternalUrl("sites/yingchun/")).toBeNull();
+
+    const md =
+      "PR: `https://github.com/yunzhua/site-yingchun/pull/120` 预览 `https://sfw-yingchun-pr-120.chareice.workers.dev/` 正式站 `yingchunorganic.com` WhatsApp `wa.me/8618825760920` 代码 `sites/yingchun/`";
+    const html = renderSafeMarkdownHtml(md, {
+      linkifyFilePaths: true,
+      simplifyLinks: true,
+    });
+    expect(html).toContain('href="https://github.com/yunzhua/site-yingchun/pull/120"');
+    expect(html).toContain('href="https://sfw-yingchun-pr-120.chareice.workers.dev/"');
+    expect(html).toContain('href="https://yingchunorganic.com"');
+    expect(html).toContain('href="https://wa.me/8618825760920"');
+    // Non-URL code span stays plain code
+    expect(html).toContain("<code>sites/yingchun/</code>");
   });
 });

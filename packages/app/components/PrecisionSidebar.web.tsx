@@ -19,6 +19,7 @@ import {
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
 import {
+  CheckCheck,
   CheckSquare,
   ChevronDown,
   ChevronRight,
@@ -204,7 +205,10 @@ export interface PrecisionSidebarProps {
   onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
 
   agents: readonly PrecisionAgentMember[];
+  /** Unscoped Agents across all Spaces, used for cross-Space unread badges on the Space rail. */
+  allAgents?: readonly PrecisionAgentMember[];
   hubLoading?: boolean;
+  onMarkAllAgentsRead?: (agentIds: readonly string[]) => void;
   selectedAgentId?: string | null;
   isPixelOfficeOpen?: boolean;
   onOpenPixelOffice?: () => void;
@@ -264,6 +268,32 @@ export interface PrecisionSidebarProps {
 
 const NO_HIDDEN_THREADS: ReadonlySet<string> = new Set();
 
+/**
+ * Clamp a right-click context menu inside the viewport, preferring to flip
+ * above the cursor when triggered near the bottom edge so items are never cut off.
+ */
+export function clampContextMenuPosition(
+  cursor: { x: number; y: number },
+  menu: { width: number; height: number },
+  viewport: { width: number; height: number },
+  padding = 8,
+): { left: number; top: number } {
+  let left = cursor.x;
+  if (left + menu.width + padding > viewport.width) {
+    left = viewport.width - menu.width - padding;
+  }
+  left = Math.max(padding, left);
+
+  let top = cursor.y;
+  if (top + menu.height + padding > viewport.height) {
+    const flipped = cursor.y - menu.height;
+    top = flipped >= padding ? flipped : viewport.height - menu.height - padding;
+  }
+  top = Math.max(padding, top);
+
+  return { left, top };
+}
+
 export function PrecisionSidebar({
   tauriDesktop,
   isMacTauri,
@@ -287,7 +317,9 @@ export function PrecisionSidebar({
   onCreateSpace,
   onOpenSpaceMembers,
   agents,
+  allAgents,
   hubLoading = false,
+  onMarkAllAgentsRead,
   selectedAgentId,
   isPixelOfficeOpen = false,
   onOpenPixelOffice,
@@ -338,6 +370,7 @@ export function PrecisionSidebar({
   const [accentMenuOpen, setAccentMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [agentsUnreadOnly, setAgentsUnreadOnly] = useState(false);
   const spaceOpenTimerRef = useRef<number | null>(null);
   const spaceCloseTimerRef = useRef<number | null>(null);
   const spaceWheelAtRef = useRef<number>(0);
@@ -614,6 +647,28 @@ export function PrecisionSidebar({
     if (removed) holdHoverSwitch();
   }, [regularThreads, holdHoverSwitch]);
 
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [contextMenuSize, setContextMenuSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuSize(null);
+      return;
+    }
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setContextMenuSize({
+        width: Math.ceil(rect.width),
+        height: Math.ceil(rect.height),
+      });
+    }
+  }, [contextMenu]);
+
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => {
@@ -759,6 +814,12 @@ export function PrecisionSidebar({
   const isOrgOverview = !activeSpace;
   const spaceCopy = spaceSwitcherCopy(orgLayer, isZh);
   const showSpaceRail = Boolean(onSelectSpace && unifiedSpaces.length > 0);
+  const railAgents = allAgents ?? agents;
+  const totalUnreadAllSpaces = railAgents.filter((a) => a.unread).length;
+  const unreadAgentsInScope = agents.filter((a) => a.unread);
+  const unreadAgentCount = unreadAgentsInScope.length;
+  const effectiveUnreadOnly = agentsUnreadOnly && unreadAgentCount > 0;
+  const visibleSidebarAgents = effectiveUnreadOnly ? unreadAgentsInScope : agents;
 
   return (
     <>
@@ -802,12 +863,16 @@ export function PrecisionSidebar({
                 scheduleHoverSelectSpace(ORG_OVERVIEW_SCOPE_ID)
               }
               onMouseLeave={cancelSpaceHoverSwitch}
-              aria-label={`${resolvedOrgName} (${spaceCopy.overviewBadge})`}
+              aria-label={`${resolvedOrgName} (${spaceCopy.overviewBadge})${totalUnreadAllSpaces > 0 ? ` · ${totalUnreadAllSpaces} ${isZh ? "未读" : "unread"}` : ""}`}
               aria-current={isOrgOverview ? "page" : undefined}
-              title={`${resolvedOrgName} · ${spaceCopy.overviewBadge}`}
+              title={
+                totalUnreadAllSpaces > 0
+                  ? `${resolvedOrgName} · ${spaceCopy.overviewBadge} · ${isZh ? `${totalUnreadAllSpaces} 个智能体有未读` : `${totalUnreadAllSpaces} unread`}`
+                  : `${resolvedOrgName} · ${spaceCopy.overviewBadge}`
+              }
               data-testid="precision-space-rail-all"
               className={cn(
-                "relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "relative flex size-8 shrink-0 items-center justify-center rounded-[10px] border text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 isOrgOverview
                   ? "border-brand/50 bg-foreground text-background shadow-xs ring-2 ring-brand/25"
                   : "border-border-outline bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
@@ -817,11 +882,20 @@ export function PrecisionSidebar({
                 <img
                   src={orgLogo}
                   alt={resolvedOrgName}
-                  className="size-full object-cover"
+                  className="size-full rounded-[9px] object-cover"
                 />
               ) : (
                 <span aria-hidden="true">{orgInitial}</span>
               )}
+              {totalUnreadAllSpaces > 0 ? (
+                <span
+                  aria-hidden="true"
+                  data-testid="precision-space-rail-unread-all"
+                  className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9.5px] font-semibold leading-none text-white ring-2 ring-sidebar"
+                >
+                  {totalUnreadAllSpaces > 9 ? "9+" : totalUnreadAllSpaces}
+                </span>
+              ) : null}
             </UnstyledAction>
           </div>
 
@@ -841,12 +915,21 @@ export function PrecisionSidebar({
                 Array.from(sp.name.trim())[0]?.toUpperCase() || "S";
               const isShared =
                 sp.role === "member" || (sp.memberCount ?? 0) > 0;
-              const railTitle =
+              const spaceUnreadCount = sp.localSpaceId
+                ? railAgents.filter(
+                    (a) => a.unread && a.spaceId === sp.localSpaceId,
+                  ).length
+                : 0;
+              const baseTitle =
                 sp.role === "member"
                   ? `${sp.name} · ${isZh ? "受邀空间" : "Shared space"}`
                   : sp.memberCount && sp.memberCount > 0
                     ? `${sp.name} · ${isZh ? `${sp.memberCount} 位成员` : `${sp.memberCount} members`}`
                     : sp.name;
+              const railTitle =
+                spaceUnreadCount > 0
+                  ? `${baseTitle} · ${isZh ? `${spaceUnreadCount} 未读` : `${spaceUnreadCount} unread`}`
+                  : baseTitle;
               const tileColor = sp.color || "#2563eb";
               return (
                 <div
@@ -907,11 +990,20 @@ export function PrecisionSidebar({
                     ) : (
                       <span aria-hidden="true">{initial}</span>
                     )}
+                    {spaceUnreadCount > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`precision-space-rail-unread-${sp.id}`}
+                        className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9.5px] font-semibold leading-none text-white ring-2 ring-sidebar"
+                      >
+                        {spaceUnreadCount > 9 ? "9+" : spaceUnreadCount}
+                      </span>
+                    ) : null}
                     {isShared ? (
                       <span
                         aria-hidden="true"
                         data-testid={`precision-space-rail-shared-${sp.id}`}
-                        className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-brand ring-2 ring-sidebar"
+                        className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
                       />
                     ) : null}
                   </UnstyledAction>
@@ -1558,11 +1650,18 @@ export function PrecisionSidebar({
                 trailing={
                   id === "bots" && agents.length > 0 ? (
                     <span className="inline-flex items-center gap-1.5">
-                      {hasUnreadBot ? (
+                      {unreadAgentCount > 0 ? (
                         <span
-                          className="h-1.5 w-1.5 rounded-full bg-brand"
-                          aria-label="Unread"
-                        />
+                          data-testid="precision-nav-bots-unread-count"
+                          className="inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                          title={
+                            isZh
+                              ? `${unreadAgentCount} 个智能体有未读消息`
+                              : `${unreadAgentCount} agents have unread messages`
+                          }
+                        >
+                          {unreadAgentCount > 99 ? "99+" : unreadAgentCount}
+                        </span>
                       ) : null}
                       <span className="font-mono text-[11px] text-foreground-muted">
                         {agents.length}
@@ -1606,8 +1705,8 @@ export function PrecisionSidebar({
             ) : null}
 
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
-              <span className="inline-flex items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">
-                <span>
+              <span className="inline-flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">
+                <span className="truncate">
                   {hubLoading && agents.length === 0
                     ? isZh
                       ? "智能体"
@@ -1623,19 +1722,65 @@ export function PrecisionSidebar({
                     aria-hidden="true"
                   />
                 ) : null}
+                {unreadAgentCount > 0 ? (
+                  <UnstyledAction
+                    onClick={() => setAgentsUnreadOnly((prev) => !prev)}
+                    aria-pressed={effectiveUnreadOnly}
+                    data-testid="precision-agents-unread-filter"
+                    title={
+                      effectiveUnreadOnly
+                        ? isZh
+                          ? "显示全部智能体"
+                          : "Show all Agents"
+                        : isZh
+                          ? `仅看 ${unreadAgentCount} 个有未读消息的智能体`
+                          : `Filter to ${unreadAgentCount} unread Agents`
+                    }
+                    className={cn(
+                      "inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full px-1.5 font-mono text-[10px] font-semibold transition-colors",
+                      effectiveUnreadOnly
+                        ? "bg-brand text-white"
+                        : "bg-brand/15 text-brand hover:bg-brand/25",
+                    )}
+                  >
+                    <span>
+                      {isZh
+                        ? `未读 ${unreadAgentCount}`
+                        : `${unreadAgentCount} unread`}
+                    </span>
+                  </UnstyledAction>
+                ) : null}
               </span>
-              {onNewAgent ? (
-                <IconButton
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={onNewAgent}
-                  aria-label={isZh ? "新建智能体" : "New Agent"}
-                  title={isZh ? "新建智能体" : "New Agent"}
-                  className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
-                >
-                  <Plus size={12} strokeWidth={2} />
-                </IconButton>
-              ) : null}
+              <span className="inline-flex shrink-0 items-center gap-0.5">
+                {unreadAgentCount > 0 && onMarkAllAgentsRead ? (
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => {
+                      setAgentsUnreadOnly(false);
+                      onMarkAllAgentsRead(unreadAgentsInScope.map((a) => a.id));
+                    }}
+                    aria-label={isZh ? "全部标为已读" : "Mark all as read"}
+                    title={isZh ? "全部标为已读" : "Mark all as read"}
+                    data-testid="precision-agents-mark-all-read"
+                    className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
+                  >
+                    <CheckCheck size={12} strokeWidth={2} />
+                  </IconButton>
+                ) : null}
+                {onNewAgent ? (
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={onNewAgent}
+                    aria-label={isZh ? "新建智能体" : "New Agent"}
+                    title={isZh ? "新建智能体" : "New Agent"}
+                    className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
+                  >
+                    <Plus size={12} strokeWidth={2} />
+                  </IconButton>
+                ) : null}
+              </span>
             </div>
 
             {agents.length === 0 ? (
@@ -1665,7 +1810,7 @@ export function PrecisionSidebar({
                 </div>
               )
             ) : (
-              agents.map((agent) => {
+              visibleSidebarAgents.map((agent) => {
                 const isActive = selectedAgentId
                   ? selectedAgentId === agent.id
                   : activeThread?.id === agent.terminalId;
@@ -1827,8 +1972,10 @@ export function PrecisionSidebar({
                             </Badge>
                           ) : agent.unread ? (
                             <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
-                              aria-label="Unread"
+                              data-testid={`precision-agent-unread-${agent.id}`}
+                              className="h-2 w-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20"
+                              title={isZh ? "有未读消息" : "Unread message"}
+                              aria-label={isZh ? "有未读消息" : "Unread"}
                             />
                           ) : null}
                           {hasNestedEntries ? (
@@ -1865,7 +2012,14 @@ export function PrecisionSidebar({
                     >
                       <span className="flex min-w-0 flex-col">
                         <span className="flex min-w-0 items-center gap-1">
-                          <span className="truncate text-[13px] font-medium text-foreground">
+                          <span
+                            className={cn(
+                              "truncate text-[13px]",
+                              agent.unread
+                                ? "font-semibold text-foreground"
+                                : "font-medium text-foreground/85",
+                            )}
+                          >
                             {agent.name}
                           </span>
                           {agent.isManager ? (
@@ -2570,26 +2724,27 @@ export function PrecisionSidebar({
       </aside>
 
       {/* Official Coss UI Right-Click Context Menu (`coss.com/ui/r/menu.json`) */}
-      {contextMenu ? (
+      {contextMenu ? (() => {
+        const estimatedSize = contextMenuSize ?? {
+          width: 210,
+          height: contextMenu.kind === "agent" ? 96 : 310,
+        };
+        const menuPos =
+          typeof window !== "undefined"
+            ? clampContextMenuPosition(
+                { x: contextMenu.x, y: contextMenu.y },
+                estimatedSize,
+                { width: window.innerWidth, height: window.innerHeight },
+              )
+            : { left: contextMenu.x, top: contextMenu.y };
+        return (
         <FloatingMenuSurface
+          ref={contextMenuRef}
           data-testid="precision-thread-context-menu"
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-[1000] min-w-[180px]"
-          style={{
-            left: Math.min(
-              contextMenu.x,
-              typeof window !== "undefined"
-                ? window.innerWidth - 196
-                : contextMenu.x,
-            ),
-            top: Math.min(
-              contextMenu.y,
-              typeof window !== "undefined"
-                ? window.innerHeight - 156
-                : contextMenu.y,
-            ),
-          }}
+          className="fixed z-[1000] max-h-[calc(100vh-16px)] min-w-[180px] overflow-y-auto"
+          style={menuPos}
         >
           {contextMenu.kind === "agent" ? (
             <>
@@ -2750,7 +2905,8 @@ export function PrecisionSidebar({
             </>
           )}
         </FloatingMenuSurface>
-      ) : null}
+        );
+      })() : null}
 
       <Dialog
         open={Boolean(renameTarget)}

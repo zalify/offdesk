@@ -819,6 +819,164 @@ function normalizeForCompare(raw: string): string {
     .toLowerCase();
 }
 
+const UNAMBIGUOUS_WEB_TLDS = new Set([
+  "com",
+  "org",
+  "net",
+  "dev",
+  "app",
+  "site",
+  "shop",
+  "store",
+  "cloud",
+  "cn",
+  "edu",
+  "gov",
+  "xyz",
+  "top",
+  "vip",
+  "online",
+  "tech",
+  "page",
+  "link",
+  "agency",
+  "studio",
+  "design",
+  "info",
+  "biz",
+  "uk",
+  "de",
+  "jp",
+  "fr",
+  "au",
+  "ca",
+  "sg",
+  "hk",
+  "tw",
+]);
+
+const PATH_OR_SUBDOMAIN_WEB_TLDS = new Set([
+  "me",
+  "ai",
+  "io",
+  "co",
+  "tv",
+  "cc",
+  "gg",
+  "pro",
+]);
+
+/**
+ * Validate whether a trimmed code-span token is a clickable external web URL
+ * (e.g. `https://github.com/...`, `www.example.com`, `yingchunorganic.com`,
+ * or `wa.me/8618825760920`) and return its normalized `http(s)://` href.
+ */
+export function extractClickableExternalUrl(rawToken: string): string | null {
+  const trimmed = rawToken.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 2048 ||
+    /[\s\r\n<>"'`]/.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith(".") ||
+    trimmed.startsWith("-")
+  ) {
+    return null;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return null;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (!host || (!host.includes(".") && host !== "localhost")) return null;
+      return trimmed;
+    } catch {
+      return null;
+    }
+  }
+
+  if (/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:[/?#][^\s<>"]*)?$/i.test(trimmed)) {
+    try {
+      const candidate = `https://${trimmed}`;
+      new URL(candidate);
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
+
+  // Bare domain (with optional port / path / query / hash) inside inline code:
+  // e.g. `yingchunorganic.com`, `wa.me/8618825760920`, `demo.kitik.ai`.
+  const bareMatch =
+    /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(:\d+)?([/?#][^\s<>"]*)?$/.exec(
+      trimmed,
+    );
+  if (!bareMatch) return null;
+  const host = bareMatch[1];
+  const labels = host.split(".");
+  const tld = labels[labels.length - 1];
+  const hasPathOrQuery = Boolean(bareMatch[3]);
+  const hasSubdomain = labels.length >= 3;
+  if (
+    !UNAMBIGUOUS_WEB_TLDS.has(tld) &&
+    !(PATH_OR_SUBDOMAIN_WEB_TLDS.has(tld) && (hasPathOrQuery || hasSubdomain))
+  ) {
+    return null;
+  }
+  try {
+    const candidate = `https://${trimmed}`;
+    new URL(candidate);
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Post-process rendered Markdown HTML to turn inline code spans (`<code>https://...</code>`,
+ * `<code>wa.me/...</code>`, `<code>yingchunorganic.com</code>`) and single-line fenced
+ * code blocks containing only an external URL into clickable `<a>` anchors.
+ */
+export function linkifyCodeUrlsInHtml(html: string): string {
+  if (!html || !html.includes("<code")) return html;
+  const parts = html.split(
+    /(<a\b[\s\S]*?<\/a>|<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>)/gi,
+  );
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 0) return part;
+      const lower = part.toLowerCase();
+      if (lower.startsWith("<a")) return part;
+
+      if (lower.startsWith("<pre")) {
+        const m =
+          /^(<pre\b[^>]*><code\b[^>]*>)([\s\S]*?)(<\/code><\/pre>)$/i.exec(part);
+        if (!m) return part;
+        const decoded = decodeBasicHtmlEntities(m[2]).trim();
+        if (!decoded || decoded.includes("\n")) return part;
+        const href = extractClickableExternalUrl(decoded);
+        if (!href) return part;
+        return `${m[1]}<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="odk-external-link">${escapeHtml(decoded)}</a>${m[3]}`;
+      }
+
+      if (lower.startsWith("<code")) {
+        const m = /^(<code\b[^>]*>)([\s\S]*?)(<\/code>)$/i.exec(part);
+        if (!m) return part;
+        const decoded = decodeBasicHtmlEntities(m[2]).trim();
+        if (!decoded || decoded.includes("\n")) return part;
+        const href = extractClickableExternalUrl(decoded);
+        if (!href) return part;
+        return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="odk-external-link">${part}</a>`;
+      }
+
+      return part;
+    })
+    .join("");
+}
+
 /**
  * Post-process rendered Markdown HTML: anchors whose visible text is just the
  * raw URL (bare/autolinked) get a compact label (GitHub PR/issue/run/file,
@@ -881,6 +1039,9 @@ export function renderSafeMarkdownHtml(
   });
   if (typeof rendered !== "string") return escapeHtml(markdown);
   const fixed = wrapMarkdownTables(fixCjkEmphasisInHtml(rendered));
-  const withFiles = opts?.linkifyFilePaths ? linkifyFilePathsInHtml(fixed) : fixed;
+  const withCodeUrls = linkifyCodeUrlsInHtml(fixed);
+  const withFiles = opts?.linkifyFilePaths
+    ? linkifyFilePathsInHtml(withCodeUrls)
+    : withCodeUrls;
   return opts?.simplifyLinks ? simplifyLinksInHtml(withFiles) : withFiles;
 }
