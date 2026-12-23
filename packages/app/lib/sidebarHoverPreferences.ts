@@ -24,7 +24,8 @@ export interface SidebarHoverPreferences {
 }
 
 const DEFAULT_PREFERENCES: SidebarHoverPreferences = {
-  hoverSwitch: true,
+  // Opt-in: many people move the pointer across lists without meaning to open anything
+  hoverSwitch: false,
 };
 
 function parseBool(raw: string | null | undefined, fallback: boolean): boolean {
@@ -118,8 +119,17 @@ export function useSidebarHoverPreferences(): SidebarHoverPreferences {
 }
 
 /**
- * Pure controller for dwell-based hover switching with anti-accidental-switch
- * hold semantics (e.g. when a row is deleted or a menu closes under a still cursor).
+ * Whether hovering may open or switch anything right now: 鼠标悬停自动切换 is on and there is
+ * a mouse. Every hover-to-open or hover-to-switch control asks this, never the pointer alone.
+ */
+export function canHoverSwitch(): boolean {
+  return isFineMousePointer() && readSidebarHoverPreferences().hoverSwitch;
+}
+
+/**
+ * Controller for dwell-based hover switching with anti-accidental-switch hold semantics
+ * (e.g. when a row is deleted or a menu closes under a still cursor). It follows the
+ * setting (`canHoverSwitch`) unless `canSwitch` is given.
  */
 export interface HoverDwellController {
   schedule(action: () => void, opts?: { buttons?: number }): void;
@@ -141,7 +151,7 @@ export function createHoverDwellController(options: {
     ((fn, ms) => globalThis.setTimeout(fn, ms) as unknown as number);
   const clearTimer =
     options.clearTimer ?? ((id) => globalThis.clearTimeout(id));
-  const canSwitch = options.canSwitch ?? isFineMousePointer;
+  const canSwitch = options.canSwitch ?? canHoverSwitch;
 
   let timerId: number | null = null;
   let held = false;

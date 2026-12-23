@@ -60,7 +60,7 @@ export const zhCN = {
   "settings.terminalAlwaysDark": "终端始终使用深色表面",
   "settings.terminalAlwaysDarkHint": "在浅色外观下仍保持终端深色高对比显示",
   "settings.sidebarHoverSwitch": "鼠标悬停自动切换",
-  "settings.sidebarHoverSwitchHint": "鼠标在左侧对话或智能体列表停留片刻即自动切换，无需点击",
+  "settings.sidebarHoverSwitchHint": "鼠标停在对话、智能体、空间或顶部固定的对话上，就自动打开或切换，无需点击",
   "settings.accent.monochrome": "黑白",
   "settings.accent.indigo": "靛蓝",
   "settings.accent.blue": "经典蓝",

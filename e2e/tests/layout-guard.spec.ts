@@ -1096,6 +1096,72 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const setting of [null, "0", "1"] as const) {
+    const on = setting === "1";
+    test(`Hovering ${on ? "opens and switches" : "never opens or switches anything"} with the hover setting ${setting === null ? "never set" : on ? "on" : "off"}`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page, setting === null ? {} : { "pref.offdesk:sidebar-hover-switch": setting });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const strip = page.locator('[data-testid="precision-top-space-strip"]');
+      await expect(strip).toHaveAttribute("data-hover-switch", String(on));
+      const tiles = strip.locator('[data-testid^="precision-top-space-item-"]');
+      const trigger = page.locator('[data-testid="precision-org-space-trigger"]');
+      const popover = page.locator('[data-testid="precision-org-space-popover"]');
+      const title = page.locator('[data-testid="precision-header-thread-title"]').first();
+      const away = () => page.mouse.move(1000, 500);
+      /** Longer than every hover delay (180 ms at most) */
+      const dwell = () => page.waitForTimeout(400);
+
+      // A conversation pinned to the top bar, with another one open
+      await page.locator('[data-testid="precision-header-more-menu"]').click();
+      await page.locator('[data-testid="precision-header-pin-item"]').click();
+      const pinnedTitle = (await title.innerText()).trim();
+      const other = page.locator('[data-testid^="precision-thread-ODK-"][data-active="false"]').first();
+      await other.click();
+      await expect(title).not.toHaveText(pinnedTitle);
+      const openTitle = (await title.innerText()).trim();
+      await away();
+      await dwell();
+      await page.locator('[data-testid^="pinned-thread-tab-"]').first().hover();
+      await dwell();
+      await expect(title).toHaveText(on ? pinnedTitle : openTitle);
+
+      // The Space buttons at the top
+      await expect(tiles.nth(1)).not.toHaveAttribute("aria-current", "page");
+      await tiles.nth(1).hover();
+      await dwell();
+      if (on) await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
+      else await expect(tiles.nth(1)).not.toHaveAttribute("aria-current", "page");
+      await tiles.nth(1).click();
+      await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
+
+      // The Space list: opening it, then resting on another Space
+      await trigger.hover();
+      await dwell();
+      await expect(popover).toHaveCount(on ? 1 : 0);
+      if (!on) await trigger.click();
+      await expect(popover).toBeVisible();
+      await popover.getByText("Videos", { exact: true }).hover();
+      await dwell();
+      await expect(trigger).toContainText(on ? "Videos" : "Zalify");
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `hover-setting-${setting ?? "unset"}.png`) });
+      }
+      // Opened by a click, it stays until a click; opened by hovering, it closes with the pointer gone
+      await away();
+      await dwell();
+      await expect(popover).toHaveCount(on ? 0 : 1);
+      if (!on) {
+        await popover.getByText("Videos", { exact: true }).click();
+        await expect(trigger).toContainText("Videos");
+        await expect(popover).toHaveCount(0);
+      }
+      await context.close();
+    });
+  }
+
   test("Menus use the same font as the page, whatever interface font an old version saved", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },

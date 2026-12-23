@@ -46,7 +46,7 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
   createHoverDwellController,
-  isFineMousePointer,
+  useSidebarHoverPreferences,
   type HoverDwellController,
 } from "@/lib/sidebarHoverPreferences";
 import {
@@ -889,18 +889,14 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
+  const { hoverSwitch } = useSidebarHoverPreferences();
   const pinnedHoverRef = useRef<HoverDwellController | null>(null);
   if (!pinnedHoverRef.current) {
-    pinnedHoverRef.current = createHoverDwellController({
-      canSwitch: () => isFineMousePointer(),
-    });
+    pinnedHoverRef.current = createHoverDwellController();
   }
   const topSpaceHoverRef = useRef<HoverDwellController | null>(null);
   if (!topSpaceHoverRef.current) {
-    topSpaceHoverRef.current = createHoverDwellController({
-      delayMs: 90,
-      canSwitch: () => isFineMousePointer(),
-    });
+    topSpaceHoverRef.current = createHoverDwellController();
   }
   const topSpaceWheelAtRef = useRef<number>(0);
   useEffect(() => {
@@ -1569,7 +1565,7 @@ export function PrecisionDesktopShell({
                 <div
                   className="flex shrink-0 items-center gap-1.5"
                   data-testid="precision-top-space-strip"
-                  data-hover-switch="true"
+                  data-hover-switch={hoverSwitch}
                   aria-label={isZh ? "工作区快速切换" : "Workspaces"}
                   onWheel={handleTopSpaceWheel}
                   onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
@@ -1736,7 +1732,7 @@ export function PrecisionDesktopShell({
                 <div
                   className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                   data-testid="precision-pinned-threads-bar"
-                  data-hover-switch="true"
+                  data-hover-switch={hoverSwitch}
                   onPointerMove={() => {
                     if (pinnedHoverRef.current?.isHeld()) {
                       pinnedHoverRef.current.releaseHold();
