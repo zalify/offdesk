@@ -7,7 +7,9 @@ import {
   bindBotSessionScope,
   createBotMemory,
   createBotMemoryScope,
+  getTeamRules,
   listBotMemoryScopes,
+  putTeamRules,
   searchBotMemories,
   type BotMemory,
   type BotMemoryScope,
@@ -16,6 +18,7 @@ import { bindBotSessionScope as bindFromTerminalBotsApi } from "./terminalBotsAp
 import {
   buildMemoryScopeOptions,
   filterMemoriesClientSide,
+  stripMemoryScopePrefix,
 } from "@/components/PrecisionAgentDossierPanel.web";
 
 const request = vi.mocked(orchRequest);
@@ -151,6 +154,59 @@ describe("botDossierApi Memory v2 helpers", () => {
       { scope_key: null },
     );
   });
+
+  it("getTeamRules and putTeamRules route Space-scoped vs global team rules cleanly", async () => {
+    request.mockResolvedValueOnce({
+      space_id: "space/sales",
+      text: "EXW USD only",
+      updated_at: 1000,
+    });
+    await getTeamRules("space/sales");
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/spaces/space%2Fsales/team-rules",
+      undefined,
+      undefined,
+    );
+
+    const ac = new AbortController();
+    request.mockResolvedValueOnce({
+      space_id: null,
+      text: "Global rule",
+      updated_at: 1000,
+    });
+    await getTeamRules(ac.signal);
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/team-rules",
+      undefined,
+      ac.signal,
+    );
+
+    request.mockResolvedValueOnce({
+      space_id: "space-sales",
+      text: "Updated",
+      updated_at: 2000,
+      bumped_bots: 3,
+    });
+    await putTeamRules("Updated", "space-sales");
+    expect(request).toHaveBeenLastCalledWith(
+      "PUT",
+      "/api/spaces/space-sales/team-rules",
+      { text: "Updated" },
+    );
+
+    request.mockResolvedValueOnce({
+      space_id: null,
+      text: "Global updated",
+      updated_at: 2001,
+      bumped_bots: 5,
+    });
+    await putTeamRules("Global updated");
+    expect(request).toHaveBeenLastCalledWith("PUT", "/api/team-rules", {
+      text: "Global updated",
+    });
+  });
 });
 
 describe("PrecisionAgentDossierPanel memory scope helpers", () => {
@@ -199,9 +255,25 @@ describe("PrecisionAgentDossierPanel memory scope helpers", () => {
         created_at: 1,
       },
     ];
-    expect(buildMemoryScopeOptions(scopes, mems)).toEqual([
+    const withCustomerScope: BotMemory[] = [
+      ...mems,
+      {
+        id: "4",
+        bot_id: "b1",
+        topic: "prefs",
+        text: "Prefers FOB Shenzhen",
+        created_at: 4,
+        updated_at: 4,
+        forgotten_at: null,
+        scope_key: "customer:cust_8899",
+      },
+    ];
+    expect(stripMemoryScopePrefix("customer:cust_8899")).toBe("cust_8899");
+    expect(stripMemoryScopePrefix("c:alex")).toBe("alex");
+    expect(buildMemoryScopeOptions(scopes, withCustomerScope)).toEqual([
       { scopeKey: "c:alex", label: "Alex", count: 1 },
       { scopeKey: "c:danny", label: "danny", count: 1 },
+      { scopeKey: "customer:cust_8899", label: "cust_8899", count: 1 },
     ]);
   });
 

@@ -51,7 +51,7 @@ struct SendBody {
 /// Try to deliver what is waiting for this Bot right now: open the new conversations, and
 /// type into the ones it has (a no-op while a guard holds). Something for the main
 /// conversation of a Bot that is hibernated or failed to wake triggers an on-demand wake.
-pub(super) async fn kick_delivery(state: &AppState, user_id: &str, bot_id: &str) {
+pub(crate) async fn kick_delivery(state: &AppState, user_id: &str, bot_id: &str) {
     let bot = match state.db.get() {
         Ok(conn) => terminal_bots::get_bot(&conn, user_id, bot_id).ok().flatten(),
         Err(_) => None,
@@ -117,7 +117,22 @@ async fn send(
         )
         .map_err(bot_err)?
     };
-    kick_delivery(&state, &auth_user.user_id, &msg.to_bot_id).await;
+    if msg.kind == "reply" {
+        if let Some(ref reply_to) = msg.reply_to {
+            if let Ok(conn) = state.db.get() {
+                if let Ok(Some(consult)) =
+                    crate::db::embed_sessions::find_consultation_by_question_msg_id(&conn, reply_to)
+                {
+                    state.manager.notify_embed_consult_replied(&consult.id);
+                }
+            }
+        }
+    }
+    // Embed consultation replies are marked delivered in `send_message` so they never
+    // spam the mother Bot's main terminal.
+    if msg.delivery_status != "delivered" {
+        kick_delivery(&state, &auth_user.user_id, &msg.to_bot_id).await;
+    }
     // Report the state after the attempt.
     let msg = state
         .db

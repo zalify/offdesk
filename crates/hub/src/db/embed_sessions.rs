@@ -51,6 +51,88 @@ pub struct EmbedSessionRow {
     pub archived: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    pub turn_count: i64,
+    pub last_turn_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmbedConsultationRow {
+    pub id: String,
+    pub owner_user_id: String,
+    pub space_id: Option<String>,
+    pub session_id: String,
+    pub tenant_id: String,
+    pub external_user_id: String,
+    pub display_name: String,
+    pub customer_id: String,
+    pub customer_name: String,
+    pub mother_bot_id: String,
+    pub target_bot_id: String,
+    pub target_bot_handle: String,
+    pub question_message_id: String,
+    pub reply_message_id: Option<String>,
+    pub question_text: String,
+    pub reply_text: Option<String>,
+    pub status: String,
+    pub created_at: i64,
+    pub replied_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewEmbedConsultation<'a> {
+    pub id: &'a str,
+    pub owner_user_id: &'a str,
+    pub space_id: Option<&'a str>,
+    pub session_id: &'a str,
+    pub tenant_id: &'a str,
+    pub external_user_id: &'a str,
+    pub display_name: &'a str,
+    pub customer_id: &'a str,
+    pub customer_name: &'a str,
+    pub mother_bot_id: &'a str,
+    pub target_bot_id: &'a str,
+    pub target_bot_handle: &'a str,
+    pub question_message_id: &'a str,
+    pub question_text: &'a str,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedGapActionRow {
+    pub id: String,
+    pub action_type: String,
+    pub target_ref: String,
+    pub summary: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedAutoReplyEventRow {
+    pub id: String,
+    pub owner_user_id: String,
+    pub space_id: String,
+    pub bot_id: String,
+    pub bot_handle: String,
+    pub customer_id: String,
+    pub customer_name: String,
+    pub outcome: String,
+    pub summary: String,
+    pub memory_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewEmbedAutoReplyEvent<'a> {
+    pub owner_user_id: &'a str,
+    pub space_id: Option<&'a str>,
+    pub bot_id: &'a str,
+    pub bot_handle: &'a str,
+    pub customer_id: &'a str,
+    pub customer_name: &'a str,
+    pub outcome: &'a str,
+    pub summary: &'a str,
+    pub memory_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,8 +191,105 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_embed_sessions_lookup
             ON embed_sessions(tenant_id, external_user_id, bot_id, customer_id, archived);
+
+        CREATE TABLE IF NOT EXISTS embed_consult_whitelist (
+            owner_user_id TEXT NOT NULL,
+            space_id TEXT NOT NULL DEFAULT '',
+            target_bot_id TEXT NOT NULL REFERENCES terminal_bots(id) ON DELETE CASCADE,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (owner_user_id, space_id, target_bot_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS embed_consultations (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            space_id TEXT,
+            session_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            external_user_id TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            customer_id TEXT NOT NULL,
+            customer_name TEXT NOT NULL DEFAULT '',
+            mother_bot_id TEXT NOT NULL,
+            target_bot_id TEXT NOT NULL,
+            target_bot_handle TEXT NOT NULL,
+            question_message_id TEXT NOT NULL UNIQUE,
+            reply_message_id TEXT,
+            question_text TEXT NOT NULL,
+            reply_text TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at INTEGER NOT NULL,
+            replied_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_embed_consultations_session
+            ON embed_consultations(session_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_embed_consultations_owner
+            ON embed_consultations(owner_user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS embed_gap_actions (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            space_id TEXT NOT NULL DEFAULT '',
+            fingerprint TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            target_ref TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_embed_gap_actions_lookup
+            ON embed_gap_actions(owner_user_id, space_id, fingerprint, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS embed_active_contexts (
+            embed_user_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            bot_id TEXT NOT NULL,
+            active_session_id TEXT NOT NULL,
+            active_customer_id TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (embed_user_id, tenant_id, bot_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS embed_customer_revocations (
+            tenant_id TEXT NOT NULL,
+            external_user_id TEXT NOT NULL,
+            customer_id TEXT NOT NULL,
+            revoked_at INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, external_user_id, customer_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS embed_auto_reply_events (
+            id TEXT PRIMARY KEY,
+            owner_user_id TEXT NOT NULL,
+            space_id TEXT NOT NULL DEFAULT '',
+            bot_id TEXT NOT NULL,
+            bot_handle TEXT NOT NULL,
+            customer_id TEXT NOT NULL,
+            customer_name TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT 'handoff',
+            summary TEXT NOT NULL,
+            memory_id TEXT,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_embed_auto_reply_events_lookup
+            ON embed_auto_reply_events(owner_user_id, space_id, created_at DESC);
         ",
-    )
+    )?;
+
+    if !super::column_exists(conn, "embed_sessions", "turn_count")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !super::column_exists(conn, "embed_sessions", "last_turn_at")? {
+        conn.execute(
+            "ALTER TABLE embed_sessions ADD COLUMN last_turn_at INTEGER",
+            [],
+        )?;
+    }
+
+    Ok(())
 }
 
 pub fn insert_sso_code(conn: &Connection, code: &NewEmbedSsoCode<'_>) -> rusqlite::Result<()> {
@@ -178,7 +357,7 @@ pub fn consume_sso_code(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
 
 const SESSION_COLUMNS: &str = "id, owner_user_id, embed_user_id, tenant_id, external_user_id, \
      customer_id, customer_name, thread_id, channel, bot_id, machine_id, member_root, \
-     last_dossier_version, last_context_hash, archived, created_at, updated_at";
+     last_dossier_version, last_context_hash, archived, created_at, updated_at, turn_count, last_turn_at";
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedSessionRow> {
     Ok(EmbedSessionRow {
@@ -199,7 +378,21 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedSessionRow>
         archived: row.get::<_, i64>(14)? != 0,
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
+        turn_count: row.get(17)?,
+        last_turn_at: row.get(18)?,
     })
+}
+
+pub fn find_session_by_id(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Option<EmbedSessionRow>> {
+    conn.query_row(
+        &format!("SELECT {SESSION_COLUMNS} FROM embed_sessions WHERE id = ?1"),
+        params![session_id],
+        map_session_row,
+    )
+    .optional()
 }
 
 pub fn find_active_session(
@@ -300,6 +493,8 @@ pub fn insert_embed_session(
         archived: false,
         created_at: now,
         updated_at: now,
+        turn_count: 0,
+        last_turn_at: None,
     })
 }
 
@@ -337,4 +532,481 @@ pub fn update_session_sync_state(
         params![dossier_version, context_hash, now, session_id],
     )?;
     Ok(())
+}
+
+pub fn record_embed_turn(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE embed_sessions
+         SET turn_count = turn_count + 1, last_turn_at = ?1, updated_at = ?1
+         WHERE id = ?2",
+        params![now, session_id],
+    )?;
+    Ok(())
+}
+
+// --- Active context binding & revocation guardrails ----------------------------------------
+
+pub fn set_active_context(
+    conn: &Connection,
+    embed_user_id: &str,
+    tenant_id: &str,
+    bot_id: &str,
+    session_id: &str,
+    customer_id: &str,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO embed_active_contexts
+            (embed_user_id, tenant_id, bot_id, active_session_id, active_customer_id, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(embed_user_id, tenant_id, bot_id) DO UPDATE SET
+            active_session_id = excluded.active_session_id,
+            active_customer_id = excluded.active_customer_id,
+            updated_at = excluded.updated_at",
+        params![embed_user_id, tenant_id, bot_id, session_id, customer_id, now],
+    )?;
+    Ok(())
+}
+
+/// Verify that `(session_id, customer_id)` is live (`archived == 0`) and is STILL the
+/// salesperson's currently bound active context for `(embed_user_id, tenant_id, bot_id)`.
+pub fn verify_active_customer_binding(
+    conn: &Connection,
+    embed_user_id: &str,
+    tenant_id: &str,
+    bot_id: &str,
+    session_id: &str,
+    customer_id: &str,
+) -> rusqlite::Result<bool> {
+    let Some(session) = find_session_by_id(conn, session_id)? else {
+        return Ok(false);
+    };
+    if session.archived
+        || session.embed_user_id != embed_user_id
+        || session.tenant_id != tenant_id
+        || session.bot_id != bot_id
+        || session.customer_id != customer_id
+    {
+        return Ok(false);
+    }
+    let active: Option<(String, String)> = conn
+        .query_row(
+            "SELECT active_session_id, active_customer_id
+             FROM embed_active_contexts
+             WHERE embed_user_id = ?1 AND tenant_id = ?2 AND bot_id = ?3",
+            params![embed_user_id, tenant_id, bot_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match active {
+        Some((active_sid, active_cid)) => Ok(active_sid == session_id && active_cid == customer_id),
+        None => Ok(false),
+    }
+}
+
+/// Whether `(tenant_id, external_user_id)` was revoked for `customer_id` more recently than
+/// their latest SSO mint.
+pub fn is_customer_revoked(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    customer_id: &str,
+) -> rusqlite::Result<bool> {
+    let revoked_at: Option<i64> = conn
+        .query_row(
+            "SELECT revoked_at FROM embed_customer_revocations
+             WHERE tenant_id = ?1 AND external_user_id = ?2 AND customer_id = ?3",
+            params![tenant_id, external_user_id, customer_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(revoked_at) = revoked_at else {
+        return Ok(false);
+    };
+    let latest_sso: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(created_at), 0) FROM embed_sso_codes
+         WHERE tenant_id = ?1 AND external_user_id = ?2",
+        params![tenant_id, external_user_id],
+        |r| r.get(0),
+    )?;
+    Ok(latest_sso <= revoked_at)
+}
+
+/// Revoke a salesperson's access to `customer_id`: archives all active `embed_sessions` for
+/// `(tenant_id, external_user_id, customer_id)`, clears matching `embed_active_contexts`, and
+/// records the revocation timestamp.
+pub fn revoke_customer_access(
+    conn: &Connection,
+    tenant_id: &str,
+    external_user_id: &str,
+    customer_id: &str,
+) -> rusqlite::Result<usize> {
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    let archived = tx.execute(
+        "UPDATE embed_sessions SET archived = 1, updated_at = ?1
+         WHERE tenant_id = ?2 AND external_user_id = ?3 AND customer_id = ?4 AND archived = 0",
+        params![now, tenant_id, external_user_id, customer_id],
+    )?;
+    let provider_id = format!("{tenant_id}:{external_user_id}");
+    tx.execute(
+        "DELETE FROM embed_active_contexts
+         WHERE tenant_id = ?1 AND active_customer_id = ?2
+           AND (
+             embed_user_id IN (SELECT id FROM users WHERE provider = 'embed' AND provider_id = ?3)
+             OR active_session_id IN (
+               SELECT id FROM embed_sessions
+               WHERE tenant_id = ?1 AND external_user_id = ?4 AND customer_id = ?2
+             )
+           )",
+        params![tenant_id, customer_id, provider_id, external_user_id],
+    )?;
+    tx.execute(
+        "INSERT INTO embed_customer_revocations (tenant_id, external_user_id, customer_id, revoked_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(tenant_id, external_user_id, customer_id) DO UPDATE SET
+            revoked_at = excluded.revoked_at",
+        params![tenant_id, external_user_id, customer_id, now],
+    )?;
+    tx.commit()?;
+    Ok(archived)
+}
+
+// --- Consult whitelist ---------------------------------------------------------------------
+
+pub fn list_consult_whitelist(
+    conn: &Connection,
+    owner_user_id: &str,
+    space_id: Option<&str>,
+) -> rusqlite::Result<Vec<(String, bool)>> {
+    let sid = space_id.map(str::trim).unwrap_or("");
+    let mut stmt = conn.prepare(
+        "SELECT target_bot_id, enabled FROM embed_consult_whitelist
+         WHERE owner_user_id = ?1 AND space_id = ?2",
+    )?;
+    let rows = stmt.query_map(params![owner_user_id, sid], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+    })?;
+    rows.collect()
+}
+
+pub fn replace_consult_whitelist(
+    conn: &Connection,
+    owner_user_id: &str,
+    space_id: Option<&str>,
+    entries: &[(String, bool)],
+) -> rusqlite::Result<()> {
+    let sid = space_id.map(str::trim).unwrap_or("");
+    let now = now_ms();
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM embed_consult_whitelist WHERE owner_user_id = ?1 AND space_id = ?2",
+        params![owner_user_id, sid],
+    )?;
+    for (bot_id, enabled) in entries {
+        tx.execute(
+            "INSERT INTO embed_consult_whitelist (owner_user_id, space_id, target_bot_id, enabled, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![owner_user_id, sid, bot_id, *enabled as i64, now],
+        )?;
+    }
+    tx.commit()
+}
+
+// --- Consultations -------------------------------------------------------------------------
+
+const CONSULT_COLUMNS: &str = "id, owner_user_id, space_id, session_id, tenant_id, external_user_id, \
+     display_name, customer_id, customer_name, mother_bot_id, target_bot_id, target_bot_handle, \
+     question_message_id, reply_message_id, question_text, reply_text, status, created_at, replied_at";
+
+fn map_consult_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedConsultationRow> {
+    Ok(EmbedConsultationRow {
+        id: r.get(0)?,
+        owner_user_id: r.get(1)?,
+        space_id: r.get(2)?,
+        session_id: r.get(3)?,
+        tenant_id: r.get(4)?,
+        external_user_id: r.get(5)?,
+        display_name: r.get(6)?,
+        customer_id: r.get(7)?,
+        customer_name: r.get(8)?,
+        mother_bot_id: r.get(9)?,
+        target_bot_id: r.get(10)?,
+        target_bot_handle: r.get(11)?,
+        question_message_id: r.get(12)?,
+        reply_message_id: r.get(13)?,
+        question_text: r.get(14)?,
+        reply_text: r.get(15)?,
+        status: r.get(16)?,
+        created_at: r.get(17)?,
+        replied_at: r.get(18)?,
+    })
+}
+
+pub fn insert_consultation(
+    conn: &Connection,
+    c: &NewEmbedConsultation<'_>,
+) -> rusqlite::Result<EmbedConsultationRow> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO embed_consultations
+            (id, owner_user_id, space_id, session_id, tenant_id, external_user_id, display_name,
+             customer_id, customer_name, mother_bot_id, target_bot_id, target_bot_handle,
+             question_message_id, reply_message_id, question_text, reply_text, status, created_at, replied_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, NULL, 'pending', ?15, NULL)",
+        params![
+            c.id,
+            c.owner_user_id,
+            c.space_id,
+            c.session_id,
+            c.tenant_id,
+            c.external_user_id,
+            c.display_name,
+            c.customer_id,
+            c.customer_name,
+            c.mother_bot_id,
+            c.target_bot_id,
+            c.target_bot_handle,
+            c.question_message_id,
+            c.question_text,
+            now
+        ],
+    )?;
+    Ok(EmbedConsultationRow {
+        id: c.id.to_string(),
+        owner_user_id: c.owner_user_id.to_string(),
+        space_id: c.space_id.map(str::to_string),
+        session_id: c.session_id.to_string(),
+        tenant_id: c.tenant_id.to_string(),
+        external_user_id: c.external_user_id.to_string(),
+        display_name: c.display_name.to_string(),
+        customer_id: c.customer_id.to_string(),
+        customer_name: c.customer_name.to_string(),
+        mother_bot_id: c.mother_bot_id.to_string(),
+        target_bot_id: c.target_bot_id.to_string(),
+        target_bot_handle: c.target_bot_handle.to_string(),
+        question_message_id: c.question_message_id.to_string(),
+        reply_message_id: None,
+        question_text: c.question_text.to_string(),
+        reply_text: None,
+        status: "pending".to_string(),
+        created_at: now,
+        replied_at: None,
+    })
+}
+
+pub fn find_consultation(
+    conn: &Connection,
+    consult_id: &str,
+) -> rusqlite::Result<Option<EmbedConsultationRow>> {
+    conn.query_row(
+        &format!("SELECT {CONSULT_COLUMNS} FROM embed_consultations WHERE id = ?1"),
+        params![consult_id],
+        map_consult_row,
+    )
+    .optional()
+}
+
+pub fn find_consultation_by_question_msg_id(
+    conn: &Connection,
+    question_message_id: &str,
+) -> rusqlite::Result<Option<EmbedConsultationRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {CONSULT_COLUMNS} FROM embed_consultations WHERE question_message_id = ?1"
+        ),
+        params![question_message_id],
+        map_consult_row,
+    )
+    .optional()
+}
+
+pub fn list_consultations_for_session(
+    conn: &Connection,
+    session_id: &str,
+) -> rusqlite::Result<Vec<EmbedConsultationRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CONSULT_COLUMNS} FROM embed_consultations
+         WHERE session_id = ?1 ORDER BY created_at DESC, rowid DESC"
+    ))?;
+    let rows = stmt.query_map(params![session_id], map_consult_row)?;
+    rows.collect()
+}
+
+// --- Gap actions ---------------------------------------------------------------------------
+
+pub fn insert_gap_action(
+    conn: &Connection,
+    owner_user_id: &str,
+    space_id: Option<&str>,
+    fingerprint: &str,
+    action_type: &str,
+    target_ref: &str,
+    summary: &str,
+) -> rusqlite::Result<EmbedGapActionRow> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let sid = space_id.map(str::trim).unwrap_or("");
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO embed_gap_actions
+            (id, owner_user_id, space_id, fingerprint, action_type, target_ref, summary, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, owner_user_id, sid, fingerprint, action_type, target_ref, summary, now],
+    )?;
+    Ok(EmbedGapActionRow {
+        id,
+        action_type: action_type.to_string(),
+        target_ref: target_ref.to_string(),
+        summary: summary.to_string(),
+        created_at: now,
+    })
+}
+
+pub fn list_gap_actions_by_fingerprint(
+    conn: &Connection,
+    owner_user_id: &str,
+    space_id: Option<&str>,
+) -> rusqlite::Result<std::collections::HashMap<String, Vec<EmbedGapActionRow>>> {
+    let mut map: std::collections::HashMap<String, Vec<EmbedGapActionRow>> =
+        std::collections::HashMap::new();
+    let sid = space_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut stmt = match sid {
+        Some(_) => conn.prepare(
+            "SELECT fingerprint, id, action_type, target_ref, summary, created_at
+             FROM embed_gap_actions
+             WHERE owner_user_id = ?1 AND (space_id = ?2 OR space_id = '')
+             ORDER BY created_at DESC, rowid DESC",
+        )?,
+        None => conn.prepare(
+            "SELECT fingerprint, id, action_type, target_ref, summary, created_at
+             FROM embed_gap_actions
+             WHERE owner_user_id = ?1
+             ORDER BY created_at DESC, rowid DESC",
+        )?,
+    };
+    let rows = match sid {
+        Some(s) => stmt
+            .query_map(params![owner_user_id, s], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    EmbedGapActionRow {
+                        id: r.get(1)?,
+                        action_type: r.get(2)?,
+                        target_ref: r.get(3)?,
+                        summary: r.get(4)?,
+                        created_at: r.get(5)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+        None => stmt
+            .query_map(params![owner_user_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    EmbedGapActionRow {
+                        id: r.get(1)?,
+                        action_type: r.get(2)?,
+                        target_ref: r.get(3)?,
+                        summary: r.get(4)?,
+                        created_at: r.get(5)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?,
+    };
+    for (fp, row) in rows {
+        map.entry(fp).or_default().push(row);
+    }
+    Ok(map)
+}
+
+// --- Auto-reply handoff events -------------------------------------------------------------
+
+pub fn insert_auto_reply_event(
+    conn: &Connection,
+    ev: &NewEmbedAutoReplyEvent<'_>,
+) -> rusqlite::Result<EmbedAutoReplyEventRow> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let sid = ev.space_id.map(str::trim).unwrap_or("");
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO embed_auto_reply_events
+            (id, owner_user_id, space_id, bot_id, bot_handle, customer_id, customer_name,
+             outcome, summary, memory_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            id,
+            ev.owner_user_id,
+            sid,
+            ev.bot_id,
+            ev.bot_handle,
+            ev.customer_id,
+            ev.customer_name,
+            ev.outcome,
+            ev.summary,
+            ev.memory_id,
+            now
+        ],
+    )?;
+    Ok(EmbedAutoReplyEventRow {
+        id,
+        owner_user_id: ev.owner_user_id.to_string(),
+        space_id: sid.to_string(),
+        bot_id: ev.bot_id.to_string(),
+        bot_handle: ev.bot_handle.to_string(),
+        customer_id: ev.customer_id.to_string(),
+        customer_name: ev.customer_name.to_string(),
+        outcome: ev.outcome.to_string(),
+        summary: ev.summary.to_string(),
+        memory_id: ev.memory_id.map(str::to_string),
+        created_at: now,
+    })
+}
+
+pub fn list_auto_reply_events(
+    conn: &Connection,
+    owner_user_id: &str,
+    space_id: Option<&str>,
+) -> rusqlite::Result<Vec<EmbedAutoReplyEventRow>> {
+    let sid = space_id.map(str::trim).filter(|s| !s.is_empty());
+    let map_row = |r: &rusqlite::Row<'_>| {
+        Ok(EmbedAutoReplyEventRow {
+            id: r.get(0)?,
+            owner_user_id: r.get(1)?,
+            space_id: r.get(2)?,
+            bot_id: r.get(3)?,
+            bot_handle: r.get(4)?,
+            customer_id: r.get(5)?,
+            customer_name: r.get(6)?,
+            outcome: r.get(7)?,
+            summary: r.get(8)?,
+            memory_id: r.get(9)?,
+            created_at: r.get(10)?,
+        })
+    };
+    match sid {
+        Some(s) => {
+            let mut stmt = conn.prepare(
+                "SELECT id, owner_user_id, space_id, bot_id, bot_handle, customer_id,
+                        customer_name, outcome, summary, memory_id, created_at
+                 FROM embed_auto_reply_events
+                 WHERE owner_user_id = ?1 AND space_id = ?2
+                 ORDER BY created_at DESC, rowid DESC",
+            )?;
+            let rows = stmt.query_map(params![owner_user_id, s], map_row)?;
+            rows.collect()
+        }
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT id, owner_user_id, space_id, bot_id, bot_handle, customer_id,
+                        customer_name, outcome, summary, memory_id, created_at
+                 FROM embed_auto_reply_events
+                 WHERE owner_user_id = ?1
+                 ORDER BY created_at DESC, rowid DESC",
+            )?;
+            let rows = stmt.query_map(params![owner_user_id], map_row)?;
+            rows.collect()
+        }
+    }
 }

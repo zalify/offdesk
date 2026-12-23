@@ -72,6 +72,29 @@ export const odkQueryKeys = {
     ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
   cloudCanvas: (baseUrl: string, canvasId: string) =>
     ["odk", "cloud-canvas", baseUrl, canvasId] as const,
+  spaceTeamRules: (spaceId: string | null) =>
+    ["odk", "hub", "space-team-rules", spaceId ?? "__global__"] as const,
+  embedOpsOverview: (spaceId: string | null, days: number) =>
+    ["odk", "hub", "embed-ops-overview", spaceId ?? "__all__", days] as const,
+  embedOpsGaps: (spaceId: string | null, tenant?: string) =>
+    ["odk", "hub", "embed-ops-gaps", spaceId ?? "__all__", tenant ?? ""] as const,
+  embedOpsSessions: (
+    spaceId: string | null,
+    member?: string,
+    customer?: string,
+  ) =>
+    [
+      "odk",
+      "hub",
+      "embed-ops-sessions",
+      spaceId ?? "__all__",
+      member ?? "",
+      customer ?? "",
+    ] as const,
+  embedOpsTranscript: (sessionId: string) =>
+    ["odk", "hub", "embed-ops-transcript", sessionId] as const,
+  embedConsultWhitelist: (spaceId: string | null) =>
+    ["odk", "hub", "embed-consult-whitelist", spaceId ?? "__all__"] as const,
 } as const;
 
 /**

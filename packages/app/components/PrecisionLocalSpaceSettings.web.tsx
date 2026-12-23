@@ -1,7 +1,15 @@
-import { useState } from "react";
-import { HardDrive, Trash2, UserPlus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BookOpen, HardDrive, Loader2, Trash2, UserPlus } from "lucide-react";
 
-import { Button, Input, NoticeBanner, SectionCard } from "@/components/odk-ui";
+import {
+  Badge,
+  Button,
+  Input,
+  NoticeBanner,
+  SectionCard,
+  Textarea,
+} from "@/components/odk-ui";
+import { getTeamRules, putTeamRules } from "@/lib/botDossierApi";
 
 /** A Space that is only on this computer's Hub (not linked to an Offdesk Cloud team). */
 export interface LocalSpaceInfo {
@@ -11,7 +19,7 @@ export interface LocalSpaceInfo {
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** Settings → Space for a Space only on this computer: rename and delete. */
+/** Settings → Space for a Space only on this computer: rename, Space team rules, and delete. */
 export function PrecisionLocalSpaceSettings({
   isZh,
   space,
@@ -29,6 +37,62 @@ export function PrecisionLocalSpaceSettings({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const trimmed = name.trim();
+
+  // Space-scoped team_rules state
+  const [rulesText, setRulesText] = useState("");
+  const [savedRulesText, setSavedRulesText] = useState("");
+  const [rulesLoading, setRulesLoading] = useState(true);
+  const [rulesSaving, setRulesSaving] = useState(false);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [rulesSavedNotice, setRulesSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setRulesLoading(true);
+    setRulesError(null);
+    setRulesSavedNotice(null);
+    void getTeamRules(space.id, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const text = res.text ?? "";
+        setRulesText(text);
+        setSavedRulesText(text);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setRulesError(errorText(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRulesLoading(false);
+      });
+    return () => controller.abort();
+  }, [space.id]);
+
+  const handleSaveRules = async () => {
+    setRulesSaving(true);
+    setRulesError(null);
+    setRulesSavedNotice(null);
+    try {
+      const res = await putTeamRules(rulesText, space.id);
+      const saved = res.text ?? rulesText;
+      setRulesText(saved);
+      setSavedRulesText(saved);
+      const bumped = res.bumped_bots ?? 0;
+      setRulesSavedNotice(
+        isZh
+          ? bumped > 0
+            ? `已保存「${space.name}」团队规矩，已自动同步至本 Space 内 ${bumped} 个 Bot。`
+            : `已保存「${space.name}」团队规矩。`
+          : bumped > 0
+            ? `Saved rules for "${space.name}" and bumped ${bumped} Bot(s) in this Space.`
+            : `Saved rules for "${space.name}".`,
+      );
+    } catch (err) {
+      setRulesError(errorText(err));
+    } finally {
+      setRulesSaving(false);
+    }
+  };
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -73,6 +137,78 @@ export function PrecisionLocalSpaceSettings({
           </Button>
         </form>
       </SectionCard>
+
+      <SectionCard
+        title={isZh ? "Space 团队规矩" : "Space Team Rules"}
+        icon={<BookOpen className="size-4 text-muted-foreground" />}
+        action={
+          <Badge variant="brand" size="sm">
+            {isZh ? `仅作用于 ${space.name}` : `Scoped to ${space.name}`}
+          </Badge>
+        }
+        description={
+          isZh
+            ? "仅注入到本 Space 下的所有 Bot（与其他 Space 完全隔离）。保存后自动递增本 Space 内 Bot 的 dossier_version 并热生效。"
+            : "Injected only into Bots belonging to this Space (isolated from other Spaces). Saving automatically bumps dossier_version for Bots in this Space."
+        }
+        data-testid="precision-local-space-team-rules"
+      >
+        <div className="flex flex-col gap-2.5">
+          {rulesError ? <NoticeBanner tone="danger" title={rulesError} /> : null}
+          {rulesSavedNotice ? (
+            <NoticeBanner tone="success" title={rulesSavedNotice} />
+          ) : null}
+          {rulesLoading ? (
+            <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" />
+              <span>{isZh ? "正在读取团队规矩…" : "Loading Space rules…"}</span>
+            </div>
+          ) : (
+            <>
+              <Textarea
+                rows={6}
+                value={rulesText}
+                onChange={(e) => {
+                  setRulesText(e.target.value);
+                  setRulesSavedNotice(null);
+                }}
+                placeholder={
+                  isZh
+                    ? "例如：报价统一按 EXW 美元计价；发给客户的术语不得包含内部底价或成本结构…"
+                    : "e.g. Quote all SKUs in EXW USD; never expose internal cost sheets to customers…"
+                }
+                aria-label={isZh ? "Space 团队规矩" : "Space team rules"}
+                data-testid="precision-local-space-rules-textarea"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {rulesText !== savedRulesText
+                    ? isZh
+                      ? "有未保存的更改"
+                      : "Unsaved changes"
+                    : isZh
+                      ? "已与 Hub 同步"
+                      : "Synced with Hub"}
+                </span>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={rulesSaving || rulesText === savedRulesText}
+                  onClick={() => void handleSaveRules()}
+                  data-testid="precision-local-space-rules-save"
+                >
+                  {rulesSaving ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : null}
+                  <span>{isZh ? "保存规矩" : "Save rules"}</span>
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+      </SectionCard>
+
       <SectionCard
         title={isZh ? "删除 Space" : "Delete Space"}
         icon={<Trash2 className="size-4 text-muted-foreground" />}

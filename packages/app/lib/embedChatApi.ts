@@ -1,3 +1,5 @@
+import type { MemoryRow } from "./botDossierApi";
+
 export interface EmbedAgentQuestionOption {
   id?: string;
   label: string;
@@ -109,6 +111,52 @@ export interface KitikAuthStatusResponse {
   userCode?: string;
   verificationUrl?: string;
   error?: string;
+}
+
+export interface EmbedConsultTarget {
+  id: string;
+  handle: string;
+  name: string;
+  role: string;
+  spaceId?: string | null;
+}
+
+export interface EmbedConsultationDto {
+  id: string;
+  sessionId: string;
+  customerId: string;
+  customerName: string;
+  targetBotId: string;
+  targetBotHandle: string;
+  questionText: string;
+  replyText: string | null;
+  status: "pending" | "replied" | "timeout" | "failed" | string;
+  createdAt: number;
+  repliedAt: number | null;
+}
+
+export interface CreateEmbedConsultRequest {
+  targetHandle: string;
+  question: string;
+  customerId?: string;
+  waitTimeoutMs?: number;
+}
+
+export interface EmbedMemoryListResponse {
+  scopeKey: string;
+  memories: MemoryRow[];
+}
+
+export interface EmbedMemoryMutationResponse {
+  scopeKey: string;
+  memory: MemoryRow;
+}
+
+export interface AddEmbedMemoryRequest {
+  topic: string;
+  text: string;
+  kind?: string;
+  pinned?: boolean;
 }
 
 export class EmbedApiError extends Error {
@@ -462,6 +510,153 @@ export async function startKitikAuth(
     auth: true,
     apiBase,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Controlled Read-Only Cross-Bot Consultation & Customer-Scoped Memory v2
+// ---------------------------------------------------------------------------
+
+export async function listEmbedConsultTargets(
+  sessionId: string,
+  apiBase?: string,
+): Promise<{ targets: EmbedConsultTarget[] }> {
+  return embedFetchJson<{ targets: EmbedConsultTarget[] }>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/consult/targets`,
+    {
+      method: "GET",
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function createEmbedConsult(
+  sessionId: string,
+  input: CreateEmbedConsultRequest,
+  apiBase?: string,
+): Promise<{ consult: EmbedConsultationDto }> {
+  return embedFetchJson<{ consult: EmbedConsultationDto }>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/consult`,
+    {
+      method: "POST",
+      body: input,
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function listEmbedConsults(
+  sessionId: string,
+  apiBase?: string,
+): Promise<{ consults: EmbedConsultationDto[] }> {
+  return embedFetchJson<{ consults: EmbedConsultationDto[] }>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/consults`,
+    {
+      method: "GET",
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function getEmbedConsult(
+  sessionId: string,
+  consultId: string,
+  apiBase?: string,
+): Promise<{ consult: EmbedConsultationDto }> {
+  return embedFetchJson<{ consult: EmbedConsultationDto }>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/consult/${encodeURIComponent(consultId)}`,
+    {
+      method: "GET",
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function listEmbedMemories(
+  sessionId: string,
+  opts?: { topic?: string; includeGlobal?: boolean },
+  apiBase?: string,
+): Promise<EmbedMemoryListResponse> {
+  const params = new URLSearchParams();
+  if (opts?.topic?.trim()) {
+    params.set("topic", opts.topic.trim());
+  }
+  if (opts?.includeGlobal) {
+    params.set("include_global", "1");
+  }
+  const qs = params.toString();
+  return embedFetchJson<EmbedMemoryListResponse>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/memories${qs ? `?${qs}` : ""}`,
+    {
+      method: "GET",
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function searchEmbedMemories(
+  sessionId: string,
+  query: string,
+  opts?: { limit?: number; scope?: "customer" | "global" | "all" },
+  apiBase?: string,
+): Promise<EmbedMemoryListResponse> {
+  const params = new URLSearchParams();
+  params.set("q", query.trim());
+  if (opts?.limit !== undefined && Number.isFinite(opts.limit)) {
+    params.set("limit", String(Math.max(1, Math.min(100, Math.floor(opts.limit)))));
+  }
+  if (opts?.scope) {
+    params.set("scope", opts.scope);
+  }
+  return embedFetchJson<EmbedMemoryListResponse>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/memories/search?${params.toString()}`,
+    {
+      method: "GET",
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function addEmbedMemory(
+  sessionId: string,
+  input: AddEmbedMemoryRequest,
+  apiBase?: string,
+): Promise<EmbedMemoryMutationResponse> {
+  const body: AddEmbedMemoryRequest = {
+    topic: input.topic.trim(),
+    text: input.text.trim(),
+  };
+  if (input.kind !== undefined) body.kind = input.kind;
+  if (input.pinned !== undefined) body.pinned = input.pinned;
+  return embedFetchJson<EmbedMemoryMutationResponse>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/memories`,
+    {
+      method: "POST",
+      body,
+      auth: true,
+      apiBase,
+    },
+  );
+}
+
+export async function forgetEmbedMemory(
+  sessionId: string,
+  memoryId: string,
+  apiBase?: string,
+): Promise<EmbedMemoryMutationResponse> {
+  return embedFetchJson<EmbedMemoryMutationResponse>(
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/memories/${encodeURIComponent(memoryId)}/forget`,
+    {
+      method: "POST",
+      auth: true,
+      apiBase,
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------

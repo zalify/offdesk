@@ -203,20 +203,92 @@ async fn reject_rule(
 
 // --- team rules -----------------------------------------------------------------------------
 
-async fn get_team_rules(State(state): State<AppState>, auth_user: AuthUser) -> Result<Json<TeamRules>, ApiErr> {
+#[derive(Deserialize)]
+struct TeamRulesQuery {
+    space_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PutTeamRulesBody {
+    text: String,
+    #[serde(default)]
+    space_id: Option<String>,
+}
+
+async fn get_team_rules(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<TeamRulesQuery>,
+) -> Result<Json<TeamRules>, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
-    Ok(Json(bot_dossier::get_team_rules(&conn, &auth_user.user_id).map_err(db_err)?))
+    let sid = query.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(sid) = sid {
+        if !crate::db::spaces::space_belongs_to_user(&conn, &auth_user.user_id, sid).map_err(db_err)? {
+            return Err(err_resp(StatusCode::NOT_FOUND, "space not found"));
+        }
+    }
+    Ok(Json(
+        bot_dossier::get_team_rules_for_space(&conn, &auth_user.user_id, sid).map_err(db_err)?,
+    ))
 }
 
 async fn put_team_rules(
     State(state): State<AppState>,
     auth_user: AuthUser,
     headers: HeaderMap,
+    Query(query): Query<TeamRulesQuery>,
+    Json(body): Json<PutTeamRulesBody>,
+) -> Result<Json<TeamRules>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let space_id = query
+        .space_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| body.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+    Ok(Json(
+        bot_dossier::set_team_rules_for_space(&conn, &auth_user.user_id, &actor, space_id, &body.text)
+            .map_err(bot_err)?,
+    ))
+}
+
+async fn get_space_team_rules(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(space_id): Path<String>,
+) -> Result<Json<TeamRules>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let sid = space_id.trim();
+    if sid.is_empty()
+        || !crate::db::spaces::space_belongs_to_user(&conn, &auth_user.user_id, sid).map_err(db_err)?
+    {
+        return Err(err_resp(StatusCode::NOT_FOUND, "space not found"));
+    }
+    Ok(Json(
+        bot_dossier::get_team_rules_for_space(&conn, &auth_user.user_id, Some(sid)).map_err(db_err)?,
+    ))
+}
+
+async fn put_space_team_rules(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(space_id): Path<String>,
     Json(body): Json<TextBody>,
 ) -> Result<Json<TeamRules>, ApiErr> {
     let conn = state.db.get().map_err(db_err)?;
     let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
-    Ok(Json(bot_dossier::set_team_rules(&conn, &auth_user.user_id, &actor, &body.text).map_err(bot_err)?))
+    Ok(Json(
+        bot_dossier::set_team_rules_for_space(
+            &conn,
+            &auth_user.user_id,
+            &actor,
+            Some(space_id.trim()),
+            &body.text,
+        )
+        .map_err(bot_err)?,
+    ))
 }
 
 // --- memory ---------------------------------------------------------------------------------
@@ -582,6 +654,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-bots/{id}/rules/{rule_id}/confirm", post(confirm_rule))
         .route("/api/terminal-bots/{id}/rules/{rule_id}/reject", post(reject_rule))
         .route("/api/team-rules", get(get_team_rules).put(put_team_rules))
+        .route(
+            "/api/spaces/{space_id}/team-rules",
+            get(get_space_team_rules).put(put_space_team_rules),
+        )
         .route("/api/terminal-bots/{id}/memories", get(list_memories).post(add_memory))
         .route("/api/terminal-bots/{id}/memories/search", get(search_memories))
         .route("/api/terminal-bots/{id}/memories/{memory_id}", get(get_memory).patch(patch_memory))
@@ -920,6 +996,121 @@ mod tests {
         let (s, _) = call(&state, Method::GET, "/api/terminal-bots/me/memories/search?q=AB-1234&scope=c:danny", Some("t2"), None).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
         let (s, _) = call(&state, Method::GET, "/api/terminal-bots/by-terminal/t3/dossier", Some("t2"), None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn space_level_team_rules_isolation_migration_and_move_bump() {
+        let state = test_state();
+
+        // 1. Legacy team_rules table (without space_id) migrates idempotently preserving global text.
+        {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(&conn, "u-mig", "test", "u-mig", "Mig", None, "admin").unwrap();
+            conn.execute_batch(
+                "DROP TABLE team_rules;
+                 CREATE TABLE team_rules (
+                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    text TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL
+                 );
+                 INSERT INTO team_rules (user_id, text, updated_at)
+                 VALUES ('u-mig', 'Legacy global rule', 12345);",
+            )
+            .unwrap();
+            crate::db::bot_dossier::init_schema(&conn).unwrap();
+            crate::db::bot_dossier::init_schema(&conn).unwrap();
+            let migrated = crate::db::bot_dossier::get_team_rules(&conn, "u-mig").unwrap();
+            assert_eq!(migrated.text, "Legacy global rule");
+            assert_eq!(migrated.space_id, None);
+            assert_eq!(migrated.updated_at, 12345);
+        }
+
+        // 2. Create two Spaces: Jiashun (sp-js) and Website Ops (sp-web).
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp-js", "user-a", "嘉顺服装", None, None, None, 0).unwrap();
+            crate::db::spaces::create_space(&conn, "sp-web", "user-a", "建站运营", None, None, None, 1).unwrap();
+        }
+        let bot_js = adopt(&state, "t1", "Jiashun Bot").await;
+        let bot_web = adopt(&state, "t2", "Web Bot").await;
+        let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{bot_js}"), None, Some(json!({ "space_id": "sp-js" }))).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{bot_web}"), None, Some(json!({ "space_id": "sp-web" }))).await;
+        assert_eq!(s, StatusCode::OK);
+
+        // Set global team_rules first -> bumps both bots.
+        let (s, global_r) = call(&state, Method::PUT, "/api/team-rules", None, Some(json!({ "text": "Global: always be concise." }))).await;
+        assert_eq!(s, StatusCode::OK, "{global_r}");
+        assert_eq!(global_r["bumped_bots"], 2);
+        assert!(global_r["space_id"].is_null());
+
+        let (_, js_dossier_before) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_js}/dossier"), None, None).await;
+        let (_, web_dossier_before) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_web}/dossier"), None, None).await;
+        let js_ver_before = js_dossier_before["version"].as_i64().unwrap();
+        let web_ver_before = web_dossier_before["version"].as_i64().unwrap();
+
+        // Update sp-js team_rules via PUT /api/spaces/{space_id}/team-rules -> bumps ONLY sp-js bot!
+        let (s, js_rules) = call(
+            &state,
+            Method::PUT,
+            "/api/spaces/sp-js/team-rules",
+            None,
+            Some(json!({ "text": "Jiashun: quote EXW USD with MOQ 200." })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{js_rules}");
+        assert_eq!(js_rules["space_id"], "sp-js");
+        assert_eq!(js_rules["bumped_bots"], 1);
+
+        let (_, js_dossier_after) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_js}/dossier"), None, None).await;
+        let (_, web_dossier_after) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_web}/dossier"), None, None).await;
+        assert!(js_dossier_after["version"].as_i64().unwrap() > js_ver_before);
+        assert_eq!(
+            web_dossier_after["version"].as_i64().unwrap(),
+            web_ver_before,
+            "sp-web bot version must NOT be bumped by sp-js team_rules change"
+        );
+        assert!(js_dossier_after["text"].as_str().unwrap().contains("Global: always be concise."));
+        assert!(js_dossier_after["text"].as_str().unwrap().contains("Jiashun: quote EXW USD with MOQ 200."));
+        assert!(!web_dossier_after["text"].as_str().unwrap().contains("Jiashun: quote EXW USD"));
+
+        // GET /api/team-rules?space_id=sp-js & GET /api/spaces/sp-js/team-rules return identical rules.
+        let (s, q_get) = call(&state, Method::GET, "/api/team-rules?space_id=sp-js", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(q_get["text"], "Jiashun: quote EXW USD with MOQ 200.");
+        let (s, sp_get) = call(&state, Method::GET, "/api/spaces/sp-js/team-rules", None, None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(sp_get["text"], "Jiashun: quote EXW USD with MOQ 200.");
+
+        // PUT /api/team-rules with JSON body { space_id: "sp-web" } works and isolates sp-js.
+        let (s, web_rules) = call(
+            &state,
+            Method::PUT,
+            "/api/team-rules",
+            None,
+            Some(json!({ "space_id": "sp-web", "text": "WebOps: check Core Web Vitals." })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{web_rules}");
+        assert_eq!(web_rules["bumped_bots"], 1);
+
+        // Moving bot_js from sp-js -> sp-web bumps its dossier_version and switches its effective team_rules.
+        let js_ver_pre_move = js_dossier_after["version"].as_i64().unwrap();
+        let (s, _) = call(&state, Method::PATCH, &format!("/api/terminal-bots/{bot_js}"), None, Some(json!({ "space_id": "sp-web" }))).await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, moved_dossier) = call(&state, Method::GET, &format!("/api/terminal-bots/{bot_js}/dossier"), None, None).await;
+        assert!(moved_dossier["version"].as_i64().unwrap() > js_ver_pre_move);
+        assert!(moved_dossier["text"].as_str().unwrap().contains("WebOps: check Core Web Vitals."));
+        assert!(!moved_dossier["text"].as_str().unwrap().contains("Jiashun: quote EXW USD"));
+
+        // Unknown space or other user's space returns 404; bot actor returns 403.
+        let (s, _) = call(&state, Method::GET, "/api/spaces/no-such-space/team-rules", None, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _) = call_as(&state, "user-b", Method::GET, "/api/spaces/sp-js/team-rules", None, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _) = call(&state, Method::PUT, "/api/spaces/sp-js/team-rules", Some("t1"), Some(json!({ "text": "sneaky" }))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
     }
 }

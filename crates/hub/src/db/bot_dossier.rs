@@ -86,9 +86,11 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             ON bot_rules(user_id, created_at) WHERE status = 'proposed';
 
         CREATE TABLE IF NOT EXISTS team_rules (
-            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            space_id TEXT NOT NULL DEFAULT '',
             text TEXT NOT NULL DEFAULT '',
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, space_id)
         );
 
         CREATE TABLE IF NOT EXISTS bot_memories (
@@ -141,6 +143,28 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         ",
     )?;
+
+    // Space-level team_rules idempotent migration: upgrade legacy (user_id PRIMARY KEY)
+    // table to (user_id, space_id) composite primary key while preserving global rows as ''.
+    if !super::column_exists(conn, "team_rules", "space_id")? {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "
+            CREATE TABLE team_rules_v2 (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                space_id TEXT NOT NULL DEFAULT '',
+                text TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, space_id)
+            );
+            INSERT INTO team_rules_v2 (user_id, space_id, text, updated_at)
+            SELECT user_id, '', text, updated_at FROM team_rules;
+            DROP TABLE team_rules;
+            ALTER TABLE team_rules_v2 RENAME TO team_rules;
+            ",
+        )?;
+        tx.commit()?;
+    }
 
     // Agent Memory v2 incremental migrations (additive, zero breaking changes).
     for (col, def) in [
@@ -341,8 +365,12 @@ pub struct JournalRow {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TeamRules {
+    #[serde(default)]
+    pub space_id: Option<String>,
     pub text: String,
     pub updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bumped_bots: Option<usize>,
 }
 
 const RULE_COLUMNS: &str = "id, user_id, bot_id, text, status, source, created_at, decided_at";
@@ -528,16 +556,38 @@ fn bump_memory_target(
     }
 }
 
-/// Team rules changed: every live Bot of the user gets a new version.
-pub fn bump_user_bots(conn: &Connection, user_id: &str) -> rusqlite::Result<()> {
+/// Team rules changed for a specific Space: bump ONLY non-archived Bots in that Space.
+pub fn bump_space_bots(conn: &Connection, user_id: &str, space_id: &str) -> rusqlite::Result<usize> {
+    let ids = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM terminal_bots WHERE user_id = ?1 AND archived_at IS NULL AND space_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, space_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let count = ids.len();
+    for id in ids {
+        bump_bot(conn, &id)?;
+    }
+    Ok(count)
+}
+
+fn bump_user_bots_count(conn: &Connection, user_id: &str) -> rusqlite::Result<usize> {
     let ids = {
         let mut stmt = conn.prepare("SELECT id FROM terminal_bots WHERE user_id = ?1 AND archived_at IS NULL")?;
         let rows = stmt.query_map(params![user_id], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    let count = ids.len();
     for id in ids {
         bump_bot(conn, &id)?;
     }
+    Ok(count)
+}
+
+/// Team rules changed: every live Bot of the user gets a new version.
+pub fn bump_user_bots(conn: &Connection, user_id: &str) -> rusqlite::Result<()> {
+    let _ = bump_user_bots_count(conn, user_id)?;
     Ok(())
 }
 
@@ -839,28 +889,97 @@ pub fn reject_rule(conn: &Connection, user_id: &str, actor: &Actor, bot_id: &str
 
 // --- team rules ----------------------------------------------------------------------------
 
-pub fn get_team_rules(conn: &Connection, user_id: &str) -> rusqlite::Result<TeamRules> {
+pub fn get_team_rules_for_space(
+    conn: &Connection,
+    user_id: &str,
+    space_id: Option<&str>,
+) -> rusqlite::Result<TeamRules> {
+    let sid = space_id.map(str::trim).filter(|s| !s.is_empty());
+    let key = sid.unwrap_or("");
     let row = conn
-        .query_row("SELECT text, updated_at FROM team_rules WHERE user_id = ?1", params![user_id], |r| {
-            Ok(TeamRules { text: r.get(0)?, updated_at: r.get(1)? })
-        })
+        .query_row(
+            "SELECT text, updated_at FROM team_rules WHERE user_id = ?1 AND space_id = ?2",
+            params![user_id, key],
+            |r| {
+                Ok(TeamRules {
+                    space_id: sid.map(str::to_string),
+                    text: r.get(0)?,
+                    updated_at: r.get(1)?,
+                    bumped_bots: None,
+                })
+            },
+        )
         .optional()?;
-    Ok(row.unwrap_or(TeamRules { text: String::new(), updated_at: 0 }))
+    Ok(row.unwrap_or(TeamRules {
+        space_id: sid.map(str::to_string),
+        text: String::new(),
+        updated_at: 0,
+        bumped_bots: None,
+    }))
 }
 
-/// Owner sets the team rules (an empty text clears them). Every live Bot gets a new version.
-pub fn set_team_rules(conn: &Connection, user_id: &str, actor: &Actor, text: &str) -> Result<TeamRules, BotError> {
+pub fn set_team_rules_for_space(
+    conn: &Connection,
+    user_id: &str,
+    actor: &Actor,
+    space_id: Option<&str>,
+    text: &str,
+) -> Result<TeamRules, BotError> {
     owner_only(actor, "change the team rules")?;
+    let sid = space_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(sid) = sid {
+        if !super::spaces::space_belongs_to_user(conn, user_id, sid)? {
+            return Err(BotError::NotFound("space not found".into()));
+        }
+    }
     let text = clean_field("team rules", text, true, MAX_TEAM_RULES, false)?;
+    let key = sid.unwrap_or("");
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "INSERT INTO team_rules (user_id, text, updated_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(user_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
-        params![user_id, text, now_ms()],
+        "INSERT INTO team_rules (user_id, space_id, text, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(user_id, space_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+        params![user_id, key, text, now_ms()],
     )?;
-    bump_user_bots(&tx, user_id)?;
+    let bumped = match sid {
+        Some(sid) => bump_space_bots(&tx, user_id, sid)?,
+        None => bump_user_bots_count(&tx, user_id)?,
+    };
     tx.commit()?;
-    Ok(get_team_rules(conn, user_id)?)
+    let mut rules = get_team_rules_for_space(conn, user_id, sid)?;
+    rules.bumped_bots = Some(bumped);
+    Ok(rules)
+}
+
+/// Effective team rules for a Bot: global (`space_id = ''`) + the Bot's own Space rules (if any).
+/// Never includes rules from any other Space.
+pub fn effective_team_rules_for_bot(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+) -> rusqlite::Result<String> {
+    let global = get_team_rules_for_space(conn, &bot.user_id, None)?;
+    let global_trimmed = global.text.trim();
+    let space_trimmed = match bot.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => get_team_rules_for_space(conn, &bot.user_id, Some(sid))?
+            .text
+            .trim()
+            .to_string(),
+        None => String::new(),
+    };
+    match (global_trimmed.is_empty(), space_trimmed.is_empty()) {
+        (true, true) => Ok(String::new()),
+        (false, true) => Ok(global_trimmed.to_string()),
+        (true, false) => Ok(space_trimmed),
+        (false, false) => Ok(format!("{global_trimmed}\n\n{space_trimmed}")),
+    }
+}
+
+pub fn get_team_rules(conn: &Connection, user_id: &str) -> rusqlite::Result<TeamRules> {
+    get_team_rules_for_space(conn, user_id, None)
+}
+
+/// Owner sets the global team rules (an empty text clears them). Every live Bot gets a new version.
+pub fn set_team_rules(conn: &Connection, user_id: &str, actor: &Actor, text: &str) -> Result<TeamRules, BotError> {
+    set_team_rules_for_space(conn, user_id, actor, None, text)
 }
 
 // --- scopes ---------------------------------------------------------------------------------
@@ -895,11 +1014,428 @@ pub fn derive_scope_key(label: &str) -> Result<String, BotError> {
     Ok(format!("c:{trimmed}"))
 }
 
-/// Validate and normalize an explicit `scope_key` (accepting `"c:alex"` or `"alex"`).
+/// Derive a canonical `customer:<id>` scope key for Embed Sandbox Memory v2.
+/// Keeps lowercase ASCII alphanumerics plus `-` and `_`, bounded by `MAX_SCOPE_KEY`.
+pub fn derive_customer_scope_key(customer_id: &str) -> Result<String, BotError> {
+    let trimmed = customer_id.trim();
+    if trimmed.is_empty() {
+        return Err(BotError::Invalid("customer_id must not be empty".into()));
+    }
+    let norm = bot_memory_search::nfkc_lowercase(trimmed);
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for c in norm.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            if pending_dash && !slug.is_empty() && c != '-' && c != '_' {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(c);
+        } else {
+            pending_dash = true;
+        }
+    }
+    let max_slug_chars = MAX_SCOPE_KEY - "customer:".len();
+    let truncated: String = slug.chars().take(max_slug_chars).collect();
+    let cleaned = truncated.trim_matches(|c| c == '-' || c == '_');
+    if cleaned.is_empty() {
+        return Err(BotError::Invalid(
+            "customer_id must contain ASCII letters or digits".into(),
+        ));
+    }
+    Ok(format!("customer:{cleaned}"))
+}
+
+/// Validate and normalize an explicit `scope_key` (preserving `"customer:<id>"`, `"c:<slug>"`,
+/// or plain display labels).
 pub fn normalize_scope_key(raw: &str) -> Result<String, BotError> {
     let trimmed = raw.trim();
+    if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("customer:") {
+        return derive_customer_scope_key(&trimmed[9..]);
+    }
     let body = trimmed.strip_prefix("c:").or_else(|| trimmed.strip_prefix("C:")).unwrap_or(trimmed);
     derive_scope_key(body)
+}
+
+/// Idempotently ensure a `customer:<id>` scope row exists for `bot_id`, updating its label
+/// when `customer_name` is non-empty and the existing label was empty or just `customer_id`.
+pub fn ensure_customer_scope(
+    conn: &Connection,
+    bot_id: &str,
+    customer_id: &str,
+    customer_name: &str,
+) -> Result<String, BotError> {
+    let scope_key = derive_customer_scope_key(customer_id)?;
+    let cid_trimmed = customer_id.trim();
+    let clean_name = clean_text(customer_name, false);
+    let label_src = if clean_name.is_empty() {
+        cid_trimmed
+    } else {
+        clean_name.as_str()
+    };
+    let label: String = label_src.chars().take(MAX_SCOPE_LABEL).collect();
+    let now = now_ms();
+    conn.execute(
+        "INSERT OR IGNORE INTO bot_memory_scopes (bot_id, scope_key, label, aliases, created_at)
+         VALUES (?1, ?2, ?3, '[]', ?4)",
+        params![bot_id, scope_key, label, now],
+    )?;
+    if !clean_name.is_empty() {
+        conn.execute(
+            "UPDATE bot_memory_scopes
+             SET label = ?1
+             WHERE bot_id = ?2 AND scope_key = ?3 AND (label = '' OR label = ?4)",
+            params![label, bot_id, scope_key, cid_trimmed],
+        )?;
+    }
+    Ok(scope_key)
+}
+
+/// Current monotonic `changed_seq` for a specific memory scope (0 if absent).
+pub fn get_scope_changed_seq(
+    conn: &Connection,
+    bot_id: &str,
+    scope_key: &str,
+) -> rusqlite::Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT changed_seq FROM bot_memory_scopes WHERE bot_id = ?1 AND scope_key = ?2",
+            params![bot_id, scope_key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Max `changed_seq` across a Bot's Space for a customer scope (so handoffs written by any
+/// same-Space Bot trigger delta injection on the salesperson's next turn).
+pub fn get_space_customer_scope_changed_seq(
+    conn: &Connection,
+    bot: &TerminalBotRow,
+    scope_key: &str,
+) -> rusqlite::Result<i64> {
+    match bot.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => Ok(conn
+            .query_row(
+                "SELECT COALESCE(MAX(changed_seq), 0) FROM bot_memory_scopes
+                 WHERE scope_key = ?1
+                   AND bot_id IN (
+                     SELECT id FROM terminal_bots
+                     WHERE user_id = ?2 AND archived_at IS NULL AND space_id = ?3
+                   )",
+                params![scope_key, bot.user_id, sid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0)),
+        None => get_scope_changed_seq(conn, &bot.id, scope_key),
+    }
+}
+
+/// List non-forgotten, non-expired memories visible to an embed/sandbox session locked to
+/// `customer_scope_key`. Never returns memories from any other customer scope.
+/// When `same_space_owner_and_space` is `Some((owner_user_id, space_id))`, customer-scoped
+/// memories written by any live Bot in the exact same Space are also readable.
+pub fn list_embed_customer_memories(
+    conn: &Connection,
+    bot_id: &str,
+    customer_scope_key: &str,
+    topic: Option<&str>,
+    include_global: bool,
+) -> Result<Vec<MemoryRow>, BotError> {
+    list_embed_customer_memories_with_space(
+        conn,
+        bot_id,
+        None,
+        customer_scope_key,
+        topic,
+        include_global,
+    )
+}
+
+pub fn list_embed_customer_memories_with_space(
+    conn: &Connection,
+    bot_id: &str,
+    same_space_owner_and_space: Option<(&str, &str)>,
+    customer_scope_key: &str,
+    topic: Option<&str>,
+    include_global: bool,
+) -> Result<Vec<MemoryRow>, BotError> {
+    let topic = topic.map(str::trim).filter(|s| !s.is_empty());
+    let now = now_ms();
+    match same_space_owner_and_space {
+        Some((owner_uid, space_id)) => {
+            let rows = if include_global {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                     WHERE forgotten_at IS NULL
+                       AND (valid_until IS NULL OR valid_until > ?2)
+                       AND (?3 IS NULL OR topic = ?3)
+                       AND (
+                         (bot_id = ?1 AND scope_key IS NULL)
+                         OR (
+                           scope_key = ?4
+                           AND bot_id IN (
+                             SELECT id FROM terminal_bots
+                             WHERE user_id = ?5 AND archived_at IS NULL AND space_id = ?6
+                           )
+                         )
+                       )
+                     ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+                ))?;
+                let rows = stmt
+                    .query_map(
+                        params![bot_id, now, topic, customer_scope_key, owner_uid, space_id],
+                        memory_row,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            } else {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                     WHERE forgotten_at IS NULL
+                       AND (valid_until IS NULL OR valid_until > ?1)
+                       AND (?2 IS NULL OR topic = ?2)
+                       AND scope_key = ?3
+                       AND bot_id IN (
+                         SELECT id FROM terminal_bots
+                         WHERE user_id = ?4 AND archived_at IS NULL AND space_id = ?5
+                       )
+                     ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+                ))?;
+                let rows = stmt
+                    .query_map(
+                        params![now, topic, customer_scope_key, owner_uid, space_id],
+                        memory_row,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            Ok(rows)
+        }
+        None => {
+            let sql = if include_global {
+                format!(
+                    "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                     WHERE bot_id = ?1
+                       AND forgotten_at IS NULL
+                       AND (valid_until IS NULL OR valid_until > ?2)
+                       AND (?3 IS NULL OR topic = ?3)
+                       AND (scope_key IS NULL OR scope_key = ?4)
+                     ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+                )
+            } else {
+                format!(
+                    "SELECT {MEMORY_COLUMNS} FROM bot_memories
+                     WHERE bot_id = ?1
+                       AND forgotten_at IS NULL
+                       AND (valid_until IS NULL OR valid_until > ?2)
+                       AND (?3 IS NULL OR topic = ?3)
+                       AND scope_key = ?4
+                     ORDER BY pinned DESC, updated_at DESC, rowid DESC"
+                )
+            };
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params![bot_id, now, topic, customer_scope_key], memory_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        }
+    }
+}
+
+/// Search memories locked to `customer_scope_key` using CJK FTS5 + exact identifier index + Frecency.
+/// `scope_mode`: `"customer"` (customer only), `"global"` (global only), or `"all"` (global + this customer).
+pub fn search_embed_customer_memories(
+    conn: &Connection,
+    bot_id: &str,
+    customer_scope_key: &str,
+    query: &str,
+    limit: usize,
+    scope_mode: &str,
+) -> Result<Vec<MemoryRow>, BotError> {
+    search_embed_customer_memories_with_space(
+        conn,
+        bot_id,
+        None,
+        customer_scope_key,
+        query,
+        limit,
+        scope_mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn search_embed_customer_memories_with_space(
+    conn: &Connection,
+    bot_id: &str,
+    same_space_owner_and_space: Option<(&str, &str)>,
+    customer_scope_key: &str,
+    query: &str,
+    limit: usize,
+    scope_mode: &str,
+) -> Result<Vec<MemoryRow>, BotError> {
+    let mode = scope_mode.trim().to_ascii_lowercase();
+    let (filter, preferred) = match mode.as_str() {
+        "" | "customer" => (
+            SearchScopeFilter::ExactScope(customer_scope_key),
+            Some(customer_scope_key),
+        ),
+        "global" => (SearchScopeFilter::GlobalOnly, None),
+        "all" => (
+            SearchScopeFilter::GlobalAndScope(customer_scope_key),
+            Some(customer_scope_key),
+        ),
+        other => {
+            let norm = normalize_scope_key(other)?;
+            if norm != customer_scope_key {
+                return Err(BotError::Forbidden(
+                    "cannot search another customer's memory scope".into(),
+                ));
+            }
+            (
+                SearchScopeFilter::ExactScope(customer_scope_key),
+                Some(customer_scope_key),
+            )
+        }
+    };
+    Ok(bot_memory_search::search_memories_with_space(
+        conn,
+        bot_id,
+        same_space_owner_and_space,
+        filter,
+        preferred,
+        query,
+        limit,
+        now_ms(),
+    )?)
+}
+
+/// Add a long-term memory strictly bound to `customer_scope_key` (`source = "embed"`).
+/// Indexes FTS5 + exact identifiers and bumps ONLY `customer_scope_key` (never global dossier
+/// or sibling customer scopes).
+#[allow(clippy::too_many_arguments)]
+pub fn add_embed_customer_memory(
+    conn: &Connection,
+    owner_user_id: &str,
+    bot_id: &str,
+    customer_scope_key: &str,
+    topic: &str,
+    text: &str,
+    kind: Option<&str>,
+    fact_key: Option<&str>,
+    valid_until: Option<i64>,
+    pinned: bool,
+    source_session_id: Option<&str>,
+) -> Result<MemoryRow, BotError> {
+    add_embed_customer_memory_with_source(
+        conn,
+        owner_user_id,
+        bot_id,
+        customer_scope_key,
+        topic,
+        text,
+        kind,
+        fact_key,
+        valid_until,
+        pinned,
+        source_session_id,
+        "embed",
+    )
+}
+
+/// Same as `add_embed_customer_memory` with an explicit `source` tag (e.g. `"bot_handoff:bot-3211"`).
+#[allow(clippy::too_many_arguments)]
+pub fn add_embed_customer_memory_with_source(
+    conn: &Connection,
+    owner_user_id: &str,
+    bot_id: &str,
+    customer_scope_key: &str,
+    topic: &str,
+    text: &str,
+    kind: Option<&str>,
+    fact_key: Option<&str>,
+    valid_until: Option<i64>,
+    pinned: bool,
+    source_session_id: Option<&str>,
+    source: &str,
+) -> Result<MemoryRow, BotError> {
+    let topic = clean_field("topic", topic, false, MAX_MEMORY_TOPIC, true)?;
+    let text = clean_field("memory", text, true, MAX_MEMORY_TEXT, true)?;
+    let kind = match kind.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) if VALID_MEMORY_KINDS.contains(&k) => k.to_string(),
+        Some(other) => {
+            return Err(BotError::Invalid(format!(
+                "invalid memory kind '{other}'; expected one of {}",
+                VALID_MEMORY_KINDS.join(", ")
+            )));
+        }
+        None => "note".to_string(),
+    };
+    let fact_key = match fact_key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(fk) => Some(clean_field("fact_key", fk, false, 120, true)?),
+        None => None,
+    };
+    let source = source.trim();
+    let source = if source.is_empty() { "embed" } else { source };
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let src_sid = source_session_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO bot_memories
+            (id, user_id, bot_id, topic, text, created_at, updated_at,
+             scope_key, kind, fact_key, source, evidence, source_terminal_id, valid_until, pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12, ?13)",
+        params![
+            id,
+            owner_user_id,
+            bot_id,
+            topic,
+            text,
+            now,
+            customer_scope_key,
+            kind,
+            fact_key,
+            source,
+            src_sid,
+            valid_until,
+            pinned as i64
+        ],
+    )?;
+    bot_memory_search::index_memory(&tx, &id, &topic, &text)?;
+    bump_scope(&tx, bot_id, customer_scope_key, false)?;
+    tx.commit()?;
+    find_memory(conn, bot_id, &id)
+}
+
+/// Soft-delete a memory strictly belonging to `customer_scope_key`.
+/// Returns `403 Forbidden` if the memory is global or belongs to another customer scope.
+pub fn forget_embed_customer_memory(
+    conn: &Connection,
+    bot_id: &str,
+    customer_scope_key: &str,
+    memory_id: &str,
+) -> Result<MemoryRow, BotError> {
+    let memory = find_memory(conn, bot_id, memory_id)?;
+    if memory.scope_key.as_deref() != Some(customer_scope_key) {
+        return Err(BotError::Forbidden(
+            "cannot forget global memory or another customer's memory".into(),
+        ));
+    }
+    if memory.forgotten_at.is_some() {
+        return Ok(memory);
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE bot_memories SET forgotten_at = ?1 WHERE id = ?2",
+        params![now_ms(), memory_id],
+    )?;
+    bot_memory_search::remove_memory_index(&tx, memory_id)?;
+    bump_scope(&tx, bot_id, customer_scope_key, false)?;
+    tx.commit()?;
+    find_memory(conn, bot_id, memory_id)
 }
 
 fn parse_aliases_json(raw: &str) -> Vec<String> {
@@ -2120,7 +2656,7 @@ pub fn build_dossier_for_terminal(
         let rows = stmt.query_map(params![bot.id], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<_, _>>()?
     };
-    let team = get_team_rules(conn, &bot.user_id)?;
+    let team_rules_text = effective_team_rules_for_bot(conn, bot)?;
     let teammates: Vec<Teammate> = {
         let mut stmt = conn.prepare(
             "SELECT b.name, b.handle, b.role, COALESCE(s.text, '')
@@ -2234,7 +2770,7 @@ pub fn build_dossier_for_terminal(
         role: &bot.role,
         soul: &soul.text,
         rules: &rules,
-        team_rules: &team.text,
+        team_rules: &team_rules_text,
         teammates: &teammates,
         memories: &memories,
         items: &items,

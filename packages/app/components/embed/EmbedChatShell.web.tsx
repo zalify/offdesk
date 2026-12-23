@@ -4,6 +4,7 @@ import "../PrecisionChatPane.css";
 import * as React from "react";
 import {
   AlertCircle,
+  BookMarked,
   Brain,
   Check,
   ChevronDown,
@@ -13,11 +14,14 @@ import {
   ExternalLink,
   FileText,
   Image as ImageIcon,
+  MessageSquareMore,
   Paperclip,
+  Plus,
   RefreshCw,
   Send,
   ShieldAlert,
   Square,
+  Trash2,
   Upload,
   Wrench,
   X,
@@ -30,19 +34,28 @@ import {
   CardPanel,
   Dialog,
   DialogBody,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   FileInput,
   HtmlContent,
   IconButton,
+  Input,
   NoticeBanner,
+  SearchInput,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Spinner,
   StatusDot,
   Textarea,
   UnstyledAction,
   type StatusDotTone,
 } from "@/components/odk-ui";
+import type { MemoryRow } from "@/lib/botDossierApi";
 import { cn } from "@/lib/cn";
 import {
   buildAllowedEmbedOrigins,
@@ -56,21 +69,30 @@ import {
   type EmbedThemePreference,
 } from "@/lib/embedBridge";
 import {
+  addEmbedMemory,
   cancelEmbedSession,
+  createEmbedConsult,
   EmbedApiError,
   fetchEmbedOutputBlob,
   fileToBase64,
+  forgetEmbedMemory,
   getEmbedToken,
   getKitikAuthStatus,
+  listEmbedConsults,
+  listEmbedConsultTargets,
+  listEmbedMemories,
   listEmbedOutputs,
   onEmbedAuthExpired,
   redeemEmbedSsoCode,
   resolveEmbedSession,
+  searchEmbedMemories,
   sendEmbedTurn,
   startKitikAuth,
   subscribeEmbedEvents,
   triggerBlobDownload,
   uploadEmbedFile,
+  type EmbedConsultationDto,
+  type EmbedConsultTarget,
   type EmbedOutputFile,
   type EmbedSequencedEvent,
   type KitikAuthStatusResponse,
@@ -412,6 +434,29 @@ export function EmbedChatShell(): React.ReactElement {
   const [dragActive, setDragActive] = React.useState(false);
   const [composerError, setComposerError] = React.useState<string | null>(null);
 
+  // Read-only cross-Bot consult dialog state
+  const [consultOpen, setConsultOpen] = React.useState(false);
+  const [consultTargets, setConsultTargets] = React.useState<
+    EmbedConsultTarget[]
+  >([]);
+  const [consultTargetHandle, setConsultTargetHandle] = React.useState("");
+  const [consults, setConsults] = React.useState<EmbedConsultationDto[]>([]);
+  const [consultQuestion, setConsultQuestion] = React.useState("");
+  const [consultBusy, setConsultBusy] = React.useState(false);
+  const [consultLoading, setConsultLoading] = React.useState(false);
+  const [consultError, setConsultError] = React.useState<string | null>(null);
+
+  // Customer-scoped Memory v2 dialog state
+  const [memoryOpen, setMemoryOpen] = React.useState(false);
+  const [memoryScopeKey, setMemoryScopeKey] = React.useState<string>("");
+  const [memories, setMemories] = React.useState<MemoryRow[]>([]);
+  const [memorySearch, setMemorySearch] = React.useState("");
+  const [memoryLoading, setMemoryLoading] = React.useState(false);
+  const [memoryTopic, setMemoryTopic] = React.useState("");
+  const [memoryText, setMemoryText] = React.useState("");
+  const [memorySaving, setMemorySaving] = React.useState(false);
+  const [memoryError, setMemoryError] = React.useState<string | null>(null);
+
   const allowedOriginsRef = React.useRef<string[]>(buildAllowedEmbedOrigins([]));
   const parentOriginRef = React.useRef<string | null>(
     resolveInitialParentOrigin(allowedOriginsRef.current),
@@ -636,6 +681,15 @@ export function EmbedChatShell(): React.ReactElement {
     unsubscribeRef.current = null;
     revokeAllBlobs();
     setLightbox(null);
+    setConsultOpen(false);
+    setConsultTargets([]);
+    setConsults([]);
+    setConsultError(null);
+    setMemoryOpen(false);
+    setMemories([]);
+    setMemoryScopeKey("");
+    setMemorySearch("");
+    setMemoryError(null);
     setUploads([]);
     setComposerError(null);
     setSessionError(null);
@@ -663,6 +717,18 @@ export function EmbedChatShell(): React.ReactElement {
         );
         maxSeqRef.current = highestSeq;
         setLoadingSession(false);
+
+        // Load read-only consult targets quietly (non-fatal on older Hubs)
+        void listEmbedConsultTargets(res.sessionId)
+          .then((tRes) => {
+            if (resolveReqIdRef.current !== reqId) return;
+            const list = tRes.targets ?? [];
+            setConsultTargets(list);
+            setConsultTargetHandle(list[0]?.handle ?? "");
+          })
+          .catch(() => {
+            if (resolveReqIdRef.current === reqId) setConsultTargets([]);
+          });
 
         const unsub = subscribeEmbedEvents(res.sessionId, highestSeq, {
           onEvent: (incoming) => {
@@ -987,6 +1053,135 @@ export function EmbedChatShell(): React.ReactElement {
     [handleSend],
   );
 
+  // Refresh consult list whenever consult dialog opens
+  const refreshConsults = React.useCallback(async () => {
+    if (!sessionId) return;
+    setConsultLoading(true);
+    setConsultError(null);
+    try {
+      const res = await listEmbedConsults(sessionId);
+      setConsults(res.consults ?? []);
+    } catch (err) {
+      setConsultError(err instanceof Error ? err.message : "加载协查记录失败");
+    } finally {
+      setConsultLoading(false);
+    }
+  }, [sessionId]);
+
+  React.useEffect(() => {
+    if (consultOpen && sessionId) {
+      void refreshConsults();
+    }
+  }, [consultOpen, refreshConsults, sessionId]);
+
+  const handleCreateConsult = React.useCallback(async () => {
+    if (!sessionId || !consultTargetHandle || !consultQuestion.trim() || consultBusy) {
+      return;
+    }
+    setConsultBusy(true);
+    setConsultError(null);
+    try {
+      const res = await createEmbedConsult(sessionId, {
+        targetHandle: consultTargetHandle,
+        question: consultQuestion.trim(),
+        customerId: context?.customerId,
+        waitTimeoutMs: 30_000,
+      });
+      setConsultQuestion("");
+      setConsults((prev) => [
+        res.consult,
+        ...prev.filter((item) => item.id !== res.consult.id),
+      ]);
+    } catch (err) {
+      setConsultError(err instanceof Error ? err.message : "发起协查失败");
+    } finally {
+      setConsultBusy(false);
+    }
+  }, [
+    consultBusy,
+    consultQuestion,
+    consultTargetHandle,
+    context?.customerId,
+    sessionId,
+  ]);
+
+  // Customer-scoped Memory v2 loader + debounced CJK FTS5 search
+  const loadMemories = React.useCallback(
+    async (query: string) => {
+      if (!sessionId) return;
+      setMemoryLoading(true);
+      setMemoryError(null);
+      try {
+        const trimmed = query.trim();
+        const res = trimmed
+          ? await searchEmbedMemories(sessionId, trimmed, {
+              limit: 40,
+              scope: "customer",
+            })
+          : await listEmbedMemories(sessionId);
+        setMemoryScopeKey(res.scopeKey || "");
+        setMemories((res.memories ?? []).filter((m) => !m.forgotten_at));
+      } catch (err) {
+        setMemoryError(err instanceof Error ? err.message : "加载客户记忆失败");
+      } finally {
+        setMemoryLoading(false);
+      }
+    },
+    [sessionId],
+  );
+
+  React.useEffect(() => {
+    if (!memoryOpen || !sessionId) return;
+    const timer = window.setTimeout(() => {
+      void loadMemories(memorySearch);
+    }, memorySearch.trim() ? 220 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadMemories, memoryOpen, memorySearch, sessionId]);
+
+  const handleAddMemory = React.useCallback(async () => {
+    if (!sessionId || !memoryTopic.trim() || !memoryText.trim() || memorySaving) {
+      return;
+    }
+    setMemorySaving(true);
+    setMemoryError(null);
+    try {
+      const res = await addEmbedMemory(sessionId, {
+        topic: memoryTopic.trim(),
+        text: memoryText.trim(),
+      });
+      setMemoryScopeKey(res.scopeKey || memoryScopeKey);
+      setMemories((prev) => [res.memory, ...prev]);
+      setMemoryTopic("");
+      setMemoryText("");
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "保存客户记忆失败");
+    } finally {
+      setMemorySaving(false);
+    }
+  }, [memorySaving, memoryScopeKey, memoryText, memoryTopic, sessionId]);
+
+  const handleForgetMemory = React.useCallback(
+    async (memoryId: string) => {
+      if (!sessionId) return;
+      setMemoryError(null);
+      try {
+        await forgetEmbedMemory(sessionId, memoryId);
+        setMemories((prev) => prev.filter((m) => m.id !== memoryId));
+      } catch (err) {
+        setMemoryError(err instanceof Error ? err.message : "删除客户记忆失败");
+      }
+    },
+    [sessionId],
+  );
+
+  const consultTargetItems = React.useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const target of consultTargets) {
+      map[target.handle] = `${target.name} (@${target.handle})`;
+    }
+    return map;
+  }, [consultTargets]);
+
   const showKitikBanner =
     authReady && !authExpired && kitikAuth !== null && !kitikAuth.authenticated;
 
@@ -1028,6 +1223,32 @@ export function EmbedChatShell(): React.ReactElement {
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {sessionId && !authExpired && consultTargets.length > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setConsultOpen(true)}
+              data-testid="embed-consult-btn"
+              className="gap-1"
+            >
+              <MessageSquareMore className="size-3" />
+              <span>协查</span>
+            </Button>
+          ) : null}
+          {sessionId && !authExpired ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setMemoryOpen(true)}
+              data-testid="embed-memory-btn"
+              className="gap-1"
+            >
+              <BookMarked className="size-3" />
+              <span>记忆</span>
+            </Button>
+          ) : null}
           <Button
             type="button"
             variant="outline"
@@ -1563,6 +1784,308 @@ export function EmbedChatShell(): React.ReactElement {
               <span>下载原图</span>
             </Button>
           ) : null}
+        </DialogFooter>
+      </Dialog>
+
+      {/* Controlled Read-Only Cross-Bot Consult Dialog */}
+      <Dialog
+        open={consultOpen}
+        onOpenChange={setConsultOpen}
+        maxWidth="md"
+        aria-label="同空间只读协查"
+        data-testid="embed-consult-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>同空间只读协查</DialogTitle>
+          <DialogDescription>
+            针对客户「{customerLabel}」向已授权的内部 Bot 发起只读核查（严禁触发任何对外发送或写操作）。
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="flex flex-col gap-3">
+          {consultError ? (
+            <NoticeBanner
+              tone="danger"
+              icon={<AlertCircle className="size-4 text-danger" />}
+              title={consultError}
+            />
+          ) : null}
+
+          <div className="flex flex-col gap-2 rounded-lg border border-border-outline bg-background-secondary/50 p-3">
+            {consultTargets.length > 1 ? (
+              <Select
+                items={consultTargetItems}
+                value={consultTargetHandle}
+                onValueChange={(val) => {
+                  if (val) setConsultTargetHandle(val);
+                }}
+              >
+                <SelectTrigger size="sm" data-testid="embed-consult-target-select">
+                  <SelectValue placeholder="选择协查 Bot">
+                    {consultTargetItems[consultTargetHandle] ?? "选择协查 Bot"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {consultTargets.map((t) => (
+                    <SelectItem key={t.id} value={t.handle}>
+                      {consultTargetItems[t.handle]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : consultTargets[0] ? (
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-foreground-muted">协查对象：</span>
+                <Badge variant="mono" size="sm">
+                  @{consultTargets[0].handle}
+                </Badge>
+                <span className="truncate font-medium text-foreground">
+                  {consultTargets[0].name}
+                </span>
+              </div>
+            ) : null}
+
+            <Textarea
+              rows={3}
+              size="sm"
+              value={consultQuestion}
+              onChange={(e) => setConsultQuestion(e.target.value)}
+              placeholder="输入需要核查的问题（如：该客户最近一笔样品单的出货进度与物流单号？）"
+              data-testid="embed-consult-question"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={consultLoading}
+                onClick={() => void refreshConsults()}
+                className="gap-1"
+              >
+                <RefreshCw className="size-3" />
+                <span>刷新回复</span>
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                disabled={
+                  consultBusy ||
+                  !consultTargetHandle ||
+                  !consultQuestion.trim()
+                }
+                onClick={() => void handleCreateConsult()}
+                data-testid="embed-consult-submit"
+                className="gap-1"
+              >
+                {consultBusy ? (
+                  <Spinner className="size-3" />
+                ) : (
+                  <Send className="size-3" />
+                )}
+                <span>{consultBusy ? "等待只读回复…" : "发起只读协查"}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
+            {consultLoading && consults.length === 0 ? (
+              <div className="flex items-center gap-2 py-4 text-xs text-foreground-muted">
+                <Spinner className="size-3.5" />
+                <span>正在加载协查记录…</span>
+              </div>
+            ) : consults.length === 0 ? (
+              <div className="py-4 text-center text-xs text-foreground-muted">
+                当前客户会话暂无协查记录。
+              </div>
+            ) : (
+              consults.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-col gap-1.5 rounded-lg border border-border-outline bg-surface p-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge variant="mono" size="sm">
+                      @{item.targetBotHandle}
+                    </Badge>
+                    <Badge
+                      variant={
+                        item.status === "replied" ? "success" : "warning"
+                      }
+                      size="sm"
+                    >
+                      {item.status === "replied"
+                        ? "已回复"
+                        : item.status === "pending"
+                          ? "处理中"
+                          : item.status}
+                    </Badge>
+                  </div>
+                  <div className="font-medium text-foreground">
+                    问：{item.questionText}
+                  </div>
+                  {item.replyText ? (
+                    <div className="whitespace-pre-wrap rounded-md bg-background-secondary px-2.5 py-1.5 text-foreground-secondary">
+                      答：{item.replyText}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-foreground-muted">
+                      协查已发出，正在等待内部 Bot 返回只读结论，可稍后点击“刷新回复”。
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setConsultOpen(false)}
+          >
+            关闭
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
+      {/* Customer-Scoped Memory v2 Dialog */}
+      <Dialog
+        open={memoryOpen}
+        onOpenChange={setMemoryOpen}
+        maxWidth="md"
+        aria-label="客户专属记忆"
+        data-testid="embed-memory-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <span>客户专属记忆</span>
+            <Badge variant="brand" size="sm">
+              {customerLabel}
+            </Badge>
+            {memoryScopeKey ? (
+              <Badge variant="mono" size="sm">
+                {memoryScopeKey}
+              </Badge>
+            ) : null}
+          </DialogTitle>
+          <DialogDescription>
+            仅读写当前客户的作用域记忆（严格隔离，绝不串客，也不会修改母体全局记忆）。
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="flex flex-col gap-3">
+          {memoryError ? (
+            <NoticeBanner
+              tone="danger"
+              icon={<AlertCircle className="size-4 text-danger" />}
+              title={memoryError}
+            />
+          ) : null}
+
+          <SearchInput
+            value={memorySearch}
+            onChange={(e) => setMemorySearch(e.target.value)}
+            placeholder="搜索客户记忆（支持中文关键词 / SKU / 报价）…"
+            data-testid="embed-memory-search"
+          />
+
+          {/* Quick add note form */}
+          <div className="flex flex-col gap-2 rounded-lg border border-border-outline bg-background-secondary/50 p-3">
+            <div className="flex items-center gap-2">
+              <Input
+                size="sm"
+                value={memoryTopic}
+                onChange={(e) => setMemoryTopic(e.target.value)}
+                placeholder="主题（如：历史报价 / 包装偏好 / 交期）"
+                className="flex-1"
+                data-testid="embed-memory-topic"
+              />
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                disabled={
+                  memorySaving || !memoryTopic.trim() || !memoryText.trim()
+                }
+                onClick={() => void handleAddMemory()}
+                data-testid="embed-memory-add-btn"
+                className="shrink-0 gap-1"
+              >
+                {memorySaving ? (
+                  <Spinner className="size-3" />
+                ) : (
+                  <Plus className="size-3" />
+                )}
+                <span>记住</span>
+              </Button>
+            </div>
+            <Textarea
+              rows={2}
+              size="sm"
+              value={memoryText}
+              onChange={(e) => setMemoryText(e.target.value)}
+              placeholder="记录需要长期记住的客户事实…"
+              data-testid="embed-memory-text"
+            />
+          </div>
+
+          <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
+            {memoryLoading ? (
+              <div className="flex items-center gap-2 py-4 text-xs text-foreground-muted">
+                <Spinner className="size-3.5" />
+                <span>正在检索客户记忆…</span>
+              </div>
+            ) : memories.length === 0 ? (
+              <div className="py-5 text-center text-xs text-foreground-muted">
+                {memorySearch.trim()
+                  ? `未找到与「${memorySearch.trim()}」相关的客户记忆。`
+                  : "当前客户暂无长期记忆，可在上方快速记录关键报价或偏好。"}
+              </div>
+            ) : (
+              memories.map((mem) => (
+                <div
+                  key={mem.id}
+                  data-testid={`embed-memory-item-${mem.id}`}
+                  className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-surface p-2.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-foreground">
+                        {mem.topic}
+                      </span>
+                      {mem.kind ? (
+                        <Badge variant="neutral" size="sm">
+                          {mem.kind}
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
+                      {mem.text}
+                    </div>
+                  </div>
+                  <IconButton
+                    aria-label={`忘记 ${mem.topic}`}
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => void handleForgetMemory(mem.id)}
+                    className="shrink-0 text-foreground-muted hover:text-danger"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </IconButton>
+                </div>
+              ))
+            )}
+          </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setMemoryOpen(false)}
+          >
+            关闭
+          </Button>
         </DialogFooter>
       </Dialog>
     </div>

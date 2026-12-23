@@ -185,6 +185,65 @@ fn coalesce_outbound_batch(
     wire
 }
 
+/// Convert a Hub WebSocket or HTTP URL (e.g. `wss://host/ws/machine`,
+/// `ws://127.0.0.1:4317/ws/machine?foo=bar`, or `https://host/prefix/ws/machine`)
+/// into its HTTP base URL without `/ws/machine`, trailing slash, query, or fragment.
+pub fn hub_ws_url_to_http_base(ws_url: &str) -> Option<String> {
+    let trimmed = ws_url.trim();
+    let (scheme_raw, rest) = trimmed.split_once("://")?;
+    let http_scheme = match scheme_raw.to_ascii_lowercase().as_str() {
+        "wss" | "https" => "https",
+        "ws" | "http" => "http",
+        _ => return None,
+    };
+
+    let without_query = rest
+        .split_once(['?', '#'])
+        .map(|(head, _)| head)
+        .unwrap_or(rest);
+
+    let (authority, path_raw) = match without_query.find('/') {
+        Some(idx) => (&without_query[..idx], &without_query[idx..]),
+        None => (without_query, ""),
+    };
+    if authority.is_empty() {
+        return None;
+    }
+
+    let mut path = path_raw.trim_end_matches('/');
+    if let Some(prefix) = path.strip_suffix("/ws/machine") {
+        path = prefix.trim_end_matches('/');
+    }
+
+    if path.is_empty() {
+        Some(format!("{http_scheme}://{authority}"))
+    } else {
+        Some(format!("{http_scheme}://{authority}{path}"))
+    }
+}
+
+/// Inject `OFFDESK_SANDBOX_API_URL` derived from `hub_url` when starting a
+/// sandboxed session that did not already receive one from Hub.
+/// NEVER injects any machine, node, or host API token.
+fn inject_sandbox_api_url(
+    env_vars: &mut std::collections::HashMap<String, String>,
+    has_sandbox: bool,
+    hub_url: &str,
+) {
+    if !has_sandbox {
+        return;
+    }
+    let needs_url = env_vars
+        .get("OFFDESK_SANDBOX_API_URL")
+        .map(|v| v.trim().is_empty())
+        .unwrap_or(true);
+    if needs_url {
+        if let Some(http_base) = hub_ws_url_to_http_base(hub_url) {
+            env_vars.insert("OFFDESK_SANDBOX_API_URL".to_string(), http_base);
+        }
+    }
+}
+
 pub struct HubConnection {
     pub machine_id: String,
     pub machine_name: String,
@@ -876,6 +935,7 @@ impl HubConnection {
         let agent_signals_recv = self.agent_signals.clone();
         let transcript_path_cache_recv = transcript_path_cache.clone();
         let transcript_cmd_tx_recv = transcript_cmd_tx.clone();
+        let hub_url_recv = self.hub_url.clone();
         let mut recv_task = tokio::spawn(async move {
             loop {
                 match tokio::time::timeout(Duration::from_secs(90), ws_rx.next()).await {
@@ -893,6 +953,7 @@ impl HubConnection {
                                     &agent_signals_recv,
                                     &transcript_path_cache_recv,
                                     &transcript_cmd_tx_recv,
+                                    &hub_url_recv,
                                 )
                                 .await;
                             }
@@ -992,6 +1053,7 @@ async fn handle_hub_message(
     agent_signals: &tokio::sync::broadcast::Sender<MachineToHub>,
     transcript_path_cache: &Arc<crate::transcript_watcher::TranscriptPathCache>,
     transcript_cmd_tx: &mpsc::UnboundedSender<crate::transcript_watcher::WatcherCommand>,
+    hub_url: &str,
 ) {
     match msg {
         HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
@@ -1880,10 +1942,11 @@ async fn handle_hub_message(
             resume_acp_session_id,
             model_id,
             initial_seq,
-            env_vars,
+            mut env_vars,
             system_prompt_extra,
             sandbox,
         } => {
+            inject_sandbox_api_url(&mut env_vars, sandbox.is_some(), hub_url);
             acp_manager
                 .start_session(
                     session_id,
@@ -3301,5 +3364,78 @@ mod tests {
         let all = read_directory(dir_str, true).unwrap();
         assert!(all.iter().any(|e| e.name == ".hidden"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn hub_ws_url_to_http_base_handles_ws_http_queries_and_prefixes() {
+        assert_eq!(
+            hub_ws_url_to_http_base("wss://webmux.nas.chareice.site/ws/machine").as_deref(),
+            Some("https://webmux.nas.chareice.site")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("ws://127.0.0.1:4317/ws/machine?foo=bar").as_deref(),
+            Some("http://127.0.0.1:4317")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("ws://127.0.0.1:4317/ws/machine#frag").as_deref(),
+            Some("http://127.0.0.1:4317")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("https://webmux.nas.chareice.site/ws/machine/").as_deref(),
+            Some("https://webmux.nas.chareice.site")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("http://127.0.0.1:4317/").as_deref(),
+            Some("http://127.0.0.1:4317")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("https://host/prefix/ws/machine").as_deref(),
+            Some("https://host/prefix")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("wss://host/a/b/ws/machine/?token=xyz#top").as_deref(),
+            Some("https://host/a/b")
+        );
+        assert_eq!(
+            hub_ws_url_to_http_base("https://host/prefix/").as_deref(),
+            Some("https://host/prefix")
+        );
+        assert_eq!(hub_ws_url_to_http_base("ftp://host/ws/machine"), None);
+        assert_eq!(hub_ws_url_to_http_base("ws://"), None);
+        assert_eq!(hub_ws_url_to_http_base("ws:///ws/machine"), None);
+        assert_eq!(hub_ws_url_to_http_base(""), None);
+    }
+
+    #[test]
+    fn inject_sandbox_api_url_derives_without_adding_host_tokens() {
+        let mut env = std::collections::HashMap::new();
+        inject_sandbox_api_url(
+            &mut env,
+            true,
+            "wss://webmux.nas.chareice.site/ws/machine?v=1",
+        );
+        assert_eq!(
+            env.get("OFFDESK_SANDBOX_API_URL").map(String::as_str),
+            Some("https://webmux.nas.chareice.site")
+        );
+        // Must NEVER add any host/machine/node auth token
+        assert_eq!(env.len(), 1);
+
+        // Existing explicit URL is preserved
+        let mut preset = std::collections::HashMap::new();
+        preset.insert(
+            "OFFDESK_SANDBOX_API_URL".to_string(),
+            "https://custom.example.com".to_string(),
+        );
+        inject_sandbox_api_url(&mut preset, true, "ws://127.0.0.1:4317/ws/machine");
+        assert_eq!(
+            preset.get("OFFDESK_SANDBOX_API_URL").map(String::as_str),
+            Some("https://custom.example.com")
+        );
+
+        // Non-sandbox sessions are untouched
+        let mut non_sandbox = std::collections::HashMap::new();
+        inject_sandbox_api_url(&mut non_sandbox, false, "ws://127.0.0.1:4317/ws/machine");
+        assert!(non_sandbox.is_empty());
     }
 }

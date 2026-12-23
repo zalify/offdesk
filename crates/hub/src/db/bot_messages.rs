@@ -554,11 +554,31 @@ pub fn send_message(
     }
 
     let id = uuid::Uuid::new_v4().to_string();
+    let is_embed_consult_reply = if kind == "reply" {
+        if let Some(ref q) = question {
+            let updated = tx.execute(
+                "UPDATE embed_consultations
+                 SET reply_message_id = ?1, reply_text = ?2, status = 'replied', replied_at = ?3
+                 WHERE question_message_id = ?4",
+                params![id, text, now, q.id],
+            )?;
+            updated > 0
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let (delivery_status, delivered_at) = if is_embed_consult_reply {
+        ("delivered", Some(now))
+    } else {
+        ("pending", None)
+    };
     tx.execute(
         "INSERT INTO bot_messages
             (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, reply_to, text, done_means,
-             delivery_status, delivery_updated_at, created_at, chat, from_chat)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?11, ?12, ?13)",
+             delivery_status, delivery_updated_at, delivered_at, created_at, chat, from_chat)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?12, ?14, ?15)",
         params![
             id,
             user_id,
@@ -570,7 +590,9 @@ pub fn send_message(
             question.as_ref().map(|q| q.id.as_str()),
             text,
             stored_done_means,
+            delivery_status,
             now,
+            delivered_at,
             chat,
             sender.as_ref().and(input.from_chat.map(str::trim).filter(|c| !c.is_empty())),
         ],

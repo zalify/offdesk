@@ -23,11 +23,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::auth::{self, AuthUser, EmbedAuthContext};
+use crate::auth::{self, AuthUser, EmbedAuthContext, SandboxAuthContext};
 use crate::db;
 use crate::db::agent_sessions;
-use crate::db::embed_sessions::{self, EmbedSessionRow, NewEmbedSession};
-use crate::db::terminal_bots::TerminalBotRow;
+use crate::db::bot_dossier::{self, MemoryRow};
+use crate::db::bot_messages::{self, SendInput};
+use crate::db::embed_sessions::{
+    self, EmbedConsultationRow, EmbedSessionRow, NewEmbedConsultation, NewEmbedSession,
+};
+use crate::db::terminal_bots::{self, Actor, TerminalBotRow};
 use crate::machine_manager::{
     AgentSessionLiveEvent, FsOpFailure, FsReadFailure, FsTransferReply,
 };
@@ -42,6 +46,12 @@ const FS_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
 const EVENTS_PAGE_LIMIT: u64 = 500;
 const SSE_REPLAY_LIMIT: u64 = 2000;
+const MAX_CONSULT_WAIT_MS: u64 = 60_000;
+
+/// Hard red-line denylist: outbound/write Bots that MUST NEVER be consulted from an embed
+/// salesperson sandbox, regardless of DB whitelist settings.
+pub(crate) const HARD_DENYLIST_HANDLES: &[&str] = &["bot-3211"];
+const DEFAULT_CONSULT_WHITELIST_HANDLES: &[&str] = &["bot-81b4"];
 
 type ApiErr = (StatusCode, Json<serde_json::Value>);
 
@@ -53,6 +63,131 @@ fn require_embed(auth: &AuthUser) -> Result<&EmbedAuthContext, ApiErr> {
     auth.embed
         .as_ref()
         .ok_or_else(|| err_json(StatusCode::FORBIDDEN, "Embed authentication required"))
+}
+
+fn require_sandbox(auth: &AuthUser) -> Result<&SandboxAuthContext, ApiErr> {
+    auth.sandbox
+        .as_ref()
+        .ok_or_else(|| err_json(StatusCode::FORBIDDEN, "Sandbox authentication required"))
+}
+
+pub(crate) fn consult_denylist_handles() -> Vec<String> {
+    let mut out: Vec<String> = HARD_DENYLIST_HANDLES
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    if let Ok(extra) = std::env::var("OFFDESK_EMBED_CONSULT_DENYLIST") {
+        for raw in extra.split(',') {
+            let h = raw.trim().trim_start_matches('@').to_ascii_lowercase();
+            if !h.is_empty() && !out.contains(&h) {
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn default_consult_whitelist_handles() -> Vec<String> {
+    if let Ok(raw) = std::env::var("OFFDESK_EMBED_CONSULT_WHITELIST") {
+        let handles: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !handles.is_empty() {
+            return handles;
+        }
+    }
+    DEFAULT_CONSULT_WHITELIST_HANDLES
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect()
+}
+
+pub(crate) fn is_handle_denylisted(handle: &str) -> bool {
+    let norm = handle.trim().trim_start_matches('@').to_ascii_lowercase();
+    !norm.is_empty() && consult_denylist_handles().iter().any(|d| d == &norm)
+}
+
+pub(crate) fn allowed_consult_targets_for_space(
+    conn: &Connection,
+    owner_user_id: &str,
+    mother_bot_id: &str,
+    space_id: Option<&str>,
+) -> Result<Vec<TerminalBotRow>, ApiErr> {
+    let scope = match space_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => terminal_bots::SpaceScope::Space(sid),
+        None => terminal_bots::SpaceScope::Unscoped,
+    };
+    let candidates = terminal_bots::list_bots(conn, owner_user_id, scope)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let stored = embed_sessions::list_consult_whitelist(conn, owner_user_id, space_id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let has_explicit = !stored.is_empty();
+    let enabled_ids: std::collections::HashSet<String> = stored
+        .into_iter()
+        .filter_map(|(id, en)| en.then_some(id))
+        .collect();
+    let defaults = default_consult_whitelist_handles();
+
+    Ok(candidates
+        .into_iter()
+        .filter(|b| b.id != mother_bot_id)
+        .filter(|b| !is_handle_denylisted(&b.handle))
+        .filter(|b| {
+            if has_explicit {
+                enabled_ids.contains(&b.id)
+            } else {
+                defaults
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(&b.handle))
+            }
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EmbedConsultTargetDto {
+    pub id: String,
+    pub handle: String,
+    pub name: String,
+    pub role: String,
+    pub space_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EmbedConsultationDto {
+    pub id: String,
+    pub session_id: String,
+    pub customer_id: String,
+    pub customer_name: String,
+    pub target_bot_id: String,
+    pub target_bot_handle: String,
+    pub question_text: String,
+    pub reply_text: Option<String>,
+    pub status: String,
+    pub created_at: i64,
+    pub replied_at: Option<i64>,
+}
+
+impl From<EmbedConsultationRow> for EmbedConsultationDto {
+    fn from(r: EmbedConsultationRow) -> Self {
+        Self {
+            id: r.id,
+            session_id: r.session_id,
+            customer_id: r.customer_id,
+            customer_name: r.customer_name,
+            target_bot_id: r.target_bot_id,
+            target_bot_handle: r.target_bot_handle,
+            question_text: r.question_text,
+            reply_text: r.reply_text,
+            status: r.status,
+            created_at: r.created_at,
+            replied_at: r.replied_at,
+        }
+    }
 }
 
 /// Map tenant identifier to a clean filesystem slug.
@@ -116,6 +251,32 @@ pub fn compute_member_root(tenant_id: &str, external_user_id: &str) -> String {
     let slug = tenant_slug(tenant_id);
     let safe_uid = sanitize_external_user_id(external_user_id);
     format!("{shared_root}/{slug}/{safe_uid}")
+}
+
+/// Sanitize a customer id into a single safe directory name under `outputs/`.
+pub fn sanitize_customer_dir(customer_id: &str) -> String {
+    let mut out = String::new();
+    for ch in customer_id.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let cleaned = out.trim_matches('.').to_string();
+    let truncated: String = cleaned.chars().take(96).collect();
+    if truncated.is_empty() || truncated == "." || truncated == ".." {
+        "customer".to_string()
+    } else {
+        truncated
+    }
+}
+
+/// Host directory storing generated outputs for one `(salesperson, customer)` pair:
+/// `<member_root>/outputs/<safe_customer_id>`.
+pub fn compute_customer_outputs_dir(member_root: &str, customer_id: &str) -> String {
+    let safe_cid = sanitize_customer_dir(customer_id);
+    format!("{member_root}/outputs/{safe_cid}")
 }
 
 pub fn embed_readonly_dirs() -> Vec<String> {
@@ -217,9 +378,10 @@ fn compute_context_hash(
     customer_name: &str,
     thread_id: Option<&str>,
     channel: Option<&str>,
+    customer_scope_changed_seq: i64,
 ) -> String {
     let canonical = format!(
-        "customer_id={customer_id}\ncustomer_name={customer_name}\nthread_id={}\nchannel={}",
+        "customer_id={customer_id}\ncustomer_name={customer_name}\nthread_id={}\nchannel={}\ncustomer_scope_seq={customer_scope_changed_seq}",
         thread_id.unwrap_or(""),
         channel.unwrap_or(""),
     );
@@ -264,8 +426,9 @@ async fn list_outputs_best_effort(
     state: &AppState,
     machine_id: &str,
     member_root: &str,
+    customer_id: &str,
 ) -> Vec<EmbedOutputFile> {
-    let outputs_dir = format!("{member_root}/outputs");
+    let outputs_dir = compute_customer_outputs_dir(member_root, customer_id);
     match state
         .manager
         .list_directory(machine_id, &outputs_dir, false)
@@ -350,22 +513,17 @@ fn build_embed_system_prompt(
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
     };
 
-    let team_rules: String = conn
-        .query_row(
-            "SELECT text FROM team_rules WHERE user_id = ?1",
-            params![bot.user_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
-        .unwrap_or_default();
+    let team_rules = bot_dossier::effective_team_rules_for_bot(conn, bot)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
 
     let now = db::now_ms();
-    let memories: Vec<(String, String)> = {
+    // Global Mother Bot memories ONLY (`scope_key IS NULL`) — zero cross-customer leak!
+    let global_memories: Vec<(String, String)> = {
         let mut stmt = conn
             .prepare(
                 "SELECT topic, text FROM bot_memories
                  WHERE bot_id = ?1 AND forgotten_at IS NULL
+                   AND scope_key IS NULL
                    AND (valid_until IS NULL OR valid_until > ?2)
                  ORDER BY pinned DESC, updated_at DESC, rowid DESC
                  LIMIT 100",
@@ -378,6 +536,68 @@ fn build_embed_system_prompt(
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+    };
+
+    // Current customer's isolated long-term memories ONLY (`scope_key = customer:<id>`).
+    // When the mother Bot belongs to a Space, read-only visibility includes customer-scoped
+    // handoff facts written by any live Bot in the exact same Space.
+    let customer_scope_key = bot_dossier::derive_customer_scope_key(customer_id).ok();
+    let customer_memories: Vec<(String, String)> = match customer_scope_key.as_deref() {
+        Some(sk) => match bot.space_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sid) => {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT topic, text FROM bot_memories
+                         WHERE forgotten_at IS NULL
+                           AND scope_key = ?1
+                           AND (valid_until IS NULL OR valid_until > ?2)
+                           AND bot_id IN (
+                             SELECT id FROM terminal_bots
+                             WHERE user_id = ?3 AND archived_at IS NULL AND space_id = ?4
+                           )
+                         ORDER BY pinned DESC, updated_at DESC, rowid DESC
+                         LIMIT 60",
+                    )
+                    .map_err(|e| {
+                        err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                    })?;
+                let rows = stmt
+                    .query_map(params![sk, now, bot.user_id, sid], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| {
+                        err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                    })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| {
+                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                })?
+            }
+            None => {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT topic, text FROM bot_memories
+                         WHERE bot_id = ?1 AND forgotten_at IS NULL
+                           AND scope_key = ?2
+                           AND (valid_until IS NULL OR valid_until > ?3)
+                         ORDER BY pinned DESC, updated_at DESC, rowid DESC
+                         LIMIT 60",
+                    )
+                    .map_err(|e| {
+                        err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                    })?;
+                let rows = stmt
+                    .query_map(params![bot.id, sk, now], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| {
+                        err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                    })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| {
+                    err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
+                })?
+            }
+        },
+        None => Vec::new(),
     };
 
     let mut sections = Vec::new();
@@ -411,9 +631,21 @@ fn build_embed_system_prompt(
         sections.push(format!("## Team Rules\n{}", team_rules.trim()));
     }
 
-    if !memories.is_empty() {
-        let mut block = String::from("## Mother Bot Memories\n");
-        for (topic, text) in &memories {
+    if !global_memories.is_empty() {
+        let mut block = String::from("## Mother Bot Global Memories\n");
+        for (topic, text) in &global_memories {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                block.push_str(&format!("- [{topic}] {trimmed}\n"));
+            }
+        }
+        sections.push(block.trim_end().to_string());
+    }
+
+    if !customer_memories.is_empty() {
+        let scope_display = customer_scope_key.as_deref().unwrap_or(customer_id);
+        let mut block = format!("## Current Customer Long-Term Memory ({scope_display})\n");
+        for (topic, text) in &customer_memories {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 block.push_str(&format!("- [{topic}] {trimmed}\n"));
@@ -432,9 +664,11 @@ fn build_embed_system_prompt(
          You are operating inside an isolated per-salesperson sandbox (also see `{rules_ref}` mounted read-only in this sandbox).\n\
          1. Read-only CRM access: Use `kitik` CLI with the member's isolated `KITIK_CONFIG_DIR`. NEVER send external messages (`communication.send`), issue official invoices (`invoice.issue`), merge customers, or mutate CRM records on the salesperson's behalf.\n\
          2. Draft hygiene gate: Before presenting an English customer reply draft, validate it with `jiashun check` when available, then present clean copyable English plus a Chinese translation.\n\
-         3. Visual outputs: Write generated images, comparison boards, and quote sheets into `./outputs/` so the salesperson can preview and download them directly in chat.\n\
+         3. Visual outputs: Write generated images, comparison boards, and quote sheets into `$JIASHUN_OUTPUTS_DIR` (i.e. `./outputs/`, physically isolated on the host per customer at `outputs/<customer_id>/`) so only this customer's session can preview and download them.\n\
          4. Knowledge gaps: Record missing rules/processes via `jiashun gap add` (stored in `$JIASHUN_GAPS_DIR`) instead of editing shared files.\n\
-         5. Strict isolation: Stay within your workspace (`./uploads`, `./outputs`, `./gaps`) and mounted read-only shared directories."
+         5. Controlled read-only consultation: When you need to verify finance/production status with a whitelisted same-Space teammate (e.g. `@bot-81b4`), use `offdesk-embed-tool consult --to <handle> \"<question>\"` (list allowed targets with `offdesk-embed-tool consult-targets`). Never attempt to contact denylisted outbound Bots.\n\
+         6. Customer long-term memory: Use `offdesk-embed-tool memory search \"<query>\"`, `offdesk-embed-tool memory list`, `offdesk-embed-tool memory add --topic <topic> \"<fact>\"`, and `offdesk-embed-tool memory forget <id>` to read/write facts strictly scoped to the current customer (`customer:<id>`).\n\
+         7. Strict isolation: Stay within your workspace (`./uploads`, `./outputs`, `./gaps`) and mounted read-only shared directories."
     ));
 
     let mut ctx_lines = vec![
@@ -522,6 +756,19 @@ async fn resolve_session(
             .get()
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         let bot = load_mother_bot(&conn, &embed)?;
+        if embed_sessions::is_customer_revoked(
+            &conn,
+            &embed.tenant_id,
+            &embed.external_user_id,
+            &customer_id,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Customer access has been revoked for this salesperson",
+            ));
+        }
         let member_root = compute_member_root(&embed.tenant_id, &embed.external_user_id);
 
         if req.force_new {
@@ -624,13 +871,34 @@ async fn resolve_session(
             }
         };
 
+        let _ = bot_dossier::ensure_customer_scope(
+            &conn,
+            &bot.id,
+            &embed_row.customer_id,
+            &embed_row.customer_name,
+        );
+        embed_sessions::set_active_context(
+            &conn,
+            &auth_user.user_id,
+            &embed.tenant_id,
+            &bot.id,
+            &embed_row.id,
+            &embed_row.customer_id,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
         let (events, last_seq) =
             load_events_from_db(&conn, &embed_row.id, 0, EVENTS_PAGE_LIMIT)?;
         (embed_row, agent_status, events, last_seq)
     };
 
-    let outputs =
-        list_outputs_best_effort(&state, &embed_row.machine_id, &embed_row.member_root).await;
+    let outputs = list_outputs_best_effort(
+        &state,
+        &embed_row.machine_id,
+        &embed_row.member_root,
+        &embed_row.customer_id,
+    )
+    .await;
 
     Ok(Json(ResolveSessionResponse {
         session_id: embed_row.id,
@@ -858,6 +1126,7 @@ async fn send_turn(
         embed_row,
         agent_row,
         bot,
+        display_name,
         full_prompt,
         context_hash,
     ) = {
@@ -866,6 +1135,21 @@ async fn send_turn(
             .get()
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         let mut embed_row = load_owned_embed_session(&conn, &session_id, &auth_user, &embed)?;
+        if !embed_sessions::verify_active_customer_binding(
+            &conn,
+            &auth_user.user_id,
+            &embed.tenant_id,
+            &embed_row.bot_id,
+            &embed_row.id,
+            &embed_row.customer_id,
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Customer session is no longer active or has been revoked",
+            ));
+        }
         if customer_name_in.is_some() || thread_id_in.is_some() || channel_in.is_some() {
             embed_sessions::update_session_context(
                 &conn,
@@ -891,6 +1175,18 @@ async fn send_turn(
             .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Session not found"))?;
         let bot = load_mother_bot(&conn, &embed)?;
 
+        let customer_scope_key = bot_dossier::ensure_customer_scope(
+            &conn,
+            &bot.id,
+            &embed_row.customer_id,
+            &embed_row.customer_name,
+        )
+        .ok();
+        let customer_scope_changed_seq = match customer_scope_key.as_deref() {
+            Some(sk) => bot_dossier::get_space_customer_scope_changed_seq(&conn, &bot, sk).unwrap_or(0),
+            None => 0,
+        };
+
         let display_name = db::users::find_user_by_id(&conn, &auth_user.user_id)
             .ok()
             .flatten()
@@ -913,9 +1209,10 @@ async fn send_turn(
             &embed_row.customer_name,
             embed_row.thread_id.as_deref(),
             embed_row.channel.as_deref(),
+            customer_scope_changed_seq,
         );
 
-        (embed_row, agent_row, bot, full_prompt, context_hash)
+        (embed_row, agent_row, bot, display_name, full_prompt, context_hash)
     };
 
     let needs_start = embed_row.last_dossier_version < 0
@@ -927,9 +1224,40 @@ async fn send_turn(
     if needs_start {
         let kitik_config_dir = format!("{}/.kitik", embed_row.member_root);
         let jiashun_gaps_dir = format!("{}/gaps", embed_row.member_root);
+        let sandbox_token = auth::sign_sandbox_jwt(
+            &auth_user.user_id,
+            &SandboxAuthContext {
+                tenant_id: embed.tenant_id.clone(),
+                external_user_id: embed.external_user_id.clone(),
+                display_name: display_name.clone(),
+                owner_user_id: embed.owner_user_id.clone(),
+                bot_id: bot.id.clone(),
+                bot_handle: bot.handle.clone(),
+                space_id: bot.space_id.clone(),
+                session_id: embed_row.id.clone(),
+                customer_id: embed_row.customer_id.clone(),
+                customer_name: embed_row.customer_name.clone(),
+            },
+            &state.jwt_secret,
+        );
         let mut env_vars = HashMap::new();
         env_vars.insert("KITIK_CONFIG_DIR".to_string(), kitik_config_dir.clone());
         env_vars.insert("JIASHUN_GAPS_DIR".to_string(), jiashun_gaps_dir.clone());
+        env_vars.insert(
+            "JIASHUN_OUTPUTS_DIR".to_string(),
+            format!("{}/outputs", embed_row.member_root),
+        );
+        env_vars.insert("OFFDESK_SANDBOX_TOKEN".to_string(), sandbox_token);
+        env_vars.insert(
+            "OFFDESK_SANDBOX_CUSTOMER_ID".to_string(),
+            embed_row.customer_id.clone(),
+        );
+        if let Ok(public_url) = std::env::var("OFFDESK_PUBLIC_URL") {
+            let trimmed = public_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                env_vars.insert("OFFDESK_SANDBOX_API_URL".to_string(), trimmed.to_string());
+            }
+        }
         if let Some(first_ro) = readonly_dirs.first() {
             env_vars.insert("JIASHUN_SHARED_DIR".to_string(), first_ro.clone());
         }
@@ -997,6 +1325,8 @@ async fn send_turn(
             &context_hash,
         )
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        embed_sessions::record_embed_turn(&conn, &session_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
     }
 
     Ok(Json(EmbedTurnResponse {
@@ -1237,8 +1567,13 @@ async fn list_outputs(
             .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
         load_owned_embed_session(&conn, &session_id, &auth_user, embed)?
     };
-    let files =
-        list_outputs_best_effort(&state, &embed_row.machine_id, &embed_row.member_root).await;
+    let files = list_outputs_best_effort(
+        &state,
+        &embed_row.machine_id,
+        &embed_row.member_root,
+        &embed_row.customer_id,
+    )
+    .await;
     Ok(Json(EmbedOutputsListResponse { files }))
 }
 
@@ -1337,7 +1672,9 @@ async fn download_output(
         load_owned_embed_session(&conn, &session_id, &auth_user, embed)?
     };
     let clean_rel = validate_output_filename(&filename)?;
-    let full_path = format!("{}/outputs/{clean_rel}", embed_row.member_root);
+    let outputs_dir =
+        compute_customer_outputs_dir(&embed_row.member_root, &embed_row.customer_id);
+    let full_path = format!("{outputs_dir}/{clean_rel}");
     let bytes = read_binary_from_machine(&state, &embed_row.machine_id, &full_path).await?;
     let mime = detect_mime(&clean_rel);
     let basename = safe_disposition_basename(&clean_rel);
@@ -1437,6 +1774,834 @@ async fn kitik_auth_start(
     }
 }
 
+// ── Shared Embed + Sandbox Active Context Loader ──
+
+struct ActiveCustomerContext {
+    owner_user_id: String,
+    tenant_id: String,
+    external_user_id: String,
+    display_name: String,
+    session_id: String,
+    customer_id: String,
+    customer_name: String,
+    mother_bot: TerminalBotRow,
+}
+
+fn load_active_context_for_embed(
+    conn: &Connection,
+    auth_user: &AuthUser,
+    session_id: &str,
+) -> Result<ActiveCustomerContext, ApiErr> {
+    let embed = require_embed(auth_user)?;
+    let embed_row = load_owned_embed_session(conn, session_id, auth_user, embed)?;
+    if !embed_sessions::verify_active_customer_binding(
+        conn,
+        &auth_user.user_id,
+        &embed.tenant_id,
+        &embed_row.bot_id,
+        &embed_row.id,
+        &embed_row.customer_id,
+    )
+    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+    {
+        return Err(err_json(
+            StatusCode::FORBIDDEN,
+            "Customer session is no longer active or has been revoked",
+        ));
+    }
+    let mother_bot = load_mother_bot(conn, embed)?;
+    let display_name = db::users::find_user_by_id(conn, &auth_user.user_id)
+        .ok()
+        .flatten()
+        .map(|u| u.display_name)
+        .unwrap_or_else(|| embed.external_user_id.clone());
+    Ok(ActiveCustomerContext {
+        owner_user_id: embed.owner_user_id.clone(),
+        tenant_id: embed.tenant_id.clone(),
+        external_user_id: embed.external_user_id.clone(),
+        display_name,
+        session_id: embed_row.id,
+        customer_id: embed_row.customer_id,
+        customer_name: embed_row.customer_name,
+        mother_bot,
+    })
+}
+
+fn load_active_context_for_sandbox(
+    conn: &Connection,
+    auth_user: &AuthUser,
+) -> Result<ActiveCustomerContext, ApiErr> {
+    let sb = require_sandbox(auth_user)?;
+    if !embed_sessions::verify_active_customer_binding(
+        conn,
+        &auth_user.user_id,
+        &sb.tenant_id,
+        &sb.bot_id,
+        &sb.session_id,
+        &sb.customer_id,
+    )
+    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+    {
+        return Err(err_json(
+            StatusCode::FORBIDDEN,
+            "Sandbox session is no longer active or customer access has been revoked",
+        ));
+    }
+    let mother_bot = terminal_bots::get_bot(conn, &sb.owner_user_id, &sb.bot_id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .filter(|b| b.archived_at.is_none())
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Mother bot not found"))?;
+    Ok(ActiveCustomerContext {
+        owner_user_id: sb.owner_user_id.clone(),
+        tenant_id: sb.tenant_id.clone(),
+        external_user_id: sb.external_user_id.clone(),
+        display_name: sb.display_name.clone(),
+        session_id: sb.session_id.clone(),
+        customer_id: sb.customer_id.clone(),
+        customer_name: sb.customer_name.clone(),
+        mother_bot,
+    })
+}
+
+fn map_bot_err(e: terminal_bots::BotError) -> ApiErr {
+    use terminal_bots::BotError;
+    let status = match &e {
+        BotError::Invalid(_) => StatusCode::BAD_REQUEST,
+        BotError::Forbidden(_) => StatusCode::FORBIDDEN,
+        BotError::NotFound(_) => StatusCode::NOT_FOUND,
+        BotError::Conflict(_) => StatusCode::CONFLICT,
+        BotError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    err_json(status, e.to_string())
+}
+
+// ── Controlled Read-Only Cross-Bot Consultation (Embed + Sandbox) ──
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsultTargetsResponse {
+    targets: Vec<EmbedConsultTargetDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateConsultRequest {
+    target_handle: String,
+    question: String,
+    #[serde(default)]
+    customer_id: Option<String>,
+    #[serde(default)]
+    wait_timeout_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsultResponse {
+    consult: EmbedConsultationDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConsultListResponse {
+    consults: Vec<EmbedConsultationDto>,
+}
+
+fn build_consult_targets(
+    conn: &Connection,
+    ctx: &ActiveCustomerContext,
+) -> Result<ConsultTargetsResponse, ApiErr> {
+    let bots = allowed_consult_targets_for_space(
+        conn,
+        &ctx.owner_user_id,
+        &ctx.mother_bot.id,
+        ctx.mother_bot.space_id.as_deref(),
+    )?;
+    let targets = bots
+        .into_iter()
+        .map(|b| EmbedConsultTargetDto {
+            id: b.id,
+            handle: b.handle,
+            name: b.name,
+            role: b.role,
+            space_id: b.space_id,
+        })
+        .collect();
+    Ok(ConsultTargetsResponse { targets })
+}
+
+async fn execute_consult(
+    state: &AppState,
+    ctx: ActiveCustomerContext,
+    req: CreateConsultRequest,
+) -> Result<Json<ConsultResponse>, ApiErr> {
+    let question = req.question.trim().to_string();
+    if question.is_empty() {
+        return Err(err_json(StatusCode::BAD_REQUEST, "question is required"));
+    }
+    if let Some(cid) = req
+        .customer_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if cid != ctx.customer_id {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "customerId does not match the active session customer",
+            ));
+        }
+    }
+
+    let raw_target = req
+        .target_handle
+        .trim()
+        .trim_start_matches('@')
+        .to_ascii_lowercase();
+    if raw_target.is_empty() {
+        return Err(err_json(
+            StatusCode::BAD_REQUEST,
+            "targetHandle is required",
+        ));
+    }
+
+    // Defense in depth #1: Hard red-line denylist (e.g. @bot-3211) -> ALWAYS 403.
+    if is_handle_denylisted(&raw_target) {
+        return Err(err_json(
+            StatusCode::FORBIDDEN,
+            format!("Target @{raw_target} is hard-denylisted and cannot be consulted"),
+        ));
+    }
+
+    // Subscribe BEFORE inserting/kicking delivery so zero replies are missed.
+    let mut reply_rx = state.manager.subscribe_embed_consult_replies();
+
+    let (consult_id, target_bot_id) = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+        // Defense in depth #2: Target bot must exist, be non-archived, belong to owner, not self.
+        let target = terminal_bots::find_active_bot_by_handle(&conn, &ctx.owner_user_id, &raw_target)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .or_else(|| {
+                terminal_bots::get_bot(&conn, &ctx.owner_user_id, &raw_target)
+                    .ok()
+                    .flatten()
+                    .filter(|b| b.archived_at.is_none())
+            })
+            .ok_or_else(|| {
+                err_json(
+                    StatusCode::NOT_FOUND,
+                    format!("Target bot @{raw_target} not found"),
+                )
+            })?;
+
+        if is_handle_denylisted(&target.handle) {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                format!("Target @{} is hard-denylisted and cannot be consulted", target.handle),
+            ));
+        }
+        if target.id == ctx.mother_bot.id {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Mother bot cannot consult itself",
+            ));
+        }
+
+        // Defense in depth #3: Cross-Space consultation ALWAYS 403.
+        if target.space_id != ctx.mother_bot.space_id {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Cross-Space consultation is forbidden",
+            ));
+        }
+
+        // Defense in depth #4: Must be whitelisted for this Space.
+        let allowed = allowed_consult_targets_for_space(
+            &conn,
+            &ctx.owner_user_id,
+            &ctx.mother_bot.id,
+            ctx.mother_bot.space_id.as_deref(),
+        )?;
+        if !allowed.iter().any(|b| b.id == target.id) {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                format!("Target @{} is not whitelisted for read-only consultation", target.handle),
+            ));
+        }
+
+        let formatted_text = format!(
+            "[只读协查][customer_id={}][customer={}][salesperson={}] {}（仅只读核查并返回结论，严禁触发任何外发或写操作）",
+            ctx.customer_id,
+            ctx.customer_name,
+            ctx.display_name,
+            question
+        );
+
+        let sent = bot_messages::send_message(
+            &conn,
+            &ctx.owner_user_id,
+            &Actor::Bot(ctx.mother_bot.id.clone()),
+            &SendInput {
+                kind: "question",
+                to: Some(&target.id),
+                text: &formatted_text,
+                chat: None,
+                from_chat: Some(&ctx.mother_bot.terminal_id),
+                ..Default::default()
+            },
+        )
+        .map_err(map_bot_err)?;
+
+        let consult_id = uuid::Uuid::new_v4().to_string();
+        embed_sessions::insert_consultation(
+            &conn,
+            &NewEmbedConsultation {
+                id: &consult_id,
+                owner_user_id: &ctx.owner_user_id,
+                space_id: ctx.mother_bot.space_id.as_deref(),
+                session_id: &ctx.session_id,
+                tenant_id: &ctx.tenant_id,
+                external_user_id: &ctx.external_user_id,
+                display_name: &ctx.display_name,
+                customer_id: &ctx.customer_id,
+                customer_name: &ctx.customer_name,
+                mother_bot_id: &ctx.mother_bot.id,
+                target_bot_id: &target.id,
+                target_bot_handle: &target.handle,
+                question_message_id: &sent.id,
+                question_text: &question,
+            },
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+
+        (consult_id, target.id)
+    };
+
+    crate::routes::bot_messages::kick_delivery(state, &ctx.owner_user_id, &target_bot_id).await;
+
+    let wait_ms = req.wait_timeout_ms.unwrap_or(0).min(MAX_CONSULT_WAIT_MS);
+    if wait_ms > 0 {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            // Check DB first in case reply raced before await.
+            let already_replied = {
+                let conn = state.db.get().ok();
+                conn.and_then(|c| embed_sessions::find_consultation(&c, &consult_id).ok().flatten())
+                    .is_some_and(|row| row.status == "replied")
+            };
+            if already_replied {
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match tokio::time::timeout(deadline - now, reply_rx.recv()).await {
+                Ok(Ok(id)) if id == consult_id => break,
+                Ok(Ok(_)) => continue,
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                Err(_) => break,
+            }
+        }
+    }
+
+    let consult = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        embed_sessions::find_consultation(&conn, &consult_id)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+            .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Consultation not found"))?
+    };
+
+    Ok(Json(ConsultResponse {
+        consult: consult.into(),
+    }))
+}
+
+async fn embed_consult_targets(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+) -> Result<Json<ConsultTargetsResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    Ok(Json(build_consult_targets(&conn, &ctx)?))
+}
+
+async fn sandbox_consult_targets(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+) -> Result<Json<ConsultTargetsResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_sandbox(&conn, &auth_user)?;
+    Ok(Json(build_consult_targets(&conn, &ctx)?))
+}
+
+async fn embed_create_consult(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<CreateConsultRequest>,
+) -> Result<Json<ConsultResponse>, ApiErr> {
+    let ctx = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        load_active_context_for_embed(&conn, &auth_user, &session_id)?
+    };
+    execute_consult(&state, ctx, req).await
+}
+
+async fn sandbox_create_consult(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(req): Json<CreateConsultRequest>,
+) -> Result<Json<ConsultResponse>, ApiErr> {
+    let ctx = {
+        let conn = state
+            .db
+            .get()
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        load_active_context_for_sandbox(&conn, &auth_user)?
+    };
+    execute_consult(&state, ctx, req).await
+}
+
+async fn embed_list_consults(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+) -> Result<Json<ConsultListResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    let rows = embed_sessions::list_consultations_for_session(&conn, &ctx.session_id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    Ok(Json(ConsultListResponse {
+        consults: rows.into_iter().map(Into::into).collect(),
+    }))
+}
+
+async fn embed_get_consult(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((session_id, consult_id)): Path<(String, String)>,
+) -> Result<Json<ConsultResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    let row = embed_sessions::find_consultation(&conn, &consult_id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .filter(|r| r.session_id == ctx.session_id)
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Consultation not found"))?;
+    Ok(Json(ConsultResponse {
+        consult: row.into(),
+    }))
+}
+
+async fn sandbox_get_consult(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(consult_id): Path<String>,
+) -> Result<Json<ConsultResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_sandbox(&conn, &auth_user)?;
+    let row = embed_sessions::find_consultation(&conn, &consult_id)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
+        .filter(|r| r.session_id == ctx.session_id)
+        .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Consultation not found"))?;
+    Ok(Json(ConsultResponse {
+        consult: row.into(),
+    }))
+}
+
+// ── Embed Sandbox Memory v2 (`scope_key = customer:<id>`) ──
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct EmbedListMemoriesQuery {
+    topic: Option<String>,
+    #[serde(default = "default_true", alias = "includeGlobal")]
+    include_global: bool,
+    scope: Option<String>,
+    #[serde(alias = "scopeKey")]
+    scope_key: Option<String>,
+    #[serde(alias = "customer_id")]
+    #[serde(rename = "customerId")]
+    customer_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EmbedSearchMemoriesQuery {
+    #[serde(default)]
+    q: String,
+    limit: Option<usize>,
+    scope: Option<String>,
+    #[serde(alias = "scopeKey")]
+    scope_key: Option<String>,
+    #[serde(alias = "customer_id")]
+    #[serde(rename = "customerId")]
+    customer_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EmbedAddMemoryRequest {
+    topic: String,
+    text: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default, alias = "factKey")]
+    fact_key: Option<String>,
+    #[serde(default, alias = "validUntil")]
+    valid_until: Option<i64>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    global: bool,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default, alias = "scopeKey")]
+    scope_key: Option<String>,
+    #[serde(default, alias = "customer_id", rename = "customerId")]
+    customer_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbedMemoriesListResponse {
+    scope_key: String,
+    memories: Vec<MemoryRow>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbedMemorySingleResponse {
+    scope_key: String,
+    memory: MemoryRow,
+}
+
+fn verify_optional_customer_and_scope(
+    ctx: &ActiveCustomerContext,
+    customer_scope_key: &str,
+    req_customer_id: Option<&str>,
+    req_scope: Option<&str>,
+    req_scope_key: Option<&str>,
+    allow_mode_keywords: bool,
+) -> Result<(), ApiErr> {
+    if let Some(cid) = req_customer_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if cid != ctx.customer_id {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "customerId does not match the active customer scope",
+            ));
+        }
+    }
+    for raw in [req_scope, req_scope_key].into_iter().flatten() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if allow_mode_keywords
+            && matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "customer" | "global" | "all"
+            )
+        {
+            continue;
+        }
+        let norm = bot_dossier::normalize_scope_key(trimmed).map_err(map_bot_err)?;
+        if norm != customer_scope_key {
+            return Err(err_json(
+                StatusCode::FORBIDDEN,
+                "Requested scope does not match the active customer scope",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn do_list_embed_memories(
+    conn: &Connection,
+    ctx: &ActiveCustomerContext,
+    query: &EmbedListMemoriesQuery,
+) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
+    verify_optional_customer_and_scope(
+        ctx,
+        &scope_key,
+        query.customer_id.as_deref(),
+        query.scope.as_deref(),
+        query.scope_key.as_deref(),
+        true,
+    )?;
+    let include_global = match query
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("customer") => false,
+        Some("all") => true,
+        _ => query.include_global,
+    };
+    let same_space = ctx
+        .mother_bot
+        .space_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|sid| (ctx.owner_user_id.as_str(), sid));
+    let memories = bot_dossier::list_embed_customer_memories_with_space(
+        conn,
+        &ctx.mother_bot.id,
+        same_space,
+        &scope_key,
+        query.topic.as_deref(),
+        include_global,
+    )
+    .map_err(map_bot_err)?;
+    Ok(Json(EmbedMemoriesListResponse {
+        scope_key,
+        memories,
+    }))
+}
+
+fn do_search_embed_memories(
+    conn: &Connection,
+    ctx: &ActiveCustomerContext,
+    query: &EmbedSearchMemoriesQuery,
+) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
+    verify_optional_customer_and_scope(
+        ctx,
+        &scope_key,
+        query.customer_id.as_deref(),
+        query.scope.as_deref(),
+        query.scope_key.as_deref(),
+        true,
+    )?;
+    let mode = query
+        .scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("customer");
+    let same_space = ctx
+        .mother_bot
+        .space_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|sid| (ctx.owner_user_id.as_str(), sid));
+    let memories = bot_dossier::search_embed_customer_memories_with_space(
+        conn,
+        &ctx.mother_bot.id,
+        same_space,
+        &scope_key,
+        &query.q,
+        query.limit.unwrap_or(10),
+        mode,
+    )
+    .map_err(map_bot_err)?;
+    Ok(Json(EmbedMemoriesListResponse {
+        scope_key,
+        memories,
+    }))
+}
+
+fn do_add_embed_memory(
+    conn: &Connection,
+    ctx: &ActiveCustomerContext,
+    body: &EmbedAddMemoryRequest,
+) -> Result<(StatusCode, Json<EmbedMemorySingleResponse>), ApiErr> {
+    if body.global {
+        return Err(err_json(
+            StatusCode::FORBIDDEN,
+            "Cannot write global memories from an embed/sandbox session",
+        ));
+    }
+    let scope_key = bot_dossier::ensure_customer_scope(
+        conn,
+        &ctx.mother_bot.id,
+        &ctx.customer_id,
+        &ctx.customer_name,
+    )
+    .map_err(map_bot_err)?;
+    verify_optional_customer_and_scope(
+        ctx,
+        &scope_key,
+        body.customer_id.as_deref(),
+        body.scope.as_deref(),
+        body.scope_key.as_deref(),
+        false,
+    )?;
+    let memory = bot_dossier::add_embed_customer_memory(
+        conn,
+        &ctx.owner_user_id,
+        &ctx.mother_bot.id,
+        &scope_key,
+        &body.topic,
+        &body.text,
+        body.kind.as_deref(),
+        body.fact_key.as_deref(),
+        body.valid_until,
+        body.pinned.unwrap_or(false),
+        Some(&ctx.session_id),
+    )
+    .map_err(map_bot_err)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(EmbedMemorySingleResponse { scope_key, memory }),
+    ))
+}
+
+fn do_forget_embed_memory(
+    conn: &Connection,
+    ctx: &ActiveCustomerContext,
+    memory_id: &str,
+) -> Result<Json<EmbedMemorySingleResponse>, ApiErr> {
+    let scope_key = bot_dossier::derive_customer_scope_key(&ctx.customer_id).map_err(map_bot_err)?;
+    let memory = bot_dossier::forget_embed_customer_memory(
+        conn,
+        &ctx.mother_bot.id,
+        &scope_key,
+        memory_id,
+    )
+    .map_err(map_bot_err)?;
+    Ok(Json(EmbedMemorySingleResponse { scope_key, memory }))
+}
+
+async fn embed_list_memories(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Query(query): Query<EmbedListMemoriesQuery>,
+) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    do_list_embed_memories(&conn, &ctx, &query)
+}
+
+async fn sandbox_list_memories(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<EmbedListMemoriesQuery>,
+) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_sandbox(&conn, &auth_user)?;
+    do_list_embed_memories(&conn, &ctx, &query)
+}
+
+async fn embed_search_memories(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Query(query): Query<EmbedSearchMemoriesQuery>,
+) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    do_search_embed_memories(&conn, &ctx, &query)
+}
+
+async fn sandbox_search_memories(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<EmbedSearchMemoriesQuery>,
+) -> Result<Json<EmbedMemoriesListResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_sandbox(&conn, &auth_user)?;
+    do_search_embed_memories(&conn, &ctx, &query)
+}
+
+async fn embed_add_memory(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(session_id): Path<String>,
+    Json(body): Json<EmbedAddMemoryRequest>,
+) -> Result<(StatusCode, Json<EmbedMemorySingleResponse>), ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    do_add_embed_memory(&conn, &ctx, &body)
+}
+
+async fn sandbox_add_memory(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(body): Json<EmbedAddMemoryRequest>,
+) -> Result<(StatusCode, Json<EmbedMemorySingleResponse>), ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_sandbox(&conn, &auth_user)?;
+    do_add_embed_memory(&conn, &ctx, &body)
+}
+
+async fn embed_forget_memory(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path((session_id, memory_id)): Path<(String, String)>,
+) -> Result<Json<EmbedMemorySingleResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_embed(&conn, &auth_user, &session_id)?;
+    do_forget_embed_memory(&conn, &ctx, &memory_id)
+}
+
+async fn sandbox_forget_memory(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(memory_id): Path<String>,
+) -> Result<Json<EmbedMemorySingleResponse>, ApiErr> {
+    let conn = state
+        .db
+        .get()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+    let ctx = load_active_context_for_sandbox(&conn, &auth_user)?;
+    do_forget_embed_memory(&conn, &ctx, &memory_id)
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/embed/sessions/resolve", post(resolve_session))
@@ -1451,6 +2616,46 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/embed/sessions/{session_id}/outputs/{*filename}",
             get(download_output),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/consult/targets",
+            get(embed_consult_targets),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/consult",
+            post(embed_create_consult),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/consults",
+            get(embed_list_consults),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/consult/{consult_id}",
+            get(embed_get_consult),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/memories",
+            get(embed_list_memories).post(embed_add_memory),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/memories/search",
+            get(embed_search_memories),
+        )
+        .route(
+            "/api/embed/sessions/{session_id}/memories/{memory_id}/forget",
+            post(embed_forget_memory),
+        )
+        .route("/api/embed/sandbox/consult/targets", get(sandbox_consult_targets))
+        .route("/api/embed/sandbox/consult", post(sandbox_create_consult))
+        .route("/api/embed/sandbox/consult/{consult_id}", get(sandbox_get_consult))
+        .route(
+            "/api/embed/sandbox/memory",
+            get(sandbox_list_memories).post(sandbox_add_memory),
+        )
+        .route("/api/embed/sandbox/memory/search", get(sandbox_search_memories))
+        .route(
+            "/api/embed/sandbox/memory/{memory_id}/forget",
+            post(sandbox_forget_memory),
         )
         .route("/api/embed/kitik-auth/status", get(kitik_auth_status))
         .route("/api/embed/kitik-auth/start", post(kitik_auth_start))
@@ -2267,7 +3472,7 @@ mod tests {
                     request_id, path, ..
                 } => {
                     assert!(
-                        path.ends_with("/jiashun/mary/outputs/quote-sheet.png"),
+                        path.ends_with("/jiashun/mary/outputs/cust-img/quote-sheet.png"),
                         "unexpected path: {path}"
                     );
                     state_for_node
@@ -2638,5 +3843,763 @@ mod tests {
         assert_eq!(body["path"], "./uploads/sample.jpg");
         assert_eq!(body["filename"], "sample.jpg");
         assert_eq!(body["size"], 21);
+    }
+
+    #[tokio::test]
+    async fn sandbox_jwt_isolation_consult_redlines_and_closed_loop_reply() {
+        let (state, mother_bot_id) = make_state_with_bot();
+        let mut cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        // Put mother bot in sp-js, add same-Space @bot-81b4 (whitelisted by default),
+        // same-Space @bot-3211 (hard denylisted), same-Space @bot-9999 (unlisted),
+        // and cross-Space @bot-other in sp-web.
+        let (finance_bot_id, _denylisted_id, _unlisted_id, _other_space_id) = {
+            let conn = state.db.get().unwrap();
+            db::spaces::create_space(&conn, "sp-js", "owner-1", "嘉顺服装", None, None, None, 0)
+                .unwrap();
+            db::spaces::create_space(&conn, "sp-web", "owner-1", "建站运营", None, None, None, 1)
+                .unwrap();
+            terminal_bots::update_bot(
+                &conn,
+                "owner-1",
+                &mother_bot_id,
+                &terminal_bots::BotPatch {
+                    space_id: Some(Some("sp-js")),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for tid in ["term-81b4", "term-3211", "term-9999", "term-other"] {
+                db::terminal_sessions::insert(&conn, tid, "machine-1", tid, "/work", 80, 24)
+                    .unwrap();
+            }
+            let b81 = terminal_bots::adopt_terminal(
+                &conn,
+                "owner-1",
+                &AdoptRequest {
+                    terminal_id: "term-81b4",
+                    name: "嘉顺对账助手",
+                    role: Some("Finance Read-Only"),
+                    handle: Some("bot-81b4"),
+                    space_id: Some("sp-js"),
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let b32 = terminal_bots::adopt_terminal(
+                &conn,
+                "owner-1",
+                &AdoptRequest {
+                    terminal_id: "term-3211",
+                    name: "嘉顺企微外发",
+                    role: Some("Outbound Auto-Reply"),
+                    handle: Some("bot-3211"),
+                    space_id: Some("sp-js"),
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let b99 = terminal_bots::adopt_terminal(
+                &conn,
+                "owner-1",
+                &AdoptRequest {
+                    terminal_id: "term-9999",
+                    name: "未授权助手",
+                    role: Some("Internal"),
+                    handle: Some("bot-9999"),
+                    space_id: Some("sp-js"),
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let bother = terminal_bots::adopt_terminal(
+                &conn,
+                "owner-1",
+                &AdoptRequest {
+                    terminal_id: "term-other",
+                    name: "建站助手",
+                    role: Some("Web Ops"),
+                    handle: Some("bot-web"),
+                    space_id: Some("sp-web"),
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            (b81.id, b32.id, b99.id, bother.id)
+        };
+
+        let mary = mint_and_redeem(
+            &state,
+            &api_token,
+            "prod-jiashun",
+            "mary",
+            "Mary",
+            "bot-6867",
+        )
+        .await;
+        let mary_jwt = mary["token"].as_str().unwrap().to_string();
+
+        let (st, resolved) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(&mary_jwt),
+            Some(json!({ "customerId": "cust-fin-1", "customerName": "Nordic Wear" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sid = resolved["sessionId"].as_str().unwrap().to_string();
+        while cmd_rx.try_recv().is_ok() {}
+
+        // Turn 1 mints OFFDESK_SANDBOX_TOKEN (never a host token) and increments turn_count.
+        let (st_turn, _) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{sid}/turns"),
+            Some(&mary_jwt),
+            Some(json!({ "text": "Check wire payment" })),
+        )
+        .await;
+        assert_eq!(st_turn, StatusCode::OK);
+
+        let sandbox_jwt = match cmd_rx.recv().await.expect("AgentSessionStart") {
+            HubToMachine::AgentSessionStart { env_vars, .. } => {
+                assert_eq!(
+                    env_vars.get("OFFDESK_SANDBOX_CUSTOMER_ID").map(String::as_str),
+                    Some("cust-fin-1")
+                );
+                assert!(!env_vars.contains_key("OFFDESK_TOKEN"));
+                env_vars
+                    .get("OFFDESK_SANDBOX_TOKEN")
+                    .expect("OFFDESK_SANDBOX_TOKEN must be injected")
+                    .clone()
+            }
+            other => panic!("expected AgentSessionStart, got {other:?}"),
+        };
+        let _ = cmd_rx.recv().await; // AgentSessionPrompt
+
+        // Verify turn_count incremented in DB.
+        {
+            let conn = state.db.get().unwrap();
+            let row = embed_sessions::find_session_by_id(&conn, &sid).unwrap().unwrap();
+            assert_eq!(row.turn_count, 1);
+            assert!(row.last_turn_at.is_some());
+        }
+
+        // Sandbox JWT auth isolation: blocked on ALL non-/api/embed/sandbox/* endpoints!
+        assert!(auth::verify_bearer_token(&sandbox_jwt, &state.db, &state.jwt_secret).is_err());
+        assert!(auth::verify_jwt(&sandbox_jwt, &state.jwt_secret).is_err());
+        assert!(auth::verify_embed_jwt(&sandbox_jwt, &state.jwt_secret).is_err());
+        for forbidden in [
+            "/api/auth/me",
+            "/api/machines",
+            "/api/terminal-bots",
+            "/api/embed-ops/overview",
+            &format!("/api/embed/sessions/{sid}/events"),
+        ] {
+            let (s, b) = call_json(&state, Method::GET, forbidden, Some(&sandbox_jwt), None).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "sandbox jwt must get 403 on {forbidden}: {b}");
+        }
+
+        // Embed JWT cannot access /api/embed/sandbox/* or /api/embed-ops/*
+        for forbidden in ["/api/embed/sandbox/consult/targets", "/api/embed-ops/overview"] {
+            let (s, _) = call_json(&state, Method::GET, forbidden, Some(&mary_jwt), None).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "embed jwt must get 403 on {forbidden}");
+        }
+
+        // Consult targets: ONLY @bot-81b4 (same Space, whitelisted, not denylisted).
+        let (st, targets_body) = call_json(
+            &state,
+            Method::GET,
+            "/api/embed/sandbox/consult/targets",
+            Some(&sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{targets_body}");
+        let targets = targets_body["targets"].as_array().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["handle"], "bot-81b4");
+
+        // Hard red-line enforcement: @bot-3211, cross-Space @bot-web, unlisted @bot-9999,
+        // self @bot-6867, and mismatched customerId ALL return 403!
+        for (handle, cid, label) in [
+            ("@bot-3211", "cust-fin-1", "hard denylist"),
+            ("@bot-web", "cust-fin-1", "cross-Space"),
+            ("@bot-9999", "cust-fin-1", "non-whitelisted"),
+            ("@bot-6867", "cust-fin-1", "self consult"),
+            ("@bot-81b4", "cust-other", "customer mismatch"),
+        ] {
+            let (s, b) = call_json(
+                &state,
+                Method::POST,
+                "/api/embed/sandbox/consult",
+                Some(&sandbox_jwt),
+                Some(json!({
+                    "targetHandle": handle,
+                    "question": "Check status",
+                    "customerId": cid,
+                })),
+            )
+            .await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{label} should be 403, got {s}: {b}");
+        }
+
+        // Closed loop: Sandbox posts consult with waitTimeoutMs=5000 while @bot-81b4 replies via /api/bot-messages!
+        let state_bg = state.clone();
+        let reply_task = tokio::spawn(async move {
+            // Wait briefly for question message to land in DB.
+            let mut q_short = None;
+            for _ in 0..50 {
+                {
+                    let conn = state_bg.db.get().unwrap();
+                    let msgs = bot_messages::list_messages(
+                        &conn,
+                        "owner-1",
+                        &bot_messages::MessageFilter {
+                            involving_bot: Some(&finance_bot_id),
+                            kind: Some("question"),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    if let Some(m) = msgs.first() {
+                        assert!(m.text.contains("[只读协查][customer_id=cust-fin-1]"));
+                        assert!(m.chat.is_none(), "consult question uses main chat");
+                        q_short = Some(m.short_id.clone());
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let short_id = q_short.expect("question message must exist");
+            let owner_jwt = auth::sign_jwt("owner-1", &state_bg.jwt_secret);
+            let app = crate::routes::router().with_state(state_bg.clone());
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/api/bot-messages")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_jwt}"))
+                .header(terminal_bots::TERMINAL_ID_HEADER, "term-81b4")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "kind": "reply",
+                        "reply_to": short_id,
+                        "text": "已核对：客户 Nordic Wear 尾款 $12,400 已于今日 10:30 入账。"
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::CREATED);
+            let body: Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                body["delivery_status"], "delivered",
+                "embed consult reply must be marked delivered so it does not spam mother bot main terminal"
+            );
+        });
+
+        let (st_c, consult_body) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/consult",
+            Some(&sandbox_jwt),
+            Some(json!({
+                "targetHandle": "@bot-81b4",
+                "question": "请查 Nordic Wear 尾款是否入账",
+                "customerId": "cust-fin-1",
+                "waitTimeoutMs": 5000
+            })),
+        )
+        .await;
+        reply_task.await.unwrap();
+        assert_eq!(st_c, StatusCode::OK, "consult failed: {consult_body}");
+        assert_eq!(consult_body["consult"]["status"], "replied");
+        assert_eq!(
+            consult_body["consult"]["replyText"],
+            "已核对：客户 Nordic Wear 尾款 $12,400 已于今日 10:30 入账。"
+        );
+        let consult_id = consult_body["consult"]["id"].as_str().unwrap().to_string();
+
+        // Both sandbox and embed routes can inspect the consultation.
+        let (st_get, got) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sandbox/consult/{consult_id}"),
+            Some(&sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_get, StatusCode::OK);
+        assert_eq!(got["consult"]["status"], "replied");
+
+        let (st_list, listed) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid}/consults"),
+            Some(&mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_list, StatusCode::OK);
+        assert_eq!(listed["consults"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn embed_memory_v2_customer_isolation_reassignment_inheritance_and_revocation_guardrail() {
+        let (state, bot_id) = make_state_with_bot();
+        let mut cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        // Save a global memory on mother bot to verify forget protection & global vs customer separation.
+        let global_mem_id = {
+            let conn = state.db.get().unwrap();
+            bot_dossier::add_memory(
+                &conn,
+                "owner-1",
+                &Actor::Owner,
+                &bot_id,
+                "shipping",
+                "Standard air freight takes 5 days.",
+            )
+            .unwrap()
+            .id
+        };
+
+        let mary = mint_and_redeem(&state, &api_token, "prod-jiashun", "mary", "Mary", "bot-6867").await;
+        let mia = mint_and_redeem(&state, &api_token, "prod-jiashun", "mia", "Mia", "bot-6867").await;
+        let mary_jwt = mary["token"].as_str().unwrap().to_string();
+        let mia_jwt = mia["token"].as_str().unwrap().to_string();
+
+        // Mary resolves Customer X (`cust-x`) and starts a turn to get her Sandbox JWT.
+        let (s, mary_x) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(&mary_jwt),
+            Some(json!({ "customerId": "cust-x", "customerName": "Alpha Apparel" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let mary_x_sid = mary_x["sessionId"].as_str().unwrap().to_string();
+        while cmd_rx.try_recv().is_ok() {}
+
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{mary_x_sid}/turns"),
+            Some(&mary_jwt),
+            Some(json!({ "text": "Record Alpha's quote terms" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let mary_x_sandbox_jwt = match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart { env_vars, .. } => {
+                env_vars.get("OFFDESK_SANDBOX_TOKEN").unwrap().clone()
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        };
+        let _ = cmd_rx.recv().await;
+        // Mark Mary's session idle so subsequent turn checks delta injection.
+        state
+            .manager
+            .handle_machine_message(
+                "machine-1",
+                MachineToHub::AgentSessionUpdate {
+                    session_id: mary_x_sid.clone(),
+                    status: Some(AgentSessionStatus::Idle),
+                    title: None,
+                    acp_session_id: Some("acp-mary-x".to_string()),
+                    available_models: None,
+                    current_model_id: None,
+                },
+            )
+            .await;
+
+        let global_ver_before = {
+            let conn = state.db.get().unwrap();
+            terminal_bots::get_bot(&conn, "owner-1", &bot_id).unwrap().unwrap().dossier_version
+        };
+
+        // 1. Reject global: true and mismatched scope/customerId with 403!
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/memory",
+            Some(&mary_x_sandbox_jwt),
+            Some(json!({ "topic": "hack", "text": "global write", "global": true })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/memory",
+            Some(&mary_x_sandbox_jwt),
+            Some(json!({ "topic": "hack", "text": "cross customer", "scope_key": "customer:cust-y" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/memory",
+            Some(&mary_x_sandbox_jwt),
+            Some(json!({ "topic": "hack", "text": "cross customer", "customerId": "cust-y" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // 2. Mary writes customer:cust-x memory with CJK + exact SKU AB-123.
+        let (s, added) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sandbox/memory",
+            Some(&mary_x_sandbox_jwt),
+            Some(json!({
+                "topic": "报价约定",
+                "text": "Alpha 客户要求 SKU AB-123 含税出厂价 12.5 USD，净重克重必须 320gsm",
+                "kind": "decision",
+                "pinned": true
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{added}");
+        assert_eq!(added["scopeKey"], "customer:cust-x");
+        assert_eq!(added["memory"]["scope_key"], "customer:cust-x");
+        assert_eq!(added["memory"]["source"], "embed");
+        let cust_x_mem_id = added["memory"]["id"].as_str().unwrap().to_string();
+
+        // Mother bot's global dossier_version MUST NOT have bumped!
+        let global_ver_after = {
+            let conn = state.db.get().unwrap();
+            terminal_bots::get_bot(&conn, "owner-1", &bot_id).unwrap().unwrap().dossier_version
+        };
+        assert_eq!(global_ver_before, global_ver_after);
+
+        // Next turn for Mary on cust-x MUST detect customer_scope_changed_seq delta & inject the memory!
+        let (s, turn2) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{mary_x_sid}/turns"),
+            Some(&mary_jwt),
+            Some(json!({ "text": "Confirm AB-123 terms" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(turn2["injectedDelta"], true);
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionPrompt {
+                system_prompt_delta: Some(delta),
+                ..
+            } => {
+                assert!(delta.contains("## Current Customer Long-Term Memory (customer:cust-x)"));
+                assert!(delta.contains("SKU AB-123"));
+            }
+            other => panic!("expected prompt with customer memory delta, got {other:?}"),
+        }
+
+        // Cannot forget global memory from sandbox!
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sandbox/memory/{global_mem_id}/forget"),
+            Some(&mary_x_sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // 3. ADDENDUM #5 (a): Customer X reassigned to Mia -> Mia inherits customer:cust-x memory
+        //    in system prompt & FTS5 search, while Mary's chat messages stay 100% isolated!
+        let (s, mia_x) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(&mia_jwt),
+            Some(json!({ "customerId": "cust-x", "customerName": "Alpha Apparel" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let mia_x_sid = mia_x["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(mia_x_sid, mary_x_sid);
+
+        // Mia can read & CJK/SKU FTS5-search Mary's saved customer:cust-x fact!
+        let (s, mia_search) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{mia_x_sid}/memories/search?q=AB-123&scope=customer"),
+            Some(&mia_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{mia_search}");
+        let hits = mia_search["memories"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], cust_x_mem_id);
+
+        let (s, mia_cjk_search) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{mia_x_sid}/memories/search?q=%E5%90%AB%E7%A8%8E&scope=customer"),
+            Some(&mia_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{mia_cjk_search}");
+        assert_eq!(mia_cjk_search["memories"].as_array().unwrap().len(), 1);
+
+        // Mia CANNOT access Mary's session events (404).
+        let (s, _) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{mary_x_sid}/events"),
+            Some(&mia_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        // Mia's system prompt includes customer:cust-x fact!
+        while cmd_rx.try_recv().is_ok() {}
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{mia_x_sid}/turns"),
+            Some(&mia_jwt),
+            Some(json!({ "text": "Hello Alpha" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart {
+                cwd,
+                system_prompt_extra: Some(prompt),
+                ..
+            } => {
+                assert!(cwd.ends_with("/jiashun/mia"));
+                assert!(prompt.contains("SKU AB-123"));
+            }
+            other => panic!("expected Mia AgentSessionStart with inherited customer memory, got {other:?}"),
+        }
+        let _ = cmd_rx.recv().await;
+
+        // 4. ADDENDUM #5 (b): Mary switches to Customer Y (`cust-y`) ->
+        //    - Customer Y prompt/search MUST NOT leak customer:cust-x!
+        //    - Mary's stale session & stale Sandbox JWT for cust-x IMMEDIATELY get 403!
+        let (s, mary_y) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(&mary_jwt),
+            Some(json!({ "customerId": "cust-y", "customerName": "Beta Brands" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let mary_y_sid = mary_y["sessionId"].as_str().unwrap().to_string();
+
+        // Zero cross-customer leak on cust-y search & list:
+        let (s, y_search) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{mary_y_sid}/memories/search?q=AB-123&scope=all"),
+            Some(&mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(y_search["memories"].as_array().unwrap().is_empty());
+
+        // Mary's stale sandbox JWT for cust-x gets 403 on read, search, write, forget, and consult!
+        for (method, uri, body) in [
+            (Method::GET, "/api/embed/sandbox/memory", None),
+            (Method::GET, "/api/embed/sandbox/memory/search?q=AB-123", None),
+            (Method::POST, "/api/embed/sandbox/memory", Some(json!({ "topic": "x", "text": "stale write" }))),
+            (Method::POST, &format!("/api/embed/sandbox/memory/{cust_x_mem_id}/forget"), None),
+            (Method::GET, "/api/embed/sandbox/consult/targets", None),
+        ] {
+            let (st, _) = call_json(&state, method, uri, Some(&mary_x_sandbox_jwt), body).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "stale sandbox token must get 403 on {uri}");
+        }
+        // Mary's stale embed session for cust-x also gets 403!
+        let (st, _) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{mary_x_sid}/memories"),
+            Some(&mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 5. Revocation via POST /api/auth/sso/revoke-customer archives Mary's cust-y session
+        //    and blocks both stale session access AND re-resolving cust-y!
+        let (s, rev) = call_json(
+            &state,
+            Method::POST,
+            "/api/auth/sso/revoke-customer",
+            Some(&api_token),
+            Some(json!({
+                "tenantId": "prod-jiashun",
+                "externalUserId": "mary",
+                "customerId": "cust-y"
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{rev}");
+        assert_eq!(rev["ok"], true);
+        assert_eq!(rev["archivedSessions"], 1);
+
+        let (s, _) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{mary_y_sid}/memories"),
+            Some(&mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(&mary_jwt),
+            Some(json!({ "customerId": "cust-y" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // Mia can forget customer:cust-x memory cleanly.
+        let (s, forgotten) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{mia_x_sid}/memories/{cust_x_mem_id}/forget"),
+            Some(&mia_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{forgotten}");
+        assert!(forgotten["memory"]["forgotten_at"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn outputs_are_isolated_per_customer_for_same_salesperson() {
+        let (state, _bot_id) = make_state_with_bot();
+        let mut cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        let mary = mint_and_redeem(
+            &state,
+            &api_token,
+            "prod-jiashun",
+            "mary",
+            "Mary",
+            "bot-6867",
+        )
+        .await;
+        let mary_jwt = mary["token"].as_str().unwrap();
+
+        let (st_a, res_a) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-alpha" })),
+        )
+        .await;
+        assert_eq!(st_a, StatusCode::OK);
+        let sid_a = res_a["sessionId"].as_str().unwrap().to_string();
+
+        let (st_b, res_b) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-beta" })),
+        )
+        .await;
+        assert_eq!(st_b, StatusCode::OK);
+        let sid_b = res_b["sessionId"].as_str().unwrap().to_string();
+
+        while cmd_rx.try_recv().is_ok() {}
+
+        // Listing outputs for Customer A and Customer B hits distinct customer subdirectories.
+        let state_for_node = state.clone();
+        let node_task = tokio::spawn(async move {
+            let mut seen_paths = Vec::new();
+            for _ in 0..2 {
+                let cmd = cmd_rx.recv().await.expect("FsListDir command");
+                match cmd {
+                    HubToMachine::FsListDir {
+                        request_id, path, ..
+                    } => {
+                        let entries = if path.ends_with("/jiashun/mary/outputs/cust-alpha") {
+                            vec![offdesk_protocol::DirEntry {
+                                name: "alpha-quote.png".to_string(),
+                                path: format!("{path}/alpha-quote.png"),
+                                is_dir: false,
+                                size: Some(128),
+                                modified_ms: Some(1000),
+                                git_status: None,
+                            }]
+                        } else if path.ends_with("/jiashun/mary/outputs/cust-beta") {
+                            vec![offdesk_protocol::DirEntry {
+                                name: "beta-board.png".to_string(),
+                                path: format!("{path}/beta-board.png"),
+                                is_dir: false,
+                                size: Some(256),
+                                modified_ms: Some(2000),
+                                git_status: None,
+                            }]
+                        } else {
+                            panic!("unexpected outputs list path: {path}");
+                        };
+                        seen_paths.push(path);
+                        state_for_node
+                            .manager
+                            .handle_machine_message(
+                                "machine-1",
+                                MachineToHub::FsListResult {
+                                    request_id,
+                                    entries,
+                                },
+                            )
+                            .await;
+                    }
+                    other => panic!("expected FsList, got {other:?}"),
+                }
+            }
+            seen_paths
+        });
+
+        let (st_la, list_a) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid_a}/outputs"),
+            Some(mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_la, StatusCode::OK);
+        let (st_lb, list_b) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid_b}/outputs"),
+            Some(mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st_lb, StatusCode::OK);
+
+        let seen = node_task.await.unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(list_a["files"].as_array().unwrap().len(), 1);
+        assert_eq!(list_a["files"][0]["name"], "alpha-quote.png");
+        assert_eq!(list_b["files"].as_array().unwrap().len(), 1);
+        assert_eq!(list_b["files"][0]["name"], "beta-board.png");
     }
 }

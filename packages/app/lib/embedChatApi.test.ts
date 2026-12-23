@@ -1,15 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EmbedApiError,
+  addEmbedMemory,
   clearEmbedToken,
+  createEmbedConsult,
   createSseParser,
   fetchEmbedOutputBlob,
   fileToBase64,
+  forgetEmbedMemory,
+  getEmbedConsult,
   getEmbedToken,
+  listEmbedConsultTargets,
+  listEmbedConsults,
+  listEmbedMemories,
   onEmbedAuthExpired,
   redeemEmbedSsoCode,
   resetEmbedAuthStateForTests,
   resolveEmbedSession,
+  searchEmbedMemories,
   setEmbedToken,
   subscribeEmbedEvents,
   triggerBlobDownload,
@@ -363,5 +371,186 @@ describe("embedTranscript reducers & fenced code splitter", () => {
       { kind: "prose", content: "Outro" },
       { kind: "code", lang: "bash", code: "echo hi", closed: false },
     ]);
+  });
+});
+
+describe("embedChatApi consult & customer Memory v2 endpoints", () => {
+  beforeEach(() => {
+    resetEmbedAuthStateForTests();
+    setEmbedToken("jwt-embed-v2");
+  });
+
+  afterEach(() => {
+    resetEmbedAuthStateForTests();
+    vi.restoreAllMocks();
+  });
+
+  it("calls consult targets, create, list, and detail endpoints with Bearer auth", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            targets: [
+              {
+                id: "bot-81b4",
+                handle: "bot-81b4",
+                name: "订单跟进助手",
+                role: "只读核查",
+                spaceId: "sp-sales",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            consult: {
+              id: "c1",
+              sessionId: "sess/1",
+              customerId: "cust_1",
+              customerName: "Alex",
+              targetBotId: "bot-81b4",
+              targetBotHandle: "bot-81b4",
+              questionText: "货期确认？",
+              replyText: "预计下周三出货",
+              status: "replied",
+              createdAt: 1000,
+              repliedAt: 1200,
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ consults: [] }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            consult: {
+              id: "c1",
+              sessionId: "sess/1",
+              customerId: "cust_1",
+              customerName: "Alex",
+              targetBotId: "bot-81b4",
+              targetBotHandle: "bot-81b4",
+              questionText: "货期确认？",
+              replyText: "预计下周三出货",
+              status: "replied",
+              createdAt: 1000,
+              repliedAt: 1200,
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const targets = await listEmbedConsultTargets("sess/1");
+    expect(targets.targets).toHaveLength(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/embed/sessions/sess%2F1/consult/targets",
+    );
+
+    const created = await createEmbedConsult("sess/1", {
+      targetHandle: "bot-81b4",
+      question: "货期确认？",
+      customerId: "cust_1",
+      waitTimeoutMs: 15000,
+    });
+    expect(created.consult.replyText).toBe("预计下周三出货");
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/embed/sessions/sess%2F1/consult",
+    );
+
+    await listEmbedConsults("sess/1");
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "/api/embed/sessions/sess%2F1/consults",
+    );
+
+    await getEmbedConsult("sess/1", "c1");
+    expect(fetchMock.mock.calls[3][0]).toBe(
+      "/api/embed/sessions/sess%2F1/consult/c1",
+    );
+  });
+
+  it("calls customer-scoped Memory v2 list, search, add, and forget endpoints", async () => {
+    const sampleMem = {
+      id: "m1",
+      bot_id: "bot-mother",
+      topic: "报价",
+      text: "SKU-88 报 $3.90 EXW",
+      created_at: 1000,
+      updated_at: 1000,
+      forgotten_at: null,
+      scope_key: "customer:cust_1",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memories: [sampleMem] }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memories: [sampleMem] }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ scopeKey: "customer:cust_1", memory: sampleMem }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            scopeKey: "customer:cust_1",
+            memory: { ...sampleMem, forgotten_at: 2000 },
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const listed = await listEmbedMemories("sess_1", {
+      topic: "报价",
+      includeGlobal: true,
+    });
+    expect(listed.scopeKey).toBe("customer:cust_1");
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/embed/sessions/sess_1/memories?topic=%E6%8A%A5%E4%BB%B7&include_global=1",
+    );
+
+    const found = await searchEmbedMemories("sess_1", "SKU-88", {
+      limit: 10,
+      scope: "customer",
+    });
+    expect(found.memories).toHaveLength(1);
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "/api/embed/sessions/sess_1/memories/search?q=SKU-88&limit=10&scope=customer",
+    );
+
+    const added = await addEmbedMemory("sess_1", {
+      topic: " 报价 ",
+      text: " SKU-88 报 $3.90 EXW ",
+      pinned: true,
+    });
+    expect(added.memory.id).toBe("m1");
+    expect(fetchMock.mock.calls[2][0]).toBe(
+      "/api/embed/sessions/sess_1/memories",
+    );
+
+    const forgotten = await forgetEmbedMemory("sess_1", "m1");
+    expect(forgotten.memory.forgotten_at).toBe(2000);
+    expect(fetchMock.mock.calls[3][0]).toBe(
+      "/api/embed/sessions/sess_1/memories/m1/forget",
+    );
   });
 });

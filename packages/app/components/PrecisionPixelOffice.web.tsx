@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   Briefcase,
   Building2,
   ChevronRight,
@@ -54,6 +55,7 @@ import {
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import type { AgentWorkspaceTab } from "./PrecisionAgentWorkspace.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { PrecisionTeamOpsDashboard } from "./PrecisionTeamOpsDashboard.web";
 
 export const PIXEL_OFFICE_ALL_SPACE_ID = "__all__";
 export const PIXEL_OFFICE_UNASSIGNED_SPACE_ID = "__unassigned__";
@@ -398,6 +400,7 @@ export function PrecisionPixelOffice({
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] =
     useState<AgentRosterStatusFilter>("all");
+  const [viewMode, setViewMode] = useState<"agents" | "ops">("agents");
   const [internalSelectedAgentId, setInternalSelectedAgentId] = useState<
     string | null
   >(null);
@@ -664,15 +667,165 @@ export function PrecisionPixelOffice({
     }
   };
 
+  const opsSpaceId = activeSpaceObj
+    ? (activeSpaceObj.localSpaceId ?? activeSpaceObj.id)
+    : null;
+  const opsSpaceName = activeSpaceObj ? activeSpaceObj.name : resolvedOrgName;
+
+  const renderSpaceStrip = () => (
+    <div
+      aria-label={isZh ? "空间筛选" : "Spaces"}
+      className="scrollbar-hidden flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-2.5"
+    >
+      <ActionChip
+        active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
+        onClick={() => setActiveSpace(PIXEL_OFFICE_ALL_SPACE_ID)}
+        data-testid="pixel-office-space-all"
+        className={cn(
+          "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
+          activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID
+            ? "font-semibold"
+            : "border-transparent bg-transparent",
+        )}
+      >
+        <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-foreground text-[9.5px] font-bold text-background">
+          {(resolvedOrgName[0] ?? "O").toUpperCase()}
+        </span>
+        <span className="max-w-[92px] truncate leading-none">
+          {resolvedOrgName}
+        </span>
+        <span className="font-mono text-[11px] leading-none text-foreground-muted">
+          {agents.length}
+        </span>
+      </ActionChip>
+
+      {resolvedSpaces.map((space) => {
+        const count = filterAgentsByUnifiedScope(
+          agents,
+          space.id,
+          resolvedSpaces,
+        ).length;
+        const isSel = activeSpaceId === space.id;
+        return (
+          <ActionChip
+            key={space.id}
+            active={isSel}
+            onClick={() => setActiveSpace(space.id)}
+            data-testid={`pixel-office-space-${space.id}`}
+            className={cn(
+              "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
+              isSel ? "font-semibold" : "border-transparent bg-transparent",
+            )}
+          >
+            <span
+              className="size-2 shrink-0 rounded-full"
+              style={{ backgroundColor: space.color || "#2563eb" }}
+            />
+            <span className="max-w-[88px] truncate leading-none">
+              {space.name}
+            </span>
+            {space.kind === "cloud" ? (
+              <Cloud size={10.5} className="shrink-0 text-brand" />
+            ) : null}
+            <span className="font-mono text-[11px] leading-none text-foreground-muted">
+              {count}
+            </span>
+          </ActionChip>
+        );
+      })}
+
+      {hasUnassigned ? (
+        <ActionChip
+          active={activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID}
+          onClick={() => setActiveSpace(PIXEL_OFFICE_UNASSIGNED_SPACE_ID)}
+          data-testid="pixel-office-space-unassigned"
+          className={cn(
+            "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
+            activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID
+              ? "font-semibold"
+              : "border-transparent bg-transparent",
+          )}
+        >
+          <span className="leading-none">{isZh ? "未分组" : "Unassigned"}</span>
+          <span className="font-mono text-[11px] leading-none text-foreground-muted">
+            {agents.filter((a) => !a.spaceId).length}
+          </span>
+        </ActionChip>
+      ) : null}
+
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
+        <ActionChip
+          active={viewMode === "ops"}
+          tone={viewMode === "ops" ? "brand" : "default"}
+          onClick={() =>
+            setViewMode((prev) => (prev === "ops" ? "agents" : "ops"))
+          }
+          data-testid="pixel-office-ops-toggle"
+          title={isZh ? "打开团队运营看板" : "Open Team Ops Dashboard"}
+          className="h-7 shrink-0 items-center rounded-lg px-2 text-[11.5px] leading-none"
+        >
+          <Activity size={12} strokeWidth={1.9} />
+          <span>{isZh ? "运营看板" : "Ops"}</span>
+        </ActionChip>
+        {onRenameOrg ? (
+          <IconButton
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => {
+              setOrgNameDraft(resolvedOrgName);
+              setRenameOrgOpen(true);
+            }}
+            aria-label={isZh ? "自定义总部名称" : "Rename Org"}
+            title={isZh ? "自定义总部名称" : "Rename Org"}
+            data-testid="pixel-office-rename-org"
+          >
+            <Pencil size={12} strokeWidth={1.85} />
+          </IconButton>
+        ) : null}
+        {onCreateSpace ? (
+          <IconButton
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => {
+              setSpaceError(null);
+              setNewSpaceOpen(true);
+            }}
+            aria-label={isZh ? "新建空间" : "New Space"}
+            title={isZh ? "新建空间" : "New Space"}
+            data-testid="pixel-office-new-space"
+          >
+            <Building2 size={13} strokeWidth={1.85} />
+          </IconButton>
+        ) : null}
+      </div>
+    </div>
+  );
+
   return (
     <section
       data-testid="precision-pixel-office"
       aria-label={isZh ? "智能体团队" : "AI Team"}
       className={cn(
         "@container relative flex h-full min-h-0 w-full overflow-hidden bg-background-secondary text-foreground",
+        viewMode === "ops" && "flex-col",
         className,
       )}
     >
+      {viewMode === "ops" ? (
+        <>
+          {renderSpaceStrip()}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <PrecisionTeamOpsDashboard
+              spaceId={opsSpaceId}
+              spaceName={opsSpaceName}
+              bots={spaceScopedAgents}
+              isZh={isZh}
+              onBack={() => setViewMode("agents")}
+            />
+          </div>
+        </>
+      ) : (
+      <>
       {/* ── Left Master Column: Space Strip + Search + Live AI Employee Roster ── */}
       <div
         data-testid="agents-workbench-roster"
@@ -684,123 +837,7 @@ export function PrecisionPixelOffice({
         )}
       >
         {/* Single crisp h-12 Space switcher strip (matches Tasks & Detail header height) */}
-        <div
-          aria-label={isZh ? "空间筛选" : "Spaces"}
-          className="scrollbar-hidden flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-2.5"
-        >
-          <ActionChip
-            active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
-            onClick={() => setActiveSpace(PIXEL_OFFICE_ALL_SPACE_ID)}
-            data-testid="pixel-office-space-all"
-            className={cn(
-              "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
-              activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID
-                ? "font-semibold"
-                : "border-transparent bg-transparent",
-            )}
-          >
-            <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-foreground text-[9.5px] font-bold text-background">
-              {(resolvedOrgName[0] ?? "O").toUpperCase()}
-            </span>
-            <span className="max-w-[92px] truncate leading-none">
-              {resolvedOrgName}
-            </span>
-            <span className="font-mono text-[11px] leading-none text-foreground-muted">
-              {agents.length}
-            </span>
-          </ActionChip>
-
-          {resolvedSpaces.map((space) => {
-            const count = filterAgentsByUnifiedScope(
-              agents,
-              space.id,
-              resolvedSpaces,
-            ).length;
-            const isSel = activeSpaceId === space.id;
-            return (
-              <ActionChip
-                key={space.id}
-                active={isSel}
-                onClick={() => setActiveSpace(space.id)}
-                data-testid={`pixel-office-space-${space.id}`}
-                className={cn(
-                  "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
-                  isSel
-                    ? "font-semibold"
-                    : "border-transparent bg-transparent",
-                )}
-              >
-                <span
-                  className="size-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: space.color || "#2563eb" }}
-                />
-                <span className="max-w-[88px] truncate leading-none">
-                  {space.name}
-                </span>
-                {space.kind === "cloud" ? (
-                  <Cloud size={10.5} className="shrink-0 text-brand" />
-                ) : null}
-                <span className="font-mono text-[11px] leading-none text-foreground-muted">
-                  {count}
-                </span>
-              </ActionChip>
-            );
-          })}
-
-          {hasUnassigned ? (
-            <ActionChip
-              active={activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID}
-              onClick={() => setActiveSpace(PIXEL_OFFICE_UNASSIGNED_SPACE_ID)}
-              data-testid="pixel-office-space-unassigned"
-              className={cn(
-                "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
-                activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID
-                  ? "font-semibold"
-                  : "border-transparent bg-transparent",
-              )}
-            >
-              <span className="leading-none">
-                {isZh ? "未分组" : "Unassigned"}
-              </span>
-              <span className="font-mono text-[11px] leading-none text-foreground-muted">
-                {agents.filter((a) => !a.spaceId).length}
-              </span>
-            </ActionChip>
-          ) : null}
-
-          <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
-            {onRenameOrg ? (
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => {
-                  setOrgNameDraft(resolvedOrgName);
-                  setRenameOrgOpen(true);
-                }}
-                aria-label={isZh ? "自定义总部名称" : "Rename Org"}
-                title={isZh ? "自定义总部名称" : "Rename Org"}
-                data-testid="pixel-office-rename-org"
-              >
-                <Pencil size={12} strokeWidth={1.85} />
-              </IconButton>
-            ) : null}
-            {onCreateSpace ? (
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => {
-                  setSpaceError(null);
-                  setNewSpaceOpen(true);
-                }}
-                aria-label={isZh ? "新建空间" : "New Space"}
-                title={isZh ? "新建空间" : "New Space"}
-                data-testid="pixel-office-new-space"
-              >
-                <Building2 size={13} strokeWidth={1.85} />
-              </IconButton>
-            ) : null}
-          </div>
-        </div>
+        {renderSpaceStrip()}
 
         {/* Compact Search + New Agent toolbar (mirrors Tasks UI) */}
         <div className="flex shrink-0 items-center gap-1.5 px-2.5 pt-2 pb-1.5">
@@ -1507,6 +1544,8 @@ export function PrecisionPixelOffice({
           )}
         </div>
       ) : null}
+      </>
+      )}
 
       {/* Rename Org Dialog */}
       <Dialog

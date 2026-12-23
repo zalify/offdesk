@@ -1405,6 +1405,8 @@ pub fn update_bot(
             "UPDATE bot_journal SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",
             params![space_id, id, user_id],
         )?;
+        // Pick up the new Space's team_rules immediately on next dossier check/render.
+        super::bot_dossier::bump_bot(&tx, id)?;
     }
     tx.commit()?;
     let bot = get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))?;

@@ -13,6 +13,7 @@ mod draft_databases;
 mod draft_shares;
 mod drafts;
 pub(crate) mod embed;
+mod embed_ops;
 mod focus;
 mod integrations;
 mod local_task_refs;
@@ -52,6 +53,7 @@ pub fn router() -> Router<AppState> {
         .merge(auth::router())
         .merge(sso::router())
         .merge(embed::router())
+        .merge(embed_ops::router())
         .merge(terminals::router())
         .merge(terminal_transcript::router())
         .merge(terminal_rewind::router())
