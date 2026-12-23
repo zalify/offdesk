@@ -1,12 +1,18 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg">
-    <img src="docs/media/logo.svg" alt="Offdesk Dev" height="48">
+    <img src="docs/media/logo.svg" alt="Offdesk" height="48">
   </picture>
 </p>
 
+<h1 align="center">招一支 AI 团队<br>工作留给它们，你先撤</h1>
+
 <p align="center">
-  <img src="docs/media/hero-banner.png" alt="一个终端，你和你的 agent 共用。tmux 里的任何程序，跑在你所有的机器上，汇集到你自己运行的一个 Hub。" width="800">
+  <a href="https://offdesk.so/zh">官网</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#设计决策">设计决策</a> ·
+  <a href="#架构">架构</a> ·
+  <a href="https://discord.gg/aFUu6VMzc">Discord</a>
 </p>
 
 <p align="center">
@@ -19,371 +25,202 @@
   <a href="README.es.md">Español</a>
 </p>
 
-# Offdesk Dev：面向 tmux 与 AI 编程 agent 的自托管远程终端
+<p align="center">
+  <img src="site/public/_site/shots/results-zh.webp" alt="Offdesk 桌面端：左边是和设计师 Agent 的对话，右边的画布上并排打开它做的两版首页。" width="880">
+</p>
 
-> 本文是 [英文 README](README.md) 的中文翻译。两者不一致时，以英文版为准。
-> 中文网站：[offdesk.so/zh](https://offdesk.so/zh/)
+Offdesk 在你自己的电脑上运行一支 AI Agent 团队。每个 Agent 都有各自的角色、规则和记忆，干活用的是你电脑上已经装好、登录了个人订阅的编程 CLI：Claude Code、Codex 或 Antigravity。Agent 会接取任务、彼此交接工作，产出文档、表格和画布，你在电脑或手机上都能直接打开。
 
-**一个终端，你和你的 agent 共用。** agent 通过 `offdesk` CLI 打开终端、输入、读取输出；你在手机上看着同样的终端，需要你的时候直接接过键盘。
+Offdesk 开源，可以自己部署，局域网内使用无需账号。这份 README 讲的是 Offdesk 是怎么做的、为什么这样设计；如果想看产品介绍，请访问 [offdesk.so/zh](https://offdesk.so/zh)。
 
-在浏览器、iPhone、Android 手机或桌面 App 上访问 **Claude Code、Codex、OpenCode 或任何终端程序**。Offdesk 通过一个自托管的 Hub，把客户端连接到你自己的 macOS 和 Linux 机器上持久运行的 **tmux 会话**。命令在远程机器上执行，客户端通过 WebSocket 连接传输终端的输入和输出。
+## 快速开始
 
-App 安装后的名字是 **Offdesk Dev**，本文简称 Offdesk。命令行工具沿用 `offdesk` 这个名字：`offdesk` CLI、`offdesk-hub` 服务端和 `offdesk-node`
-机器 agent。
-
-你可以用它在手机上查看 AI 编程 agent 的进度，在网络断开后接着用原来的 shell，或者在一个界面里管理 Mac、Linux 服务器、NAS 和 VPS 上的终端。运行 Hub
-和会话的机器需要保持在线。
-
-- **持久的远程会话：** 重新连上同一个 tmux 终端，交互式 CLI、编辑器、构建输出和 shell 历史都还在。
-- **一个 Hub 管多台机器：** 每个 `offdesk-node` 主动向外连接 Hub，节点不需要开放入站端口，也不需要公网 IP。
-- **手机端终端控制：** 按键栏排成整齐的网格，支持自定义快捷键、Shift+Tab、Shift
-  组合键和长按 Backspace 连删；方向键、Enter 和键盘开关位置固定。支持文件附件，以及扫二维码完成 App 加密配对。点标题栏里的终端名切换会话；旁边的 `[f]`、`[b]`
-  和 `[m]` 分别打开文件、agent 浏览器和 Machines & Hub。
-- **CLI 自动化：** 用 `offdesk open / send / wait / read` 打开终端、发送输入、等待输出、读取结果，支持 JSON 输出。agent 打开的终端会在 App 中带有标记。
-- **自托管部署：** 在 macOS/Linux 上使用 Rust 二进制或 Docker 部署，数据存于 SQLite，Web UI 内置在 Hub 二进制中。
-- **App 加密连接：** 已配对的 App 与 Hub 之间端到端加密。普通浏览器访问走另一套登录流程；从公网用浏览器访问需要 HTTPS 和身份验证。
-
-本仓库中的 Hub、node、CLI 以及协议和加密 crate 采用 **MIT 许可证**；Web UI 和桌面端、手机端 App 以 **FSL-1.1-MIT** 公开源码（见[许可证](#许可证)）。自托管不需要任何厂商账号。可选的托管版 **Offdesk**（[offdesk.so](https://offdesk.so)）是一项独立的闭源服务，提供托管的远程访问。它的开源本地连接器会检查加密连接是否可达，在隧道持续故障时自动重启，长时间中断时按退避策略重试。
-
-有问题、配置没跑通、想要什么功能：来 [Discord](https://discord.gg/aFUu6VMzc)。
-
-## 下载
+在一台常开的电脑上装好 Offdesk，创建一个 Agent，再用手机扫码即可开始。
 
 | | | |
 |---|---|---|
-| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | 一个 dmg 同时支持 Apple 芯片和 Intel，已签名并公证。可以作为 Hub。 |
-| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | x64 `.msi`。仅作客户端。 |
-| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | x64 `.AppImage`；`.deb` 和 `.rpm` 见 [发布页](https://offdesk.so/desktop)。仅作客户端。 |
-| **iPhone / iPad** | [加入 TestFlight](https://testflight.apple.com/join/rV4ktaGv) | 用 App 进行加密配对；浏览器可以使用 Hub 的登录链接。 |
-| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | `arm64-v8a`；不确定就选 [`/apk/universal`](https://offdesk.so/apk/universal)。 |
-| **Hub、node、CLI** | `curl -fsSL https://offdesk.so/install \| sh` | Linux 和 macOS，x64 和 arm64。适用于 NAS、VPS 等任何没有屏幕的机器。 |
-| **Windows 上的 Hub、node、CLI** | `irm https://offdesk.so/install.ps1 \| iex` | Windows 10 1809 及以上和 Windows 11，在 PowerShell 里运行，不需要 WSL。见 [docs/windows.md](docs/windows.md)。 |
+| **macOS** | [offdesk.so/mac](https://offdesk.so/mac) | 通用架构 `.dmg`，已签名并公证。可作 Hub 或客户端。 |
+| **Windows** | [offdesk.so/windows](https://offdesk.so/windows) | x64 `.msi`。客户端；要部署 Hub 请用下方的 PowerShell 命令。 |
+| **Linux** | [offdesk.so/linux](https://offdesk.so/linux) | x64 `.AppImage`；`.deb` 和 `.rpm` 见[发布页](https://offdesk.so/desktop)。可作 Hub 或客户端；运行 Hub 需要 tmux。 |
+| **iPhone** | [TestFlight](https://testflight.apple.com/join/rV4ktaGv) | |
+| **Android** | [offdesk.so/apk](https://offdesk.so/apk) | arm64；如果不确定，可选[通用 APK](https://offdesk.so/apk/universal)。 |
 
-每个链接都指向该类别的最新版本。Windows 和 Linux 的桌面端只是客户端；Windows 电脑用上面的 PowerShell 命令运行 Hub，Linux 用安装脚本（另装 tmux）。
-
-## 文档
-
-- [macOS 安装与手机配对（图文指南）](https://offdesk.so/zh/docs/mac)
-- [局域网配置](docs/setup-lan.md)，以及 [通过 HTTPS、OAuth 或 Tailscale 公网访问](docs/setup-public.md)
-- [App 端到端加密连接](docs/encrypted-connections.md) 和[可选的 Offdesk（offdesk.so）远程访问配置](docs/managed-connections.md)
-- [localhost 网页预览](docs/web-previews.md)：需手动开启的端口转发，使用专用预览域名和 HTTPS 入口，与终端的端到端加密相互独立
-- [HTML 文件预览](docs/html-file-previews.md)：在桌面或 Android App 中把机器上的 `.html` 文件作为网页打开
-- [自定义终端按键](docs/terminal-keys.md)：按键布局、Shift 组合键，以及无需重新弹出系统键盘的向后删除
-- [Agent 浏览器](docs/agent-browser.md)：机器上的无头 Chromium，agent 用 `offdesk browser` 操控，需要人工介入时交给你
-- [从源码构建](docs/building.md) · [安全模型](SECURITY.md)
-- [发布说明与版本历史](https://github.com/zalify/offdesk/releases)
-
-## 安装
-
-建议先看 Mac 图文安装指南：[简体中文](https://offdesk.so/zh/docs/mac) ·
-[English](https://offdesk.so/docs/mac)。指南包含真实的 App 截图、手机配对、打开第一个终端的步骤，以及我们在全新账户上的测试范围。
-
-装在那台一直开着的机器上——一台 Mac 或一台 NAS——它通常也是你最先想访问的那台。
-
-**在 Mac 上：** 从 [offdesk.so/mac](https://offdesk.so/mac) 下载 App（已签名并公证，一个 dmg 同时支持 Apple 芯片和 Intel）。打开后它只问一个问题：这是哪台机器？选 **Hub**，它会把 Hub、node 和 tmux 安装为登录时启动、意外退出后自动重启的服务，注册本机，并显示供手机扫描的二维码。App 常驻在菜单栏，手机二维码、Hub 地址和 **Add a machine** 都在那里。选 **Client**，它就和手机一样，作为别处某个 Hub 的客户端。
-
-**在 NAS、VPS 或任何没有屏幕的机器上：**
+如果要在 NAS、VPS 或无桌面环境的机器上安装（不装桌面端）：
 
 ```bash
+# macOS、Linux
 curl -fsSL https://offdesk.so/install | sh
 ```
 
-Windows 上在 PowerShell 里运行（详见 [docs/windows.md](docs/windows.md)）：
-
 ```powershell
+# Windows 10 1809+ 和 Windows 11，无需 WSL
 irm https://offdesk.so/install.ps1 | iex
 ```
 
-这一行命令会把三个二进制——**hub**、**offdesk-node** agent 和 **CLI**——安装到 `~/.local/bin`（支持 x64 和 arm64 上的 Linux 与 macOS；Windows 上是 `%LOCALAPPDATA%\offdesk\bin`，服务是任务计划程序里的登录任务），然后把 Hub 作为登录时启动、退出后自动重启的服务运行起来，把本机注册到 Hub，并打印一个可以直接登录的链接：
+安装脚本会把 Hub、Node 和 CLI 装到机器上，以服务的方式运行它们，完成本机注册，并打印一条带二维码的登录链接。任何拿到这条链接的人都能直接登录。安装参数、Docker 部署以及添加更多机器的方法见 [docs/self-hosting.md](docs/self-hosting.md)。网络配置方面，局域网访问见 [docs/setup-lan.md](docs/setup-lan.md)，从外网连接见 [docs/setup-public.md](docs/setup-public.md)，Windows 宿主机相关说明见 [docs/windows.md](docs/windows.md)。
 
+## 设计决策
+
+下面八个决定影响了整套代码。每条都会说明代价，或者做到哪里为止。
+
+### Agent 直接运行真实的 CLI
+
+每个 Agent 本质上都是你本机真实终端会话里跑着的 Claude Code、Codex 或 Antigravity：在 macOS 和 Linux 上用 tmux，在 Windows 上用 Offdesk 基于 ConPTY 自己实现的 PTY 守护进程。Offdesk 启动引擎后，直接往里面输入内容。因为没有重写引擎的运行循环，也没有去代理模型请求，你的登录态、配置、MCP 服务、代码仓库和各种工具，用起来都跟你手动跑 CLI 时一模一样。任意对话都可以切到终端视图，由你直接接管键盘。代价是维护负担：只要各个编程 CLI 的行为发生变化，Offdesk 就得跟着适配。
+
+### 聊天界面只是视图，不是另一份副本
+
+编程 CLI 本身就会把对话写进磁盘上的会话文件。Node 直接读取这个文件，把它转成聊天界面：展示对话内容，每次工具调用缩成一行，不包含工具输出，也不包含模型的思考过程。对于活跃中的 Agent，Node 每 250 ms 检查一次文件，只读取自上次之后追加的字节。整件事只有这一份记录，由引擎自己保管：你发出的消息，要等它出现在会话文件里，才算收到。带来的后果是，完整对话只留在运行该 Agent 的那台机器上，机器一旦离线就无法查看。
+
+### 状态靠主动上报，不靠猜
+
+Agent 上报状态走两条路：一条是 Claude Code、Codex 和 Antigravity 调用的 hook，另一条是 `offdesk run …`。这些数据都发往本机的一个 Unix socket，只有你当前的系统用户有权限打开。这个 socket 只负责接收上报：往里发什么都无法控制终端，Agent 往里写数据也不需要 token。在 hook 覆盖不到的地方，Node 会去读终端屏幕，但只识别特定信号，比如确认提示，或者 Antigravity 的状态栏。它绝不会把没动静当成「已完成」。这么做的代价是，如果 Offdesk 没有为某个引擎做适配，它就只是终端里跑着的一个程序，不会显示任何状态。
+
+### Agent 的生命周期独立于会话
+
+在 Hub 里，Agent 脱离具体对话而存在，它由名称、角色和一份档案构成。档案里存着人设（Soul）、规则（Rules）、记忆（Memory）以及未关闭的工作项——人设定义它是谁，记忆记录它学到的东西。这样设计之后，你可以随时把同一个 Agent 切换到别的引擎，同时和它开好几个对话，也可以让空闲的 Agent 退出以释放内存，等新消息进来时再带着原来的终端 ID 唤醒。Claude Code 会通过会话 hook 读取这份档案，上下文压缩后也会重新注入；其他引擎则会收到一行提示，让它自己运行 `offdesk dossier`。
+
+你和 Agent 都可以编辑它的人设和规则，但如果 Agent 删掉了某条规则，你依然能看到。团队规则只有你能改。需要说明的是，规则只是写给模型的指令，不是访问控制。Hub 会在能校验的地方做检查：从对话里提取的记忆，必须附上对应的原文引用。
+
+### 交接意味着责任转移
+
+运行 `offdesk handoff @eng "…" --done-means "…"` 会创建一个由接收方负责的工作项，同时定好验收条件。接收方完成后要把工作项交回审核，并附上证据：代码改动交 PR 或 diff，其他工作附一份说明。发起方负责验收，同意就通过，不认可就打回。如果只是问问题、不移交责任，用 `offdesk question`。
+
+每个工作项都保留一份只追加的日志，来回沟通发生在你能直接点开的普通对话里，双方用的引擎也不必一致。其他 Agent 发来的内容会注明来自队友，不是你说的。为了防死循环，系统设了两道限制：每个 Agent 最多积压 20 条未送达消息，1 分钟内向同一个 Agent 发送完全相同的消息会被拒绝。
+
+### 向活跃终端输入是受保护的写入
+
+往正在运行的终端里直接敲内容很容易出事：时机没卡准，发过去的一行可能会在裸 shell 里直接执行，或者把弹窗给确认掉。因此，无论是投递 Agent 发来的消息，还是把你对它提问的回复送进去，Hub 都会先确认四件事：机器可达、那里正运行着一个引擎、当前没有人在打字、屏幕上没有确认提示。只要有一项不满足，Hub 就会先暂存消息。
+
+每条消息最多只输入一次。如果 Hub 无法判断某次发送有没有真正送进去，它不会重发——宁可漏发，也不冒重复写入的风险。
+
+### 产出物放在对话之外
+
+文档、表格和画布在 Hub 里是带版本、评论和链接的独立记录，而不是埋在聊天记录里的附件。Agent 用 CLI（`offdesk draft`、`offdesk db`、`offdesk artifact`）写入这些内容，你可以在对话旁边直接打开，下一个 Agent 读的也是同一份记录。产出物存在 Hub 里，而不是会话文件里，所以换个对话或者交接之后照样能打开。
+
+代码不走这条路：仓库和 Agent 直接写在磁盘上的文件都留在原来的机器上，要放进 Hub 得由 Agent 或你主动存进去。
+
+### 机器主动向外连接
+
+每个 Node 会向 Hub 建立一条出站 WebSocket 连接，所以连在酒店路由器后面的笔记本、藏在 NAT 后面的 NAS 都不需要开放入站端口。手机和桌面端 App 扫描带有 Hub 公钥的二维码完成配对；之后 App 到 Hub 的流量全部端到端加密（Noise IK、X25519、ChaCha20-Poly1305）。外出时，可选的 Offdesk 中继会帮忙转发它读不了的记录，但它依然能看到 IP 地址、通信时间和数据大小。
+
+另外两条路径不是端到端加密的：普通浏览器会话需要靠 HTTPS 保护，远程机器上 Node 到 Hub 的链路则需要 TLS 或私有网络。
+
+## 架构
+
+你只需要跑一个 Hub，并在每台运行 Agent 的机器上各跑一个 Node。其余所有组件都是 Hub 的客户端。
+
+```mermaid
+flowchart TB
+  app["桌面端和手机 App"]
+  relay["Offdesk 中继（可选）"]
+  web["浏览器、offdesk CLI"]
+  subgraph hub ["Hub：只有一个，跑在你自己的机器上"]
+    direction LR
+    api["登录、API、路由"] --- team["Agent、任务、交接、产出物"] --- db[("SQLite 和文件存储")]
+  end
+  subgraph node ["Node：每台机器一个"]
+    direction LR
+    pty["终端会话"] --- engines["Claude Code、Codex、Antigravity"] --- files["代码仓库、会话文件"]
+  end
+  cloud["Offdesk Cloud（可选）"]
+  app -- "端到端加密" --> hub
+  app -. "人在外面时" .-> relay
+  relay -. "密文" .-> hub
+  web -- "HTTPS、WebSocket" --> hub
+  hub <-- "WebSocket，由 Node 主动发起" --> node
+  hub <-. "团队共享任务" .-> cloud
 ```
-  offdesk is running at http://192.168.1.10:4317
-  data: /Users/you/Library/Application Support/offdesk
-  It starts at login and restarts if it stops. Logs: ~/Library/Logs/offdesk/offdesk-hub.stdout.log
 
-  This machine is registered as "studio" and its node runs as a service
-  too, so the first terminal you open is a shell right here.
+| 组件 | 路径 | 技术栈 | 职责 |
+|---|---|---|---|
+| Hub，`offdesk-hub` | [`crates/hub`](crates/hub) | Rust、Axum、SQLite | 负责登录、路由、Agent 及其档案、任务、交接、例行任务和产出物；Web UI 也直接由自身二进制文件提供服务 |
+| Node，`offdesk-node` | [`crates/machine`](crates/machine) | Rust、tmux 或 PTY 守护进程 | 管理终端会话、启动和唤醒引擎、读取会话文件、文件访问以及 Agent 浏览器 |
+| CLI，`offdesk` | [`crates/cli`](crates/cli) | Rust | 供 Agent 汇报、交接和写入产出物，也供你编写脚本调用；同时是一个 MCP 服务端（`offdesk mcp`） |
+| 协议 | [`crates/protocol`](crates/protocol) | Rust | 上述三个组件共用的传输类型，带具名能力标识，保证不同版本混用时仍能正常工作 |
+| 加密 | [`crates/secure`](crates/secure) | Rust、Snow | App 与 Hub 之间的 Noise 通道 |
+| Web UI | [`packages/app`](packages/app) | React、Vite、TanStack Query、Zustand | 浏览器、桌面端和手机端共用的一套界面 |
+| 终端渲染器 | [`crates/native-term`](crates/native-term)、[`crates/term-wasm`](crates/term-wasm) | Rust、wgpu、WebAssembly | 在原生端和浏览器中绘制终端 |
+| 应用外壳 | [`packages/desktop`](packages/desktop) | Tauri 2 | macOS、Windows、Linux、Android、iOS |
 
-  Scan this with your phone's camera (good for 15 minutes), or open the link:
+### 发送一条消息后会发生什么
 
-    █▀▀▀▀▀█ ▀▄█ ▄ █▀▀▀▀▀█
-    …
-
-    http://192.168.1.10:4317/?token=eyJhbGciOi…
+```mermaid
+sequenceDiagram
+  participant You as 你
+  participant Hub
+  participant Node
+  participant Agent as Agent CLI
+  You->>Hub: 消息
+  Note over Hub: 如果 Agent 处于休眠状态<br/>先唤醒它
+  Hub->>Node: 将内容输入终端 T
+  Node->>Agent: 输入文本，然后回车
+  Agent-->>Node: hook：工作中
+  Agent->>Agent: 追加写入自己的会话文件
+  Node-->>Hub: 会话文件中新增的行
+  Hub-->>You: 所有已打开设备上的聊天随之更新
+  Agent-->>Node: hook：空闲
 ```
 
-用手机扫码，或者在这台机器上打开链接（如果你就坐在终端前，它会自动在浏览器中打开），你就成了这个 Hub 的所有者，眼前是这台机器上的一个终端。Web UI 已经内置在二进制里，没有别的要装，也没有什么要配置。在 Mac 上，Hub 运行期间还会阻止系统闲置休眠（用 `--allow-idle-sleep` 关闭；不影响显示器和合盖）。
+Agent 之间的交接走的也是同一条路径，区别在于向终端输入前会先执行写入保护检查。如果你的消息始终没有出现在会话文件里，应用会提供重试选项。
 
-想再次查看链接和二维码，在那台机器的任意终端里运行：
+### 数据存在哪
+
+| 数据 | 存放位置 | 说明 |
+|---|---|---|
+| 代码、仓库、本地文件 | 所在机器 | Agent 直接在原地读取 |
+| 完整对话记录 | 所在机器上引擎自己的会话文件 | Hub 按需拉取。例外是不在终端里运行的对话，它的事件由 Hub 存储 |
+| 终端输出与滚动历史 | 所在机器的终端会话 | Hub 不存储 |
+| Agent、档案、任务、交接、文档、表格、画布 | Hub 的 SQLite 数据库，较大的文件放在旁边的内容寻址存储里 | 在你自己的硬件上 |
+| 最新消息预览，以及用来提取记忆的对话摘录 | Hub | 从会话文件派生 |
+| 密钥 | Hub 的密钥库，用 ChaCha20-Poly1305 加密保存 | |
+| 团队共享任务 | Offdesk Cloud（仅在接入后使用） | 托管服务，闭源 |
+
+引擎发给模型服务商的内容不受影响，和你自己跑 CLI 时一样会发出去。
+
+### 更新与恢复
+
+重启或更新 Hub 或 Node 不会停掉正在运行的 Agent，因为终端运行在独立的进程里。机器重启后，Node 会重新拉起终端，并恢复 Claude Code 和 Codex 会话。
+
+如果 Hub 是通过桌面端安装的，它会自行更新：先校验每个新二进制文件的哈希值，再重启，如果新版本起不来，就把旧二进制文件换回去。App 里的界面则以签名包的形式单独更新，启动失败的包会回退到上一个版本。细节见 [docs/web-ui-updates.md](docs/web-ui-updates.md) 和 [docs/releasing.md](docs/releasing.md)。
+
+## 用脚本驱动
+
+Agent 汇报进度、交接工作用的就是这个 CLI，你自己的 shell 脚本也可以用同一套命令。
 
 ```bash
-offdesk-hub link
+# 在新终端里启动引擎并持续跟踪
+offdesk start studio --agent codex --cwd ~/work/app --prompt "修一下挂掉的测试"
+offdesk runs --waiting
+
+# 在 Agent 内部调用：交接任务、提问、汇报结果
+offdesk handoff @eng "修复 Safari 登录页白屏" --done-means "Safari 17 和 18 能正常登录，并补上测试"
+offdesk ask "什么时候发布？" --option "今晚 11 点" --option "现在" --recommended "今晚 11 点"
+offdesk run done "已修复并测过" --link https://github.com/acme/app/pull/42
+
+# 也可以控制任意一台机器上的任意终端程序
+T=$(offdesk open nas --cwd ~/work/app --cmd "npm test" --json | jq -r .id)
+offdesk wait $T --silence 5000 --timeout 600
+offdesk read $T --lines 80
 ```
 
-（配置好 CLI 后，`offdesk link` 效果相同；如果本机没有 Hub，它会打开远程 Hub
-的地址。）
+完整参考见 [docs/cli.md](docs/cli.md)。其他自动化接口还包括 [Agent 浏览器](docs/agent-browser.md)（由 Agent 操控的 Chromium，需要人工处理时会交给你接手）、[webhook](docs/webhooks.md)，以及用来接入你自己的服务器的[桥接协议](docs/agent-bridge-protocol.md)。
 
-拿到这个链接的人都能登录，所以别让它出现在共享的终端里。配置 GitHub 或 Google
-登录后就不再打印这个链接——一旦 Hub 能从你的网络外访问，就应该这么做：[docs/setup-public.md](docs/setup-public.md)。
+## 安全模型
 
-链接里的地址是同一 Wi-Fi 下的手机能访问到的地址，VPN 或 TUN 模式的代理不会干扰它的判断。如果打印出的地址仍然访问不了，用 `OFFDESK_BASE_URL=http://<this machine's LAN IP>:4317` 启动 Hub。
+拥有完整权限的 token 等同于在所有已注册机器上执行远程代码的权限，要像保管 SSH 私钥一样保管它。给外部集成用的 token 可以限制为仅用于 Agent 运行，并按权限范围、机器、目录和速率加约束。凡是没有明确对它们开放的路由，都会直接拒绝。
 
-安装脚本参数：`--no-service` 只安装二进制，之后由你自己运行同样的 `offdesk-hub service install`；`--node-only`、`--hub-only` 和 `--cli-only` 只安装其中一个二进制；`--prefix <dir>` 安装到其他目录；`--system` 安装到 `/usr/local/bin`（只有这一步会请求 sudo）。单独运行 `offdesk-hub` 会在前台运行 Hub，适合 Docker 或查看日志。想从源码构建：[docs/building.md](docs/building.md)。
+Agent 以你的系统用户身份运行，访问的是你的文件，拥有的是你的权限。边界就是 Agent 自身的权限模式，Offdesk 默认不会在外面再套一层沙箱。详情见 [SECURITY.md](SECURITY.md) 和 [docs/encrypted-connections.md](docs/encrypted-connections.md)。这套加密实现尚未经过独立审计。
 
-### 或者用 Docker
+## 开源与 Offdesk Cloud
 
-NAS 上通常这样部署：
+这个仓库里的代码都用 [MIT 协议](LICENSE)：Hub、Node、CLI、Web UI，以及桌面端和手机端应用。第三方组件保留各自的许可证，包括 [Coss UI](packages/app/COSS-UI-LICENSE.md)（MIT）、[Open Artifacts](vendor/open-artifacts/LICENSE)（Apache-2.0）和[内置字体](packages/app/public/fonts)。Offdesk 名称和标识的使用规则见 [TRADEMARKS.md](TRADEMARKS.md)。
 
-```bash
-git clone https://github.com/zalify/offdesk && cd offdesk
-JWT_SECRET=$(openssl rand -hex 32) docker compose up -d --build
-```
+Offdesk Cloud（[offdesk.so](https://offdesk.so)）是一项独立的闭源托管服务，目前仅限受邀使用。它提供团队共享任务列表、前一日的晨间摘要，以及加密中继。不接入它，Hub 也能正常使用。
 
-它绑定 `127.0.0.1:4317`，数据库保存在 `offdesk-data` 卷中。这里请自己设置 `JWT_SECRET`——容器自动生成的密钥会存在卷里，卷一丢，所有人都会被登出。
+## 致谢
 
-## 工作原理
+Offdesk 的界面用 [Coss UI](https://coss.com/ui) 搭建。它是一套 MIT 协议的开源组件库，底层是 [Base UI](https://base-ui.com)。感谢 Coss UI 的作者们。
 
-Hub 在客户端和已注册的节点之间转发终端流量。每个节点与 Hub 保持一条出站 WebSocket 连接，并在本地运行 tmux。Hub 和承载活跃会话的节点都需要保持在线。
+## 参与贡献
 
-| 组件 | 技术 | 职责 |
-| --- | --- | --- |
-| Hub | Rust、Axum、SQLite | 身份验证、机器注册、终端路由、内置 Web UI |
-| Node | Rust、tmux、WebSocket | 在每台 macOS 或 Linux 机器上提供持久终端 |
-| Web 客户端 | React、TypeScript、xterm.js | 在浏览器中渲染交互式终端 |
-| 原生 App | Tauri、共享 Web UI | 桌面/移动客户端、二维码配对、加密的原生传输 |
-| CLI | Rust、JSON 输出 | 供开发者和编程 agent 使用的可脚本化终端控制 |
-
-1. **Hub**——`offdesk-hub`。运行在那台一直开着的机器上的一个进程，旁边是 SQLite，Web UI 内置其中。它知道你所有的机器，也是客户端唯一需要知道的地址。
-2. **Node**——`offdesk-node` 加上 tmux。装在每台你想访问的机器上，包括 Hub 所在的机器。它主动连接 Hub 并保持一条 WebSocket，所以机器上不需要任何入站端口或公网 IP：酒店路由器后面的笔记本和家里 NAT 后面的 NAS 会出现在同一个列表里。每个终端都是所属机器上的一个 tmux 会话，App 关了、网络断了、人走开了，它都还在。卸载 Offdesk，ssh 上去 `tmux attach`，会话依然都在。
-3. **客户端**——任何和 Hub 通信的东西。浏览器标签页、iPhone 或 Android App、桌面 App、`offdesk` CLI、另一台机器上的另一个 agent。客户端从不直接接触节点；它向 Hub 请求某台机器，由 Hub 在它和 tmux 之间中转数据。所以两块屏幕可以共用一个终端：最后输入的人持有键盘，其他人实时观看。
-
-```
-      clients                   hub                       nodes
-  ┌────────────────┐      ┌──────────────┐        ┌──────────────────────┐
-  │ browser, phone │      │ offdesk-hub  │        │ offdesk-node         │
-  │ desktop app    │◄────►│              │◄──────►│   tmux ── claude     │
-  └────────────────┘  WS  │  Axum + WS   │   WS   │   tmux ── vim        │
-                          │  SQLite      │        │   tmux ── htop       │
-  ┌────────────────┐      │              │        └──────────────────────┘
-  │  offdesk CLI   │◄────►│  control     │        ┌──────────────────────┐
-  │  another agent │  WS  │  lease       │◄──────►│ offdesk-node (NAS)   │
-  └────────────────┘      └──────────────┘   WS   └──────────────────────┘
-```
-
-两块屏幕共用一个终端，就是把上图画两遍：桌前的浏览器和手机都是同一个 Hub 的客户端，连在同一个 tmux 会话上。
-
-**谁可以输入。** 桌前和手机连在同一个 tmux 会话上，看到的字节完全相同。由控制租约（control lease）决定谁可以输入：它按（用户，机器）持有，发送输入就会占用它——最后写入者获胜，没有排队。其他人照常接收输出，但他们的按键、窗口尺寸调整和图片粘贴会被丢弃：他们在实时观看，并没有断开。读取和等待从不占用租约。租约只保存在内存里，Hub 重启后不会保留。由于 tmux 以 `window-size manual` 运行，手机连上来不会改变桌前终端的尺寸。
-
-### 添加机器
-
-Hub 所在的机器在安装时已经注册。对于其他想访问的机器，在浏览器里打开 Hub，在机器切换器里选择 **Add a machine**（还没有任何机器的新 Hub 会自动进入这个页面）。页面上会显示一行已经填好 token 的命令：
-
-```bash
-curl -fsSL https://offdesk.so/install | sh -s -- --hub-url ws://192.168.1.10:4317/ws/machine --token <token>
-```
-
-把它粘贴到新机器的终端里运行。它只安装 agent，把机器注册到你的 Hub，并让 agent
-作为服务持续运行——Linux 上是 systemd 用户服务，macOS 上是 launchd agent。tmux
-是必需的；agent 启动时会检查，缺少就退出。
-
-`<token>` 是注册 token：Hub 为每台新机器单独签发一个，它是把节点绑定到你的 Hub
-的唯一凭据。你不用手动输入，页面显示的那行命令里已经带上了。每个 token 只能用一次，签发 24 小时后过期；下一台机器请重新生成。同一行命令也可以把机器从一个 Hub
-迁到另一个 Hub；如果安装时 Hub 所在的机器仍留在它原来所属的 Hub 上，也可以用它重新注册。
-
-手动操作的话，就是先运行 `offdesk-node register --hub-url … --token …`，再运行 `offdesk-node service install`。注册会重启已经安装的 agent 服务，新 Hub 立即生效。
-
-`service install` 让它在重启后继续运行——Linux 上是 systemd 用户服务，macOS 上是 launchd agent。`offdesk-node start` 则在前台运行。
-
-在 macOS 上，运行中的节点默认会阻止系统自动闲置休眠，以保持可访问。显示器仍可能关闭；合上笔记本盖子、手动选择睡眠或电量严重不足时，Mac 仍会休眠。如需关闭此行为，在 `~/Library/Application Support/offdesk/machine.json` 中加入 `"prevent_idle_sleep": false`，然后用 `offdesk-node service restart` 重启节点（前台运行的节点则停止后重新启动）。
-
-## 两种部署方式
-
-两种方式用的是同一套二进制，唯一的区别是：你的手机现在能不能访问到 Hub 的地址。
-
-- **在家，离开桌前**——Hub 在你的 Mac 或 NAS 上，手机连同一个 Wi-Fi。不需要 TLS，不需要域名。→ [docs/setup-lan.md](docs/setup-lan.md)
-- **出门在外**——Hub 放在 Caddy 后面的 VPS 上，或者放在家里、通过 Cloudflare
-  Tunnel 暴露，或者放在你的 tailnet 里。指南按"最终谁能读到你的流量"对这几种方式做了比较。→ [docs/setup-public.md](docs/setup-public.md)
-
-## 故障排查
-
-- [局域网能连，但 Remote 连接显示 Unreachable](docs/troubleshooting/remote-connection.md)
-
-## 在手机上使用
-
-浏览器就是完整的客户端。打开 Hub 的 URL 就能用，任何手机都行。完整的终端，配一个带 Ctrl-C、Esc、Tab 和方向键的按键栏——agent 会提问，构建要按 Ctrl-C。按键排成整齐的网格：`↑` 在 `↓` 正上方，方向键、Enter 和键盘开关的位置固定不变，其余按键可以在 Settings 里重新排列（[自定义终端按键](docs/terminal-keys.md)）。
-
-标题栏显示当前终端、它所在的机器，以及你是在控制还是在观看。点终端名打开会话切换器，新终端也从那里创建。旁边的 `[f]` 打开这台机器的文件（屏幕最窄的手机上放在 `[m]` 菜单里），`[b]` 打开 agent 浏览器，`[m]` 打开 Machines & Hub。
-
-当其他终端里的 Claude Code 或 Codex 请求确认时，标题栏下方会出现一条提示栏列出它们。点终端可以打开它，点它的 `[enter]` 则在不离开当前视图的情况下确认当前选中的选项。如果正在等待的就是你当前所在的终端，按键栏上方会显示一张等待卡片。检测范围的限制，以及需要更新哪些组件，见[终端提醒与输入行为](docs/terminal-attention.md)。
-
-另外还有三个打包好的客户端：
-
-- **iPhone / iPad**——加入 [公开的 TestFlight 测试](https://testflight.apple.com/join/rV4ktaGv)。在 App 里打开 **Scan QR Code**，扫描 Hub 的加密配对码。加密连接使用 App 自带并经过签名的界面，它和桌面版、Android 版一样在线更新（0.9.2 起）；App 本身通过 TestFlight 更新。同一个版本适用于任何 Hub。手机上有两个开关可能挡住局域网里的 Hub，遇到时 App 会直接指出来：本地网络（Local
-  Network），以及国行手机上的无线数据（Wireless Data）。由 `v*` 标签构建，与 Hub 一同发布。
-- **Android**——从 [offdesk.so/apk](https://offdesk.so/apk) 下载 APK，这个地址始终指向最新的 App 构建（通用版用 `/apk/universal`）；较新的手机选 `arm64-v8a`，不确定就选 `universal`。侧载安装；它支持 App 内检查更新、剪贴板和加密配对。首次启动时扫描 Hub 显示的二维码——安装时打印在终端里的、Phone 按钮下的，或 `offdesk-hub link` 输出的——即可登录；一个 APK 适用于任何 Hub，不会把任何 Hub
-  的信息编译进去。也可以手动输入地址，或粘贴登录链接。
-- **桌面端**——macOS（[offdesk.so/mac](https://offdesk.so/mac)，已签名并公证）、Windows（[/windows](https://offdesk.so/windows)）和 Linux
-  （[/linux](https://offdesk.so/linux)），自带自动更新。tmux 风格的标签页、显示终端由谁打开的窗格标题，以及显示哪个终端在等你的状态栏。在 Mac 上它可以作为 Hub——见 [安装](#安装)；在 Windows 和 Linux 上它是客户端，会让你填入 Hub 的链接。由 `v*` 标签构建，与 Hub 一同发布。
-
-想自己构建其中任何一个：[docs/building.md](docs/building.md)。
-
-### 自带 agent
-
-Offdesk 不封装 agent，也不实现任何 agent 的协议。它把 agent 正在运行的那个终端交给你，用的是你自己的订阅、自己的配置、自己的 dotfiles。凡是能在 tmux 里运行的，在这里都能运行：Claude Code、Codex、OpenCode、Gemini CLI、Aider、vim、htop、一个要跑一小时的构建。终端访问不需要针对任何 agent 做专门集成。
-
-在 Linux 和 macOS 上，即使 Codex 只把项目名写进终端标题，节点也能识别本地 Codex
-的会话名并显示在终端列表中。这不需要改动 Codex 的任何配置。它读取的是该窗格中 Codex 进程打开的会话的元数据；如果无法确定会话，或元数据不可用，就使用普通的终端标题。
-
-## 给 agent 用
-
-一个 token，任何 agent 就能操控你名下的任何机器。任何脚本，或者任何机器上的任何 agent，都可以在注册到你 Hub 的任意其他机器上 **open** 一个终端，向它 **send**
-按键，**wait** 它，再把内容 **read** 回来。操控的不是 agent 会话，而是终端，所以你驱动的就是你本来会亲手运行的东西。
-
-```bash
-T=$(offdesk open nas --cwd ~/projects/foo --cmd claude --json | jq -r .id)
-offdesk send $T "fix the type errors in src/auth.ts; stop when tests pass"
-offdesk wait $T --silence 5000 --timeout 600     # 或用 --pattern '❯' 等待提示符
-offdesk read $T --lines 80                       # 取回结果
-offdesk kill $T --yes
-```
-
-### 配置 CLI
-
-安装脚本已经装好了 CLI。在 Web UI 里创建一个 API token（Settings → API tokens →
-Create），然后写进配置文件：
-
-```toml
-# ~/.config/offdesk/config.toml  (chmod 600)
-# macOS：~/Library/Application Support/offdesk/config.toml
-url   = "https://your-hub.example.com"
-token = "odk_..."
-```
-
-或者导出 `OFFDESK_URL` 和 `OFFDESK_TOKEN` 环境变量。`--url` 和 `--token` 参数的优先级高于这两者。
-
-### 命令
-
-```
-offdesk machines [--all] [--json]               # 列出机器（默认只列在线的；--all 包括离线的）
-offdesk machines rm <id|name> [--yes]           # 移除一台已注册的机器
-offdesk ls [--machine <id>] [--json]            # 列出终端：id、标题、分组、cwd、尺寸、是否可达、打开者
-offdesk open <machine> --cwd <dir> [--cmd <shell command>] [--group <name>] [--label <name>] [--json]
-offdesk read <term> [--lines N] [--json]        # 以文本形式抓取当前屏幕
-offdesk read --all [--machine <id>] [--lines N] [--json] [--concurrency N] [--include-unreachable]
-                                                # 一次调用批量抓取所有终端的屏幕
-offdesk send <term> <text...> [--no-enter]      # 输入文本（默认在末尾追加 Enter）
-offdesk key  <term> <KEY>...                    # Enter Esc Tab BTab Up Down Left Right C-c C-d F1-F12 ...
-offdesk wait <term> [--pattern <regex>] [--silence <ms>] [--timeout <sec>]
-offdesk kill <term> [--yes]
-offdesk layout equalize --group <name|cwd:path> [--machine <id>] [--json]
-                                                # 均分一个分组的窗格；Web 客户端实时更新
-offdesk layout rotate --group <name|cwd:path> [--machine <id>] [--json]
-                                                # 把每个分割在左右排列和上下排列之间切换
-offdesk browser open [URL] [--machine M] [--json]   # 在节点的无头 Chromium 中打开标签页；输出其 id
-offdesk browser ls [--machine M] [--json]           # 列出 agent 浏览器
-offdesk browser goto|snapshot|click|fill|upload|press|dialog|wait|screenshot|close <browser> ...
-                                                # 操控浏览器；见 docs/agent-browser.md
-offdesk browser handoff <browser> --reason "Please log in" [--wait]   # 请人来帮忙
-offdesk browser wait-control <browser>          # 有人控制浏览器时阻塞等待（超时退出码为 1）
-offdesk browser take <browser> --reason "..." [--force]   # 从人手里收回控制权
-offdesk mcp                                     # 通过 stdio 把 agent 浏览器作为 MCP 工具提供：claude mcp add offdesk-dev -- offdesk mcp
-offdesk fetch <path>... [--plain]               # 为本机文件/文件夹输出可点击下载的链接（OSC 8）；单个文件最大 20 MiB；不需要 Hub token
-offdesk link [--no-open]                        # 在浏览器中打开 Hub；在 Hub 所在机器上则输出登录链接和二维码
-```
-
-- 机器和终端用 **id 前缀** 指定（`ls` 的第一列）；前缀有歧义时会列出候选项。
-- CLI 打开的终端会在 App 和 `ls` 里标记为"opened by agent"，名称取自 `--label`，没有则取 API token 的名称，方便你和自己开的终端区分开。在 App 里打开的终端不带标记。
-- 退出码：`0` 成功或等待条件已满足 · `1` 等待超时 · `2` 用法/配置/网络错误 ·
-  `3` 因为有人正在控制浏览器，agent 浏览器命令被拒绝。所有有输出的命令都支持 `--json`。
-- `--lines N` 在文本和 JSON 模式下都表示"当前屏幕渲染后的最后 N 行"（去掉末尾空行之后）；JSON 还会给出 `lines_total`（截取前的行数）和 `truncated`。
-- 所有打印和序列化的输出都经过清理——去掉控制字符，保留 `\n`/`\t` 和 Unicode。可以放心通过管道交给 `jq`。
-- `send` 先输入文本，再把 Enter 作为 **单独的延迟帧** 发送（150 ms 加上每个换行 60 ms，最多 800 ms），这样会把多行连续输入当作粘贴处理的 TUI 程序也能正常提交。`--no-enter` 只发送文本帧。
-- `read --all --json` 默认 **只列出可达的终端**，并在顶层给出 `skipped_unreachable_count`；`--include-unreachable` 会把它们的 `{"error":"unreachable"}` 条目加回来。每个抓取到的条目都带有 `pane_title`、`title_source`（`osc`/`process`/`none`）、`foreground_process`
-  （`{has_foreground_process, process_name}`，查询失败时为 null）、`activity`
-  （`active`/`quiet`/`idle`）和 `idle_ms`——activity 只在抓取窗口期间观测。`cwd` 是实时的（tmux `pane_current_path`），不是创建时的目录。
-
-### 必须了解的语义
-
-1. **`send`/`key` 会占用控制权**（最后写入者获胜）。同一账号下的其他客户端会变成只读，直到有人重新夺回控制权。如果可能有人正在输入，先 read。CLI 在执行 `open`
-   和 `kill` 时也会占用租约。
-2. **`read`/`wait` 只是旁观者。** 它们从不占用控制权，也不会打扰其他客户端——tmux
-   以 `window-size manual` 运行，连接上来不会改变任何人的视图尺寸。
-3. **`read` 只能看到当前屏幕**，内容由 tmux attach 时的重绘重建而来，看不到回滚历史。输出很长时，让会话里的 agent 把结果写进文件，再去读那个文件。
-4. **不要反复 `read` 来轮询**——每次调用都要 attach 一次，大约一秒。改用 `wait`
-   等待条件满足。
-5. **要总览所有终端，用 `read --all`。** 不要循环启动 N 个 CLI 进程去 `read`：那是 N×（TLS + attach）的开销，而且如果调用方没有并发读取 stdout，可能会卡死在管道缓冲区上。
-6. `REACHABLE=no` 的终端属于离线机器，无法连接。`read --all` 会跳过它们，并在 stderr 和 JSON 的 `skipped_unreachable_count` 中报告数量。
-7. **一个 token 就等于在每台已注册机器上远程执行代码的能力。** 每个 agent 单独签发一个，起好名字，用完后单独吊销。
-
-## 与同类工具对比
-
-把多台机器汇集到一处的工具，给你的是一个聊天界面；给你真正终端的工具，每台机器都要跑一个服务端。下表每一格都来自厂商自己的文档。核对于 2026-09-01；这些产品变化很快，引用前请重新核实。
-
-| | 任意终端程序 | 每个 Hub 的机器数 | 流量经过 | agent 能否通过 CLI 操控 | 自托管 |
-|---|---|---|---|---|---|
-| **Offdesk** | 任何能在 tmux 里运行的程序 | 不限数量，一个 URL | 你自己的 Hub | `open` / `send` / `wait` / `read` | 是，MIT |
-| Claude Code Remote Control | 否——是 Claude Code 会话，不是终端 | 多台机器的会话在一个列表里 | Anthropic 的服务器；对话记录存储在那里 | 无文档说明 | 否 |
-| VibeTunnel | 是——`vt <any command>`、`vt --shell` | 每台机器一个服务端 | 自选：局域网、Tailscale、ngrok、Cloudflare | 只能启动命令；无法对运行中的会话 send/read/wait | 是，MIT |
-| Happy Coder | 否——封装 `claude` 和 `codex` | 多台；`spawn --machine`、`machines` | 默认走 slopus 云端，端到端加密 | `create` / `send` / `history` / `wait` | 可选，MIT |
-| Omnara | agent 会话；文档未提供原始终端 | 每个 agent 可同时使用多台 | 默认 `api.omnara.com` | CLI 和 REST：`POST .../inputs`、SSE 时间线 | 可选，Apache-2.0 |
-| Orca | 是——真正的终端，支持 30 多种 CLI agent | 每台机器一个服务端；通过 SSH worktree 连到其他机器 | 默认 Orca Relay，或在局域网内直连 | `orca terminal create/send/read/wait` | 是，MIT |
-
-每一格的出处见 [英文 README](README.md#how-it-compares)。
-
-### 这张表说明了什么
-
-这个领域分成两类，区别不在于好坏。
-
-**汇集多台机器，但给你的是对话。** Claude Code Remote Control、Happy Coder 和 Omnara 都能让多台机器汇报到同一个地方。你在那里拿到的是 agent 会话，而不是终端——如果你要的就只是 agent，这个取舍是对的。
-
-**真正的终端，但每台机器一个服务端。** VibeTunnel 和 Orca 都给你货真价实的终端。两者都是每台机器跑一个服务端：VibeTunnel 是设计如此，Orca 则是因为一个 Remote
-Orca Server 只绑定一台主机，要通过 SSH 才能连到其他机器。
-
-Offdesk 是两者的结合：离开你名下的任何一台机器，都能在手机上接着用那个真正的终端，而且经过的是你自己运行的服务端。另外五个工具都各自少了这三样中的一样——
-agent、机器，或服务端。
-
-这张表能支撑的结论只有这一个，而且比"更好"窄得多。如果你想要并行的 git
-worktree、diff 审查，以及围绕 agent 的浏览器和模拟器环境，**Orca** 能做的远比 Offdesk 多，而且同样是 MIT。如果你只想用最少的配置在浏览器里打开一台机器的终端，**VibeTunnel** 要运行的东西更少。如果你只用 Claude Code 并且不想做任何配置，**Remote Control** 已经在你的 CLI 里了。
-
-## 安全
-
-**一个 token 就等于在每台已注册机器上远程执行代码的能力。** 它能打开终端并向其中输入，而终端能运行你的 shell 能运行的一切。请像对待 SSH 密钥那样对待它，而不是当成普通的 API key。
-
-Hub 提供了这些手段来控制风险：
-
-- **每个 agent 一个 token。** 每个 token 在创建时都有一个你起的名字。
-- **单独吊销。** 删除一个 token 不会影响其他 token。
-- **最近使用时间。** 每个 token 都会记录最后一次认证的时间，便于判断哪些还在用。
-- token 以 SHA-256 哈希形式存储。明文只在创建时显示一次，之后无法找回。
-
-Hub 打印的登录链接谁拿到谁就能登录，请像对待密码一样对待它。控制租约不是安全边界，它挡不住任何持有有效 token 的人。
-
-威胁模型、控制租约能防住什么和防不住什么，以及 Hub 在 SQLite 中保存了哪些数据：[SECURITY.md](SECURITY.md)。
-
-## 常见问题
-
-**Offdesk 是 SSH 客户端吗？** Offdesk 使用自己的 Hub/node WebSocket 传输。在机器上安装 `offdesk-node`，就能通过 Hub 访问它的 tmux 会话；Offdesk 不会连接任意的 SSH
-服务器。你仍然可以另外用 SSH 管理那台机器，或者连接它的 tmux 会话。
-
-**浏览器或手机断线后，终端还在吗？** tmux 运行在节点上，所以关闭客户端或客户端断网都不会结束会话。等 Hub 和节点重新可达后，再连回同一个终端即可。主机关机或重启则不同：tmux 不会在重启后保留正在运行的进程。
-
-**需要注册账号吗？** 自托管不需要任何厂商账号：安装时会创建一个本地用户和一个登录链接。通过托管版 Offdesk（offdesk.so）进行的可选远程访问使用单独的登录。
-
-**我的流量会经过 offdesk.so 吗？** 局域网直连时流量直达你的 Hub。通过 Offdesk（offdesk.so）
-进行的可选远程访问会通过 `*.relay.offdesk.cloud` 下的托管地址转发加密的 App 流量。自己管理的隧道则经过对应的服务商。[加密配对](docs/encrypted-connections.md) 保护 App 与 Hub
-之间的终端内容；普通的浏览器登录链接是另一种模式。
-
-**只能用于 Claude Code 吗？** 它就是一个终端。Claude Code、Codex、OpenCode、一个要跑一小时的构建，或者 vim——只要能在 tmux 里运行，在这里就能运行，Offdesk 并不知道、也不关心你跑的是什么。
-
-**iPhone 呢？** 有 App，目前通过 TestFlight 分发——见[在手机上使用](#在手机上使用)。不装 App 的话，浏览器就是完整的客户端：用相机扫 Hub 的二维码，再把页面添加到主屏幕。Android 也有 App。加密配对码请用 App 内的扫码功能扫描；通过浏览器连接时，使用普通的登录链接。
-
-**两个人同时输入会怎样？** 由控制租约决定谁可以输入。发送输入就会占用它——最后写入者获胜，没有排队。其他人照常接收输出，所以他们是在实时观看，而不是被断开。
-
-## 社区
-
-问题和配置交流请到 [Discord](https://discord.gg/aFUu6VMzc)；bug 请提交到 GitHub
-[issues](https://github.com/zalify/offdesk/issues)。
-
-## 许可证
-
-`crates/` 下的全部代码（Hub、node、CLI、协议和加密 crate）以及 `packages/shared` 采用 MIT 许可证。Web UI（`packages/app`）和桌面端、Android、iOS App（`packages/desktop`）采用 Functional Source License（FSL-1.1-MIT）：可以阅读、审计、编译、修改和使用（包括在工作中使用），但不能拿来做竞品，每个版本发布两年后自动转为 MIT。0.25.0 及以前的版本全部是 MIT。见 [LICENSE](LICENSE) 和 [TRADEMARKS.md](TRADEMARKS.md)。可选的托管版 Offdesk 服务（offdesk.so）单独维护，不包含在本仓库中。
+构建步骤见 [docs/building.md](docs/building.md)，仓库结构、本地环境搭建和测试说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。提 bug 请到 [Issues](https://github.com/zalify/offdesk/issues)，有问题可以到 [Discord](https://discord.gg/aFUu6VMzc) 交流。

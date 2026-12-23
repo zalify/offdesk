@@ -21,6 +21,9 @@
 
 # Offdesk Dev — tmux と AI コーディングエージェントのためのセルフホスト型リモートターミナル
 
+> [!IMPORTANT]
+> この翻訳は Offdesk の以前のバージョンについての説明です。最新の内容は[英語版 README](README.md) をご覧ください。
+
 > この文書は [英語版 README](README.md) の翻訳です。内容が食い違う場合は英語版が正となります。日本語のウェブサイト: [offdesk.so/ja](https://offdesk.so/ja/)
 
 **ひとつのターミナルを、あなたとエージェントで共有する。** エージェントは `offdesk` CLI でターミナルを開き、入力し、出力を読み取ります。あなたは同じターミナルをスマートフォンから見守り、エージェントに助けが必要なときはキーボードを引き継げます。
@@ -39,7 +42,7 @@
 - **セルフホスト:** macOS / Linux 上の Rust バイナリまたは Docker で動作します。ストレージは SQLite で、Web UI は Hub のバイナリに組み込まれています。
 - **App の暗号化接続:** ペアリングした App と Hub の間はエンドツーエンドで暗号化されます。通常のブラウザアクセスは別のサインイン方式を使い、ブラウザから公開アクセスする場合は HTTPS と認証が必要です。
 
-このリポジトリの Hub、node、CLI、プロトコルと暗号化の crate は **MIT ライセンス**で、Web UI とデスクトップ・スマホアプリは **FSL-1.1-MIT** でソースを公開しています（[ライセンス](#ライセンス)）。セルフホストにベンダーのアカウントは不要です。オプションのホスト型 **Offdesk**（[offdesk.so](https://offdesk.so)）は、マネージドなリモートアクセスを提供する別のクローズドソースのサービスです。そのオープンソースのローカルコネクタは暗号化された経路の到達性を確認し、トンネルの障害が続いた場合は自動で再起動します（障害が長引く場合はバックオフします）。
+このリポジトリのコードは **MIT ライセンス**です（[ライセンス](#ライセンス)）。セルフホストにベンダーのアカウントは不要です。オプションのホスト型 **Offdesk**（[offdesk.so](https://offdesk.so)）は、マネージドなリモートアクセスを提供する別のクローズドソースのサービスです。そのオープンソースのローカルコネクタは暗号化された経路の到達性を確認し、トンネルの障害が続いた場合は自動で再起動します（障害が長引く場合はバックオフします）。
 
 質問、うまくいかなかったセットアップ、ほしい機能などは[Discord](https://discord.gg/aFUu6VMzc) へどうぞ。
 
@@ -310,7 +313,7 @@ offdesk link [--no-open]                        # Hub をブラウザで開く�
 | Omnara | エージェントのセッション。生のターミナルについてはドキュメントなし | エージェントごとに複数を同時に | デフォルトは `api.omnara.com` | CLI と REST: `POST .../inputs`、SSE タイムライン | 任意、Apache-2.0 |
 | Orca | 可能 — 本物のターミナル、30 以上の CLI エージェント | マシンごとにサーバー 1 つ。SSH worktree でほかのマシンに接続 | デフォルトは Orca Relay、または LAN で直接 | `orca terminal create/send/read/wait` | 可能、MIT |
 
-各セルの出典は[英語版 README](README.md#how-it-compares) の表の下にあるコメントに記載しています。
+各セルの出典は[英語版 README](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares) の表の下にあるコメントに記載しています。
 
 ### この表からわかること
 
@@ -366,4 +369,4 @@ Hub が表示するサインインリンクは、持っている人なら誰で�
 
 ## ライセンス
 
-`crates/` 以下（Hub、node、CLI、プロトコルと暗号化の crate）と `packages/shared` は MIT ライセンスです。Web UI（`packages/app`）とデスクトップ・Android・iOS アプリ（`packages/desktop`）は Functional Source License（FSL-1.1-MIT）です。閲覧、監査、ビルド、改変、利用（業務での利用を含む）はできますが、競合製品として提供することはできません。各バージョンはリリースの 2 年後に MIT になります。0.25.0 までのバージョンはすべて MIT です。[LICENSE](LICENSE) と [TRADEMARKS.md](TRADEMARKS.md) を参照してください。オプションのホスト型サービス Offdesk（offdesk.so）は別途管理されており、ここには含まれていません。
+このリポジトリのコードは MIT ライセンスです。サードパーティのコンポーネントには、それぞれのライセンスが適用されます。[LICENSE](LICENSE) と [TRADEMARKS.md](TRADEMARKS.md) を参照してください。オプションのホスト型サービス Offdesk（offdesk.so）は別途管理されており、ここには含まれていません。

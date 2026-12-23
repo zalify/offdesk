@@ -74,20 +74,15 @@ shards (`e2e/env-playbook.md`).
 
 ## Licensing
 
-The repository has two licenses, by directory (see `LICENSE`):
+Everything in this repository is MIT licensed (see `LICENSE`), except
+third-party components, which keep their own licenses: for example Coss UI
+(`packages/app/COSS-UI-LICENSE.md`), Open Artifacts (`vendor/open-artifacts`)
+and the fonts in `packages/app/public/fonts`. When you add a third-party
+component, add its license next to it.
 
-- `crates/*`, `packages/shared` and everything else: MIT.
-- `packages/app` and `packages/desktop`: FSL-1.1-MIT, in each directory's
-  `LICENSE.md`. Each version becomes MIT two years after its release.
+Versions from 0.25.1 up to this change shipped the Web UI and the apps under
+FSL-1.1-MIT.
 
-Keep the dependency direction one way: code under the FSL may depend on MIT
-code, but nothing under `crates/` or `packages/shared` may depend on
-`packages/app` or `packages/desktop`. The one exception is the Hub's optional
-`embed-ui` feature, which bakes the built Web UI into release binaries. Protocol and encryption code that third
-parties need to build a compatible client belongs in a crate, not in an app.
-
-By submitting a contribution, you agree that it is licensed under the license
-of the directory it changes, and that Zalify Inc. may also license your
-contributions to `packages/app` and `packages/desktop` under other terms,
-including commercial ones. The names and logos are covered by `TRADEMARKS.md`,
-not by either license.
+By submitting a contribution, you agree that it is licensed under the MIT
+license. The names and logos are covered by `TRADEMARKS.md`, not by the MIT
+license.

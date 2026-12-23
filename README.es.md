@@ -21,6 +21,9 @@
 
 # Offdesk Dev — terminal remoto autoalojado para tmux y agentes de programación con IA
 
+> [!IMPORTANT]
+> Esta traducción describe una versión anterior de Offdesk. La versión actual es el [README en inglés](README.md).
+
 > Esta es una traducción del [README en inglés](README.md). Si difieren, la
 > versión en inglés es la referencia. Web en español:
 > [offdesk.so/es/](https://offdesk.so/es/).
@@ -68,9 +71,7 @@ Hub y tus sesiones tienen que seguir en línea.
   de sesión aparte; el acceso público desde el navegador necesita HTTPS y
   autenticación.
 
-El Hub, el node, la CLI y los crates de protocolo y cifrado de este
-repositorio tienen **licencia MIT**; la interfaz web y las apps de escritorio
-y móvil publican su código bajo **FSL-1.1-MIT** ([Licencia](#licencia)). Para autoalojarlo no necesitas ninguna cuenta del proveedor. El
+El código de este repositorio tiene **licencia MIT** ([Licencia](#licencia)). Para autoalojarlo no necesitas ninguna cuenta del proveedor. El
 servicio opcional **Offdesk** ([offdesk.so](https://offdesk.so)), alojado por nosotros,
 ofrece acceso remoto gestionado como servicio aparte y de código cerrado. Su conector local, de código abierto,
 comprueba la accesibilidad cifrada y se reinicia solo tras fallos persistentes
@@ -545,7 +546,7 @@ de fiarte de cualquier fila.
 | Omnara | Sesiones de agente; no documenta un terminal directo | Varias a la vez por agente | `api.omnara.com` por defecto | CLI y REST: `POST .../inputs`, línea de tiempo SSE | Opcional, Apache-2.0 |
 | Orca | Sí: terminal real, más de 30 agentes de CLI | Un servidor por máquina; llega a otras con worktrees por SSH | Orca Relay por defecto, o directo en la LAN | `orca terminal create/send/read/wait` | Sí, MIT |
 
-Las fuentes de cada celda están en el [README en inglés](README.md#how-it-compares).
+Las fuentes de cada celda están en el [README en inglés](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares).
 
 ### Lo que dice la tabla
 
@@ -647,13 +648,8 @@ de quedar desconectados.
 
 ## Licencia
 
-Todo lo que está en `crates/` (el Hub, el node, la CLI y los crates de
-protocolo y cifrado) y `packages/shared` es MIT. La interfaz web
-(`packages/app`) y las apps de escritorio, Android e iOS (`packages/desktop`)
-usan la Functional Source License, FSL-1.1-MIT: puedes leerlas, auditarlas,
-compilarlas, modificarlas y usarlas, también en el trabajo, pero no ofrecerlas
-como producto competidor, y cada versión pasa a MIT dos años después de
-publicarse. Las versiones hasta la 0.25.0 son íntegramente MIT. Consulta
+El código de este repositorio tiene licencia MIT; los componentes de terceros
+conservan sus propias licencias. Consulta
 [LICENSE](LICENSE) y [TRADEMARKS.md](TRADEMARKS.md). El
 servicio alojado opcional Offdesk (offdesk.so) se mantiene por separado y no se
 incluye aquí.

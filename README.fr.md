@@ -21,6 +21,9 @@
 
 # Offdesk Dev — terminal distant auto-hébergé pour tmux et les agents de code IA
 
+> [!IMPORTANT]
+> Cette traduction décrit une ancienne version d’Offdesk. La version à jour est le [README anglais](README.md).
+
 > Ceci est une traduction. En cas de divergence, le [README anglais](README.md)
 > fait foi. Site web en français : [offdesk.so/fr](https://offdesk.so/fr/).
 
@@ -69,9 +72,7 @@ machines qui font tourner votre Hub et vos sessions doivent rester allumées.
   connexion distincte ; l'accès public par navigateur exige HTTPS et une
   authentification.
 
-Le Hub, le node, la CLI et les crates de protocole et de chiffrement de ce
-dépôt sont sous **licence MIT** ; l'interface web et les apps de bureau et
-mobiles publient leur code sous **FSL-1.1-MIT** ([Licence](#licence)).
+Le code de ce dépôt est sous **licence MIT** ([Licence](#licence)).
 L'auto-hébergement ne demande aucun compte chez un éditeur. Le service hébergé
 **Offdesk** ([offdesk.so](https://offdesk.so)), optionnel, fournit un accès distant géré sous forme de service séparé et
 propriétaire. Son connecteur local, open source, vérifie l'accessibilité
@@ -545,7 +546,7 @@ avant de vous fier à une ligne.
 | Omnara | Sessions d'agent ; aucun terminal brut documenté | Plusieurs à la fois par agent | `api.omnara.com` par défaut | CLI et REST : `POST .../inputs`, timeline SSE | En option, Apache-2.0 |
 | Orca | Oui — un vrai terminal, plus de 30 agents CLI | Un serveur par machine ; les worktrees SSH partent de lui | Orca Relay par défaut, ou en direct sur le réseau local | `orca terminal create/send/read/wait` | Oui, MIT |
 
-Les sources de chaque cellule figurent dans le [README anglais](README.md#how-it-compares).
+Les sources de chaque cellule figurent dans le [README anglais](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares).
 
 ### Ce que dit le tableau
 
@@ -648,14 +649,8 @@ les [issues](https://github.com/zalify/offdesk/issues) GitHub pour les bugs.
 
 ## Licence
 
-Tout ce qui se trouve dans `crates/` (le Hub, le node, la CLI et les crates de
-protocole et de chiffrement) et `packages/shared` est sous licence MIT.
-L'interface web (`packages/app`) et les apps de bureau, Android et iOS
-(`packages/desktop`) sont sous Functional Source License, FSL-1.1-MIT : vous
-pouvez les lire, les auditer, les compiler, les modifier et les utiliser, y
-compris au travail, mais pas les proposer comme produit concurrent, et chaque
-version passe sous MIT deux ans après sa sortie. Les versions jusqu'à 0.25.0
-sont entièrement sous MIT. Voir [LICENSE](LICENSE) et
+Le code de ce dépôt est sous licence MIT ; les composants tiers conservent leurs
+propres licences. Voir [LICENSE](LICENSE) et
 [TRADEMARKS.md](TRADEMARKS.md). Le service
 hébergé optionnel Offdesk (offdesk.so) est maintenu séparément et n'est pas
 inclus ici.

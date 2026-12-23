@@ -21,6 +21,9 @@
 
 # Offdesk Dev — tmux와 AI 코딩 에이전트를 위한 셀프 호스팅 원격 터미널
 
+> [!IMPORTANT]
+> 이 번역은 Offdesk의 이전 버전을 설명합니다. 최신 내용은 [영어 README](README.md)를 참고하세요.
+
 > 이 문서는 [영어 README](README.md)의 번역본입니다. 두 문서의 내용이 다를 경우
 > 영어 README를 기준으로 합니다. 한국어 웹사이트: <https://offdesk.so/ko/>
 
@@ -61,8 +64,7 @@ iPhone, Android 휴대폰, 데스크톱 앱에서 사용할 수 있습니다. Of
   브라우저 접속은 별도의 로그인 흐름을 사용하며, 브라우저로 공개 접속하려면
   HTTPS와 인증이 필요
 
-이 저장소의 Hub, node, CLI, 프로토콜과 암호화 crate는 **MIT 라이선스**이고,
-웹 UI와 데스크톱·휴대폰 앱은 **FSL-1.1-MIT**로 소스를 공개합니다
+이 저장소의 코드는 **MIT 라이선스**입니다
 ([라이선스](#라이선스)). 셀프
 호스팅에는 벤더 계정이 필요 없습니다. 선택 사항인 호스팅형 **Offdesk**([offdesk.so](https://offdesk.so))는
 관리형 원격 접속을 제공하는 별도의 비공개 소스 서비스입니다. 이 서비스의 오픈 소스
@@ -496,7 +498,7 @@ offdesk link [--no-open]                        # 브라우저에서 Hub 열기,
 | Omnara | 에이전트 세션, 원시 터미널은 문서화되지 않음 | 에이전트당 동시에 여러 대 | 기본은 `api.omnara.com` | CLI와 REST: `POST .../inputs`, SSE 타임라인 | 선택 사항, Apache-2.0 |
 | Orca | 가능 — 진짜 터미널, 30개 이상의 CLI 에이전트 | 머신마다 서버 하나, SSH worktree로 다른 머신에 접근 | 기본은 Orca Relay, 또는 LAN에서 직접 | `orca terminal create/send/read/wait` | 가능, MIT |
 
-각 칸의 출처는 [영어 README](README.md#how-it-compares)에 있습니다.
+각 칸의 출처는 [영어 README](https://github.com/zalify/offdesk/blob/v2026.1223.2/README.md#how-it-compares)에 있습니다.
 
 ### 표가 말해 주는 것
 
@@ -589,11 +591,7 @@ GitHub [issues](https://github.com/zalify/offdesk/issues)에 올려 주세요.
 
 ## 라이선스
 
-`crates/` 아래 전부(Hub, node, CLI, 프로토콜과 암호화 crate)와 `packages/shared`는
-MIT 라이선스입니다. 웹 UI(`packages/app`)와 데스크톱·Android·iOS 앱
-(`packages/desktop`)은 Functional Source License(FSL-1.1-MIT)입니다. 읽고,
-감사하고, 빌드하고, 수정하고, 업무를 포함해 사용할 수 있지만 경쟁 제품으로
-제공할 수는 없으며, 각 버전은 출시 2년 뒤 MIT가 됩니다. 0.25.0까지의 버전은
-모두 MIT입니다. [LICENSE](LICENSE)와 [TRADEMARKS.md](TRADEMARKS.md)를 참고하세요.
+이 저장소의 코드는 MIT 라이선스이며, 서드파티 구성 요소에는 각자의 라이선스가
+적용됩니다. [LICENSE](LICENSE)와 [TRADEMARKS.md](TRADEMARKS.md)를 참고하세요.
 선택 사항인 호스팅형 Offdesk(offdesk.so) 서비스는 별도로 유지 관리되며 이 저장소에 포함되어
 있지 않습니다.
