@@ -8,10 +8,13 @@ import {
   parseFileHrefMachineId,
 } from "@/lib/precisionChatMarkdown";
 import {
+  INITIAL_VISIBLE_TURNS,
   PrecisionChatPane,
+  VISIBLE_TURNS_STEP,
   bottomWaitingRequest,
   cleanToolDisplayText,
   composeMessageWithAttachments,
+  computeVisibleMessageWindow,
   extractAllAttachments,
   extractLatestPlanSteps,
   formatAttachmentSize,
@@ -615,5 +618,179 @@ describe("PrecisionChatPane helpers", () => {
       expect(html).toContain(`<code>${name}</code></a>`);
     }
     expect(html).toContain('data-file-path="/Users/me/out/home.png" data-file-media="image">首页</a>');
+  });
+
+  it("computes progressive visible message windows for short, long, and edge-case conversations", () => {
+    expect(computeVisibleMessageWindow(0, INITIAL_VISIBLE_TURNS)).toEqual({
+      startIndex: 0,
+      visibleCount: 0,
+      hiddenCount: 0,
+    });
+    expect(computeVisibleMessageWindow(-10, 40)).toEqual({
+      startIndex: 0,
+      visibleCount: 0,
+      hiddenCount: 0,
+    });
+    expect(computeVisibleMessageWindow(25, INITIAL_VISIBLE_TURNS)).toEqual({
+      startIndex: 0,
+      visibleCount: 25,
+      hiddenCount: 0,
+    });
+    expect(computeVisibleMessageWindow(40, INITIAL_VISIBLE_TURNS)).toEqual({
+      startIndex: 0,
+      visibleCount: 40,
+      hiddenCount: 0,
+    });
+    expect(computeVisibleMessageWindow(120, INITIAL_VISIBLE_TURNS)).toEqual({
+      startIndex: 80,
+      visibleCount: 40,
+      hiddenCount: 80,
+    });
+    expect(
+      computeVisibleMessageWindow(
+        120,
+        INITIAL_VISIBLE_TURNS + VISIBLE_TURNS_STEP,
+      ),
+    ).toEqual({
+      startIndex: 20,
+      visibleCount: 100,
+      hiddenCount: 20,
+    });
+    expect(
+      computeVisibleMessageWindow(
+        120,
+        INITIAL_VISIBLE_TURNS + VISIBLE_TURNS_STEP * 2,
+      ),
+    ).toEqual({
+      startIndex: 0,
+      visibleCount: 120,
+      hiddenCount: 0,
+    });
+  });
+
+  it("windows long conversations to the trailing slice, renders chat-load-earlier-turns, and skips content-visibility on the tail 6 rows", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const total = 120;
+    const messages: TerminalTranscriptMessage[] = Array.from(
+      { length: total },
+      (_, i) => ({
+        id: `m-${i}`,
+        role: i % 2 === 0 ? "user" : "agent",
+        text: `TURN_MARKER_${String(i).padStart(3, "0")}`,
+      }),
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-long",
+            ref: "ODK-99",
+            title: "Long Thread",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "claude",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          displayRef: "ODK-99",
+          transcriptMessages: messages,
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          agentActivity: {
+            busy: true,
+            phase: "thinking",
+            startedAtMs: Date.now() - 5000,
+          },
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+
+    const expectedHidden = total - INITIAL_VISIBLE_TURNS;
+    expect(html).toContain('data-testid="chat-load-earlier-turns"');
+    expect(html).toMatch(
+      new RegExp(
+        `(?:显示更早的 ${expectedHidden} 条消息|Show ${expectedHidden} earlier messages)`,
+      ),
+    );
+
+    // Earlier turns before the window start are deferred
+    expect(html).not.toContain("TURN_MARKER_000");
+    expect(html).not.toContain(
+      `TURN_MARKER_${String(expectedHidden - 1).padStart(3, "0")}`,
+    );
+
+    // Trailing visible turns are rendered
+    expect(html).toContain(
+      `TURN_MARKER_${String(expectedHidden).padStart(3, "0")}`,
+    );
+    expect(html).toContain(`TURN_MARKER_${String(total - 1).padStart(3, "0")}`);
+
+    // Non-tail visible rows (40 - 6 = 34) get content-visibility:auto; tail 6 skip it
+    const contentVisibilityMatches = html.match(/content-visibility:auto/g) ?? [];
+    expect(contentVisibilityMatches).toHaveLength(INITIAL_VISIBLE_TURNS - 6);
+    expect(html).toContain("contain-intrinsic-size:auto 96px");
+
+    // Self-contained WorkingElapsedBadge renders elapsed seconds inside thinking pill
+    expect(html).toContain('data-testid="coss-agent-thinking"');
+    expect(html).toMatch(/>\d+s<\/span>/);
+  });
+
+  it("omits chat-load-earlier-turns and content-visibility for short conversations within the tail", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const messages: TerminalTranscriptMessage[] = Array.from(
+      { length: 5 },
+      (_, i) => ({
+        id: `short-${i}`,
+        role: i % 2 === 0 ? "user" : "agent",
+        text: `SHORT_MSG_${i}`,
+      }),
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: {
+            id: "term-short",
+            ref: "ODK-100",
+            title: "Short Thread",
+            machineId: "m-1",
+            cwd: "/tmp",
+            agentKind: "claude",
+            status: "in-progress",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+          displayRef: "ODK-100",
+          transcriptMessages: messages,
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+
+    expect(html).not.toContain('data-testid="chat-load-earlier-turns"');
+    expect(html).not.toContain("content-visibility:auto");
+    expect(html).toContain("SHORT_MSG_0");
+    expect(html).toContain("SHORT_MSG_4");
   });
 });
