@@ -15,6 +15,8 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Terminal,
   Pencil,
   Monitor,
@@ -84,10 +86,10 @@ import { isIosWebKit } from "@/lib/iosFocusZoom";
 import { isTauriMobile } from "@/lib/platform";
 import {
   calculateHingeSafeSplit,
-  FOLDABLE_RAIL_WIDTH,
   resolveMobileFormFactor,
 } from "@/lib/mobileFormFactor";
 import {
+  useMobileBackHandler,
   useMobileBackNavigation,
   type MobileShellModalKind,
 } from "@/lib/mobileBackNavigation";
@@ -217,6 +219,7 @@ export interface PrecisionMobileShellProps {
     stageOpen: boolean;
     onToggleStage: () => void;
     hideHeader?: boolean;
+    leadingControl?: ReactNode;
   }) => ReactNode;
   renderAgentDossier?: (ctx: {
     agent: PrecisionAgentMember;
@@ -333,6 +336,11 @@ export function PrecisionMobileShell({
   const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Foldable focus-mode collapse state: false = [Left List | Right Chat], true = full-width Chat
+  const [foldableListCollapsed, setFoldableListCollapsed] = useState(false);
+  const foldableArtifactSplitOpen = useOdkUiStore(
+    (s) => s.foldableArtifactSplitCount > 0,
+  );
   const [threadActionTarget, setThreadActionTarget] =
     useState<LocalAgentTaskRecord | null>(null);
   const [deleteConfirmThread, setDeleteConfirmThread] =
@@ -896,6 +904,16 @@ export function PrecisionMobileShell({
     }
   }, []);
 
+  // Foldable focus mode: pressing Android Back restores the left conversation/agent list
+  // before popping tabs or exiting.
+  useMobileBackHandler(
+    isFoldable &&
+      foldableListCollapsed &&
+      !foldableStageOpen &&
+      (activeNav === "chat" || activeNav === "bots"),
+    () => setFoldableListCollapsed(false),
+  );
+
   const { exitHintVisible } = useMobileBackNavigation({
     openShellModal,
     onCloseShellModal: handleCloseShellModal,
@@ -927,11 +945,9 @@ export function PrecisionMobileShell({
       data-testid="precision-mobile-exit-hint"
       className={cn(
         "pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4",
-        isFoldable
-          ? "bottom-6"
-          : nativeSafeAreaHandled
-            ? "bottom-20"
-            : "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]",
+        nativeSafeAreaHandled
+          ? "bottom-20"
+          : "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]",
       )}
     >
       <div className="rounded-full border border-border-outline bg-popover/95 px-4 py-2 text-xs font-medium text-foreground shadow-lg backdrop-blur-md">
@@ -2055,285 +2071,888 @@ export function PrecisionMobileShell({
     </>
   );
 
-  // ── Foldable unfolded layout (680px–1024px): 56px rail + unified desktop-parity Frame Card ──
+  // ── Foldable unfolded layout (680px–1024px): Native Adaptive 2-Pane Architecture ──
+  // First-principles foldable UX:
+  // - Never shows 3 cramped columns and eliminates the 56px left rail + ☰ drawer.
+  // - Default conversation view (`chat` / `bots`): [Left Unified List (252–288px) | Right Live Chat].
+  // - Opening Stage (`档案`/`终端`/`产物`/`文件`/`任务`) or inline Artifact split auto-yields the
+  //   left list so Chat and Stage/Artifact split cleanly 50/50 across the physical hinge.
+  // - Primary navigation sits in a thumb-reachable bottom bar (hidden on fullscreen canvas/doc).
   if (isFoldable) {
-    const split = calculateHingeSafeSplit(viewportWidth, {
-      railWidth: FOLDABLE_RAIL_WIDTH,
+    const foldableSplit = calculateHingeSafeSplit(viewportWidth, {
+      railWidth: 0,
       hingeWidth: 1,
     });
     const foldableShowingConversation =
-      activeNav === "chat" || (activeNav === "bots" && botChatOpen);
+      activeNav === "chat" || activeNav === "bots";
     const showFoldableSplitStage =
       foldableShowingConversation && foldableStageOpen;
+    const showFoldableMasterPane =
+      foldableShowingConversation &&
+      !showFoldableSplitStage &&
+      !foldableArtifactSplitOpen &&
+      !foldableListCollapsed;
+    const foldableMasterMode: "bots" | "chat" =
+      activeNav === "bots" ? "bots" : "chat";
+
+    const unreadAgentCount = scopedAgents.reduce(
+      (sum, a) => sum + (a.unread || (a.waitingCount ?? 0) > 0 ? 1 : 0),
+      0,
+    );
+    const waitingThreadCount = regularThreads.reduce(
+      (sum, t) => sum + (threadForks?.get(t.id)?.state === "review" ? 1 : 0),
+      0,
+    );
+    const totalAttentionCount = unreadAgentCount + waitingThreadCount;
+
+    const activeAgentThreads = activeAgent
+      ? collectAgentThreads(activeAgent, sortedThreads)
+      : [];
+
+    const foldableListToggleButton = (
+      <IconButton
+        variant="ghost"
+        size="icon-sm"
+        data-testid="foldable-toggle-list-btn"
+        aria-label={
+          showFoldableMasterPane
+            ? isZh
+              ? "收起左侧列表进入专注模式"
+              : "Collapse list for focus mode"
+            : isZh
+              ? "展开对话与智能体列表"
+              : "Show conversations & agents list"
+        }
+        title={
+          showFoldableMasterPane
+            ? isZh
+              ? "收起列表"
+              : "Collapse list"
+            : isZh
+              ? "展开列表"
+              : "Show list"
+        }
+        onClick={() => {
+          if (showFoldableSplitStage) {
+            setFoldableStageOpen(false);
+            setFoldableListCollapsed(false);
+            return;
+          }
+          setFoldableListCollapsed((prev) => !prev);
+        }}
+        className="relative h-8 w-8 rounded-lg text-foreground-muted hover:text-foreground"
+      >
+        {showFoldableMasterPane ? (
+          <PanelLeftClose size={16} strokeWidth={1.85} />
+        ) : (
+          <PanelLeftOpen size={16} strokeWidth={1.85} />
+        )}
+        {!showFoldableMasterPane && totalAttentionCount > 0 ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-brand"
+          />
+        ) : null}
+      </IconButton>
+    );
+
+    const handleFoldableSelectAgent = (agent: PrecisionAgentMember) => {
+      setSelectedAgentId(agent.id);
+      const matched = resolveAgentPrimaryThread(agent, sortedThreads);
+      if (matched) {
+        onSelectThread(matched);
+      } else {
+        onSelectAgent?.(agent);
+      }
+      setAgentWorkspaceOpen(false);
+      setBotChatOpen(false);
+    };
+
+    const renderFoldableAgentRow = (agent: PrecisionAgentMember) => {
+      const isSelected = activeAgent
+        ? activeAgent.id === agent.id
+        : selectedAgentId === agent.id;
+      const agentThreads = isSelected
+        ? collectAgentThreads(agent, sortedThreads)
+        : [];
+      const showSubThreads = isSelected && agentThreads.length > 1;
+      const primaryThread = resolveAgentPrimaryThread(agent, sortedThreads);
+      const rawSummary = primaryThread
+        ? cleanConversationTitle(primaryThread.title, "")
+        : "";
+      const summaryDistinct =
+        rawSummary &&
+        rawSummary.trim().toLowerCase() !== agent.name.trim().toLowerCase();
+      const subtitle = summaryDistinct
+        ? rawSummary
+        : agent.role?.trim() ||
+          ((agent.sleepState === "hibernated" ||
+            agent.sleepState === "hibernating") &&
+          agent.machineOnline !== false
+            ? isZh
+              ? "休眠待命 · 发消息唤醒"
+              : "Sleeping · wakes on chat"
+            : isZh
+              ? "在线待命"
+              : "Ready");
+      const ageLabel =
+        primaryThread && primaryThread.updatedAt > 0
+          ? formatThreadActivityAge(primaryThread.updatedAt, nowMs, isZh)
+          : "";
+
+      return (
+        <div key={agent.id} className="flex flex-col gap-0.5">
+          <NavRow
+            role="listitem"
+            active={isSelected}
+            data-testid={`foldable-agent-row-${agent.id}`}
+            className="h-auto min-h-[48px] shrink-0 items-center gap-2.5 rounded-xl px-2.5 py-2"
+            onClick={() => handleFoldableSelectAgent(agent)}
+            leading={
+              <span className="relative inline-flex h-8 w-8 shrink-0">
+                <span className="size-full overflow-hidden rounded-full">
+                  <AgentPortrait agent={agent} />
+                </span>
+                <StatusDot
+                  tone={
+                    agent.status === "working"
+                      ? "run"
+                      : agent.status === "idle"
+                        ? "ok"
+                        : agent.status === "waiting"
+                          ? "wa"
+                          : "offline"
+                  }
+                  size="sm"
+                  className="absolute -right-0.5 -bottom-0.5 h-[9px] w-[9px] border-[1.5px] border-surface"
+                />
+              </span>
+            }
+            trailing={
+              <span className="flex shrink-0 flex-col items-end gap-0.5">
+                {ageLabel ? (
+                  <span className="font-mono text-[10px] tabular-nums text-foreground-muted">
+                    {ageLabel}
+                  </span>
+                ) : null}
+                {(agent.waitingCount ?? 0) > 0 ? (
+                  <Badge
+                    variant="warning"
+                    size="sm"
+                    className="h-4 px-1.5 font-mono text-[10px]"
+                  >
+                    {agent.waitingCount}
+                  </Badge>
+                ) : agent.unread ? (
+                  <span className="h-2 w-2 rounded-full bg-brand ring-2 ring-brand/20" />
+                ) : null}
+              </span>
+            }
+          >
+            <span className="flex min-w-0 flex-col">
+              <span
+                className={cn(
+                  "truncate text-[13px] leading-snug",
+                  agent.unread
+                    ? "font-semibold text-foreground"
+                    : "font-medium text-foreground",
+                )}
+              >
+                {agent.name}
+              </span>
+              <span className="truncate text-[11px] leading-snug text-foreground-muted">
+                {subtitle}
+              </span>
+            </span>
+          </NavRow>
+
+          {showSubThreads ? (
+            <div
+              data-testid={`foldable-agent-subthreads-${agent.id}`}
+              className="ml-5 flex flex-col gap-0.5 border-l border-border-outline/80 pl-2.5 pb-1"
+            >
+              {agentThreads.slice(0, 6).map((rec, idx) => {
+                const isRecActive = activeThread?.id === rec.id;
+                const label = cleanConversationTitle(
+                  rec.title,
+                  formatThreadDisplayRef(rec) ||
+                    (idx === 0
+                      ? isZh
+                        ? "主会话"
+                        : "Main"
+                      : isZh
+                        ? "会话"
+                        : "Chat"),
+                );
+                return (
+                  <UnstyledAction
+                    key={rec.id}
+                    onClick={() => {
+                      setSelectedAgentId(agent.id);
+                      onSelectThread(rec);
+                    }}
+                    className={cn(
+                      "flex min-h-[34px] w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left text-xs transition-colors",
+                      isRecActive
+                        ? "bg-brand/10 font-medium text-brand"
+                        : "text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    {idx === 0 ? (
+                      <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] text-foreground-muted">
+                        {isZh ? "主" : "Main"}
+                      </span>
+                    ) : null}
+                  </UnstyledAction>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      );
+    };
+
+    const foldableNavItems: {
+      id: PrecisionPrimaryView;
+      label: string;
+      icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+      badgeCount?: number;
+      attentionDot?: boolean;
+    }[] = [
+      {
+        id: "chat",
+        label: isZh ? "对话" : "Chat",
+        icon: MessageSquare,
+        badgeCount: waitingThreadCount > 0 ? waitingThreadCount : undefined,
+      },
+      {
+        id: "bots",
+        label: isZh ? "智能体" : "Agents",
+        icon: Sparkles,
+        badgeCount: unreadAgentCount > 0 ? unreadAgentCount : undefined,
+      },
+      { id: "tasks", label: isZh ? "任务" : "Tasks", icon: CheckSquare },
+      { id: "docs", label: isZh ? "产出" : "Artifacts", icon: Shapes },
+      { id: "files", label: isZh ? "电脑" : "Computer", icon: Monitor },
+      {
+        id: "settings",
+        label: isZh ? "设置" : "Settings",
+        icon: Settings,
+        attentionDot: settingsAttention,
+      },
+    ];
 
     return (
       <div
         data-testid="precision-mobile-foldable"
         data-active-nav={activeNav}
         className={cn(
-          "box-border flex h-[100dvh] w-screen overflow-hidden bg-sidebar py-2 pr-2 pl-0 font-sans text-foreground",
-          !nativeSafeAreaHandled &&
-            "pt-[max(8px,env(safe-area-inset-top))] pb-[max(8px,env(safe-area-inset-bottom))]",
+          "box-border flex h-[100dvh] w-screen flex-col overflow-hidden bg-sidebar font-sans text-foreground",
+          !nativeSafeAreaHandled && "pt-[max(6px,env(safe-area-inset-top))]",
         )}
       >
-        {/* 56px thumb rail on recessed sidebar chrome (matches PrecisionDesktopShell) */}
-        <aside
-          style={{ width: split.railWidth }}
-          className="flex shrink-0 flex-col items-center justify-between bg-sidebar py-1"
-        >
-          <div className="flex flex-col items-center gap-2">
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Open drawer"
-            >
-              <Menu size={18} strokeWidth={1.8} />
-            </IconButton>
-            {onNewChat ? (
-              <IconButton
-                variant="primary"
-                size="icon-sm"
-                onClick={onNewChat}
-                aria-label={isZh ? "新对话" : "New chat"}
-              >
-                <Plus size={16} strokeWidth={2} />
-              </IconButton>
-            ) : null}
-            <div className="my-1 h-px w-6 bg-border-outline" />
-            {navItems.map(({ id, label, icon: Icon }) => {
-              const current = activeNav === id;
-              return (
-                <IconButton
-                  key={id}
-                  variant="ghost"
-                  size="icon-lg"
-                  active={current}
-                  data-testid={`precision-nav-${id}`}
-                  onClick={() => handleSelectNav(id)}
-                  aria-label={label}
-                  title={label}
-                  className={cn(
-                    "h-10 w-10 rounded-xl border",
-                    current
-                      ? "border-border-outline bg-surface text-brand shadow-xs"
-                      : "border-transparent text-foreground-muted",
-                  )}
-                >
-                  <Icon size={18} strokeWidth={1.8} />
-                </IconButton>
-              );
-            })}
-          </div>
-          <div className="flex flex-col items-center gap-1">
-            {dockAccessory}
-            <FeedbackEntryButton
-              isZh={isZh}
-              size="icon-lg"
-              iconSize={17}
-              className="h-10 w-10 rounded-xl border border-transparent text-foreground-muted"
-            />
-            <IconButton
-              variant="ghost"
-              size="icon-lg"
-              active={activeNav === "settings"}
-              data-testid="precision-nav-settings"
-              onClick={() => setActiveNav("settings")}
-              aria-label={isZh ? "设置" : "Settings"}
-              title={isZh ? "设置" : "Settings"}
-              className={cn(
-                "h-10 w-10 rounded-xl border",
-                activeNav === "settings"
-                  ? "border-border-outline bg-surface text-brand shadow-xs"
-                  : "border-transparent text-foreground-muted",
-              )}
-            >
-              <Settings size={17} strokeWidth={1.8} />
-              {settingsAttention ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute right-1.5 top-1.5 size-1.5 rounded-full bg-brand"
-                />
-              ) : null}
-            </IconButton>
-          </div>
-        </aside>
-
-        {/* Unified single rounded Frame Card across every nav tab (matches PrecisionDesktopShell) */}
+        {/* Main Frame Card — full width, zero wasted side rail */}
         <main
           data-testid="precision-main-panel"
-          className="box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm"
+          className={cn(
+            "box-border mx-2 mt-1.5 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border-outline bg-background-secondary bg-clip-padding shadow-sm",
+            phoneDockHidden && "mb-2",
+          )}
         >
-          {activeNav === "bots" && !botChatOpen && !agentWorkspaceOpen ? (
-            <PrecisionPixelOffice
-              agents={agents}
-              spaces={spaces}
-              unifiedSpaces={unifiedSpaces}
-              orgName={orgName}
-              onRenameOrg={onRenameOrg}
-              threads={threads}
-              selectedSpaceId={activeOfficeSpaceId}
-              onSelectSpace={handleSelectOfficeSpace}
-              onCreateSpace={onCreateSpace}
-              onMoveAgentToSpace={onMoveAgentToSpace}
-              cloudSignedIn={cloudSignedIn}
-              onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-              cloudTeamMembers={cloudTeamMembers}
-              selectedAgentId={selectedAgentId}
-              renderDirectChat={
-                renderChat
-                  ? ({ agent, threads: agentThreads }) => {
-                      const resolvedThread =
-                        (activeThread &&
-                        agentThreads.some((t) => t.id === activeThread.id)
-                          ? activeThread
-                          : agentThreads[0]) ?? null;
-                      return (
-                        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary">
-                          {agentThreads.length > 1 ? (
-                            <div
-                              data-testid="foldable-agent-thread-strip"
-                              className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-surface/80 px-2.5 py-1.5"
-                            >
-                              {agentThreads.map((rec) => {
-                                const isActive = resolvedThread?.id === rec.id;
-                                const label = cleanConversationTitle(
-                                  rec.title,
-                                  formatThreadDisplayRef(rec),
-                                );
-                                return (
-                                  <ActionChip
-                                    key={rec.id}
-                                    active={isActive}
-                                    onClick={() => {
-                                      setSelectedAgentId(agent.id);
-                                      onSelectThread(rec);
-                                    }}
-                                    className="h-7 max-w-[180px] shrink-0 rounded-md px-2 text-xs"
-                                  >
-                                    <span className="truncate">{label}</span>
-                                  </ActionChip>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-                          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                            {renderChat({
-                              activeThread: resolvedThread,
-                              activeStageTab: shownStageTab,
-                              onSelectStageTab: (tab) => {
-                                if (resolvedThread) onSelectThread(resolvedThread);
-                                setActiveStageTab(tab);
-                                setFoldableStageOpen(true);
-                                setBotChatOpen(true);
-                              },
-                              stageOpen: false,
-                              onToggleStage: () => {
-                                if (resolvedThread) onSelectThread(resolvedThread);
-                                setFoldableStageOpen(true);
-                                setBotChatOpen(true);
-                              },
-                            })}
-                          </div>
-                        </div>
-                      );
-                    }
-                  : undefined
-              }
-              renderAgentWorkspace={renderAgentWorkspace}
-              onSelectAgent={(agent) => {
-                setSelectedAgentId(agent.id);
-                const matched = collectAgentThreads(agent, sortedThreads)[0];
-                if (matched) {
-                  onSelectThread(matched);
-                } else {
-                  onSelectAgent?.(agent);
-                }
-              }}
-              onOpenThread={(record) => {
-                const owner = agentByTerminalId.get(record.id);
-                if (owner) setSelectedAgentId(owner.id);
-                onSelectThread(record);
-                setAgentWorkspaceOpen(false);
-                setBotChatOpen(true);
-              }}
-              onEnterThreadMode={() => {
-                setAgentWorkspaceOpen(false);
-                setBotChatOpen(true);
-              }}
-              onOpenAgentWorkspace={(agent) => {
-                setSelectedAgentId(agent.id);
-                const matched = collectAgentThreads(agent, sortedThreads)[0];
-                if (matched) {
-                  onSelectThread(matched);
-                  setAgentWorkspaceOpen(false);
-                  setBotChatOpen(true);
-                } else if (renderAgentWorkspace) {
-                  setAgentWorkspaceOpen(true);
-                  setBotChatOpen(false);
-                } else {
-                  onSelectAgent?.(agent);
-                  setBotChatOpen(true);
-                }
-              }}
-              onOpenAgentChat={(agent) => {
-                setSelectedAgentId(agent.id);
-                const matched = sortedThreads.find(
-                  (t) =>
-                    t.id === agent.terminalId ||
-                    agent.sessionIds?.includes(t.id),
-                );
-                if (matched) {
-                  onSelectThread(matched);
-                } else {
-                  onSelectAgent?.(agent);
-                }
-                setAgentWorkspaceOpen(false);
-                setBotChatOpen(true);
-              }}
-              onNewAgent={onNewAgent}
-              onNewTask={onNewTask}
-            />
-          ) : activeNav === "bots" &&
-          !botChatOpen &&
-          agentWorkspaceOpen &&
-          workspaceAgent &&
-          renderAgentWorkspace ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setAgentWorkspaceOpen(false)}
-                  className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
-                >
-                  <ChevronLeft size={14} />
-                  <span>{isZh ? "智能体团队" : "AI Team"}</span>
-                </Button>
-                <span className="truncate text-xs font-medium text-foreground-muted">
-                  {workspaceAgent.name}
-                </span>
-              </div>
-              <div className="min-h-0 flex-1 overflow-hidden">
-                {renderAgentWorkspace({
-                  agent: workspaceAgent,
-                  onOpenThread: (record) => {
-                    onSelectThread(record);
-                    setBotChatOpen(true);
-                  },
-                  onEnterThreadMode: () => setBotChatOpen(true),
-                })}
-              </div>
-            </div>
-          ) : foldableShowingConversation ? (
+          {foldableShowingConversation ? (
             <div
               className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
               data-testid="precision-chat-split"
             >
+              {/* Left Master Pane: Unified Space Switcher + Agents / Chats List */}
+              {showFoldableMasterPane ? (
+                <aside
+                  data-testid="foldable-master-pane"
+                  className="flex w-[clamp(248px,32vw,292px)] shrink-0 flex-col overflow-hidden border-r border-border-outline bg-surface"
+                >
+                  {/* Flush 48px Space Switcher + Quick Create Header */}
+                  <div className="box-border flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border-outline/70 px-2.5">
+                    <Popover
+                      open={drawerSpaceSwitcherOpen}
+                      onOpenChange={setDrawerSpaceSwitcherOpen}
+                    >
+                      <PopoverTrigger
+                        data-testid="foldable-space-switcher-trigger"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl px-1.5 py-1.5 text-left transition-colors hover:bg-surface-hover"
+                      >
+                        <WorkspaceSquareLogo
+                          kind={activeSpaceObj ? "space" : "org"}
+                          name={
+                            activeSpaceObj ? activeSpaceObj.name : resolvedOrgName
+                          }
+                          logo={activeSpaceObj ? activeSpaceObj.logo : orgLogo}
+                          color={activeSpaceObj?.color}
+                          size="sm"
+                        />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[13px] font-semibold leading-tight text-foreground">
+                            {activeSpaceObj
+                              ? activeSpaceObj.name
+                              : resolvedOrgName}
+                          </span>
+                        </span>
+                        <ChevronDown
+                          size={13}
+                          strokeWidth={2}
+                          className={cn(
+                            "shrink-0 text-foreground-muted transition-transform duration-150",
+                            drawerSpaceSwitcherOpen && "rotate-180",
+                          )}
+                        />
+                      </PopoverTrigger>
+                      <PopoverPopup
+                        side="bottom"
+                        align="start"
+                        sideOffset={4}
+                        className="w-[248px] flex-col rounded-xl p-0 [&_[data-slot=popover-viewport]]:p-1.5 [&_[data-slot=popover-viewport]]:[--viewport-inline-padding:0.375rem]"
+                      >
+                        {switcherCopy.orgHeading ? (
+                          <div className="flex items-center justify-between px-2 py-1">
+                            <span className="text-[11px] font-medium text-foreground-muted">
+                              {switcherCopy.orgHeading}
+                            </span>
+                            {onRenameOrg || onUploadOrgLogo ? (
+                              <Button
+                                variant="link"
+                                size="xs"
+                                className="h-auto p-0 text-[11px] font-medium text-brand"
+                                onClick={() => {
+                                  setDrawerSpaceSwitcherOpen(false);
+                                  setOrgNameDraft(resolvedOrgName);
+                                  setEditOrgOpen(true);
+                                }}
+                              >
+                                {isZh ? "编辑" : "Edit"}
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        <UnstyledAction
+                          onClick={() => {
+                            handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
+                            setDrawerSpaceSwitcherOpen(false);
+                          }}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition-colors",
+                            !activeSpaceObj
+                              ? "bg-brand/10 text-brand"
+                              : "text-foreground hover:bg-surface-hover",
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <WorkspaceSquareLogo
+                              kind="org"
+                              name={resolvedOrgName}
+                              logo={orgLogo}
+                              size="xs"
+                            />
+                            <span className="truncate text-[13px] font-semibold">
+                              {resolvedOrgName}
+                            </span>
+                          </span>
+                          <span className="shrink-0 rounded-full bg-foreground px-2 py-0.5 text-[10px] font-semibold text-background">
+                            {switcherCopy.overviewBadge}
+                          </span>
+                        </UnstyledAction>
+                        <Separator className="my-1" />
+                        <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
+                          {switcherCopy.spacesHeading}
+                        </div>
+                        {unifiedSpaces.length > 0 ? (
+                          <div className="flex max-h-60 flex-col gap-0.5 overflow-y-auto">
+                            {unifiedSpaces.map((sp) => {
+                              const isSelected = activeOfficeSpaceId === sp.id;
+                              return (
+                                <div
+                                  key={sp.id}
+                                  className="flex w-full items-center gap-1"
+                                >
+                                  <UnstyledAction
+                                    onClick={() => {
+                                      handleSelectOfficeSpace(sp.id);
+                                      setDrawerSpaceSwitcherOpen(false);
+                                    }}
+                                    className={cn(
+                                      "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-[13px] transition-colors",
+                                      isSelected
+                                        ? "bg-brand/10 font-medium text-brand"
+                                        : "text-foreground hover:bg-surface-hover",
+                                    )}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <WorkspaceSquareLogo
+                                        kind="space"
+                                        name={sp.name}
+                                        logo={sp.logo}
+                                        color={sp.color}
+                                        size="xs"
+                                      />
+                                      <span className="truncate">{sp.name}</span>
+                                    </span>
+                                    <Badge
+                                      variant={
+                                        sp.kind === "local" ? "secondary" : "brand"
+                                      }
+                                      size="sm"
+                                      className="shrink-0"
+                                    >
+                                      {sp.kind === "local"
+                                        ? isZh
+                                          ? "本地"
+                                          : "Local"
+                                        : isZh
+                                          ? "云端"
+                                          : "Cloud"}
+                                    </Badge>
+                                  </UnstyledAction>
+                                  {onUploadSpaceLogo ? (
+                                    <IconButton
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      aria-label={
+                                        isZh
+                                          ? `编辑 ${sp.name} Logo`
+                                          : `Edit ${sp.name} logo`
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setDrawerSpaceSwitcherOpen(false);
+                                        setEditingSpaceId(sp.id);
+                                      }}
+                                      className="size-7 shrink-0 text-foreground-muted hover:text-foreground"
+                                    >
+                                      <Pencil size={12} />
+                                    </IconButton>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="px-2 py-1 text-xs text-foreground-muted">
+                            {isZh ? "暂无空间" : "No spaces yet"}
+                          </div>
+                        )}
+                      </PopoverPopup>
+                    </Popover>
+
+                    {foldableMasterMode === "bots" && onNewAgent ? (
+                      <IconButton
+                        variant="primary"
+                        size="icon-sm"
+                        data-testid="foldable-new-agent-btn"
+                        aria-label={isZh ? "新建智能体" : "New Agent"}
+                        title={isZh ? "新建智能体" : "New Agent"}
+                        onClick={onNewAgent}
+                        className="h-8 w-8 shrink-0 rounded-lg"
+                      >
+                        <Plus size={15} strokeWidth={2.2} />
+                      </IconButton>
+                    ) : onNewChat ? (
+                      <IconButton
+                        variant="primary"
+                        size="icon-sm"
+                        data-testid="foldable-new-chat-btn"
+                        aria-label={isZh ? "新对话" : "New chat"}
+                        title={isZh ? "新对话" : "New chat"}
+                        onClick={onNewChat}
+                        className="h-8 w-8 shrink-0 rounded-lg"
+                      >
+                        <Plus size={15} strokeWidth={2.2} />
+                      </IconButton>
+                    ) : null}
+                  </div>
+
+                  {/* Unified Segment Toggle: Chats | Agents */}
+                  <div className="shrink-0 px-2.5 pt-2 pb-1.5">
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-background-secondary p-1">
+                      <UnstyledAction
+                        data-testid="foldable-master-tab-chat"
+                        onClick={() => handleSelectNav("chat")}
+                        className={cn(
+                          "flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors",
+                          foldableMasterMode === "chat"
+                            ? "bg-surface text-foreground shadow-xs"
+                            : "text-foreground-muted hover:text-foreground",
+                        )}
+                      >
+                        <span>{isZh ? "对话" : "Chats"}</span>
+                        <span className="font-mono text-[10.5px] opacity-70">
+                          {regularThreads.length}
+                        </span>
+                      </UnstyledAction>
+                      <UnstyledAction
+                        data-testid="foldable-master-tab-bots"
+                        onClick={() => handleSelectNav("bots")}
+                        className={cn(
+                          "relative flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors",
+                          foldableMasterMode === "bots"
+                            ? "bg-surface text-foreground shadow-xs"
+                            : "text-foreground-muted hover:text-foreground",
+                        )}
+                      >
+                        <span>{isZh ? "智能体" : "Agents"}</span>
+                        <span className="font-mono text-[10.5px] opacity-70">
+                          {scopedAgents.length}
+                        </span>
+                        {unreadAgentCount > 0 ? (
+                          <span className="size-1.5 rounded-full bg-brand" />
+                        ) : null}
+                      </UnstyledAction>
+                    </div>
+                  </div>
+
+                  {/* Master List Body */}
+                  {foldableMasterMode === "bots" ? (
+                    <div
+                      className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto px-2 pb-2"
+                      role="list"
+                      aria-label={isZh ? "智能体" : "Agents"}
+                      data-testid="foldable-agents-list"
+                    >
+                      {mobileShowAgentQuickFilter ? (
+                        <div className="relative px-0.5 pb-1.5">
+                          <Search
+                            size={12}
+                            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-foreground-muted"
+                            aria-hidden="true"
+                          />
+                          <Input
+                            size="sm"
+                            value={mobileAgentQuery}
+                            onChange={(e) => setMobileAgentQuery(e.target.value)}
+                            placeholder={
+                              isZh ? "搜索智能体…" : "Filter agents…"
+                            }
+                            aria-label={isZh ? "筛选智能体" : "Filter agents"}
+                            className="pl-7 pr-6 text-xs"
+                          />
+                          {mobileAgentQuery ? (
+                            <IconButton
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => setMobileAgentQuery("")}
+                              aria-label={isZh ? "清空筛选" : "Clear filter"}
+                              className="absolute top-1/2 right-1.5 h-5 w-5 -translate-y-1/2 text-foreground-muted"
+                            >
+                              <X size={11} />
+                            </IconButton>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {scopedAgents.length === 0 ? (
+                        <div className="px-2 py-6 text-center text-xs leading-relaxed text-foreground-muted">
+                          {isZh
+                            ? "当前空间暂无智能体，点右上角 + 新建。"
+                            : "No Agents in this Space yet."}
+                        </div>
+                      ) : mobileFilteredAgents.length === 0 ? (
+                        <div className="px-2 py-6 text-center text-xs text-foreground-muted">
+                          {isZh ? "没有匹配的智能体" : "No matching Agents"}
+                        </div>
+                      ) : !mobileIsGroupedBotList ? (
+                        mobileFilteredAgents.map(renderFoldableAgentRow)
+                      ) : (
+                        mobileBotGroups.map((group) => {
+                          const isCollapsed =
+                            !mobileAgentQuery.trim() &&
+                            Boolean(mobileCollapsedBotGroups[group.id]);
+                          return (
+                            <div
+                              key={group.id}
+                              className="mb-1 flex flex-col gap-0.5"
+                            >
+                              <UnstyledAction
+                                onClick={() =>
+                                  toggleMobileBotGroupCollapsed(group.id)
+                                }
+                                aria-expanded={!isCollapsed}
+                                className="flex min-h-[32px] w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs font-medium text-foreground-secondary transition-colors hover:bg-surface-hover/60 hover:text-foreground"
+                              >
+                                {isCollapsed ? (
+                                  <ChevronRight
+                                    size={12}
+                                    strokeWidth={2}
+                                    className="shrink-0 text-foreground-muted"
+                                  />
+                                ) : (
+                                  <ChevronDown
+                                    size={12}
+                                    strokeWidth={2}
+                                    className="shrink-0 text-foreground-muted"
+                                  />
+                                )}
+                                <span className="min-w-0 flex-1 truncate">
+                                  {group.label}
+                                </span>
+                                {isCollapsed &&
+                                (group.waitingCount > 0 ||
+                                  group.waitingAgentCount > 0) ? (
+                                  <span className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-amber-500/15 px-1 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                                    {group.waitingCount > 0
+                                      ? group.waitingCount
+                                      : group.waitingAgentCount}
+                                  </span>
+                                ) : null}
+                                {isCollapsed && group.unreadCount > 0 ? (
+                                  <span className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                                    {group.unreadCount > 99
+                                      ? "99+"
+                                      : group.unreadCount}
+                                  </span>
+                                ) : null}
+                                <span className="shrink-0 font-mono text-[10.5px] text-foreground-muted">
+                                  ({group.totalCount})
+                                </span>
+                              </UnstyledAction>
+                              {!isCollapsed ? (
+                                <div className="flex flex-col gap-0.5">
+                                  {group.agents.map(renderFoldableAgentRow)}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto px-2 pb-2"
+                      data-testid="foldable-chats-list"
+                      data-thread-view={threadViewMode}
+                    >
+                      <div className="flex items-center justify-between gap-1 px-1 pb-1.5">
+                        {agents.length > 0 ? (
+                          <div className="flex min-w-0 items-center gap-1">
+                            {(
+                              [
+                                { id: "all", label: isZh ? "全部" : "All" },
+                                {
+                                  id: "agent",
+                                  label: isZh ? "智能体" : "Agents",
+                                },
+                                { id: "adhoc", label: isZh ? "临时" : "Ad-hoc" },
+                              ] as const
+                            ).map((tab) => (
+                              <ActionChip
+                                key={tab.id}
+                                active={threadScopeFilter === tab.id}
+                                onClick={() => setThreadScopeFilter(tab.id)}
+                                className="h-6 px-2 text-[11px]"
+                              >
+                                {tab.label}
+                              </ActionChip>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] font-medium text-foreground-muted">
+                            {isZh ? "最近对话" : "Recent"}
+                          </span>
+                        )}
+                        <div className="inline-flex shrink-0 items-center gap-0.5">
+                          {threadViewMode === "recent" ? (
+                            <IconButton
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={handleToggleThreadSortMode}
+                              aria-label={
+                                threadSortMode === "recent"
+                                  ? isZh
+                                    ? "按最近交互排序"
+                                    : "Recent activity"
+                                  : isZh
+                                    ? "按编号倒序"
+                                    : "Issue ID"
+                              }
+                              className="h-6 w-6 rounded-md text-foreground-muted"
+                            >
+                              {threadSortMode === "recent" ? (
+                                <Clock size={12} strokeWidth={2} />
+                              ) : (
+                                <Hash size={12} strokeWidth={2} />
+                              )}
+                            </IconButton>
+                          ) : null}
+                          <IconButton
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() =>
+                              handleChangeThreadViewMode(
+                                threadViewMode === "recent"
+                                  ? "project"
+                                  : "recent",
+                              )
+                            }
+                            aria-label={
+                              threadViewMode === "recent"
+                                ? isZh
+                                  ? "切换按项目分组"
+                                  : "Group by project"
+                                : isZh
+                                  ? "切换平铺列表"
+                                  : "Flat list"
+                            }
+                            className="h-6 w-6 rounded-md text-foreground-muted"
+                          >
+                            {threadViewMode === "recent" ? (
+                              <FolderTree size={12} strokeWidth={2} />
+                            ) : (
+                              <List size={12} strokeWidth={2} />
+                            )}
+                          </IconButton>
+                        </div>
+                      </div>
+
+                      {threadViewMode === "project"
+                        ? groupThreadsByProject(scopedThreads).map((group) => {
+                            const isCollapsed = Boolean(
+                              collapsedProjects[group.key],
+                            );
+                            const hasMultipleOrNamedWorktrees =
+                              group.worktrees.length > 1 ||
+                              group.worktrees.some((wt) => wt.name !== null);
+                            return (
+                              <div
+                                key={group.key}
+                                className="mb-1 flex flex-col gap-0.5"
+                              >
+                                <UnstyledAction
+                                  onClick={() =>
+                                    toggleProjectCollapsed(group.key)
+                                  }
+                                  className="flex min-h-[30px] w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-medium text-foreground-secondary"
+                                >
+                                  {isCollapsed ? (
+                                    <ChevronRight
+                                      size={12}
+                                      strokeWidth={2}
+                                      className="shrink-0 text-foreground-muted"
+                                    />
+                                  ) : (
+                                    <ChevronDown
+                                      size={12}
+                                      strokeWidth={2}
+                                      className="shrink-0 text-foreground-muted"
+                                    />
+                                  )}
+                                  <Folder
+                                    size={12}
+                                    strokeWidth={1.8}
+                                    className="shrink-0 text-foreground-muted"
+                                  />
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {group.name}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10.5px] text-foreground-muted">
+                                    {group.totalCount}
+                                  </span>
+                                </UnstyledAction>
+                                {!isCollapsed ? (
+                                  <div className="flex flex-col gap-0.5 pl-2">
+                                    {group.worktrees.map((wt) => (
+                                      <div
+                                        key={wt.key}
+                                        className="flex flex-col gap-0.5"
+                                      >
+                                        {hasMultipleOrNamedWorktrees ? (
+                                          <div className="flex items-center justify-between gap-1 px-2 pt-1 pb-0.5">
+                                            <span className="inline-flex min-w-0 items-center gap-1 font-mono text-[10.5px] text-foreground-muted">
+                                              <GitBranch
+                                                size={11}
+                                                strokeWidth={1.8}
+                                                className="shrink-0"
+                                              />
+                                              <span className="truncate">
+                                                {wt.name ??
+                                                  (isZh ? "主工作区" : "main")}
+                                              </span>
+                                            </span>
+                                          </div>
+                                        ) : null}
+                                        {renderThreadEntries(
+                                          flatThreadList(
+                                            wt.threads,
+                                            threadOrigins,
+                                            hiddenThreadIds,
+                                          ),
+                                          "px-2",
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })
+                        : renderThreadEntries(flatThreadEntries)}
+
+                      {foldedDoneThreadIds.size > 0 ? (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          className="mx-1 mt-2 justify-center text-xs text-foreground-muted"
+                          onClick={() =>
+                            setFoldedDoneThreadsShown(!foldedDoneThreadsShown)
+                          }
+                        >
+                          {formatFoldedDoneToggle(
+                            foldedDoneThreadIds.size,
+                            foldedDoneThreadsShown,
+                            isZh,
+                          )}
+                        </Button>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {/* Compact Relay Status Footer */}
+                  {relay ? (
+                    <div className="shrink-0 border-t border-border-outline/70 p-2">
+                      <ActionChip
+                        onClick={() => onRelayClick?.()}
+                        className="flex h-8 w-full justify-between gap-2 rounded-lg px-2 text-[11.5px]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <StatusDot
+                            tone={relay.mode === "offline" ? "err" : "ok"}
+                            size="sm"
+                          />
+                          <span className="truncate font-medium text-foreground">
+                            {relay.machineName}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10.5px] text-foreground-muted">
+                          {relay.mode === "offline"
+                            ? isZh
+                              ? "离线"
+                              : "Offline"
+                            : relay.mode === "direct"
+                              ? isZh
+                                ? "直连"
+                                : "LAN"
+                              : isZh
+                                ? "中继"
+                                : "Relay"}
+                        </span>
+                      </ActionChip>
+                    </div>
+                  ) : null}
+                </aside>
+              ) : null}
+
+              {/* Right Detail Pane: Single-header Live Chat (full-width in Focus Mode, 50% in Stage Split) */}
               <section
+                data-testid="foldable-detail-pane"
                 style={
                   showFoldableSplitStage
-                    ? { width: split.leftPaneWidth }
+                    ? { width: foldableSplit.leftPaneWidth }
                     : undefined
                 }
                 className={cn(
@@ -2343,61 +2962,48 @@ export function PrecisionMobileShell({
                     : "min-w-0 flex-1",
                 )}
               >
-                {(() => {
-                  const breadcrumbAgent =
-                    (activeThread && agentByTerminalId.get(activeThread.id)) ??
-                    workspaceAgent;
-                  if (
-                    !(
-                      activeNav === "bots" &&
-                      botChatOpen &&
-                      breadcrumbAgent &&
-                      renderAgentWorkspace
-                    )
-                  ) {
-                    return null;
-                  }
-                  const chatCount = collectAgentThreads(
-                    breadcrumbAgent,
-                    sortedThreads,
-                  ).length;
-                  return (
-                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/90 px-3 py-2">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => {
-                          setSelectedAgentId(breadcrumbAgent.id);
-                          setBotChatOpen(false);
-                        }}
-                        className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
-                      >
-                        <ChevronLeft size={14} />
-                        <span>{breadcrumbAgent.name}</span>
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        onClick={() => {
-                          setSelectedAgentId(breadcrumbAgent.id);
-                          setBotChatOpen(false);
-                        }}
-                      >
-                        {isZh
-                          ? `全部对话 (${chatCount})`
-                          : `All chats (${chatCount})`}
-                      </Button>
-                    </div>
-                  );
-                })()}
-                {renderChat?.({
-                  activeThread,
-                  activeStageTab: shownStageTab,
-                  onSelectStageTab: handleOpenStageTab,
-                  stageOpen: foldableStageOpen,
-                  onToggleStage: () => setFoldableStageOpen((prev) => !prev),
-                })}
+                {/* Compact thread pill switcher only when left list is hidden and current Agent has 2+ threads */}
+                {!showFoldableMasterPane && activeAgentThreads.length > 1 ? (
+                  <div
+                    data-testid="foldable-agent-thread-strip"
+                    className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline/70 bg-surface/80 px-2.5 py-1.5"
+                  >
+                    {activeAgentThreads.map((rec) => {
+                      const isActive = activeThread?.id === rec.id;
+                      const label = cleanConversationTitle(
+                        rec.title,
+                        formatThreadDisplayRef(rec),
+                      );
+                      return (
+                        <ActionChip
+                          key={rec.id}
+                          active={isActive}
+                          onClick={() => {
+                            if (activeAgent) setSelectedAgentId(activeAgent.id);
+                            onSelectThread(rec);
+                          }}
+                          className="h-7 max-w-[180px] shrink-0 rounded-md px-2 text-xs"
+                        >
+                          <span className="truncate">{label}</span>
+                        </ActionChip>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  {renderChat?.({
+                    activeThread,
+                    activeStageTab: shownStageTab,
+                    onSelectStageTab: handleOpenStageTab,
+                    stageOpen: foldableStageOpen,
+                    onToggleStage: () => setFoldableStageOpen((prev) => !prev),
+                    leadingControl: foldableListToggleButton,
+                  })}
+                </div>
               </section>
+
+              {/* Right Half Stage Split (hinge-aligned 50/50; auto-yields left list) */}
               {showFoldableSplitStage ? (
                 <section
                   className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
@@ -2467,6 +3073,85 @@ export function PrecisionMobileShell({
             </div>
           )}
         </main>
+
+        {/* Thumb-Reachable Bottom Navigation Bar (eliminates top-left rail & hamburger reach) */}
+        {!phoneDockHidden ? (
+          <nav
+            aria-label={isZh ? "折叠屏底部导航" : "Foldable navigation"}
+            data-testid="precision-foldable-dock"
+            className={cn(
+              "flex shrink-0 items-center justify-between gap-2 px-3 pt-1.5",
+              nativeSafeAreaHandled
+                ? "pb-2"
+                : "pb-[max(8px,env(safe-area-inset-bottom))]",
+            )}
+          >
+            <div className="flex min-w-0 flex-1 items-center justify-center">
+              <div className="inline-flex items-center gap-0.5 rounded-full border border-border-outline bg-popover/90 p-1 shadow-sm backdrop-blur-xl">
+                {foldableNavItems.map(
+                  ({ id, label, icon: Icon, badgeCount, attentionDot }) => {
+                    const active = activeNav === id;
+                    return (
+                      <UnstyledAction
+                        key={id}
+                        data-testid={`precision-nav-${id}`}
+                        data-active={active ? "" : undefined}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          if (
+                            (id === "chat" || id === "bots") &&
+                            activeNav === id
+                          ) {
+                            // Tapping active Messages/Agents tab toggles left list back open if hidden
+                            setFoldableStageOpen(false);
+                            setFoldableListCollapsed(false);
+                            return;
+                          }
+                          handleSelectNav(id);
+                        }}
+                        className={cn(
+                          "relative flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
+                          active
+                            ? "bg-accent text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "flex shrink-0 items-center justify-center",
+                            active && "text-primary",
+                          )}
+                        >
+                          <Icon size={16} strokeWidth={active ? 2.1 : 1.8} />
+                        </span>
+                        <span className="whitespace-nowrap">{label}</span>
+                        {badgeCount && badgeCount > 0 ? (
+                          <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                            {badgeCount > 99 ? "99+" : badgeCount}
+                          </span>
+                        ) : attentionDot ? (
+                          <span
+                            aria-hidden="true"
+                            className="size-1.5 rounded-full bg-brand"
+                          />
+                        ) : null}
+                      </UnstyledAction>
+                    );
+                  },
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {dockAccessory}
+              <FeedbackEntryButton
+                isZh={isZh}
+                size="icon-sm"
+                iconSize={16}
+                className="h-9 w-9 rounded-full border border-border-outline bg-surface text-foreground-muted"
+              />
+            </div>
+          </nav>
+        ) : null}
 
         {drawerOverlay}
         {exitHintToast}

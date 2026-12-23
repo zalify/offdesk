@@ -36,6 +36,8 @@ export interface PrecisionLiveChatHeaderProps {
   dotVariant: string;
   stageOpen: boolean;
   hideHeader: boolean;
+  /** Optional leading control rendered on the far left of the single 48px header row (e.g. foldable list toggle). */
+  leadingControl?: React.ReactNode;
   onSelectStageTab: (tab: PrecisionStageTab) => void;
   onToggleStage: () => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
@@ -90,6 +92,7 @@ export function PrecisionLiveChatHeader({
   dotVariant,
   stageOpen,
   hideHeader,
+  leadingControl,
   onSelectStageTab,
   onToggleStage,
   onRenameThread,
@@ -175,6 +178,14 @@ export function PrecisionLiveChatHeader({
           }
         >
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            {leadingControl ? (
+              <div
+                className="flex shrink-0 items-center"
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                {leadingControl}
+              </div>
+            ) : null}
             {activeAgent ? (
               <>
                 <AgentAvatarBadge agent={activeAgent} size="sm" />

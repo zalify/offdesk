@@ -37,6 +37,18 @@ describe("useOdkUiStore (Zustand client UI dispatcher)", () => {
     expect(useOdkUiStore.getState().phoneDockHiders).toBe(0);
   });
 
+  it("tracks foldable artifact split holds idempotently", () => {
+    const store = useOdkUiStore.getState();
+    const releaseA = store.holdFoldableArtifactSplit();
+    const releaseB = store.holdFoldableArtifactSplit();
+    expect(useOdkUiStore.getState().foldableArtifactSplitCount).toBe(2);
+    releaseA();
+    releaseA();
+    expect(useOdkUiStore.getState().foldableArtifactSplitCount).toBe(1);
+    releaseB();
+    expect(useOdkUiStore.getState().foldableArtifactSplitCount).toBe(0);
+  });
+
   it("opens only New Terminal conversations as their terminal, all others as chat (OFF-194)", () => {
     const store = useOdkUiStore.getState();
     expect(resolveThreadMainView(store.threadMainViews, "t1", false)).toBe("chat");

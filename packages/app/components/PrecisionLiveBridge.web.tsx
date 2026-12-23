@@ -834,26 +834,15 @@ export function PrecisionLiveBridge({
     : isZh
       ? `实时浏览器 (${allAgentBrowsers.length})`
       : `Live browser (${allAgentBrowsers.length})`;
-  const browserPill = !showBrowserPill ? null : formFactor === "foldable" ? (
-    // The side rail has room for an icon only.
-    <IconButton
-      variant={anyBrowserNeedsPerson ? "primary" : "outline"}
-      size="icon"
-      data-testid="precision-browser-floating-pill"
-      aria-label={browserPillLabel}
-      title={browserPillLabel}
-      onClick={() => openAgentBrowserOverlay()}
-    >
-      <Globe size={16} strokeWidth={1.9} />
-    </IconButton>
-  ) : (
+  const browserPill = !showBrowserPill ? null : (
     <Button
       variant={anyBrowserNeedsPerson ? "primary" : "outline"}
       size="sm"
       data-testid="precision-browser-floating-pill"
       onClick={() => openAgentBrowserOverlay()}
       className={cn(
-        "gap-2 rounded-full shadow-lg/5 backdrop-blur",
+        "gap-1.5 rounded-full shadow-lg/5 backdrop-blur",
+        formFactor === "foldable" && "h-9 px-3 text-xs",
         !anyBrowserNeedsPerson && "bg-surface/95",
       )}
     >
@@ -3094,6 +3083,7 @@ export function PrecisionLiveBridge({
       stageOpen,
       onToggleStage,
       hideHeader = false,
+      leadingControl,
     }: {
       activeThread: LocalAgentTaskRecord | null;
       activeStageTab: PrecisionStageTab;
@@ -3101,6 +3091,7 @@ export function PrecisionLiveBridge({
       stageOpen: boolean;
       onToggleStage: () => void;
       hideHeader?: boolean;
+      leadingControl?: React.ReactNode;
     }) => {
       const displayRef = activeThread?.cloudBinding?.cloudRef ?? "";
       const dotVariant = activeThread
@@ -3188,6 +3179,7 @@ export function PrecisionLiveBridge({
             dotVariant={dotVariant}
             stageOpen={stageOpen}
             hideHeader={hideHeader}
+            leadingControl={leadingControl}
             onSelectStageTab={onSelectStageTab}
             onToggleStage={onToggleStage}
             onRenameThread={handleRenameThread}

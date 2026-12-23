@@ -74,6 +74,7 @@ import { DraftArtifactStage } from "./DraftArtifactStage.web";
 import { DatabaseView } from "./draftdb/DatabaseView.web";
 import { hasStageableArtifact } from "@/lib/artifactStage";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
+import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 
 export {
@@ -1347,6 +1348,12 @@ export function PrecisionChatPane({
   }, []);
   // On a phone the preview already covers the chat, so 全屏 also takes the top bar and dock
   useHidePhoneDock(anySplitArtifactOpen && openArtifactExpanded);
+  // On a foldable, opening an inline artifact preview yields the left master list
+  // so Chat and Artifact share the full unfolded width cleanly across the hinge.
+  useEffect(() => {
+    if (!anySplitArtifactOpen) return;
+    return useOdkUiStore.getState().holdFoldableArtifactSplit();
+  }, [anySplitArtifactOpen]);
   useMobileBackHandler(anySplitArtifactOpen, () => {
     if (openArtifactExpanded) {
       setOpenArtifactExpanded(false);
