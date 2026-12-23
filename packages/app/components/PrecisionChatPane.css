@@ -203,6 +203,7 @@
   text-underline-offset: 2px;
   overflow-wrap: anywhere;
   word-break: break-word;
+  -webkit-user-drag: none;
 }
 
 .coss-chat-prose a:hover {
@@ -211,14 +212,19 @@
 
 .coss-chat-prose a.odk-file-link,
 .coss-chat-prose a.odk-external-link {
+  position: relative;
   cursor: pointer;
+  -webkit-user-drag: none;
 }
 
 .coss-chat-prose a.odk-file-link code,
 .coss-chat-prose a.odk-external-link code {
+  display: inline;
+  vertical-align: baseline;
   color: var(--color-brand, #4f46e5);
   background: rgb(var(--color-brand-rgb, 79 70 229) / 0.08);
   transition: background-color 120ms ease;
+  -webkit-user-drag: none;
 }
 
 .coss-chat-prose a.odk-file-link:hover code,

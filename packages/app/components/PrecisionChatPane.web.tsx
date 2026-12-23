@@ -1706,7 +1706,9 @@ export function PrecisionChatPane({
 
   const handleProseClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement | null;
+      const rawTarget = e.target as Node | null;
+      const target =
+        rawTarget instanceof Element ? rawTarget : (rawTarget?.parentElement ?? null);
       const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
       if (!anchor) return;
       const href = anchor.getAttribute("href")?.trim() ?? "";
@@ -1874,7 +1876,7 @@ export function PrecisionChatPane({
         ))
       ) : (
         <div
-          className="flex min-h-[46vh] flex-col items-center justify-center gap-4 px-4 py-10 text-center"
+          className="flex min-h-[38vh] flex-col items-center justify-center gap-4 px-4 py-6 text-center"
           data-testid="precision-chat-empty-state"
         >
           <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-border-outline bg-background shadow-xs">

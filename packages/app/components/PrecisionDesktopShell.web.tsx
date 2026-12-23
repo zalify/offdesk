@@ -1544,7 +1544,7 @@ export function PrecisionDesktopShell({
           const totalUnreadAllSpaces = agents.filter((a) => a.unread).length;
           return (
             <div
-              className="flex shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-1.5"
+              className="flex shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-1"
               data-testid="precision-top-workspace-bar"
               style={noDragRegionStyle}
             >

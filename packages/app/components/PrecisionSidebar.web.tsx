@@ -636,16 +636,32 @@ export function PrecisionSidebar({
 
   useEffect(() => () => hoverDwellRef.current?.cancel(), []);
 
-  // If a thread or agent vanishes from under a stationary pointer (e.g. deleted),
+  // If threads or agents reorder, appear, or vanish under a stationary pointer
+  // (e.g. a background thread bubbles to the top of Recent or gets deleted),
   // hold hover-switching until the user actually moves the pointer again.
-  const prevThreadIdsRef = useRef<string[]>(regularThreads.map((r) => r.id));
+  const prevThreadOrderRef = useRef<string[]>(
+    orderedFlatThreads.map((r) => r.id),
+  );
   useLayoutEffect(() => {
-    const nextIds = regularThreads.map((r) => r.id);
-    const nextSet = new Set(nextIds);
-    const removed = prevThreadIdsRef.current.some((id) => !nextSet.has(id));
-    prevThreadIdsRef.current = nextIds;
-    if (removed) holdHoverSwitch();
-  }, [regularThreads, holdHoverSwitch]);
+    const nextIds = orderedFlatThreads.map((r) => r.id);
+    const prev = prevThreadOrderRef.current;
+    const changed =
+      nextIds.length !== prev.length ||
+      nextIds.some((id, idx) => id !== prev[idx]);
+    prevThreadOrderRef.current = nextIds;
+    if (changed) holdHoverSwitch();
+  }, [orderedFlatThreads, holdHoverSwitch]);
+
+  const prevAgentOrderRef = useRef<string[]>(agents.map((a) => a.id));
+  useLayoutEffect(() => {
+    const nextIds = agents.map((a) => a.id);
+    const prev = prevAgentOrderRef.current;
+    const changed =
+      nextIds.length !== prev.length ||
+      nextIds.some((id, idx) => id !== prev[idx]);
+    prevAgentOrderRef.current = nextIds;
+    if (changed) holdHoverSwitch();
+  }, [agents, holdHoverSwitch]);
 
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const [contextMenuSize, setContextMenuSize] = useState<{
