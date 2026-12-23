@@ -568,6 +568,30 @@ async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => n
   );
 }
 
+/** The Hub starting Agents (`POST /api/agent-runs`), which takes a moment, or refusing while `online` is false. */
+async function mockAgentStarts(page: Page) {
+  const hub = { online: true, starts: [] as { external_ref?: string }[] };
+  await page.route("**/api/agent-runs", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON() as { external_ref?: string; label: string; cwd: string };
+    hub.starts.push(body);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (!hub.online) {
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "machine offline" }) });
+    }
+    const now = Date.now();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        terminal: { id: "term-new", machine_id: "m1", title: body.label, cwd: body.cwd, cols: 120, rows: 36, reachable: true, created_at: Math.floor(now / 1000) },
+        run: { id: "run-new", machine_id: "m1", terminal_id: "term-new", agent: "claude", status: "starting", external_ref: body.external_ref, started_at_ms: now, updated_at_ms: now },
+      }),
+    });
+  });
+  return hub;
+}
+
 interface LayoutFinding {
   type:
     | "ERROR_BOUNDARY"
@@ -1795,6 +1819,96 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await expectSpace("Videos");
 
+    await context.close();
+  });
+
+  for (const screen of [
+    { name: "desktop", viewport: { width: 1440, height: 900 } },
+    { name: "phone", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+  ]) {
+    test(`Assigning an Agent stays on the task and says how it went, on ${screen.name} (OFF-224)`, async ({ browser }) => {
+      const { name, ...device } = screen;
+      const context = await browser.newContext({ ...device, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      const shot = async (step: string) => {
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/off-224-${name}-${step}.png` });
+      };
+      const hub = await mockAgentStarts(page);
+      hub.online = false;
+      const patches: unknown[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "PUT" && req.url() === "https://cloud.test/api/tasks") patches.push(req.postDataJSON());
+      });
+
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+      // On a phone the task opens in a sheet
+      const detail = name === "phone"
+        ? page.locator('[data-slot="sheet-popup"]')
+        : page.locator('[data-testid="task-detail-panel"]');
+      const chip = detail.getByTestId("task-assign-agent-bot-2");
+      const notice = page.getByTestId("offdesk-notice");
+
+      // It can't start: an error, and the task is as it was
+      await chip.click();
+      await expect(notice).toContainText("没能将 OFF-1 指派给 ODK PM：这台机器当前不在线");
+      await expect(detail).toBeVisible();
+      await expect(detail).toContainText("未开始");
+      await expect(chip).toHaveAttribute("aria-pressed", "false");
+      expect(patches).toEqual([]);
+      await shot("failed");
+      // Dismissing the toast leaves the task open
+      await notice.getByText("没能将").click();
+      await expect(notice).toBeHidden();
+      await page.waitForTimeout(400);
+      await expect(detail).toBeVisible();
+
+      // It starts: once, however often it is tapped, and the task goes in progress
+      hub.online = true;
+      hub.starts.length = 0;
+      await chip.dblclick();
+      await expect(notice).toContainText("已将 OFF-1 指派给 ODK PM");
+      await expect(detail).toBeVisible();
+      await expect(detail).toContainText("进行中");
+      await expect(chip).toHaveAttribute("aria-pressed", "true");
+      expect(hub.starts.map((s) => s.external_ref)).toEqual(["OFF-1"]);
+      await expect.poll(() => patches).toEqual([{ id: "task-OFF-1", status: "in-progress" }]);
+      await page.waitForTimeout(600);
+      await expect(detail).toBeVisible();
+      await shot("assigned");
+
+      // The chat is one tap away
+      await notice.locator("button", { hasText: "查看对话" }).click();
+      await expect(detail).toBeHidden();
+      await context.close();
+    });
+  }
+
+  test("Assigning an Agent to a local task stays on it and puts it in progress (OFF-224)", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    const hub = await mockAgentStarts(page);
+    const todo = { id: "todo-9", title: "本机任务", notes: "", status: "not-started", due_date: null, tags: [], created_at: 1, updated_at: 1 };
+    await page.route(/\/api\/todos(\/todo-9)?(\?|$)/, (route) => {
+      const one = route.request().method() === "PATCH";
+      if (one) Object.assign(todo, route.request().postDataJSON());
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(one ? todo : [todo]) });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await page.getByText("本机任务", { exact: true }).first().click();
+    const detail = page.locator('[data-testid="task-detail-panel"]');
+    const chip = detail.getByTestId("task-assign-agent-bot-2");
+    await expect(detail).toContainText("未开始");
+    await chip.click();
+    await expect(page.getByTestId("offdesk-notice")).toContainText("指派给 ODK PM");
+    await expect(detail).toContainText("进行中");
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    expect(hub.starts.map((s) => s.external_ref)).toEqual(["todo:todo-9"]);
     await context.close();
   });
 

@@ -8,6 +8,8 @@
  * Cloud's own `taskPrompt` (offdesk-cloud src/bridge.ts).
  */
 
+import type { CloudTaskStatus } from "@offdesk/shared";
+
 /** A run's `external_ref` for a local task (a Hub todo); its ODK-n is only a list position. */
 export const localTodoExternalRef = (todoId: string) => `todo:${todoId}`;
 
@@ -15,8 +17,20 @@ export const localTodoExternalRef = (todoId: string) => `todo:${todoId}`;
 export interface AssignTaskToBotOptions {
   /** The comment that mentioned the Bot, which the hand-off passes on. */
   comment?: string;
-  /** Stay on the task instead of opening the Bot's new conversation (commenting goes on). */
+  /**
+   * Stay on the task (OFF-224): the Bot starts in the background, the open conversation
+   * doesn't change, and a start that fails rejects so the task can say so.
+   */
   stay?: boolean;
+}
+
+/**
+ * Whether handing a task to an Agent puts it in progress, the way its own side does once
+ * the run starts: Cloud from any other status (`startWork`), the Hub only a local task
+ * that isn't started yet (`todo_runs::on_started`). The app shows it without waiting.
+ */
+export function handoffStartsTask(status: CloudTaskStatus, cloud: boolean): boolean {
+  return cloud ? status !== "in-progress" : status === "not-started";
 }
 
 /** About as much of the description as Cloud's own task prompt sends. */

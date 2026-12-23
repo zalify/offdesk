@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildTaskHandoffPrompt,
+  handoffStartsTask,
   hasChecklist,
   TASK_HANDOFF_DESCRIPTION_MAX_CHARS,
 } from "./taskHandoffPrompt";
@@ -81,5 +82,15 @@ describe("hasChecklist", () => {
     expect(hasChecklist("  * [x] done")).toBe(true);
     expect(hasChecklist("```md\n- [ ] sample\n```")).toBe(false);
     expect(hasChecklist("[ ] not a list item")).toBe(false);
+  });
+});
+
+describe("handoffStartsTask", () => {
+  it("follows Cloud for its tasks and the Hub for local ones", () => {
+    expect(handoffStartsTask("not-started", true)).toBe(true);
+    expect(handoffStartsTask("in-review", true)).toBe(true);
+    expect(handoffStartsTask("in-progress", true)).toBe(false);
+    expect(handoffStartsTask("not-started", false)).toBe(true);
+    expect(handoffStartsTask("in-review", false)).toBe(false);
   });
 });

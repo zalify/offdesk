@@ -1021,15 +1021,7 @@ export function PrecisionWorkbench({
             onOpenConversationThread={onOpenThread}
             cloudWorkspace={cloudWorkspace}
             onDeleteLocalTask={onDeleteLocalTask}
-            onAssignTaskToBot={async (task, agent, options) => {
-              const created = await onAssignTaskToBot?.(task, agent, options);
-              // A Bot @-mentioned in a comment works on in the background
-              if (options?.stay) return created;
-              const targetThreadId = created || agent.terminalId;
-              if (targetThreadId) {
-                onOpenThread(targetThreadId);
-              }
-            }}
+            onAssignTaskToBot={onAssignTaskToBot}
             onMoveToCloud={onMoveToCloud}
             onOpenChat={(task) => {
               onOpenTaskChat?.(task);
