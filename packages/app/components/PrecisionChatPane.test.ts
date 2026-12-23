@@ -668,7 +668,24 @@ describe("PrecisionChatPane helpers", () => {
     });
   });
 
-  it("windows long conversations to the trailing slice, renders chat-load-earlier-turns, and skips content-visibility on the tail 6 rows", () => {
+  it("keeps the turns being read mounted when new ones arrive (OFF-223)", () => {
+    // 120 turns, first mounted 80; 8 more arrive: still from 80
+    expect(computeVisibleMessageWindow(128, INITIAL_VISIBLE_TURNS, 80)).toEqual({
+      startIndex: 80,
+      visibleCount: 48,
+      hiddenCount: 80,
+    });
+    // Asking for more earlier turns still moves the start up
+    expect(computeVisibleMessageWindow(128, 48 + VISIBLE_TURNS_STEP, 80)).toEqual({
+      startIndex: 20,
+      visibleCount: 108,
+      hiddenCount: 20,
+    });
+    // Not reading older messages: the window follows the latest turns
+    expect(computeVisibleMessageWindow(128, INITIAL_VISIBLE_TURNS, -1).startIndex).toBe(88);
+  });
+
+  it("windows long conversations to the trailing slice, renders chat-load-earlier-turns, and gives every row its real height", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -736,17 +753,17 @@ describe("PrecisionChatPane helpers", () => {
     );
     expect(html).toContain(`TURN_MARKER_${String(total - 1).padStart(3, "0")}`);
 
-    // Non-tail visible rows (40 - 6 = 34) get content-visibility:auto; tail 6 skip it
-    const contentVisibilityMatches = html.match(/content-visibility:auto/g) ?? [];
-    expect(contentVisibilityMatches).toHaveLength(INITIAL_VISIBLE_TURNS - 6);
-    expect(html).toContain("contain-intrinsic-size:auto 96px");
+    // Rows with a placeholder height make the chat jump when they scroll into view:
+    // the scroller has no scroll anchoring, and WebKit has none at all (OFF-223)
+    expect(html).not.toContain("content-visibility");
+    expect(html).not.toContain("contain-intrinsic-size");
 
     // Self-contained WorkingElapsedBadge renders elapsed seconds inside thinking pill
     expect(html).toContain('data-testid="coss-agent-thinking"');
     expect(html).toMatch(/>\d+s<\/span>/);
   });
 
-  it("omits chat-load-earlier-turns and content-visibility for short conversations within the tail", () => {
+  it("omits chat-load-earlier-turns for short conversations within the tail", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -789,7 +806,6 @@ describe("PrecisionChatPane helpers", () => {
     );
 
     expect(html).not.toContain('data-testid="chat-load-earlier-turns"');
-    expect(html).not.toContain("content-visibility:auto");
     expect(html).toContain("SHORT_MSG_0");
     expect(html).toContain("SHORT_MSG_4");
   });
