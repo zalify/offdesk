@@ -265,12 +265,9 @@ export function DerivedThreadsChip({
   nodes,
   isZh,
   onOpenThread,
-  labelClassName,
   inBar,
 }: {
-  /** Hides the 派生 word where the header is narrow; the count stays. */
-  labelClassName?: string;
-  /** In the 32px source bar on phones: as small as the bar's own text. */
+  /** In the 32px source bar on phones: as small as the bar's own text, with the 派生 word. */
   inBar?: boolean;
   count: number;
   nodes: readonly DerivedThreadNode[];
@@ -295,8 +292,8 @@ export function DerivedThreadsChip({
         }
       >
         <GitBranch size={inBar ? 12 : 13} strokeWidth={1.8} />
-        {/* A narrow header keeps the count only, like its neighbours keep their icons */}
-        <span className={labelClassName}>{isZh ? "派生" : "Derived"}</span>
+        {/* The chat header is icon-only: the count stays, the word doesn't */}
+        {inBar ? <span>{isZh ? "派生" : "Derived"}</span> : null}
         <span className="tabular-nums">{count}</span>
       </PopoverTrigger>
       <PopoverPopup
