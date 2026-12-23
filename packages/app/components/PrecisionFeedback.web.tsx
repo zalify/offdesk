@@ -49,7 +49,7 @@ import {
   submitFeedback,
   type FeedbackReceipt,
 } from "@/lib/feedbackApi";
-import { captureCurrentPage, prepareScreenshot } from "@/lib/feedbackCapture";
+import { captureCurrentPage, FEEDBACK_EXCLUDE_LAYER, prepareScreenshot } from "@/lib/feedbackCapture";
 import {
   closeFeedback,
   markFeedbackHintSeen,
@@ -195,7 +195,7 @@ function useFeedbackDraft(isZh: boolean) {
   }, []);
 
   const reset = useCallback(
-    (start: { description?: string; pageCapture?: Blob | null }) => {
+    (start: { description?: string }) => {
       shotsRef.current.forEach((s) => URL.revokeObjectURL(s.url));
       setShots([]);
       setDescription(start.description ?? "");
@@ -203,9 +203,8 @@ function useFeedbackDraft(isZh: boolean) {
       setClientKey(newClientKey());
       setSend({ status: "idle" });
       setNotice(null);
-      if (start.pageCapture) addShots([{ blob: start.pageCapture, fromPage: true }]);
     },
-    [addShots],
+    [],
   );
 
   const pickFiles = useCallback(
@@ -390,7 +389,11 @@ function FeedbackFields({
           </div>
         ) : (
           <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
-            {isZh
+            {capturing
+              ? isZh
+                ? "正在截取当前页面，可以先写描述。"
+                : "Capturing this page. You can start writing."
+              : isZh
               ? "截图能帮我们更快看懂问题。可以截取当前页面，或从相册选（最多 6 张）。"
               : "A screenshot helps a lot: capture this page or choose images (up to 6)."}
           </div>
@@ -503,33 +506,46 @@ function FeedbackReceiptView({ isZh, receipt }: { isZh: boolean; receipt: Feedba
   );
 }
 
-/** Hides the open dialog for a moment, captures the page, opens it again. */
-function useCaptureIntoDraft(draft: FeedbackDraft, isZh: boolean, hide?: (hidden: boolean) => void) {
+/**
+ * Captures the page into the draft; an open report dialog stays open and isn't
+ * in the picture. `cancel` drops a capture still running (the report closed).
+ */
+function useCaptureIntoDraft(draft: FeedbackDraft, isZh: boolean) {
   const [capturing, setCapturing] = useState(false);
-  const capture = useCallback(async () => {
-    setCapturing(true);
-    hide?.(true);
-    try {
-      // Let the dialog's close animation finish before drawing the page
-      await new Promise((resolve) => setTimeout(resolve, hide ? 260 : 0));
-      const blob = await captureCurrentPage();
-      if (blob) {
-        draft.addShots([{ blob, fromPage: true }]);
-        draft.setNotice(null);
-      } else {
-        draft.setNotice(
+  const running = useRef<AbortController | null>(null);
+  const { addShots, setNotice } = draft;
+  const cancel = useCallback(() => {
+    running.current?.abort();
+    running.current = null;
+    setCapturing(false);
+  }, []);
+  const capture = useCallback(
+    async ({ delayMs = 0, quiet = false }: { delayMs?: number; quiet?: boolean } = {}) => {
+      running.current?.abort();
+      const { signal } = (running.current = new AbortController());
+      setCapturing(true);
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const blob = await captureCurrentPage(signal);
+      if (signal.aborted) return;
+      setCapturing(false);
+      if (blob) addShots([{ blob, fromPage: true }]);
+      if (blob) setNotice(null);
+      else if (!quiet) {
+        setNotice(
           isZh
             ? "这次没截到，可以用系统截屏后从相册选。"
             : "Couldn't capture the page. Take a system screenshot and choose it instead.",
         );
       }
-    } finally {
-      hide?.(false);
-      setCapturing(false);
-    }
-  }, [draft, hide, isZh]);
-  return { capture, capturing };
+    },
+    [addShots, isZh, setNotice],
+  );
+  useEffect(() => () => running.current?.abort(), []);
+  return { capture, cancel, capturing };
 }
+
+/** The dialog's opening, and the close of the menu or drawer it came from, finish first. */
+const CAPTURE_AFTER_OPEN_MS = 250;
 
 // ── The dialog (mounted once in the workbench) ───────────────────────────
 
@@ -541,17 +557,20 @@ export function PrecisionFeedbackDialog({
   connection: FeedbackConnection;
 }) {
   const feedback = useOdkUiStore((s) => s.feedback);
-  const [hidden, setHidden] = useState(false);
   const draft = useFeedbackDraft(isZh);
   const environment = useFeedbackEnvironment(connection, feedback?.seq ?? 0);
-  const { capture, capturing } = useCaptureIntoDraft(draft, isZh, setHidden);
+  const { capture, cancel, capturing } = useCaptureIntoDraft(draft, isZh);
   const reset = draft.reset;
 
-  // Each open starts a fresh report with its page capture and error
+  // Each open starts a fresh report with its error; the page capture follows
   const seq = feedback?.seq ?? 0;
   const seenSeq = useRef(0);
   useEffect(() => {
-    if (!feedback || seenSeq.current === seq) return;
+    if (!feedback) {
+      cancel();
+      return;
+    }
+    if (seenSeq.current === seq) return;
     seenSeq.current = seq;
     reset({
       description: feedback.errorText
@@ -559,24 +578,24 @@ export function PrecisionFeedbackDialog({
           ? `出错提示：「${feedback.errorText}」\n\n我当时在做：`
           : `Error shown: "${feedback.errorText}"\n\nWhat I was doing: `
         : "",
-      pageCapture: feedback.pageCapture,
     });
-  }, [feedback, isZh, reset, seq]);
+    void capture({ delayMs: CAPTURE_AFTER_OPEN_MS, quiet: true });
+  }, [cancel, capture, feedback, isZh, reset, seq]);
 
   const sent = draft.send.status === "sent" ? draft.send.receipt : null;
   const sending = draft.send.status === "sending";
 
   return (
     <Dialog
-      open={Boolean(feedback) && !hidden}
+      open={Boolean(feedback)}
       onOpenChange={(open) => {
-        if (!open && !hidden && !sending) closeFeedback();
+        if (!open && !sending) closeFeedback();
       }}
       maxWidth="lg"
       data-testid="precision-feedback-dialog"
       aria-label={isZh ? "问题反馈" : "Report a problem"}
     >
-      <DialogHeader>
+      <DialogHeader {...FEEDBACK_EXCLUDE_LAYER}>
         <DialogTitle className="flex items-center gap-2">
           <MessageSquareWarning className="size-4 text-brand" />
           {isZh ? "问题反馈" : "Report a problem"}
@@ -612,7 +631,7 @@ export function PrecisionFeedbackDialog({
             </Button>
             <Button
               data-testid="precision-feedback-submit"
-              disabled={!draft.description.trim() || sending}
+              disabled={!draft.description.trim() || sending || capturing}
               onClick={() => void draft.submit(environment)}
             >
               {sending
@@ -677,7 +696,7 @@ export function PrecisionFeedbackSettingsPage({
             <Button
               size="sm"
               data-testid="precision-feedback-submit"
-              disabled={!draft.description.trim() || sending}
+              disabled={!draft.description.trim() || sending || capturing}
               onClick={() => void draft.submit(environment)}
             >
               {sending
@@ -750,7 +769,7 @@ export function FeedbackEntryButton({
   const label = isZh ? "问题反馈" : "Report a problem";
   const open = () => {
     onOpened?.();
-    void openFeedback(hintOpen ? "hint" : "sidebar");
+    openFeedback(hintOpen ? "hint" : "sidebar");
   };
 
   return (

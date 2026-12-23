@@ -11,8 +11,6 @@ export interface FeedbackDialogState {
   source: "sidebar" | "settings" | "palette" | "error" | "hint";
   /** The error notice it was opened from, put in the description to start. */
   errorText?: string | null;
-  /** The page as it was when the dialog was asked for (null: capture failed). */
-  pageCapture?: Blob | null;
   /** Bumped on each open, so the form starts fresh. */
   seq: number;
 }

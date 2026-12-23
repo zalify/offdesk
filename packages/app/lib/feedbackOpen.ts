@@ -1,32 +1,22 @@
 // OFF-176: opening 问题反馈 from anywhere (the sidebar, Settings, ⌘K, an error
-// notice). The page is captured first, so the report starts with a screenshot
-// of what the person was looking at, without the dialog in it.
+// notice). The dialog shows at once (OFF-222); it then captures the page behind
+// it by itself, so nothing here may wait on the capture or the network.
 
 import { useQuery } from "@tanstack/react-query";
 import { getSettings, updateSettings } from "./api";
-import { captureCurrentPage } from "./feedbackCapture";
 import { recordFeedbackLog } from "./feedbackLog";
 import { useOdkUiStore, type FeedbackDialogState } from "./odkUiStore";
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "./queryClient";
 
 let seq = 0;
-let opening = false;
 
-export async function openFeedback(
+export function openFeedback(
   source: FeedbackDialogState["source"],
   opts: { errorText?: string | null } = {},
-): Promise<void> {
-  if (opening || useOdkUiStore.getState().feedback) return;
-  opening = true;
-  try {
-    // An open menu or sheet would be in the capture: let the tap's close finish first
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    const pageCapture = await captureCurrentPage();
-    seq += 1;
-    useOdkUiStore.getState().setFeedback({ source, errorText: opts.errorText ?? null, pageCapture, seq });
-  } finally {
-    opening = false;
-  }
+): void {
+  if (useOdkUiStore.getState().feedback) return;
+  seq += 1;
+  useOdkUiStore.getState().setFeedback({ source, errorText: opts.errorText ?? null, seq });
   void markFeedbackHintSeen();
 }
 
@@ -39,7 +29,7 @@ export function feedbackActionFor(errorText: string, isZh = true) {
   recordFeedbackLog("notice", errorText);
   return {
     label: isZh ? "反馈问题" : "Report",
-    run: () => void openFeedback("error", { errorText }),
+    run: () => openFeedback("error", { errorText }),
   };
 }
 

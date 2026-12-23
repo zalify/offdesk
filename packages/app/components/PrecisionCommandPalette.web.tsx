@@ -162,7 +162,7 @@ export function PrecisionCommandPalette({
         searchText: "问题反馈 反馈 bug 报错 feedback report problem issue",
         icon: "feedback",
         // After the palette has closed, so it isn't in the page capture
-        onSelect: () => void openFeedback("palette"),
+        onSelect: () => openFeedback("palette"),
       },
     ];
 
