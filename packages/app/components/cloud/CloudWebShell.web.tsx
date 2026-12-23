@@ -48,6 +48,7 @@ import {
 import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { useI18n } from "@/lib/i18n";
+import { createTaskWithNotice } from "@/lib/taskCreateNotice";
 import { useTheme } from "@/lib/theme";
 import {
   describeTaskStatusError,
@@ -55,6 +56,7 @@ import {
   taskStatusLabel,
   type TaskCancelScope,
 } from "@/lib/taskStatus";
+import type { NoticeAction } from "@/lib/workspaceToast";
 import { BootScreen } from "@/components/BootScreen.web";
 import { TaskCancelMenuItems } from "@/components/TaskCancelMenuItems.web";
 import { CloudWebAuthScreen } from "./CloudWebAuthScreen.web";
@@ -193,7 +195,6 @@ export function CloudWebShell() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState("");
-  const [creatingTask, setCreatingTask] = useState(false);
   const [answeringId, setAnsweringId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
@@ -287,18 +288,37 @@ export function CloudWebShell() {
     setTeams([]);
   };
 
+  // A new task leaves the user on the page they are on; the toast leads to it (OFF-213)
+  const createTaskInBackground = async (
+    input: { title: string; description?: string },
+    failureAction?: NoticeAction,
+  ) => {
+    // With none picked the panel shows the first task, which the new one would become
+    setSelectedTaskId((cur) => cur ?? tasks[0]?.id ?? null);
+    const created = await createTaskWithNotice({
+      title: input.title,
+      isZh,
+      create: () => client.createTask({ ...input, teamId: activeTeamId }),
+      onView: (task) => {
+        setSelectedTaskId(task.id);
+        setActiveNav("tasks");
+        navigate("/");
+      },
+      failureAction,
+    });
+    setTasks((prev) => [created, ...prev.filter((t) => t.id !== created.id)]);
+  };
+
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
     const title = newTaskTitle.trim();
-    if (!title || creatingTask) return;
-    setCreatingTask(true);
+    if (!title) return;
+    setNewTaskTitle("");
     try {
-      const created = await client.createTask({ title, teamId: activeTeamId });
-      setNewTaskTitle("");
-      setTasks((prev) => [created, ...prev]);
-      setSelectedTaskId(created.id);
-    } finally {
-      setCreatingTask(false);
+      await createTaskInBackground({ title });
+    } catch {
+      // The toast has said why; give the text back unless something new is being typed
+      setNewTaskTitle((cur) => cur || title);
     }
   };
 
@@ -306,6 +326,26 @@ export function CloudWebShell() {
     e.preventDefault();
     const title = dialogTitle.trim();
     if (!title || !createDialogKind || dialogBusy) return;
+    if (createDialogKind === "task") {
+      const body = dialogBody;
+      setCreateDialogKind(null);
+      try {
+        await createTaskInBackground(
+          { title, description: body.trim() || undefined },
+          {
+            label: isZh ? "重新打开" : "Reopen",
+            run: () => {
+              setDialogTitle(title);
+              setDialogBody(body);
+              setCreateDialogKind("task");
+            },
+          },
+        );
+      } catch {
+        // The toast has said why, and reopens the dialog as it was filled in
+      }
+      return;
+    }
     setDialogBusy(true);
     try {
       const created = await client.createTask({
@@ -316,17 +356,10 @@ export function CloudWebShell() {
       });
       setDialogTitle("");
       setDialogBody("");
-      const kind = createDialogKind;
       setCreateDialogKind(null);
-      if (kind === "doc") {
-        setDocs((prev) => [created, ...prev]);
-        setSelectedDocId(created.id);
-        setActiveNav("docs");
-      } else {
-        setTasks((prev) => [created, ...prev]);
-        setSelectedTaskId(created.id);
-        setActiveNav("tasks");
-      }
+      setDocs((prev) => [created, ...prev]);
+      setSelectedDocId(created.id);
+      setActiveNav("docs");
       if (route.kind !== "workspace") navigate("/");
     } finally {
       setDialogBusy(false);
@@ -1424,7 +1457,7 @@ export function CloudWebShell() {
                     placeholder={isZh ? "新建任务，按回车快速添加…" : "Add a task and press Enter…"}
                     className="min-w-0 flex-1"
                   />
-                  <Button type="submit" variant="primary" size="default" className="shrink-0" disabled={creatingTask || !newTaskTitle.trim()}>
+                  <Button type="submit" variant="primary" size="default" className="shrink-0" disabled={!newTaskTitle.trim()}>
                     <Plus className="size-4" />
                     {isZh ? "新建" : "Add"}
                   </Button>

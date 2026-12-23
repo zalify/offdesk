@@ -22,6 +22,8 @@ export interface WorkspaceMessage {
   timeoutMs: number;
   /** Default true. Set false for live progress/countdown notices so body clicks do not hide an active timer. */
   dismissOnClick?: boolean;
+  /** Work still going on: shows a spinner. */
+  progress?: boolean;
 }
 
 import { recordFeedbackLog } from "./feedbackLog";
@@ -154,7 +156,7 @@ function syncNoticeButton(entry: ActiveDomNotice, action: NoticeAction | undefin
  */
 export function showNotice(
   message: string,
-  opts: { id?: string; action?: NoticeAction; timeoutMs?: number; tone?: "info" | "error"; dismissOnClick?: boolean } = {},
+  opts: { id?: string; action?: NoticeAction; timeoutMs?: number; tone?: "info" | "error"; dismissOnClick?: boolean; progress?: boolean } = {},
 ): void {
   const tone = opts.tone ?? "info";
   if (tone === "error") {
@@ -164,7 +166,7 @@ export function showNotice(
   }
   const timeoutMs = opts.timeoutMs ?? (opts.action ? 10000 : 5000);
   const dismissOnClick = opts.dismissOnClick ?? true;
-  if (deliver({ kind: "notice", key: opts.id, text: message, tone, action: opts.action, timeoutMs, dismissOnClick })) {
+  if (deliver({ kind: "notice", key: opts.id, text: message, tone, action: opts.action, timeoutMs, dismissOnClick, progress: opts.progress })) {
     // If a fallback DOM notice was mounted before WorkspaceStatusLine subscribed, clear it.
     clearDomNotice(activeDomNotice);
     return;

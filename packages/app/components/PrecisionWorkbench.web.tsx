@@ -877,10 +877,14 @@ export function PrecisionWorkbench({
               onSpawnTaskFromDoc={
                 onCreateLocalTask
                   ? async (input) => {
-                      await onCreateLocalTask({
-                        title: input.title,
-                        notes: input.notes,
-                      });
+                      try {
+                        await onCreateLocalTask({
+                          title: input.title,
+                          notes: input.notes,
+                        });
+                      } catch {
+                        // The toast has said why
+                      }
                     }
                   : undefined
               }

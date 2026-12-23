@@ -1085,7 +1085,6 @@ export function CloudMultiListView({
   const [promotingTaskId, setPromotingTaskId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [quickAddValue, setQuickAddValue] = useState("");
-  const [quickAdding, setQuickAdding] = useState(false);
   const [groupBy, setGroupBy] = useState<TaskGroupByMode>("due_date");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: true,
@@ -1406,22 +1405,21 @@ export function CloudMultiListView({
 
   const handleQuickAddSubmit = async () => {
     const parsed = parseQuickAddInput(quickAddValue);
-    if (!parsed.title || !onCreateLocalTask || quickAdding) return;
-    setQuickAdding(true);
+    if (!parsed.title || !onCreateLocalTask) return;
+    // Cleared at once, so the next task can be typed while this one is created (OFF-213)
+    const typed = quickAddValue;
+    setQuickAddValue("");
     try {
       const targetKey =
         selectedListKey === "ALL" ? personalListKey : selectedListKey;
-      const createdId = await onCreateLocalTask({
+      await onCreateLocalTask({
         title: parsed.title,
         tags: parsed.tags.length > 0 ? parsed.tags : undefined,
         projectGroup: targetKey,
       });
-      setQuickAddValue("");
-      if (typeof createdId === "string" && createdId) {
-        setSelectedTaskId(createdId);
-      }
-    } finally {
-      setQuickAdding(false);
+    } catch {
+      // The toast has said why; give the text back unless something new is being typed
+      setQuickAddValue((cur) => cur || typed);
     }
   };
 
@@ -1458,7 +1456,7 @@ export function CloudMultiListView({
       const effectiveTargetKey =
         newTargetListKey ||
         (selectedListKey === "ALL" ? personalListKey : selectedListKey);
-      const createdId = await onCreateLocalTask({
+      await onCreateLocalTask({
         title: createDraftPlan.resolvedTitle,
         notes: newNotes.trim() || undefined,
         tags: createParsed.tags.length > 0 ? createParsed.tags : undefined,
@@ -1475,16 +1473,8 @@ export function CloudMultiListView({
       setNewAiEnrich(false);
       setNewAiEnrichTouched(false);
       setCreateOpen(false);
-      if (
-        selectedListKey !== "ALL" &&
-        effectiveTargetKey &&
-        effectiveTargetKey !== selectedListKey
-      ) {
-        setSelectedListKey(effectiveTargetKey);
-      }
-      if (typeof createdId === "string" && createdId) {
-        setSelectedTaskId(createdId);
-      }
+    } catch {
+      // The toast has said why; the form stays as it was filled in
     } finally {
       setCreating(false);
     }
@@ -4024,7 +4014,6 @@ export function CloudMultiListView({
               <Input
                 size="sm"
                 value={quickAddValue}
-                disabled={quickAdding}
                 onChange={(e) => setQuickAddValue(e.target.value)}
                 onKeyDown={(e) => {
                   if (isImeComposingEvent(e)) return;
@@ -4045,14 +4034,9 @@ export function CloudMultiListView({
                 <Button
                   size="xs"
                   variant="default"
-                  disabled={quickAdding}
                   onClick={() => void handleQuickAddSubmit()}
                 >
-                  {quickAdding ? (
-                    <Loader2 size={12} className="animate-spin" />
-                  ) : (
-                    <span>{isZh ? "新建" : "Add"}</span>
-                  )}
+                  <span>{isZh ? "新建" : "Add"}</span>
                 </Button>
               ) : null}
             </div>

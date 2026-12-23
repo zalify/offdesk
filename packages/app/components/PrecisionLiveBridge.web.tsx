@@ -85,8 +85,9 @@ import {
   buildMentionDispatchPrompt,
   resolveAgentHandle,
 } from "@/lib/composerAgentMention";
-import { showNotice } from "@/lib/workspaceToast";
 import { isTaskEnded, type TaskCancelScope } from "@/lib/taskStatus";
+import { createTaskWithNotice } from "@/lib/taskCreateNotice";
+import { showNotice, type NoticeAction } from "@/lib/workspaceToast";
 import { isTaskImageFile, taskUploadErrorMessage } from "@/lib/taskAttachments";
 import { CheckCircle2, Globe } from "lucide-react";
 import { Button, IconButton, NoticeBanner, StatusDot } from "@/components/odk-ui";
@@ -1516,11 +1517,9 @@ export function PrecisionLiveBridge({
       status?: CloudTaskStatus;
       attachments?: File[];
       aiEnrich?: boolean;
-    }) => {
+    }, failureAction?: NoticeAction) => {
       const attachments = input.attachments ?? [];
       const isCloud = cloudWorkspace.status === "connected";
-      let createdTaskId: string | null = null;
-      let createdVersion: number | null = null;
       let resolvedTeamId: string | null = null;
 
       if (isCloud) {
@@ -1538,18 +1537,25 @@ export function PrecisionLiveBridge({
         } else if (activeUnifiedSpace?.cloudListId) {
           resolvedTeamId = activeUnifiedSpace.cloudListId;
         }
-        const created = await cloudWorkspace.createTask({
-          title: input.title,
-          description: input.notes ?? null,
-          status: input.status ?? "not-started",
-          tags: input.tags ?? [],
-          startDate: input.startDate ?? null,
-          dueDate: input.dueDate ?? null,
-          teamId: resolvedTeamId,
-        });
-        createdTaskId = created.id;
-        createdVersion = created.version ?? null;
-      } else {
+      }
+
+      const createTask = async (): Promise<{
+        id: string;
+        ref?: string;
+        listKey?: string;
+        version?: number | null;
+      }> => {
+        if (isCloud) {
+          return cloudWorkspace.createTask({
+            title: input.title,
+            description: input.notes ?? null,
+            status: input.status ?? "not-started",
+            tags: input.tags ?? [],
+            startDate: input.startDate ?? null,
+            dueDate: input.dueDate ?? null,
+            teamId: resolvedTeamId,
+          });
+        }
         const created = await createTodo({
           title: input.title,
           notes: input.notes,
@@ -1557,7 +1563,6 @@ export function PrecisionLiveBridge({
           due_date: input.dueDate ?? null,
           tags: input.tags ?? [],
         });
-        createdTaskId = created.id;
         if (
           (input.status && input.status !== "not-started") ||
           input.startDate
@@ -1567,12 +1572,23 @@ export function PrecisionLiveBridge({
             ...(input.startDate ? { start_date: input.startDate } : {}),
           });
         }
-        await syncFromRealHub();
-      }
+        // The task is there even when this refresh fails
+        await syncFromRealHub().catch(() => {});
+        return { id: created.id };
+      };
 
-      if (!createdTaskId) return;
-
-      focusTask(createdTaskId, input.projectGroup);
+      // Stay on the current page; the toast says how it went and leads to the task (OFF-213)
+      const created = await createTaskWithNotice({
+        title: input.title,
+        isZh,
+        aiEnrich: input.aiEnrich,
+        create: createTask,
+        onView: (task) =>
+          focusTask(task.id, input.projectGroup || task.listKey || undefined),
+        failureAction,
+      });
+      const createdTaskId = created.id;
+      const createdVersion = created.version ?? null;
 
       // Videos and files go straight onto the task; the local PM AI reads screenshots only
       const uploadToTask = (files: readonly File[], taskId: string) => {
@@ -1692,6 +1708,7 @@ export function PrecisionLiveBridge({
       cloudTasks,
       cloudWorkspace,
       effectiveActiveThread?.cwd,
+      focusTask,
       hubBots,
       isZh,
       locale,
@@ -3911,7 +3928,12 @@ export function PrecisionLiveBridge({
             ?.key ??
           null
         }
-        onCreate={handleCreateLocalTask}
+        onCreate={(payload) =>
+          handleCreateLocalTask(payload, {
+            label: isZh ? "重新打开" : "Reopen",
+            run: () => setNewTaskOpen(true),
+          })
+        }
       />
 
       <PrecisionAdoptAgentDialog

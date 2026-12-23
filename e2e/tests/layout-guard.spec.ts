@@ -1824,10 +1824,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await row("Offdesk").click();
     await expectSpace("Offdesk");
-    // Creating a task opens it
+    // A task just created, opened from the toast
     const quickAdd = page.locator('[data-testid="tasks-quick-add-input"]');
     await quickAdd.fill("新建的任务");
     await quickAdd.press("Enter");
+    await page.getByTestId("offdesk-notice").locator("button", { hasText: "查看任务" }).click();
     const detail = page.locator('[data-testid="task-detail-panel"]');
     await expect(detail).toContainText("新建的任务");
     if (process.env.LAYOUT_SHOTS) await page.waitForTimeout(900);
@@ -1939,6 +1940,132 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await context.close();
     });
   }
+
+  for (const screen of [
+    { name: "desktop", viewport: { width: 1440, height: 900 } },
+    { name: "phone", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+  ]) {
+    test(`A new task leaves the user where they are and says how it went, on ${screen.name} (OFF-213)`, async ({ browser }) => {
+      const { name, ...device } = screen;
+      const context = await browser.newContext({ ...device, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      // Creating takes a moment, or fails
+      let fail = false;
+      const names: string[] = [];
+      await page.route("https://cloud.test/api/tasks", async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        names.push((route.request().postDataJSON() as { name: string }).name);
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        if (!fail) return route.fallback();
+        return route.fulfill({
+          status: 500, headers: { "access-control-allow-origin": "*" }, contentType: "application/json",
+          body: JSON.stringify({ error: "数据库繁忙" }),
+        });
+      });
+      const shot = async (step: string) => {
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/off-213-${name}-${step}.png` });
+      };
+      const notice = page.getByTestId("offdesk-notice");
+      const detail = name === "phone"
+        ? page.locator('[data-slot="sheet-popup"]')
+        : page.locator('[data-testid="task-detail-panel"]');
+
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await expect(page.getByText("Offdesk 任务 1", { exact: true }).first()).toBeVisible();
+
+      // The Tasks page adds from a line above the list; on a phone, from a form
+      const input = page.getByTestId(name === "phone" ? "tasks-create-title" : "tasks-quick-add-input");
+      const openForm = async () => {
+        if (name === "phone") await page.getByTitle("新建任务 (⌘T)").filter({ visible: true }).first().click();
+      };
+
+      // The list shows the new task, and nothing opens
+      await openForm();
+      await input.fill("整理发布清单");
+      await input.press("Enter");
+      await expect(notice).toContainText("正在创建任务");
+      await shot("creating");
+      await expect(notice).toContainText("整理发布清单");
+      await expect(notice).toContainText("已创建");
+      await expect(page.getByText("整理发布清单", { exact: true }).first()).toBeVisible();
+      if (name === "phone") await expect(input).toBeHidden();
+      else await expect(input).toHaveValue("");
+      await page.waitForTimeout(400);
+      await expect(detail).toBeHidden();
+      await shot("created");
+
+      // It fails: the toast says why and what was typed is still there
+      fail = true;
+      await openForm();
+      await input.fill("会失败的任务");
+      await input.press("Enter");
+      await expect(notice).toContainText("没能创建「会失败的任务」");
+      await expect(input).toHaveValue("会失败的任务");
+      await shot("failed");
+
+      // The toast leads to the task
+      fail = false;
+      await input.press("Enter");
+      await notice.locator("button", { hasText: "查看任务" }).click();
+      await expect(detail).toContainText("会失败的任务");
+      expect(names).toEqual(["整理发布清单", "会失败的任务", "会失败的任务"]);
+      await context.close();
+    });
+  }
+
+  test("The new task dialog closes at once, stays on the chat, and brings a failed task back (OFF-213)", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    let fail = true;
+    const names: string[] = [];
+    await page.route("https://cloud.test/api/tasks", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      names.push((route.request().postDataJSON() as { name: string }).name);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return fail
+        ? route.fulfill({ status: 500, headers: { "access-control-allow-origin": "*" }, contentType: "application/json", body: "{}" })
+        : route.fallback();
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-chat"]').click();
+    const tasksPage = page.locator('[data-testid="precision-tasks-sidebar"]');
+    const dialog = page.getByTestId("precision-new-task-dialog");
+    const notice = page.getByTestId("offdesk-notice");
+
+    // Enter twice creates one task
+    await page.keyboard.press("Meta+t");
+    await dialog.getByTestId("precision-new-task-title").fill("补上快捷键说明");
+    await dialog.getByTestId("precision-new-task-notes").fill("写进帮助页");
+    await dialog.getByTestId("precision-new-task-title").focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(notice).toContainText("正在创建任务");
+    await expect(dialog).toBeHidden();
+    await expect(notice).toContainText("没能创建「补上快捷键说明」");
+    expect(names).toEqual(["补上快捷键说明"]);
+
+    // Reopened, it is as it was filled in
+    await notice.locator("button", { hasText: "重新打开" }).click();
+    await expect(dialog.getByTestId("precision-new-task-title")).toHaveValue("补上快捷键说明");
+    await expect(dialog.getByTestId("precision-new-task-notes")).toHaveValue("写进帮助页");
+    fail = false;
+    await dialog.getByTestId("precision-new-task-submit").click();
+    await expect(notice).toContainText("已创建");
+    await expect(tasksPage).toBeHidden();
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/off-213-dialog-created.png` });
+
+    await notice.locator("button", { hasText: "查看任务" }).click();
+    await expect(page.locator('[data-testid="task-detail-panel"]')).toContainText("补上快捷键说明");
+    // The next new task starts empty
+    await page.keyboard.press("Meta+t");
+    await expect(dialog.getByTestId("precision-new-task-title")).toHaveValue("");
+    await context.close();
+  });
 
   test("Assigning an Agent to a local task stays on it and puts it in progress (OFF-224)", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
@@ -2114,6 +2241,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await shot("off-215-new-task");
     await dialog.getByTestId("precision-new-task-submit").click();
     await expect(dialog).toBeHidden();
+    // The open task stays; the toast leads to the new one (OFF-213)
+    await page.getByTestId("offdesk-notice").locator("button", { hasText: "查看任务" }).click();
     await expect(detail).toContainText("demo.mp4");
     await expect.poll(() => uploads.map((u) => [u.name, u.draft])).toEqual([["demo.mp4", false], ["plan.docx", false]]);
     expect(new Set(uploads.map((u) => u.task)).size).toBe(1);
