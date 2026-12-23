@@ -288,13 +288,13 @@ async fn create_or_upsert_draft(
     if created {
         state.manager.publish_draft_created_with_present(
             &auth_user.user_id,
-            row.to_info(),
+            row.to_info().into_summary(),
             req.present,
         );
     } else {
         state.manager.publish_draft_updated_with_present(
             &auth_user.user_id,
-            row.to_info(),
+            row.to_info().into_summary(),
             req.present,
         );
     }
@@ -359,7 +359,7 @@ async fn update_draft(
         if !is_db_row {
             state.manager.publish_draft_updated_with_present(
                 &auth_user.user_id,
-                row.to_info(),
+                row.to_info().into_summary(),
                 true,
             );
         }
@@ -396,7 +396,7 @@ async fn update_draft(
     if !is_db_row {
         state.manager.publish_draft_updated_with_present(
             &auth_user.user_id,
-            row.to_info(),
+            row.to_info().into_summary(),
             req.present,
         );
     }
@@ -431,7 +431,7 @@ async fn append_draft(
     if !is_db_row {
         state
             .manager
-            .publish_draft_updated(&auth_user.user_id, row.to_info());
+            .publish_draft_updated(&auth_user.user_id, row.to_info().into_summary());
     }
     Ok(Json(row))
 }
@@ -653,7 +653,15 @@ mod tests {
         assert_eq!(appended["content"], "first #cafe\n\naddendum #more");
         assert_eq!(appended["tags"], json!(["cafe", "more"]));
         let ev3 = events.recv().await.unwrap();
-        assert!(matches!(ev3.event, BrowserEvent::DraftUpdated { ref draft, present: false } if draft.id == id1 && draft.content == "first #cafe\n\naddendum #more"));
+        assert!(matches!(
+            ev3.event,
+            BrowserEvent::DraftUpdated { ref draft, present: false }
+                if draft.id == id1
+                    && draft.content.is_empty()
+                    && draft.summary_only == Some(true)
+                    && draft.content_bytes == Some("first #cafe\n\naddendum #more".len())
+                    && draft.content_preview.as_deref() == Some("first #cafe\n\naddendum #more")
+        ));
 
         // Custom separator works and version was saved.
         let (st, appended2) = call(&state, "u1", "POST", &format!("/api/drafts/{id1}/append"), Some(json!({"content": "end", "separator": "\n---\n"}))).await;
@@ -886,7 +894,10 @@ mod tests {
         assert!(matches!(
             ev2.event,
             BrowserEvent::DraftUpdated { ref draft, present: true }
-                if draft.id == id && draft.content.contains("v2")
+                if draft.id == id
+                    && draft.content.is_empty()
+                    && draft.summary_only == Some(true)
+                    && draft.content_preview.as_deref().is_some_and(|p| p.contains("v2"))
         ));
 
         // 3. PATCH with updated content + present: true records another version and broadcasts present: true.
@@ -907,7 +918,10 @@ mod tests {
         assert!(matches!(
             ev3.event,
             BrowserEvent::DraftUpdated { ref draft, present: true }
-                if draft.id == id && draft.content.contains("v3")
+                if draft.id == id
+                    && draft.content.is_empty()
+                    && draft.summary_only == Some(true)
+                    && draft.content_preview.as_deref().is_some_and(|p| p.contains("v3"))
         ));
 
         let (st, versions) = call(&state, "u1", "GET", &format!("/api/drafts/{id}/versions"), None).await;
@@ -1029,5 +1043,114 @@ mod tests {
         // Invalid summary_only -> 400.
         let (st, _) = call(&state, "u1", "GET", "/api/drafts?summary_only=maybe", None).await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn ws_draft_delta_events_are_summary_only_and_never_leak_large_bodies() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp-ws", "u1", "WS Space", None, None, None, 0)
+                .unwrap();
+        }
+        let mut events = state.manager.subscribe_events();
+
+        let big_body = format!(
+            "# Architecture Spec\n\n{}\nNEVER_LEAK_ON_WS_CREATE",
+            "x".repeat(32 * 1024)
+        );
+        let (st, created) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/drafts",
+            Some(json!({
+                "title": "Architecture Spec",
+                "content": big_body,
+                "space_id": "sp-ws",
+                "tags": ["perf", "ws"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let id = created["id"].as_str().unwrap().to_string();
+
+        // 1. draft_created WS payload carries summary-only metadata and never leaks the 32KB body.
+        let ev_created = events.recv().await.unwrap();
+        let raw_created = serde_json::to_string(&ev_created.event).unwrap();
+        assert!(raw_created.len() < 2048, "draft_created WS frame too large: {}", raw_created.len());
+        assert!(!raw_created.contains("NEVER_LEAK_ON_WS_CREATE"));
+        let val_created: Value = serde_json::from_str(&raw_created).unwrap();
+        assert_eq!(val_created["type"], "draft_created");
+        assert_eq!(val_created["draft"]["id"], id);
+        assert_eq!(val_created["draft"]["title"], "Architecture Spec");
+        assert_eq!(val_created["draft"]["space_id"], "sp-ws");
+        assert_eq!(val_created["draft"]["tags"], json!(["perf", "ws"]));
+        assert_eq!(val_created["draft"]["content"], "");
+        assert_eq!(val_created["draft"]["summary_only"], true);
+        assert_eq!(val_created["draft"]["content_bytes"], big_body.len());
+        assert_eq!(
+            val_created["draft"]["content_preview"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            240
+        );
+
+        // 2. PATCH emits summary-only draft_updated without leaking updated large body.
+        let patched_body = format!(
+            "# Architecture Spec v2\n\n{}\nNEVER_LEAK_ON_WS_PATCH",
+            "y".repeat(24 * 1024)
+        );
+        let (st, patched) = call(
+            &state,
+            "u1",
+            "PATCH",
+            &format!("/api/drafts/{id}"),
+            Some(json!({ "title": "Architecture Spec v2", "content": patched_body })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_patched = events.recv().await.unwrap();
+        let raw_patched = serde_json::to_string(&ev_patched.event).unwrap();
+        assert!(raw_patched.len() < 2048);
+        assert!(!raw_patched.contains("NEVER_LEAK_ON_WS_PATCH"));
+        let val_patched: Value = serde_json::from_str(&raw_patched).unwrap();
+        assert_eq!(val_patched["type"], "draft_updated");
+        assert_eq!(val_patched["draft"]["title"], "Architecture Spec v2");
+        assert_eq!(val_patched["draft"]["content"], "");
+        assert_eq!(val_patched["draft"]["summary_only"], true);
+        assert_eq!(val_patched["draft"]["content_bytes"], patched_body.len());
+        assert_eq!(val_patched["draft"]["updated_at"], patched["updated_at"]);
+
+        // 3. APPEND emits summary-only draft_updated with bumped content_bytes and no leaked tail.
+        let (st, appended) = call(
+            &state,
+            "u1",
+            "POST",
+            &format!("/api/drafts/{id}/append"),
+            Some(json!({ "content": "NEVER_LEAK_ON_WS_APPEND" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_appended = events.recv().await.unwrap();
+        let raw_appended = serde_json::to_string(&ev_appended.event).unwrap();
+        assert!(raw_appended.len() < 2048);
+        assert!(!raw_appended.contains("NEVER_LEAK_ON_WS_APPEND"));
+        let val_appended: Value = serde_json::from_str(&raw_appended).unwrap();
+        assert_eq!(val_appended["type"], "draft_updated");
+        assert_eq!(val_appended["draft"]["summary_only"], true);
+        assert_eq!(
+            val_appended["draft"]["content_bytes"],
+            appended["content"].as_str().unwrap().len()
+        );
+
+        // 4. DELETE emits draft_deleted with draft_id for 0-RTT cache removal.
+        let (st, _) = call(&state, "u1", "DELETE", &format!("/api/drafts/{id}"), None).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        let ev_deleted = events.recv().await.unwrap();
+        let val_deleted = serde_json::to_value(&ev_deleted.event).unwrap();
+        assert_eq!(val_deleted, json!({ "type": "draft_deleted", "draft_id": id }));
     }
 }

@@ -69,6 +69,9 @@ impl DraftRow {
             cloud_id: self.cloud_id.clone(),
             cloud_ref: self.cloud_ref.clone(),
             cloud_synced_at: self.cloud_synced_at,
+            summary_only: self.summary_only,
+            content_bytes: self.content_bytes,
+            content_preview: self.content_preview.clone(),
         }
     }
 }

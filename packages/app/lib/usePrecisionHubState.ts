@@ -6,6 +6,11 @@ import {
   unwrapHubWsFrame,
   type HubSyncScope,
 } from "@/lib/hubEventRouter";
+import {
+  applyDraftWsDelta,
+  applyTodoWsDelta,
+  extractHubDeltaEvent,
+} from "@/lib/hubDeltaPatch";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import {
@@ -876,6 +881,57 @@ const EMPTY_SPACES: SpaceInfo[] = [];
 const EMPTY_BOT_ASKS: BotAskInfo[] = [];
 
 /**
+ * Attempts to apply an incoming `/ws/events` frame (direct or `{ seq, event }`
+ * envelope) directly to the TanStack Query cache for `hubTodos` or `hubDrafts`
+ * in-place (0-RTT, 0 HTTP calls).
+ *
+ * Returns `{ handled: true }` when the cache was patched (or confirmed no-op),
+ * signaling callers to skip scheduling a full `listTodos()` / `listDrafts()`
+ * HTTP refetch. Returns `{ handled: false }` for legacy Hubs without inline
+ * delta payloads or for non-todo/draft events so existing HTTP sync runs.
+ */
+export function applyHubWsDeltaToQueryCache(
+  rawEvent: Record<string, unknown>,
+  queryClient: Pick<
+    typeof odkQueryClient,
+    "getQueryData" | "setQueryData"
+  > = odkQueryClient,
+): { domain: "todos" | "drafts" | null; handled: boolean } {
+  const extracted = extractHubDeltaEvent(rawEvent);
+  if (!extracted) {
+    return { domain: null, handled: false };
+  }
+
+  if (extracted.domain === "todos") {
+    const key = odkQueryKeys.hubTodos();
+    const prev = queryClient.getQueryData<TodoInfo[]>(key) ?? EMPTY_TODOS;
+    const { next, handled } = applyTodoWsDelta(prev, extracted.event);
+    if (!handled) {
+      return { domain: "todos", handled: false };
+    }
+    if (queryClient === odkQueryClient) {
+      setSharedQueryData<TodoInfo[]>(key, next, EMPTY_TODOS);
+    } else {
+      queryClient.setQueryData<TodoInfo[]>(key, next);
+    }
+    return { domain: "todos", handled: true };
+  }
+
+  const key = odkQueryKeys.hubDrafts();
+  const prev = queryClient.getQueryData<DraftInfo[]>(key) ?? EMPTY_DRAFTS;
+  const { next, handled } = applyDraftWsDelta(prev, extracted.event);
+  if (!handled) {
+    return { domain: "drafts", handled: false };
+  }
+  if (queryClient === odkQueryClient) {
+    setSharedQueryData<DraftInfo[]>(key, next, EMPTY_DRAFTS);
+  } else {
+    queryClient.setQueryData<DraftInfo[]>(key, next);
+  }
+  return { domain: "drafts", handled: true };
+}
+
+/**
  * Merges incoming `summary_only` draft rows with any already-hydrated drafts in
  * local state so background list refreshes never discard cached full bodies
  * whose `updated_at` and `title` have not changed.
@@ -1599,6 +1655,20 @@ export function usePrecisionHubState({
       }
     },
     [syncCoreFromHub, syncDraftsFromHub, syncTodosFromHub],
+  );
+
+  const applyHubWsDelta = useCallback(
+    (rawEvent: Record<string, unknown>): boolean => {
+      const res = applyHubWsDeltaToQueryCache(rawEvent, odkQueryClient);
+      if (!res.handled) return false;
+      if (res.domain === "todos" && lastTodosSyncAtRef.current > 0) {
+        lastTodosSyncAtRef.current = Date.now();
+      } else if (res.domain === "drafts" && lastDraftsSyncAtRef.current > 0) {
+        lastDraftsSyncAtRef.current = Date.now();
+      }
+      return true;
+    },
+    [],
   );
 
   useEffect(() => {
@@ -2327,6 +2397,7 @@ export function usePrecisionHubState({
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
+    applyHubWsDelta,
     protectSessionRecord,
     renameThread,
     deleteThread,

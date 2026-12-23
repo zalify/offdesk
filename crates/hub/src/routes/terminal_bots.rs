@@ -33,6 +33,7 @@ use crate::db::terminal_bots::{
     self, Actor, AdoptRequest, BotError, BotPatch, LiveTerminal, SpaceScope, TerminalBotRow,
     TerminalBotView, TERMINAL_ID_HEADER,
 };
+use crate::db::hot_cache;
 use crate::db::now_ms;
 use crate::AppState;
 
@@ -208,6 +209,7 @@ async fn adopt_bot(
         .map_err(bot_err)
     })
     .await?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -259,15 +261,30 @@ async fn list_bots(
     auth_user: AuthUser,
     Query(query): Query<SpaceQuery>,
 ) -> Result<Json<Vec<TerminalBotView>>, ApiErr> {
-    let user_id = auth_user.user_id.clone();
-    let bots = db_blocking(&state, move |conn| {
+    let scope_key = {
         let scope =
             SpaceScope::from_query(query.space_id.as_deref(), query.unscoped).map_err(bot_err)?;
-        terminal_bots::list_bots(conn, &user_id, scope).map_err(bot_err)
-    })
-    .await?;
+        hot_cache::bot_scope_key(scope)
+    };
+    let bots = match hot_cache::get_terminal_bots(&state, &auth_user.user_id, &scope_key) {
+        Some(cached) => cached,
+        None => {
+            let user_id = auth_user.user_id.clone();
+            let fetched = db_blocking(&state, move |conn| {
+                let scope = SpaceScope::from_query(query.space_id.as_deref(), query.unscoped)
+                    .map_err(bot_err)?;
+                terminal_bots::list_bots(conn, &user_id, scope).map_err(bot_err)
+            })
+            .await?;
+            hot_cache::put_terminal_bots(&state, &auth_user.user_id, scope_key, fetched.clone());
+            fetched
+        }
+    };
     // Bots without a recent preview are read in the background; the list never waits
     crate::bot_previews::refresh_stale_in_background(&state.manager);
+    if bots.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
     let live = live_terminals(&state, &auth_user.user_id).await;
     let online = online_machines(&state, &auth_user.user_id).await;
     let user_id = auth_user.user_id;
@@ -305,7 +322,10 @@ async fn say_to_bot(
     .await?;
     let text = super::dispatcher::clean_message(&body.text).map_err(|m| err_resp(StatusCode::BAD_REQUEST, m))?;
     match super::dispatcher::queue_owner_line(&state, &auth_user.user_id, &id, &text).await? {
-        Some(message_id) => Ok(Json(SayResponse { queued: true, message_id })),
+        Some(message_id) => {
+            hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+            Ok(Json(SayResponse { queued: true, message_id }))
+        }
         None => Err(err_resp(StatusCode::NOT_FOUND, "Bot not found")),
     }
 }
@@ -317,7 +337,7 @@ async fn mark_bot_seen(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErr> {
-    let user_id = auth_user.user_id;
+    let user_id = auth_user.user_id.clone();
     let seen_at = db_blocking(&state, move |conn| {
         check_owner(conn, &user_id, &headers, "仅限用户本人标记已读")?;
         terminal_bots::get_bot(conn, &user_id, &id)
@@ -327,6 +347,7 @@ async fn mark_bot_seen(
         crate::db::bot_previews::mark_seen(conn, &user_id, &id, now_ms()).map_err(db_err)
     })
     .await?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     Ok(Json(serde_json::json!({ "seen_at": seen_at })))
 }
 
@@ -408,6 +429,7 @@ async fn patch_bot(
         .map_err(bot_err)
     })
     .await?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -432,6 +454,7 @@ async fn archive_bot(
         terminal_bots::archive_bot(conn, &user_id, &id).map_err(bot_err)
     })
     .await?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -470,6 +493,7 @@ async fn hibernate_bot(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     let user_id = auth_user.user_id.clone();
     let bot = db_blocking(&state, move |conn| {
         terminal_bots::get_bot(conn, &user_id, &id)
@@ -516,6 +540,7 @@ async fn wake_bot(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     let user_id = auth_user.user_id.clone();
     let bot = db_blocking(&state, move |conn| {
         terminal_bots::get_bot(conn, &user_id, &id)
@@ -554,6 +579,7 @@ async fn upgrade_bot_hooks(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     let user_id = auth_user.user_id.clone();
     let bot = db_blocking(&state, move |conn| {
         terminal_bots::get_bot(conn, &user_id, &id)
@@ -629,6 +655,7 @@ async fn switch_bot_runtime(
                 err_resp(StatusCode::INTERNAL_SERVER_ERROR, m)
             }
         })?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     let user_id = auth_user.user_id.clone();
     let bot = db_blocking(&state, move |conn| {
         terminal_bots::get_bot(conn, &user_id, &id)
@@ -1019,6 +1046,7 @@ async fn attach_bot_session(
             .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))
     })
     .await?;
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
         offdesk_protocol::BrowserEvent::TerminalBotsChanged {
@@ -2122,5 +2150,103 @@ mod tests {
         let found = list.as_array().unwrap().iter().find(|b| b["id"] == bot_id).unwrap();
         assert_eq!(found["engine"], "codex");
         assert_eq!(found["sleep_state"], "waking");
+    }
+
+    #[tokio::test]
+    async fn list_bots_hot_cache_keeps_live_overlay_fresh_and_isolates_db_states() {
+        use offdesk_protocol::{MachineInfo, MachineToHub, TerminalInfo};
+
+        let state_a = test_state();
+        let state_b = test_state();
+
+        let bot_id = adopt(&state_a, "t1", "CachedBot").await;
+
+        // First read warms the hot cache; machine is offline so reachable=false, machine_online=false.
+        let (st, list) = call(&state_a, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["reachable"], false);
+        assert_eq!(list[0]["machine_online"], false);
+
+        // Separate DB state_b with the same user-a sees its own empty bot list (no cross-contamination).
+        let (st, list_b) = call(&state_b, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(list_b.as_array().unwrap().is_empty());
+
+        // Bring machine & terminal online in memory WITHOUT invalidating the DB bot cache.
+        // Live reachability/machine overlays must still be fresh on the next GET.
+        let _rx = state_a
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "m-a".into(),
+                    name: "m-a".into(),
+                    os: "linux".into(),
+                    home_dir: "/tmp".into(),
+                    production: false,
+                },
+                Some("user-a".into()),
+                vec![],
+            )
+            .await;
+        state_a
+            .manager
+            .handle_machine_message(
+                "m-a",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![TerminalInfo {
+                        id: "t1".into(),
+                        machine_id: "m-a".into(),
+                        title: "live-title".into(),
+                        cwd: "/live/cwd".into(),
+                        title_source: Default::default(),
+                        workspace_group_id: None,
+                        cols: 80,
+                        rows: 24,
+                        reachable: true,
+                        attention: None,
+                        opened_by: None,
+                        last_activity_ms: None,
+                        last_message_ms: None,
+                        custom_title: None,
+                    }],
+                },
+            )
+            .await;
+
+        let (st, list) = call(&state_a, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list[0]["id"], bot_id);
+        assert_eq!(list[0]["reachable"], true);
+        assert_eq!(list[0]["machine_online"], true);
+        assert_eq!(list[0]["cwd"], "/live/cwd");
+
+        // Attaching a live session and renaming the bot both invalidate the hot cache immediately.
+        let (st, attached) = call(
+            &state_a,
+            Method::POST,
+            &format!("/api/terminal-bots/{bot_id}/sessions"),
+            None,
+            Some(json!({"terminal_id": "t-extra", "task_ref": "TASK-1"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{attached}");
+        let (st, list) = call(&state_a, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let sessions = list[0]["sessions"].as_array().unwrap();
+        assert!(sessions.iter().any(|s| s["terminal_id"] == "t-extra"));
+
+        let (st, _) = call(
+            &state_a,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{bot_id}"),
+            None,
+            Some(json!({"name": "RenamedBot"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, list) = call(&state_a, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list[0]["name"], "RenamedBot");
     }
 }

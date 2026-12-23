@@ -31,6 +31,20 @@ fn db_err(e: impl std::fmt::Display) -> ApiErr {
     (StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
 }
 
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ApiErr> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(db_err)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
+}
+
 /// The terminal the request comes from, when an agent's CLI sent it.
 fn calling_terminal(headers: &HeaderMap) -> Option<String> {
     headers
@@ -47,27 +61,30 @@ async fn user_terminal_machine(
     user_id: &str,
     terminal_id: &str,
 ) -> Option<String> {
-    let row = {
-        let conn = state.db.get().ok()?;
-        crate::db::terminal_sessions::find_by_id(&conn, terminal_id).ok()??
-    };
-    if row.destroyed_at.is_some() {
-        return None;
-    }
-    // Theirs by the machine's row, so a side chat can be confirmed while its machine sleeps
-    let owned = state
-        .db
-        .get()
-        .ok()
-        .and_then(|conn| crate::db::machines::find_machines_by_user(&conn, user_id).ok())
-        .is_some_and(|machines| machines.iter().any(|m| m.id == row.machine_id));
+    let pool = state.db.clone();
+    let uid = user_id.to_string();
+    let tid = terminal_id.to_string();
+    let (machine_id, owned) = tokio::task::spawn_blocking(move || {
+        let conn = pool.get().ok()?;
+        let row = crate::db::terminal_sessions::find_by_id(&conn, &tid).ok()??;
+        if row.destroyed_at.is_some() {
+            return None;
+        }
+        // Theirs by the machine's row, so a side chat can be confirmed while its machine sleeps
+        let owned = crate::db::machines::find_machines_by_user(&conn, &uid)
+            .ok()
+            .is_some_and(|machines| machines.iter().any(|m| m.id == row.machine_id));
+        Some((row.machine_id, owned))
+    })
+    .await
+    .ok()??;
     if owned
         || state
             .manager
-            .user_can_access_machine(user_id, &row.machine_id)
+            .user_can_access_machine(user_id, &machine_id)
             .await
     {
-        Some(row.machine_id)
+        Some(machine_id)
     } else {
         None
     }
@@ -83,11 +100,12 @@ fn announce(state: &AppState, user_id: &str, terminal_id: &str, side_chat: Optio
     );
 }
 
-/// Refuse another side chat when the conversation already has `MAX_OPEN_PER_CONVERSATION`
-/// that aren't done.
-pub(crate) fn check_room(state: &AppState, user_id: &str, parent: &str) -> Result<(), ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let open = side_chats::open_count(&conn, user_id, parent).map_err(db_err)?;
+fn check_room_conn(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    parent: &str,
+) -> Result<(), ApiErr> {
+    let open = side_chats::open_count(conn, user_id, parent).map_err(db_err)?;
     if open >= MAX_OPEN_PER_CONVERSATION {
         return Err((
             StatusCode::CONFLICT,
@@ -97,7 +115,15 @@ pub(crate) fn check_room(state: &AppState, user_id: &str, parent: &str) -> Resul
     Ok(())
 }
 
+/// Refuse another side chat when the conversation already has `MAX_OPEN_PER_CONVERSATION`
+/// that aren't done. Intended for `spawn_blocking` callers (e.g. `agent_runs`).
+pub(crate) fn check_room(state: &AppState, user_id: &str, parent: &str) -> Result<(), ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    check_room_conn(&conn, user_id, parent)
+}
+
 /// Record `terminal_id` as a side chat of `parent` and tell the user's devices.
+/// Intended for `spawn_blocking` callers (e.g. `agent_runs`).
 pub(crate) fn record(
     state: &AppState,
     user_id: &str,
@@ -129,25 +155,34 @@ async fn register_side_chat(
         ));
     }
     let user_id = &auth_user.user_id;
-    let (child, parent) = (body.terminal_id.trim(), body.parent_terminal_id.trim());
+    let (child, parent) = (
+        body.terminal_id.trim().to_string(),
+        body.parent_terminal_id.trim().to_string(),
+    );
     if child.is_empty() || parent.is_empty() || child == parent {
         return Err((
             StatusCode::BAD_REQUEST,
             "Name the side chat and its conversation".into(),
         ));
     }
-    for id in [child, parent] {
+    for id in [&child, &parent] {
         if user_terminal_machine(&state, user_id, id).await.is_none() {
             return Err((StatusCode::NOT_FOUND, "Conversation not found".into()));
         }
     }
-    let conn = state.db.get().map_err(db_err)?;
-    let known = side_chats::find(&conn, user_id, child).map_err(db_err)?;
-    drop(conn);
-    if known.is_none() {
-        check_room(&state, user_id, parent)?;
-    }
-    record(&state, user_id, child, parent).map(|info| (StatusCode::CREATED, Json(info)))
+    let uid = user_id.clone();
+    let child_id = child.clone();
+    let parent_id = parent.clone();
+    let info = db_blocking(&state, move |conn| {
+        let known = side_chats::find(conn, &uid, &child_id).map_err(db_err)?;
+        if known.is_none() {
+            check_room_conn(conn, &uid, &parent_id)?;
+        }
+        side_chats::register(conn, &uid, &child_id, &parent_id).map_err(db_err)
+    })
+    .await?;
+    announce(&state, user_id, &child, Some(info.clone()));
+    Ok((StatusCode::CREATED, Json(info)))
 }
 
 async fn update_side_chat(
@@ -173,10 +208,12 @@ async fn update_side_chat(
             ));
         }
     }
-    let existing = {
-        let conn = state.db.get().map_err(db_err)?;
-        side_chats::find(&conn, user_id, &terminal_id).map_err(db_err)?
-    };
+    let uid = user_id.clone();
+    let tid = terminal_id.clone();
+    let existing = db_blocking(&state, move |conn| {
+        side_chats::find(conn, &uid, &tid).map_err(db_err)
+    })
+    .await?;
     let Some(existing) = existing else {
         return Err((
             StatusCode::NOT_FOUND,
@@ -213,10 +250,13 @@ async fn update_side_chat(
     }
     let info = match update.state {
         Some(next) => {
-            let conn = state.db.get().map_err(db_err)?;
-            side_chats::set_state(&conn, user_id, &terminal_id, next, summary.as_deref())
-                .map_err(db_err)?
-                .unwrap_or(existing)
+            let uid = user_id.clone();
+            let tid = terminal_id.clone();
+            db_blocking(&state, move |conn| {
+                side_chats::set_state(conn, &uid, &tid, next, summary.as_deref()).map_err(db_err)
+            })
+            .await?
+            .unwrap_or(existing)
         }
         None => existing,
     };
@@ -236,10 +276,12 @@ async fn remove_side_chat(
             "Only the person moves a side chat to the main list".into(),
         ));
     }
-    let removed = {
-        let conn = state.db.get().map_err(db_err)?;
-        side_chats::remove(&conn, &auth_user.user_id, &terminal_id).map_err(db_err)?
-    };
+    let uid = auth_user.user_id.clone();
+    let tid = terminal_id.clone();
+    let removed = db_blocking(&state, move |conn| {
+        side_chats::remove(conn, &uid, &tid).map_err(db_err)
+    })
+    .await?;
     if removed {
         announce(&state, &auth_user.user_id, &terminal_id, None);
     }

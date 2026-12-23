@@ -294,7 +294,16 @@ pub fn delete_item_comment(
     Ok(n > 0)
 }
 
+/// Maximum characters of `notes` returned per row when `summary_only = true`.
+#[allow(dead_code)]
+pub const SUMMARY_NOTES_MAX_CHARS: usize = 240;
+
 const TODO_SELECT: &str = "id, user_id, title, notes, status, priority, due_date, tags,
+    project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
+    start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
+    version, due_has_time, reminder_minutes, recurrence, agent_id";
+
+const TODO_SELECT_SUMMARY: &str = "id, user_id, title, substr(notes, 1, 240), status, priority, due_date, tags,
     project_group, space_id, draft_id, source_terminal_id, completed_at, created_at, updated_at,
     start_date, archived_at, cloud_id, cloud_ref, cloud_synced_at,
     version, due_has_time, reminder_minutes, recurrence, agent_id";
@@ -762,6 +771,7 @@ fn fetch_scoped_todos(
     space_id: Option<&str>,
     include_unscoped: bool,
     draft_id: Option<&str>,
+    summary_only: bool,
 ) -> rusqlite::Result<Vec<TodoInfo>> {
     let proj = project_group.map(str::trim).filter(|p| !p.is_empty());
     let space = space_id.map(str::trim).filter(|s| !s.is_empty());
@@ -771,8 +781,13 @@ fn fetch_scoped_todos(
     } else {
         "(?3 IS NULL OR space_id = ?3)"
     };
+    let select_cols = if summary_only {
+        TODO_SELECT_SUMMARY
+    } else {
+        TODO_SELECT
+    };
     let sql = format!(
-        "SELECT {TODO_SELECT}
+        "SELECT {select_cols}
          FROM todos
          WHERE user_id = ?1
            AND (?2 IS NULL OR project_group = ?2)
@@ -789,6 +804,20 @@ pub fn list_todos(
     user_id: &str,
     filter: &TodoListFilter<'_>,
 ) -> rusqlite::Result<Vec<TodoInfo>> {
+    list_todos_filtered(conn, user_id, filter, false)
+}
+
+/// List todos with optional `summary_only` SQL projection.
+///
+/// When `summary_only` is `true`, `notes` is truncated in SQL via `substr(notes, 1, 240)`
+/// so list views avoid transferring multi-KB note bodies while preserving all metadata.
+/// When `summary_only` is `false`, full `notes` are returned (identical to [`list_todos`]).
+pub fn list_todos_filtered(
+    conn: &Connection,
+    user_id: &str,
+    filter: &TodoListFilter<'_>,
+    summary_only: bool,
+) -> rusqlite::Result<Vec<TodoInfo>> {
     let mut rows = fetch_scoped_todos(
         conn,
         user_id,
@@ -796,6 +825,7 @@ pub fn list_todos(
         filter.space_id,
         filter.include_unscoped,
         filter.draft_id,
+        summary_only,
     )?;
 
     let view = filter.view.unwrap_or(TodoView::Open);
@@ -912,7 +942,7 @@ pub fn counts(
     project_group: Option<&str>,
     today_start_ms: Option<i64>,
 ) -> rusqlite::Result<TodoCounts> {
-    let rows = fetch_scoped_todos(conn, user_id, project_group, space_id, include_unscoped, None)?;
+    let rows = fetch_scoped_todos(conn, user_id, project_group, space_id, include_unscoped, None, true)?;
     let mut out = TodoCounts {
         inbox: 0,
         today: 0,
@@ -1167,5 +1197,99 @@ mod tests {
         assert!(spaces::delete_space(&conn, "u1", "sp-1").unwrap());
         let after = get_todo(&conn, "u1", &t_auto.id).unwrap().unwrap();
         assert!(after.space_id.is_none());
+    }
+
+    #[test]
+    fn summary_only_truncates_long_notes_while_preserving_metadata_and_default_returns_full() {
+        let conn = test_conn();
+        let sp = spaces::create_space(&conn, "sp-sum", "u1", "Docs", None, None, None, 0).unwrap();
+
+        let long_notes = format!("Intro: {}", "a".repeat(8 * 1024));
+        let unicode_notes = "你好世界".repeat(100); // 400 UTF-8 chars (> 240)
+        let short_notes = "short note";
+
+        let explicit_tags = vec!["backend".to_string(), "perf".to_string()];
+        let long_todo = create_todo(
+            &conn,
+            "u1",
+            NewTodo {
+                title: "Optimize queries #sql",
+                notes: &long_notes,
+                due_date: Some("2026-12-20"),
+                priority: 3,
+                tags: &explicit_tags,
+                project_group: "hub",
+                space_id: Some(Some(&sp.id)),
+                draft_id: Some("draft-9"),
+                source_terminal_id: Some("term-9"),
+            },
+        )
+        .unwrap();
+        let unicode_todo = create_todo(
+            &conn,
+            "u1",
+            NewTodo {
+                title: "CJK summary",
+                notes: &unicode_notes,
+                priority: 2,
+                ..mk("CJK summary")
+            },
+        )
+        .unwrap();
+        let short_todo = create_todo(
+            &conn,
+            "u1",
+            NewTodo {
+                title: "Short note",
+                notes: short_notes,
+                priority: 1,
+                ..mk("Short note")
+            },
+        )
+        .unwrap();
+
+        let filter = TodoListFilter {
+            view: Some(TodoView::All),
+            today: "2026-12-05",
+            ..Default::default()
+        };
+
+        // summary_only = true truncates multi-KB & multi-byte notes to 240 chars while preserving metadata.
+        let summary_rows = list_todos_filtered(&conn, "u1", &filter, true).unwrap();
+        let by_id = |rows: &[TodoInfo], id: &str| rows.iter().find(|t| t.id == id).unwrap().clone();
+
+        let s_long = by_id(&summary_rows, &long_todo.id);
+        assert_eq!(s_long.notes.chars().count(), SUMMARY_NOTES_MAX_CHARS);
+        assert_eq!(s_long.notes, long_notes.chars().take(SUMMARY_NOTES_MAX_CHARS).collect::<String>());
+        assert_eq!(s_long.title, "Optimize queries #sql");
+        assert_eq!(s_long.status, "open");
+        assert_eq!(s_long.priority, 3);
+        assert_eq!(s_long.due_date.as_deref(), Some("2026-12-20"));
+        assert_eq!(s_long.project_group, "hub");
+        assert_eq!(s_long.space_id.as_deref(), Some("sp-sum"));
+        assert_eq!(s_long.draft_id.as_deref(), Some("draft-9"));
+        assert_eq!(s_long.source_terminal_id.as_deref(), Some("term-9"));
+        assert!(s_long.tags.contains(&"backend".to_string()));
+        assert!(s_long.tags.contains(&"perf".to_string()));
+        assert!(s_long.tags.contains(&"sql".to_string()));
+
+        let s_unicode = by_id(&summary_rows, &unicode_todo.id);
+        assert_eq!(s_unicode.notes.chars().count(), SUMMARY_NOTES_MAX_CHARS);
+        assert_eq!(
+            s_unicode.notes,
+            unicode_notes.chars().take(SUMMARY_NOTES_MAX_CHARS).collect::<String>()
+        );
+
+        let s_short = by_id(&summary_rows, &short_todo.id);
+        assert_eq!(s_short.notes, short_notes);
+
+        // summary_only = false (and default `list_todos`) returns full multi-KB notes untouched.
+        let full_rows = list_todos_filtered(&conn, "u1", &filter, false).unwrap();
+        assert_eq!(by_id(&full_rows, &long_todo.id).notes, long_notes);
+        assert_eq!(by_id(&full_rows, &unicode_todo.id).notes, unicode_notes);
+        assert_eq!(by_id(&full_rows, &short_todo.id).notes, short_notes);
+
+        let default_rows = list_todos(&conn, "u1", &filter).unwrap();
+        assert_eq!(by_id(&default_rows, &long_todo.id).notes, long_notes);
     }
 }
