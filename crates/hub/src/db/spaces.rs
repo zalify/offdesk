@@ -3,6 +3,31 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use super::now_ms;
 use super::types::SpaceRow;
 
+pub(crate) fn parse_bot_group_order(raw: Option<String>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let Ok(items) = serde_json::from_str::<Vec<String>>(&raw) else {
+        return Vec::new();
+    };
+    normalize_bot_group_order(&items)
+}
+
+pub(crate) fn normalize_bot_group_order(items: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let cleaned = super::bot_text::clean_plain(item);
+        if cleaned.is_empty() || cleaned.chars().count() > super::bot_text::MAX_GROUP {
+            continue;
+        }
+        if seen.insert(cleaned.clone()) {
+            out.push(cleaned);
+        }
+    }
+    out
+}
+
 fn space_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpaceRow> {
     Ok(SpaceRow {
         id: row.get(0)?,
@@ -18,13 +43,14 @@ fn space_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpaceRow> {
         cloud_key: row.get(10)?,
         cloud_org_id: row.get(11)?,
         cloud_org_name: row.get(12)?,
+        bot_group_order: parse_bot_group_order(row.get(13)?),
     })
 }
 
 pub fn list_spaces(conn: &Connection, user_id: &str) -> rusqlite::Result<Vec<SpaceRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, user_id, name, icon, color, default_cwd, sort_order, created_at, updated_at,
-                cloud_list_id, cloud_key, cloud_org_id, cloud_org_name
+                cloud_list_id, cloud_key, cloud_org_id, cloud_org_name, bot_group_order_json
          FROM spaces
          WHERE user_id = ?1
          ORDER BY sort_order ASC, created_at ASC, name ASC",
@@ -40,7 +66,7 @@ pub fn get_space(
 ) -> rusqlite::Result<Option<SpaceRow>> {
     conn.query_row(
         "SELECT id, user_id, name, icon, color, default_cwd, sort_order, created_at, updated_at,
-                cloud_list_id, cloud_key, cloud_org_id, cloud_org_name
+                cloud_list_id, cloud_key, cloud_org_id, cloud_org_name, bot_group_order_json
          FROM spaces
          WHERE id = ?1 AND user_id = ?2",
         params![space_id, user_id],
@@ -113,6 +139,7 @@ pub fn create_space(
         cloud_key: None,
         cloud_org_id: None,
         cloud_org_name: None,
+        bot_group_order: Vec::new(),
         sort_order,
         created_at: now,
         updated_at: now,
@@ -129,6 +156,7 @@ pub struct SpacePatch<'a> {
     pub cloud_key: Option<Option<&'a str>>,
     pub cloud_org_id: Option<Option<&'a str>>,
     pub cloud_org_name: Option<Option<&'a str>>,
+    pub bot_group_order: Option<&'a [String]>,
     pub sort_order: Option<i64>,
 }
 
@@ -174,14 +202,24 @@ pub fn update_space(
         Some(v) => v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
         None => existing.cloud_org_name.clone(),
     };
+    let next_bot_group_order = match patch.bot_group_order {
+        Some(v) => normalize_bot_group_order(v),
+        None => existing.bot_group_order.clone(),
+    };
+    let next_bot_group_order_json: Option<String> = if next_bot_group_order.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&next_bot_group_order).ok()
+    };
     let next_sort_order = patch.sort_order.unwrap_or(existing.sort_order);
     let now = now_ms();
 
     conn.execute(
         "UPDATE spaces
          SET name = ?1, icon = ?2, color = ?3, default_cwd = ?4, sort_order = ?5, updated_at = ?6,
-             cloud_list_id = ?7, cloud_key = ?8, cloud_org_id = ?9, cloud_org_name = ?10
-         WHERE id = ?11 AND user_id = ?12",
+             cloud_list_id = ?7, cloud_key = ?8, cloud_org_id = ?9, cloud_org_name = ?10,
+             bot_group_order_json = ?11
+         WHERE id = ?12 AND user_id = ?13",
         params![
             next_name,
             next_icon,
@@ -193,6 +231,7 @@ pub fn update_space(
             next_cloud_key,
             next_cloud_org_id,
             next_cloud_org_name,
+            next_bot_group_order_json,
             space_id,
             user_id,
         ],
@@ -209,6 +248,7 @@ pub fn update_space(
         cloud_key: next_cloud_key,
         cloud_org_id: next_cloud_org_id,
         cloud_org_name: next_cloud_org_name,
+        bot_group_order: next_bot_group_order,
         sort_order: next_sort_order,
         created_at: existing.created_at,
         updated_at: now,
@@ -338,6 +378,7 @@ mod tests {
                 cloud_key: Some(Some("ENG")),
                 cloud_org_id: Some(Some("org-zalify")),
                 cloud_org_name: Some(Some("Zalify")),
+                bot_group_order: None,
                 sort_order: Some(5),
             },
         )

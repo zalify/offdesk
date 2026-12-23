@@ -104,6 +104,8 @@ export interface PrecisionAgentMember {
   name: string;
   handle?: string;
   role?: string;
+  /** Optional 1-level sidebar group within its Space (e.g. "核心中台"). */
+  group?: string | null;
   engine?: string | null;
   isManager?: boolean;
   keepAwake?: boolean;
@@ -530,6 +532,10 @@ export interface PrecisionDesktopShellProps {
   }) => Partial<Record<PrecisionStageTab, number>>;
   /** Move an AI Member (Bot) to another Hub Space (null = Default Space). */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  /** Assign or clear a Bot's 1-level sidebar group within its Space. */
+  onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void>;
+  /** Persist custom Bot group display order for a Space. */
+  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void>;
   cloudSignedIn?: boolean;
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   cloudTeamMembers?: readonly CloudTeamMember[];
@@ -669,6 +675,8 @@ export function PrecisionDesktopShell({
   hideStageTerminal = true,
   getStageTabCounts,
   onMoveAgentToSpace,
+  onSetAgentGroup,
+  onUpdateBotGroupOrder,
   cloudSignedIn = false,
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
@@ -1501,6 +1509,8 @@ export function PrecisionDesktopShell({
         onOpenAgentProfile={handleOpenAgentProfile}
         onNewAgent={onNewAgent}
         onArchiveAgent={onArchiveAgent}
+        onSetAgentGroup={onSetAgentGroup}
+        onUpdateBotGroupOrder={onUpdateBotGroupOrder}
         onNewChat={onNewChat}
         onNewTerminal={onNewTerminal}
         onNewChatInCwd={onNewChatInCwd}

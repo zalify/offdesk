@@ -413,6 +413,7 @@ mod tests {
             role: None,
             owner_name: None,
             member_count: None,
+            bot_group_order: Vec::new(),
             sort_order: 0,
             created_at: 0,
             updated_at: 0,

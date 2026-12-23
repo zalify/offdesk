@@ -13,6 +13,7 @@ pub const MAX_COMMENT: usize = 8_000;
 pub const MAX_CLOSE_NOTE: usize = 2_000;
 pub const MAX_NAME: usize = 40;
 pub const MAX_ROLE: usize = 120;
+pub const MAX_GROUP: usize = 40;
 
 pub const REDACTED: &str = "[redacted]";
 

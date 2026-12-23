@@ -55,6 +55,7 @@ export interface SpaceInfo {
   role?: "owner" | "member" | string | null
   owner_name?: string | null
   member_count?: number | null
+  bot_group_order?: string[]
   sort_order: number
   created_at: number
   updated_at: number

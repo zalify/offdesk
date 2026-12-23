@@ -122,6 +122,8 @@ struct AdoptBody {
     #[serde(default)]
     handle: Option<String>,
     #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
     space_id: Option<String>,
     /// Make it the Space's manager. Owner only (no terminal-id header).
     #[serde(default)]
@@ -194,7 +196,7 @@ async fn adopt_bot(
                 _ => body.space_id.clone(),
             }
         };
-        terminal_bots::adopt_terminal(
+        let bot = terminal_bots::adopt_terminal(
             conn,
             &user_id,
             &AdoptRequest {
@@ -206,7 +208,21 @@ async fn adopt_bot(
                 is_manager: body.is_manager,
             },
         )
-        .map_err(bot_err)
+        .map_err(bot_err)?;
+        if let Some(ref group) = body.group {
+            terminal_bots::update_bot(
+                conn,
+                &user_id,
+                &bot.id,
+                &BotPatch {
+                    group: Some(Some(group.as_str())),
+                    ..Default::default()
+                },
+            )
+            .map_err(bot_err)
+        } else {
+            Ok(bot)
+        }
     })
     .await?;
     hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
@@ -581,7 +597,12 @@ struct PatchBotBody {
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
     role: Option<String>,
+    /// Optional 1-level sidebar group within the Bot's Space; `null` or `""` clears it.
+    #[serde(default, deserialize_with = "double_option")]
+    group: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     space_id: Option<Option<String>>,
     /// Owner only: a Bot actor may not set or clear manager flags, even its own.
@@ -618,6 +639,59 @@ fn require_self_or_owner(actor: &Actor, bot_id: &str) -> Result<(), ApiErr> {
     }
 }
 
+/// Authorize a `PATCH /api/terminal-bots/{id}` request:
+/// - Owner: any field on any of their Bots.
+/// - Self: own profile fields (owner-only flags are still rejected below).
+/// - Space Manager (`★`): may update `group` and/or `handle` of non-archived Bots in its own Space.
+fn authorize_bot_patch(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    actor: &Actor,
+    target_id: &str,
+    body: &PatchBotBody,
+) -> Result<(), ApiErr> {
+    let Actor::Bot(actor_id) = actor else {
+        return Ok(());
+    };
+    if actor_id == target_id {
+        return Ok(());
+    }
+    let actor_bot = terminal_bots::get_bot(conn, user_id, actor_id)
+        .map_err(db_err)?
+        .filter(|b| b.archived_at.is_none());
+    let target_bot = terminal_bots::get_bot(conn, user_id, target_id)
+        .map_err(db_err)?
+        .filter(|b| b.archived_at.is_none());
+    let is_same_space_manager = match (actor_bot, target_bot) {
+        (Some(mgr), Some(target)) => mgr.is_manager && mgr.space_id == target.space_id,
+        _ => false,
+    };
+    if !is_same_space_manager {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "a bot can only change itself",
+        ));
+    }
+    let only_group_or_handle = body.name.is_none()
+        && body.role.is_none()
+        && body.space_id.is_none()
+        && body.is_manager.is_none()
+        && body.dossier_notices.is_none()
+        && body.keep_awake.is_none()
+        && body.idle_ttl_minutes.is_none()
+        && body.avatar_id.is_none()
+        && body.avatar_bg.is_none()
+        && body.avatar_image.is_none()
+        && (body.group.is_some() || body.handle.is_some());
+    if !only_group_or_handle {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "a space manager can only change group or handle for other bots in its own Space",
+        ));
+    }
+    Ok(())
+}
+
 async fn patch_bot(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -628,7 +702,7 @@ async fn patch_bot(
     let user_id = auth_user.user_id.clone();
     let bot = db_blocking(&state, move |conn| {
         let actor = actor_from_headers(conn, &user_id, &headers)?;
-        require_self_or_owner(&actor, &id)?;
+        authorize_bot_patch(conn, &user_id, &actor, &id, &body)?;
         if body.is_manager.is_some() {
             terminal_bots::check_manager_actor(&actor).map_err(bot_err)?;
         }
@@ -652,7 +726,9 @@ async fn patch_bot(
             &id,
             &BotPatch {
                 name: body.name.as_deref(),
+                handle: body.handle.as_deref(),
                 role: body.role.as_deref(),
+                group: body.group.as_ref().map(|g| g.as_deref()),
                 space_id: body.space_id.as_ref().map(|s| s.as_deref()),
                 is_manager: body.is_manager,
                 dossier_notices: body.dossier_notices,
@@ -2593,5 +2669,165 @@ mod tests {
         assert_eq!(saved[a_id]["avatarId"], "research");
         assert_eq!(saved[a_id]["bg"], "#7DD3FC");
         assert!(saved[a_id].get("imageUrl").is_none());
+    }
+
+    #[tokio::test]
+    async fn bot_group_and_handle_updates_with_space_manager_permissions() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp-ops", "user-a", "建站运营", None, None, None, 0)
+                .unwrap();
+            crate::db::spaces::create_space(&conn, "sp-other", "user-a", "其他空间", None, None, None, 1)
+                .unwrap();
+            for tid in ["t-mgr", "t-w1", "t-w2", "t-other"] {
+                conn.execute(
+                    "INSERT INTO terminal_sessions (id, machine_id, title, title_source, cwd, cols, rows, created_at)
+                     VALUES (?1, 'm-a', ?1, 'none', '/w', 80, 24, 1)",
+                    rusqlite::params![tid],
+                )
+                .unwrap();
+            }
+        }
+
+        // Adopt manager in sp-ops with initial group, two workers in sp-ops, and one worker in sp-other.
+        let (st, mgr) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({
+                "terminal_id": "t-mgr",
+                "name": "建站总控",
+                "handle": "agy",
+                "space_id": "sp-ops",
+                "group": "核心中台",
+                "is_manager": true
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{mgr}");
+        assert_eq!(mgr["group"], "核心中台");
+        assert_eq!(mgr["handle"], "agy");
+
+        let (_, w1) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({
+                "terminal_id": "t-w1",
+                "name": "博奥纺织运营",
+                "space_id": "sp-ops"
+            })),
+        )
+        .await;
+        let (_, w2) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({
+                "terminal_id": "t-w2",
+                "name": "营纯运营",
+                "space_id": "sp-ops"
+            })),
+        )
+        .await;
+        let (_, other) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({
+                "terminal_id": "t-other",
+                "name": "外部助手",
+                "space_id": "sp-other"
+            })),
+        )
+        .await;
+        let w1_id = w1["id"].as_str().unwrap();
+        let w2_id = w2["id"].as_str().unwrap();
+        let other_id = other["id"].as_str().unwrap();
+
+        // Space manager can assign group and semantic handle to a worker in the SAME Space.
+        let (st, patched) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            Some("t-mgr"),
+            Some(json!({ "group": "准上线 / 开发中", "handle": "@BoAo-Ops" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{patched}");
+        assert_eq!(patched["group"], "准上线 / 开发中");
+        assert_eq!(patched["handle"], "boao-ops");
+
+        // Duplicate handle is rejected with 409 Conflict.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w2_id}"),
+            Some("t-mgr"),
+            Some(json!({ "handle": "boao-ops" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Space manager can clear group with empty string or null.
+        let (st, cleared) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            Some("t-mgr"),
+            Some(json!({ "group": "" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{cleared}");
+        assert!(cleared["group"].is_null());
+
+        // Space manager CANNOT change another bot's name/role/is_manager in its own Space.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            Some("t-mgr"),
+            Some(json!({ "group": "已上线运营", "name": "劫持名字" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Space manager CANNOT change group of a bot in a DIFFERENT Space.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{other_id}"),
+            Some("t-mgr"),
+            Some(json!({ "group": "跨空间分组" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Regular worker CANNOT change another worker's group in the same Space.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w2_id}"),
+            Some("t-w1"),
+            Some(json!({ "group": "私自挪组" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Overlong group name (>40 chars) is rejected with 400.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            None,
+            Some(json!({ "group": "组".repeat(41) })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 }

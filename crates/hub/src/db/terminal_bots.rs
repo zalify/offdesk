@@ -10,7 +10,7 @@ use offdesk_protocol::{AgentPermissionMode, BotSleepState, RunAgent};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::bot_text::{check_len, clean_plain, MAX_NAME, MAX_ROLE};
+use super::bot_text::{check_len, clean_plain, MAX_GROUP, MAX_NAME, MAX_ROLE};
 use super::{agent_runs, now_ms, spaces};
 
 /// Header the CLI sends from inside a terminal (the value of `OFFDESK_TERMINAL_ID`).
@@ -109,6 +109,9 @@ pub struct TerminalBotRow {
     /// Serialized `BotResumeSnapshot` captured on hibernation (hub-internal).
     #[serde(skip_serializing)]
     pub resume_json: Option<String>,
+    /// Optional 1-level sidebar group name within the Bot's Space (e.g. "核心中台").
+    #[serde(rename = "group")]
+    pub group_name: Option<String>,
 }
 
 /// Snapshot persisted in `terminal_bots.resume_json` when a Bot hibernates so
@@ -140,7 +143,7 @@ impl TerminalBotRow {
 
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
      agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices, \
-     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json";
+     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     let sleep_state_str: String = row.get(16)?;
@@ -166,6 +169,7 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         keep_awake: row.get::<_, i64>(18)? != 0,
         idle_ttl_minutes: row.get(19)?,
         resume_json: row.get(20)?,
+        group_name: row.get(21)?,
     })
 }
 
@@ -277,6 +281,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !super::column_exists(conn, "terminal_bots", "resume_json")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN resume_json TEXT", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "group_name")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN group_name TEXT", [])?;
     }
     // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
     // work it is (`general` | `code`; code items need a PR or diff to enter review).
@@ -395,6 +402,15 @@ fn clean_role(role: &str) -> Result<String, BotError> {
     let role = clean_plain(role);
     check_len("role", &role, MAX_ROLE).map_err(BotError::Invalid)?;
     Ok(role)
+}
+
+fn clean_group(group: &str) -> Result<Option<String>, BotError> {
+    let group = clean_plain(group);
+    if group.is_empty() {
+        return Ok(None);
+    }
+    check_len("group", &group, MAX_GROUP).map_err(BotError::Invalid)?;
+    Ok(Some(group))
 }
 
 // --- space ----------------------------------------------------------------------------
@@ -720,8 +736,8 @@ pub fn list_active_bot_sub_sessions_on_machine(
     let rows = stmt.query_map(params![machine_id], |r| {
         Ok(ActiveBotSubSession {
             bot: bot_row(r)?,
-            terminal_id: r.get(21)?,
-            created_at: r.get(22)?,
+            terminal_id: r.get(22)?,
+            created_at: r.get(23)?,
         })
     })?;
     rows.collect()
@@ -1251,7 +1267,11 @@ pub fn list_shared_bots_for_user(
 #[derive(Default)]
 pub struct BotPatch<'a> {
     pub name: Option<&'a str>,
+    pub handle: Option<&'a str>,
     pub role: Option<&'a str>,
+    /// `None` leaves the group alone; `Some(None)` or `Some(Some(""))` clears it;
+    /// `Some(Some(name))` assigns the Bot to that group within its Space.
+    pub group: Option<Option<&'a str>>,
     /// `None` leaves the Space alone; `Some(None)` moves the Bot to the Default Space;
     /// `Some(Some(id))` moves it to that Space (which must be the user's).
     pub space_id: Option<Option<&'a str>>,
@@ -1281,9 +1301,24 @@ pub fn update_bot(
         Some(n) => clean_name(n)?,
         None => bot.name.clone(),
     };
+    let handle = match patch.handle {
+        Some(raw) => {
+            let h = normalize_explicit_handle(raw)?;
+            if h != bot.handle && handle_taken(conn, user_id, &h, Some(id))? {
+                return Err(BotError::Conflict(format!("handle @{h} is already in use")));
+            }
+            h
+        }
+        None => bot.handle.clone(),
+    };
     let role = match patch.role {
         Some(r) => clean_role(r)?,
         None => bot.role.clone(),
+    };
+    let group_name = match patch.group {
+        Some(Some(raw)) => clean_group(raw)?,
+        Some(None) => None,
+        None => bot.group_name.clone(),
     };
     let space_id = match patch.space_id {
         Some(requested) => match requested.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1325,10 +1360,16 @@ pub fn update_bot(
     }
     tx.execute(
         "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5,
-                dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10
+                dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10, handle = ?11, group_name = ?12
          WHERE id = ?6 AND user_id = ?7",
-        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices, keep_awake, idle_ttl_minutes],
-    )?;
+        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices, keep_awake, idle_ttl_minutes, handle, group_name],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
+            BotError::Conflict("handle is already in use".into())
+        }
+        other => BotError::Db(other),
+    })?;
     if space_id != bot.space_id {
         tx.execute(
             "UPDATE bot_work_items SET space_id = ?1 WHERE bot_id = ?2 AND user_id = ?3",

@@ -61,6 +61,18 @@ describe("patchTerminalBot", () => {
       idle_ttl_minutes: null,
     });
   });
+
+  it("passes group (including null clear) and handle through", async () => {
+    await patchTerminalBot("b1", { group: "核心中台", handle: "core-ops" });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b1", {
+      group: "核心中台",
+      handle: "core-ops",
+    });
+    await patchTerminalBot("b1", { group: null });
+    expect(request).toHaveBeenLastCalledWith("PATCH", "/api/terminal-bots/b1", {
+      group: null,
+    });
+  });
 });
 
 describe("hibernateBot / wakeBot", () => {

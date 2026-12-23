@@ -42,6 +42,8 @@ export interface UnifiedSpace {
   ownerName?: string | null;
   /** Number of invited members in this Space. */
   memberCount?: number;
+  /** Custom display order of Bot sidebar groups within this Space. */
+  botGroupOrder?: string[];
 }
 
 export function isImageLogoRef(value: string | null | undefined): boolean {
@@ -101,6 +103,7 @@ export function deriveUnifiedSpaces(
       role: space.role ?? "owner",
       ownerName: space.owner_name ?? null,
       memberCount: space.member_count ?? 0,
+      botGroupOrder: space.bot_group_order ?? [],
     };
     result.push(item);
     if (boundCloudId) byCloudId.set(boundCloudId, item);

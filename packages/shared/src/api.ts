@@ -17,6 +17,7 @@ export interface UpdateSpaceRequest {
   cloud_key?: string | null
   cloud_org_id?: string | null
   cloud_org_name?: string | null
+  bot_group_order?: string[]
   sort_order?: number
 }
 

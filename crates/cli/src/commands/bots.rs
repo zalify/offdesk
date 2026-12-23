@@ -35,6 +35,9 @@ pub enum BotAction {
         /// Unique @handle (default: derived from the name)
         #[arg(long)]
         handle: Option<String>,
+        /// Optional sidebar group within the Space (e.g. "核心中台")
+        #[arg(long)]
+        group: Option<String>,
         /// Space name, id or prefix (`default` = the Default Space)
         #[arg(long)]
         space: Option<String>,
@@ -86,16 +89,22 @@ pub enum BotAction {
         /// Bot @handle or id
         bot: Option<String>,
     },
-    /// Rename a Terminal Bot or change its role, avatar, color, Space or manager status; default: this terminal's Bot
+    /// Rename a Terminal Bot or change its handle, role, group, avatar, color, Space or manager status; default: this terminal's Bot
     Set {
         /// Bot @handle or id
         bot: Option<String>,
         /// New name
         #[arg(long)]
         name: Option<String>,
+        /// New unique @handle (1-32 chars of a-z, 0-9, '-')
+        #[arg(long)]
+        handle: Option<String>,
         /// New role (one line)
         #[arg(long)]
         role: Option<String>,
+        /// Sidebar group within its Space (e.g. "核心中台"; pass "" to clear)
+        #[arg(long)]
+        group: Option<String>,
         /// Built-in portrait id (e.g. `dev`, `design`, `research`; `auto` resets; run `offdesk bot avatars` to list)
         #[arg(long)]
         avatar: Option<String>,
@@ -392,8 +401,8 @@ async fn list_sessions(client: &HubClient) -> Result<Vec<AgentSessionInfo>, CliE
 
 pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> {
     match action {
-        BotAction::Adopt { terminal, name, role, handle, space, manager, json } => {
-            super::terminal_bots::adopt(client, terminal, name, role, handle, space, manager, json).await
+        BotAction::Adopt { terminal, name, role, handle, group, space, manager, json } => {
+            super::terminal_bots::adopt(client, terminal, name, role, handle, group, space, manager, json).await
         }
         BotAction::Spawn { name, role, dir, worktree, engine, manager, space, machine, json } => {
             super::delegation::spawn(
@@ -407,7 +416,9 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         BotAction::Set {
             bot,
             name,
+            handle,
             role,
+            group,
             avatar,
             color,
             avatar_file,
@@ -428,7 +439,9 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
                 super::terminal_bots::SetBotArgs {
                     bot,
                     name,
+                    handle,
                     role,
+                    group,
                     avatar,
                     color,
                     avatar_file,

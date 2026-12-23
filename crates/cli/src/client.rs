@@ -56,6 +56,8 @@ pub struct UpdateSpaceRequest<'a> {
     pub color: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_cwd: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_group_order: Option<&'a [String]>,
 }
 
 /// Response of `GET /api/machines/{m}/terminals/{t}/foreground-process`.

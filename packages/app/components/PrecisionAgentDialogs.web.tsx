@@ -217,6 +217,7 @@ export interface PrecisionAgentEditDialogProps {
     patch: {
       name: string;
       role: string;
+      group?: string | null;
       keepAwake?: boolean;
       isManager?: boolean;
     },
@@ -257,6 +258,7 @@ export function PrecisionAgentEditDialog({
   const [name, setName] = useState("");
   const [handle, setHandle] = useState("");
   const [role, setRole] = useState("");
+  const [groupDraft, setGroupDraft] = useState("");
   const [emoji, setEmoji] = useState<string | null>(null);
   const [color, setColor] = useState<AgentAvatarColorId>("default");
   /** The picked portrait; `null` leaves it automatic. */
@@ -286,6 +288,7 @@ export function PrecisionAgentEditDialog({
         suggestCompactAgentHandle(agent.name ?? "", agent.handle),
     );
     setRole(agent.role ?? "");
+    setGroupDraft(agent.group ?? "");
     setEmoji(savedAvatar?.emoji ?? null);
     setColor(savedAvatar?.color ?? "default");
     setAvatarId(avatarChoices[agent.id]?.avatarId ?? null);
@@ -376,9 +379,12 @@ export function PrecisionAgentEditDialog({
 
       for (const step of saveSteps) {
         if (step === "profile" && onSaveProfile) {
+          const normalizedGroup = groupDraft.trim() ? groupDraft.trim() : null;
+          const prevGroup = agent.group?.trim() ? agent.group.trim() : null;
           await onSaveProfile(agent.id, {
             name: trimmedName,
             role: role.trim(),
+            ...(normalizedGroup !== prevGroup ? { group: normalizedGroup } : {}),
             keepAwake,
             ...(isManagerChanged ? { isManager } : {}),
           });
@@ -698,6 +704,69 @@ export function PrecisionAgentEditDialog({
             }
             data-testid="edit-agent-role-input"
           />
+        </div>
+
+        {/* Group within Space */}
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor="edit-agent-group-input"
+            className="text-xs font-medium text-foreground-secondary"
+          >
+            {isZh ? "侧栏分组（可选）" : "Sidebar Group (optional)"}
+          </label>
+          <Input
+            id="edit-agent-group-input"
+            size="sm"
+            value={groupDraft}
+            onChange={(e) => setGroupDraft(e.target.value)}
+            placeholder={
+              isZh
+                ? "例如：核心中台 / 已上线运营（留空为未分组）"
+                : "e.g. Core Team / Live Ops (leave blank for ungrouped)"
+            }
+            data-testid="edit-agent-group-input"
+          />
+          {(() => {
+            const sameSpaceGroups = Array.from(
+              new Set(
+                agents
+                  .filter(
+                    (a) =>
+                      (a.spaceId ?? null) === (canonicalTargetSpaceId ?? null) &&
+                      a.group?.trim(),
+                  )
+                  .map((a) => a.group!.trim()),
+              ),
+            );
+            if (sameSpaceGroups.length === 0) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-1">
+                {sameSpaceGroups.map((g) => (
+                  <Button
+                    key={g}
+                    type="button"
+                    size="xs"
+                    variant={groupDraft.trim() === g ? "default" : "outline"}
+                    onClick={() => setGroupDraft(g)}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    {g}
+                  </Button>
+                ))}
+                {groupDraft.trim() ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setGroupDraft("")}
+                    className="h-6 px-2 text-[11px] text-foreground-muted"
+                  >
+                    {isZh ? "清空" : "Clear"}
+                  </Button>
+                ) : null}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Space selector */}

@@ -165,6 +165,10 @@ export interface PrecisionWorkbenchProps {
   hideStageTerminal?: boolean;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
+  /** Assign or clear a Bot's 1-level sidebar group within its Space. */
+  onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void>;
+  /** Persist custom Bot group display order for a Space. */
+  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void>;
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   /** Rename/recolor a Hub Space. */
   onUpdateSpace?: (spaceId: string, patch: { name?: string; color?: string | null }) => Promise<void>;
@@ -189,12 +193,13 @@ export interface PrecisionWorkbenchProps {
   reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
-  /** Called when an AI Member's name/role/keepAwake/isManager is updated. */
+  /** Called when an AI Member's name/role/group/keepAwake/isManager is updated. */
   onAgentUpdated?: (
     agentId: string,
     patch: {
       name: string;
       role: string;
+      group?: string | null;
       keepAwake?: boolean;
       isManager?: boolean;
     },
@@ -388,6 +393,8 @@ export function PrecisionWorkbench({
   onOpenSpaceMembers,
   hideStageTerminal = false,
   onMoveAgentToSpace,
+  onSetAgentGroup,
+  onUpdateBotGroupOrder,
   onPromoteSpaceToCloud,
   onUpdateSpace,
   onDeleteSpace,
@@ -1583,6 +1590,8 @@ export function PrecisionWorkbench({
           onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
           onCreateSpace={onCreateSpace}
           onMoveAgentToSpace={onMoveAgentToSpace}
+          onSetAgentGroup={onSetAgentGroup}
+          onUpdateBotGroupOrder={onUpdateBotGroupOrder}
           cloudSignedIn={cloudSignedIn}
           onPromoteSpaceToCloud={onPromoteSpaceToCloud}
           cloudTeamMembers={cloudTeamMembers}
@@ -1647,6 +1656,8 @@ export function PrecisionWorkbench({
         hideStageTerminal={true}
         getStageTabCounts={getStageTabCounts}
         onMoveAgentToSpace={onMoveAgentToSpace}
+        onSetAgentGroup={onSetAgentGroup}
+        onUpdateBotGroupOrder={onUpdateBotGroupOrder}
         cloudSignedIn={cloudSignedIn}
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}
         cloudTeamMembers={cloudTeamMembers}

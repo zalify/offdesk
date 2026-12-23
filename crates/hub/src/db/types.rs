@@ -70,6 +70,7 @@ pub struct SpaceRow {
     pub cloud_key: Option<String>,
     pub cloud_org_id: Option<String>,
     pub cloud_org_name: Option<String>,
+    pub bot_group_order: Vec<String>,
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,

@@ -552,6 +552,7 @@ mod tests {
             name: handle.into(),
             handle: handle.into(),
             role: String::new(),
+            group: None,
             is_manager: false,
         };
         let all = vec![bot("aaaa1111", "probe"), bot("aaaa2222", "mate")];

@@ -19,6 +19,9 @@ import {
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
 import {
+  ArrowDown,
+  ArrowUp,
+  Check,
   CheckCheck,
   CheckSquare,
   ChevronDown,
@@ -28,6 +31,7 @@ import {
   Crown,
   FileText,
   Folder,
+  FolderInput,
   Monitor,
   FolderPlus,
   FolderTree,
@@ -44,6 +48,7 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   Shapes,
   SlidersHorizontal,
@@ -56,6 +61,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  X,
   CornerLeftUp,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
@@ -139,6 +145,20 @@ import {
   ORG_OVERVIEW_SCOPE_ID,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import {
+  BOT_GROUP_COLLAPSED_PREF_KEY,
+  BOT_GROUP_ORDER_PREF_KEY,
+  BOT_QUICK_FILTER_THRESHOLD,
+  collectDistinctBotGroups,
+  filterAgentsByQuery,
+  groupAgentsForSidebar,
+  hasAnyBotGroup,
+  moveBotGroupInOrder,
+  parseBotGroupCollapsedMap,
+  parseBotGroupOrderMap,
+  setBotGroupCollapsedInJson,
+  setBotGroupOrderInJson,
+} from "@/lib/botSidebarGrouping";
 import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
 import { collectAgentThreads } from "./PrecisionPixelOffice.web";
 import type {
@@ -232,6 +252,8 @@ export interface PrecisionSidebarProps {
   onOpenAgentProfile: (agent: PrecisionAgentMember) => void;
   onNewAgent?: () => void;
   onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void> | void;
+  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void> | void;
 
   onNewChat?: () => void;
   /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
@@ -337,6 +359,8 @@ export function PrecisionSidebar({
   onOpenAgentProfile,
   onNewAgent,
   onArchiveAgent,
+  onSetAgentGroup,
+  onUpdateBotGroupOrder,
   onNewChat,
   onNewTerminal,
   onNewChatInCwd,
@@ -371,6 +395,19 @@ export function PrecisionSidebar({
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [agentsUnreadOnly, setAgentsUnreadOnly] = useState(false);
+  const [agentQuery, setAgentQuery] = useState("");
+  const [assignGroupTarget, setAssignGroupTarget] =
+    useState<PrecisionAgentMember | null>(null);
+  const [assignGroupDraft, setAssignGroupDraft] = useState("");
+  const [savedBotGroupsCollapsed, saveBotGroupsCollapsed] = useHubPref(
+    BOT_GROUP_COLLAPSED_PREF_KEY,
+  );
+  const [savedBotGroupOrder, saveBotGroupOrder] = useHubPref(
+    BOT_GROUP_ORDER_PREF_KEY,
+  );
+  useEffect(() => {
+    setAgentQuery("");
+  }, [activeSpaceId]);
   const spaceOpenTimerRef = useRef<number | null>(null);
   const spaceCloseTimerRef = useRef<number | null>(null);
   const spaceWheelAtRef = useRef<number>(0);
@@ -595,6 +632,7 @@ export function PrecisionSidebar({
     Boolean(
       contextMenu ||
         renameTarget ||
+        assignGroupTarget ||
         switcherOpen ||
         createMenuOpen ||
         accentMenuOpen ||
@@ -832,6 +870,507 @@ export function PrecisionSidebar({
   const unreadAgentCount = unreadAgentsInScope.length;
   const effectiveUnreadOnly = agentsUnreadOnly && unreadAgentCount > 0;
   const visibleSidebarAgents = effectiveUnreadOnly ? unreadAgentsInScope : agents;
+  const botScopeKey = activeSpaceId || ORG_OVERVIEW_SCOPE_ID;
+  const collapsedBotGroupsForSpace = useMemo(
+    () => parseBotGroupCollapsedMap(savedBotGroupsCollapsed)[botScopeKey] ?? {},
+    [savedBotGroupsCollapsed, botScopeKey],
+  );
+  const effectiveBotGroupOrder = useMemo(() => {
+    if (activeSpace?.botGroupOrder && activeSpace.botGroupOrder.length > 0) {
+      return activeSpace.botGroupOrder;
+    }
+    return parseBotGroupOrderMap(savedBotGroupOrder)[botScopeKey] ?? [];
+  }, [activeSpace?.botGroupOrder, savedBotGroupOrder, botScopeKey]);
+  const isGroupedBotList = useMemo(() => hasAnyBotGroup(agents), [agents]);
+  const namedBotGroups = useMemo(
+    () => collectDistinctBotGroups(agents, effectiveBotGroupOrder),
+    [agents, effectiveBotGroupOrder],
+  );
+  const showAgentQuickFilter =
+    agents.length > BOT_QUICK_FILTER_THRESHOLD || agentQuery.trim().length > 0;
+  const filteredSidebarAgents = useMemo(
+    () => filterAgentsByQuery(visibleSidebarAgents, agentQuery),
+    [visibleSidebarAgents, agentQuery],
+  );
+  const sidebarBotGroups = useMemo(
+    () =>
+      isGroupedBotList
+        ? groupAgentsForSidebar(filteredSidebarAgents, {
+            groupOrder: effectiveBotGroupOrder,
+            isZh,
+          })
+        : [],
+    [isGroupedBotList, filteredSidebarAgents, effectiveBotGroupOrder, isZh],
+  );
+  const toggleBotGroupCollapsed = useCallback(
+    (groupId: string) => {
+      const nextCollapsed = !Boolean(collapsedBotGroupsForSpace[groupId]);
+      saveBotGroupsCollapsed(
+        setBotGroupCollapsedInJson(
+          savedBotGroupsCollapsed,
+          botScopeKey,
+          groupId,
+          nextCollapsed,
+        ),
+      );
+    },
+    [
+      botScopeKey,
+      collapsedBotGroupsForSpace,
+      saveBotGroupsCollapsed,
+      savedBotGroupsCollapsed,
+    ],
+  );
+  const handleReorderBotGroup = useCallback(
+    (groupName: string, direction: "up" | "down") => {
+      const nextOrder = moveBotGroupInOrder(
+        namedBotGroups,
+        groupName,
+        direction,
+      );
+      saveBotGroupOrder(
+        setBotGroupOrderInJson(savedBotGroupOrder, botScopeKey, nextOrder),
+      );
+      if (onUpdateBotGroupOrder && activeSpace?.localSpaceId) {
+        void onUpdateBotGroupOrder(activeSpace.localSpaceId, nextOrder);
+      }
+    },
+    [
+      activeSpace?.localSpaceId,
+      botScopeKey,
+      namedBotGroups,
+      onUpdateBotGroupOrder,
+      saveBotGroupOrder,
+      savedBotGroupOrder,
+    ],
+  );
+
+  const renderSidebarAgentRow = (agent: PrecisionAgentMember) => {
+    const isActive = selectedAgentId
+      ? selectedAgentId === agent.id
+      : activeThread?.id === agent.terminalId;
+    const runningCount = agent.runningCount ?? 0;
+    const agentThreads = collectAgentThreads(
+      agent,
+      allThreads ?? regularThreads,
+    );
+    const nestedEntries = collectAgentSidebarEntries(
+      agentThreads,
+      allThreads ?? regularThreads,
+      threadOrigins,
+      hiddenThreadIds,
+    );
+    const hasNestedEntries = nestedEntries.length > 0;
+    const derivedCountForAgent = nestedEntries.filter(
+      (e) => e.origin !== null,
+    ).length;
+    const hasVisibleSideChats = derivedCountForAgent > 0;
+    const isActiveNestedChild = Boolean(
+      activeThread &&
+        nestedEntries.some(
+          (e) => e.origin !== null && e.record.id === activeThread.id,
+        ),
+    );
+    // Counts stay in the tooltip: the row's width belongs to the name,
+    // and the portrait's dot already says whether the Agent is working.
+    const threadSummary = isZh
+      ? `${agentThreads.length} 个会话${derivedCountForAgent > 0 ? ` · ${derivedCountForAgent} 个支线` : ""}${runningCount > 0 ? `，${runningCount} 个运行中` : ""}`
+      : `${agentThreads.length} threads${derivedCountForAgent > 0 ? ` · ${derivedCountForAgent} side chats` : ""}${runningCount > 0 ? `, ${runningCount} running` : ""}`;
+    const defaultExpanded = hasVisibleSideChats || isActive;
+    const isExpanded =
+      hasNestedEntries &&
+      (expandedAgentIds[agent.id] !== undefined
+        ? expandedAgentIds[agent.id]
+        : defaultExpanded);
+    const showAll = expandedAgentShowAll[agent.id] === true;
+    const INITIAL_VISIBLE_THREADS = 8;
+    const visibleNestedEntries = (() => {
+      if (showAll || nestedEntries.length <= INITIAL_VISIBLE_THREADS) {
+        return nestedEntries;
+      }
+      const head = nestedEntries.slice(0, INITIAL_VISIBLE_THREADS);
+      if (
+        activeThread &&
+        !head.some((e) => e.record.id === activeThread.id)
+      ) {
+        const activeInList = nestedEntries.find(
+          (e) => e.record.id === activeThread.id,
+        );
+        if (activeInList) {
+          return [...head.slice(0, INITIAL_VISIBLE_THREADS - 1), activeInList];
+        }
+      }
+      return head;
+    })();
+    const hiddenThreadCount =
+      nestedEntries.length - visibleNestedEntries.length;
+
+    return (
+      <div
+        key={agent.id}
+        className="flex flex-col"
+        data-testid={`precision-agent-group-${agent.id}`}
+      >
+        <NavRow
+          role="listitem"
+          active={isActive && !isActiveNestedChild}
+          className="group/agent h-auto min-h-[42px] items-center gap-2 py-1.5"
+          data-active={isActive ? "true" : "false"}
+          data-testid={`precision-agent-${agent.id}`}
+          onClick={() => {
+            if (hasNestedEntries) {
+              setExpandedAgentIds((prev) => ({
+                ...prev,
+                [agent.id]:
+                  isActive && !isActiveNestedChild
+                    ? !(prev[agent.id] ?? defaultExpanded)
+                    : true,
+              }));
+            }
+            onSelectAgent(agent);
+          }}
+          onMouseEnter={(e) => {
+            if (!isActive) {
+              scheduleHoverSwitch(() => onSelectAgent(agent), e.buttons);
+            }
+          }}
+          onMouseLeave={cancelHoverSwitch}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu({
+              kind: "agent",
+              x: e.clientX,
+              y: e.clientY,
+              agent,
+            });
+          }}
+          title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
+          leading={
+            <span className="relative inline-flex h-7 w-7 shrink-0">
+              <span className="size-full overflow-hidden rounded-full">
+                <AgentPortrait agent={agent} />
+              </span>
+              <StatusDot
+                tone={AGENT_PRESENCE_TONES[agent.status]}
+                size="sm"
+                className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                data-state={agent.status}
+              />
+            </span>
+          }
+          trailing={
+            <span className="flex shrink-0 items-center gap-1">
+              {onStartAgentThread ? (
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedAgentIds((prev) => ({
+                      ...prev,
+                      [agent.id]: true,
+                    }));
+                    void onStartAgentThread(agent);
+                  }}
+                  aria-label={
+                    isZh
+                      ? `与 ${agent.name} 新建会话`
+                      : `New thread with ${agent.name}`
+                  }
+                  title={isZh ? "新建会话" : "New thread"}
+                  className="h-5 w-5 rounded-[5px] text-foreground-muted opacity-0 transition-opacity hover:text-foreground group-hover/agent:opacity-100 focus-visible:opacity-100"
+                  data-testid={`precision-agent-new-thread-${agent.id}`}
+                >
+                  <Plus size={12} strokeWidth={2} />
+                </IconButton>
+              ) : null}
+              {(agent.waitingCount ?? 0) > 0 ? (
+                <Badge
+                  variant="warning"
+                  size="sm"
+                  className="shrink-0 font-mono text-[10px]"
+                >
+                  {isZh
+                    ? `${agent.waitingCount} 待决策`
+                    : `${agent.waitingCount} waiting`}
+                </Badge>
+              ) : agent.unread ? (
+                <span
+                  data-testid={`precision-agent-unread-${agent.id}`}
+                  className="h-2 w-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20"
+                  title={isZh ? "有未读消息" : "Unread message"}
+                  aria-label={isZh ? "有未读消息" : "Unread"}
+                />
+              ) : null}
+              {hasNestedEntries ? (
+                <UnstyledAction
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedAgentIds((prev) => ({
+                      ...prev,
+                      [agent.id]: !(prev[agent.id] ?? defaultExpanded),
+                    }));
+                  }}
+                  aria-label={
+                    isExpanded
+                      ? isZh
+                        ? `收起 ${agent.name} 的会话`
+                        : `Collapse ${agent.name} threads`
+                      : isZh
+                        ? `展开 ${agent.name} 的会话`
+                        : `Expand ${agent.name} threads`
+                  }
+                  title={threadSummary}
+                  data-testid={`precision-agent-expand-${agent.id}`}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                >
+                  {isExpanded ? (
+                    <ChevronDown size={11} strokeWidth={2} />
+                  ) : (
+                    <ChevronRight size={11} strokeWidth={2} />
+                  )}
+                </UnstyledAction>
+              ) : null}
+            </span>
+          }
+        >
+          <span className="flex min-w-0 flex-col">
+            <span className="flex min-w-0 items-center gap-1">
+              <span
+                className={cn(
+                  "truncate text-[13px]",
+                  agent.unread
+                    ? "font-semibold text-foreground"
+                    : "font-medium text-foreground/85",
+                )}
+              >
+                {agent.name}
+              </span>
+              {agent.isManager ? (
+                <Crown
+                  size={11}
+                  className="shrink-0 text-amber-500"
+                  aria-label="Manager"
+                />
+              ) : null}
+            </span>
+            {agent.role ? (
+              <span className="truncate text-[11px] text-foreground-muted">
+                {agent.role}
+              </span>
+            ) : null}
+          </span>
+        </NavRow>
+
+        {isExpanded ? (
+          <div
+            className="ml-4 mt-0.5 mb-1.5 flex flex-col gap-0.5 border-l border-border-outline/75 pl-2"
+            role="group"
+            aria-label={
+              isZh ? `${agent.name} 的会话` : `${agent.name} threads`
+            }
+            data-testid={`precision-agent-threads-${agent.id}`}
+          >
+            {visibleNestedEntries.map((entry) => {
+              const thread = entry.record;
+              const isDerived = entry.origin !== null;
+              const sideChat =
+                entry.origin?.link?.kind === "branch"
+                  ? entry.origin.link
+                  : null;
+              const isThreadActive = activeThread?.id === thread.id;
+              const live = threadLiveActivityById?.get(thread.id);
+              const dotTone: StatusDotTone =
+                live?.state === "waiting"
+                  ? "wa"
+                  : live?.state === "working"
+                    ? "run"
+                    : live?.state === "error"
+                      ? "err"
+                      : thread.status === "in-review"
+                        ? "wa"
+                        : thread.status === "done"
+                          ? "ok"
+                          : "idle";
+              const fullThreadTitle =
+                cleanConversationTitle(thread.title) || formatThreadRef(thread);
+              const agentPrefix = `${agent.name} · `;
+              const displayTitle =
+                isDerived &&
+                fullThreadTitle.startsWith(agentPrefix) &&
+                fullThreadTitle.length > agentPrefix.length
+                  ? fullThreadTitle.slice(agentPrefix.length)
+                  : fullThreadTitle;
+              const ageLabel = formatThreadActivityAge(
+                thread.updatedAt,
+                nowMs,
+                isZh,
+              );
+              const extraIndent = agentThreads.length > 1 && entry.depth > 0;
+              const openThisThread = () => {
+                if (onSelectAgentThread) {
+                  onSelectAgentThread(agent, thread);
+                } else {
+                  onSelectThread(thread);
+                }
+              };
+              return (
+                <NavRow
+                  key={thread.id}
+                  role="listitem"
+                  active={isThreadActive}
+                  className={cn(
+                    "group/agent-thread h-[30px] items-center gap-2 rounded-md px-2 py-0 text-[12px]",
+                    extraIndent && "pl-4",
+                  )}
+                  data-active={isThreadActive ? "true" : "false"}
+                  data-side-chat={isDerived ? "true" : undefined}
+                  data-testid={`precision-agent-thread-${thread.id}`}
+                  onClick={openThisThread}
+                  onMouseEnter={(e) => {
+                    if (!isThreadActive) {
+                      scheduleHoverSwitch(openThisThread, e.buttons);
+                    }
+                  }}
+                  onMouseLeave={cancelHoverSwitch}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setContextMenu({
+                      kind: "thread",
+                      x: e.clientX,
+                      y: e.clientY,
+                      record: thread,
+                    });
+                  }}
+                  title={fullThreadTitle}
+                  leading={
+                    isDerived ? (
+                      <GitBranch
+                        size={11.5}
+                        strokeWidth={2}
+                        className={cn(
+                          "shrink-0",
+                          sideChat?.state === "review"
+                            ? "text-amber-500"
+                            : isThreadActive
+                              ? "text-brand"
+                              : "text-foreground-muted",
+                        )}
+                      />
+                    ) : (
+                      <StatusDot
+                        tone={dotTone}
+                        size="xs"
+                        className="shrink-0"
+                      />
+                    )
+                  }
+                  trailing={
+                    <span className="flex shrink-0 items-center gap-0.5">
+                      <span className="inline-flex items-center gap-1 group-hover/agent-thread:hidden">
+                        {isDerived && sideChat?.state === "review" ? (
+                          <Badge
+                            variant="warning"
+                            size="sm"
+                            className="shrink-0"
+                            data-testid="precision-agent-side-chat-needs-you"
+                          >
+                            {isZh ? "等你" : "You"}
+                          </Badge>
+                        ) : isDerived && sideChat?.state === "done" ? (
+                          <DerivedStatusBadge status="done" isZh={isZh} />
+                        ) : isDerived && live?.state === "working" ? (
+                          <StatusDot
+                            tone="run"
+                            size="xs"
+                            className="shrink-0"
+                          />
+                        ) : (
+                          <span className="font-mono text-[10px] text-foreground-muted">
+                            {ageLabel}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className="hidden items-center gap-0.5 group-hover/agent-thread:inline-flex"
+                        onMouseEnter={cancelHoverSwitch}
+                      >
+                        {onRenameThread ? (
+                          <IconButton
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRenameTarget(thread);
+                              setRenameDraft(fullThreadTitle);
+                            }}
+                            aria-label={isZh ? "重命名会话" : "Rename thread"}
+                            title={isZh ? "重命名" : "Rename"}
+                            className="h-5 w-5 rounded-[4px] text-foreground-muted hover:text-foreground"
+                          >
+                            <Pencil size={11} />
+                          </IconButton>
+                        ) : null}
+                        <IconButton
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteThread(thread);
+                          }}
+                          aria-label={isZh ? "删除会话" : "Delete thread"}
+                          title={isZh ? "删除" : "Delete"}
+                          className="h-5 w-5 rounded-[4px] text-foreground-muted hover:text-destructive"
+                        >
+                          <Trash2 size={11} />
+                        </IconButton>
+                      </span>
+                    </span>
+                  }
+                >
+                  <span className="truncate font-normal text-foreground">
+                    {displayTitle}
+                  </span>
+                </NavRow>
+              );
+            })}
+
+            {hiddenThreadCount > 0 ? (
+              <UnstyledAction
+                onClick={() =>
+                  setExpandedAgentShowAll((prev) => ({
+                    ...prev,
+                    [agent.id]: true,
+                  }))
+                }
+                className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                data-testid={`precision-agent-threads-more-${agent.id}`}
+              >
+                <span>
+                  {isZh
+                    ? `展开其余 ${hiddenThreadCount} 个会话`
+                    : `Show ${hiddenThreadCount} more threads`}
+                </span>
+              </UnstyledAction>
+            ) : null}
+
+            {onStartAgentThread && agentThreads.length > 1 ? (
+              <UnstyledAction
+                onClick={() => void onStartAgentThread(agent)}
+                className="flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+                data-testid={`precision-agent-threads-add-${agent.id}`}
+              >
+                <MessageSquarePlus size={11} />
+                <span>{isZh ? "新建会话" : "New thread"}</span>
+              </UnstyledAction>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -1576,6 +2115,38 @@ export function PrecisionSidebar({
               </span>
             </div>
 
+            {showAgentQuickFilter ? (
+              <div className="relative px-1.5 pb-1.5">
+                <Search
+                  size={12}
+                  className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-foreground-muted"
+                  aria-hidden="true"
+                />
+                <Input
+                  size="sm"
+                  value={agentQuery}
+                  onChange={(e) => setAgentQuery(e.target.value)}
+                  placeholder={
+                    isZh ? "筛选名字 / @handle / 角色…" : "Filter name / @handle…"
+                  }
+                  aria-label={isZh ? "快速筛选智能体" : "Quick filter Agents"}
+                  data-testid="precision-agents-quick-filter"
+                  className="pl-6 pr-6 text-xs"
+                />
+                {agentQuery ? (
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => setAgentQuery("")}
+                    aria-label={isZh ? "清空筛选" : "Clear filter"}
+                    className="absolute top-1/2 right-2.5 h-5 w-5 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+                  >
+                    <X size={11} />
+                  </IconButton>
+                ) : null}
+              </div>
+            ) : null}
+
             {agents.length === 0 ? (
               hubLoading ? (
                 <div
@@ -1602,449 +2173,126 @@ export function PrecisionSidebar({
                     : "No Agents yet. Click New above, or right-click a chat to promote it."}
                 </div>
               )
+            ) : filteredSidebarAgents.length === 0 ? (
+              <div className="px-2.5 py-4 text-xs leading-relaxed text-foreground-muted">
+                {isZh ? "没有匹配的智能体。" : "No matching Agents."}
+              </div>
+            ) : !isGroupedBotList ? (
+              filteredSidebarAgents.map(renderSidebarAgentRow)
             ) : (
-              visibleSidebarAgents.map((agent) => {
-                const isActive = selectedAgentId
-                  ? selectedAgentId === agent.id
-                  : activeThread?.id === agent.terminalId;
-                const runningCount = agent.runningCount ?? 0;
-                const agentThreads = collectAgentThreads(
-                  agent,
-                  allThreads ?? regularThreads,
-                );
-                const nestedEntries = collectAgentSidebarEntries(
-                  agentThreads,
-                  allThreads ?? regularThreads,
-                  threadOrigins,
-                  hiddenThreadIds,
-                );
-                const hasNestedEntries = nestedEntries.length > 0;
-                const derivedCountForAgent = nestedEntries.filter(
-                  (e) => e.origin !== null,
-                ).length;
-                const hasVisibleSideChats = derivedCountForAgent > 0;
-                const isActiveNestedChild = Boolean(
-                  activeThread &&
-                    nestedEntries.some(
-                      (e) => e.origin !== null && e.record.id === activeThread.id,
-                    ),
-                );
-                // Counts stay in the tooltip: the row's width belongs to the name,
-                // and the portrait's dot already says whether the Agent is working.
-                const threadSummary = isZh
-                  ? `${agentThreads.length} 个会话${derivedCountForAgent > 0 ? ` · ${derivedCountForAgent} 个支线` : ""}${runningCount > 0 ? `，${runningCount} 个运行中` : ""}`
-                  : `${agentThreads.length} threads${derivedCountForAgent > 0 ? ` · ${derivedCountForAgent} side chats` : ""}${runningCount > 0 ? `, ${runningCount} running` : ""}`;
-                const defaultExpanded = hasVisibleSideChats || isActive;
-                const isExpanded =
-                  hasNestedEntries &&
-                  (expandedAgentIds[agent.id] !== undefined
-                    ? expandedAgentIds[agent.id]
-                    : defaultExpanded);
-                const showAll = expandedAgentShowAll[agent.id] === true;
-                const INITIAL_VISIBLE_THREADS = 8;
-                const visibleNestedEntries = (() => {
-                  if (showAll || nestedEntries.length <= INITIAL_VISIBLE_THREADS) {
-                    return nestedEntries;
-                  }
-                  const head = nestedEntries.slice(0, INITIAL_VISIBLE_THREADS);
-                  if (
-                    activeThread &&
-                    !head.some((e) => e.record.id === activeThread.id)
-                  ) {
-                    const activeInList = nestedEntries.find(
-                      (e) => e.record.id === activeThread.id,
-                    );
-                    if (activeInList) {
-                      return [
-                        ...head.slice(0, INITIAL_VISIBLE_THREADS - 1),
-                        activeInList,
-                      ];
-                    }
-                  }
-                  return head;
-                })();
-                const hiddenThreadCount =
-                  nestedEntries.length - visibleNestedEntries.length;
-
+              sidebarBotGroups.map((group) => {
+                const isCollapsed =
+                  !agentQuery.trim() &&
+                  !effectiveUnreadOnly &&
+                  Boolean(collapsedBotGroupsForSpace[group.id]);
+                const namedIdx = group.isUngrouped
+                  ? -1
+                  : namedBotGroups.indexOf(group.id);
+                const canMoveUp = namedIdx > 0;
+                const canMoveDown =
+                  namedIdx >= 0 && namedIdx < namedBotGroups.length - 1;
                 return (
                   <div
-                    key={agent.id}
-                    className="flex flex-col"
-                    data-testid={`precision-agent-group-${agent.id}`}
+                    key={group.id}
+                    className="mb-1 flex flex-col gap-0.5"
+                    data-testid={`precision-bot-group-${group.id}`}
                   >
-                    <NavRow
-                      role="listitem"
-                      active={isActive && !isActiveNestedChild}
-                      className="group/agent h-auto min-h-[42px] items-center gap-2 py-1.5"
-                      data-active={isActive ? "true" : "false"}
-                      data-testid={`precision-agent-${agent.id}`}
-                      onClick={() => {
-                        if (hasNestedEntries) {
-                          setExpandedAgentIds((prev) => ({
-                            ...prev,
-                            [agent.id]:
-                              isActive && !isActiveNestedChild
-                                ? !(prev[agent.id] ?? defaultExpanded)
-                                : true,
-                          }));
-                        }
-                        onSelectAgent(agent);
-                      }}
-                      onMouseEnter={(e) => {
-                        if (!isActive) {
-                          scheduleHoverSwitch(
-                            () => onSelectAgent(agent),
-                            e.buttons,
-                          );
-                        }
-                      }}
-                      onMouseLeave={cancelHoverSwitch}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setContextMenu({
-                          kind: "agent",
-                          x: e.clientX,
-                          y: e.clientY,
-                          agent,
-                        });
-                      }}
-                      title={
-                        agent.role
-                          ? `${agent.name} · ${agent.role}`
-                          : agent.name
-                      }
-                      leading={
-                        <span className="relative inline-flex h-7 w-7 shrink-0">
-                          <span className="size-full overflow-hidden rounded-full">
-                            <AgentPortrait agent={agent} />
-                          </span>
-                          <StatusDot
-                            tone={AGENT_PRESENCE_TONES[agent.status]}
-                            size="sm"
-                            className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
-                            data-state={agent.status}
-                          />
-                        </span>
-                      }
-                      trailing={
-                        <span className="flex shrink-0 items-center gap-1">
-                          {onStartAgentThread ? (
-                            <IconButton
-                              variant="ghost"
-                              size="icon-xs"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setExpandedAgentIds((prev) => ({
-                                  ...prev,
-                                  [agent.id]: true,
-                                }));
-                                void onStartAgentThread(agent);
-                              }}
-                              aria-label={
-                                isZh
-                                  ? `与 ${agent.name} 新建会话`
-                                  : `New thread with ${agent.name}`
-                              }
-                              title={isZh ? "新建会话" : "New thread"}
-                              className="h-5 w-5 rounded-[5px] text-foreground-muted opacity-0 transition-opacity hover:text-foreground group-hover/agent:opacity-100 focus-visible:opacity-100"
-                              data-testid={`precision-agent-new-thread-${agent.id}`}
-                            >
-                              <Plus size={12} strokeWidth={2} />
-                            </IconButton>
-                          ) : null}
-                          {(agent.waitingCount ?? 0) > 0 ? (
-                            <Badge
-                              variant="warning"
-                              size="sm"
-                              className="shrink-0 font-mono text-[10px]"
-                            >
-                              {isZh
-                                ? `${agent.waitingCount} 待决策`
-                                : `${agent.waitingCount} waiting`}
-                            </Badge>
-                          ) : agent.unread ? (
-                            <span
-                              data-testid={`precision-agent-unread-${agent.id}`}
-                              className="h-2 w-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20"
-                              title={isZh ? "有未读消息" : "Unread message"}
-                              aria-label={isZh ? "有未读消息" : "Unread"}
-                            />
-                          ) : null}
-                          {hasNestedEntries ? (
-                            <UnstyledAction
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setExpandedAgentIds((prev) => ({
-                                  ...prev,
-                                  [agent.id]: !(prev[agent.id] ?? defaultExpanded),
-                                }));
-                              }}
-                              aria-label={
-                                isExpanded
-                                  ? isZh
-                                    ? `收起 ${agent.name} 的会话`
-                                    : `Collapse ${agent.name} threads`
-                                  : isZh
-                                    ? `展开 ${agent.name} 的会话`
-                                    : `Expand ${agent.name} threads`
-                              }
-                              title={threadSummary}
-                              data-testid={`precision-agent-expand-${agent.id}`}
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                            >
-                              {isExpanded ? (
-                                <ChevronDown size={11} strokeWidth={2} />
-                              ) : (
-                                <ChevronRight size={11} strokeWidth={2} />
-                              )}
-                            </UnstyledAction>
-                          ) : null}
-                        </span>
-                      }
-                    >
-                      <span className="flex min-w-0 flex-col">
-                        <span className="flex min-w-0 items-center gap-1">
-                          <span
-                            className={cn(
-                              "truncate text-[13px]",
-                              agent.unread
-                                ? "font-semibold text-foreground"
-                                : "font-medium text-foreground/85",
-                            )}
-                          >
-                            {agent.name}
-                          </span>
-                          {agent.isManager ? (
-                            <Crown
-                              size={11}
-                              className="shrink-0 text-amber-500"
-                              aria-label="Manager"
-                            />
-                          ) : null}
-                        </span>
-                        {agent.role ? (
-                          <span className="truncate text-[11px] text-foreground-muted">
-                            {agent.role}
-                          </span>
-                        ) : null}
-                      </span>
-                    </NavRow>
-
-                    {isExpanded ? (
-                      <div
-                        className="ml-4 mt-0.5 mb-1.5 flex flex-col gap-0.5 border-l border-border-outline/75 pl-2"
-                        role="group"
-                        aria-label={
-                          isZh
-                            ? `${agent.name} 的会话`
-                            : `${agent.name} threads`
-                        }
-                        data-testid={`precision-agent-threads-${agent.id}`}
+                    <div className="group/botgrp flex items-center gap-0.5 rounded-md px-1.5 py-1 hover:bg-surface-hover/50">
+                      <UnstyledAction
+                        onClick={() => toggleBotGroupCollapsed(group.id)}
+                        aria-expanded={!isCollapsed}
+                        data-testid={`precision-bot-group-toggle-${group.id}`}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-sans text-xs font-medium text-foreground-secondary hover:text-foreground"
                       >
-                        {visibleNestedEntries.map((entry) => {
-                          const thread = entry.record;
-                          const isDerived = entry.origin !== null;
-                          const sideChat =
-                            entry.origin?.link?.kind === "branch"
-                              ? entry.origin.link
-                              : null;
-                          const isThreadActive = activeThread?.id === thread.id;
-                          const live = threadLiveActivityById?.get(thread.id);
-                          const dotTone: StatusDotTone =
-                            live?.state === "waiting"
-                              ? "wa"
-                              : live?.state === "working"
-                                ? "run"
-                                : live?.state === "error"
-                                  ? "err"
-                                  : thread.status === "in-review"
-                                    ? "wa"
-                                    : thread.status === "done"
-                                      ? "ok"
-                                      : "idle";
-                          const fullThreadTitle =
-                            cleanConversationTitle(thread.title) ||
-                            formatThreadRef(thread);
-                          const agentPrefix = `${agent.name} · `;
-                          const displayTitle =
-                            isDerived &&
-                            fullThreadTitle.startsWith(agentPrefix) &&
-                            fullThreadTitle.length > agentPrefix.length
-                              ? fullThreadTitle.slice(agentPrefix.length)
-                              : fullThreadTitle;
-                          const ageLabel = formatThreadActivityAge(
-                            thread.updatedAt,
-                            nowMs,
-                            isZh,
-                          );
-                          const extraIndent =
-                            agentThreads.length > 1 && entry.depth > 0;
-                          const openThisThread = () => {
-                            if (onSelectAgentThread) {
-                              onSelectAgentThread(agent, thread);
-                            } else {
-                              onSelectThread(thread);
+                        {isCollapsed ? (
+                          <ChevronRight
+                            size={12}
+                            strokeWidth={2}
+                            className="shrink-0 text-foreground-muted"
+                          />
+                        ) : (
+                          <ChevronDown
+                            size={12}
+                            strokeWidth={2}
+                            className="shrink-0 text-foreground-muted"
+                          />
+                        )}
+                        <span className="min-w-0 flex-1 truncate">
+                          {group.label}
+                        </span>
+                        {isCollapsed &&
+                        (group.waitingCount > 0 ||
+                          group.waitingAgentCount > 0) ? (
+                          <span
+                            data-testid={`precision-bot-group-waiting-${group.id}`}
+                            className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center gap-0.5 rounded-full bg-amber-500/15 px-1 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-400"
+                            title={
+                              isZh
+                                ? `${group.waitingCount > 0 ? group.waitingCount : group.waitingAgentCount} 项待决策`
+                                : `${group.waitingCount > 0 ? group.waitingCount : group.waitingAgentCount} waiting`
                             }
-                          };
-                          return (
-                            <NavRow
-                              key={thread.id}
-                              role="listitem"
-                              active={isThreadActive}
-                              className={cn(
-                                "group/agent-thread h-[30px] items-center gap-2 rounded-md px-2 py-0 text-[12px]",
-                                extraIndent && "pl-4",
-                              )}
-                              data-active={isThreadActive ? "true" : "false"}
-                              data-side-chat={isDerived ? "true" : undefined}
-                              data-testid={`precision-agent-thread-${thread.id}`}
-                              onClick={openThisThread}
-                              onMouseEnter={(e) => {
-                                if (!isThreadActive) {
-                                  scheduleHoverSwitch(
-                                    openThisThread,
-                                    e.buttons,
-                                  );
-                                }
-                              }}
-                              onMouseLeave={cancelHoverSwitch}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setContextMenu({
-                                  kind: "thread",
-                                  x: e.clientX,
-                                  y: e.clientY,
-                                  record: thread,
-                                });
-                              }}
-                              title={fullThreadTitle}
-                              leading={
-                                isDerived ? (
-                                  <GitBranch
-                                    size={11.5}
-                                    strokeWidth={2}
-                                    className={cn(
-                                      "shrink-0",
-                                      sideChat?.state === "review"
-                                        ? "text-amber-500"
-                                        : isThreadActive
-                                          ? "text-brand"
-                                          : "text-foreground-muted",
-                                    )}
-                                  />
-                                ) : (
-                                  <StatusDot
-                                    tone={dotTone}
-                                    size="xs"
-                                    className="shrink-0"
-                                  />
-                                )
-                              }
-                              trailing={
-                                <span className="flex shrink-0 items-center gap-0.5">
-                                  <span className="inline-flex items-center gap-1 group-hover/agent-thread:hidden">
-                                    {isDerived && sideChat?.state === "review" ? (
-                                      <Badge
-                                        variant="warning"
-                                        size="sm"
-                                        className="shrink-0"
-                                        data-testid="precision-agent-side-chat-needs-you"
-                                      >
-                                        {isZh ? "等你" : "You"}
-                                      </Badge>
-                                    ) : isDerived && sideChat?.state === "done" ? (
-                                      <DerivedStatusBadge status="done" isZh={isZh} />
-                                    ) : isDerived && live?.state === "working" ? (
-                                      <StatusDot
-                                        tone="run"
-                                        size="xs"
-                                        className="shrink-0"
-                                      />
-                                    ) : (
-                                      <span className="font-mono text-[10px] text-foreground-muted">
-                                        {ageLabel}
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span
-                                    className="hidden items-center gap-0.5 group-hover/agent-thread:inline-flex"
-                                    onMouseEnter={cancelHoverSwitch}
-                                  >
-                                    {onRenameThread ? (
-                                      <IconButton
-                                        variant="ghost"
-                                        size="icon-xs"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setRenameTarget(thread);
-                                          setRenameDraft(fullThreadTitle);
-                                        }}
-                                        aria-label={
-                                          isZh ? "重命名会话" : "Rename thread"
-                                        }
-                                        title={isZh ? "重命名" : "Rename"}
-                                        className="h-5 w-5 rounded-[4px] text-foreground-muted hover:text-foreground"
-                                      >
-                                        <Pencil size={11} />
-                                      </IconButton>
-                                    ) : null}
-                                    <IconButton
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onDeleteThread(thread);
-                                      }}
-                                      aria-label={
-                                        isZh ? "删除会话" : "Delete thread"
-                                      }
-                                      title={isZh ? "删除" : "Delete"}
-                                      className="h-5 w-5 rounded-[4px] text-foreground-muted hover:text-destructive"
-                                    >
-                                      <Trash2 size={11} />
-                                    </IconButton>
-                                  </span>
-                                </span>
-                              }
-                            >
-                              <span className="truncate font-normal text-foreground">
-                                {displayTitle}
-                              </span>
-                            </NavRow>
-                          );
-                        })}
-
-                        {hiddenThreadCount > 0 ? (
-                          <UnstyledAction
-                            onClick={() =>
-                              setExpandedAgentShowAll((prev) => ({
-                                ...prev,
-                                [agent.id]: true,
-                              }))
-                            }
-                            className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                            data-testid={`precision-agent-threads-more-${agent.id}`}
                           >
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
                             <span>
-                              {isZh
-                                ? `展开其余 ${hiddenThreadCount} 个会话`
-                                : `Show ${hiddenThreadCount} more threads`}
+                              {group.waitingCount > 0
+                                ? group.waitingCount
+                                : group.waitingAgentCount}
                             </span>
-                          </UnstyledAction>
+                          </span>
                         ) : null}
-
-                        {onStartAgentThread && agentThreads.length > 1 ? (
-                          <UnstyledAction
-                            onClick={() => void onStartAgentThread(agent)}
-                            className="flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                            data-testid={`precision-agent-threads-add-${agent.id}`}
+                        {isCollapsed && group.unreadCount > 0 ? (
+                          <span
+                            data-testid={`precision-bot-group-unread-${group.id}`}
+                            className="inline-flex h-[16px] min-w-[16px] shrink-0 items-center justify-center rounded-full bg-brand px-1 font-mono text-[10px] font-semibold leading-none text-white"
+                            title={
+                              isZh
+                                ? `${group.unreadCount} 个智能体有未读消息`
+                                : `${group.unreadCount} unread Agents`
+                            }
                           >
-                            <MessageSquarePlus size={11} />
-                            <span>{isZh ? "新建会话" : "New thread"}</span>
-                          </UnstyledAction>
+                            {group.unreadCount > 99 ? "99+" : group.unreadCount}
+                          </span>
                         ) : null}
+                        <span className="shrink-0 font-mono text-[10.5px] text-foreground-muted">
+                          ({group.totalCount})
+                        </span>
+                      </UnstyledAction>
+                      {!group.isUngrouped && namedBotGroups.length > 1 ? (
+                        <span className="inline-flex shrink-0 items-center opacity-0 transition-opacity group-hover/botgrp:opacity-100 focus-within:opacity-100">
+                          <IconButton
+                            variant="ghost"
+                            size="icon-xs"
+                            disabled={!canMoveUp}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleReorderBotGroup(group.id, "up");
+                            }}
+                            aria-label={isZh ? "上移分组" : "Move group up"}
+                            title={isZh ? "上移分组" : "Move group up"}
+                            className="h-4 w-4 rounded text-foreground-muted hover:text-foreground"
+                          >
+                            <ArrowUp size={10} strokeWidth={2} />
+                          </IconButton>
+                          <IconButton
+                            variant="ghost"
+                            size="icon-xs"
+                            disabled={!canMoveDown}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleReorderBotGroup(group.id, "down");
+                            }}
+                            aria-label={isZh ? "下移分组" : "Move group down"}
+                            title={isZh ? "下移分组" : "Move group down"}
+                            className="h-4 w-4 rounded text-foreground-muted hover:text-foreground"
+                          >
+                            <ArrowDown size={10} strokeWidth={2} />
+                          </IconButton>
+                        </span>
+                      ) : null}
+                    </div>
+                    {!isCollapsed ? (
+                      <div className="flex flex-col gap-0.5">
+                        {group.agents.map(renderSidebarAgentRow)}
                       </div>
                     ) : null}
                   </div>
@@ -2555,6 +2803,67 @@ export function PrecisionSidebar({
                 <span>{isZh ? "档案与记忆" : "Profile & Memory"}</span>
               </FloatingMenuItem>
 
+              {onSetAgentGroup ? (
+                <>
+                  <MenuSeparator />
+                  <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
+                    {isZh ? "移动到分组" : "Move to group"}
+                  </div>
+                  {namedBotGroups.map((groupName) => {
+                    const isCurrentGroup =
+                      (contextMenu.agent.group?.trim() ?? "") === groupName;
+                    return (
+                      <FloatingMenuItem
+                        key={groupName}
+                        data-testid={`precision-context-agent-group-${groupName}`}
+                        onClick={() => {
+                          const target = contextMenu.agent;
+                          setContextMenu(null);
+                          if (!isCurrentGroup) {
+                            void onSetAgentGroup(target.id, groupName);
+                          }
+                        }}
+                      >
+                        <Check
+                          size={13}
+                          strokeWidth={2}
+                          className={cn(
+                            "shrink-0",
+                            isCurrentGroup ? "opacity-100" : "opacity-0",
+                          )}
+                        />
+                        <span className="truncate">{groupName}</span>
+                      </FloatingMenuItem>
+                    );
+                  })}
+                  <FloatingMenuItem
+                    data-testid="precision-context-agent-new-group"
+                    onClick={() => {
+                      const target = contextMenu.agent;
+                      setContextMenu(null);
+                      setAssignGroupTarget(target);
+                      setAssignGroupDraft(target.group?.trim() ?? "");
+                    }}
+                  >
+                    <FolderInput strokeWidth={1.75} />
+                    <span>{isZh ? "新建分组…" : "New group…"}</span>
+                  </FloatingMenuItem>
+                  {contextMenu.agent.group?.trim() ? (
+                    <FloatingMenuItem
+                      data-testid="precision-context-agent-clear-group"
+                      onClick={() => {
+                        const target = contextMenu.agent;
+                        setContextMenu(null);
+                        void onSetAgentGroup(target.id, null);
+                      }}
+                    >
+                      <X strokeWidth={1.75} />
+                      <span>{isZh ? "移出分组" : "Remove from group"}</span>
+                    </FloatingMenuItem>
+                  ) : null}
+                </>
+              ) : null}
+
               {onArchiveAgent ? (
                 <>
                   <MenuSeparator />
@@ -2703,6 +3012,80 @@ export function PrecisionSidebar({
         </FloatingMenuSurface>
         );
       })() : null}
+
+      <Dialog
+        open={Boolean(assignGroupTarget)}
+        onOpenChange={(open) => {
+          if (!open) setAssignGroupTarget(null);
+        }}
+        className="max-w-[400px]"
+      >
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!assignGroupTarget || !onSetAgentGroup) return;
+            const next = assignGroupDraft.trim();
+            void onSetAgentGroup(assignGroupTarget.id, next ? next : null);
+            setAssignGroupTarget(null);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {isZh
+                ? `设置分组 · ${assignGroupTarget?.name ?? ""}`
+                : `Set group · ${assignGroupTarget?.name ?? ""}`}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody className="flex flex-col gap-3">
+            <Input
+              value={assignGroupDraft}
+              onChange={(e) => setAssignGroupDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
+              placeholder={
+                isZh
+                  ? "输入分组名，例如：核心中台（留空则移出分组）"
+                  : "Enter group name (blank removes group)"
+              }
+              autoFocus
+              data-testid="precision-assign-group-input"
+            />
+            {namedBotGroups.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1">
+                {namedBotGroups.map((g) => (
+                  <Button
+                    key={g}
+                    type="button"
+                    size="xs"
+                    variant={assignGroupDraft.trim() === g ? "default" : "outline"}
+                    onClick={() => setAssignGroupDraft(g)}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    {g}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAssignGroupTarget(null)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button type="submit" variant="default" size="sm">
+              {isZh ? "保存" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
 
       <Dialog
         open={Boolean(renameTarget)}

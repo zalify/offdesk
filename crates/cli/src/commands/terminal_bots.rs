@@ -196,6 +196,8 @@ pub struct TerminalBot {
     pub handle: String,
     #[serde(default)]
     pub role: String,
+    #[serde(default)]
+    pub group: Option<String>,
     /// Absent from older hubs.
     #[serde(default)]
     pub is_manager: bool,
@@ -467,40 +469,68 @@ pub async fn list_bots_raw(client: &HubClient, space: Option<&str>) -> Result<Ve
         .await
 }
 
-fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo]) -> String {
+fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo], show_group: bool) -> String {
     let role = if bot.role.is_empty() { "-" } else { bot.role.as_str() };
-    format!(
-        "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
-        short_id(&bot.id),
-        format!("@{}", bot.handle),
-        bot.name,
-        space_label(&bot.space_id, spaces),
-        if bot.is_manager { "★" } else { "" },
-        role
-    )
+    if show_group {
+        let group = bot.group.as_deref().filter(|g| !g.is_empty()).unwrap_or("-");
+        format!(
+            "{:<10} {:<16} {:<18} {:<14} {:<14} {:<4} {}",
+            short_id(&bot.id),
+            format!("@{}", bot.handle),
+            bot.name,
+            space_label(&bot.space_id, spaces),
+            group,
+            if bot.is_manager { "★" } else { "" },
+            role
+        )
+    } else {
+        format!(
+            "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
+            short_id(&bot.id),
+            format!("@{}", bot.handle),
+            bot.name,
+            space_label(&bot.space_id, spaces),
+            if bot.is_manager { "★" } else { "" },
+            role
+        )
+    }
 }
 
 /// Print the Terminal Bots table (header + rows).
 pub async fn print_terminal_bots(client: &HubClient, bots: &[Value]) {
     let spaces = client.spaces().await.unwrap_or_default();
+    let parsed: Vec<TerminalBot> = bots
+        .iter()
+        .filter_map(|value| serde_json::from_value::<TerminalBot>(value.clone()).ok())
+        .collect();
+    let show_group = parsed
+        .iter()
+        .any(|b| b.group.as_deref().is_some_and(|g| !g.trim().is_empty()));
     super::out_line("Terminal Bots");
-    super::out_line(&format!(
-        "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
-        "ID", "HANDLE", "NAME", "SPACE", "MGR", "ROLE"
-    ));
-    for value in bots {
-        if let Ok(bot) = serde_json::from_value::<TerminalBot>(value.clone()) {
-            super::out_line(&bot_line(&bot, &spaces));
-        }
+    if show_group {
+        super::out_line(&format!(
+            "{:<10} {:<16} {:<18} {:<14} {:<14} {:<4} {}",
+            "ID", "HANDLE", "NAME", "SPACE", "GROUP", "MGR", "ROLE"
+        ));
+    } else {
+        super::out_line(&format!(
+            "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
+            "ID", "HANDLE", "NAME", "SPACE", "MGR", "ROLE"
+        ));
+    }
+    for bot in &parsed {
+        super::out_line(&bot_line(bot, &spaces, show_group));
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn adopt(
     client: &HubClient,
     terminal: Option<String>,
     name: String,
     role: Option<String>,
     handle: Option<String>,
+    group: Option<String>,
     space: Option<String>,
     manager: bool,
     json: bool,
@@ -518,6 +548,12 @@ pub async fn adopt(
     }
     if let Some(handle) = handle {
         body["handle"] = json!(handle.trim().trim_start_matches('@'));
+    }
+    if let Some(group) = group {
+        let trimmed = group.trim();
+        if !trimmed.is_empty() {
+            body["group"] = json!(trimmed);
+        }
     }
     if let Some(space) = space {
         if let Some(id) = resolve_space_arg(client, &space).await? {
@@ -656,7 +692,9 @@ pub const PRESET_AVATAR_COLORS: &[&str] = &[
 pub struct SetBotArgs {
     pub bot: Option<String>,
     pub name: Option<String>,
+    pub handle: Option<String>,
     pub role: Option<String>,
+    pub group: Option<String>,
     pub avatar: Option<String>,
     pub color: Option<String>,
     pub avatar_file: Option<String>,
@@ -743,9 +781,12 @@ pub fn list_avatars(json_out: bool) {
     super::out_line("Custom image:  offdesk bot set --avatar-file <path-to-png-or-webp>");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_set_patch_body(
     name: Option<String>,
+    handle: Option<String>,
     role: Option<String>,
+    group: Option<Option<String>>,
     space_id: Option<Option<String>>,
     is_manager: Option<bool>,
     avatar_id: Option<Option<String>>,
@@ -756,8 +797,15 @@ fn build_set_patch_body(
     if let Some(name) = name {
         body.insert("name".into(), json!(name));
     }
+    if let Some(handle) = handle {
+        body.insert("handle".into(), json!(handle.trim().trim_start_matches('@')));
+    }
     if let Some(role) = role {
         body.insert("role".into(), json!(role));
+    }
+    if let Some(group) = group {
+        // Empty string clears the group by sending explicit null
+        body.insert("group".into(), json!(group));
     }
     if let Some(space_id) = space_id {
         // `default` sends an explicit null (move to the Default Space)
@@ -780,7 +828,9 @@ fn build_set_patch_body(
 
 pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
     if args.name.is_none()
+        && args.handle.is_none()
         && args.role.is_none()
+        && args.group.is_none()
         && args.space.is_none()
         && args.is_manager.is_none()
         && args.avatar.is_none()
@@ -789,7 +839,7 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         && !args.clear_avatar_image
     {
         return Err(CliError::Usage(
-            "nothing to change — pass --name, --role, --avatar, --color, --avatar-file, --clear-avatar-image, --space, --manager or --no-manager".into(),
+            "nothing to change — pass --name, --handle, --role, --group, --avatar, --color, --avatar-file, --clear-avatar-image, --space, --manager or --no-manager".into(),
         ));
     }
     let avatar_id = args.avatar.map(|raw| {
@@ -814,6 +864,14 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         None
     };
 
+    let group = args.group.map(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
     let target = target_bot(client, args.bot.as_deref()).await?;
     let space_id = match args.space {
         Some(ref s) => Some(resolve_space_arg(client, s).await?),
@@ -821,7 +879,9 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
     };
     let body = build_set_patch_body(
         args.name,
+        args.handle,
         args.role,
+        group,
         space_id,
         args.is_manager,
         avatar_id,
@@ -833,12 +893,17 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         .call_bot(Method::PATCH, &path, Some(&Value::Object(body)), terminal_id_from_env().as_deref())
         .await?;
     let spaces = client.spaces().await.unwrap_or_default();
+    let group_suffix = match updated.group.as_deref().filter(|g| !g.is_empty()) {
+        Some(g) => format!(" [group: {g}]"),
+        None => String::new(),
+    };
     super::out_line(&format!(
-        "Updated {} {} (@{}) in {}.",
+        "Updated {} {} (@{}) in {}{}.",
         if updated.is_manager { "manager Bot" } else { "Bot" },
         updated.name,
         updated.handle,
-        space_label(&updated.space_id, &spaces)
+        space_label(&updated.space_id, &spaces),
+        group_suffix,
     ));
     Ok(())
 }
@@ -1132,25 +1197,47 @@ mod tests {
             name: handle.into(),
             handle: handle.into(),
             role: String::new(),
+            group: None,
             is_manager: false,
         }
     }
 
     #[test]
-    fn set_patch_body_includes_is_manager_and_avatar_fields_when_requested() {
-        let promote = build_set_patch_body(None, None, None, Some(true), None, None, None);
+    fn set_patch_body_includes_is_manager_group_handle_and_avatar_fields_when_requested() {
+        let promote = build_set_patch_body(None, None, None, None, None, Some(true), None, None, None);
         assert_eq!(Value::Object(promote), json!({ "is_manager": true }));
 
-        let demote = build_set_patch_body(None, None, Some(None), Some(false), None, None, None);
+        let demote = build_set_patch_body(None, None, None, None, Some(None), Some(false), None, None, None);
         assert_eq!(Value::Object(demote), json!({ "space_id": null, "is_manager": false }));
 
-        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None, None, None, None);
+        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None, None, None, None, None, None);
         assert!(!rename_only.contains_key("is_manager"));
         assert_eq!(Value::Object(rename_only), json!({ "name": "Atlas" }));
 
+        let group_and_handle = build_set_patch_body(
+            None,
+            Some("@boao-ops".into()),
+            None,
+            Some(Some("核心中台".into())),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            Value::Object(group_and_handle),
+            json!({ "handle": "boao-ops", "group": "核心中台" })
+        );
+
+        let clear_group = build_set_patch_body(None, None, None, Some(None), None, None, None, None, None);
+        assert_eq!(Value::Object(clear_group), json!({ "group": null }));
+
         let avatar_update = build_set_patch_body(
             Some("Nova".into()),
+            None,
             Some("Growth strategist".into()),
+            None,
             None,
             None,
             Some(Some("growth".into())),
@@ -1168,7 +1255,7 @@ mod tests {
             })
         );
 
-        let clear_img = build_set_patch_body(None, None, None, None, Some(None), None, Some(None));
+        let clear_img = build_set_patch_body(None, None, None, None, None, None, Some(None), None, Some(None));
         assert_eq!(Value::Object(clear_img), json!({ "avatar_id": null, "avatar_image": null }));
     }
 
@@ -1197,11 +1284,14 @@ mod tests {
     fn ls_marks_the_manager_and_tolerates_older_hubs() {
         let mut manager = bot("abcdef123456", "boss");
         manager.is_manager = true;
-        assert!(bot_line(&manager, &[]).contains('★'));
-        assert!(!bot_line(&bot("abcdef123457", "worker"), &[]).contains('★'));
-        // An older hub's JSON has no is_manager.
+        manager.group = Some("核心中台".into());
+        assert!(bot_line(&manager, &[], true).contains('★'));
+        assert!(bot_line(&manager, &[], true).contains("核心中台"));
+        assert!(!bot_line(&bot("abcdef123457", "worker"), &[], false).contains('★'));
+        // An older hub's JSON has no is_manager or group.
         let parsed: TerminalBot = serde_json::from_value(json!({ "id": "x", "name": "n" })).unwrap();
         assert!(!parsed.is_manager);
+        assert_eq!(parsed.group, None);
     }
 
     #[test]
