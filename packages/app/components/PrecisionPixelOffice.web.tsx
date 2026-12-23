@@ -302,6 +302,11 @@ export interface PrecisionPixelOfficeProps {
   selectedAgentId?: string | null;
   /** Optional initial sub-tab when rendering the embedded workspace. */
   workspaceInitialTab?: AgentWorkspaceTab;
+  /** When provided, the right Master-Detail column renders the selected Agent's live Chat directly instead of the topic-card overview. */
+  renderDirectChat?: (ctx: {
+    agent: PrecisionAgentMember;
+    threads: LocalAgentTaskRecord[];
+  }) => React.ReactNode;
   /** Render the full 1:N Agent Workspace directly in the Master-Detail right pane. */
   renderAgentWorkspace?: (ctx: {
     agent: PrecisionAgentMember;
@@ -348,6 +353,7 @@ export function PrecisionPixelOffice({
   cloudTeamMembers = [],
   selectedAgentId: controlledAgentId,
   workspaceInitialTab = "sessions",
+  renderDirectChat,
   renderAgentWorkspace,
   onOpenThread,
   onEnterThreadMode,
@@ -1218,28 +1224,45 @@ export function PrecisionPixelOffice({
         />
       ) : null}
 
-      {/* ── Right Detail Column (Foldable & Desktop): Embedded Full 1:N Agent Workspace ── */}
+      {/* ── Right Detail Column (Foldable & Desktop): Direct Live Chat (preferred) or Embedded 1:N Agent Workspace ── */}
       {!compact ? (
         <div
           data-testid="agents-workbench-detail"
           className="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary @[600px]:flex"
         >
-          {selectedAgent ? (
-            renderAgentWorkspace ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <React.Fragment key={selectedAgent.id}>
-                  {renderAgentWorkspace({
+          {selectedAgent ? (() => {
+            const selectedAgentThreads = collectAgentThreads(selectedAgent, threads);
+            if (renderDirectChat && selectedAgentThreads.length > 0) {
+              return (
+                <div
+                  className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                  data-testid="agents-workbench-direct-chat"
+                >
+                  {renderDirectChat({
                     agent: selectedAgent,
-                    initialTab: workspaceInitialTab,
-                    onOpenThread: handleWorkspaceOpenThread,
-                    onEnterThreadMode: () =>
-                      onEnterThreadMode
-                        ? onEnterThreadMode()
-                        : onOpenAgentChat(selectedAgent),
+                    threads: selectedAgentThreads,
                   })}
-                </React.Fragment>
-              </div>
-            ) : (
+                </div>
+              );
+            }
+            if (renderAgentWorkspace) {
+              return (
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <React.Fragment key={selectedAgent.id}>
+                    {renderAgentWorkspace({
+                      agent: selectedAgent,
+                      initialTab: workspaceInitialTab,
+                      onOpenThread: handleWorkspaceOpenThread,
+                      onEnterThreadMode: () =>
+                        onEnterThreadMode
+                          ? onEnterThreadMode()
+                          : onOpenAgentChat(selectedAgent),
+                    })}
+                  </React.Fragment>
+                </div>
+              );
+            }
+            return (
             <>
               {/* Standalone Fallback Header Bar (only when renderAgentWorkspace is not provided) */}
               <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3.5">
@@ -1446,8 +1469,8 @@ export function PrecisionPixelOffice({
                   </div>
               </div>
             </>
-            )
-          ) : hubLoading && agents.length === 0 ? (
+            );
+          })() : hubLoading && agents.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <div className="flex size-12 items-center justify-center rounded-2xl border border-border-outline bg-surface text-foreground-muted shadow-2xs">
                 <Loader2 size={20} strokeWidth={1.8} className="animate-spin" />

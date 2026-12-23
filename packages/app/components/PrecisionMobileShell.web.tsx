@@ -2180,10 +2180,73 @@ export function PrecisionMobileShell({
               onPromoteSpaceToCloud={onPromoteSpaceToCloud}
               cloudTeamMembers={cloudTeamMembers}
               selectedAgentId={selectedAgentId}
+              renderDirectChat={
+                renderChat
+                  ? ({ agent, threads: agentThreads }) => {
+                      const resolvedThread =
+                        (activeThread &&
+                        agentThreads.some((t) => t.id === activeThread.id)
+                          ? activeThread
+                          : agentThreads[0]) ?? null;
+                      return (
+                        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary">
+                          {agentThreads.length > 1 ? (
+                            <div
+                              data-testid="foldable-agent-thread-strip"
+                              className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-outline bg-surface/80 px-2.5 py-1.5"
+                            >
+                              {agentThreads.map((rec) => {
+                                const isActive = resolvedThread?.id === rec.id;
+                                const label = cleanConversationTitle(
+                                  rec.title,
+                                  formatThreadDisplayRef(rec),
+                                );
+                                return (
+                                  <ActionChip
+                                    key={rec.id}
+                                    active={isActive}
+                                    onClick={() => {
+                                      setSelectedAgentId(agent.id);
+                                      onSelectThread(rec);
+                                    }}
+                                    className="h-7 max-w-[180px] shrink-0 rounded-md px-2 text-xs"
+                                  >
+                                    <span className="truncate">{label}</span>
+                                  </ActionChip>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                            {renderChat({
+                              activeThread: resolvedThread,
+                              activeStageTab: shownStageTab,
+                              onSelectStageTab: (tab) => {
+                                if (resolvedThread) onSelectThread(resolvedThread);
+                                setActiveStageTab(tab);
+                                setFoldableStageOpen(true);
+                                setBotChatOpen(true);
+                              },
+                              stageOpen: false,
+                              onToggleStage: () => {
+                                if (resolvedThread) onSelectThread(resolvedThread);
+                                setFoldableStageOpen(true);
+                                setBotChatOpen(true);
+                              },
+                            })}
+                          </div>
+                        </div>
+                      );
+                    }
+                  : undefined
+              }
               renderAgentWorkspace={renderAgentWorkspace}
               onSelectAgent={(agent) => {
                 setSelectedAgentId(agent.id);
-                if (!renderAgentWorkspace) {
+                const matched = collectAgentThreads(agent, sortedThreads)[0];
+                if (matched) {
+                  onSelectThread(matched);
+                } else {
                   onSelectAgent?.(agent);
                 }
               }}
@@ -2200,7 +2263,12 @@ export function PrecisionMobileShell({
               }}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
-                if (renderAgentWorkspace) {
+                const matched = collectAgentThreads(agent, sortedThreads)[0];
+                if (matched) {
+                  onSelectThread(matched);
+                  setAgentWorkspaceOpen(false);
+                  setBotChatOpen(true);
+                } else if (renderAgentWorkspace) {
                   setAgentWorkspaceOpen(true);
                   setBotChatOpen(false);
                 } else {
@@ -2463,23 +2531,10 @@ export function PrecisionMobileShell({
               variant="ghost"
               size="icon-sm"
               onClick={() => {
-                if (botChatOpen && renderAgentWorkspace) {
-                  setBotChatOpen(false);
-                  setAgentWorkspaceOpen(true);
-                } else {
-                  setBotChatOpen(false);
-                  setAgentWorkspaceOpen(false);
-                }
+                setBotChatOpen(false);
+                setAgentWorkspaceOpen(false);
               }}
-              aria-label={
-                botChatOpen && renderAgentWorkspace
-                  ? isZh
-                    ? "返回智能体主页"
-                    : "Back to Agent home"
-                  : isZh
-                    ? "返回智能体列表"
-                    : "Back to Agents"
-              }
+              aria-label={isZh ? "返回智能体列表" : "Back to Agents"}
               data-testid="precision-mobile-bots-back-btn"
             >
               <ChevronLeft size={19} strokeWidth={2} />
@@ -2723,7 +2778,12 @@ export function PrecisionMobileShell({
               cloudTeamMembers={cloudTeamMembers}
               onOpenAgentWorkspace={(agent) => {
                 setSelectedAgentId(agent.id);
-                if (renderAgentWorkspace) {
+                const matched = collectAgentThreads(agent, sortedThreads)[0];
+                if (matched) {
+                  onSelectThread(matched);
+                  setAgentWorkspaceOpen(false);
+                  setBotChatOpen(true);
+                } else if (renderAgentWorkspace) {
                   setAgentWorkspaceOpen(true);
                   setBotChatOpen(false);
                 } else {
