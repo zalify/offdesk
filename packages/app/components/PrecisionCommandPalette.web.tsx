@@ -161,7 +161,6 @@ export function PrecisionCommandPalette({
         label: isZh ? "问题反馈" : "Report a problem",
         searchText: "问题反馈 反馈 bug 报错 feedback report problem issue",
         icon: "feedback",
-        // After the palette has closed, so it isn't in the page capture
         onSelect: () => openFeedback("palette"),
       },
     ];

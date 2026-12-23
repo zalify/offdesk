@@ -779,33 +779,36 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await new Promise<void>((resolve) => server!.close(() => resolve()));
   });
 
-  // OFF-222: the dialog used to wait for the page capture, 1 to 5 s
-  test("Problem report opens before the page capture is done", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
+  // OFF-222: opening used to wait 1 to 5 s for a capture of the page
+  test("Problem report opens at once, with no screenshot until one is chosen", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
     await setupApiMocks(page);
-    let releaseCapture = () => {};
-    const held = new Promise<void>((resolve) => (releaseCapture = resolve));
-    let captureAsked = false;
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-    // The screenshot library is the only script loaded from here on
-    await page.route("**/*.js", async (route) => {
-      captureAsked = true;
-      await held;
-      await route.continue();
+    // Nothing may load before the dialog shows
+    let scripts = 0;
+    await page.route("**/*.js", (route) => {
+      scripts += 1;
+      return route.abort();
     });
+    await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
     await page.locator('[data-testid="precision-nav-feedback"]:visible').first().click();
     await expect(page.getByTestId("precision-feedback-dialog")).toBeVisible();
-    await page.getByTestId("precision-feedback-description").fill("typed while capturing");
-    await expect.poll(() => captureAsked).toBe(true);
-    const shot = page.locator('[data-testid="precision-feedback-shots"] img');
-    await expect(shot).toHaveCount(0);
-    await expect(page.getByTestId("precision-feedback-submit")).toBeDisabled();
-
-    releaseCapture();
-    await expect(shot).toHaveCount(1);
-    await expect(page.getByTestId("precision-feedback-description")).toHaveValue("typed while capturing");
+    await page.getByTestId("precision-feedback-description").fill("something broke");
     await expect(page.getByTestId("precision-feedback-submit")).toBeEnabled();
-    await expect(page.getByTestId("precision-feedback-dialog")).toBeVisible();
+    const shots = page.locator('[data-testid="precision-feedback-shots"] img');
+    await expect(shots).toHaveCount(0);
+    expect(scripts).toBe(0);
+    if (process.env.LAYOUT_SHOTS) {
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-feedback.png") });
+    }
+
+    await page.getByTestId("precision-feedback-file").setInputFiles({
+      name: "shot.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(TINY_PNG, "base64"),
+    });
+    await expect(shots).toHaveCount(1);
   });
 
   test("Phone (390x844, pointer:coarse touch) has zero overflow or overlap bugs", async ({

@@ -1,6 +1,5 @@
 // OFF-176: opening 问题反馈 from anywhere (the sidebar, Settings, ⌘K, an error
-// notice). The dialog shows at once (OFF-222); it then captures the page behind
-// it by itself, so nothing here may wait on the capture or the network.
+// notice). The dialog shows at once (OFF-222): nothing here may wait first.
 
 import { useQuery } from "@tanstack/react-query";
 import { getSettings, updateSettings } from "./api";

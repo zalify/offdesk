@@ -1,14 +1,13 @@
 // OFF-176 问题反馈: one form, in a dialog (opened from the sidebar, ⌘K or an
-// error notice) and as a Settings page. A description, screenshots (the page
-// as it was, or from the photo library) and the facts gathered on their own,
+// error notice) and as a Settings page. A description, screenshots
+// chosen from the photo library and the facts gathered on their own,
 // all shown before sending. Offdesk Cloud keeps it and opens a task for the team.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Camera, CircleCheck, ImagePlus, MessageSquareWarning, X } from "lucide-react";
+import { CircleCheck, ImagePlus, MessageSquareWarning, X } from "lucide-react";
 
 import {
-  Badge,
   Button,
   CardFrame,
   CardPanel,
@@ -49,7 +48,7 @@ import {
   submitFeedback,
   type FeedbackReceipt,
 } from "@/lib/feedbackApi";
-import { captureCurrentPage, FEEDBACK_EXCLUDE_LAYER, prepareScreenshot } from "@/lib/feedbackCapture";
+import { prepareScreenshot } from "@/lib/feedbackImages";
 import {
   closeFeedback,
   markFeedbackHintSeen,
@@ -143,7 +142,6 @@ interface Shot {
   id: number;
   blob: Blob;
   url: string;
-  fromPage: boolean;
 }
 
 type SendState =
@@ -173,14 +171,13 @@ function useFeedbackDraft(isZh: boolean) {
 
   useEffect(() => () => shotsRef.current.forEach((s) => URL.revokeObjectURL(s.url)), []);
 
-  const addShots = useCallback((blobs: Array<{ blob: Blob; fromPage: boolean }>) => {
+  const addShots = useCallback((blobs: Blob[]) => {
     setShots((prev) => {
       const room = FEEDBACK_MAX_SCREENSHOTS - prev.length;
-      const next = blobs.slice(0, Math.max(0, room)).map(({ blob, fromPage }) => ({
+      const next = blobs.slice(0, Math.max(0, room)).map((blob) => ({
         id: ++shotSeq,
         blob,
         url: URL.createObjectURL(blob),
-        fromPage,
       }));
       return [...prev, ...next];
     });
@@ -210,11 +207,11 @@ function useFeedbackDraft(isZh: boolean) {
   const pickFiles = useCallback(
     async (files: FileList | null) => {
       if (!files?.length) return;
-      const prepared: Array<{ blob: Blob; fromPage: boolean }> = [];
+      const prepared: Blob[] = [];
       let skipped = 0;
       for (const file of Array.from(files)) {
         const blob = await prepareScreenshot(file);
-        if (blob) prepared.push({ blob, fromPage: false });
+        if (blob) prepared.push(blob);
         else skipped += 1;
       }
       const room = FEEDBACK_MAX_SCREENSHOTS - shotsRef.current.length;
@@ -276,14 +273,10 @@ function FeedbackFields({
   isZh,
   draft,
   environment,
-  onCapture,
-  capturing,
 }: {
   isZh: boolean;
   draft: FeedbackDraft;
   environment: FeedbackEnvironment;
-  onCapture: () => void;
-  capturing: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [showLogs, setShowLogs] = useState(false);
@@ -324,16 +317,6 @@ function FeedbackFields({
             </span>
           </span>
           <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              data-testid="precision-feedback-capture"
-              disabled={disabled || full || capturing}
-              onClick={onCapture}
-            >
-              <Camera className="size-3.5" />
-              {capturing ? (isZh ? "截取中…" : "Capturing…") : isZh ? "截取当前页面" : "Capture this page"}
-            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -379,23 +362,14 @@ function FeedbackFields({
                 >
                   <X className="size-3" />
                 </IconButton>
-                {shot.fromPage ? (
-                  <Badge variant="secondary" className="absolute bottom-1 left-1">
-                    {isZh ? "当前页面" : "This page"}
-                  </Badge>
-                ) : null}
               </div>
             ))}
           </div>
         ) : (
           <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
-            {capturing
-              ? isZh
-                ? "正在截取当前页面，可以先写描述。"
-                : "Capturing this page. You can start writing."
-              : isZh
-              ? "截图能帮我们更快看懂问题。可以截取当前页面，或从相册选（最多 6 张）。"
-              : "A screenshot helps a lot: capture this page or choose images (up to 6)."}
+            {isZh
+              ? "截图能帮我们更快看懂问题。先用系统截屏，再从相册选（最多 6 张）。"
+              : "A screenshot helps a lot: take one with your device, then choose it here (up to 6)."}
           </div>
         )}
         {draft.notice ? <NoticeBanner tone="neutral" title={draft.notice} /> : null}
@@ -506,47 +480,6 @@ function FeedbackReceiptView({ isZh, receipt }: { isZh: boolean; receipt: Feedba
   );
 }
 
-/**
- * Captures the page into the draft; an open report dialog stays open and isn't
- * in the picture. `cancel` drops a capture still running (the report closed).
- */
-function useCaptureIntoDraft(draft: FeedbackDraft, isZh: boolean) {
-  const [capturing, setCapturing] = useState(false);
-  const running = useRef<AbortController | null>(null);
-  const { addShots, setNotice } = draft;
-  const cancel = useCallback(() => {
-    running.current?.abort();
-    running.current = null;
-    setCapturing(false);
-  }, []);
-  const capture = useCallback(
-    async ({ delayMs = 0, quiet = false }: { delayMs?: number; quiet?: boolean } = {}) => {
-      running.current?.abort();
-      const { signal } = (running.current = new AbortController());
-      setCapturing(true);
-      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      const blob = await captureCurrentPage(signal);
-      if (signal.aborted) return;
-      setCapturing(false);
-      if (blob) addShots([{ blob, fromPage: true }]);
-      if (blob) setNotice(null);
-      else if (!quiet) {
-        setNotice(
-          isZh
-            ? "这次没截到，可以用系统截屏后从相册选。"
-            : "Couldn't capture the page. Take a system screenshot and choose it instead.",
-        );
-      }
-    },
-    [addShots, isZh, setNotice],
-  );
-  useEffect(() => () => running.current?.abort(), []);
-  return { capture, cancel, capturing };
-}
-
-/** The dialog's opening, and the close of the menu or drawer it came from, finish first. */
-const CAPTURE_AFTER_OPEN_MS = 250;
-
 // ── The dialog (mounted once in the workbench) ───────────────────────────
 
 export function PrecisionFeedbackDialog({
@@ -559,18 +492,13 @@ export function PrecisionFeedbackDialog({
   const feedback = useOdkUiStore((s) => s.feedback);
   const draft = useFeedbackDraft(isZh);
   const environment = useFeedbackEnvironment(connection, feedback?.seq ?? 0);
-  const { capture, cancel, capturing } = useCaptureIntoDraft(draft, isZh);
   const reset = draft.reset;
 
-  // Each open starts a fresh report with its error; the page capture follows
+  // Each open starts a fresh report with its error
   const seq = feedback?.seq ?? 0;
   const seenSeq = useRef(0);
   useEffect(() => {
-    if (!feedback) {
-      cancel();
-      return;
-    }
-    if (seenSeq.current === seq) return;
+    if (!feedback || seenSeq.current === seq) return;
     seenSeq.current = seq;
     reset({
       description: feedback.errorText
@@ -579,8 +507,7 @@ export function PrecisionFeedbackDialog({
           : `Error shown: "${feedback.errorText}"\n\nWhat I was doing: `
         : "",
     });
-    void capture({ delayMs: CAPTURE_AFTER_OPEN_MS, quiet: true });
-  }, [cancel, capture, feedback, isZh, reset, seq]);
+  }, [feedback, isZh, reset, seq]);
 
   const sent = draft.send.status === "sent" ? draft.send.receipt : null;
   const sending = draft.send.status === "sending";
@@ -595,7 +522,7 @@ export function PrecisionFeedbackDialog({
       data-testid="precision-feedback-dialog"
       aria-label={isZh ? "问题反馈" : "Report a problem"}
     >
-      <DialogHeader {...FEEDBACK_EXCLUDE_LAYER}>
+      <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <MessageSquareWarning className="size-4 text-brand" />
           {isZh ? "问题反馈" : "Report a problem"}
@@ -614,8 +541,6 @@ export function PrecisionFeedbackDialog({
             isZh={isZh}
             draft={draft}
             environment={environment}
-            onCapture={() => void capture()}
-            capturing={capturing}
           />
         )}
       </DialogBody>
@@ -631,7 +556,7 @@ export function PrecisionFeedbackDialog({
             </Button>
             <Button
               data-testid="precision-feedback-submit"
-              disabled={!draft.description.trim() || sending || capturing}
+              disabled={!draft.description.trim() || sending}
               onClick={() => void draft.submit(environment)}
             >
               {sending
@@ -665,7 +590,6 @@ export function PrecisionFeedbackSettingsPage({
   const draft = useFeedbackDraft(isZh);
   const [openKey, setOpenKey] = useState(1);
   const environment = useFeedbackEnvironment(connection, openKey);
-  const { capture, capturing } = useCaptureIntoDraft(draft, isZh);
   const sent = draft.send.status === "sent" ? draft.send.receipt : null;
   const sending = draft.send.status === "sending";
 
@@ -696,7 +620,7 @@ export function PrecisionFeedbackSettingsPage({
             <Button
               size="sm"
               data-testid="precision-feedback-submit"
-              disabled={!draft.description.trim() || sending || capturing}
+              disabled={!draft.description.trim() || sending}
               onClick={() => void draft.submit(environment)}
             >
               {sending
@@ -722,8 +646,6 @@ export function PrecisionFeedbackSettingsPage({
           isZh={isZh}
           draft={draft}
           environment={environment}
-          onCapture={() => void capture()}
-          capturing={capturing}
         />
       )}
     </SectionCard>

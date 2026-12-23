@@ -6,7 +6,7 @@ import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 
 export type { SettingsSection };
 
-/** The 问题反馈 dialog: where it was opened, the error that led there, the page captured. */
+/** The 问题反馈 dialog: where it was opened and the error that led there. */
 export interface FeedbackDialogState {
   source: "sidebar" | "settings" | "palette" | "error" | "hint";
   /** The error notice it was opened from, put in the description to start. */
