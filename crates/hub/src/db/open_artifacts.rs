@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::cas::CasStore;
 use super::now_ms;
 
 pub const VALID_TYPES: [&str; 9] = [
@@ -56,6 +57,7 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
             id TEXT NOT NULL,
             mime_type TEXT NOT NULL,
             data BLOB NOT NULL,
+            cas_sha256 TEXT,
             created_at INTEGER NOT NULL,
             PRIMARY KEY (artifact_id, id)
         );
@@ -82,7 +84,27 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_oa_history_artifact ON open_artifact_history(artifact_id, rev DESC);
         ",
-    )
+    )?;
+
+    if !column_exists(conn, "open_artifact_blobs", "cas_sha256")? {
+        conn.execute(
+            "ALTER TABLE open_artifact_blobs ADD COLUMN cas_sha256 TEXT",
+            [],
+        )?;
+    }
+
+    Ok(())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for name in rows {
+        if name? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -653,16 +675,30 @@ pub fn put_blob(
     mime_type: &str,
     data: &[u8],
 ) -> rusqlite::Result<String> {
-    let full_hash = sha256_hex(data);
-    let blob_id = full_hash[..32].to_string();
     let now = now_ms();
-    conn.execute(
-        "INSERT INTO open_artifact_blobs (artifact_id, id, mime_type, data, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(artifact_id, id) DO NOTHING",
-        params![artifact_id, blob_id, mime_type, data, now],
-    )?;
-    Ok(blob_id)
+    if let Some(cas) = CasStore::for_connection(conn) {
+        let full_hash = cas
+            .put(data)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let blob_id = full_hash[..32].to_string();
+        conn.execute(
+            "INSERT INTO open_artifact_blobs (artifact_id, id, mime_type, data, cas_sha256, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(artifact_id, id) DO NOTHING",
+            params![artifact_id, blob_id, mime_type, &[][..], full_hash, now],
+        )?;
+        Ok(blob_id)
+    } else {
+        let full_hash = sha256_hex(data);
+        let blob_id = full_hash[..32].to_string();
+        conn.execute(
+            "INSERT INTO open_artifact_blobs (artifact_id, id, mime_type, data, cas_sha256, created_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, ?5)
+             ON CONFLICT(artifact_id, id) DO NOTHING",
+            params![artifact_id, blob_id, mime_type, data, now],
+        )?;
+        Ok(blob_id)
+    }
 }
 
 pub fn get_blob(
@@ -670,12 +706,41 @@ pub fn get_blob(
     artifact_id: &str,
     blob_id: &str,
 ) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
-    conn.query_row(
-        "SELECT mime_type, data FROM open_artifact_blobs WHERE artifact_id = ?1 AND id = ?2",
-        params![artifact_id, blob_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
+    let row: Option<(String, Vec<u8>, Option<String>)> = conn
+        .query_row(
+            "SELECT mime_type, data, cas_sha256 FROM open_artifact_blobs WHERE artifact_id = ?1 AND id = ?2",
+            params![artifact_id, blob_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((mime_type, inline_data, cas_sha256)) = row else {
+        return Ok(None);
+    };
+    if let Some(sha) = cas_sha256.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(cas) = CasStore::for_connection(conn) {
+            match cas.get(sha) {
+                Ok(Some(bytes)) => return Ok(Some((mime_type, bytes))),
+                Ok(None) => {
+                    tracing::warn!(
+                        artifact_id,
+                        blob_id,
+                        cas_sha256 = sha,
+                        "CAS object missing for open artifact blob; falling back to inline SQLite data"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        artifact_id,
+                        blob_id,
+                        cas_sha256 = sha,
+                        error = %err,
+                        "CAS read failed for open artifact blob; falling back to inline SQLite data"
+                    );
+                }
+            }
+        }
+    }
+    Ok(Some((mime_type, inline_data)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1160,5 +1225,154 @@ mod tests {
         let hist = list_history(&conn, &row.id).unwrap();
         assert_eq!(hist.len(), 1);
         assert!(restore_history_rev(&conn, &row.id, hist[0].rev, "Alice").unwrap());
+    }
+
+    #[test]
+    fn in_memory_blobs_store_inline_and_roundtrip() {
+        let conn = mem_db();
+        let row = create(&conn, "u1", "slides", "Deck", None, None, None, None).unwrap();
+        let payload = b"\x89PNG\r\n\x1a\nfake-png-bytes";
+        let blob_id = put_blob(&conn, &row.id, "image/png", payload).unwrap();
+
+        let (inline_data, cas_sha): (Vec<u8>, Option<String>) = conn
+            .query_row(
+                "SELECT data, cas_sha256 FROM open_artifact_blobs WHERE artifact_id = ?1 AND id = ?2",
+                params![row.id, blob_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(inline_data, payload);
+        assert!(cas_sha.is_none());
+
+        let (mime, loaded) = get_blob(&conn, &row.id, &blob_id).unwrap().unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(loaded, payload);
+    }
+
+    #[test]
+    fn file_backed_blobs_use_cas_and_keep_sqlite_data_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-hub-oa-cas-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("hub.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY); INSERT INTO users (id) VALUES ('u1');",
+        )
+        .unwrap();
+        init(&conn).unwrap();
+
+        let row = create(&conn, "u1", "slides", "Deck", None, None, None, None).unwrap();
+        let payload = b"binary-blob-stored-in-cas-not-sqlite";
+        let expected_sha = sha256_hex(payload);
+
+        let blob_id = put_blob(&conn, &row.id, "image/png", payload).unwrap();
+        assert_eq!(blob_id, &expected_sha[..32]);
+
+        // SQLite row must hold an empty `data` blob and the full SHA-256 CAS key.
+        let (inline_data, cas_sha): (Vec<u8>, Option<String>) = conn
+            .query_row(
+                "SELECT data, cas_sha256 FROM open_artifact_blobs WHERE artifact_id = ?1 AND id = ?2",
+                params![row.id, blob_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(inline_data.is_empty(), "SQLite data column must be empty when CAS is active");
+        assert_eq!(cas_sha.as_deref(), Some(expected_sha.as_str()));
+
+        // CAS file must exist on disk at <db_dir>/cas/<first-2>/<sha256>.
+        let cas_file = dir.join("cas").join(&expected_sha[..2]).join(&expected_sha);
+        assert_eq!(std::fs::read(&cas_file).unwrap(), payload);
+
+        // get_blob must transparently read back from CAS.
+        let (mime, loaded) = get_blob(&conn, &row.id, &blob_id).unwrap().unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(loaded, payload);
+
+        // Re-uploading identical payload deduplicates cleanly.
+        let blob_id2 = put_blob(&conn, &row.id, "image/png", payload).unwrap();
+        assert_eq!(blob_id2, blob_id);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_inline_blob_row_reads_seamlessly_after_migration() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-hub-oa-legacy-blob-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("hub.db");
+        let conn = Connection::open(&db_path).unwrap();
+
+        // Simulate a pre-CAS database schema without `cas_sha256`.
+        conn.execute_batch(
+            "CREATE TABLE users (id TEXT PRIMARY KEY);
+             INSERT INTO users (id) VALUES ('u1');
+             CREATE TABLE open_artifacts (
+                 id TEXT PRIMARY KEY,
+                 user_id TEXT NOT NULL REFERENCES users(id),
+                 space_id TEXT,
+                 terminal_id TEXT,
+                 bot_id TEXT,
+                 artifact_type TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 archived_at INTEGER
+             );
+             CREATE TABLE open_artifact_blobs (
+                 artifact_id TEXT NOT NULL REFERENCES open_artifacts(id) ON DELETE CASCADE,
+                 id TEXT NOT NULL,
+                 mime_type TEXT NOT NULL,
+                 data BLOB NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 PRIMARY KEY (artifact_id, id)
+             );
+             INSERT INTO open_artifacts (id, user_id, artifact_type, title, created_at, updated_at)
+             VALUES ('oa_legacy', 'u1', 'slides', 'Legacy Deck', 1, 1);",
+        )
+        .unwrap();
+
+        let legacy_bytes = b"legacy-inline-sqlite-blob-payload";
+        conn.execute(
+            "INSERT INTO open_artifact_blobs (artifact_id, id, mime_type, data, created_at)
+             VALUES ('oa_legacy', 'legacy_blob_1', 'image/webp', ?1, 1)",
+            params![&legacy_bytes[..]],
+        )
+        .unwrap();
+
+        // Idempotent migration adds `cas_sha256` without touching legacy rows.
+        init(&conn).unwrap();
+        init(&conn).unwrap();
+
+        let cas_sha: Option<String> = conn
+            .query_row(
+                "SELECT cas_sha256 FROM open_artifact_blobs WHERE artifact_id = 'oa_legacy' AND id = 'legacy_blob_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(cas_sha.is_none());
+
+        let (mime, loaded) = get_blob(&conn, "oa_legacy", "legacy_blob_1")
+            .unwrap()
+            .expect("legacy inline blob must remain readable");
+        assert_eq!(mime, "image/webp");
+        assert_eq!(loaded, legacy_bytes);
+
+        // New blobs on the same migrated DB seamlessly use CAS.
+        let new_bytes = b"fresh-cas-blob-on-migrated-db";
+        let new_id = put_blob(&conn, "oa_legacy", "application/octet-stream", new_bytes).unwrap();
+        let (new_mime, new_loaded) = get_blob(&conn, "oa_legacy", &new_id).unwrap().unwrap();
+        assert_eq!(new_mime, "application/octet-stream");
+        assert_eq!(new_loaded, new_bytes);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
