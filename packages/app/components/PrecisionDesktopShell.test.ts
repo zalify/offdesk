@@ -941,6 +941,67 @@ describe("resolveScopedActiveThread", () => {
     expect(multiHtml).not.toContain('data-testid="agents-workbench-roster"');
   });
 
+  it("nests an Agent's active side chat directly under the Agent row in the left sidebar", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-alex",
+      title: "Alex",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-alex-side",
+      title: "Alex · side chat",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-alex-side-done",
+      title: "Alex · done side chat",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "antigravity",
+      status: "done",
+    });
+
+    const forks = new Map([
+      [
+        "term-alex-side",
+        { parentId: "term-alex", kind: "branch" as const, state: "review" as const },
+      ],
+      [
+        "term-alex-side-done",
+        { parentId: "term-alex", kind: "branch" as const, state: "done" as const },
+      ],
+    ]);
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          activeThreadId: "term-alex-side",
+          agents: [alexAgent],
+          threadForks: forks,
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-agent-threads-bot-alex"');
+    expect(html).toContain('data-testid="precision-agent-thread-term-alex-side"');
+    expect(html).toContain('data-side-chat="true"');
+    expect(html).toContain('data-testid="precision-agent-side-chat-needs-you"');
+    expect(html).toContain(">side chat<");
+    expect(html).not.toContain('data-testid="precision-agent-thread-term-alex-side-done"');
+    // Single-main-thread Agent does not repeat its main thread inside the nested side-chat group
+    expect(html).not.toContain('data-testid="precision-agent-thread-term-alex"');
+  });
+
   it("falls back to Agent Workspace screen on Bots nav when the selected Agent has no threads yet", () => {
     const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
 
