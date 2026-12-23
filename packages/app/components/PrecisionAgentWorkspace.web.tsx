@@ -19,7 +19,6 @@ import {
   MessageSquare,
   PanelRight,
   Pencil,
-  Send,
   Shapes,
   Sparkles,
   Trash2,
@@ -49,6 +48,12 @@ import {
   Button,
   CardFrame,
   CardPanel,
+  ComposerActions,
+  ComposerCard,
+  ComposerDock,
+  ComposerKeyHint,
+  ComposerSendButton,
+  ComposerTextarea,
   Dialog,
   DialogDescription,
   DialogFooter,
@@ -60,7 +65,6 @@ import {
   Tabs,
   TabsList,
   TabsTab,
-  Textarea,
   UnstyledAction,
   type StatusDotTone,
 } from "@/components/odk-ui";
@@ -817,17 +821,15 @@ export function PrecisionAgentWorkspace({
           </div>
 
           {/* Composer: every message starts a new thread */}
-          <div
-            className={cn(
-              "shrink-0 border-t border-border-outline/70 bg-surface",
-              compact ? "px-2.5 py-2" : "px-3.5 py-3 @[600px]:px-6",
-            )}
-          >
-            <div className="mx-auto flex w-full max-w-[820px] flex-col gap-1">
-              <div className="flex items-end gap-2">
-                <Textarea
-                  size="sm"
-                  rows={1}
+          <ComposerDock className="px-0 sm:px-0">
+            <div
+              className={cn(
+                "mx-auto flex w-full max-w-[820px] flex-col gap-1.5",
+                compact ? "px-2.5" : "px-3.5 @[600px]:px-6",
+              )}
+            >
+              <ComposerCard>
+                <ComposerTextarea
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -840,35 +842,35 @@ export function PrecisionAgentWorkspace({
                   autoFocus={!compact && agentThreads.length === 0}
                   placeholder={
                     isZh
-                      ? `给 ${agent.name} 开个新话题…`
-                      : `Start a new thread with ${agent.name}…`
+                      ? `给 ${agent.name} 开新话题…`
+                      : `New thread with ${agent.name}…`
                   }
-                  className="min-w-0 flex-1 resize-none"
+                  aria-label={isZh ? "开新话题" : "New thread"}
                   data-testid="agent-workspace-quick-input"
                 />
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={launching || !draft.trim()}
-                  onClick={() => void handleSend()}
-                  className="shrink-0 gap-1"
-                  data-testid="agent-workspace-new-session"
-                >
-                  <Send size={12} />
-                  <span>
-                    {launching ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send"}
+                <ComposerActions>
+                  <span className="min-w-0 flex-1 truncate pl-1.5 text-xs text-foreground-muted">
+                    {isZh ? "每条消息开一个新话题" : "Each message starts a new thread"}
+                    <span className="hidden @[480px]:inline">
+                      {isZh
+                        ? "；要接着聊，点话题回复"
+                        : "; to continue one, open it and reply"}
+                    </span>
                   </span>
-                </Button>
+                  <ComposerSendButton
+                    isZh={isZh}
+                    sending={launching}
+                    disabled={launching || !draft.trim()}
+                    onClick={() => void handleSend()}
+                    data-testid="agent-workspace-new-session"
+                  />
+                </ComposerActions>
+              </ComposerCard>
+              <div className="hidden justify-end px-1 text-xs text-foreground-muted md:flex">
+                <ComposerKeyHint isZh={isZh} />
               </div>
-              {!compact ? (
-                <p className="text-[11px] text-foreground-muted">
-                  {isZh
-                    ? "每条消息都会开一个新话题；要接着聊，点话题回复"
-                    : "Each message starts a new thread; to continue one, open it and reply"}
-                </p>
-              ) : null}
             </div>
-          </div>
+          </ComposerDock>
         </div>
 
         {/* Side panel: tasks, profile and artifacts, beside the feed */}

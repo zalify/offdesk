@@ -14,7 +14,6 @@ import {
   markImeCompositionStart,
 } from "@/lib/imeGuard";
 import {
-  ArrowUp,
   AtSign,
   FileText,
   Image as ImageIcon,
@@ -86,6 +85,12 @@ import { useReloadBlocker } from "@/lib/reloadGuard";
 import {
   Badge,
   Button,
+  ComposerActions,
+  ComposerCard,
+  ComposerDock,
+  ComposerKeyHint,
+  ComposerSendButton,
+  ComposerTextarea,
   Dialog,
   DialogBody,
   DialogFooter,
@@ -93,7 +98,6 @@ import {
   DialogTitle,
   FileInput,
   StatusDot,
-  Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
 
@@ -789,19 +793,6 @@ export function PrecisionChatComposer({
     [threadKey, updateAttachmentsForThread],
   );
 
-  // Auto-resize textarea height without disturbing chat scroll position
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const prevHeight = el.style.height;
-    el.style.height = "auto";
-    const nextHeight = `${Math.min(Math.max(el.scrollHeight, 44), 180)}px`;
-    el.style.height = nextHeight;
-    if (nextHeight !== prevHeight) {
-      onResizeRef.current?.();
-    }
-  }, [composerValue]);
-
   // Keep chat stream pinned to bottom whenever composer grows/shrinks (e.g. multiline typing, attachment tray, queue strip)
   useEffect(() => {
     const shell = composerShellRef.current;
@@ -1143,10 +1134,7 @@ export function PrecisionChatComposer({
   return (
     <>
       {/* Coss UI Floating Multi-line Composer with Queued Strip & Attachments */}
-      <div
-        ref={composerShellRef}
-        className="shrink-0 bg-surface px-3 pt-2 pb-2.5 sm:px-5 sm:pt-2.5 sm:pb-3.5"
-      >
+      <ComposerDock ref={composerShellRef}>
         <div className="mx-auto flex w-full max-w-[780px] flex-col gap-1.5">
           {queuedPrompts.length > 0 ? (
             <div
@@ -1238,13 +1226,8 @@ export function PrecisionChatComposer({
             </div>
           ) : null}
 
-          <div
-            className={cn(
-              "flex flex-col rounded-2xl border bg-clip-padding shadow-lg/5 transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
-              isDragging
-                ? "border-brand bg-brand-soft"
-                : "border-border bg-surface",
-            )}
+          <ComposerCard
+            dragging={isDragging}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragging(true);
@@ -1577,12 +1560,10 @@ export function PrecisionChatComposer({
             ) : null}
 
             {/* Multi-line adaptive textarea */}
-            <Textarea
+            <ComposerTextarea
               ref={textareaRef}
               data-testid="precision-chat-composer"
-              unstyled
-              rows={1}
-              className="w-full [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted"
+              onHeightChange={() => onResizeRef.current?.()}
               value={composerValue}
               onChange={(e) => {
                 onComposerChange(e.target.value);
@@ -1617,7 +1598,7 @@ export function PrecisionChatComposer({
             />
 
             {/* Bottom action bar (Coss UI ComposerActions) */}
-            <div className="flex items-center justify-between gap-1.5 px-2 pt-1 pb-2">
+            <ComposerActions>
               <div className="inline-flex min-w-0 flex-1 items-center gap-0.5">
                 {engineSpec ? (
                   <PrecisionComposerControls
@@ -1719,26 +1700,17 @@ export function PrecisionChatComposer({
                   </Button>
                 ) : null}
                 {!(agentActivity?.busy && !agentActivity?.waking && !isSending && onInterrupt && !canSend) ? (
-                  <Button
-                    variant="default"
-                    size="icon-sm"
-                    className="rounded-full shadow-sm disabled:opacity-40 disabled:shadow-none"
-                    data-testid="coss-composer-send-btn"
+                  <ComposerSendButton
+                    isZh={isZh}
+                    sending={isSending}
                     disabled={!canSend}
                     onClick={handleSubmit}
-                    aria-label={isSending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send"}
-                    title={isSending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送 (Enter)" : "Send (Enter)"}
-                  >
-                    {isSending ? (
-                      <Loader2 size={15} className="animate-spin" />
-                    ) : (
-                      <ArrowUp size={16} strokeWidth={2.2} />
-                    )}
-                  </Button>
+                    data-testid="coss-composer-send-btn"
+                  />
                 ) : null}
               </div>
-            </div>
-          </div>
+            </ComposerActions>
+          </ComposerCard>
 
           <div
             className={cn(
@@ -1778,14 +1750,10 @@ export function PrecisionChatComposer({
                 </Button>
               ) : null}
             </div>
-            <span className="hidden shrink-0 lg:inline [@media(pointer:coarse)]:hidden">
-              {isZh
-                ? "Enter 发送 · Shift + Enter 换行 · ⌘V 粘贴截图"
-                : "Enter to send · Shift + Enter for new line · ⌘V paste screenshot"}
-            </span>
+            <ComposerKeyHint isZh={isZh} pasteImages />
           </div>
         </div>
-      </div>
+      </ComposerDock>
 
       {/* Zoomed Attachment Preview Modal (shows full image + filename & file size) */}
       <Dialog
