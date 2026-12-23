@@ -11,7 +11,11 @@ import {
   applyTodoWsDelta,
   extractHubDeltaEvent,
 } from "@/lib/hubDeltaPatch";
-import type { SessionUsageSummary } from "@/lib/composerEngineControls";
+import {
+  splitModelEffort,
+  writeThreadComposerPrefs,
+  type SessionUsageSummary,
+} from "@/lib/composerEngineControls";
 import type { TerminalTranscriptMessage } from "@/lib/terminalTranscriptApi";
 import {
   formatOdkRef,
@@ -821,6 +825,22 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
  *   so we keep the user message clean for Claude and append the full dossier after a
  *   divider for Codex / Antigravity (safely capped under Hub's 32 KB limit).
  */
+export function resolveLaunchModelAndEffort(
+  engine: string,
+  model?: string,
+  effort?: string,
+): { model?: string; effort?: string } {
+  const cleanModel = model?.trim() || undefined;
+  const cleanEffort = effort?.trim() || undefined;
+  if (engine === "antigravity" && cleanModel && cleanModel !== "default" && cleanEffort) {
+    if (splitModelEffort(cleanModel).effort === null) {
+      return { model: `${cleanModel}-${cleanEffort}`, effort: undefined };
+    }
+    return { model: cleanModel, effort: undefined };
+  }
+  return { model: cleanModel, effort: cleanEffort };
+}
+
 export function buildAgentSessionInitialPrompt(params: {
   userPrompt: string;
   agentName: string;
@@ -2030,6 +2050,11 @@ export function usePrecisionHubState({
         // Best-effort: Hub may already grant control lease to this device
       }
 
+      const launchModelAndEffort = resolveLaunchModelAndEffort(
+        payload.engine,
+        payload.model,
+        payload.effort,
+      );
       const started = await startAgentRun({
         machine_id: payload.machineId,
         agent: payload.engine,
@@ -2039,12 +2064,18 @@ export function usePrecisionHubState({
         bot: Boolean(payload.asAgent),
         permission_mode: "auto",
         worktree: payload.worktree,
-        model: payload.model,
-        effort: payload.effort,
+        model: launchModelAndEffort.model,
+        effort: launchModelAndEffort.effort,
       });
 
       const term = started.terminal;
       const run = started.run;
+      if (payload.model || payload.effort) {
+        writeThreadComposerPrefs(term.id, {
+          ...(payload.model ? { model: payload.model } : null),
+          ...(payload.effort ? { effort: payload.effort } : null),
+        });
+      }
       const title =
         payload.asAgent?.name ||
         payload.label ||

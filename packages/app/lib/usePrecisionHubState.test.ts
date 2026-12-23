@@ -7,6 +7,7 @@ import {
   mergeProtectedBotSessions,
   mergeProtectedThreadsIntoReconciled,
   recordLastTranscriptMessageAt,
+  resolveLaunchModelAndEffort,
   subscribeLastTranscriptMessageAt,
   type ProtectedSessionEntry,
 } from "./usePrecisionHubState";
@@ -844,5 +845,29 @@ describe("session stability guards (prevent sync wipes and bounce-backs)", () =>
 
     const mergedBots = mergeProtectedBotSessions([bot], protectedEntries, 5_000);
     expect(mergedBots[0]?.sessions?.map((s) => s.terminal_id)).toEqual(["term-new"]);
+  });
+});
+
+describe("resolveLaunchModelAndEffort", () => {
+  it("combines model and effort into canonical Antigravity model id and omits effort flag", () => {
+    expect(
+      resolveLaunchModelAndEffort("antigravity", "gemini-4-neon", "low"),
+    ).toEqual({ model: "gemini-4-neon-low", effort: undefined });
+    expect(
+      resolveLaunchModelAndEffort("antigravity", "claude-opus-5-5", "medium"),
+    ).toEqual({ model: "claude-opus-5-5-medium", effort: undefined });
+    // Already-suffixed model IDs stay intact and never emit a conflicting effort flag
+    expect(
+      resolveLaunchModelAndEffort("antigravity", "gemini-4-neon-xhigh", "low"),
+    ).toEqual({ model: "gemini-4-neon-xhigh", effort: undefined });
+  });
+
+  it("keeps separate model and effort for Claude and Codex", () => {
+    expect(
+      resolveLaunchModelAndEffort("claude", "claude-opus-5-5", "high"),
+    ).toEqual({ model: "claude-opus-5-5", effort: "high" });
+    expect(
+      resolveLaunchModelAndEffort("codex", "gpt-6.3-astra", "xhigh"),
+    ).toEqual({ model: "gpt-6.3-astra", effort: "xhigh" });
   });
 });
