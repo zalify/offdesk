@@ -113,6 +113,28 @@ fn agy_confirmation(lines: &[&str]) -> bool {
     footer && question && yes.is_some_and(no)
 }
 
+/// Claude Code asking whether to go through with a `/model` or `/effort` that was just
+/// entered, because the conversation is cached for the current one ("Switch model?"),
+/// with its yes highlighted. It takes the whole keyboard: a message typed now is
+/// swallowed and its Enter answers this instead (OFF-220). A confirmation asked by the
+/// person's own hook has another text and isn't this one.
+pub fn cached_switch_prompt(screen: &str) -> bool {
+    let lines = non_empty_lines(screen);
+    let Some(title) = lines
+        .iter()
+        .rposition(|line| matches!(*line, "Switch model?" | "Change effort level?"))
+    else {
+        return false;
+    };
+    // Claude wraps its text itself, so in a narrow terminal a sentence spans lines
+    let dialog = lines[title..].join(" ").to_ascii_lowercase();
+    dialog.contains("this conversation is cached for the current")
+        && dialog.ends_with("esc to cancel")
+        && lines[title..]
+            .iter()
+            .any(|line| numbered_option(line).is_some_and(|(marked, text)| marked && text.starts_with("Yes")))
+}
+
 fn non_empty_lines(screen: &str) -> Vec<&str> {
     screen.lines().map(str::trim).filter(|s| !s.is_empty()).collect()
 }
@@ -198,6 +220,28 @@ mod tests {
     // Claude Code 2.1.337 started with `--permission-mode bypassPermissions` in a fresh git dir
     // (tmux `capture-pane -p -J`), whose joined line is wider than the pane
     const TRUST_2_1_337: &str = "\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n Accessing workspace:\n\n /tmp/claude-1000/trustcheck/fresh\n\n Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to\n review what's in this folder first.\n\n Claude Code'll be able to read, edit, and execute files here.\n\n Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel\n";
+
+    // Claude Code 2.1.357 after `/model claude-opus-5-6`, in a phone-width terminal
+    const SWITCH_MODEL: &str = "❯ /model claude-opus-5-6            \n\n────────────────────────────────────\n  Switch model?\n  Your next response will be\n  slower and use more tokens\n\n  This conversation is cached for\n  the current model. Switching to\n  Opus 5.6 means the full history\n  gets re-read.\n\n  ❯ 1. Yes, switch to Opus 5.6\n    2. No, go back\n\n  enter to confirm · esc to cancel\n";
+
+    #[test]
+    fn recognizes_the_cached_switch_prompt_only_while_its_yes_is_highlighted() {
+        assert!(cached_switch_prompt(SWITCH_MODEL));
+        // 2.1.339 capitalises its footer
+        assert!(cached_switch_prompt(&SWITCH_MODEL.replace("enter to confirm · esc", "Enter to confirm · Esc")));
+        // The person moved to "No": theirs to answer
+        let on_no = SWITCH_MODEL.replace("❯ 1. Yes", "  1. Yes").replace("    2. No", "  ❯ 2. No");
+        assert!(!cached_switch_prompt(&on_no));
+        // Answered: the prompt is back under it
+        let answered = "❯ /model claude-opus-5-6\n  ⎿  Set model to Opus 5.6\n❯ \n  ⏵⏵ auto mode on\n";
+        assert!(!cached_switch_prompt(answered));
+        assert!(!cached_switch_prompt(&format!("{SWITCH_MODEL}{answered}")));
+        // A hook's own confirmation, and other prompts
+        let hook = SWITCH_MODEL.replace("This conversation is cached for", "A PreModelSwitch hook asked you to confirm.");
+        assert!(!cached_switch_prompt(&hook));
+        assert!(!cached_switch_prompt(CLAUDE));
+        assert!(!cached_switch_prompt(TRUST));
+    }
 
     #[test]
     fn recognizes_the_folder_trust_prompt_of_a_bypass_permissions_start_and_moves_to_its_yes() {

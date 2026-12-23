@@ -1028,10 +1028,67 @@ impl PtyManager {
         (agents, transcript_mtimes, last_messages)
     }
 
+    /// Types keys into an agent's terminal, one batch at a time per terminal. A `/model` or
+    /// `/effort` sent from the app is the person's choice already, so when Claude Code asks
+    /// to confirm it ("Switch model?") the answer is yes. Left open, that prompt would
+    /// swallow the next message (OFF-220), so it's also answered before typing one.
+    pub fn send_agent_keys(&self, id: &str, keys: &[offdesk_protocol::AgentKey]) -> Result<(), String> {
+        let turn = typing_turn(id);
+        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if is_message(keys) {
+            self.confirm_cached_switch(id, std::time::Duration::ZERO);
+        }
+        self.type_agent_keys(id, keys)?;
+        if is_switch_command(keys) {
+            self.confirm_cached_switch(id, SWITCH_PROMPT_WAIT);
+        }
+        Ok(())
+    }
+
+    /// Says yes to Claude Code's "Switch model?" prompt if it shows within `wait`, and
+    /// returns once it has closed. Best effort: without it the keys go as before.
+    fn confirm_cached_switch(&self, id: &str, wait: std::time::Duration) {
+        const POLL: std::time::Duration = std::time::Duration::from_millis(100);
+        let open = || {
+            self.visible_screen(id)
+                .is_some_and(|screen| crate::terminal_attention::cached_switch_prompt(&screen))
+        };
+        let started = std::time::Instant::now();
+        while !open() {
+            if started.elapsed() >= wait {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+        if let Err(error) = self.type_agent_keys(id, &[offdesk_protocol::AgentKey::Enter]) {
+            tracing::warn!("model switch in {id} not confirmed: {error}");
+            return;
+        }
+        let answered = std::time::Instant::now();
+        while open() && answered.elapsed() < SWITCH_PROMPT_WAIT {
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// What a terminal shows now (no scrollback).
+    fn visible_screen(&self, id: &str) -> Option<String> {
+        #[cfg(any(unix, windows))]
+        if use_native_pty_backend() {
+            return crate::pty_daemon::capture_screen(id);
+        }
+        let target = format!("{}:0.0", tmux_session_name(id));
+        tmux_cmd()
+            .args(["-L", tmux_socket(), "capture-pane", "-p", "-J", "-t", &target])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
     /// Types an answer into an agent's terminal (agent runs, A3): literal text, an
     /// option's number, Enter or Escape, in order. Text is followed by a pause before
     /// Enter, so the agent's UI doesn't take the Enter as part of a paste.
-    pub fn send_agent_keys(&self, id: &str, keys: &[offdesk_protocol::AgentKey]) -> Result<(), String> {
+    fn type_agent_keys(&self, id: &str, keys: &[offdesk_protocol::AgentKey]) -> Result<(), String> {
         use offdesk_protocol::AgentKey;
         if !self.list_terminal_ids().iter().any(|terminal| terminal == id) {
             return Err(format!("no terminal {id}"));
@@ -3712,6 +3769,32 @@ fn bracketed_paste(text: &str) -> Vec<u8> {
     out.extend_from_slice(text.as_bytes());
     out.extend_from_slice(b"\x1b[201~");
     out
+}
+
+/// How long Claude Code may take to show, or close, its "Switch model?" prompt.
+const SWITCH_PROMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The lock that keeps two batches of keys for one terminal from interleaving.
+fn typing_turn(id: &str) -> Arc<Mutex<()>> {
+    static TURNS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut turns = TURNS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Nobody else holds these: their terminals aren't being typed into
+    turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+    turns.entry(id.to_string()).or_default().clone()
+}
+
+/// A message (or slash command) typed and sent, as opposed to a menu answer.
+fn is_message(keys: &[offdesk_protocol::AgentKey]) -> bool {
+    use offdesk_protocol::AgentKey;
+    matches!(keys, [AgentKey::Text(_) | AgentKey::Paste(_), AgentKey::Enter])
+}
+
+/// `/model …` or `/effort …`, which Claude Code may ask to confirm.
+fn is_switch_command(keys: &[offdesk_protocol::AgentKey]) -> bool {
+    use offdesk_protocol::AgentKey;
+    matches!(keys, [AgentKey::Text(text), AgentKey::Enter]
+        if matches!(text.split_whitespace().next(), Some("/model" | "/effort")))
 }
 
 /// How long to let the agent take in what was just typed before an Enter: a long paste
