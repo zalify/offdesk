@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { cn } from "@/lib/cn";
 
 const TABLE_SCROLL_SELECTOR = ".odk-md-table-scroll";
 
@@ -22,7 +23,7 @@ export interface HtmlContentProps
  * stable per string, and when the HTML really changes it puts each table's
  * sideways scroll back where it was.
  */
-export function HtmlContent({ html, ref, ...rest }: HtmlContentProps) {
+export function HtmlContent({ html, ref, className, ...rest }: HtmlContentProps) {
   const markup = React.useMemo(() => ({ __html: html }), [html]);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const tableScroll = React.useRef<number[]>([]);
@@ -62,5 +63,12 @@ export function HtmlContent({ html, ref, ...rest }: HtmlContentProps) {
     });
   }, [html]);
 
-  return <div ref={setRef} {...rest} dangerouslySetInnerHTML={markup} />;
+  return (
+    <div
+      ref={setRef}
+      {...rest}
+      className={cn("odk-selectable", className)}
+      dangerouslySetInnerHTML={markup}
+    />
+  );
 }

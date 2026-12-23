@@ -1855,7 +1855,7 @@ export function PrecisionDocsCanvasWorkspace({
       ) : viewMode === "preview" ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
           <div className="mx-auto max-w-[740px]">
-            <h1 className="mb-3 text-xl font-semibold text-foreground">
+            <h1 className="odk-selectable mb-3 text-xl font-semibold text-foreground">
               {(viewingVersion ? viewingVersion.title : titleDraft) ||
                 (isZh ? "未命名文档" : "Untitled Doc")}
             </h1>

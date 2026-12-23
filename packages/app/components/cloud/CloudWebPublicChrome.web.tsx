@@ -30,7 +30,7 @@ export function CloudWebPublicChrome({
   };
 
   return (
-    <div className="h-dvh w-full overflow-x-hidden overflow-y-auto bg-background text-foreground">
+    <div className="odk-selectable h-dvh w-full overflow-x-hidden overflow-y-auto bg-background text-foreground">
       <div className="flex min-h-full w-full flex-col">
         <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
           <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">

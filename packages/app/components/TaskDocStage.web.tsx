@@ -396,7 +396,7 @@ export function TaskDocStage({
         {/* Markdown spec body */}
         <article
           data-testid="task-doc-spec"
-          className="flex flex-col gap-2.5 rounded-xl border border-border-outline bg-surface px-3.5 py-3 font-sans text-[13px] leading-relaxed text-foreground-secondary"
+          className="odk-selectable flex flex-col gap-2.5 rounded-xl border border-border-outline bg-surface px-3.5 py-3 font-sans text-[13px] leading-relaxed text-foreground-secondary"
         >
           {markdownBlocks.map((block, index) => {
             if (block.type === "h2") {
