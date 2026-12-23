@@ -391,6 +391,7 @@ export function PrecisionLiveBridge({
     adoptDialog,
     setAdoptDialog,
     syncFromRealHub,
+    applyHubWsDelta,
     protectSessionRecord,
     renameThread,
     deleteThread,
@@ -620,13 +621,16 @@ export function PrecisionLiveBridge({
         return;
       }
       if (routed.kind === "state-sync") {
+        if (applyHubWsDelta(rawEvent)) {
+          return;
+        }
         scheduleHubSync(
           routed.domains.includes("transcript"),
           hubSyncScopeForEvent(routed.eventType),
         );
       }
     },
-    [scheduleHubSync, setHubSnapshot],
+    [applyHubWsDelta, scheduleHubSync, setHubSnapshot],
   );
   const hubChat = usePrecisionHubChat({
     taskRefStore,

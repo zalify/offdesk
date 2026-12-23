@@ -1593,4 +1593,81 @@ mod tests {
             .iter()
             .any(|c| c == crate::task_ai_writeback::CAPABILITY));
     }
+
+    #[tokio::test]
+    async fn ws_todo_delta_events_serialize_inline_payloads_for_zero_rtt_patching() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp-td", "u1", "Todos Space", None, None, None, 0)
+                .unwrap();
+        }
+        let mut events = state.manager.subscribe_events();
+
+        // Create -> todo_created carries full serialized TodoInfo inline.
+        let (st, created) = call(
+            &state,
+            "u1",
+            "POST",
+            "/api/todos",
+            Some(json!({
+                "title": "Ship WS delta #perf",
+                "notes": "Patch TanStack Query cache in-place",
+                "priority": 3,
+                "due_date": "2026-12-30",
+                "space_id": "sp-td",
+                "tags": ["wave3"]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let id = created["id"].as_str().unwrap().to_string();
+        let ev_created = serde_json::to_value(&events.recv().await.unwrap().event).unwrap();
+        assert_eq!(ev_created["type"], "todo_created");
+        assert_eq!(ev_created["todo"]["id"], id);
+        assert_eq!(ev_created["todo"]["title"], "Ship WS delta #perf");
+        assert_eq!(ev_created["todo"]["notes"], "Patch TanStack Query cache in-place");
+        assert_eq!(ev_created["todo"]["status"], "open");
+        assert_eq!(ev_created["todo"]["priority"], 3);
+        assert_eq!(ev_created["todo"]["space_id"], "sp-td");
+
+        // Update -> todo_updated carries updated TodoInfo inline.
+        let (st, patched) = call(
+            &state,
+            "u1",
+            "PATCH",
+            &format!("/api/todos/{id}"),
+            Some(json!({ "title": "Ship WS delta v2", "priority": 2 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_updated = serde_json::to_value(&events.recv().await.unwrap().event).unwrap();
+        assert_eq!(ev_updated["type"], "todo_updated");
+        assert_eq!(ev_updated["todo"]["id"], id);
+        assert_eq!(ev_updated["todo"]["title"], "Ship WS delta v2");
+        assert_eq!(ev_updated["todo"]["priority"], 2);
+        assert_eq!(ev_updated["todo"]["updated_at"], patched["updated_at"]);
+
+        // Complete -> todo_updated carries status="done" and completed_at.
+        let (st, completed) = call(&state, "u1", "POST", &format!("/api/todos/{id}/complete"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_done = serde_json::to_value(&events.recv().await.unwrap().event).unwrap();
+        assert_eq!(ev_done["type"], "todo_updated");
+        assert_eq!(ev_done["todo"]["status"], "done");
+        assert_eq!(ev_done["todo"]["completed_at"], completed["completed_at"]);
+
+        // Reopen -> todo_updated carries status="open" and completed_at=null.
+        let (st, _) = call(&state, "u1", "POST", &format!("/api/todos/{id}/reopen"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let ev_reopen = serde_json::to_value(&events.recv().await.unwrap().event).unwrap();
+        assert_eq!(ev_reopen["type"], "todo_updated");
+        assert_eq!(ev_reopen["todo"]["status"], "open");
+        assert!(ev_reopen["todo"]["completed_at"].is_null());
+
+        // Delete -> todo_deleted carries todo_id for 0-RTT removal.
+        let (st, _) = call(&state, "u1", "DELETE", &format!("/api/todos/{id}"), None).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+        let ev_del = serde_json::to_value(&events.recv().await.unwrap().event).unwrap();
+        assert_eq!(ev_del, json!({ "type": "todo_deleted", "todo_id": id }));
+    }
 }
