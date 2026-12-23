@@ -1108,7 +1108,7 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
     if input.is_manager {
         out.push_str(
             "\n## 你的分工\n\
-             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff` 交代，做完用 `offdesk item accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
+             你是这个 Space 的调度，用户只和你说话，你什么都能做。小事、查东西直接自己做；大块的、能并行的、要长时间跑的活，用 `offdesk bot spawn --name … --role …`（改代码加 `--worktree <仓库>`）招一个队友，再用 `offdesk handoff … --chat main` 交代，做完用 `offdesk item accept/reject` 验收。需要用户拍板时直接在对话里给出选项和你的推荐，绝不叫用户处理权限。\n",
         );
     }
     if !input.requested.is_empty() {

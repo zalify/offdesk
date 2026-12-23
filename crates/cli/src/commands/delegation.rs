@@ -1,7 +1,7 @@
 //! Delegation between Bots: handoffs, questions, replies, the inbox, and starting workers.
 //!
 //! Every request sends the caller terminal's id (`terminal_id_from_env`), so the hub knows
-//! which Bot is acting. The hub scopes messages to one Space and decides who may do what.
+//! which Bot is acting. The hub decides who may do what.
 
 use clap::Args;
 use offdesk_protocol::{AgentPermissionMode, RunAgent, SpaceInfo, StartAgentRun};
@@ -35,6 +35,10 @@ pub struct HandoffArgs {
     /// Code work: it can only be handed back for review with a PR or a diff
     #[arg(long)]
     pub code: bool,
+    /// Which of its conversations: `new` opens one for this, `main` is its main one, an id
+    /// (shown when you sent the earlier message) continues that one
+    #[arg(long, default_value = "new", value_name = "new|main|ID")]
+    pub chat: String,
     /// Machine-readable JSON on stdout
     #[arg(long)]
     pub json: bool,
@@ -47,6 +51,10 @@ pub struct QuestionArgs {
     pub bot: String,
     /// The question
     pub text: String,
+    /// Which of its conversations: `new` opens one for this, `main` is its main one, an id
+    /// (shown when you sent the earlier message) continues that one
+    #[arg(long, default_value = "new", value_name = "new|main|ID")]
+    pub chat: String,
     /// Machine-readable JSON on stdout
     #[arg(long)]
     pub json: bool,
@@ -123,6 +131,7 @@ pub fn handoff_payload(args: &HandoffArgs) -> Result<Value, CliError> {
         "text": args.goal,
         "done_means": args.done_means,
         "work_kind": if args.code { "code" } else { "general" },
+        "chat": args.chat,
     });
     if let Some(title) = &args.title {
         payload["title"] = json!(title);
@@ -161,8 +170,17 @@ fn print_sent(raw: &Value, json_out: bool, what: &str) -> Result<(), CliError> {
         .and_then(Value::as_i64)
         .map(|n| format!(" (item #{n})"))
         .unwrap_or_default();
-    super::out_line(&format!("{what} to @{to}{item}: message {id}, {status}"));
+    super::out_line(&format!("{what} to @{to}{item}: message {id}, {}{status}", chat_note(raw)));
     Ok(())
+}
+
+/// Where the message went, with the id to pass as `--chat` next time.
+fn chat_note(raw: &Value) -> String {
+    match raw.get("chat").and_then(Value::as_str) {
+        Some("new") => "new conversation, ".to_string(),
+        Some(id) => format!("conversation {} (continue it with --chat {0}), ", short_id(id)),
+        None => String::new(),
+    }
 }
 
 // --- commands ---------------------------------------------------------------------------
@@ -176,7 +194,7 @@ pub async fn handoff(client: &HubClient, args: HandoffArgs) -> Result<(), CliErr
 
 pub async fn question(client: &HubClient, args: QuestionArgs) -> Result<(), CliError> {
     let terminal = need_terminal("`offdesk question`")?;
-    let payload = json!({ "kind": "question", "to": normalize_handle(&args.bot), "text": args.text });
+    let payload = json!({ "kind": "question", "to": normalize_handle(&args.bot), "text": args.text, "chat": args.chat });
     let raw = send(client, payload, &terminal).await?;
     print_sent(&raw, args.json, "Asked")
 }
@@ -366,7 +384,7 @@ pub async fn spawn(client: &HubClient, args: SpawnArgs) -> Result<(), CliError> 
     let bot: TerminalBot = serde_json::from_value(raw)
         .map_err(|e| CliError::Protocol(format!("unexpected hub response: {e}")))?;
     super::out_line(&format!(
-        "Started {} as {} {} (@{}) in {}. Hand it work with `offdesk handoff @{} \"<goal>\" --done-means \"...\"`.",
+        "Started {} as {} {} (@{}) in {}. Hand it work with `offdesk handoff @{} \"<goal>\" --done-means \"...\" --chat main`.",
         started.run.agent.as_str(),
         if bot.is_manager { "manager Bot" } else { "Bot" },
         bot.name,
@@ -407,9 +425,11 @@ mod tests {
             title: Some("Tax".into()),
             item: Some("#7".into()),
             code: true,
+            chat: "new".into(),
             json: false,
         };
         let payload = handoff_payload(&args).unwrap();
+        assert_eq!(payload["chat"], "new");
         assert_eq!(payload["kind"], "handoff");
         assert_eq!(payload["to"], "@dev");
         assert_eq!(payload["done_means"], "tests pass");

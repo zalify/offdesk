@@ -4232,7 +4232,11 @@ mod tests {
         assert!(parse(&["handoff", "@dev", "Fix tax"]).is_err(), "--done-means is required");
         assert!(matches!(
             parse(&["question", "@dev", "which db?"]).unwrap().command,
-            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?"
+            Commands::Question(ref a) if a.bot == "@dev" && a.text == "which db?" && a.chat == "new"
+        ));
+        assert!(matches!(
+            parse(&["question", "@dev", "and the port?", "--chat", "55b2e072"]).unwrap().command,
+            Commands::Question(ref a) if a.chat == "55b2e072"
         ));
         assert!(matches!(
             parse(&["reply", "ab12cd", "postgres"]).unwrap().command,

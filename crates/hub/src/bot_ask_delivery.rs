@@ -142,6 +142,8 @@ impl MachineManager {
                 let sleep = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id)
                     .ok()
                     .flatten()
+                    // Only the main conversation sleeps; the Bot's others stay as they are
+                    .filter(|b| b.terminal_id == terminal_id)
                     .map(|b| b.sleep_state)
                     .unwrap_or(BotSleepState::Active);
                 (running, sleep)
@@ -292,7 +294,11 @@ impl MachineManager {
             }
         };
         let mut delivered = 0;
-        for msg in due.into_iter().filter(|m| terminal_id.map_or(true, |t| t == m.to_terminal_id)) {
+        // One that waits for a new conversation is `bot_chats`' to open, never typed anywhere
+        for msg in due
+            .into_iter()
+            .filter(|m| !m.needs_new_chat && terminal_id.map_or(true, |t| t == m.to_terminal_id))
+        {
             if self.attempt_bot_message_delivery(&msg).await {
                 delivered += 1;
             }
