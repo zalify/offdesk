@@ -25,6 +25,20 @@ fn db_err(e: impl std::fmt::Display) -> ApiErr {
     err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}"))
 }
 
+async fn db_blocking<T, F>(state: &AppState, f: F) -> Result<T, ApiErr>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ApiErr> + Send + 'static,
+{
+    let pool = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().map_err(db_err)?;
+        f(&conn)
+    })
+    .await
+    .map_err(|e| db_err(format!("blocking task failed: {e}")))?
+}
+
 #[derive(Serialize)]
 struct DocResponse {
     session_id: String,
@@ -108,10 +122,13 @@ async fn get_profile(
     auth_user: AuthUser,
     Path(session_id): Path<String>,
 ) -> Result<Json<BotProfile>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let profile = bot_items::get_bot_profile(&conn, &auth_user.user_id, &session_id)
-        .map_err(db_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
+    let user_id = auth_user.user_id;
+    let profile = db_blocking(&state, move |conn| {
+        bot_items::get_bot_profile(conn, &user_id, &session_id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))
+    })
+    .await?;
     Ok(Json(profile))
 }
 
@@ -121,33 +138,37 @@ async fn patch_profile(
     Path(session_id): Path<String>,
     Json(req): Json<PatchProfileRequest>,
 ) -> Result<Json<BotProfile>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let handle_patch = req
-        .handle
-        .as_ref()
-        .map(|opt| opt.as_deref());
-    let space_patch = req
-        .space_id
-        .as_ref()
-        .map(|opt| opt.as_deref());
+    let user_id = auth_user.user_id.clone();
+    let (profile, updated_info) = db_blocking(&state, move |conn| {
+        let handle_patch = req.handle.as_ref().map(|opt| opt.as_deref());
+        let space_patch = req.space_id.as_ref().map(|opt| opt.as_deref());
 
-    let profile = bot_items::update_bot_profile(
-        &conn,
-        &auth_user.user_id,
-        &session_id,
-        BotProfilePatch {
-            handle: handle_patch,
-            space_id: space_patch,
-            persistent: req.persistent,
-        },
-    )
-    .map_err(db_err)?
-    .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
+        let profile = bot_items::update_bot_profile(
+            conn,
+            &user_id,
+            &session_id,
+            BotProfilePatch {
+                handle: handle_patch,
+                space_id: space_patch,
+                persistent: req.persistent,
+            },
+        )
+        .map_err(db_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
 
-    if let Ok(Some(row)) = agent_sessions::find_session(&conn, &session_id) {
+        let updated_info = agent_sessions::find_session(conn, &session_id)
+            .ok()
+            .flatten()
+            .map(|row| row_to_info(&row));
+
+        Ok((profile, updated_info))
+    })
+    .await?;
+
+    if let Some(info) = updated_info {
         state
             .manager
-            .publish_agent_session_updated(&auth_user.user_id, row_to_info(&row));
+            .publish_agent_session_updated(&auth_user.user_id, info);
     }
 
     Ok(Json(profile))
@@ -158,14 +179,18 @@ async fn get_soul(
     auth_user: AuthUser,
     Path(session_id): Path<String>,
 ) -> Result<Json<DocResponse>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let content = bot_items::get_bot_soul(&conn, &auth_user.user_id, &session_id)
-        .map_err(db_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
-    Ok(Json(DocResponse {
-        session_id,
-        content,
-    }))
+    let user_id = auth_user.user_id;
+    let resp = db_blocking(&state, move |conn| {
+        let content = bot_items::get_bot_soul(conn, &user_id, &session_id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
+        Ok(DocResponse {
+            session_id,
+            content,
+        })
+    })
+    .await?;
+    Ok(Json(resp))
 }
 
 async fn put_soul(
@@ -174,16 +199,20 @@ async fn put_soul(
     Path(session_id): Path<String>,
     Json(req): Json<PutSoulRequest>,
 ) -> Result<Json<DocResponse>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let updated = bot_items::set_bot_soul(&conn, &auth_user.user_id, &session_id, &req.content)
-        .map_err(db_err)?;
-    if !updated {
-        return Err(err_resp(StatusCode::NOT_FOUND, "Bot session not found"));
-    }
-    Ok(Json(DocResponse {
-        session_id,
-        content: req.content,
-    }))
+    let user_id = auth_user.user_id;
+    let resp = db_blocking(&state, move |conn| {
+        let updated = bot_items::set_bot_soul(conn, &user_id, &session_id, &req.content)
+            .map_err(db_err)?;
+        if !updated {
+            return Err(err_resp(StatusCode::NOT_FOUND, "Bot session not found"));
+        }
+        Ok(DocResponse {
+            session_id,
+            content: req.content,
+        })
+    })
+    .await?;
+    Ok(Json(resp))
 }
 
 async fn get_memory(
@@ -191,14 +220,18 @@ async fn get_memory(
     auth_user: AuthUser,
     Path(session_id): Path<String>,
 ) -> Result<Json<DocResponse>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let content = bot_items::get_bot_memory(&conn, &auth_user.user_id, &session_id)
-        .map_err(db_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
-    Ok(Json(DocResponse {
-        session_id,
-        content,
-    }))
+    let user_id = auth_user.user_id;
+    let resp = db_blocking(&state, move |conn| {
+        let content = bot_items::get_bot_memory(conn, &user_id, &session_id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
+        Ok(DocResponse {
+            session_id,
+            content,
+        })
+    })
+    .await?;
+    Ok(Json(resp))
 }
 
 async fn put_memory(
@@ -207,31 +240,35 @@ async fn put_memory(
     Path(session_id): Path<String>,
     Json(req): Json<PutMemoryRequest>,
 ) -> Result<Json<DocResponse>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let final_content = if req.append {
-        let existing = bot_items::get_bot_memory(&conn, &auth_user.user_id, &session_id)
-            .map_err(db_err)?
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
-        if existing.trim().is_empty() {
-            req.content
-        } else if existing.ends_with('\n') {
-            format!("{existing}{}", req.content)
+    let user_id = auth_user.user_id;
+    let resp = db_blocking(&state, move |conn| {
+        let final_content = if req.append {
+            let existing = bot_items::get_bot_memory(conn, &user_id, &session_id)
+                .map_err(db_err)?
+                .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
+            if existing.trim().is_empty() {
+                req.content
+            } else if existing.ends_with('\n') {
+                format!("{existing}{}", req.content)
+            } else {
+                format!("{existing}\n{}", req.content)
+            }
         } else {
-            format!("{existing}\n{}", req.content)
+            req.content
+        };
+        let updated =
+            bot_items::set_bot_memory(conn, &user_id, &session_id, &final_content)
+                .map_err(db_err)?;
+        if !updated {
+            return Err(err_resp(StatusCode::NOT_FOUND, "Bot session not found"));
         }
-    } else {
-        req.content
-    };
-    let updated =
-        bot_items::set_bot_memory(&conn, &auth_user.user_id, &session_id, &final_content)
-            .map_err(db_err)?;
-    if !updated {
-        return Err(err_resp(StatusCode::NOT_FOUND, "Bot session not found"));
-    }
-    Ok(Json(DocResponse {
-        session_id,
-        content: final_content,
-    }))
+        Ok(DocResponse {
+            session_id,
+            content: final_content,
+        })
+    })
+    .await?;
+    Ok(Json(resp))
 }
 
 async fn list_bot_items(
@@ -240,29 +277,30 @@ async fn list_bot_items(
     Path(session_id): Path<String>,
     Query(q): Query<ListBotItemsQuery>,
 ) -> Result<Json<Vec<BotItemRow>>, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    // Verify caller owns the bot session
-    let exists = bot_items::get_bot_profile(&conn, &auth_user.user_id, &session_id)
-        .map_err(db_err)?
-        .is_some();
-    if !exists {
-        return Err(err_resp(StatusCode::NOT_FOUND, "Bot session not found"));
-    }
-    if let Some(ref st) = q.status {
-        if !st.trim().is_empty() && !is_valid_item_status(st.trim()) {
-            return Err(err_resp(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid status '{st}'. Expected one of: {}", VALID_ITEM_STATUSES.join(", ")),
-            ));
+    let user_id = auth_user.user_id;
+    let items = db_blocking(&state, move |conn| {
+        // Verify caller owns the bot session
+        let exists = bot_items::get_bot_profile(conn, &user_id, &session_id)
+            .map_err(db_err)?
+            .is_some();
+        if !exists {
+            return Err(err_resp(StatusCode::NOT_FOUND, "Bot session not found"));
         }
-    }
-    let items = bot_items::list_items_for_bot(
-        &conn,
-        &auth_user.user_id,
-        &session_id,
-        q.status.as_deref(),
-    )
-    .map_err(db_err)?;
+        if let Some(ref st) = q.status {
+            if !st.trim().is_empty() && !is_valid_item_status(st.trim()) {
+                return Err(err_resp(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "Invalid status '{st}'. Expected one of: {}",
+                        VALID_ITEM_STATUSES.join(", ")
+                    ),
+                ));
+            }
+        }
+        bot_items::list_items_for_bot(conn, &user_id, &session_id, q.status.as_deref())
+            .map_err(db_err)
+    })
+    .await?;
     Ok(Json(items))
 }
 
@@ -275,36 +313,47 @@ async fn create_bot_item(
     if req.title.trim().is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "title must not be empty"));
     }
-    let status = req.status.as_deref().map(str::trim).unwrap_or("open");
-    if !is_valid_item_status(status) {
+    let status = req
+        .status
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("open")
+        .to_string();
+    if !is_valid_item_status(&status) {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
-            format!("Invalid status '{status}'. Expected one of: {}", VALID_ITEM_STATUSES.join(", ")),
+            format!(
+                "Invalid status '{status}'. Expected one of: {}",
+                VALID_ITEM_STATUSES.join(", ")
+            ),
         ));
     }
 
-    let conn = state.db.get().map_err(db_err)?;
-    let profile = bot_items::get_bot_profile(&conn, &auth_user.user_id, &session_id)
-        .map_err(db_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
+    let user_id = auth_user.user_id;
+    let item = db_blocking(&state, move |conn| {
+        let profile = bot_items::get_bot_profile(conn, &user_id, &session_id)
+            .map_err(db_err)?
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot session not found"))?;
 
-    let space_id = req.space_id.as_deref().or(profile.space_id.as_deref());
-    let item = bot_items::create_item(
-        &conn,
-        NewBotItem {
-            user_id: &auth_user.user_id,
-            space_id,
-            bot_session_id: &session_id,
-            kind: req.kind.as_deref().unwrap_or("task"),
-            title: &req.title,
-            body: &req.body,
-            status,
-            metadata_json: req.metadata_json.as_deref().unwrap_or("{}"),
-            draft_id: req.draft_id.as_deref(),
-            todo_id: req.todo_id.as_deref(),
-        },
-    )
-    .map_err(db_err)?;
+        let space_id = req.space_id.as_deref().or(profile.space_id.as_deref());
+        bot_items::create_item(
+            conn,
+            NewBotItem {
+                user_id: &user_id,
+                space_id,
+                bot_session_id: &session_id,
+                kind: req.kind.as_deref().unwrap_or("task"),
+                title: &req.title,
+                body: &req.body,
+                status: &status,
+                metadata_json: req.metadata_json.as_deref().unwrap_or("{}"),
+                draft_id: req.draft_id.as_deref(),
+                todo_id: req.todo_id.as_deref(),
+            },
+        )
+        .map_err(db_err)
+    })
+    .await?;
 
     Ok((StatusCode::CREATED, Json(item)))
 }
@@ -318,18 +367,19 @@ async fn list_all_bot_items(
         if !st.trim().is_empty() && !is_valid_item_status(st.trim()) {
             return Err(err_resp(
                 StatusCode::BAD_REQUEST,
-                format!("Invalid status '{st}'. Expected one of: {}", VALID_ITEM_STATUSES.join(", ")),
+                format!(
+                    "Invalid status '{st}'. Expected one of: {}",
+                    VALID_ITEM_STATUSES.join(", ")
+                ),
             ));
         }
     }
-    let conn = state.db.get().map_err(db_err)?;
-    let items = bot_items::list_items_for_user(
-        &conn,
-        &auth_user.user_id,
-        q.status.as_deref(),
-        q.space_id.as_deref(),
-    )
-    .map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let items = db_blocking(&state, move |conn| {
+        bot_items::list_items_for_user(conn, &user_id, q.status.as_deref(), q.space_id.as_deref())
+            .map_err(db_err)
+    })
+    .await?;
     Ok(Json(items))
 }
 
@@ -343,28 +393,34 @@ async fn patch_bot_item(
         if !is_valid_item_status(st.trim()) {
             return Err(err_resp(
                 StatusCode::BAD_REQUEST,
-                format!("Invalid status '{st}'. Expected one of: {}", VALID_ITEM_STATUSES.join(", ")),
+                format!(
+                    "Invalid status '{st}'. Expected one of: {}",
+                    VALID_ITEM_STATUSES.join(", ")
+                ),
             ));
         }
     }
-    let conn = state.db.get().map_err(db_err)?;
-    let updated = bot_items::update_item(
-        &conn,
-        &auth_user.user_id,
-        &item_id,
-        BotItemPatch {
-            title: req.title.as_deref(),
-            body: req.body.as_deref(),
-            status: req.status.as_deref(),
-            kind: req.kind.as_deref(),
-            space_id: req.space_id.as_ref().map(|o| o.as_deref()),
-            metadata_json: req.metadata_json.as_deref(),
-            draft_id: req.draft_id.as_ref().map(|o| o.as_deref()),
-            todo_id: req.todo_id.as_ref().map(|o| o.as_deref()),
-        },
-    )
-    .map_err(db_err)?
-    .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot item not found"))?;
+    let user_id = auth_user.user_id;
+    let updated = db_blocking(&state, move |conn| {
+        bot_items::update_item(
+            conn,
+            &user_id,
+            &item_id,
+            BotItemPatch {
+                title: req.title.as_deref(),
+                body: req.body.as_deref(),
+                status: req.status.as_deref(),
+                kind: req.kind.as_deref(),
+                space_id: req.space_id.as_ref().map(|o| o.as_deref()),
+                metadata_json: req.metadata_json.as_deref(),
+                draft_id: req.draft_id.as_ref().map(|o| o.as_deref()),
+                todo_id: req.todo_id.as_ref().map(|o| o.as_deref()),
+            },
+        )
+        .map_err(db_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Bot item not found"))
+    })
+    .await?;
     Ok(Json(updated))
 }
 
@@ -373,8 +429,11 @@ async fn delete_bot_item(
     auth_user: AuthUser,
     Path(item_id): Path<String>,
 ) -> Result<StatusCode, ApiErr> {
-    let conn = state.db.get().map_err(db_err)?;
-    let deleted = bot_items::delete_item(&conn, &auth_user.user_id, &item_id).map_err(db_err)?;
+    let user_id = auth_user.user_id;
+    let deleted = db_blocking(&state, move |conn| {
+        bot_items::delete_item(conn, &user_id, &item_id).map_err(db_err)
+    })
+    .await?;
     if !deleted {
         return Err(err_resp(StatusCode::NOT_FOUND, "Bot item not found"));
     }
