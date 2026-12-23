@@ -11,6 +11,7 @@ import React, {
 } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
+  canHoverSwitch,
   createHoverDwellController,
   isFineMousePointer,
   useSidebarHoverPreferences,
@@ -417,7 +418,7 @@ export function PrecisionSidebar({
   const spaceWheelAtRef = useRef<number>(0);
   const spaceHoverDwellRef = useRef<HoverDwellController | null>(null);
   if (!spaceHoverDwellRef.current) {
-    spaceHoverDwellRef.current = createHoverDwellController({ delayMs: 90 });
+    spaceHoverDwellRef.current = createHoverDwellController();
   }
 
   const clearSpaceMenuTimers = useCallback(() => {
@@ -443,7 +444,7 @@ export function PrecisionSidebar({
   }, [clearSpaceMenuTimers]);
 
   const handleSpaceTriggerPointerEnter = useCallback(() => {
-    if (!isFineMousePointer()) return;
+    if (!canHoverSwitch()) return;
     if (spaceCloseTimerRef.current !== null) {
       window.clearTimeout(spaceCloseTimerRef.current);
       spaceCloseTimerRef.current = null;
@@ -457,7 +458,7 @@ export function PrecisionSidebar({
   }, [switcherOpen]);
 
   const handleSpacePopoverPointerEnter = useCallback(() => {
-    if (!isFineMousePointer()) return;
+    if (!canHoverSwitch()) return;
     if (spaceCloseTimerRef.current !== null) {
       window.clearTimeout(spaceCloseTimerRef.current);
       spaceCloseTimerRef.current = null;
@@ -465,7 +466,7 @@ export function PrecisionSidebar({
   }, []);
 
   const handleSpaceAreaPointerLeave = useCallback(() => {
-    if (!isFineMousePointer()) return;
+    if (!canHoverSwitch()) return;
     if (spaceOpenTimerRef.current !== null) {
       window.clearTimeout(spaceOpenTimerRef.current);
       spaceOpenTimerRef.current = null;
@@ -482,7 +483,7 @@ export function PrecisionSidebar({
 
   const scheduleHoverSelectSpace = useCallback(
     (spaceId: string) => {
-      if (!onSelectSpace || !isFineMousePointer()) return;
+      if (!onSelectSpace) return;
       if (spaceId === activeSpaceId) {
         cancelSpaceHoverSwitch();
         return;

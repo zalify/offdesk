@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { hubPrefsStorage } from "./hubPrefs";
 import {
+  canHoverSwitch,
   createHoverDwellController,
   HOVER_SWITCH_DELAY_MS,
   readSidebarHoverPreferences,
@@ -18,9 +20,9 @@ function createMemoryStorage() {
 }
 
 describe("sidebarHoverPreferences", () => {
-  it("defaults hoverSwitch to true and persists toggled values", () => {
+  it("is off until the user turns it on, and persists toggled values", () => {
     const storage = createMemoryStorage();
-    expect(readSidebarHoverPreferences(storage)).toEqual({ hoverSwitch: true });
+    expect(readSidebarHoverPreferences(storage)).toEqual({ hoverSwitch: false });
 
     expect(
       writeSidebarHoverPreferences({ hoverSwitch: false }, storage),
@@ -37,6 +39,35 @@ describe("sidebarHoverPreferences", () => {
 });
 
 describe("createHoverDwellController", () => {
+  it("follows the setting by default, also when it's turned off during the dwell", () => {
+    vi.useFakeTimers();
+    try {
+      const fired = vi.fn();
+      const ctrl = createHoverDwellController();
+      const hover = () => {
+        ctrl.schedule(fired);
+        vi.advanceTimersByTime(HOVER_SWITCH_DELAY_MS);
+      };
+
+      expect(canHoverSwitch()).toBe(false);
+      hover();
+      expect(fired).not.toHaveBeenCalled();
+
+      hubPrefsStorage.setItem(SIDEBAR_HOVER_SWITCH_KEY, "1");
+      expect(canHoverSwitch()).toBe(true);
+      hover();
+      expect(fired).toHaveBeenCalledTimes(1);
+
+      ctrl.schedule(fired);
+      hubPrefsStorage.setItem(SIDEBAR_HOVER_SWITCH_KEY, "0");
+      vi.advanceTimersByTime(HOVER_SWITCH_DELAY_MS);
+      expect(fired).toHaveBeenCalledTimes(1);
+    } finally {
+      hubPrefsStorage.removeItem(SIDEBAR_HOVER_SWITCH_KEY);
+      vi.useRealTimers();
+    }
+  });
+
   it("fires after the dwell delay and cancels if mouse leaves early", () => {
     vi.useFakeTimers();
     try {
