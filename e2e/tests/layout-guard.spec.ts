@@ -1354,26 +1354,44 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       expect(box.y + box.height).toBeLessThanOrEqual(height);
       expect(composerBox.y + composerBox.height).toBeLessThanOrEqual(height);
       const x = box.x + box.width / 2;
-      const y = box.y + box.height / 2;
+      const last = page.locator('[data-testid="precision-chat-artifact-doc-40"]:visible');
+      const scroll = () =>
+        body.evaluate((el) => ({ top: el.scrollTop, max: el.scrollHeight - el.clientHeight }));
+      expect((await scroll()).max).toBeGreaterThan(500);
       if (touch) {
+        // A finger swiping up, as separate touch events
         const cdp = await context.newCDPSession(page);
-        for (let i = 0; i < 12; i += 1) {
-          await cdp.send("Input.synthesizeScrollGesture", {
-            x,
-            y,
-            yDistance: -box.height * 0.8,
-            gestureSourceType: "touch",
-            speed: 4000,
-          });
+        const from = box.y + box.height * 0.85;
+        const to = box.y + box.height * 0.15;
+        const swipe = async () => {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: from }] });
+          for (let step = 1; step <= 10; step += 1) {
+            await cdp.send("Input.dispatchTouchEvent", {
+              type: "touchMove",
+              touchPoints: [{ x, y: from + ((to - from) * step) / 10 }],
+            });
+          }
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await page.waitForTimeout(100);
+        };
+        await swipe();
+        await expect.poll(async () => (await scroll()).top, { message: "one swipe scrolls the list" }).toBeGreaterThan(100);
+        for (let i = 0; i < 30; i += 1) {
+          const at = await scroll();
+          if (at.top >= at.max - 1) break;
+          await swipe();
         }
       } else {
-        await page.mouse.move(x, y);
+        await page.mouse.move(x, box.y + box.height / 2);
         await page.mouse.wheel(0, 10_000);
       }
-      await page.waitForTimeout(300);
-      await expect(page.locator('[data-testid="precision-chat-artifact-doc-40"]:visible')).toBeInViewport({
-        ratio: 0.9,
-      });
+      await expect
+        .poll(async () => {
+          const at = await scroll();
+          return at.max - at.top;
+        }, { message: "distance left to the end of the list" })
+        .toBeLessThan(2);
+      await expect(last).toBeInViewport({ ratio: 0.9 });
       const findings = await auditLayout(page, `${name}/artifact-list`);
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `artifact-list-${name}.png`) });
