@@ -17,6 +17,8 @@ import {
   refFromQuery,
 } from "@/lib/paletteSearch";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/cn";
+import { taskStatusLabel } from "@/lib/taskStatus";
 import { openFeedback } from "@/lib/feedbackOpen";
 import { useAgentAvatarStore } from "@/lib/agentAvatarPrefs";
 import { formatCompactAgentHandle } from "@/lib/agentHandle";
@@ -28,6 +30,7 @@ import {
 } from "./PrecisionAgentIcon.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import {
+  Badge,
   Command,
   CommandCollection,
   CommandDialog,
@@ -70,6 +73,8 @@ interface PaletteItem {
   searchText: string;
   subtitle?: string;
   badge?: string;
+  /** A canceled task: struck through, after the others. */
+  canceled?: boolean;
   icon: "plus" | "chat" | "tasks" | "task" | "docs" | "files" | "settings" | "feedback" | "agent" | "thread";
   initial?: string;
   agent?: PrecisionAgentMember;
@@ -237,11 +242,15 @@ export function PrecisionCommandPalette({
             searchText: head,
             badge: task.ref,
             icon: "task",
+            canceled: task.status === "canceled",
             onSelect: () => openRef(task.ref),
           },
         });
       }
-      ranked.sort((a, b) => a.rank - b.rank);
+      // An exact ref stays first even when that task was canceled
+      const order = (r: { rank: number; item: PaletteItem }) =>
+        r.item.canceled && r.rank > 0 ? r.rank + 2 : r.rank;
+      ranked.sort((a, b) => order(a) - order(b));
       taskItems.push(...ranked.slice(0, 20).map((r) => r.item));
     }
     // A ref nothing synced has (archived, or a list not loaded yet): look it up in Cloud
@@ -378,9 +387,19 @@ export function PrecisionCommandPalette({
                           className="gap-2.5"
                         >
                           {renderIcon(item)}
-                          <span className="min-w-0 flex-1 truncate">
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 truncate",
+                              item.canceled && "text-muted-foreground line-through",
+                            )}
+                          >
                             {item.label}
                           </span>
+                          {item.canceled ? (
+                            <Badge variant="secondary" size="sm">
+                              {taskStatusLabel("canceled", isZh)}
+                            </Badge>
+                          ) : null}
                           {item.badge ? (
                             <CommandShortcut className="font-mono tracking-normal">
                               {item.badge}

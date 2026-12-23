@@ -18,6 +18,7 @@ import { replaceEqualDeep } from '@tanstack/react-query'
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from './queryClient'
 import type { StorageAdapter } from './localTaskRefs'
 import { refreshCloudAccessToken } from './cloudOAuth'
+import { isTaskEnded, type TaskCancelScope } from './taskStatus'
 import {
   mapCloudTaskToUnifiedTask,
   type CloudTaskRecord,
@@ -91,6 +92,8 @@ export interface CloudUpdateTaskInput {
   dueHasTime?: boolean
   reminderMinutes?: number | null
   recurrence?: string | null
+  /** With status `canceled` on a repeating task: `this` skips one, `series` (default) ends it. */
+  cancelScope?: TaskCancelScope
   /** Target team id to move this task into, or `null` to move to personal list. */
   moveTo?: string | null
 }
@@ -1049,6 +1052,7 @@ export class CloudClient {
       ...(patch.title !== undefined ? { name: patch.title } : {}),
       ...(patch.description !== undefined ? { description: patch.description } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.cancelScope !== undefined ? { cancelScope: patch.cancelScope } : {}),
       ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
       ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
       ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
@@ -1765,7 +1769,7 @@ export function createCloudWorkspaceController(
         lists.map((list) => {
           const openCount = currentTasks.filter(
             (t) =>
-              t.status !== 'done' &&
+              !isTaskEnded(t.status) &&
               (list.kind === 'personal'
                 ? !t.teamId || t.listKey === list.key
                 : t.teamId === list.id || t.listKey === list.key),
@@ -2007,7 +2011,7 @@ export function createCloudWorkspaceController(
       if (!matches) return list
       return {
         ...list,
-        openCount: normalized.filter((t) => t.status !== 'done').length,
+        openCount: normalized.filter((t) => !isTaskEnded(t.status)).length,
       }
     })
     setSnapshot({
@@ -2167,6 +2171,10 @@ export function createCloudWorkspaceController(
         ),
         lastSyncedAt: Date.now(),
       })
+      // Canceling or reopening a repeating task can add or remove its next one
+      if (existing?.recurrence && (patch.status === 'canceled' || existing.status === 'canceled')) {
+        void refresh({ silent: true })
+      }
       return updated
     } catch (err) {
       if (existing) {

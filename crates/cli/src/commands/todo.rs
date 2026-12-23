@@ -40,6 +40,8 @@ pub struct TodoInfo {
     pub source_terminal_id: Option<String>,
     #[serde(default)]
     pub completed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canceled_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -194,6 +196,7 @@ pub enum TodoView {
     Upcoming,
     Open,
     Done,
+    Canceled,
     All,
 }
 
@@ -205,6 +208,7 @@ impl TodoView {
             TodoView::Upcoming => "upcoming",
             TodoView::Open => "open",
             TodoView::Done => "done",
+            TodoView::Canceled => "canceled",
             TodoView::All => "all",
         }
     }
@@ -508,17 +512,20 @@ fn relative_time(ms: i64, now_ms: i64) -> String {
 }
 
 /// Format one scannable todo line:
-/// `[ ] a1b2c3d4  [P1] Title  [Today]  #tag`
+/// `[ ] a1b2c3d4  [P1] Title  [Today]  #tag` (`[x]` done, `[-]` canceled)
 pub fn format_todo_row(todo: &TodoInfo, today: &str, tomorrow: &str) -> String {
-    let done = todo.status == "done";
-    let check = if done { "[x]" } else { "[ ]" };
+    let (check, ended) = match todo.status.as_str() {
+        "done" => ("[x]", true),
+        "canceled" => ("[-]", true),
+        _ => ("[ ]", false),
+    };
     let mut parts = vec![format!("{check} {}", short_id(&todo.id))];
     if let Some(p) = priority_label(todo.priority) {
         parts.push(format!("[{p}]"));
     }
     parts.push(todo.title.clone());
     if let Some(due) = todo.due_date.as_deref() {
-        parts.push(format_due_badge(due, done, today, tomorrow));
+        parts.push(format_due_badge(due, ended, today, tomorrow));
     }
     if !todo.tags.is_empty() {
         parts.push(format_tags(&todo.tags));
@@ -570,6 +577,9 @@ pub fn format_todo_detail(
     lines.push(format!("updated: {}", relative_time(todo.updated_at, now_ms)));
     if let Some(done_at) = todo.completed_at {
         lines.push(format!("completed: {}", relative_time(done_at, now_ms)));
+    }
+    if let Some(canceled_at) = todo.canceled_at {
+        lines.push(format!("canceled: {}", relative_time(canceled_at, now_ms)));
     }
     if !todo.notes.trim().is_empty() {
         lines.push("---".to_string());
@@ -856,6 +866,35 @@ pub async fn set_done(
     Ok(())
 }
 
+/// A hub from before todos could be canceled answers "invalid status 'canceled' (expected …)".
+fn explain_cancel_error(error: CliError) -> CliError {
+    match error {
+        CliError::Protocol(message) if message.contains("invalid status 'canceled'") => {
+            CliError::Protocol("this hub can't cancel todos yet — update the hub".to_string())
+        }
+        other => other,
+    }
+}
+
+pub async fn cancel(client: &HubClient, ids: &[String], json: bool) -> Result<(), CliError> {
+    let targets = resolve_many_todos(client, ids).await?;
+    let mut updated = Vec::with_capacity(targets.len());
+    for t in targets {
+        let patch = PatchTodoPayload {
+            status: Some("canceled"),
+            ..Default::default()
+        };
+        updated.push(client.patch_todo(&t.id, &patch).await.map_err(explain_cancel_error)?);
+    }
+    if json {
+        return emit_batch_json(&updated);
+    }
+    for t in &updated {
+        out_line(&format!("canceled {} \"{}\"", short_id(&t.id), t.title));
+    }
+    Ok(())
+}
+
 pub async fn edit(
     client: &HubClient,
     id_or_prefix: &str,
@@ -1123,6 +1162,7 @@ mod tests {
             draft_id: Some("d9999999-aaaa".into()),
             source_terminal_id: Some("t1111111".into()),
             completed_at: None,
+            canceled_at: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
         }
@@ -1208,6 +1248,16 @@ mod tests {
     }
 
     #[test]
+    fn an_older_hub_that_cannot_cancel_says_to_update_it() {
+        let old = CliError::Protocol(
+            "hub returned 400 Bad Request: invalid status 'canceled' (expected open, not-started, in-progress, in-review, or done)".into(),
+        );
+        assert_eq!(explain_cancel_error(old).to_string(), "this hub can't cancel todos yet — update the hub");
+        let other = CliError::Protocol("todo not found".into());
+        assert_eq!(explain_cancel_error(other).to_string(), "todo not found");
+    }
+
+    #[test]
     fn row_detail_counts_and_editor_formatting() {
         let mut t = sample_todo();
         let row = format_todo_row(&t, "2026-12-01", "2026-12-02");
@@ -1220,6 +1270,13 @@ mod tests {
         let done_row = format_todo_row(&t, "2026-12-01", "2026-12-02");
         assert!(done_row.starts_with("[x] a1b2c3d4"));
         assert!(done_row.contains("[2026-11-29]"));
+
+        t.status = "canceled".into();
+        let canceled_row = format_todo_row(&t, "2026-12-01", "2026-12-02");
+        assert!(canceled_row.starts_with("[-] a1b2c3d4"));
+        assert!(canceled_row.contains("[2026-11-29]"));
+        t.canceled_at = Some(1_700_000_000_000);
+        assert!(format_todo_detail(&t, None, 1_700_000_060_000).contains("canceled: 1m ago"));
 
         let counts = TodoCounts {
             inbox: 3,

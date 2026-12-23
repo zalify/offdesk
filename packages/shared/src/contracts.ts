@@ -105,7 +105,7 @@ export interface DraftStats {
   daily: DraftStatsDaily[]
 }
 
-export type TodoStatus = 'open' | 'not-started' | 'in-progress' | 'in-review' | 'done'
+export type TodoStatus = 'open' | 'not-started' | 'in-progress' | 'in-review' | 'done' | 'canceled'
 export type TodoPriority = 0 | 1 | 2 | 3
 
 export interface TodoAttachmentInfo {
@@ -138,7 +138,9 @@ export interface TodoInfo {
   draft_id: string | null
   source_terminal_id: string | null
   attachments?: TodoAttachmentInfo[]
+  /** When it was done; a canceled todo has `canceled_at` instead. */
   completed_at: number | null
+  canceled_at?: number | null
   archived_at?: number | null
   cloud_id?: string | null
   cloud_ref?: string | null

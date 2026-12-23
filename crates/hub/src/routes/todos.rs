@@ -155,9 +155,10 @@ fn parse_view(raw: Option<&str>) -> Result<TodoView, ApiErr> {
         "upcoming" => Ok(TodoView::Upcoming),
         "open" => Ok(TodoView::Open),
         "done" => Ok(TodoView::Done),
+        "canceled" => Ok(TodoView::Canceled),
         "all" => Ok(TodoView::All),
         other => Err(bad_req(format!(
-            "invalid view '{other}' (expected inbox, today, upcoming, open, done, or all)"
+            "invalid view '{other}' (expected inbox, today, upcoming, open, done, canceled, or all)"
         ))),
     }
 }

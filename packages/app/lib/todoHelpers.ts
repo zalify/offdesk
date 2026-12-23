@@ -4,6 +4,7 @@
 
 import type { TodoCounts, TodoInfo, TodoPriority } from "@offdesk/shared";
 import { isHexColorToken, localDateKey, matchesTag, normalizeTag } from "./draftTags";
+import { isTaskEnded } from "./taskStatus";
 
 export type TodoSmartView = "inbox" | "today" | "upcoming" | "open" | "done";
 
@@ -213,10 +214,10 @@ export function sortTodos(
     });
   }
   return copy.sort((a, b) => {
-    const statusDiff = (a.status === "done" ? 1 : 0) - (b.status === "done" ? 1 : 0);
+    const statusDiff = (isTaskEnded(a.status) ? 1 : 0) - (isTaskEnded(b.status) ? 1 : 0);
     if (statusDiff !== 0) return statusDiff;
-    const aOpen = a.status !== "done" && !a.archived_at;
-    const bOpen = b.status !== "done" && !b.archived_at;
+    const aOpen = !isTaskEnded(a.status) && !a.archived_at;
+    const bOpen = !isTaskEnded(b.status) && !b.archived_at;
     const aOverdue = aOpen && a.due_date !== null && a.due_date < today ? 0 : 1;
     const bOverdue = bOpen && b.due_date !== null && b.due_date < today ? 0 : 1;
     if (aOverdue !== bOverdue) return aOverdue - bOverdue;
@@ -229,7 +230,7 @@ export function sortTodos(
 }
 
 export function matchesTodoView(todo: TodoInfo, view: TodoSmartView, today: string): boolean {
-  const isOpen = todo.status !== "done" && !todo.archived_at;
+  const isOpen = !isTaskEnded(todo.status) && !todo.archived_at;
   switch (view) {
     case "inbox":
       return isOpen && todo.due_date === null;
@@ -286,7 +287,7 @@ export function computeLocalTodoCounts(todos: TodoInfo[], today: string): TodoCo
   let doneToday = 0;
 
   for (const t of todos) {
-    if (t.status !== "done" && !t.archived_at) {
+    if (!isTaskEnded(t.status) && !t.archived_at) {
       open += 1;
       if (t.due_date === null) {
         inbox += 1;

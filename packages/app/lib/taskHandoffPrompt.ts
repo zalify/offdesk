@@ -27,9 +27,11 @@ export interface AssignTaskToBotOptions {
 /**
  * Whether handing a task to an Agent puts it in progress, the way its own side does once
  * the run starts: Cloud from any other status (`startWork`), the Hub only a local task
- * that isn't started yet (`todo_runs::on_started`). The app shows it without waiting.
+ * that isn't started yet (`todo_runs::on_started`). A canceled one is reopened first. The
+ * app shows it without waiting.
  */
 export function handoffStartsTask(status: CloudTaskStatus, cloud: boolean): boolean {
+  if (status === "canceled") return false;
   return cloud ? status !== "in-progress" : status === "not-started";
 }
 

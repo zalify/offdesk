@@ -428,6 +428,34 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
     expect(loadCloudConfig(storage)).toBeNull()
   })
 
+  it('cancels one of a repeating task, and shows the next one Cloud created', async () => {
+    const task = { id: 't-1', ref: 'ACM-1', kind: 'task', name: 'Weekly report', status: 'not-started', recurrence: 'FREQ=WEEKLY', team: { id: 'l-acm', name: 'Acme' } }
+    let tasks: Array<Record<string, unknown>> = [task]
+    const puts: unknown[] = []
+    const controller = createCloudWorkspaceController({
+      storage: createMemoryStorage(),
+      fallbackToMock: false,
+      fetchImpl: vi.fn<CloudFetch>(async (input, init) => {
+        const url = String(input)
+        if (init?.method === 'PUT') {
+          puts.push(JSON.parse(String(init.body)))
+          tasks = [{ ...task, status: 'canceled' }, { ...task, id: 't-2', ref: 'ACM-2' }]
+          return jsonResponse(tasks[0])
+        }
+        if (url.endsWith('/api/teams')) return jsonResponse({ teams: [{ id: 'l-acm', name: 'Acme', key: 'ACM', slug: 'acme' }] })
+        if (url.includes('kind=doc')) return jsonResponse([])
+        if (url.includes('/api/tasks')) return jsonResponse(tasks)
+        return jsonResponse({}, 404)
+      }),
+    })
+    await controller.connect({ baseUrl: 'https://cloud.example.com', token: 'tok' })
+    await controller.updateTask('t-1', { status: 'canceled', cancelScope: 'this' })
+    expect(puts).toEqual([{ id: 't-1', status: 'canceled', cancelScope: 'this' }])
+    expect(controller.getSnapshot().tasks.find((t) => t.id === 't-1')?.status).toBe('canceled')
+    await vi.waitFor(() => expect(controller.getSnapshot().tasks.map((t) => t.ref)).toContain('ACM-2'))
+    controller.disconnect()
+  })
+
   it('falls back gracefully on offline errors and reports HTTP errors accurately', async () => {
     const storage = createMemoryStorage()
     const offlineFetch = vi.fn<CloudFetch>(async () => {

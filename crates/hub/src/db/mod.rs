@@ -800,6 +800,9 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     if !column_exists(conn, "todos", "archived_at")? {
         conn.execute("ALTER TABLE todos ADD COLUMN archived_at INTEGER", [])?;
     }
+    if !column_exists(conn, "todos", "canceled_at")? {
+        conn.execute("ALTER TABLE todos ADD COLUMN canceled_at INTEGER", [])?;
+    }
     if !column_exists(conn, "todos", "cloud_id")? {
         conn.execute("ALTER TABLE todos ADD COLUMN cloud_id TEXT", [])?;
     }

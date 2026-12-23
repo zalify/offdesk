@@ -25,6 +25,7 @@ import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   AlertTriangle,
   ArrowUpRight,
+  Ban,
   Bell,
   BellOff,
   Calendar,
@@ -43,6 +44,7 @@ import {
   Laptop,
   Loader2,
   MessageSquare,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Plus,
@@ -100,6 +102,15 @@ import { describeBotError } from "@/lib/botErrors";
 import { hubErrorMessage } from "@/lib/draftDatabases";
 import { showNotice } from "@/lib/workspaceToast";
 import {
+  describeTaskStatusError,
+  isTaskEnded,
+  SETTABLE_TASK_STATUSES,
+  TASK_STATUSES,
+  taskStatusLabel,
+  type TaskCancelScope,
+} from "@/lib/taskStatus";
+import { TaskCancelMenuItems } from "./TaskCancelMenuItems.web";
+import {
   classifyAttachmentKind,
   resolveAttachmentMime,
   TaskAttachmentPreviewDialog,
@@ -120,6 +131,7 @@ import {
   Menu,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuTrigger,
   NoticeBanner,
   NoticeBannerAction,
@@ -153,7 +165,8 @@ export type TaskDueDateBucket =
   | "this_week"
   | "upcoming"
   | "no_date"
-  | "done";
+  | "done"
+  | "canceled";
 
 export const ALL_DUE_DATE_BUCKETS: readonly TaskDueDateBucket[] = [
   "overdue",
@@ -163,6 +176,7 @@ export const ALL_DUE_DATE_BUCKETS: readonly TaskDueDateBucket[] = [
   "upcoming",
   "no_date",
   "done",
+  "canceled",
 ];
 
 function localDateStartMs(d: Date): number {
@@ -187,7 +201,7 @@ function parseDueDateDayMs(raw?: string | null): number | null {
 
 /**
  * Classify a task into Offdesk Cloud's default Due Date groups:
- * Overdue -> Today -> Tomorrow -> This Week -> Upcoming -> No Due Date -> Done.
+ * Overdue -> Today -> Tomorrow -> This Week -> Upcoming -> No Due Date -> Done -> Canceled.
  */
 export function classifyTaskDueDateBucket(
   task: Pick<CloudTaskItem, "status" | "dueDate">,
@@ -195,6 +209,7 @@ export function classifyTaskDueDateBucket(
   now: Date = new Date(),
 ): TaskDueDateBucket {
   if (task.status === "done") return "done";
+  if (task.status === "canceled") return "canceled";
   const dueMs = parseDueDateDayMs(localDueDate ?? task.dueDate);
   if (dueMs === null) return "no_date";
   const todayMs = localDateStartMs(now);
@@ -222,6 +237,8 @@ function dueDateBucketLabel(bucket: TaskDueDateBucket, isZh: boolean): string {
       return isZh ? "无截止日期" : "No Due Date";
     case "done":
       return isZh ? "已完成" : "Done";
+    case "canceled":
+      return isZh ? "已取消" : "Canceled";
   }
 }
 
@@ -251,7 +268,7 @@ export function isMineTask(
   task: CloudTaskItem,
   mineAgentNames?: readonly string[],
 ): boolean {
-  if (task.status === "done") return false;
+  if (isTaskEnded(task.status)) return false;
   if (isPromotableLocalTask(task)) return true;
   if (!task.agentName) return false;
   if (!mineAgentNames || mineAgentNames.length === 0) return true;
@@ -367,7 +384,7 @@ export function groupTasksByList(
         key,
         name: key,
         kind: key === "ODK" ? "personal" : "team",
-        openCount: items.filter((t) => t.status !== "done").length,
+        openCount: items.filter((t) => !isTaskEnded(t.status)).length,
       },
       tasks: items,
     });
@@ -388,7 +405,7 @@ export function countTasksByList(
   }
 
   for (const task of tasks) {
-    if (openOnly && task.status === "done") continue;
+    if (openOnly && isTaskEnded(task.status)) continue;
     counts.ALL += 1;
     counts[task.listKey] = (counts[task.listKey] ?? 0) + 1;
   }
@@ -448,6 +465,25 @@ function TaskStatusIcon({
             strokeWidth="1.6"
             strokeLinecap="round"
             strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "canceled":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          className="shrink-0 text-foreground-muted/70"
+        >
+          <circle cx="8" cy="8" r="6.5" fill="currentColor" />
+          <path
+            d="M5.8 5.8L10.2 10.2M10.2 5.8L5.8 10.2"
+            stroke="white"
+            strokeWidth="1.6"
+            strokeLinecap="round"
           />
         </svg>
       );
@@ -863,20 +899,6 @@ export function formatTaskDueDateLabel(
   return { label: `${baseLabel}${timeSuffix}`, tone };
 }
 
-function statusLabel(status: CloudTaskStatus, isZh: boolean): string {
-  switch (status) {
-    case "in-progress":
-      return isZh ? "进行中" : "In Progress";
-    case "in-review":
-      return isZh ? "评审中" : "In Review";
-    case "done":
-      return isZh ? "已完成" : "Done";
-    case "not-started":
-    default:
-      return isZh ? "未开始" : "Not Started";
-  }
-}
-
 const DETAIL_WIDTH_STORAGE_KEY = "offdesk:tasks:detail-width";
 const DEFAULT_DETAIL_WIDTH = 400;
 const MIN_DETAIL_WIDTH = 320;
@@ -895,13 +917,6 @@ function readSavedDetailWidth(): number {
   }
   return DEFAULT_DETAIL_WIDTH;
 }
-
-const ALL_TASK_STATUSES: readonly CloudTaskStatus[] = [
-  "in-progress",
-  "in-review",
-  "not-started",
-  "done",
-];
 
 export function parseQuickAddInput(raw: string): { title: string; tags: string[] } {
   const tags: string[] = [];
@@ -924,6 +939,8 @@ function statusGlyph(status: CloudTaskStatus): string {
       return "◉";
     case "done":
       return "✓";
+    case "canceled":
+      return "✕";
     case "not-started":
     default:
       return "○";
@@ -989,6 +1006,8 @@ export interface CloudMultiListViewProps {
       title?: string;
       notes?: string;
       status?: CloudTaskStatus;
+      /** With `canceled` on a repeating Cloud task: only this one, or all of them. */
+      cancelScope?: TaskCancelScope;
       startDate?: string | null;
       dueDate?: string | null;
       recurrence?: string | null;
@@ -1070,6 +1089,7 @@ export function CloudMultiListView({
   const [groupBy, setGroupBy] = useState<TaskGroupByMode>("due_date");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: true,
+    canceled: true,
   });
   const toggleGroupCollapsed = React.useCallback((groupKey: string) => {
     setCollapsedGroups((prev) => ({
@@ -1959,6 +1979,74 @@ export function CloudMultiListView({
     }
   };
 
+  /** Saves a status and says so when it couldn't be, e.g. a Hub too old to cancel. */
+  const saveTaskStatus = async (
+    task: CloudTaskItem,
+    status: CloudTaskStatus,
+    cancelScope?: TaskCancelScope,
+  ): Promise<boolean> => {
+    if (!onUpdateLocalTask) return false;
+    const onHub = hubTodoById.has(task.id) || isPromotableLocalTask(task);
+    try {
+      await onUpdateLocalTask(task.id, {
+        status,
+        ...(cancelScope ? { cancelScope } : {}),
+      });
+      return true;
+    } catch (err) {
+      showNotice(
+        `${task.ref}: ${describeTaskStatusError(err, isZh, onHub ? "hub" : "cloud")}`,
+        { id: `task-status-${task.id}`, tone: "error", timeoutMs: 8000 },
+      );
+      return false;
+    }
+  };
+
+  /** Cancels at once; the notice offers the way back, since the row folds away. */
+  const cancelTask = async (task: CloudTaskItem, scope?: TaskCancelScope) => {
+    const before = task.status;
+    if (!(await saveTaskStatus(task, "canceled", scope))) return;
+    showNotice(isZh ? `已取消 ${task.ref}` : `${task.ref} canceled`, {
+      id: `task-status-${task.id}`,
+      timeoutMs: 7000,
+      action: {
+        label: isZh ? "撤销" : "Undo",
+        run: () => void saveTaskStatus(task, before),
+      },
+    });
+  };
+
+  // A Hub doesn't create the next one of a repeating local task, so there's no choice there
+  const cancelCanSkipOne = (task: CloudTaskItem) =>
+    Boolean(task.recurrence) && !hubTodoById.has(task.id) && !isPromotableLocalTask(task);
+
+  const renderTaskCancelItems = (task: CloudTaskItem) => (
+    <TaskCancelMenuItems
+      canceled={task.status === "canceled"}
+      repeats={cancelCanSkipOne(task)}
+      isZh={isZh}
+      onCancel={(scope) => void cancelTask(task, scope)}
+      onReopen={() => void saveTaskStatus(task, "not-started")}
+    />
+  );
+
+  /** Every status that can be set directly, then canceling (or reopening) apart. */
+  const renderTaskStatusItems = (task: CloudTaskItem) => (
+    <>
+      {SETTABLE_TASK_STATUSES.filter(
+        // "Reopen" below is this one
+        (st) => !(task.status === "canceled" && st === "not-started"),
+      ).map((st) => (
+        <MenuItem key={st} onClick={() => void saveTaskStatus(task, st)}>
+          <TaskStatusIcon status={st} size={14} />
+          <span>{taskStatusLabel(st, isZh)}</span>
+        </MenuItem>
+      ))}
+      <MenuSeparator />
+      {renderTaskCancelItems(task)}
+    </>
+  );
+
   const handlePromoteSelect = (task: CloudTaskItem, targetListKey: string) => {
     setPromotingTaskId(null);
     onMoveToCloud?.(task, targetListKey);
@@ -1970,6 +2058,8 @@ export function CloudMultiListView({
     const showPromotePicker = promotingTaskId === task.id;
     const localTodo = hubTodoById.get(task.id) ?? null;
     const canEdit = Boolean(onUpdateLocalTask);
+    const titleTone =
+      task.status === "canceled" ? "text-foreground-muted line-through" : "text-foreground";
     const baselineTitle = localTodo?.title ?? task.title;
     const baselineNotes = localTodo?.notes ?? task.description ?? "";
     const isEditDirty =
@@ -2021,7 +2111,10 @@ export function CloudMultiListView({
     };
 
     return (
-      <div className="@container flex h-full min-h-0 flex-col bg-background-secondary text-foreground">
+      <div
+        data-task-detail
+        className="@container flex h-full min-h-0 flex-col bg-background-secondary text-foreground"
+      >
         {/* Section 1A: Detail Header with Actions */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-3.5">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
@@ -2154,6 +2247,27 @@ export function CloudMultiListView({
               </div>
             ) : null}
 
+            {canEdit ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={isZh ? "更多操作" : "More actions"}
+                      title={isZh ? "更多操作" : "More actions"}
+                      data-testid="task-detail-more"
+                      className="text-foreground-muted hover:text-foreground"
+                    />
+                  }
+                >
+                  <MoreHorizontal size={15} strokeWidth={1.8} />
+                </MenuTrigger>
+                <MenuPopup align="end">{renderTaskCancelItems(task)}</MenuPopup>
+              </Menu>
+            ) : null}
+
             {onDeleteLocalTask &&
             (localTodo ||
               (!promotable && cloudWorkspace?.status === "connected")) ? (
@@ -2255,7 +2369,12 @@ export function CloudMultiListView({
                 className="group -mx-1.5 flex w-full items-start gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-surface-hover/50"
                 title={isZh ? "点击编辑标题" : "Click to edit title"}
               >
-                <h3 className="m-0 min-w-0 flex-1 break-words font-sans text-[18px] font-semibold leading-snug text-foreground">
+                <h3
+                  className={cn(
+                    "m-0 min-w-0 flex-1 break-words font-sans text-[18px] font-semibold leading-snug",
+                    titleTone,
+                  )}
+                >
                   {editTitle || task.title}
                 </h3>
                 <Pencil
@@ -2264,10 +2383,62 @@ export function CloudMultiListView({
                 />
               </UnstyledAction>
             ) : (
-              <h3 className="m-0 break-words font-sans text-[18px] font-semibold leading-snug text-foreground">
+              <h3
+                className={cn(
+                  "m-0 break-words font-sans text-[18px] font-semibold leading-snug",
+                  titleTone,
+                )}
+              >
                 {task.title}
               </h3>
             )}
+
+            {task.status === "canceled" ? (
+              <NoticeBanner
+                data-testid="task-canceled-banner"
+                tone="neutral"
+                icon={<Ban size={13} className="text-foreground-muted" />}
+                title={isZh ? "任务已取消" : "This task is canceled"}
+                description={
+                  isZh
+                    ? "想说明原因的话，可以写一条评论。"
+                    : "You can say why in a comment."
+                }
+                actions={
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={(e) =>
+                        // Phones render this detail twice (hidden panel, sheet): stay in this one
+                        e.currentTarget
+                          .closest("[data-task-detail]")
+                          ?.querySelector<HTMLInputElement>(
+                            "[data-task-comments] input:not([type=file])",
+                          )
+                          ?.focus()
+                      }
+                    >
+                      {isZh ? "写原因" : "Say why"}
+                    </Button>
+                    {canEdit ? (
+                      <NoticeBannerAction
+                        actionKey={`task-reopen:${task.id}`}
+                        icon={<RotateCcw size={11} />}
+                        runningLabel={isZh ? "打开中…" : "Reopening…"}
+                        // The same task can be canceled and reopened again
+                        disableWhenDone={false}
+                        data-testid="task-canceled-reopen"
+                        onAction={() => saveTaskStatus(task, "not-started")}
+                      >
+                        {isZh ? "重新打开" : "Reopen"}
+                      </NoticeBannerAction>
+                    ) : null}
+                  </>
+                }
+              />
+            ) : null}
 
             {enrichingTaskMap[task.id] ? (
               <NoticeBanner
@@ -2416,46 +2587,35 @@ export function CloudMultiListView({
               </span>
               <div className="min-w-0">
                 {canEdit && onUpdateLocalTask ? (
-                  <Select
-                    items={Object.fromEntries(
-                      ALL_TASK_STATUSES.map((st) => [
-                        st,
-                        `${statusGlyph(st)} ${statusLabel(st, isZh)}`,
-                      ]),
-                    )}
-                    value={task.status}
-                    onValueChange={(value) => {
-                      if (typeof value === "string") {
-                        void onUpdateLocalTask(task.id, {
-                          status: value as CloudTaskStatus,
-                        });
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full max-w-[220px] justify-between font-normal"
+                          data-testid="task-detail-status-menu"
+                        />
                       }
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      className="w-full max-w-[220px]"
-                      data-testid="task-detail-status-select"
                     >
-                      <SelectValue>
-                        {statusGlyph(task.status)} {statusLabel(task.status, isZh)}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {ALL_TASK_STATUSES.map((st) => (
-                        <SelectItem key={st} value={st}>
-                          {statusGlyph(st)} {statusLabel(st, isZh)}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <TaskStatusIcon status={task.status} size={14} />
+                        <span className="truncate">{taskStatusLabel(task.status, isZh)}</span>
+                      </span>
+                      <ChevronDown size={14} className="opacity-60" />
+                    </MenuTrigger>
+                    <MenuPopup align="start" className="min-w-[200px]">
+                      {renderTaskStatusItems(task)}
+                    </MenuPopup>
+                  </Menu>
                 ) : (
                   <Badge
                     variant="secondary"
                     className={cn("gap-1.5", statusBadgeToneClass(task.status))}
                   >
                     <span>{statusGlyph(task.status)}</span>
-                    <span>{statusLabel(task.status, isZh)}</span>
+                    <span>{taskStatusLabel(task.status, isZh)}</span>
                   </Badge>
                 )}
               </div>
@@ -3254,7 +3414,10 @@ export function CloudMultiListView({
           </div>
 
           {/* Comments section (local Hub SQLite offline; Cloud API when connected) */}
-          <div className="flex flex-col gap-3 border-t border-border-outline/80 pt-4">
+          <div
+            data-task-comments
+            className="flex flex-col gap-3 border-t border-border-outline/80 pt-4"
+          >
             <div className="flex items-center justify-between text-xs font-semibold text-foreground-secondary">
               <span className="inline-flex items-center gap-1.5">
                 <MessageSquare size={12} />
@@ -3974,9 +4137,9 @@ export function CloudMultiListView({
                       ) === bucket,
                   ),
                 }))
-              : ALL_TASK_STATUSES.map((statusKey) => ({
+              : TASK_STATUSES.map((statusKey) => ({
                   key: statusKey,
-                  label: statusLabel(statusKey, isZh),
+                  label: taskStatusLabel(statusKey, isZh),
                   tone: "default" as const,
                   items: visibleTasks.filter((item) => item.status === statusKey),
                 }))
@@ -4056,37 +4219,25 @@ export function CloudMultiListView({
                                 : "bg-surface text-foreground hover:bg-surface-hover/35",
                             )}
                           >
-                            {/* Clickable 4-state status icon menu */}
+                            {/* Clickable status icon menu */}
                             {onUpdateLocalTask ? (
                               <Menu>
                                 <MenuTrigger
-                                  aria-label={statusLabel(task.status, isZh)}
-                                  title={statusLabel(task.status, isZh)}
+                                  aria-label={taskStatusLabel(task.status, isZh)}
+                                  title={taskStatusLabel(task.status, isZh)}
                                   className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent"
                                 >
                                   <TaskStatusIcon status={task.status} size={15} />
                                 </MenuTrigger>
                                 <MenuPopup align="start">
-                                  {ALL_TASK_STATUSES.map((st) => (
-                                    <MenuItem
-                                      key={st}
-                                      onClick={() =>
-                                        void onUpdateLocalTask(task.id, {
-                                          status: st,
-                                        })
-                                      }
-                                    >
-                                      <TaskStatusIcon status={st} size={14} />
-                                      <span>{statusLabel(st, isZh)}</span>
-                                    </MenuItem>
-                                  ))}
+                                  {renderTaskStatusItems(task)}
                                 </MenuPopup>
                               </Menu>
                             ) : (
                               <span
                                 className="inline-flex size-6 shrink-0 items-center justify-center"
-                                title={statusLabel(task.status, isZh)}
-                                aria-label={statusLabel(task.status, isZh)}
+                                title={taskStatusLabel(task.status, isZh)}
+                                aria-label={taskStatusLabel(task.status, isZh)}
                               >
                                 <TaskStatusIcon status={task.status} size={15} />
                               </span>
@@ -4103,7 +4254,7 @@ export function CloudMultiListView({
                               <span
                                 className={cn(
                                   "inline-flex min-w-0 items-center gap-1.5 font-sans text-[13.5px] font-medium leading-snug",
-                                  task.status === "done"
+                                  isTaskEnded(task.status)
                                     ? "text-foreground-muted line-through"
                                     : "text-foreground",
                                 )}
@@ -4201,7 +4352,7 @@ export function CloudMultiListView({
                                     {
                                       isZh,
                                       dueHasTime: localTodo?.due_has_time,
-                                      isDone: task.status === "done",
+                                      isDone: isTaskEnded(task.status),
                                     },
                                   );
                                   if (!formattedDue) return null;

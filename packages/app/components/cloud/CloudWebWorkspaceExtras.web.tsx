@@ -23,6 +23,7 @@ import {
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
+import { taskStatusLabel } from "@/lib/taskStatus";
 import {
   Alert,
   AlertDescription,
@@ -550,8 +551,8 @@ export function CloudWebArchiveView({
             <EmptyTitle>{search.trim() ? (isZh ? "未找到匹配的归档任务" : "No matches") : isZh ? "归档箱为空" : "Archive is empty"}</EmptyTitle>
             <EmptyDescription>
               {isZh
-                ? "完成超过两周的任务会自动移入归档，随时可在这里检索或恢复。"
-                : "Tasks completed for over two weeks automatically move here and can be restored anytime."}
+                ? "完成或取消超过两周的任务会自动移入归档，随时可在这里检索或恢复。"
+                : "Tasks done or canceled for over two weeks automatically move here and can be restored anytime."}
             </EmptyDescription>
           </EmptyHeader>
         </EmptyState>
@@ -584,6 +585,7 @@ export function CloudWebArchiveView({
                     </Button>
                     <div className="mt-0.5 text-xs text-muted-foreground">
                       {task.doneAt ? `${isZh ? "完成于 " : "Done "}${formatDate(task.doneAt, isZh)}` : ""}
+                      {task.canceledAt ? `${isZh ? "取消于 " : "Canceled "}${formatDate(task.canceledAt, isZh)}` : ""}
                       {task.archivedAt ? ` · ${isZh ? "归档于 " : "Archived "}${formatDate(task.archivedAt, isZh)}` : ""}
                     </div>
                   </div>
@@ -635,10 +637,11 @@ function describeActivity(act: CloudActivity, isZh: boolean): string {
   switch (act.kind) {
     case "created":
       return isZh ? `${actor} 创建了「${target}」` : `${actor} created "${target}"`;
-    case "status_changed":
-      return isZh
-        ? `${actor} 将「${target}」状态改为 ${act.data.to ?? ""}`
-        : `${actor} moved "${target}" to ${act.data.to ?? ""}`;
+    case "status_changed": {
+      if (act.data.to === "canceled") return isZh ? `${actor} 取消了「${target}」` : `${actor} canceled "${target}"`;
+      const to = taskStatusLabel(String(act.data.to ?? ""), isZh);
+      return isZh ? `${actor} 将「${target}」状态改为${to}` : `${actor} moved "${target}" to ${to}`;
+    }
     case "commented":
       return isZh ? `${actor} 评论了「${target}」` : `${actor} commented on "${target}"`;
     case "work_started":

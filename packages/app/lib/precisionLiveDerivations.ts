@@ -13,6 +13,7 @@ import {
 import type { RelayFailoverController } from "@/lib/relayFailover";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { mergeAgentSessionLinks } from "@/lib/agentSessionsStore";
+import { isTaskEnded } from "@/lib/taskStatus";
 import type {
   PrecisionAgentMember,
   PrecisionRelayStatus,
@@ -234,7 +235,7 @@ export function deriveMergedListsAndTasks(params: {
 
   const hubGroupLists = new Map<string, CloudTaskList>();
   const localPersonalOpenCount = hubTaskItems.filter(
-    (t) => t.listKey === unifiedPersonalKey && t.status !== "done",
+    (t) => t.listKey === unifiedPersonalKey && !isTaskEnded(t.status),
   ).length;
   if (!cloudPersonalList) {
     hubGroupLists.set("local-odk", {
@@ -254,7 +255,7 @@ export function deriveMergedListsAndTasks(params: {
     }
     const listKey = rawGroup.toUpperCase().slice(0, 6);
     const listId = `hub:${rawGroup}`;
-    const isOpen = todo.status !== "done";
+    const isOpen = !isTaskEnded(todo.status);
     const prev = hubGroupLists.get(listId);
     if (prev) {
       if (isOpen) prev.openCount += 1;

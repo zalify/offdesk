@@ -92,5 +92,7 @@ describe("handoffStartsTask", () => {
     expect(handoffStartsTask("in-progress", true)).toBe(false);
     expect(handoffStartsTask("not-started", false)).toBe(true);
     expect(handoffStartsTask("in-review", false)).toBe(false);
+    expect(handoffStartsTask("canceled", true)).toBe(false);
+    expect(handoffStartsTask("canceled", false)).toBe(false);
   });
 });
