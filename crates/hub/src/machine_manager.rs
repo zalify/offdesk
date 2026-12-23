@@ -487,6 +487,9 @@ pub struct MachineManager {
     wake_timeout: Duration,
     /// Timeout waiting for `TerminalHibernated` / `TerminalHibernateRejected` on manual hibernate.
     hibernate_timeout: Duration,
+    /// Non-blocking trigger channel for post-hibernation incremental memory extraction.
+    memory_extract_tx:
+        std::sync::OnceLock<mpsc::UnboundedSender<bot_hibernation::MemoryExtractTrigger>>,
 }
 
 impl MachineManager {
@@ -584,6 +587,7 @@ impl MachineManager {
             reload_wake_waiters: Arc::new(std::sync::Mutex::new(HashMap::new())),
             wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
             hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
+            memory_extract_tx: std::sync::OnceLock::new(),
         }
     }
 
