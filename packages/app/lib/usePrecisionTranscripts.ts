@@ -855,6 +855,9 @@ export function usePrecisionTranscripts({
   >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
+  /** Timestamp of the last full-tail self-heal resync per thread when stuck on an in-flight tool/user turn. */
+  const lastStaleResyncAtRef = useRef<Record<string, number>>({});
+  const lastTailChangeAtRef = useRef<Record<string, number>>({});
   const transcriptsByThreadRef = useRef(transcriptsByThread);
   transcriptsByThreadRef.current = transcriptsByThread;
   const queuedByThreadRef = useRef(queuedByThread);
@@ -999,6 +1002,9 @@ export function usePrecisionTranscripts({
         }
         const last = merged[merged.length - 1];
         if (last && !last.id.startsWith("optimistic-")) {
+          if (transcriptTailRef.current[terminalId] !== last.id) {
+            lastTailChangeAtRef.current[terminalId] = Date.now();
+          }
           transcriptTailRef.current[terminalId] = last.id;
           persistOptimisticTurn(terminalId, null);
           const timer = unconfirmedTimersRef.current[terminalId];
@@ -1081,6 +1087,9 @@ export function usePrecisionTranscripts({
         }
         const last = merged[merged.length - 1];
         if (last && !last.id.startsWith("optimistic-")) {
+          if (transcriptTailRef.current[terminalId] !== last.id) {
+            lastTailChangeAtRef.current[terminalId] = Date.now();
+          }
           transcriptTailRef.current[terminalId] = last.id;
           persistOptimisticTurn(terminalId, null);
           const timer = unconfirmedTimersRef.current[terminalId];
@@ -1123,9 +1132,22 @@ export function usePrecisionTranscripts({
       if (!targetMachineId || !thread.id) return;
       const needsFullHistory =
         Boolean(opts?.initial) || !fullHistoryFetchedRef.current.has(thread.id);
-      const after = needsFullHistory
-        ? undefined
-        : transcriptTailRef.current[thread.id];
+      const currentMsgs = transcriptsByThreadRef.current[thread.id] ?? [];
+      const currentLast = currentMsgs[currentMsgs.length - 1];
+      const nowMs = Date.now();
+      const stuckInFlight =
+        !needsFullHistory &&
+        Boolean(transcriptTailRef.current[thread.id]) &&
+        (currentLast?.role === "tool" || currentLast?.role === "user") &&
+        nowMs - (lastTailChangeAtRef.current[thread.id] ?? 0) > 20_000 &&
+        nowMs - (lastStaleResyncAtRef.current[thread.id] ?? 0) > 20_000;
+      if (stuckInFlight) {
+        lastStaleResyncAtRef.current[thread.id] = nowMs;
+      }
+      const after =
+        needsFullHistory || stuckInFlight
+          ? undefined
+          : transcriptTailRef.current[thread.id];
       // Two-phase initial paint: fetch a compact 24-message tail first (~8-14 KiB,
       // fits inside the encrypted Noise tunnel's <= 16 KiB `is_small()` fast lane)
       // so the chat renders immediately, then backfill the full 200-message history
@@ -1182,18 +1204,20 @@ export function usePrecisionTranscripts({
           thread.id,
           transcriptActivityAt(res.messages, !needsFullHistory),
         );
-        if (res.messages.length > 0) {
+        if (res.messages.length > 0 || res.reset) {
           setTranscriptsByThread((prev) => {
-            const merged = mergeTranscriptMessages(
-              prev[thread.id] ?? [],
-              res.messages,
-              1200,
-            );
-            if (merged === prev[thread.id]) {
+            const existing = prev[thread.id] ?? [];
+            const merged = res.reset
+              ? mergeTranscriptDelta(existing, res.messages, true, 1200)
+              : mergeTranscriptMessages(existing, res.messages, 1200);
+            if (merged === existing && thread.id in prev) {
               return prev;
             }
             const last = merged[merged.length - 1];
             if (last && !last.id.startsWith("optimistic-")) {
+              if (transcriptTailRef.current[thread.id] !== last.id) {
+                lastTailChangeAtRef.current[thread.id] = Date.now();
+              }
               transcriptTailRef.current[thread.id] = last.id;
               persistOptimisticTurn(thread.id, null);
               const timer = unconfirmedTimersRef.current[thread.id];

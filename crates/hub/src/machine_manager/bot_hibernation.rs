@@ -3450,6 +3450,7 @@ mod tests {
                                 request_id,
                                 found: true,
                                 usage: None,
+                                reset: false,
                                 messages: vec![
                                     AgentMessage {
                                         id: "1:0".into(),
@@ -3736,6 +3737,7 @@ mod tests {
                     request_id,
                     found: true,
                     usage: None,
+                    reset: false,
                     messages: vec![AgentMessage {
                         id: "1:0".into(),
                         role: AgentMessageRole::Agent,
@@ -4014,6 +4016,7 @@ mod tests {
                                 request_id,
                                 found: true,
                                 usage: None,
+                                reset: false,
                                 messages: vec![AgentMessage {
                                     id: "1:0".into(),
                                     role: AgentMessageRole::User,

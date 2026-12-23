@@ -1064,6 +1064,28 @@ impl MachineManager {
 
         self.send_event(user_id, BrowserEvent::MachineOnline { machine: info });
 
+        // Replay active browser transcript subscriptions onto the newly connected
+        // node so restarting/reconnecting `offdesk-node` never drops open chats out
+        // of `TranscriptWatcher` (especially when a host has >24 terminals).
+        let resub_terminals: Vec<String> = {
+            let subs = self.transcript_subs.lock().unwrap();
+            subs.keys()
+                .filter(|(mid, _)| mid == &machine_id)
+                .map(|(_, tid)| tid.clone())
+                .collect()
+        };
+        for tid in resub_terminals {
+            let _ = self
+                .send_to_machine(
+                    &machine_id,
+                    HubToMachine::SubscribeTranscript {
+                        terminal_id: tid,
+                        after: None,
+                    },
+                )
+                .await;
+        }
+
         (conn_id, cmd_rx)
     }
 
@@ -3615,6 +3637,7 @@ impl MachineManager {
                 messages,
                 found,
                 usage,
+                reset,
             } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Ok(PendingResult::AgentTranscript(
@@ -3622,6 +3645,7 @@ impl MachineManager {
                             messages,
                             found,
                             usage,
+                            reset,
                         },
                     )));
                 }

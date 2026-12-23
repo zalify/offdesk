@@ -130,6 +130,10 @@ pub struct SessionViewResponse {
     /// Whether the person's messages here can be recalled (撤回): the machine's node
     /// supports it and the caller has full access. Claude Code and Codex only.
     pub can_rewind: bool,
+    /// `true` when the caller's `after` cursor was stale (e.g. file switch / large backlog)
+    /// and `messages` is a fresh tail that should replace prior cached messages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
 
 pub fn derive_session_activity(
@@ -201,6 +205,7 @@ async fn get_terminal_session_view(
             found: false,
             messages: Vec::new(),
             usage: None,
+            reset: false,
         },
         Err(AnswerError::BadRequest(msg)) => return Err((StatusCode::BAD_REQUEST, msg).into_response()),
         Err(AnswerError::Conflict(msg)) => return Err((StatusCode::CONFLICT, msg).into_response()),
@@ -254,6 +259,7 @@ async fn get_terminal_session_view(
         activity,
         revision_ms,
         can_rewind,
+        reset: conversation.reset,
     }))
 }
 
@@ -352,6 +358,7 @@ mod tests {
                         request_id,
                         found: true,
                         usage: None,
+                        reset: false,
                         messages: vec![AgentMessage {
                             id: "20:0".into(),
                             role: AgentMessageRole::Tool,
@@ -492,6 +499,7 @@ mod tests {
                         request_id,
                         found: true,
                         usage: None,
+                        reset: false,
                         messages: vec![AgentMessage {
                             id: "1:0".into(),
                             role: AgentMessageRole::Agent,
@@ -581,6 +589,7 @@ mod tests {
                         request_id,
                         found: true,
                         usage: None,
+                        reset: false,
                         messages: vec![AgentMessage {
                             id: "30:0".into(),
                             role: AgentMessageRole::Tool,
@@ -659,6 +668,7 @@ mod tests {
                         request_id,
                         found: true,
                         usage: None,
+                        reset: false,
                         messages: Vec::new(),
                     },
                 )
@@ -753,6 +763,7 @@ mod tests {
                                 request_id,
                                 found: false,
                                 usage: None,
+                                reset: false,
                                 messages: Vec::new(),
                             },
                         )
