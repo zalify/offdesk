@@ -2281,6 +2281,8 @@ export function usePrecisionHubState({
         fallbackCwd?: string;
         engineOverride?: "claude" | "codex" | "antigravity";
         cwdOverride?: string;
+        /** Start it without making it the open conversation. */
+        background?: boolean;
       },
     ): Promise<LocalAgentTaskRecord> => {
       const targetMachineId = agent.machineId || options?.fallbackMachineId;
@@ -2418,7 +2420,7 @@ export function usePrecisionHubState({
           : prev,
       );
 
-      setActiveThreadId(term.id);
+      if (!options?.background) setActiveThreadId(term.id);
       return record;
     },
     [isZh, setActiveThreadId, taskRefStore],

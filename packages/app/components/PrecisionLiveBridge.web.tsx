@@ -226,6 +226,7 @@ import { buildThreadLiveActivityMap } from "@/lib/threadLiveActivity";
 import {
   type AssignTaskToBotOptions,
   buildTaskHandoffPrompt,
+  handoffStartsTask,
   localTodoExternalRef,
 } from "@/lib/taskHandoffPrompt";
 import {
@@ -3633,6 +3634,7 @@ export function PrecisionLiveBridge({
         title?: string;
         taskRef?: string;
         externalRef?: string;
+        background?: boolean;
       },
     ): Promise<LocalAgentTaskRecord> => {
       const record = await startAgentSession(agent, {
@@ -3690,10 +3692,16 @@ export function PrecisionLiveBridge({
           taskRef: task.ref,
           externalRef,
           initialPrompt: prompt,
+          background: options?.stay,
         });
+        // Shown right away; the Hub or Cloud sets the same once it hears of the run, so a
+        // failure here only means waiting for that
+        if ((todo || cloud) && handoffStartsTask(task.status, cloud)) {
+          void handleUpdateLocalTask(task.id, { status: "in-progress" }).catch(() => {});
+        }
         return record.id;
       } catch (err) {
-        // From a comment: the task stays open, which says it couldn't start
+        // The task stays open, which says it couldn't start
         if (options?.stay) throw err;
         // Fallback to existing agent terminal if spawning fails
         selectAgent(agent);
@@ -3707,6 +3715,7 @@ export function PrecisionLiveBridge({
     [
       cloudWorkspace,
       handleStartAgentSession,
+      handleUpdateLocalTask,
       hubTodos,
       isZh,
       selectAgent,

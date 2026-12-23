@@ -96,6 +96,9 @@ import {
 import { mentionableMembers, mentionedAgents } from "@/lib/commentMentions";
 import { resolveAgentHandle } from "@/lib/composerAgentMention";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
+import { describeBotError } from "@/lib/botErrors";
+import { hubErrorMessage } from "@/lib/draftDatabases";
+import { showNotice } from "@/lib/workspaceToast";
 import {
   classifyAttachmentKind,
   resolveAttachmentMime,
@@ -1002,7 +1005,7 @@ export interface CloudMultiListViewProps {
   cloudWorkspace?: CloudWorkspaceState;
   /** Called when the user deletes a local Hub personal task. */
   onDeleteLocalTask?: (taskId: string) => Promise<void> | void;
-  /** Called when the user dispatches a task to a specific Bot. */
+  /** Dispatch a task to a specific Bot; resolves to the new thread's id. */
   onAssignTaskToBot?: (
     task: CloudTaskItem,
     agent: PrecisionAgentMember,
@@ -1106,6 +1109,11 @@ export function CloudMultiListView({
   const [commentBusy, setCommentBusy] = useState(false);
   // A Bot @-mentioned in a comment that couldn't be handed the task
   const [commentMentionError, setCommentMentionError] = useState<string | null>(null);
+  // The Bot a task is being handed to: one at a time, so a second tap can't start it twice
+  const [assigning, setAssigning] = useState<{ taskId: string; agentId: string } | null>(null);
+  const assigningRef = useRef(false);
+  // Handed over here, by task id; for a Cloud task its linked chats say it too
+  const [assignedAgentIds, setAssignedAgentIds] = useState<Record<string, string>>({});
   const [taskAttachments, setTaskAttachments] = useState<CloudAttachmentItem[]>([]);
   const [attachmentBlobUrls, setAttachmentBlobUrls] = useState<
     Record<string, string>
@@ -1907,6 +1915,50 @@ export function CloudMultiListView({
     return map;
   }, [agents, threadById]);
 
+  /** Hand the task to a Bot and stay on the task (OFF-224); a toast says how it went. */
+  const handleAssignToAgent = async (
+    task: CloudTaskItem,
+    agent: PrecisionAgentMember,
+  ) => {
+    if (!onAssignTaskToBot || assigningRef.current) return;
+    assigningRef.current = true;
+    setAssigning({ taskId: task.id, agentId: agent.id });
+    const noticeId = `task-assign-${task.id}`;
+    try {
+      const threadId = await onAssignTaskToBot(task, agent, { stay: true });
+      setAssignedAgentIds((prev) => ({ ...prev, [task.id]: agent.id }));
+      showNotice(
+        isZh
+          ? `已将 ${task.ref} 指派给 ${agent.name}`
+          : `${task.ref} assigned to ${agent.name}`,
+        {
+          id: noticeId,
+          timeoutMs: 7000,
+          action:
+            threadId && onOpenConversationThread
+              ? {
+                  label: isZh ? "查看对话" : "Open chat",
+                  run: () => onOpenConversationThread(threadId),
+                }
+              : undefined,
+        },
+      );
+    } catch (err) {
+      const reason = isZh
+        ? describeBotError(err, "启动失败").message
+        : hubErrorMessage(err);
+      showNotice(
+        isZh
+          ? `没能将 ${task.ref} 指派给 ${agent.name}：${reason}`
+          : `Couldn't assign ${task.ref} to ${agent.name}: ${reason}`,
+        { id: noticeId, tone: "error", timeoutMs: 8000 },
+      );
+    } finally {
+      assigningRef.current = false;
+      setAssigning(null);
+    }
+  };
+
   const handlePromoteSelect = (task: CloudTaskItem, targetListKey: string) => {
     setPromotingTaskId(null);
     onMoveToCloud?.(task, targetListKey);
@@ -1931,6 +1983,22 @@ export function CloudMultiListView({
           (localTodo?.source_terminal_id &&
             a.terminalId === localTodo.source_terminal_id),
       ) ?? null;
+    // Who it was last handed to. A local task's ODK-n is only its place in the list, so
+    // chats linked by ref count for Cloud tasks alone.
+    const lastLinked = promotable
+      ? null
+      : (linkedConversationsByTaskRef.get(task.ref) ?? [])
+          .filter((link) => link.agent)
+          .reduce<{ thread: LocalAgentTaskRecord; agent: PrecisionAgentMember | null } | null>(
+            (last, link) =>
+              !last || link.thread.createdAt > last.thread.createdAt ? link : last,
+            null,
+          );
+    const assignedAgent =
+      (agents ?? []).find((a) => a.id === assignedAgentIds[task.id]) ??
+      matchedAgent ??
+      lastLinked?.agent ??
+      null;
 
     const handleAddTag = () => {
       const cleaned = newTagInput.trim().replace(/^#+/, "");
@@ -2468,6 +2536,7 @@ export function CloudMultiListView({
                         <Select
                           items={itemsMap}
                           value={currentValue}
+                          disabled={assigning !== null}
                           onValueChange={(value) => {
                             if (typeof value !== "string") return;
                             if (value === "__unassigned__") {
@@ -2489,7 +2558,7 @@ export function CloudMultiListView({
                                 (a) => a.id === agentId,
                               );
                               if (targetAgent && onAssignTaskToBot) {
-                                void onAssignTaskToBot(task, targetAgent);
+                                void handleAssignToAgent(task, targetAgent);
                               }
                             }
                           }}
@@ -2956,11 +3025,11 @@ export function CloudMultiListView({
               <div className="flex min-w-0 items-center gap-2">
                 <StatusDot
                   tone={
-                    matchedAgent?.status === "working"
+                    assignedAgent?.status === "working"
                       ? "run"
-                      : matchedAgent?.status === "waiting"
+                      : assignedAgent?.status === "waiting"
                         ? "wa"
-                        : matchedAgent?.status === "idle"
+                        : assignedAgent?.status === "idle"
                           ? "ok"
                           : "offline"
                   }
@@ -2970,14 +3039,14 @@ export function CloudMultiListView({
                   {isZh ? "指派智能体" : "Assign Agent"}
                 </span>
               </div>
-              {matchedAgent || task.agentName ? (
+              {assignedAgent || task.agentName ? (
                 <Badge
                   variant="secondary"
                   size="sm"
                   className="max-w-[160px] truncate border-brand/25 bg-brand/10 text-[11px] font-medium text-brand"
                 >
-                  {matchedAgent
-                    ? `${matchedAgent.name}${task.machineName ? ` · ${task.machineName}` : ""}`
+                  {assignedAgent
+                    ? `${assignedAgent.name}${task.machineName ? ` · ${task.machineName}` : ""}`
                     : `${task.agentName}${task.machineName ? ` · ${task.machineName}` : ""}`}
                 </Badge>
               ) : (
@@ -2990,15 +3059,21 @@ export function CloudMultiListView({
             {agents && agents.length > 0 && onAssignTaskToBot ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {agents.map((agent) => {
+                  const isAssigning =
+                    assigning?.taskId === task.id && assigning.agentId === agent.id;
                   const isAssigned =
-                    matchedAgent?.id === agent.id ||
-                    (!matchedAgent &&
+                    assignedAgent?.id === agent.id ||
+                    (!assignedAgent &&
                       task.agentName?.toLowerCase() ===
                         agent.name.toLowerCase());
                   return (
                     <ActionChip
                       key={agent.id}
-                      onClick={() => onAssignTaskToBot(task, agent)}
+                      data-testid={`task-assign-agent-${agent.id}`}
+                      aria-pressed={isAssigned}
+                      aria-busy={isAssigning}
+                      disabled={assigning !== null}
+                      onClick={() => void handleAssignToAgent(task, agent)}
                       className={cn(
                         "rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors",
                         isAssigned
@@ -3006,18 +3081,22 @@ export function CloudMultiListView({
                           : "border-border-outline/80 bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
                       )}
                     >
-                      <StatusDot
-                        tone={
-                          agent.status === "working"
-                            ? "run"
-                            : agent.status === "idle"
-                              ? "ok"
-                              : agent.status === "waiting"
-                                ? "wa"
-                                : "offline"
-                        }
-                        size="sm"
-                      />
+                      {isAssigning ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <StatusDot
+                          tone={
+                            agent.status === "working"
+                              ? "run"
+                              : agent.status === "idle"
+                                ? "ok"
+                                : agent.status === "waiting"
+                                  ? "wa"
+                                  : "offline"
+                          }
+                          size="sm"
+                        />
+                      )}
                       <span>{agent.name}</span>
                     </ActionChip>
                   );
