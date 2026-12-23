@@ -229,6 +229,66 @@ describe("encrypted native transport", () => {
     await expect(pending).rejects.toThrow("Aborted");
     expect(mock.invoke.mock.calls.filter(([c]) => c === "secure_request")).toHaveLength(1);
   });
+  it("decodes http_binary responses with exact bytes and forwarded headers", async () => {
+    const expected = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00]);
+    const base64 = btoa(String.fromCharCode(...expected));
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "secure_status") return paired;
+      if (args?.path === "/api/artifacts/logo.png") {
+        return {
+          type: "http_binary",
+          id: "bin-1",
+          status: 200,
+          content_type: "image/png",
+          headers: [
+            ["content-type", "image/png"],
+            ["etag", '"v1"'],
+            ["x-oa-hash", "sha256-deadbeef"],
+            ["cache-control", "public, max-age=3600"],
+          ],
+          data: base64,
+        };
+      }
+      if (args?.path === "/api/artifacts/raw") {
+        return {
+          type: "http_binary",
+          id: "bin-2",
+          status: 200,
+          content_type: "application/octet-stream",
+          data: base64,
+        };
+      }
+      return {
+        type: "http_binary",
+        id: "bin-3",
+        status: 304,
+        content_type: "image/png",
+        headers: [["etag", '"v1"']],
+        data: "",
+      };
+    });
+    const transport = await import("./secureTransport");
+    await transport.restoreSecureConnection();
+
+    const response = await transport.secureFetch("GET", "/api/artifacts/logo.png");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("etag")).toBe('"v1"');
+    expect(response.headers.get("x-oa-hash")).toBe("sha256-deadbeef");
+    expect(response.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(expected);
+
+    // Backfills content-type from top-level content_type when headers is omitted.
+    const raw = await transport.secureFetch("GET", "/api/artifacts/raw");
+    expect(raw.status).toBe(200);
+    expect(raw.headers.get("content-type")).toBe("application/octet-stream");
+    expect(new Uint8Array(await raw.arrayBuffer())).toEqual(expected);
+
+    // Null-body statuses (e.g. 304) preserve headers without throwing.
+    const notModified = await transport.secureFetch("GET", "/api/artifacts/cached");
+    expect(notModified.status).toBe(304);
+    expect(notModified.headers.get("etag")).toBe('"v1"');
+  });
 });
 
 it("keeps the current Hub on a failed switch and resumes input without forgetting its key", async () => {
