@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Code2, Copy, Eye, Maximize2, Minimize2, PanelRight } from "lucide-react";
-import { Button, Dialog, DialogBody, HtmlContent } from "@/components/odk-ui";
+import { Check, Code2, Copy, Eye, Maximize2, Minimize2, PanelRight, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Button, Dialog, HtmlContent } from "@/components/odk-ui";
 import { listMachines, readFile as apiReadFile } from "@/lib/api";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
@@ -237,6 +237,7 @@ const MARKDOWN_CSS = `
 .odk-md--compact blockquote { margin: 0.35em 0; padding: 0.25em 0.65em; }
 .odk-md--compact img { max-height: 160px; margin: 4px 0; }
 .odk-mmd-svg svg { max-width: 100%; height: auto; display: block; }
+.odk-mmd-zoom-canvas svg { max-width: none !important; width: 100% !important; height: 100% !important; display: block; }
 `;
 
 const MarkdownSegmentView = memo(function MarkdownSegmentView({
@@ -823,6 +824,30 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
   );
 });
 
+function parseSvgIntrinsicSize(svg: string): { width: number; height: number } | null {
+  const vbMatch = svg.match(/viewBox\s*=\s*["']\s*([-\d.]+)[,\s]+([-\d.]+)[,\s]+([-\d.]+)[,\s]+([-\d.]+)\s*["']/i);
+  if (vbMatch) {
+    const w = Number.parseFloat(vbMatch[3]);
+    const h = Number.parseFloat(vbMatch[4]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { width: w, height: h };
+    }
+  }
+  const wMatch = svg.match(/\bwidth\s*=\s*["']([\d.]+)(?:px)?["']/i);
+  const hMatch = svg.match(/\bheight\s*=\s*["']([\d.]+)(?:px)?["']/i);
+  if (wMatch && hMatch) {
+    const w = Number.parseFloat(wMatch[1]);
+    const h = Number.parseFloat(hMatch[1]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { width: w, height: h };
+    }
+  }
+  return null;
+}
+
+const ZOOM_MIN = 0.2;
+const ZOOM_MAX = 6;
+
 function ZoomModal({
   zoomed,
   onClose,
@@ -830,49 +855,277 @@ function ZoomModal({
   zoomed: { kind: "img"; src: string; alt: string } | { kind: "svg"; svg: string };
   onClose: () => void;
 }) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const intrinsicSvg = useMemo(
+    () => (zoomed.kind === "svg" ? parseSvgIntrinsicSize(zoomed.svg) : null),
+    [zoomed],
+  );
+  const [imgNatural, setImgNatural] = useState<{ width: number; height: number } | null>(null);
+  const [scale, setScale] = useState(1);
+  const [fitScale, setFitScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  const naturalSize = zoomed.kind === "svg" ? intrinsicSvg : imgNatural;
+
+  const computeAndApplyFit = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage || !naturalSize) {
+      setFitScale(1);
+      setScale(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const pad = 48;
+    const availW = Math.max(200, stage.clientWidth - pad);
+    const availH = Math.max(200, stage.clientHeight - pad);
+    const nextFit = Math.max(
+      ZOOM_MIN,
+      Math.min(2.2, Math.min(availW / naturalSize.width, availH / naturalSize.height)),
+    );
+    setFitScale(nextFit);
+    setScale(nextFit);
+    setPan({ x: 0, y: 0 });
+  }, [naturalSize]);
+
+  useEffect(() => {
+    const id = window.requestAnimationFrame(computeAndApplyFit);
+    window.addEventListener("resize", computeAndApplyFit);
+    return () => {
+      window.cancelAnimationFrame(id);
+      window.removeEventListener("resize", computeAndApplyFit);
+    };
+  }, [computeAndApplyFit]);
+
+  const zoomBy = useCallback((factor: number, anchorClientX?: number, anchorClientY?: number) => {
+    setScale((prev) => {
+      const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number((prev * factor).toFixed(4))));
+      if (anchorClientX !== undefined && anchorClientY !== undefined && stageRef.current) {
+        const rect = stageRef.current.getBoundingClientRect();
+        const cx = anchorClientX - (rect.left + rect.width / 2);
+        const cy = anchorClientY - (rect.top + rect.height / 2);
+        const ratio = next / prev;
+        setPan((p) => ({
+          x: cx - (cx - p.x) * ratio,
+          y: cy - (cy - p.y) * ratio,
+        }));
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        zoomBy(1.25);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        zoomBy(0.8);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        computeAndApplyFit();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [computeAndApplyFit, zoomBy]);
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      zoomBy(factor, e.clientX, e.clientY);
+    },
+    [zoomBy],
+  );
+
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDragging(true);
+      dragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: pan.x,
+        origY: pan.y,
+      };
+    },
+    [pan.x, pan.y],
+  );
+
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    setPan({
+      x: drag.origX + (e.clientX - drag.startX),
+      y: drag.origY + (e.clientY - drag.startY),
+    });
+  }, []);
+
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current) {
+      dragRef.current = null;
+      setDragging(false);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  const handleDoubleClick = useCallback(() => {
+    if (Math.abs(scale - fitScale) < 0.08) {
+      setScale(Math.min(ZOOM_MAX, Math.max(1.25, fitScale * 1.8)));
+    } else {
+      computeAndApplyFit();
+    }
+  }, [computeAndApplyFit, fitScale, scale]);
+
+  const pct = Math.round(scale * 100);
+
   return (
     <Dialog
       open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      maxWidth="xl"
+      fullscreen
+      showCloseButton={false}
       aria-label={zoomed.kind === "img" ? zoomed.alt || "Image preview" : "Diagram preview"}
-      className="w-fit max-w-[94vw]"
+      className="flex flex-col bg-background/95 backdrop-blur-md"
     >
-      <DialogBody className="items-center justify-center pt-6">
-        {zoomed.kind === "img" ? (
-          <>
+      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border bg-card/90 px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium text-foreground">
+            {zoomed.kind === "img" ? zoomed.alt || "Image Preview" : "Diagram Preview"}
+          </span>
+          <span className="hidden text-xs text-muted-foreground sm:inline">
+            滚轮缩放 · 拖拽平移 · 双击切换
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            variant="outline"
+            size="xs"
+            aria-label="Zoom out"
+            title="缩小 (-)"
+            onClick={() => zoomBy(0.8)}
+          >
+            <ZoomOut className="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="min-w-[52px] font-mono text-xs tabular-nums"
+            title="重置为适应屏幕 (0)"
+            onClick={computeAndApplyFit}
+          >
+            {pct}%
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            aria-label="Zoom in"
+            title="放大 (+)"
+            onClick={() => zoomBy(1.25)}
+          >
+            <ZoomIn className="size-3.5" />
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            title="100% 原始尺寸"
+            onClick={() => {
+              setScale(1);
+              setPan({ x: 0, y: 0 });
+            }}
+          >
+            1:1
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            title="适应屏幕 (0)"
+            onClick={computeAndApplyFit}
+          >
+            <RotateCcw className="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Close preview"
+            title="关闭 (Esc)"
+            onClick={onClose}
+            className="ml-1"
+          >
+            <X className="size-4" />
+          </Button>
+        </div>
+      </div>
+
+      <div
+        ref={stageRef}
+        onWheel={handleWheel}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden select-none"
+        style={{
+          cursor: dragging ? "grabbing" : "grab",
+          touchAction: "none",
+        }}
+      >
+        <div
+          style={{
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
+            transformOrigin: "center center",
+            willChange: "transform",
+          }}
+        >
+          {zoomed.kind === "img" ? (
             <img
               src={zoomed.src}
               alt={zoomed.alt}
+              draggable={false}
+              onLoad={(e) => {
+                const el = e.currentTarget;
+                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                  setImgNatural({ width: el.naturalWidth, height: el.naturalHeight });
+                }
+              }}
               style={{
-                maxWidth: "88vw",
-                maxHeight: "80vh",
-                objectFit: "contain",
+                maxWidth: "none",
                 borderRadius: 8,
                 border: `1px solid ${colors.line}`,
                 background:
                   "repeating-conic-gradient(#1f2127 0% 25%, #2a2d36 0% 50%) 50% / 20px 20px",
               }}
             />
-            {zoomed.alt ? (
-              <div className="text-xs text-muted-foreground">{zoomed.alt}</div>
-            ) : null}
-          </>
-        ) : (
-          <HtmlContent
-            className="odk-mmd-svg"
-            style={{
-              maxWidth: "88vw",
-              maxHeight: "80vh",
-              overflow: "auto",
-              padding: 12,
-            }}
-            html={zoomed.svg}
-          />
-        )}
-      </DialogBody>
+          ) : (
+            <HtmlContent
+              className="odk-mmd-zoom-canvas rounded-xl border border-border bg-card p-6 shadow-md"
+              style={
+                intrinsicSvg
+                  ? {
+                      width: intrinsicSvg.width + 48,
+                      height: intrinsicSvg.height + 48,
+                    }
+                  : {
+                      minWidth: 720,
+                      padding: 24,
+                    }
+              }
+              html={zoomed.svg}
+            />
+          )}
+        </div>
+      </div>
     </Dialog>
   );
 }
