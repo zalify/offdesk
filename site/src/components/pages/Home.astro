@@ -23,21 +23,50 @@ const closingAvatars = closingIds
 ---
 
 <Base lang={lang} title={t.meta.homeTitle} description={t.meta.homeDescription} path="/" translated>
-  <!-- ═══ HERO · Clean Typography + Official Engine Logos + 3 Dynamic Island iPhones ═══ -->
-  <section class="relative overflow-x-clip px-4 pb-16 pt-12 sm:px-6 sm:pb-24 sm:pt-20">
+  <!-- ═══ HERO · Clean Typography + 20-Agent Legion + Official Engine Logos + 3 Dynamic Island iPhones ═══ -->
+  <section class="relative overflow-x-clip px-4 pb-16 pt-9 sm:px-6 sm:pb-24 sm:pt-18">
     <div class="mx-auto max-w-6xl">
       <div class="mx-auto max-w-3xl text-center">
         <h1 class="text-[2.15rem] font-semibold leading-[1.1] tracking-[-0.035em] text-ink sm:text-[3.6rem] sm:leading-[1.08] lg:-mx-12">
           {h.hero.titleLine1}
-          <span class:list={["block text-ink-muted", lang === "zh" ? "mt-2.5 text-[0.58em] font-medium leading-[1.3] tracking-[-0.01em]" : "mt-1.5 font-medium"]}>
+          <span class:list={["block text-ink-muted", lang === "zh" ? "mt-2 text-[0.58em] font-medium leading-[1.3] tracking-[-0.01em] sm:mt-2.5" : "mt-1.5 font-medium"]}>
             {h.hero.titleLine2}
           </span>
         </h1>
 
-        <p class="mx-auto mt-5 max-w-2xl text-[15.5px] leading-relaxed text-ink-muted sm:mt-6 sm:text-[1.0625rem] sm:leading-[1.65]">
+        <p class="mx-auto mt-4 max-w-2xl text-[15px] leading-relaxed text-ink-muted sm:mt-5 sm:text-[1.0625rem] sm:leading-[1.65]">
           {h.hero.lead}
         </p>
+      </div>
 
+      <!-- The full 20-Agent legion right in the hero -->
+      <ul
+        aria-label={h.agents.kicker}
+        class:list={[
+          "mx-auto mt-6 sm:mt-7",
+          lang === "zh"
+            ? "max-w-[800px] grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:justify-center sm:gap-2"
+            : "max-w-[1060px] flex flex-wrap justify-center gap-1.5 sm:gap-2",
+        ]}
+      >
+        {
+          AGENT_AVATARS.map((avatar) => (
+            <li class="inline-flex items-center justify-center gap-1.5 rounded-[9px] border border-line bg-panel py-1 pl-1 pr-2 text-xs font-medium text-ink shadow-[0_1px_2px_rgba(24,24,27,0.03)] sm:justify-start sm:pr-2.5 sm:text-[12.5px]">
+              <img
+                src={avatar.src}
+                alt={lang === "zh" ? avatar.labelZh : avatar.labelEn}
+                width="24"
+                height="24"
+                decoding="async"
+                class="block size-[22px] shrink-0 rounded-md sm:size-6"
+              />
+              <span class="truncate">{lang === "zh" ? avatar.labelZh : avatar.labelEn}</span>
+            </li>
+          ))
+        }
+      </ul>
+
+      <div class="mx-auto max-w-3xl text-center">
         <!-- On a computer: Mac CTA + Phone CTA -->
         <div class="on-computer">
           <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5">
@@ -55,7 +84,7 @@ const closingAvatars = closingIds
 
         <!-- On a phone: email the Mac download link -->
         <div class="on-phone">
-          <p class="mt-6 text-[15px] text-ink-muted">{h.hero.phoneLead}</p>
+          <p class="mt-5 text-[14.5px] text-ink-muted">{h.hero.phoneLead}</p>
           <PhoneDownload lang={lang} id="hero-link" />
           <p class="mt-4 text-[13px] text-ink-subtle">
             {h.hero.phoneNote}{" "}
@@ -114,28 +143,6 @@ const closingAvatars = closingIds
         <div class="flex justify-center sm:hidden">
           <IphoneFrame src={shot("agents-small")} alt={h.agents.shotAlt} class="!w-[292px]" />
         </div>
-      </div>
-
-      <div class="mt-8">
-        <p class="text-[13px] text-ink-subtle">{h.agents.castCaption}</p>
-        <ul class="mt-3 flex flex-wrap gap-2">
-          {
-            AGENT_AVATARS.map((avatar) => (
-              <li class="inline-flex items-center gap-1.5 rounded-[9px] border border-line bg-panel py-1 pl-1 pr-2.5 text-[12.5px] font-medium text-ink-muted">
-                <img
-                  src={avatar.src}
-                  alt={lang === "zh" ? avatar.labelZh : avatar.labelEn}
-                  width="24"
-                  height="24"
-                  loading="lazy"
-                  decoding="async"
-                  class="block size-6 rounded-md"
-                />
-                <span>{lang === "zh" ? avatar.labelZh : avatar.labelEn}</span>
-              </li>
-            ))
-          }
-        </ul>
       </div>
     </div>
   </section>

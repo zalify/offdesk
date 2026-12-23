@@ -111,7 +111,6 @@ const en = {
       title: "A dedicated Agent for every role.",
       lead: "Run Claude Code (Opus 5.5) for engineering, Codex (GPT-6.3-Astra) for product specs, and Antigravity (Gemini 4 Neon) for design—each Agent picks its own engine and keeps its own threads.",
       shotAlt: "Offdesk Agents workspace on desktop: colorful role portraits in the sidebar beside an active conversation with the Engineer Agent.",
-      castCaption: "20 built-in role portraits, matched automatically by name and role:",
     },
 
     chat: {
