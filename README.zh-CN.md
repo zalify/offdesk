@@ -31,7 +31,7 @@
 
 Offdesk 在你自己的电脑上运行一支 AI Agent 团队。每个 Agent 都有各自的角色、规则和记忆，干活用的是你电脑上已经装好、登录了个人订阅的编程 CLI：Claude Code、Codex 或 Antigravity。Agent 会接取任务、彼此交接工作，产出文档、表格和画布，你在电脑或手机上都能直接打开。
 
-Hub、Node 和 CLI 全部开源且可自托管，局域网内使用无需账号。这份 README 讲的是 Offdesk 是怎么做的、为什么这样设计；如果想看产品介绍，请访问 [offdesk.so/zh](https://offdesk.so/zh)。
+Offdesk 开源，可以自己部署，局域网内使用无需账号。这份 README 讲的是 Offdesk 是怎么做的、为什么这样设计；如果想看产品介绍，请访问 [offdesk.so/zh](https://offdesk.so/zh)。
 
 ## 快速开始
 
@@ -213,7 +213,7 @@ Agent 以你的系统用户身份运行，访问的是你的文件，拥有的�
 
 ## 开源与 Offdesk Cloud
 
-Hub、Node、CLI、协议 crate 和加密 crate 采用 MIT 协议开源。Web UI、它在浏览器里用的终端渲染器（`crates/term-wasm`）以及桌面端、手机端应用采用 FSL-1.1-MIT 源码可用协议：只要不将其作为竞品对外提供，你可以阅读、审计、构建、修改和使用，包括在工作中使用。每个版本在发布两年后转为 MIT 协议。协议详情见 [LICENSE](LICENSE)，名称与标识的使用规范见 [TRADEMARKS.md](TRADEMARKS.md)。
+这个仓库里的代码都用 [MIT 协议](LICENSE)：Hub、Node、CLI、Web UI，以及桌面端和手机端应用。第三方组件保留各自的许可证，包括 [Coss UI](packages/app/COSS-UI-LICENSE.md)（MIT）、[Open Artifacts](vendor/open-artifacts/LICENSE)（Apache-2.0）和[内置字体](packages/app/public/fonts)。Offdesk 名称和标识的使用规则见 [TRADEMARKS.md](TRADEMARKS.md)。
 
 Offdesk Cloud（[offdesk.so](https://offdesk.so)）是一项独立的闭源托管服务，目前仅限受邀使用。它提供团队共享任务列表、前一日的晨间摘要，以及加密中继。不接入它，Hub 也能正常使用。
 

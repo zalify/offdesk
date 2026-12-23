@@ -1,9 +1,8 @@
 # Trademarks
 
 "Offdesk", "Offdesk Dev", "Offdesk Cloud" and the Offdesk logos are
-trademarks of Zalify Inc. The code licenses in this repository (MIT and
-FSL-1.1-MIT, see [LICENSE](LICENSE)) cover the code, not these names and
-logos.
+trademarks of Zalify Inc. The MIT license of this repository (see
+[LICENSE](LICENSE)) covers the code, not these names and logos.
 
 You may:
 

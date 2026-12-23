@@ -31,7 +31,7 @@
 
 Offdesk runs a team of AI Agents on your own computers. Each Agent has a role, rules, and memory, and works through Claude Code, Codex, or Antigravity: the coding CLIs you already installed, signed in to your own subscriptions. Agents take tasks, hand work to each other, and leave docs, tables, and canvases that you open on your computer or phone.
 
-The Hub, node, and CLI are open source and self-hosted, and no account is needed on your local network. This README covers how Offdesk is built and why; for a product tour, see [offdesk.so](https://offdesk.so).
+Offdesk is open source and self-hosted, and no account is needed on your local network. This README covers how Offdesk is built and why; for a product tour, see [offdesk.so](https://offdesk.so).
 
 ## Get started
 
@@ -205,7 +205,7 @@ Agents run as your user, with your files and your permissions. An Agent's own pe
 
 ## Open source and Offdesk Cloud
 
-The Hub, node, CLI, protocol crate, and encryption crate are MIT licensed. The Web UI, its in-browser terminal renderer (`crates/term-wasm`), and the desktop and phone apps are source-available under FSL-1.1-MIT: you can read, audit, build, modify, and use them, including at work, as long as you do not offer them as a competing product. Each version becomes MIT two years after its release. See [LICENSE](LICENSE) for license details and [TRADEMARKS.md](TRADEMARKS.md) for names and logos.
+Everything in this repository is [MIT licensed](LICENSE): the Hub, node, CLI, Web UI, and the desktop and phone apps. Third-party components keep their own licenses, including [Coss UI](packages/app/COSS-UI-LICENSE.md) (MIT), [Open Artifacts](vendor/open-artifacts/LICENSE) (Apache-2.0), and the [bundled fonts](packages/app/public/fonts). See [TRADEMARKS.md](TRADEMARKS.md) for using the Offdesk name and logos.
 
 Offdesk Cloud ([offdesk.so](https://offdesk.so)) is a separate, closed-source hosted service that is invite-only for now. It provides shared task lists for teams, a morning summary of the day before, and the encrypted relay. The Hub works without it.
 

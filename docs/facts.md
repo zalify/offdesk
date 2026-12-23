@@ -328,10 +328,9 @@ activation or a published release.
 
 - Cargo workspace members are `crates/*`; `packages/desktop/src-tauri` is
   explicitly **excluded** from the workspace (`Cargo.toml`).
-- Rust edition 2021 on every crate. Licenses are per directory (`LICENSE`):
-  `packages/app`, `packages/desktop` and `crates/term-wasm` are FSL-1.1-MIT
-  (their `LICENSE.md`, and the `license` field of their package.json or
-  Cargo.toml); the other crates and `packages/shared` are MIT.
+- Rust edition 2021 on every crate. The repository is MIT (`LICENSE`, and the
+  `license` field of each package.json and Cargo.toml); `vendor/open-artifacts`
+  is Apache-2.0.
 - `packages/app/components/ui` is Coss UI, MIT
   (`packages/app/COSS-UI-LICENSE.md`), built on Base UI.
 - Every crate is at version `0.1.0` except the Tauri desktop app, which
