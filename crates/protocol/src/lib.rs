@@ -372,6 +372,10 @@ pub struct SpaceInfo {
     pub updated_at: i64,
 }
 
+/// Maximum leading character count included in `DraftInfo::content_preview`
+/// when `summary_only` is `Some(true)`.
+pub const DRAFT_SUMMARY_PREVIEW_CHARS: usize = 240;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DraftInfo {
     pub id: String,
@@ -399,6 +403,40 @@ pub struct DraftInfo {
     pub cloud_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_synced_at: Option<i64>,
+    /// Present and `true` when `content` was omitted (e.g. WebSocket summary
+    /// delta push or `summary_only=1` list responses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_only: Option<bool>,
+    /// Exact UTF-8 byte length of the full `content` when `summary_only` is `Some(true)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_bytes: Option<usize>,
+    /// Leading prefix preview (up to `DRAFT_SUMMARY_PREVIEW_CHARS` chars) of
+    /// `content` when `summary_only` is `Some(true)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_preview: Option<String>,
+}
+
+impl DraftInfo {
+    /// Convert a `DraftInfo` into a lightweight summary-only payload suitable
+    /// for WebSocket state-delta broadcasts so multi-KB/MB draft bodies are
+    /// never pushed over `/ws/events`.
+    pub fn into_summary(mut self) -> Self {
+        if self.summary_only == Some(true) {
+            self.content.clear();
+            return self;
+        }
+        let content_bytes = self.content.len();
+        let content_preview: String = self
+            .content
+            .chars()
+            .take(DRAFT_SUMMARY_PREVIEW_CHARS)
+            .collect();
+        self.content = String::new();
+        self.summary_only = Some(true);
+        self.content_bytes = Some(content_bytes);
+        self.content_preview = Some(content_preview);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -4927,6 +4965,9 @@ mod tests {
             cloud_id: None,
             cloud_ref: None,
             cloud_synced_at: None,
+            summary_only: None,
+            content_bytes: None,
+            content_preview: None,
         };
 
         let created = serde_json::to_value(BrowserEvent::DraftCreated {
@@ -4940,6 +4981,9 @@ mod tests {
         assert_eq!(created["draft"]["source_machine_id"], "m1");
         assert_eq!(created["draft"]["tags"], serde_json::json!(["cafe"]));
         assert!(created.get("present").is_none());
+        assert!(created["draft"].get("summary_only").is_none());
+        assert!(created["draft"].get("content_bytes").is_none());
+        assert!(created["draft"].get("content_preview").is_none());
         let roundtrip: BrowserEvent = serde_json::from_value(created).unwrap();
         assert!(matches!(roundtrip, BrowserEvent::DraftCreated { draft: d, present: false } if d == draft));
 
@@ -4967,6 +5011,9 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(legacy.source_machine_id, None);
+        assert_eq!(legacy.summary_only, None);
+        assert_eq!(legacy.content_bytes, None);
+        assert_eq!(legacy.content_preview, None);
 
         let updated = serde_json::to_value(BrowserEvent::DraftUpdated {
             draft: draft.clone(),
@@ -4991,6 +5038,68 @@ mod tests {
         assert_eq!(deleted, serde_json::json!({"type": "draft_deleted", "draft_id": "d1"}));
         let roundtrip: BrowserEvent = serde_json::from_value(deleted).unwrap();
         assert!(matches!(roundtrip, BrowserEvent::DraftDeleted { draft_id } if draft_id == "d1"));
+    }
+
+    #[test]
+    fn draft_summary_delta_never_leaks_large_body() {
+        use super::{BrowserEvent, DraftInfo, DRAFT_SUMMARY_PREVIEW_CHARS};
+        let huge_body = format!(
+            "# Huge Spec\n\n{}TAIL_SECRET_MARKER_999",
+            "a".repeat(64 * 1024)
+        );
+        let full = DraftInfo {
+            id: "d-big".into(),
+            user_id: "u1".into(),
+            title: "Huge Spec".into(),
+            content: huge_body.clone(),
+            project_group: "webmux".into(),
+            source_terminal_id: Some("t1".into()),
+            source_machine_id: Some("m1".into()),
+            pinned: true,
+            archived: false,
+            created_at: 1000,
+            updated_at: 2000,
+            tags: vec!["perf".into()],
+            inline_tags: vec![],
+            space_id: Some("sp1".into()),
+            cloud_id: None,
+            cloud_ref: None,
+            cloud_synced_at: None,
+            summary_only: None,
+            content_bytes: None,
+            content_preview: None,
+        };
+
+        let summary = full.into_summary();
+        assert_eq!(summary.content, "");
+        assert_eq!(summary.summary_only, Some(true));
+        assert_eq!(summary.content_bytes, Some(huge_body.len()));
+        assert_eq!(
+            summary.content_preview.as_deref().unwrap().chars().count(),
+            DRAFT_SUMMARY_PREVIEW_CHARS
+        );
+
+        let ev = BrowserEvent::DraftUpdated {
+            draft: summary.clone(),
+            present: false,
+        };
+        let serialized = serde_json::to_string(&ev).unwrap();
+        assert!(serialized.len() < 2048, "WS event too large: {} bytes", serialized.len());
+        assert!(!serialized.contains("TAIL_SECRET_MARKER_999"));
+
+        let val: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(val["type"], "draft_updated");
+        assert_eq!(val["draft"]["id"], "d-big");
+        assert_eq!(val["draft"]["content"], "");
+        assert_eq!(val["draft"]["summary_only"], true);
+        assert_eq!(val["draft"]["content_bytes"], huge_body.len());
+
+        let roundtrip: BrowserEvent = serde_json::from_value(val).unwrap();
+        assert!(matches!(roundtrip, BrowserEvent::DraftUpdated { draft: d, present: false } if d == summary));
+
+        // Calling into_summary() again is idempotent and preserves content_bytes.
+        let again = summary.clone().into_summary();
+        assert_eq!(again, summary);
     }
 
     #[test]
