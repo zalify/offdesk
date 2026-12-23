@@ -1,5 +1,6 @@
 export * from "./brand";
 export * from "./controls";
+export * from "./composer";
 export * from "./surfaces";
 export * from "./overlays";
 export * from "./calendar";
