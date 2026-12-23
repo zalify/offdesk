@@ -6,10 +6,12 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { BotCreateContext } from "@/components/BotCreateDialog.web";
+import { loadCachedBots, peekCachedBots, saveCachedBots } from "./localFirstCache";
 import { listTerminalBots, type BotSleepState, type TerminalBot } from "./terminalBotsApi";
 import { readLedgerDocked, writeLedgerDocked } from "./teamHome";
 
-const POLL_MS = 15_000;
+export const BOTS_POLL_MS = 45_000;
+const POLL_MS = BOTS_POLL_MS;
 
 export type BotDialogRequest =
   | { kind: "adopt"; terminalId: string; defaultName: string; defaultSpaceId?: string | null }
@@ -43,19 +45,65 @@ const listeners = new Set<() => void>();
 let nonce = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
 let inflight: Promise<void> | null = null;
+let hasNetworkBots = false;
+let visibilityBound = false;
 
 function set(next: Partial<BotsState>): void {
   state = { ...state, ...next };
   for (const l of listeners) l();
 }
 
+function handleVisibilityChange(): void {
+  if (typeof document !== "undefined" && document.visibilityState === "visible") {
+    void refreshBots();
+  }
+}
+
+function bindVisibilityListener(): void {
+  if (visibilityBound || typeof document === "undefined") return;
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  visibilityBound = true;
+}
+
+function unbindVisibilityListener(): void {
+  if (!visibilityBound || typeof document === "undefined") return;
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
+  visibilityBound = false;
+}
+
+/**
+ * Hydrate `state.bots` immediately from `localFirstCache` on startup so sidebar
+ * Agents render in < 5 ms before the first network response returns. Never
+ * overwrites fresher network state.
+ */
+export async function hydrateBotsFromCache(): Promise<void> {
+  if (hasNetworkBots) return;
+  const peeked = peekCachedBots();
+  if (peeked && peeked.length > 0 && !hasNetworkBots && state.bots.length === 0) {
+    set({ bots: peeked.filter((b) => !b.archived_at), loaded: true });
+    return;
+  }
+  const cached = await loadCachedBots();
+  if (!hasNetworkBots && cached && cached.length > 0 && state.bots.length === 0) {
+    set({ bots: cached.filter((b) => !b.archived_at), loaded: true });
+  }
+}
+
+// Kick off local-first hydration immediately at module startup in browser runtimes.
+if (typeof window !== "undefined") {
+  void hydrateBotsFromCache();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0 && timer) {
-      clearInterval(timer);
-      timer = null;
+    if (listeners.size === 0) {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      unbindVisibilityListener();
     }
   };
 }
@@ -66,7 +114,9 @@ export function refreshBots(): Promise<void> {
   inflight = listTerminalBots({ kind: "all" })
     .then((bots) => {
       const active = (bots ?? []).filter((b) => !b.archived_at);
+      hasNetworkBots = true;
       set({ bots: active, loaded: true });
+      void saveCachedBots(active);
     })
     .catch(() => {
       // Older hubs without /api/terminal-bots, or a transient error: keep what we have.
@@ -115,13 +165,20 @@ export function getTerminalBotsSnapshot(): TerminalBot[] {
   return state.bots;
 }
 
-/** Subscribe to the Bot list; the first subscriber starts the 15s poll. */
+/** Subscribe to the Bot list; the first subscriber starts the 45s visibility-aware poll. */
 export function useTerminalBots(): { bots: TerminalBot[]; loaded: boolean } {
   const snapshot = useSyncExternalStore(subscribe, () => state, () => state);
   useEffect(() => {
+    void hydrateBotsFromCache();
     void refreshBots();
+    bindVisibilityListener();
     if (!timer) {
-      timer = setInterval(() => void refreshBots(), POLL_MS);
+      timer = setInterval(() => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          return;
+        }
+        void refreshBots();
+      }, POLL_MS);
     }
   }, []);
   return { bots: snapshot.bots, loaded: snapshot.loaded };
