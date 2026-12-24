@@ -204,18 +204,48 @@ pub fn scaffold_files(artifact_type: &str, id: &str, title: &str) -> BTreeMap<St
                 "format": { "v": 1, "shared": ["project/deck.css"] },
                 "title": title,
                 "order": ["s1"],
+                "cover": "s1",
                 "sections": {},
                 "faces": {},
                 "designSystems": [],
                 "attachments": {}
             });
-            let css = ":root {\n  --slide-bg: #fafaf9;\n  --slide-ink: #18181b;\n  --slide-muted: #52525b;\n  --slide-accent: #2563eb;\n}\nbody {\n  margin: 0;\n  background: var(--slide-bg);\n  color: var(--slide-ink);\n  font-family: Inter, system-ui, -apple-system, sans-serif;\n}\n";
+            // Shared rules style slides by class: `body` belongs to the editor.
+            let css = r#":root {
+  --slide-bg: #fafaf9;
+  --slide-ink: #18181b;
+  --slide-muted: #52525b;
+  --slide-accent: #2563eb;
+}
+.title-slide {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 120px 144px;
+  background: var(--slide-bg);
+  color: var(--slide-ink);
+  font-family: system-ui, sans-serif;
+}
+.title-slide h1 {
+  margin: 0 0 30px;
+  font-size: 96px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+.title-slide p {
+  margin: 0;
+  font-size: 36px;
+  color: var(--slide-muted);
+}
+"#;
             let esc_title = title
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
                 .replace('>', "&gt;");
+            // A slide is exactly one `<section>` named like its file. The editor
+            // opens anything else, a whole HTML page included, read-only.
             let slide1 = format!(
-                "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<link rel=\"stylesheet\" href=\"../deck.css\" />\n<style>\n  .canvas {{ width: 1280px; height: 720px; display: flex; flex-direction: column; justify-content: center; padding: 80px 96px; box-sizing: border-box; }}\n  h1 {{ font-size: 64px; line-height: 1.1; margin: 0 0 20px; letter-spacing: -0.03em; }}\n  p {{ font-size: 24px; color: var(--slide-muted); margin: 0; }}\n</style>\n</head>\n<body>\n  <div class=\"canvas\">\n    <h1>{esc_title}</h1>\n    <p>Edit this slide directly or ask your Offdesk agent to build out the deck.</p>\n  </div>\n</body>\n</html>\n"
+                "<section id=\"s1\" class=\"title-slide\">\n<h1>{esc_title}</h1>\n<p>Edit this slide directly or ask your Offdesk agent to build out the deck.</p>\n</section>\n"
             );
             files.insert(
                 "project/deck.json".into(),
@@ -1188,6 +1218,23 @@ mod tests {
         }
         let all = list(&conn, "u1", &ListFilter::default()).unwrap();
         assert_eq!(all.len(), 9);
+    }
+
+    #[test]
+    fn a_new_deck_opens_editable() {
+        // The slides editor opens a slide file read-only unless it is exactly one
+        // `<section>` named like the file.
+        let files = scaffold_files("slides", "oa_1", "Q3 <Plan> & more");
+        let text = |path: &str| String::from_utf8(files[path].clone()).unwrap();
+        let slide = text("project/slides/s1.html");
+        assert!(slide.starts_with("<section id=\"s1\""), "{slide}");
+        assert!(slide.trim_end().ends_with("</section>"), "{slide}");
+        assert_eq!(slide.matches("<section").count(), 1);
+        for page_tag in ["<!doctype", "<html", "<head", "<body", "<link", "<style"] {
+            assert!(!slide.contains(page_tag), "{page_tag} in {slide}");
+        }
+        assert!(slide.contains("<h1>Q3 &lt;Plan&gt; &amp; more</h1>"), "{slide}");
+        assert!(!text("project/deck.css").contains("body"));
     }
 
     #[test]
