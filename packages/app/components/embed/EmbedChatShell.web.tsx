@@ -158,6 +158,8 @@ function buildPastedFileName(file: File, index: number): string {
   return `paste-${stamp}-${index + 1}.${ext}`;
 }
 
+export const EMBED_ASSISTANT_MESSAGE_CLASS = "min-w-0 w-full py-1";
+
 export function resolveStatusIndicator(
   status: string,
   authExpired: boolean,
@@ -1391,7 +1393,7 @@ export function EmbedChatShell(): React.ReactElement {
       ) : null}
 
       {/* Main chat stream */}
-      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3">
+      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3 min-[520px]:px-4">
         {sessionError ? (
           <div className="mb-3">
             <NoticeBanner
@@ -1424,7 +1426,7 @@ export function EmbedChatShell(): React.ReactElement {
             <span>正在加载客户会话…</span>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
             {chatItems.length === 0 ? (
               <div className="py-10 text-center text-xs text-foreground-muted">
                 已关联客户「{customerLabel}」，直接输入问题、粘贴截图或拖拽文件开始对话。
@@ -1456,7 +1458,8 @@ export function EmbedChatShell(): React.ReactElement {
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-border-outline bg-surface px-3.5 py-2.5 shadow-2xs"
+                      data-testid="embed-assistant-message"
+                      className={EMBED_ASSISTANT_MESSAGE_CLASS}
                     >
                       <AssistantMarkdownContent text={item.text} />
                     </div>
