@@ -145,6 +145,16 @@ export function fileResponse(file: RemoteFile): PreviewResponse {
   };
 }
 
+/** The one page there is, at `path`; anything else it asks for isn't there. */
+export function htmlResponse(requestPath: string, path: string, html: string): PreviewResponse {
+  if (requestPath !== path) return errorResponse(404, "Not found");
+  return {
+    status: 200,
+    mime: "text/html; charset=utf-8",
+    dataBase64: bytesToBase64(new TextEncoder().encode(html)),
+  };
+}
+
 export function errorResponse(status: number, message: string): PreviewResponse {
   return {
     status,

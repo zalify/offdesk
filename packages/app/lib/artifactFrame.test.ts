@@ -10,6 +10,8 @@ import {
   hostedSandbox,
   inlineSandbox,
   usesArtifactFrameHost,
+  hasScripts,
+  sandboxWithoutScripts,
   withoutScripts,
 } from "./artifactFrame";
 
@@ -115,5 +117,18 @@ describe("public/artifact-frame.html", () => {
     post(parent, { type: ARTIFACT_FRAME_HTML, html: "<p>first</p>" });
     post(parent, { type: ARTIFACT_FRAME_HTML, html: "<p>second</p>" });
     expect(written).toEqual(["<p>first</p>"]);
+  });
+});
+
+describe("pages in the Android app", () => {
+  it("never run scripts in a frame", () => {
+    expect(sandboxWithoutScripts("allow-scripts allow-forms")).toBe("allow-forms");
+    expect(sandboxWithoutScripts("allow-scripts")).toBe("");
+  });
+
+  it("are offered in full only when they have scripts", () => {
+    expect(hasScripts('<p>a</p><script src="a.js"></script>')).toBe(true);
+    expect(hasScripts('<button class="x" onclick="go()">Go</button>')).toBe(true);
+    expect(hasScripts("<p>One script, once = 'a'</p><style>.on{color:red}</style>")).toBe(false);
   });
 });

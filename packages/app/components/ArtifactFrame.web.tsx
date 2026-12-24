@@ -7,9 +7,11 @@ import {
   hostedSandbox,
   inlineSandbox,
   isArtifactFrameReady,
+  sandboxWithoutScripts,
   usesArtifactFrameHost,
   withoutScripts,
 } from "@/lib/artifactFrame";
+import { isAndroidTauri } from "@/lib/artifactStage";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 
 export interface ArtifactFrameProps
@@ -30,9 +32,11 @@ export interface ArtifactFrameProps
 /**
  * The one way to show HTML made by an agent. Every web component goes through it, so the
  * page also shows in the paired iOS app, where `srcDoc` and remote frames stay white
- * (see lib/artifactFrame.ts).
+ * (see lib/artifactFrame.ts). In the Android app its scripts don't run; there
+ * `RunArtifactButton` opens it where they do.
  */
-export function ArtifactFrame({ html, src, sandbox, ...props }: ArtifactFrameProps) {
+export function ArtifactFrame({ html, src, sandbox: asked, ...props }: ArtifactFrameProps) {
+  const sandbox = isAndroidTauri() ? sandboxWithoutScripts(asked) : asked;
   if (usesArtifactFrameHost()) {
     return <HostedArtifactFrame {...props} html={html} src={src} sandbox={sandbox} />;
   }

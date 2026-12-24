@@ -416,6 +416,8 @@ export function DraftArtifactStage({
 
   const iframeSrcDoc = useMemo(() => {
     if (stage.kind === "html") {
+      // The bridge is a script too: without it, only a page with its own offers a full preview
+      if (scriptsBlocked) return stage.source;
       return injectArtifactBridge(stage.source, instanceId);
     }
     if (stage.kind === "svg") {

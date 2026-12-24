@@ -3,7 +3,7 @@
 // This page answers that WebView's requests from the machine's files.
 
 import { listDirectory, readFile } from "./api";
-import { answerPreviewRequest, previewRoot, previewUrlPath } from "./htmlPreview";
+import { answerPreviewRequest, htmlResponse, previewRoot, previewUrlPath } from "./htmlPreview";
 import type { PreviewResponse } from "./htmlPreview";
 import { isTauri, isTauriMobile } from "./platform";
 
@@ -16,12 +16,32 @@ export function canPreviewHtml(): boolean {
 }
 
 export async function openHtmlPreview(machineId: string, path: string, title: string): Promise<void> {
-  const { Channel, invoke } = await import("@tauri-apps/api/core");
   const root = await previewRoot(path, (dir) => listDirectory(machineId, dir, { showHidden: true }));
+  await openPreview(title, previewUrlPath(path), (requested) =>
+    answerPreviewRequest(root, requested, (file) => readFile(machineId, file)),
+  );
+}
+
+/**
+ * Opens a page made by an agent the same way: it runs its scripts, and can read nothing
+ * but itself.
+ */
+export async function openArtifactPreview(title: string, html: string): Promise<void> {
+  await openPreview(title, ARTIFACT_PATH, async (requested) => htmlResponse(requested, ARTIFACT_PATH, html));
+}
+
+const ARTIFACT_PATH = "/artifact.html";
+
+async function openPreview(
+  title: string,
+  path: string,
+  answer: (path: string) => Promise<PreviewResponse>,
+): Promise<void> {
+  const { Channel, invoke } = await import("@tauri-apps/api/core");
   const requests = new Channel<PreviewMessage>();
   requests.onmessage = (message) => {
     if (message.type !== "request") return;
-    void answerPreviewRequest(root, message.path, (file) => readFile(machineId, file)).then(
+    void answer(message.path).then(
       (response: PreviewResponse) =>
         invoke("file_preview_respond", { id: message.id, ...response }).catch((err) =>
           console.warn("file preview: could not answer", err),
@@ -29,7 +49,7 @@ export async function openHtmlPreview(machineId: string, path: string, title: st
     );
   };
   try {
-    await invoke("file_preview_open", { title, path: previewUrlPath(path), requests });
+    await invoke("file_preview_open", { title, path, requests });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // An app from before previews, running this newer web UI.

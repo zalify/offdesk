@@ -13,7 +13,6 @@ import {
   Send,
   Sparkles,
 } from "lucide-react";
-import { isAndroidTauri } from "@/lib/artifactStage";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -29,6 +28,7 @@ import {
   StatusDot,
 } from "@/components/odk-ui";
 import { ArtifactFrame } from "./ArtifactFrame.web";
+import { RunArtifactButton } from "./RunArtifactButton.web";
 
 export type CanvasZoomLevel = 75 | 100 | 125;
 
@@ -171,8 +171,6 @@ function InfiniteCanvasViewport({
   presetZoom = 100,
   onPresetZoom,
 }: InfiniteCanvasViewportProps) {
-  // In the Android app a frame's scripts could reach the app's commands, so boards draw as static pages
-  const allowScripts = !isAndroidTauri();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState<CanvasView>({ x: 24, y: 24, z: 0.35 });
   const [interactiveMode, setInteractiveMode] = useState(true);
@@ -464,9 +462,7 @@ function InfiniteCanvasViewport({
                     src={placed.board.src}
                     sandbox={
                       placed.board.srcDoc
-                        ? allowScripts
-                          ? "allow-scripts"
-                          : ""
+                        ? "allow-scripts"
                         : // Same as the doc's inline canvas preview, so served boards load their own assets.
                           "allow-scripts allow-same-origin"
                     }
@@ -488,6 +484,17 @@ function InfiniteCanvasViewport({
                     }}
                   />
                 ) : null}
+                <div
+                  data-canvas-ui="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center"
+                >
+                  <RunArtifactButton
+                    title={placed.board.label}
+                    html={placed.board.srcDoc}
+                    isZh={isZh}
+                    className="pointer-events-auto shadow-lg"
+                  />
+                </div>
               </div>
             </div>
           );
