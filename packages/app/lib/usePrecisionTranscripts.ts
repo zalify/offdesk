@@ -2508,6 +2508,7 @@ export function usePrecisionTranscripts({
     async (
       thread: LocalAgentTaskRecord,
       message: TerminalTranscriptMessage,
+      options?: { revertFiles?: boolean },
     ): Promise<{ ok: true } | { ok: false; error: string } | null> => {
       const machineId =
         thread.machineId ||
@@ -2527,7 +2528,13 @@ export function usePrecisionTranscripts({
         if (machineId) {
           await requestControl(machineId, deviceId).catch(() => {});
         }
-        await rewindTerminalMessage(thread.id, message.id, message.text, deviceId);
+        await rewindTerminalMessage(
+          thread.id,
+          message.id,
+          message.text,
+          deviceId,
+          Boolean(options?.revertFiles),
+        );
       } catch (err) {
         return {
           ok: false,
@@ -2556,6 +2563,7 @@ export function usePrecisionTranscripts({
         return { ...prev, [thread.id]: kept };
       });
       fullHistoryFetchedRef.current.delete(thread.id);
+      void deleteCachedTranscript(thread.id);
       persistOptimisticTurn(thread.id, null);
       setPendingTurnSinceByThread((prev) => {
         if (!(thread.id in prev)) return prev;

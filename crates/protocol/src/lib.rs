@@ -3385,8 +3385,9 @@ pub enum HubToMachine {
         limit: u32,
     },
     /// Recall one of the person's messages in a terminal's conversation (nodes with
-    /// AGENT_REWIND_CAPABILITY): the agent restarts on a copy of its session cut just
-    /// before that message. Answered by `AgentRewound` or `AgentRewindError`; nothing
+    /// AGENT_REWIND_CAPABILITY): the agent rolls back to just before that message
+    /// (restarting on a cut copy for Claude/Codex, or driving native rewind for
+    /// Antigravity). Answered by `AgentRewound` or `AgentRewindError`; nothing
     /// changes when the message isn't found.
     #[serde(rename = "rewind_agent")]
     RewindAgent {
@@ -3398,6 +3399,11 @@ pub enum HubToMachine {
         /// no longer points at it.
         #[serde(default)]
         text: String,
+        /// When `true`, also revert workspace file changes made at/after the recalled
+        /// message (supported on Antigravity and Claude Code). Defaults to `false`
+        /// (conversation-only rewind).
+        #[serde(default)]
+        revert_files: bool,
     },
     /// Type an answer into an agent run's terminal (nodes with AGENT_KEYS_CAPABILITY).
     #[serde(rename = "send_agent_keys")]

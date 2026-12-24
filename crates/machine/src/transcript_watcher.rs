@@ -125,6 +125,12 @@ pub struct WatchedTerminal {
     pub last_resolved_at: Option<Instant>,
     /// Cumulative bytes read from disk for this entry (diagnostics & unit tests).
     pub total_bytes_read: u64,
+    /// When `true` (set on `Invalidate`, e.g. after `RewindAgent`), the next resolve
+    /// emits a `reset: true` full tail snapshot even if the file path did not change
+    /// (such as Antigravity's append-only `transcript.jsonl`).
+    pub pending_reset: bool,
+    /// Highest Antigravity `step_index` observed so far, to detect manual `/rewind`.
+    pub last_agy_step: Option<u64>,
 }
 
 impl WatchedTerminal {
@@ -139,6 +145,8 @@ impl WatchedTerminal {
             last_seen_len: 0,
             last_resolved_at: None,
             total_bytes_read: 0,
+            pending_reset: false,
+            last_agy_step: None,
         }
     }
 
@@ -149,6 +157,7 @@ impl WatchedTerminal {
         self.byte_offset = 0;
         self.last_seen_len = 0;
         self.last_resolved_at = None;
+        self.last_agy_step = None;
     }
 }
 
@@ -228,6 +237,8 @@ impl TranscriptWatcher {
                 last_seen_len,
                 last_resolved_at: Some(Instant::now()),
                 total_bytes_read: 0,
+                pending_reset: false,
+                last_agy_step: None,
             },
         );
         Ok(())
@@ -261,9 +272,12 @@ impl TranscriptWatcher {
 
     pub fn invalidate(&mut self, terminal_id: &str) {
         self.path_cache.invalidate(terminal_id);
-        if let Some(entry) = self.entries.get_mut(terminal_id) {
-            entry.clear_location();
-        }
+        let entry = self
+            .entries
+            .entry(terminal_id.to_string())
+            .or_insert_with(|| WatchedTerminal::new(terminal_id.to_string()));
+        entry.clear_location();
+        entry.pending_reset = true;
     }
 
     /// Handle an explicit `SubscribeTranscript` request: returns an immediate catch-up
@@ -408,6 +422,36 @@ impl TranscriptWatcher {
             MAX_MESSAGES,
         ) {
             Ok(res) => {
+                // Check if Antigravity rewound manually (`step_index` regressed): if so,
+                // re-read the tail and emit `reset: true` so abandoned turns disappear.
+                if format == Format::Antigravity
+                    && res
+                        .min_agy_step
+                        .is_some_and(|min_s| entry.last_agy_step.is_some_and(|prev| min_s <= prev))
+                {
+                    if let Ok(full) =
+                        agent_transcript::read_tail_with_offset(format, &path, MAX_MESSAGES)
+                    {
+                        entry.byte_offset = full.next_offset;
+                        entry.last_seen_len = len;
+                        entry.last_agy_step = full.max_agy_step;
+                        entry.total_bytes_read =
+                            entry.total_bytes_read.saturating_add(full.bytes_read);
+                        return Some(TranscriptDelta {
+                            terminal_id: entry.terminal_id.clone(),
+                            messages: full.messages,
+                            reset: true,
+                            usage: full.usage,
+                        });
+                    }
+                }
+                if let Some(max_s) = res.max_agy_step {
+                    entry.last_agy_step = Some(
+                        entry
+                            .last_agy_step
+                            .map_or(max_s, |prev| prev.max(max_s)),
+                    );
+                }
                 entry.byte_offset = res.next_offset;
                 // Only mark `len` as fully seen when we reached EOF or stalled on an
                 // uncommitted trailing partial line (no `\n` yet). When a burst exceeded
@@ -559,6 +603,7 @@ impl TranscriptWatcher {
                             }
 
                             let had_prev_path = entry.path.is_some();
+                            let force_reset = std::mem::take(&mut entry.pending_reset);
                             let Ok(meta) = std::fs::metadata(&path) else {
                                 entry.clear_location();
                                 self.path_cache.invalidate(&tid);
@@ -570,14 +615,16 @@ impl TranscriptWatcher {
                             entry.path = Some(path.clone());
                             entry.inode = inode;
 
-                            if had_prev_path {
-                                // Session file rotated (e.g. Claude `/clear` or `/resume`):
-                                // emit tail with `reset: true`.
+                            if had_prev_path || force_reset {
+                                // Session file rotated or explicitly invalidated (e.g. Claude
+                                // `/clear` / `/resume` or Antigravity rewind): emit tail with
+                                // `reset: true`.
                                 entry.last_seen_len = len;
                                 if let Ok(res) =
                                     agent_transcript::read_tail_with_offset(fmt, &path, MAX_MESSAGES)
                                 {
                                     entry.byte_offset = res.next_offset;
+                                    entry.last_agy_step = res.max_agy_step;
                                     entry.total_bytes_read =
                                         entry.total_bytes_read.saturating_add(res.bytes_read);
                                     deltas.push(TranscriptDelta {

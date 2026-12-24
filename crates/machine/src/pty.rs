@@ -1347,13 +1347,18 @@ impl PtyManager {
     /// Recall (撤回) the person's message `message_id` (with `text`) in the agent's
     /// conversation in terminal `id`: the session is copied up to just before it under a
     /// new id (`agent_rewind.rs`) and the agent is restarted in the same terminal on the
-    /// copy. Checks the message is there before stopping anything; a hibernated terminal
-    /// only has its resume command pointed at the copy. Claude Code and Codex only.
+    /// Recall (撤回) a message in a live or hibernated terminal:
+    /// - Claude Code & Codex: copy session JSONL up to `cut`, stop & restart on the copy
+    ///   (for Claude, optionally reverting workspace files from `file-history-snapshot`).
+    /// - Antigravity (`agy`): drive `agy` CLI's native rewind picker (`Esc Esc` for
+    ///   chat-only or `/rewind` for chat+files), screen-verifying the selected message
+    ///   before confirming, clearing the prefilled prompt, and recording a transcript cutoff.
     pub fn rewind_agent(
         &self,
         id: &str,
         message_id: &str,
         text: &str,
+        revert_files: bool,
     ) -> Result<RewindOutcome, String> {
         use crate::agent_transcript::Format;
         use crate::revive::AgentKind;
@@ -1362,26 +1367,38 @@ impl PtyManager {
             let hibernated = self
                 .get_hibernated_session(id)
                 .ok_or_else(|| format!("no terminal {id}"))?;
-            return self.rewind_hibernated(id, hibernated, message_id, text);
+            return self.rewind_hibernated(id, hibernated, message_id, text, revert_files);
         }
 
         let pane_pid = self
             .live_pane_pid(id)
             .ok_or_else(|| "这个终端里没有正在运行的 Agent".to_string())?;
-        let title_hint = self
-            .sessions
-            .lock()
-            .unwrap()
-            .get(id)
-            .map(|s| s.title.clone());
+        let (title_hint, session_cwd) = {
+            let sessions = self.sessions.lock().unwrap();
+            let s = sessions.get(id);
+            (
+                s.map(|s| s.title.clone()),
+                s.map(|s| PathBuf::from(&s.cwd)),
+            )
+        };
         let processes = crate::codex_title::snapshot_processes();
         let (format, path) =
             crate::agent_transcript::locate_with_hint(pane_pid, title_hint.as_deref(), &processes)
                 .ok_or_else(|| "这个终端里没有正在运行的 Agent 会话".to_string())?;
+
+        if format == Format::Antigravity {
+            return self.rewind_antigravity_live(id, &path, message_id, text, revert_files);
+        }
+
         let (kind, name) = match format {
             Format::Claude => (AgentKind::Claude, "claude"),
-            Format::Codex => (AgentKind::Codex, "codex"),
-            Format::Antigravity => return Err(crate::agent_rewind::UNSUPPORTED.to_string()),
+            Format::Codex => {
+                if revert_files {
+                    return Err(crate::agent_rewind::CODEX_REVERT_FILES_UNSUPPORTED.to_string());
+                }
+                (AgentKind::Codex, "codex")
+            }
+            Format::Antigravity => unreachable!(),
         };
         let pane = HashMap::from([(
             id.to_string(),
@@ -1402,7 +1419,7 @@ impl PtyManager {
         };
         // Check before stopping anything: a missing message changes nothing
         let content = std::fs::read(&path).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?;
-        crate::agent_rewind::find_cut(format, &content, message_id, text)?;
+        let cut = crate::agent_rewind::find_cut(format, &content, message_id, text)?;
         let line_check = crate::agent_rewind::resume_argv_for(kind, &resume.argv, "x", true)
             .and_then(|argv| {
                 crate::revive::join_shell_command(&argv)
@@ -1421,7 +1438,29 @@ impl PtyManager {
         stop_agent_process(agent_pid)?;
 
         // The agent is gone, so the file holds still now
+        let post_stop_content =
+            std::fs::read(&path).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?;
+        let old_id = crate::agent_rewind::session_id_of(format, &path, &post_stop_content);
         let rewound = crate::agent_rewind::rewind_file(format, &path, message_id, text)?;
+        if revert_files && format == Format::Claude {
+            if let (Some(old_sid), Some(claude_home)) =
+                (old_id.as_deref(), crate::agent_transcript::claude_home())
+            {
+                let post_cut =
+                    crate::agent_rewind::find_cut(format, &post_stop_content, message_id, text)
+                        .unwrap_or(cut);
+                let reverted = crate::agent_rewind::revert_claude_files_since_cut(
+                    &post_stop_content,
+                    post_cut,
+                    old_sid,
+                    &claude_home,
+                    session_cwd.as_deref(),
+                )?;
+                tracing::info!(
+                    "Reverted {reverted} file(s) during Claude rewind in terminal {id}"
+                );
+            }
+        }
         let argv = crate::agent_rewind::resume_argv_for(
             kind,
             &resume.argv,
@@ -1434,7 +1473,7 @@ impl PtyManager {
         std::thread::sleep(std::time::Duration::from_millis(400));
         send_keys_line(id, &line);
         tracing::info!(
-            "Recalled a message in terminal {id}: {:?} restarted on session {}",
+            "Recalled a message in terminal {id}: {:?} restarted on session {} (revert_files={revert_files})",
             kind,
             rewound.session_id
         );
@@ -1461,6 +1500,211 @@ impl PtyManager {
         })
     }
 
+    /// Drive Antigravity CLI's native rewind picker in a live terminal:
+    /// - `revert_files == false`: `Esc` + `Esc` (`Rewind Conversation (chat only)`)
+    /// - `revert_files == true`: `/rewind` + `Enter` (`Rewind Conversation` with file revert)
+    /// Verifies the highlighted target prompt on screen before confirming with `Enter`,
+    /// clears `agy`'s prefilled input box (Offdesk puts the text back into its composer),
+    /// and records an `AgyRewindCutoff` so append-only `transcript.jsonl` stays clean.
+    fn rewind_antigravity_live(
+        &self,
+        id: &str,
+        transcript_path: &std::path::Path,
+        message_id: &str,
+        text: &str,
+        revert_files: bool,
+    ) -> Result<RewindOutcome, String> {
+        let conv_id = crate::agent_rewind::agy_conversation_id_from_path(transcript_path)
+            .ok_or_else(|| "认不出 Antigravity 的会话 ID".to_string())?;
+        let content = std::fs::read(transcript_path)
+            .map_err(|e| format!("读不到 Antigravity 的会话记录：{e}"))?;
+        let file_len_at_rewind = content.len() as u64;
+        let cutoffs = crate::agent_transcript::agy_rewind_cutoffs(transcript_path);
+        let target =
+            crate::agent_rewind::find_agy_rewind_target(&content, &cutoffs, message_id, text)?;
+
+        // Serialize terminal typing so no prompt delivery interleaves with picker keys.
+        let turn = typing_turn(id);
+        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // If the agent is mid-turn, interrupt it first and wait briefly until idle.
+        if self
+            .sample_prompt_ready(id, false)
+            .is_some_and(|sample| sample.agent_working)
+        {
+            let _ = self.write_to_terminal(id, b"\x1b");
+            let wait_idle = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+            while std::time::Instant::now() < wait_idle {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if self
+                    .sample_prompt_ready(id, false)
+                    .is_some_and(|s| !s.agent_working)
+                {
+                    break;
+                }
+            }
+        }
+
+        // Clear any leftover draft inside agy's input line before invoking picker.
+        let _ = self.write_to_terminal(id, b"\x15");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // Open agy's native rewind picker.
+        if revert_files {
+            self.write_to_terminal(id, b"/rewind")?;
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            self.write_to_terminal(id, b"\r")?;
+        } else {
+            self.write_to_terminal(id, b"\x1b")?;
+            std::thread::sleep(std::time::Duration::from_millis(260));
+            self.write_to_terminal(id, b"\x1b")?;
+        }
+
+        // Poll visible screen up to 2.5s for the rewind picker header.
+        let picker_deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+        let mut picker_open = false;
+        while std::time::Instant::now() < picker_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if self
+                .visible_screen(id)
+                .is_some_and(|s| crate::agent_rewind::agy_picker_is_open(&s))
+            {
+                picker_open = true;
+                break;
+            }
+        }
+        if !picker_open {
+            // Cancel anything partial cleanly without mutating state.
+            let _ = self.write_to_terminal(id, b"\x1b\x15");
+            return Err("无法打开 Antigravity 撤回面板（请先等待当前回复结束）".to_string());
+        }
+
+        // Navigate up `target.steps_up` from `> (current)`.
+        for _ in 0..target.steps_up {
+            self.write_to_terminal(id, b"\x1b[A")?;
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(180));
+
+        // Verify the highlighted item on screen matches our target prompt; if slightly
+        // offset (e.g. due to a hidden system turn), search a small ±6 window safely.
+        let mut matched = self
+            .visible_screen(id)
+            .and_then(|s| crate::agent_rewind::extract_agy_selected_picker_line(&s))
+            .is_some_and(|sel| {
+                crate::agent_rewind::agy_picker_matches_target(&sel, &target.prompt_text)
+            });
+
+        if !matched {
+            const SEARCH_RADIUS: usize = 6;
+            // First try nudging up (older), then restore and try nudging down (newer).
+            let mut moved_up = 0usize;
+            for _ in 0..SEARCH_RADIUS {
+                let _ = self.write_to_terminal(id, b"\x1b[A");
+                moved_up += 1;
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                if self
+                    .visible_screen(id)
+                    .and_then(|s| crate::agent_rewind::extract_agy_selected_picker_line(&s))
+                    .is_some_and(|sel| {
+                        crate::agent_rewind::agy_picker_matches_target(&sel, &target.prompt_text)
+                    })
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                // Return to initial position and probe downward.
+                for _ in 0..moved_up {
+                    let _ = self.write_to_terminal(id, b"\x1b[B");
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                for _ in 0..SEARCH_RADIUS {
+                    let _ = self.write_to_terminal(id, b"\x1b[B");
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    if self
+                        .visible_screen(id)
+                        .and_then(|s| crate::agent_rewind::extract_agy_selected_picker_line(&s))
+                        .is_some_and(|sel| {
+                            crate::agent_rewind::agy_picker_matches_target(
+                                &sel,
+                                &target.prompt_text,
+                            )
+                        })
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !matched {
+            let _ = self.write_to_terminal(id, b"\x1b");
+            return Err("在 Antigravity 撤回面板里未匹配到目标消息，已取消撤回".to_string());
+        }
+
+        // Confirm rewind with Enter and wait until the picker closes.
+        self.write_to_terminal(id, b"\r")?;
+        let close_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
+        let mut closed = false;
+        while std::time::Instant::now() < close_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            if !self
+                .visible_screen(id)
+                .is_some_and(|s| crate::agent_rewind::agy_picker_is_open(&s))
+            {
+                closed = true;
+                break;
+            }
+        }
+        if !closed {
+            let _ = self.write_to_terminal(id, b"\x1b");
+            return Err("Antigravity 撤回超时，请稍后重试".to_string());
+        }
+
+        // agy places the rewound prompt back into its own input box; clear it cleanly so
+        // Offdesk's composer (which also receives the text) won't concatenate onto it.
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        let clear_lines = target.prompt_text.lines().count().clamp(1, 12);
+        for _ in 0..clear_lines {
+            let _ = self.write_to_terminal(id, b"\x15");
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        // Record the byte-range cutoff so append-only `transcript.jsonl` hides the rewound
+        // tail immediately across all clients and reloads.
+        let latest_len = std::fs::metadata(transcript_path)
+            .map(|m| m.len())
+            .unwrap_or(file_len_at_rewind)
+            .max(file_len_at_rewind);
+        crate::agent_transcript::record_agy_rewind_cutoff(
+            transcript_path,
+            target.cut_offset,
+            target.cut_step_index,
+            latest_len,
+        );
+
+        let resume_argv = self
+            .resume_commands
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|r| r.argv.clone())
+            .unwrap_or_default();
+
+        tracing::info!(
+            "Rewound Antigravity terminal {id} conversation {conv_id} to offset {} (revert_files={revert_files})",
+            target.cut_offset
+        );
+        Ok(RewindOutcome {
+            agent: offdesk_protocol::RunAgent::Antigravity,
+            session_id: conv_id,
+            resume_argv,
+        })
+    }
+
     /// A hibernated terminal has no agent to stop: copy its session and point the
     /// resume command it wakes with at the copy.
     fn rewind_hibernated(
@@ -1469,17 +1713,24 @@ impl PtyManager {
         hibernated: HibernatedSession,
         message_id: &str,
         text: &str,
+        revert_files: bool,
     ) -> Result<RewindOutcome, String> {
         let resume = hibernated
             .resume
             .clone()
             .ok_or_else(|| "这个对话还没有可以撤回的会话".to_string())?;
         let agent = agent_kind_to_run_agent(resume.agent);
+        if agent == offdesk_protocol::RunAgent::Antigravity {
+            return Err(crate::agent_rewind::AGY_HIBERNATED_UNSUPPORTED.to_string());
+        }
         if !matches!(
             agent,
             offdesk_protocol::RunAgent::Claude | offdesk_protocol::RunAgent::Codex
         ) {
             return Err(crate::agent_rewind::UNSUPPORTED.to_string());
+        }
+        if revert_files && agent == offdesk_protocol::RunAgent::Codex {
+            return Err(crate::agent_rewind::CODEX_REVERT_FILES_UNSUPPORTED.to_string());
         }
         let session = resume
             .session_id()
@@ -1487,7 +1738,31 @@ impl PtyManager {
             .to_string();
         let (format, path) = crate::local_sessions::session_file(agent, &session)
             .ok_or_else(|| "找不到 Agent 的会话文件".to_string())?;
+        let raw_content = if revert_files && agent == offdesk_protocol::RunAgent::Claude {
+            Some(std::fs::read(&path).map_err(|e| format!("读不到 Agent 的会话文件：{e}"))?)
+        } else {
+            None
+        };
         let rewound = crate::agent_rewind::rewind_file(format, &path, message_id, text)?;
+        if let Some(content) = raw_content.as_deref() {
+            if let (Some(old_sid), Some(claude_home)) = (
+                crate::agent_rewind::session_id_of(format, &path, content),
+                crate::agent_transcript::claude_home(),
+            ) {
+                if let Ok(cut) =
+                    crate::agent_rewind::find_cut(format, content, message_id, text)
+                {
+                    let cwd = PathBuf::from(&hibernated.cwd);
+                    let _ = crate::agent_rewind::revert_claude_files_since_cut(
+                        content,
+                        cut,
+                        &old_sid,
+                        &claude_home,
+                        Some(&cwd),
+                    )?;
+                }
+            }
+        }
         let (resume_argv, new_resume) = if rewound.path.is_some() {
             let argv = crate::agent_rewind::resume_argv_for(
                 resume.agent,

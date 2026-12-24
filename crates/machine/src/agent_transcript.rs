@@ -6,8 +6,10 @@
 //!
 //! Message ids are "<byte offset of the line>:<block>", so they only grow as the agent
 //! appends, and `after` reads from that line on instead of the whole file.
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use offdesk_protocol::{
     AgentMessage, AgentMessageRole, PlanStatus, PlanStep, SessionUsageSummary, TranscriptQuestion,
@@ -222,6 +224,123 @@ pub fn last_message_ms(format: Format, path: &Path) -> std::io::Result<Option<i6
     }
 }
 
+/// One rewound byte range `[cut_offset, file_len_at_rewind)` in an Antigravity
+/// `transcript.jsonl` file. Antigravity keeps `transcript.jsonl` append-only when
+/// rewinding, so we filter out abandoned ranges without mutating `agy`'s own log file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AgyRewindCutoff {
+    pub cut_offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_step_index: Option<u64>,
+    pub file_len_at_rewind: u64,
+}
+
+static AGY_REWIND_CUTOFFS: OnceLock<RwLock<HashMap<PathBuf, Vec<AgyRewindCutoff>>>> =
+    OnceLock::new();
+
+fn agy_rewind_store_path() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("OFFDESK_AGY_REWINDS_PATH") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    dirs::home_dir().map(|home| home.join(".offdesk").join("agy-rewinds.json"))
+}
+
+fn agy_rewind_store() -> &'static RwLock<HashMap<PathBuf, Vec<AgyRewindCutoff>>> {
+    AGY_REWIND_CUTOFFS.get_or_init(|| {
+        let loaded = agy_rewind_store_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<HashMap<PathBuf, Vec<AgyRewindCutoff>>>(&raw).ok())
+            .unwrap_or_default();
+        RwLock::new(loaded)
+    })
+}
+
+fn persist_agy_rewind_store(map: &HashMap<PathBuf, Vec<AgyRewindCutoff>>) {
+    let Some(path) = agy_rewind_store_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(bytes) = serde_json::to_vec(map) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// Record that `path` was rewound back to `cut_offset` when its byte length was
+/// `file_len_at_rewind`. Repeated rewinds on the same file merge overlapping ranges.
+pub fn record_agy_rewind_cutoff(
+    path: &Path,
+    cut_offset: u64,
+    cut_step_index: Option<u64>,
+    file_len_at_rewind: u64,
+) {
+    if file_len_at_rewind <= cut_offset {
+        return;
+    }
+    let store = agy_rewind_store();
+    let Ok(mut guard) = store.write() else {
+        return;
+    };
+    let list = guard.entry(path.to_path_buf()).or_default();
+    list.push(AgyRewindCutoff {
+        cut_offset,
+        cut_step_index,
+        file_len_at_rewind,
+    });
+    list.sort_by_key(|c| (c.cut_offset, c.file_len_at_rewind));
+    let mut merged: Vec<AgyRewindCutoff> = Vec::with_capacity(list.len());
+    for item in list.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if item.cut_offset <= last.file_len_at_rewind {
+                if item.file_len_at_rewind > last.file_len_at_rewind {
+                    last.file_len_at_rewind = item.file_len_at_rewind;
+                }
+                if last.cut_step_index.is_none() {
+                    last.cut_step_index = item.cut_step_index;
+                }
+                continue;
+            }
+        }
+        merged.push(item);
+    }
+    *list = merged;
+    // Cap total tracked paths so the sidecar file stays tiny.
+    if guard.len() > 256 {
+        let drop_keys: Vec<PathBuf> = guard
+            .keys()
+            .filter(|p| !p.exists())
+            .cloned()
+            .collect();
+        for k in drop_keys {
+            guard.remove(&k);
+        }
+    }
+    persist_agy_rewind_store(&guard);
+}
+
+pub fn agy_rewind_cutoffs(path: &Path) -> Vec<AgyRewindCutoff> {
+    let store = agy_rewind_store();
+    store
+        .read()
+        .ok()
+        .and_then(|g| g.get(path).cloned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn offset_in_cutoffs(offset: u64, cutoffs: &[AgyRewindCutoff]) -> bool {
+    cutoffs
+        .iter()
+        .any(|c| offset >= c.cut_offset && offset < c.file_len_at_rewind)
+}
+
 /// Result of reading a byte slice from a transcript file.
 #[derive(Debug, Clone)]
 pub struct IncrementalRead {
@@ -231,6 +350,10 @@ pub struct IncrementalRead {
     pub next_offset: u64,
     /// Number of bytes actually read from disk in this call.
     pub bytes_read: u64,
+    /// Lowest / highest Antigravity `step_index` observed in this read (if any),
+    /// used by `TranscriptWatcher` to detect manual `/rewind` branch resets.
+    pub min_agy_step: Option<u64>,
+    pub max_agy_step: Option<u64>,
 }
 
 /// Seek directly to `start_offset` and read at most `max_bytes` of newly appended data,
@@ -252,6 +375,8 @@ pub fn read_incremental(
             usage: None,
             next_offset: start_offset.min(len),
             bytes_read: 0,
+            min_agy_step: None,
+            max_agy_step: None,
         });
     }
 
@@ -270,6 +395,8 @@ pub fn read_incremental(
                 usage: None,
                 next_offset: start_offset,
                 bytes_read,
+                min_agy_step: None,
+                max_agy_step: None,
             });
         }
         // Single JSONL line exceeds `max_bytes` (e.g. an oversized base64 tool_result).
@@ -289,6 +416,8 @@ pub fn read_incremental(
                     usage: None,
                     next_offset: cursor.saturating_add(rel as u64 + 1),
                     bytes_read,
+                    min_agy_step: None,
+                    max_agy_step: None,
                 });
             }
             cursor = cursor.saturating_add(n as u64);
@@ -298,12 +427,21 @@ pub fn read_incremental(
             usage: None,
             next_offset: start_offset,
             bytes_read,
+            min_agy_step: None,
+            max_agy_step: None,
         });
     };
 
     let consumed = last_nl + 1;
     let slice = &bytes[..consumed];
-    let (mut messages, mut usage) = parse_with_usage(format, slice, start_offset, false);
+    let cutoffs = if format == Format::Antigravity {
+        agy_rewind_cutoffs(path)
+    } else {
+        Vec::new()
+    };
+    let parsed = parse_with_usage_filtered(format, slice, start_offset, false, &cutoffs);
+    let mut messages = parsed.messages;
+    let mut usage = parsed.usage;
     // For Claude, incremental reads only scan a tail slice starting after byte 0.
     // Drop cumulative totals so clients never overwrite full-session totals with
     // a single-turn slice, while keeping live `model` and `context_*` fresh.
@@ -322,6 +460,8 @@ pub fn read_incremental(
         usage,
         next_offset: start_offset.saturating_add(consumed as u64),
         bytes_read,
+        min_agy_step: parsed.min_agy_step,
+        max_agy_step: parsed.max_agy_step,
     })
 }
 
@@ -334,7 +474,15 @@ fn read_progressive_tail(
     file: &mut std::fs::File,
     len: u64,
     limit: usize,
-) -> std::io::Result<(Vec<AgentMessage>, Option<SessionUsageSummary>, u64, u64)> {
+    cutoffs: &[AgyRewindCutoff],
+) -> std::io::Result<(
+    Vec<AgentMessage>,
+    Option<SessionUsageSummary>,
+    u64,
+    u64,
+    Option<u64>,
+    Option<u64>,
+)> {
     let initial = if limit <= 16 {
         INITIAL_SMALL_TAIL_BYTES
     } else {
@@ -353,7 +501,7 @@ fn read_progressive_tail(
 
         let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
             if start == 0 || window >= TAIL_BYTES {
-                return Ok((Vec::new(), None, start, total_bytes_read));
+                return Ok((Vec::new(), None, start, total_bytes_read, None, None));
             }
             window = (window * 4).min(TAIL_BYTES).min(len);
             continue;
@@ -362,13 +510,20 @@ fn read_progressive_tail(
         let consumed = last_nl + 1;
         let skip_first = start > 0;
         let slice = &bytes[..consumed];
-        let (messages, usage) = parse_with_usage(format, slice, start, skip_first);
+        let parsed = parse_with_usage_filtered(format, slice, start, skip_first, cutoffs);
 
-        let has_enough_messages = messages.len() >= limit;
-        let has_usage = usage.is_some();
+        let has_enough_messages = parsed.messages.len() >= limit;
+        let has_usage = parsed.usage.is_some();
         if (has_enough_messages && has_usage) || start == 0 || window >= TAIL_BYTES {
             let next_offset = start.saturating_add(consumed as u64);
-            return Ok((messages, usage, next_offset, total_bytes_read));
+            return Ok((
+                parsed.messages,
+                parsed.usage,
+                next_offset,
+                total_bytes_read,
+                parsed.min_agy_step,
+                parsed.max_agy_step,
+            ));
         }
 
         window = (window * 4).min(TAIL_BYTES).min(len);
@@ -391,10 +546,17 @@ pub fn read_tail_with_offset(
             usage: None,
             next_offset: 0,
             bytes_read: 0,
+            min_agy_step: None,
+            max_agy_step: None,
         });
     }
-    let (mut messages, usage, next_offset, bytes_read) =
-        read_progressive_tail(format, &mut file, len, limit)?;
+    let cutoffs = if format == Format::Antigravity {
+        agy_rewind_cutoffs(path)
+    } else {
+        Vec::new()
+    };
+    let (mut messages, usage, next_offset, bytes_read, min_agy_step, max_agy_step) =
+        read_progressive_tail(format, &mut file, len, limit, &cutoffs)?;
     if messages.len() > limit {
         messages.drain(..messages.len() - limit);
     }
@@ -403,6 +565,8 @@ pub fn read_tail_with_offset(
         usage,
         next_offset,
         bytes_read,
+        min_agy_step,
+        max_agy_step,
     })
 }
 
@@ -444,10 +608,16 @@ pub fn read_with_usage_checked(
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
 
+    let cutoffs = if format == Format::Antigravity {
+        agy_rewind_cutoffs(path)
+    } else {
+        Vec::new()
+    };
     let requested_after = after.and_then(parse_id);
     let valid_after = requested_after.filter(|(offset, _)| {
         *offset < len
             && len.saturating_sub(*offset) <= AFTER_BYTES
+            && !offset_in_cutoffs(*offset, &cutoffs)
             && is_line_boundary(&mut file, *offset)
     });
     let mut reset = requested_after.is_some() && valid_after.is_none();
@@ -455,12 +625,23 @@ pub fn read_with_usage_checked(
     let (mut messages, mut usage) = if let Some((offset, _)) = valid_after {
         file.seek(SeekFrom::Start(offset))?;
         let mut bytes = Vec::new();
-        file.take(AFTER_BYTES).read_to_end(&mut bytes)?;
-        parse_with_usage(format, &bytes, offset, false)
+        (&mut file).take(AFTER_BYTES).read_to_end(&mut bytes)?;
+        let parsed = parse_with_usage_filtered(format, &bytes, offset, false, &cutoffs);
+        if format == Format::Antigravity && parsed.saw_agy_step_regression {
+            // A manual `/rewind` occurred after `after`: re-read tail with reset so
+            // abandoned turns prior to `after` are pruned cleanly.
+            reset = true;
+            let (msgs, u, _, _, _, _) =
+                read_progressive_tail(format, &mut file, len, limit, &cutoffs)?;
+            (msgs, u)
+        } else {
+            (parsed.messages, parsed.usage)
+        }
     } else if len == 0 {
         (Vec::new(), None)
     } else {
-        let (msgs, u, _, _) = read_progressive_tail(format, &mut file, len, limit)?;
+        let (msgs, u, _, _, _, _) =
+            read_progressive_tail(format, &mut file, len, limit, &cutoffs)?;
         (msgs, u)
     };
     // For Claude, incremental `after` reads only scan the tail slice starting at
@@ -1026,18 +1207,31 @@ fn ingest_message_value(
     }
 }
 
-/// Single-pass parser that extracts both transcript messages and live usage summary
-/// in one `serde_json::from_slice` pass over only relevant JSONL lines.
-pub fn parse_with_usage(
+struct FilteredParse {
+    messages: Vec<AgentMessage>,
+    usage: Option<SessionUsageSummary>,
+    min_agy_step: Option<u64>,
+    max_agy_step: Option<u64>,
+    saw_agy_step_regression: bool,
+}
+
+fn parse_with_usage_filtered(
     format: Format,
     bytes: &[u8],
     base: u64,
     skip_first: bool,
-) -> (Vec<AgentMessage>, Option<SessionUsageSummary>) {
+    cutoffs: &[AgyRewindCutoff],
+) -> FilteredParse {
     let mut messages = Vec::new();
+    let mut msg_steps: Vec<Option<u64>> = Vec::new();
     let mut usage_acc = UsageAccumulator::new();
     let mut offset = 0usize;
     let mut first = true;
+    let mut min_agy_step: Option<u64> = None;
+    let mut max_agy_step: Option<u64> = None;
+    let mut last_agy_step: Option<u64> = None;
+    let mut saw_agy_step_regression = false;
+
     while offset < bytes.len() {
         let (line, next_offset, complete) = match bytes[offset..].iter().position(|b| *b == b'\n') {
             Some(rel) => (&bytes[offset..offset + rel], offset + rel + 1, true),
@@ -1049,49 +1243,77 @@ pub fn parse_with_usage(
         if std::mem::take(&mut first) && skip_first {
             continue;
         }
+        if format == Format::Antigravity && offset_in_cutoffs(at, cutoffs) {
+            continue;
+        }
         if !line_may_be_relevant(format, line) {
             continue;
         }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        if format == Format::Antigravity {
+            if let Some(step) = value.get("step_index").and_then(Value::as_u64) {
+                min_agy_step = Some(min_agy_step.map_or(step, |m| m.min(step)));
+                max_agy_step = Some(max_agy_step.map_or(step, |m| m.max(step)));
+                if last_agy_step.is_some_and(|prev| step <= prev) {
+                    saw_agy_step_regression = true;
+                    // Antigravity rewound to `step` and continued a new branch: drop
+                    // any prior messages whose `step_index >= step`.
+                    while msg_steps
+                        .last()
+                        .and_then(|s| *s)
+                        .is_some_and(|s| s >= step)
+                    {
+                        msg_steps.pop();
+                        messages.pop();
+                    }
+                }
+                last_agy_step = Some(step);
+            }
+        }
         usage_acc.ingest(format, &value, line_offset);
         if complete {
+            let before = messages.len();
             ingest_message_value(format, &value, at, &mut messages);
+            if format == Format::Antigravity {
+                let step = value.get("step_index").and_then(Value::as_u64);
+                if messages.len() < before {
+                    msg_steps.truncate(messages.len());
+                } else {
+                    for _ in before..messages.len() {
+                        msg_steps.push(step);
+                    }
+                }
+            }
         }
     }
-    (messages, usage_acc.finish(format))
+    FilteredParse {
+        messages,
+        usage: usage_acc.finish(format),
+        min_agy_step,
+        max_agy_step,
+        saw_agy_step_regression,
+    }
+}
+
+/// Single-pass parser that extracts both transcript messages and live usage summary
+/// in one `serde_json::from_slice` pass over only relevant JSONL lines.
+#[allow(dead_code)]
+pub fn parse_with_usage(
+    format: Format,
+    bytes: &[u8],
+    base: u64,
+    skip_first: bool,
+) -> (Vec<AgentMessage>, Option<SessionUsageSummary>) {
+    let parsed = parse_with_usage_filtered(format, bytes, base, skip_first, &[]);
+    (parsed.messages, parsed.usage)
 }
 
 /// The messages in `bytes`, which start at `base` in the file. `skip_first`: it starts
 /// mid-line (a tail), so the first line is cut and skipped. Only whole lines are read.
 pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<AgentMessage> {
-    let mut messages = Vec::new();
-    let mut offset = 0usize;
-    let mut first = true;
-    while offset < bytes.len() {
-        let Some(end) = bytes[offset..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map(|i| offset + i)
-        else {
-            break; // a line still being written
-        };
-        let line = &bytes[offset..end];
-        let at = base + offset as u64;
-        offset = end + 1;
-        if std::mem::take(&mut first) && skip_first {
-            continue;
-        }
-        if !line_may_be_relevant(format, line) {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        ingest_message_value(format, &value, at, &mut messages);
-    }
-    messages
+    parse_with_usage_filtered(format, bytes, base, skip_first, &[]).messages
 }
 
 pub(crate) fn clip(text: &str, max: usize) -> String {
@@ -1622,18 +1844,27 @@ fn antigravity_user_request(text: &str) -> &str {
     }
 }
 
+/// Extract the person's prompt text from an Antigravity `USER_INPUT` line (or `None`).
+pub(crate) fn antigravity_user_text(value: &Value) -> Option<String> {
+    let source = value.get("source").and_then(Value::as_str);
+    let kind = value.get("type").and_then(Value::as_str);
+    if matches!(source, Some("USER" | "USER_EXPLICIT")) || kind == Some("USER_INPUT") {
+        return value
+            .get("content")
+            .or_else(|| value.get("text"))
+            .and_then(Value::as_str)
+            .map(antigravity_user_request)
+            .and_then(said_by_person);
+    }
+    None
+}
+
 /// Antigravity CLI `transcript.jsonl` entries: user turns, planner responses, and tool calls.
 fn antigravity_entries_rich(value: &Value) -> Vec<ParsedEntry> {
     let source = value.get("source").and_then(Value::as_str);
     let kind = value.get("type").and_then(Value::as_str);
     if matches!(source, Some("USER" | "USER_EXPLICIT")) || kind == Some("USER_INPUT") {
-        let Some(text) = value
-            .get("content")
-            .or_else(|| value.get("text"))
-            .and_then(Value::as_str)
-            .map(antigravity_user_request)
-            .and_then(said_by_person)
-        else {
+        let Some(text) = antigravity_user_text(value) else {
             return Vec::new();
         };
         return vec![ParsedEntry::text(AgentMessageRole::User, text)];
@@ -2368,5 +2599,46 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn antigravity_step_index_regression_collapses_abandoned_turns() {
+        let bytes = lines(&[
+            serde_json::json!({"step_index": 0, "source": "USER", "type": "USER_INPUT", "content": "<USER_REQUEST>\nALPHA\n</USER_REQUEST>"}),
+            serde_json::json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "response": "Reply A"}),
+            serde_json::json!({"step_index": 2, "source": "USER", "type": "USER_INPUT", "content": "<USER_REQUEST>\nBETA\n</USER_REQUEST>"}),
+            serde_json::json!({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "response": "Reply B"}),
+            // Rewound to step 2 and continued with GAMMA:
+            serde_json::json!({"step_index": 2, "source": "USER", "type": "USER_INPUT", "content": "<USER_REQUEST>\nGAMMA\n</USER_REQUEST>"}),
+            serde_json::json!({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "response": "Reply G"}),
+        ]);
+        let msgs = parse(Format::Antigravity, &bytes, 0, false);
+        let texts: Vec<_> = msgs.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, vec!["ALPHA", "Reply A", "GAMMA", "Reply G"]);
+    }
+
+    #[test]
+    fn antigravity_cutoff_hides_rewound_tail_until_next_turn() {
+        let raw_lines = [
+            serde_json::json!({"step_index": 0, "source": "USER", "type": "USER_INPUT", "content": "<USER_REQUEST>\nALPHA\n</USER_REQUEST>"}),
+            serde_json::json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "response": "Reply A"}),
+            serde_json::json!({"step_index": 2, "source": "USER", "type": "USER_INPUT", "content": "<USER_REQUEST>\nBETA\n</USER_REQUEST>"}),
+            serde_json::json!({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "response": "Reply B"}),
+        ];
+        let mut bytes = Vec::new();
+        let mut offsets = Vec::new();
+        for v in &raw_lines {
+            offsets.push(bytes.len() as u64);
+            bytes.extend(serde_json::to_vec(v).unwrap());
+            bytes.push(b'\n');
+        }
+        let cut = AgyRewindCutoff {
+            cut_offset: offsets[2],
+            cut_step_index: Some(2),
+            file_len_at_rewind: bytes.len() as u64,
+        };
+        let parsed = parse_with_usage_filtered(Format::Antigravity, &bytes, 0, false, &[cut]);
+        let texts: Vec<_> = parsed.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, vec!["ALPHA", "Reply A"]);
     }
 }

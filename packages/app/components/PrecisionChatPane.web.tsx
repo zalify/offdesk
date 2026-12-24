@@ -17,6 +17,7 @@ import {
   Maximize2,
   Minimize2,
   Paperclip,
+  RotateCcw,
   Send,
   Sparkles,
   Table2,
@@ -810,20 +811,22 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
                 size="xs"
                 data-testid="precision-recall-message"
                 disabled={recallDisabled}
+                className="gap-1"
                 title={
                   isZh
                     ? "撤回这条消息和之后的对话，文字放回输入框"
-                    : "Recall this message and what came after; its text goes back to the composer"
+                    : "Rewind to this message and place its text back in the composer"
                 }
                 onClick={() => onRecallMessage(msg)}
               >
+                <RotateCcw size={11} strokeWidth={1.8} />
                 {isRecalling
                   ? isZh
                     ? "撤回中…"
-                    : "Recalling…"
+                    : "Rewinding…"
                   : isZh
                     ? "撤回"
-                    : "Recall"}
+                    : "Rewind"}
               </Button>
             ) : null}
             {timeStr ? (
