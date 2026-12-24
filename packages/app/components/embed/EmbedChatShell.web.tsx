@@ -158,9 +158,10 @@ function buildPastedFileName(file: File, index: number): string {
   return `paste-${stamp}-${index + 1}.${ext}`;
 }
 
-function resolveStatusIndicator(
+export function resolveStatusIndicator(
   status: string,
   authExpired: boolean,
+  hasError = false,
 ): { tone: StatusDotTone; label: string } {
   if (authExpired) return { tone: "err", label: "会话已过期" };
   switch (status) {
@@ -171,6 +172,10 @@ function resolveStatusIndicator(
     case "error":
     case "failed":
       return { tone: "err", label: "异常" };
+    case "disconnected":
+      return hasError
+        ? { tone: "err", label: "已断开" }
+        : { tone: "ok", label: "就绪" };
     case "connecting":
     case "loading":
       return { tone: "wa", label: "连接中" };
@@ -842,7 +847,11 @@ export function EmbedChatShell(): React.ReactElement {
     sessionStatus === "running" ||
     sessionStatus === "thinking";
 
-  const statusIndicator = resolveStatusIndicator(sessionStatus, authExpired);
+  const statusIndicator = resolveStatusIndicator(
+    sessionStatus,
+    authExpired,
+    Boolean(sessionError),
+  );
 
   const handleStartKitikAuth = React.useCallback(async () => {
     setStartingKitikAuth(true);
@@ -1205,11 +1214,19 @@ export function EmbedChatShell(): React.ReactElement {
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary/80 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <StatusDot tone={statusIndicator.tone} size="sm" />
-          <span className="truncate text-sm font-semibold text-foreground">
+          <span
+            data-testid="embed-header-customer"
+            className="hidden truncate text-sm font-semibold text-foreground min-[480px]:inline"
+          >
             {customerLabel}
           </span>
           {context?.channel ? (
-            <Badge variant="neutral" size="sm">
+            <Badge
+              variant="neutral"
+              size="sm"
+              data-testid="embed-header-channel"
+              className="hidden min-[480px]:inline-flex"
+            >
               {context.channel}
             </Badge>
           ) : null}
@@ -1218,7 +1235,10 @@ export function EmbedChatShell(): React.ReactElement {
               @{botHandle}
             </Badge>
           ) : null}
-          <span className="shrink-0 text-xs text-foreground-muted">
+          <span
+            data-testid="embed-header-status"
+            className="shrink-0 text-xs font-medium text-foreground-secondary min-[480px]:font-normal min-[480px]:text-foreground-muted"
+          >
             {statusIndicator.label}
           </span>
         </div>

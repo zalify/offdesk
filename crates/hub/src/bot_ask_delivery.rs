@@ -20,6 +20,7 @@ use crate::db::bot_asks::{self, BotAskRow};
 use crate::db::bot_dossier;
 use crate::db::bot_messages;
 use crate::db::bot_routines;
+use crate::db::terminal_bots;
 use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
@@ -289,22 +290,31 @@ impl MachineManager {
     }
 
     async fn deliver_bot_messages_matching(&self, terminal_id: Option<&str>) -> usize {
-        let due = {
+        let (due, owner_bot_id) = {
             let Ok(conn) = self.db.get() else { return 0 };
-            match bot_messages::due_messages(&conn, now_ms()) {
+            let due = match bot_messages::due_messages(&conn, now_ms()) {
                 Ok(due) => due,
                 Err(error) => {
                     tracing::warn!("bot messages: {error}");
                     return 0;
                 }
-            }
+            };
+            let owner_bot_id = terminal_id.and_then(|tid| {
+                terminal_bots::find_active_bot_by_terminal(&conn, tid)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.id)
+            });
+            (due, owner_bot_id)
         };
         let mut delivered = 0;
         // One that waits for a new conversation is `bot_chats`' to open, never typed anywhere
-        for msg in due
-            .into_iter()
-            .filter(|m| !m.needs_new_chat && terminal_id.map_or(true, |t| t == m.to_terminal_id))
-        {
+        for msg in due.into_iter().filter(|m| {
+            !m.needs_new_chat
+                && terminal_id.map_or(true, |t| {
+                    t == m.to_terminal_id || owner_bot_id.as_deref() == Some(m.to_bot_id.as_str())
+                })
+        }) {
             if self.attempt_bot_message_delivery(&msg).await {
                 delivered += 1;
             }
@@ -314,14 +324,53 @@ impl MachineManager {
 
     /// Same guards as an ask answer (`decide_delivery`), same atomic claim and one-at-a-time slot.
     pub async fn attempt_bot_message_delivery(&self, msg: &bot_messages::MessageRow) -> bool {
-        let (mut ctx, machine_id) = self.delivery_context(&msg.user_id, &msg.to_terminal_id).await;
+        let mut target_terminal_id = msg.to_terminal_id.clone();
+        let (mut ctx, mut machine_id) = self.delivery_context(&msg.user_id, &target_terminal_id).await;
+        // When a Bot's primary `terminal_id` is gone/unreachable (not hibernated), fall back
+        // to the Bot's most recent reachable active session in `terminal_bot_sessions` so
+        // inter-bot handoffs/questions never strand in `pending` forever while the Bot is live.
+        if ctx.sleep_state == BotSleepState::Active && !ctx.reachable {
+            let candidate_ids: Vec<String> = self
+                .db
+                .get()
+                .ok()
+                .and_then(|conn| terminal_bots::list_sessions_by_bot(&conn, &msg.user_id).ok())
+                .and_then(|mut map| map.remove(&msg.to_bot_id))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| s.hibernated_at.is_none() && s.terminal_id != target_terminal_id)
+                .map(|s| s.terminal_id)
+                .collect();
+            let mut best_reachable: Option<(String, DeliveryContext, Option<String>)> = None;
+            for sid in candidate_ids {
+                let (alt_ctx, alt_machine) = self.delivery_context(&msg.user_id, &sid).await;
+                if alt_ctx.reachable {
+                    let deliverable_now = matches!(decide_delivery(&alt_ctx), DeliveryDecision::Deliver);
+                    if deliverable_now {
+                        target_terminal_id = sid;
+                        ctx = alt_ctx;
+                        machine_id = alt_machine;
+                        best_reachable = None;
+                        break;
+                    }
+                    if best_reachable.is_none() {
+                        best_reachable = Some((sid, alt_ctx, alt_machine));
+                    }
+                }
+            }
+            if let Some((sid, alt_ctx, alt_machine)) = best_reachable {
+                target_terminal_id = sid;
+                ctx = alt_ctx;
+                machine_id = alt_machine;
+            }
+        }
         if ctx.sleep_state == BotSleepState::Hibernated {
             // Passive runtime-switch handoff waits for the Bot to wake on demand rather than
             // overriding `wake: false` on a hibernated Bot.
             if msg.kind == "context_handoff" {
                 return false;
             }
-            let status = match self.ensure_terminal_awake(&msg.to_terminal_id).await {
+            let status = match self.ensure_terminal_awake(&target_terminal_id).await {
                 Ok(_) => "held_waking",
                 Err(_) => "pending",
             };
@@ -333,7 +382,7 @@ impl MachineManager {
         let Ok(conn) = self.db.get() else { return false };
         // The person's comment on a task goes on with it after its agent handed it over
         let again = msg.task_ref.as_deref().filter(|_| {
-            !ctx.agent_running && self.agents_waiting(&conn).is_ok_and(|waiting| waiting.contains(&msg.to_terminal_id))
+            !ctx.agent_running && self.agents_waiting(&conn).is_ok_and(|waiting| waiting.contains(&target_terminal_id))
         });
         ctx.agent_running |= again.is_some();
         match decide_delivery(&ctx) {
@@ -343,17 +392,17 @@ impl MachineManager {
             }
             DeliveryDecision::Deliver => {
                 let Some(machine_id) = machine_id else { return false };
-                if !self.reserve_delivery_slot(&msg.to_terminal_id) {
+                if !self.reserve_delivery_slot(&target_terminal_id) {
                     return false;
                 }
                 if !bot_messages::claim_message(&conn, &msg.id) {
                     return false;
                 }
                 if let Some(task_ref) = again {
-                    self.take_up_again(&conn, &msg.user_id, &msg.to_terminal_id, task_ref);
+                    self.take_up_again(&conn, &msg.user_id, &target_terminal_id, task_ref);
                 }
                 let line = sanitize_prompt_body(&bot_messages::delivery_text(msg));
-                let sent = self.type_line(&machine_id, &msg.to_terminal_id, line).await;
+                let sent = self.type_line(&machine_id, &target_terminal_id, line).await;
                 let _ = bot_messages::finish_message(&conn, &msg.id, sent);
                 sent
             }
