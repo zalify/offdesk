@@ -159,6 +159,7 @@ import { AiWaveLoader } from "./PrecisionThreadActivity.web";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import { chatBubbleFullTime, chatBubbleTimeLabel } from "@/lib/chatTimeLabel";
+import { formatToolGroupSummaryLabel } from "@/lib/toolDurationSummary";
 import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
@@ -498,6 +499,7 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
 interface ToolGroupRowProps {
   id: string;
   tools: readonly TerminalTranscriptMessage[];
+  nextAssistantAtMs?: number;
   open: boolean;
   isZh: boolean;
   onToggle: (id: string) => void;
@@ -511,6 +513,7 @@ function areToolGroupRowPropsEqual(
     prev.id !== next.id ||
     prev.open !== next.open ||
     prev.isZh !== next.isZh ||
+    prev.nextAssistantAtMs !== next.nextAssistantAtMs ||
     prev.onToggle !== next.onToggle ||
     prev.tools.length !== next.tools.length
   ) {
@@ -521,7 +524,10 @@ function areToolGroupRowPropsEqual(
     const b = next.tools[i];
     if (
       a !== b &&
-      (a.id !== b.id || a.tool_name !== b.tool_name || a.text !== b.text)
+      (a.id !== b.id ||
+        a.tool_name !== b.tool_name ||
+        a.text !== b.text ||
+        a.at_ms !== b.at_ms)
     ) {
       return false;
     }
@@ -532,6 +538,7 @@ function areToolGroupRowPropsEqual(
 const ToolGroupRow = React.memo(function ToolGroupRow({
   id,
   tools,
+  nextAssistantAtMs,
   open,
   isZh,
   onToggle,
@@ -540,17 +547,17 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
     () => Array.from(new Set(tools.map((tItem) => tItem.tool_name).filter(Boolean))),
     [tools],
   );
+  const summaryLabel = useMemo(
+    () => formatToolGroupSummaryLabel(tools, isZh, nextAssistantAtMs),
+    [tools, isZh, nextAssistantAtMs],
+  );
   const handleToggle = useCallback(() => onToggle(id), [id, onToggle]);
   return (
     <div>
       <ChatEventDisclosure
         open={open}
         onToggle={handleToggle}
-        label={
-          isZh
-            ? `${tools.length} 次工具调用`
-            : `${tools.length} tool calls`
-        }
+        label={summaryLabel}
         detail={
           uniqueNames.length > 0 ? (
             <span className="font-mono text-[11.5px]">
@@ -1901,12 +1908,21 @@ export function PrecisionChatPane({
         </div>
       ) : visibleBlocks.length > 0 ? (
         visibleBlocks.map((block, localIdx) => {
+          const globalIdx = blockWindow.startIndex + localIdx;
           if (block.kind === "tool-group") {
+            const nextBlock = blocks[globalIdx + 1];
+            const nextAssistantAtMs =
+              nextBlock?.kind === "message" &&
+              nextBlock.message.role === "agent" &&
+              typeof nextBlock.message.at_ms === "number"
+                ? nextBlock.message.at_ms
+                : undefined;
             return (
               <ToolGroupRow
                 key={block.id}
                 id={block.id}
                 tools={block.tools}
+                nextAssistantAtMs={nextAssistantAtMs}
                 open={Boolean(expandedToolGroups[block.id])}
                 isZh={isZh}
                 onToggle={handleToggleExpandedGroup}
@@ -1917,7 +1933,6 @@ export function PrecisionChatPane({
           const msg = block.message;
           const hasQuestions =
             msg.role === "tool" && Boolean(msg.questions && msg.questions.length > 0);
-          const globalIdx = blockWindow.startIndex + localIdx;
           return (
             <TranscriptMessageRow
               key={msg.id}

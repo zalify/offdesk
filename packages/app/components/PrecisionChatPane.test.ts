@@ -809,4 +809,73 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).toContain("SHORT_MSG_0");
     expect(html).toContain("SHORT_MSG_4");
   });
+
+  it("renders Worked for Xm Ys tool duration summary on tool groups and falls back when timestamps are missing", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const baseThread = {
+      id: "term-tools",
+      ref: "ODK-101" as const,
+      title: "Tools Thread",
+      machineId: "m-1",
+      cwd: "/tmp",
+      agentKind: "claude" as const,
+      status: "in-progress" as const,
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const timedMessages: TerminalTranscriptMessage[] = [
+      { id: "u-1", role: "user", text: "Check logs", at_ms: 1_000 },
+      { id: "t-1", role: "tool", tool_name: "Bash", text: "ls", at_ms: 10_000 },
+      { id: "t-2", role: "tool", tool_name: "Read", text: "a.ts", at_ms: 50_000 },
+      { id: "a-1", role: "agent", text: "All good.", at_ms: 97_000 },
+    ];
+    const timedHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: baseThread,
+          displayRef: "ODK-101",
+          transcriptMessages: timedMessages,
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(timedHtml).toMatch(/(?:工作了 1 分 27 秒 · 2 次调用|Worked for 1m 27s · 2 calls)/);
+
+    const untimedMessages: TerminalTranscriptMessage[] = [
+      { id: "u-2", role: "user", text: "Check again" },
+      { id: "t-3", role: "tool", tool_name: "Bash", text: "pwd" },
+      { id: "t-4", role: "tool", tool_name: "Read", text: "b.ts" },
+      { id: "a-2", role: "agent", text: "Done." },
+    ];
+    const untimedHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PrecisionChatPane, {
+          activeThread: baseThread,
+          displayRef: "ODK-101",
+          transcriptMessages: untimedMessages,
+          fallbackMessages: [],
+          isLoadingTranscript: false,
+          composerValue: "",
+          onComposerChange: () => {},
+          onSend: () => {},
+          onSubmitQuestions: () => {},
+          answeredQuestions: {},
+        }),
+      ),
+    );
+    expect(untimedHtml).toMatch(/(?:2 次工具调用|2 tool calls)/);
+  });
 });

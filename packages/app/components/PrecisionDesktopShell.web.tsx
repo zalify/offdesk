@@ -131,6 +131,14 @@ export interface PrecisionAgentMember {
   keepAwake?: boolean;
   /** Whether pinned and related notes go into its conversations; undefined when the Hub can't turn it off. */
   injectNotes?: boolean;
+  /** Mute all system notifications for this Bot (unread dot still shows). */
+  notifyMuted?: boolean;
+  /** Send notification when this Bot requests permission/confirmation. */
+  notifyOnPermission?: boolean;
+  /** Send notification when this Bot finishes a task/turn. */
+  notifyOnDone?: boolean;
+  /** Send notification when this Bot encounters an error or cannot complete. */
+  notifyOnError?: boolean;
   /** Bot hibernation lifecycle state (`active` | `hibernating` | `hibernated` | `waking` | `wake_failed`). */
   sleepState?: BotSleepState;
   /** Whether the Bot's host machine is currently connected to the Hub. */

@@ -453,6 +453,10 @@ export function deriveAgentMembers(
         isManager: Boolean(bot.is_manager),
         keepAwake: Boolean(bot.keep_awake),
         injectNotes: bot.inject_notes,
+        notifyMuted: bot.notify_muted ?? false,
+        notifyOnPermission: bot.notify_on_permission ?? true,
+        notifyOnDone: bot.notify_on_done ?? true,
+        notifyOnError: bot.notify_on_error ?? true,
         sleepState,
         machineOnline: bot.machine_online,
         status,
@@ -532,6 +536,10 @@ function agentMemberEqual(
     a.isManager === b.isManager &&
     a.keepAwake === b.keepAwake &&
     a.injectNotes === b.injectNotes &&
+    a.notifyMuted === b.notifyMuted &&
+    a.notifyOnPermission === b.notifyOnPermission &&
+    a.notifyOnDone === b.notifyOnDone &&
+    a.notifyOnError === b.notifyOnError &&
     a.sleepState === b.sleepState &&
     a.machineOnline === b.machineOnline &&
     a.status === b.status &&
