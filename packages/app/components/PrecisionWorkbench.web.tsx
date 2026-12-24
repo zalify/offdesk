@@ -56,6 +56,9 @@ import { isTauri, isTauriMobile } from "@/lib/platform";
 import { forgetSecureConnection } from "@/lib/secureTransport";
 import { getServerUrl } from "@/lib/serverUrl";
 import { managedUpdateLine } from "@/lib/managedUpdate";
+import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
+import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
+import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
   Badge,
   Button,
@@ -153,11 +156,6 @@ const PrecisionAppearancePanel = React.lazy(() =>
     default: m.PrecisionAppearancePanel,
   })),
 );
-const PrecisionSettingsView = React.lazy(() =>
-  import("./PrecisionSettingsView.web").then((m) => ({
-    default: m.PrecisionSettingsView,
-  })),
-);
 const PrecisionCloudConnectPanel = React.lazy(() =>
   import("./PrecisionCloudConnectPanel.web").then((m) => ({
     default: m.PrecisionCloudConnectPanel,
@@ -166,16 +164,6 @@ const PrecisionCloudConnectPanel = React.lazy(() =>
 const PrecisionRemoteFilePreview = React.lazy(() =>
   import("./PrecisionRemoteFilePreview.web").then((m) => ({
     default: m.PrecisionRemoteFilePreview,
-  })),
-);
-const PrecisionDesktopUpdateCard = React.lazy(() =>
-  import("./PrecisionDesktopUpdateCard.web").then((m) => ({
-    default: m.PrecisionDesktopUpdateCard,
-  })),
-);
-const PrecisionUiUpdateCard = React.lazy(() =>
-  import("./PrecisionUiUpdateCard.web").then((m) => ({
-    default: m.PrecisionUiUpdateCard,
   })),
 );
 const PrecisionFeedbackDialog = React.lazy(() =>
@@ -1268,7 +1256,7 @@ export function PrecisionWorkbench({
         ) : null}
       </div>
     ),
-    renderSettings: wrapLazySlot(() => (
+    renderSettings: () => (
       <PrecisionSettingsView
         isZh={isZh}
         preferredName={
@@ -1304,7 +1292,11 @@ export function PrecisionWorkbench({
         headerDetail={resolvedRelay.hubHost || resolvedRelay.machineName}
         machines={filesMachines}
         feedbackConnection={hubConnected ? resolvedRelay.mode : "offline"}
-        cloudConnectPanel={<PrecisionCloudConnectPanel workspace={cloudWorkspace} />}
+        cloudConnectPanel={
+          <Suspense fallback={null}>
+            <PrecisionCloudConnectPanel workspace={cloudWorkspace} />
+          </Suspense>
+        }
         deviceContent={
           <>
             {onRelayClick ? (
@@ -1637,21 +1629,25 @@ export function PrecisionWorkbench({
                 })()}
               </SectionCard>
             ) : null}
-            <PrecisionPairMobileCard />
-            <PrecisionAppearancePanel
-              appearance={appearance}
-              onAppearanceChange={handleAppearanceChange}
-              accent={accent}
-              onAccentChange={setAccent}
-              terminalDark={terminalDark}
-              onTerminalDarkChange={handleTerminalDarkChange}
-            />
+            <Suspense fallback={null}>
+              <PrecisionPairMobileCard />
+            </Suspense>
+            <Suspense fallback={null}>
+              <PrecisionAppearancePanel
+                appearance={appearance}
+                onAppearanceChange={handleAppearanceChange}
+                accent={accent}
+                onAccentChange={setAccent}
+                terminalDark={terminalDark}
+                onTerminalDarkChange={handleTerminalDarkChange}
+              />
+            </Suspense>
             <PrecisionDesktopUpdateCard hubManaged={modelUsage.hubVersion?.managed ?? null} />
             <PrecisionUiUpdateCard />
           </>
         }
       />
-    )),
+    ),
   };
 
   const dossierEditDialog = editingDossierAgent ? (
