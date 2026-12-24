@@ -457,6 +457,9 @@ export function deriveAgentMembers(
         notifyOnPermission: bot.notify_on_permission ?? true,
         notifyOnDone: bot.notify_on_done ?? true,
         notifyOnError: bot.notify_on_error ?? true,
+        dueAt: bot.due_at ?? null,
+        dueLabel: bot.due_label ?? null,
+        statusText: bot.status_text ?? null,
         sleepState,
         machineOnline: bot.machine_online,
         status,
@@ -540,6 +543,9 @@ function agentMemberEqual(
     a.notifyOnPermission === b.notifyOnPermission &&
     a.notifyOnDone === b.notifyOnDone &&
     a.notifyOnError === b.notifyOnError &&
+    a.dueAt === b.dueAt &&
+    a.dueLabel === b.dueLabel &&
+    a.statusText === b.statusText &&
     a.sleepState === b.sleepState &&
     a.machineOnline === b.machineOnline &&
     a.status === b.status &&

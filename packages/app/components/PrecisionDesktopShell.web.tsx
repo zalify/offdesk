@@ -146,6 +146,12 @@ export interface PrecisionAgentMember {
   notifyOnDone?: boolean;
   /** Send notification when this Bot encounters an error or cannot complete. */
   notifyOnError?: boolean;
+  /** Optional calendar due date (`YYYY-MM-DD`). */
+  dueAt?: string | null;
+  /** Optional short countdown label (<=12 chars). */
+  dueLabel?: string | null;
+  /** Optional one-line progress/blocker note (<=40 chars). */
+  statusText?: string | null;
   /** Bot hibernation lifecycle state (`active` | `hibernating` | `hibernated` | `waking` | `wake_failed`). */
   sleepState?: BotSleepState;
   /** Whether the Bot's host machine is currently connected to the Hub. */

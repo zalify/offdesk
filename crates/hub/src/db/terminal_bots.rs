@@ -10,7 +10,9 @@ use offdesk_protocol::{AgentPermissionMode, BotSleepState, RunAgent};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use super::bot_text::{check_len, clean_plain, MAX_GROUP, MAX_NAME, MAX_ROLE};
+use super::bot_text::{
+    check_len, clean_plain, MAX_DUE_LABEL, MAX_GROUP, MAX_NAME, MAX_ROLE, MAX_STATUS_TEXT,
+};
 use super::{agent_runs, now_ms, spaces};
 
 /// Header the CLI sends from inside a terminal (the value of `OFFDESK_TERMINAL_ID`).
@@ -123,6 +125,12 @@ pub struct TerminalBotRow {
     pub notify_on_done: bool,
     /// Owner-only: send notification when this Bot encounters an error or cannot complete.
     pub notify_on_error: bool,
+    /// Optional calendar deadline (`YYYY-MM-DD`, interpreted in client local calendar days).
+    pub due_at: Option<String>,
+    /// Optional short countdown label (max 12 chars; UI defaults to "截止" / "Due" when null).
+    pub due_label: Option<String>,
+    /// Optional one-line progress/blocker note (max 40 chars).
+    pub status_text: Option<String>,
 }
 
 /// Categories of system notifications a Bot can emit to the owner.
@@ -176,7 +184,7 @@ impl TerminalBotRow {
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
      agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices, \
      sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name, inject_notes, \
-     notify_muted, notify_on_permission, notify_on_done, notify_on_error";
+     notify_muted, notify_on_permission, notify_on_done, notify_on_error, due_at, due_label, status_text";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     let sleep_state_str: String = row.get(16)?;
@@ -208,6 +216,9 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         notify_on_permission: row.get::<_, i64>(24)? != 0,
         notify_on_done: row.get::<_, i64>(25)? != 0,
         notify_on_error: row.get::<_, i64>(26)? != 0,
+        due_at: row.get(27)?,
+        due_label: row.get(28)?,
+        status_text: row.get(29)?,
     })
 }
 
@@ -338,6 +349,16 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !super::column_exists(conn, "terminal_bots", "notify_on_error")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN notify_on_error INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    // Generic per-Bot countdown & one-line status note (all nullable, zero regression).
+    if !super::column_exists(conn, "terminal_bots", "due_at")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN due_at TEXT", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "due_label")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN due_label TEXT", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "status_text")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN status_text TEXT", [])?;
     }
     // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
     // work it is (`general` | `code`; code items need a PR or diff to enter review).
@@ -1398,6 +1419,53 @@ pub struct BotPatch<'a> {
     pub notify_on_done: Option<bool>,
     /// `None` leaves the flag alone. Owner only (the route enforces it).
     pub notify_on_error: Option<bool>,
+    /// `None` leaves `due_at` alone; `Some(None)` or `Some(Some(""))` clears it;
+    /// `Some(Some("YYYY-MM-DD"))` validates and stores the calendar date.
+    pub due_at: Option<Option<&'a str>>,
+    /// `None` leaves `due_label` alone; `Some(None)` or `Some(Some(""))` clears it;
+    /// `Some(Some(label))` stores up to 12 chars.
+    pub due_label: Option<Option<&'a str>>,
+    /// `None` leaves `status_text` alone; `Some(None)` or `Some(Some(""))` clears it;
+    /// `Some(Some(text))` stores up to 40 chars.
+    pub status_text: Option<Option<&'a str>>,
+}
+
+fn clean_due_at(raw: &str) -> Result<Option<String>, BotError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let bytes = s.as_bytes();
+    let strict_ymd_shape = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit());
+    if !strict_ymd_shape || chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err() {
+        return Err(BotError::Invalid(
+            "due_at must be a valid YYYY-MM-DD date (or empty to clear)".into(),
+        ));
+    }
+    Ok(Some(s.to_string()))
+}
+
+fn clean_due_label(raw: &str) -> Result<Option<String>, BotError> {
+    let s = clean_plain(raw);
+    if s.is_empty() {
+        return Ok(None);
+    }
+    check_len("due_label", &s, MAX_DUE_LABEL).map_err(BotError::Invalid)?;
+    Ok(Some(s))
+}
+
+fn clean_status_text(raw: &str) -> Result<Option<String>, BotError> {
+    let s = clean_plain(raw);
+    if s.is_empty() {
+        return Ok(None);
+    }
+    check_len("status_text", &s, MAX_STATUS_TEXT).map_err(BotError::Invalid)?;
+    Ok(Some(s))
 }
 
 /// Rename / re-role / move a Bot. Moving it re-stamps the Space on its items.
@@ -1451,6 +1519,21 @@ pub fn update_bot(
     let notify_on_permission = patch.notify_on_permission.unwrap_or(bot.notify_on_permission);
     let notify_on_done = patch.notify_on_done.unwrap_or(bot.notify_on_done);
     let notify_on_error = patch.notify_on_error.unwrap_or(bot.notify_on_error);
+    let due_at = match patch.due_at {
+        Some(Some(raw)) => clean_due_at(raw)?,
+        Some(None) => None,
+        None => bot.due_at.clone(),
+    };
+    let due_label = match patch.due_label {
+        Some(Some(raw)) => clean_due_label(raw)?,
+        Some(None) => None,
+        None => bot.due_label.clone(),
+    };
+    let status_text = match patch.status_text {
+        Some(Some(raw)) => clean_status_text(raw)?,
+        Some(None) => None,
+        None => bot.status_text.clone(),
+    };
     let idle_ttl_minutes = match patch.idle_ttl_minutes {
         Some(Some(m)) => {
             if !(1..=10_080).contains(&m) {
@@ -1480,7 +1563,7 @@ pub fn update_bot(
         "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5,
                 dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10, handle = ?11, group_name = ?12,
                 inject_notes = ?13, notify_muted = ?14, notify_on_permission = ?15, notify_on_done = ?16,
-                notify_on_error = ?17
+                notify_on_error = ?17, due_at = ?18, due_label = ?19, status_text = ?20
          WHERE id = ?6 AND user_id = ?7",
         params![
             name,
@@ -1500,6 +1583,9 @@ pub fn update_bot(
             notify_on_permission,
             notify_on_done,
             notify_on_error,
+            due_at,
+            due_label,
+            status_text,
         ],
     )
     .map_err(|e| match e {

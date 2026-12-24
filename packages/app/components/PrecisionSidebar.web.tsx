@@ -1,5 +1,7 @@
 import { useHubPref } from "@/lib/useHubPref";
 import { AgentPortrait } from "./AgentPortrait.web";
+import { BotDueStatusLine } from "./BotDueStatusLine.web";
+import { buildBotSidebarTooltip } from "@/lib/botDueStatus";
 import React, {
   useCallback,
   useEffect,
@@ -1332,7 +1334,7 @@ export function PrecisionSidebar({
               agent,
             });
           }}
-          title={agent.role ? `${agent.name} · ${agent.role}` : agent.name}
+          title={buildBotSidebarTooltip(agent, isZh)}
           leading={
             <span className="relative inline-flex h-7 w-7 shrink-0">
               <span className="size-full overflow-hidden rounded-full">
@@ -1442,11 +1444,11 @@ export function PrecisionSidebar({
                 />
               ) : null}
             </span>
-            {agent.role ? (
-              <span className="truncate text-[11px] text-foreground-muted">
-                {agent.role}
-              </span>
-            ) : null}
+            <BotDueStatusLine
+              bot={agent}
+              isZh={isZh}
+              testIdPrefix={`precision-agent-${agent.id}`}
+            />
           </span>
         </NavRow>
 
@@ -2502,6 +2504,36 @@ export function PrecisionSidebar({
                         <span className="min-w-0 flex-1 truncate">
                           {group.label}
                         </span>
+                        {isCollapsed && group.overdueCount > 0 ? (
+                          <span
+                            data-testid={`precision-bot-group-overdue-${group.id}`}
+                            className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/12 px-1 font-sans text-[9.5px] font-medium leading-none text-rose-600 dark:text-rose-400"
+                            title={
+                              isZh
+                                ? `${group.overdueCount} 个智能体已逾期`
+                                : `${group.overdueCount} overdue`
+                            }
+                          >
+                            {isZh
+                              ? `逾期 ${group.overdueCount}`
+                              : `${group.overdueCount} late`}
+                          </span>
+                        ) : null}
+                        {isCollapsed && group.soonCount > 0 ? (
+                          <span
+                            data-testid={`precision-bot-group-soon-${group.id}`}
+                            className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-amber-500/25 bg-amber-500/14 px-1 font-sans text-[9.5px] font-medium leading-none text-amber-700 dark:text-amber-300"
+                            title={
+                              isZh
+                                ? `${group.soonCount} 个智能体 3 天内到期`
+                                : `${group.soonCount} due within 3d`
+                            }
+                          >
+                            {isZh
+                              ? `临期 ${group.soonCount}`
+                              : `${group.soonCount} soon`}
+                          </span>
+                        ) : null}
                         {isCollapsed &&
                         (group.waitingCount > 0 ||
                           group.waitingAgentCount > 0) ? (

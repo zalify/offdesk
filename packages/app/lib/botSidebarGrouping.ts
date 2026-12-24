@@ -1,4 +1,5 @@
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
+import { getBotDueSeverity } from "./botDueStatus";
 
 /** Hub-synced preference keys (registered in `lib/hubPrefs.ts`). */
 export const BOT_GROUP_COLLAPSED_PREF_KEY = "offdesk:bot-group-collapsed";
@@ -12,7 +13,7 @@ export const UNGROUPED_BOT_GROUP_ID = "__ungrouped__";
 export interface SidebarBotGroup<
   T extends Pick<
     PrecisionAgentMember,
-    "group" | "unread" | "waitingCount" | "status"
+    "group" | "unread" | "waitingCount" | "status" | "dueAt"
   > = PrecisionAgentMember,
 > {
   /** Group name, or `UNGROUPED_BOT_GROUP_ID` for ungrouped Bots. */
@@ -32,6 +33,10 @@ export interface SidebarBotGroup<
   attentionCount: number;
   /** Number of Bots currently working. */
   workingCount: number;
+  /** Number of Bots in this group whose `dueAt` is overdue (< 0 local days). */
+  overdueCount: number;
+  /** Number of Bots in this group whose `dueAt` is due within 0..=3 local days. */
+  soonCount: number;
 }
 
 export function normalizeBotGroupName(
@@ -55,7 +60,10 @@ export function hasAnyBotGroup(
  * Filter Bots by name, @handle, role, or group name (case-insensitive substring match).
  */
 export function filterAgentsByQuery<
-  T extends Pick<PrecisionAgentMember, "name" | "handle" | "role" | "group">,
+  T extends Pick<
+    PrecisionAgentMember,
+    "name" | "handle" | "role" | "group" | "statusText" | "dueLabel"
+  >,
 >(agents: readonly T[], query: string): T[] {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return agents as T[];
@@ -73,6 +81,8 @@ export function filterAgentsByQuery<
     }
     if (agent.role && agent.role.toLowerCase().includes(normalized)) return true;
     if (agent.group && agent.group.toLowerCase().includes(normalized)) return true;
+    if (agent.statusText && agent.statusText.toLowerCase().includes(normalized)) return true;
+    if (agent.dueLabel && agent.dueLabel.toLowerCase().includes(normalized)) return true;
     return false;
   });
 }
@@ -121,16 +131,17 @@ export function collectDistinctBotGroups(
 export function groupAgentsForSidebar<
   T extends Pick<
     PrecisionAgentMember,
-    "group" | "unread" | "waitingCount" | "status"
+    "group" | "unread" | "waitingCount" | "status" | "dueAt"
   >,
 >(
   agents: readonly T[],
   options: {
     groupOrder?: readonly string[];
     isZh?: boolean;
+    now?: Date;
   } = {},
 ): SidebarBotGroup<T>[] {
-  const { groupOrder = [], isZh = true } = options;
+  const { groupOrder = [], isZh = true, now = new Date() } = options;
   const byGroup = new Map<string, T[]>();
   const ungrouped: T[] = [];
 
@@ -157,6 +168,8 @@ export function groupAgentsForSidebar<
     let waitingAgentCount = 0;
     let attentionCount = 0;
     let workingCount = 0;
+    let overdueCount = 0;
+    let soonCount = 0;
 
     for (const a of members) {
       const isUnread = Boolean(a.unread);
@@ -167,6 +180,9 @@ export function groupAgentsForSidebar<
       if (isWaiting) waitingAgentCount += 1;
       if (isUnread || isWaiting) attentionCount += 1;
       if (a.status === "working") workingCount += 1;
+      const dueSeverity = getBotDueSeverity(a.dueAt, now);
+      if (dueSeverity === "overdue") overdueCount += 1;
+      else if (dueSeverity === "soon") soonCount += 1;
     }
 
     return {
@@ -180,6 +196,8 @@ export function groupAgentsForSidebar<
       waitingAgentCount,
       attentionCount,
       workingCount,
+      overdueCount,
+      soonCount,
     };
   };
 

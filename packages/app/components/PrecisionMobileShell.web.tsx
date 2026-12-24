@@ -1,5 +1,7 @@
 import { useHubPref } from "@/lib/useHubPref";
 import { AgentPortrait } from "./AgentPortrait.web";
+import { BotDueStatusLine } from "./BotDueStatusLine.web";
+import { buildBotSidebarTooltip } from "@/lib/botDueStatus";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   CheckSquare,
@@ -1450,11 +1452,11 @@ export function PrecisionMobileShell({
                         >
                           {agent.name}
                         </span>
-                        {agent.role ? (
-                          <span className="truncate text-[11px] text-foreground-muted">
-                            {agent.role}
-                          </span>
-                        ) : null}
+                        <BotDueStatusLine
+                          bot={agent}
+                          isZh={isZh}
+                          testIdPrefix={`precision-mobile-agent-${agent.id}`}
+                        />
                       </span>
                     </NavRow>
                     {isExpanded ? (
@@ -1560,6 +1562,26 @@ export function PrecisionMobileShell({
                       <span className="min-w-0 flex-1 truncate">
                         {group.label}
                       </span>
+                      {isCollapsed && group.overdueCount > 0 ? (
+                        <span
+                          data-testid={`precision-mobile-bot-group-overdue-${group.id}`}
+                          className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/12 px-1 font-sans text-[9.5px] font-medium leading-none text-rose-600 dark:text-rose-400"
+                        >
+                          {isZh
+                            ? `逾期 ${group.overdueCount}`
+                            : `${group.overdueCount} late`}
+                        </span>
+                      ) : null}
+                      {isCollapsed && group.soonCount > 0 ? (
+                        <span
+                          data-testid={`precision-mobile-bot-group-soon-${group.id}`}
+                          className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-amber-500/25 bg-amber-500/14 px-1 font-sans text-[9.5px] font-medium leading-none text-amber-700 dark:text-amber-300"
+                        >
+                          {isZh
+                            ? `临期 ${group.soonCount}`
+                            : `${group.soonCount} soon`}
+                        </span>
+                      ) : null}
                       {isCollapsed &&
                       (group.waitingCount > 0 || group.waitingAgentCount > 0) ? (
                         <span
@@ -2357,6 +2379,7 @@ export function PrecisionMobileShell({
             role="listitem"
             active={isSelected && (!isExpanded || isOnPrimaryThread)}
             data-testid={`foldable-agent-row-${agent.id}`}
+            title={buildBotSidebarTooltip(agent, isZh)}
             className="h-auto min-h-[48px] shrink-0 items-center gap-2.5 rounded-xl px-2.5 py-2"
             onClick={() => {
               if (isSelected && isOnPrimaryThread && hasMultipleSessions) {
@@ -2472,9 +2495,13 @@ export function PrecisionMobileShell({
               >
                 {agent.name}
               </span>
-              <span className="truncate text-[11px] leading-snug text-foreground-muted">
-                {subtitle}
-              </span>
+              <BotDueStatusLine
+                bot={agent}
+                isZh={isZh}
+                fallbackText={subtitle}
+                className="leading-snug"
+                testIdPrefix={`foldable-agent-${agent.id}`}
+              />
             </span>
           </NavRow>
 
@@ -2938,6 +2965,26 @@ export function PrecisionMobileShell({
                                 <span className="min-w-0 flex-1 truncate">
                                   {group.label}
                                 </span>
+                                {isCollapsed && group.overdueCount > 0 ? (
+                                  <span
+                                    data-testid={`foldable-bot-group-overdue-${group.id}`}
+                                    className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/12 px-1 font-sans text-[9.5px] font-medium leading-none text-rose-600 dark:text-rose-400"
+                                  >
+                                    {isZh
+                                      ? `逾期 ${group.overdueCount}`
+                                      : `${group.overdueCount} late`}
+                                  </span>
+                                ) : null}
+                                {isCollapsed && group.soonCount > 0 ? (
+                                  <span
+                                    data-testid={`foldable-bot-group-soon-${group.id}`}
+                                    className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-amber-500/25 bg-amber-500/14 px-1 font-sans text-[9.5px] font-medium leading-none text-amber-700 dark:text-amber-300"
+                                  >
+                                    {isZh
+                                      ? `临期 ${group.soonCount}`
+                                      : `${group.soonCount} soon`}
+                                  </span>
+                                ) : null}
                                 {isCollapsed &&
                                 (group.waitingCount > 0 ||
                                   group.waitingAgentCount > 0) ? (

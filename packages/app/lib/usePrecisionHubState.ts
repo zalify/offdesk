@@ -2060,6 +2060,9 @@ export function usePrecisionHubState({
         notifyOnPermission?: boolean;
         notifyOnDone?: boolean;
         notifyOnError?: boolean;
+        dueAt?: string | null;
+        dueLabel?: string | null;
+        statusText?: string | null;
         isManager?: boolean;
       },
     ) => {
@@ -2090,6 +2093,13 @@ export function usePrecisionHubState({
                 : {}),
               ...(patch.notifyOnError !== undefined
                 ? { notify_on_error: patch.notifyOnError }
+                : {}),
+              ...(patch.dueAt !== undefined ? { due_at: patch.dueAt } : {}),
+              ...(patch.dueLabel !== undefined
+                ? { due_label: patch.dueLabel }
+                : {}),
+              ...(patch.statusText !== undefined
+                ? { status_text: patch.statusText }
                 : {}),
               ...(patch.isManager !== undefined
                 ? { is_manager: patch.isManager }
@@ -2127,6 +2137,11 @@ export function usePrecisionHubState({
             : {}),
           ...(patch.notifyOnError !== undefined
             ? { notify_on_error: patch.notifyOnError }
+            : {}),
+          ...(patch.dueAt !== undefined ? { due_at: patch.dueAt } : {}),
+          ...(patch.dueLabel !== undefined ? { due_label: patch.dueLabel } : {}),
+          ...(patch.statusText !== undefined
+            ? { status_text: patch.statusText }
             : {}),
           ...(patch.isManager !== undefined
             ? { is_manager: patch.isManager }

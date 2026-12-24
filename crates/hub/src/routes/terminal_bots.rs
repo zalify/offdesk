@@ -642,6 +642,15 @@ struct PatchBotBody {
     /// Self or owner: custom base64 `data:image/...` avatar, or `null` to clear.
     #[serde(default, deserialize_with = "double_option")]
     avatar_image: Option<Option<String>>,
+    /// Owner, self, or same-Space manager: calendar deadline `YYYY-MM-DD`, or `""`/`null` to clear.
+    #[serde(default, deserialize_with = "double_option")]
+    due_at: Option<Option<String>>,
+    /// Owner, self, or same-Space manager: short countdown label (<=12 chars), or `""`/`null` to clear.
+    #[serde(default, deserialize_with = "double_option")]
+    due_label: Option<Option<String>>,
+    /// Owner, self, or same-Space manager: one-line status note (<=40 chars), or `""`/`null` to clear.
+    #[serde(default, deserialize_with = "double_option")]
+    status_text: Option<Option<String>>,
 }
 
 /// A Bot may manage only itself; the owner may manage any of their Bots.
@@ -658,7 +667,8 @@ fn require_self_or_owner(actor: &Actor, bot_id: &str) -> Result<(), ApiErr> {
 /// Authorize a `PATCH /api/terminal-bots/{id}` request:
 /// - Owner: any field on any of their Bots.
 /// - Self: own profile fields (owner-only flags are still rejected below).
-/// - Space Manager (`★`): may update `group` and/or `handle` of non-archived Bots in its own Space.
+/// - Space Manager (`★`): may update `group`, `handle`, `due_at`, `due_label`, and/or `status_text`
+///   of non-archived Bots in its own Space.
 fn authorize_bot_patch(
     conn: &rusqlite::Connection,
     user_id: &str,
@@ -688,7 +698,7 @@ fn authorize_bot_patch(
             "a bot can only change itself",
         ));
     }
-    let only_group_or_handle = body.name.is_none()
+    let only_manager_allowed_fields = body.name.is_none()
         && body.role.is_none()
         && body.space_id.is_none()
         && body.is_manager.is_none()
@@ -703,11 +713,15 @@ fn authorize_bot_patch(
         && body.avatar_id.is_none()
         && body.avatar_bg.is_none()
         && body.avatar_image.is_none()
-        && (body.group.is_some() || body.handle.is_some());
-    if !only_group_or_handle {
+        && (body.group.is_some()
+            || body.handle.is_some()
+            || body.due_at.is_some()
+            || body.due_label.is_some()
+            || body.status_text.is_some());
+    if !only_manager_allowed_fields {
         return Err(err_resp(
             StatusCode::FORBIDDEN,
-            "a space manager can only change group or handle for other bots in its own Space",
+            "a space manager can only change group, handle, due_at, due_label or status_text for other bots in its own Space",
         ));
     }
     Ok(())
@@ -777,6 +791,9 @@ async fn patch_bot(
                 notify_on_done: body.notify_on_done,
                 notify_on_error: body.notify_on_error,
                 idle_ttl_minutes: body.idle_ttl_minutes,
+                due_at: body.due_at.as_ref().map(|d| d.as_deref()),
+                due_label: body.due_label.as_ref().map(|l| l.as_deref()),
+                status_text: body.status_text.as_ref().map(|s| s.as_deref()),
             },
         )
         .map_err(bot_err)?;
@@ -2984,5 +3001,194 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn patch_bot_due_and_status_text_permissions_validation_and_clear() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "sp-due-a", "user-a", "DueSpaceA", None, None, None, 0)
+                .unwrap();
+            crate::db::spaces::create_space(&conn, "sp-due-b", "user-a", "DueSpaceB", None, None, None, 1)
+                .unwrap();
+            for tid in ["t-mgr", "t-w1", "t-w2", "t-other"] {
+                conn.execute(
+                    "INSERT INTO terminal_sessions (id, machine_id, title, title_source, cwd, cols, rows, created_at)
+                     VALUES (?1, 'm-a', ?1, 'none', '/w', 80, 24, 1)",
+                    rusqlite::params![tid],
+                )
+                .unwrap();
+            }
+        }
+        let (_, mgr) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t-mgr", "name": "MgrA", "space_id": "sp-due-a", "is_manager": true })),
+        )
+        .await;
+        let (_, w1) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t-w1", "name": "Worker1", "space_id": "sp-due-a" })),
+        )
+        .await;
+        let (_, w2) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t-w2", "name": "Worker2", "space_id": "sp-due-a" })),
+        )
+        .await;
+        let (_, other) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t-other", "name": "OtherB", "space_id": "sp-due-b" })),
+        )
+        .await;
+        let _mgr_id = mgr["id"].as_str().unwrap();
+        let w1_id = w1["id"].as_str().unwrap();
+        let w2_id = w2["id"].as_str().unwrap();
+        let other_id = other["id"].as_str().unwrap();
+
+        // Default null
+        assert!(w1["due_at"].is_null());
+        assert!(w1["due_label"].is_null());
+        assert!(w1["status_text"].is_null());
+
+        // 1. Owner can set all 3 fields.
+        let (st, patched) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            None,
+            Some(json!({
+                "due_at": "2026-12-30",
+                "due_label": "交期",
+                "status_text": "等客户补素材"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{patched}");
+        assert_eq!(patched["due_at"], "2026-12-30");
+        assert_eq!(patched["due_label"], "交期");
+        assert_eq!(patched["status_text"], "等客户补素材");
+
+        // 2. Self Bot can update its own due_at / due_label / status_text.
+        let (st, self_patched) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            Some("t-w1"),
+            Some(json!({
+                "due_at": "2026-12-31",
+                "due_label": "上线",
+                "status_text": "等待确认方案"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{self_patched}");
+        assert_eq!(self_patched["due_at"], "2026-12-31");
+        assert_eq!(self_patched["due_label"], "上线");
+        assert_eq!(self_patched["status_text"], "等待确认方案");
+
+        // 3. Same-Space Manager (★) can update another Bot in its Space.
+        let (st, mgr_patched) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w2_id}"),
+            Some("t-mgr"),
+            Some(json!({
+                "due_at": "2027-01-05",
+                "due_label": "发版",
+                "status_text": "联调收尾中"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{mgr_patched}");
+        assert_eq!(mgr_patched["due_at"], "2027-01-05");
+        assert_eq!(mgr_patched["due_label"], "发版");
+        assert_eq!(mgr_patched["status_text"], "联调收尾中");
+
+        // 4. Cross-Space Manager gets 403.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{other_id}"),
+            Some("t-mgr"),
+            Some(json!({ "status_text": "跨空间越权" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 5. Regular Bot cannot update another Bot in the same Space.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w2_id}"),
+            Some("t-w1"),
+            Some(json!({ "status_text": "普通Bot越权" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 6. Validation: invalid calendar date / wrong shape / over-length return 400.
+        for bad_date in ["2026-02-30", "2026-1-5", "not-a-date", "2026/12/30"] {
+            let (st, _) = call(
+                &state,
+                Method::PATCH,
+                &format!("/api/terminal-bots/{w1_id}"),
+                None,
+                Some(json!({ "due_at": bad_date })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for {bad_date}");
+        }
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            None,
+            Some(json!({ "due_label": "超过十二个字符的超长标签名称" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            None,
+            Some(json!({ "status_text": "一".repeat(41) })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 7. Clearing via "" and null both persist as null and show up in GET list.
+        let (st, cleared) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{w1_id}"),
+            Some("t-mgr"),
+            Some(json!({ "due_at": "", "due_label": null, "status_text": "" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{cleared}");
+        assert!(cleared["due_at"].is_null());
+        assert!(cleared["due_label"].is_null());
+        assert!(cleared["status_text"].is_null());
+
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let got_w2 = list.as_array().unwrap().iter().find(|b| b["id"] == w2_id).unwrap();
+        assert_eq!(got_w2["due_at"], "2027-01-05");
+        assert_eq!(got_w2["due_label"], "发版");
+        assert_eq!(got_w2["status_text"], "联调收尾中");
     }
 }

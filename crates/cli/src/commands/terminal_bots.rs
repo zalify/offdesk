@@ -199,6 +199,15 @@ pub struct TerminalBot {
     pub role: String,
     #[serde(default)]
     pub group: Option<String>,
+    /// Optional calendar due date (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub due_at: Option<String>,
+    /// Optional short countdown label (<=12 chars).
+    #[serde(default)]
+    pub due_label: Option<String>,
+    /// Optional one-line status/blocker note (<=40 chars).
+    #[serde(default)]
+    pub status_text: Option<String>,
     /// Absent from older hubs.
     #[serde(default)]
     pub is_manager: bool,
@@ -480,8 +489,35 @@ pub async fn list_bots_raw(client: &HubClient, space: Option<&str>) -> Result<Ve
         .await
 }
 
-fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo], show_group: bool) -> String {
+fn bot_due_status_summary(bot: &TerminalBot) -> String {
+    let mut parts = Vec::new();
+    if let Some(due) = bot.due_at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let label = bot
+            .due_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("截止");
+        parts.push(format!("[{label} {due}]"));
+    }
+    if let Some(status) = bot.status_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(status.to_string());
+    }
+    parts.join(" ")
+}
+
+fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo], show_group: bool, show_due_status: bool) -> String {
     let role = if bot.role.is_empty() { "-" } else { bot.role.as_str() };
+    let status_col = if show_due_status {
+        let s = bot_due_status_summary(bot);
+        if s.is_empty() {
+            role.to_string()
+        } else {
+            s
+        }
+    } else {
+        role.to_string()
+    };
     if show_group {
         let group = bot.group.as_deref().filter(|g| !g.is_empty()).unwrap_or("-");
         format!(
@@ -492,7 +528,7 @@ fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo], show_group: bool) -> String
             space_label(&bot.space_id, spaces),
             group,
             if bot.is_manager { "★" } else { "" },
-            role
+            status_col
         )
     } else {
         format!(
@@ -502,7 +538,7 @@ fn bot_line(bot: &TerminalBot, spaces: &[SpaceInfo], show_group: bool) -> String
             bot.name,
             space_label(&bot.space_id, spaces),
             if bot.is_manager { "★" } else { "" },
-            role
+            status_col
         )
     }
 }
@@ -517,21 +553,95 @@ pub async fn print_terminal_bots(client: &HubClient, bots: &[Value]) {
     let show_group = parsed
         .iter()
         .any(|b| b.group.as_deref().is_some_and(|g| !g.trim().is_empty()));
+    let show_due_status = parsed.iter().any(|b| {
+        b.due_at.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || b.status_text.as_deref().is_some_and(|s| !s.trim().is_empty())
+    });
+    let tail_header = if show_due_status { "DUE / STATUS / ROLE" } else { "ROLE" };
     super::out_line("Terminal Bots");
     if show_group {
         super::out_line(&format!(
             "{:<10} {:<16} {:<18} {:<14} {:<14} {:<4} {}",
-            "ID", "HANDLE", "NAME", "SPACE", "GROUP", "MGR", "ROLE"
+            "ID", "HANDLE", "NAME", "SPACE", "GROUP", "MGR", tail_header
         ));
     } else {
         super::out_line(&format!(
             "{:<10} {:<16} {:<18} {:<14} {:<4} {}",
-            "ID", "HANDLE", "NAME", "SPACE", "MGR", "ROLE"
+            "ID", "HANDLE", "NAME", "SPACE", "MGR", tail_header
         ));
     }
     for bot in &parsed {
-        super::out_line(&bot_line(bot, &spaces, show_group));
+        super::out_line(&bot_line(bot, &spaces, show_group, show_due_status));
     }
+}
+
+pub async fn show(client: &HubClient, bot: Option<String>, json_out: bool) -> Result<(), CliError> {
+    let raw_list = list_bots_raw(client, None).await?;
+    let parsed: Vec<(TerminalBot, Value)> = raw_list
+        .into_iter()
+        .filter_map(|v| from_value::<TerminalBot>(v.clone()).ok().map(|b| (b, v)))
+        .collect();
+    let (target, raw) = match bot.as_deref() {
+        Some(q) => {
+            let bots_only: Vec<TerminalBot> = parsed.iter().map(|(b, _)| b.clone()).collect();
+            let matched = resolve_terminal_bot(q, &bots_only)?.id.clone();
+            parsed
+                .into_iter()
+                .find(|(b, _)| b.id == matched)
+                .ok_or_else(|| CliError::Usage(format!("no Bot matching '{q}'")))?
+        }
+        None => {
+            let terminal_id = need_terminal("`offdesk bot show` without a <bot> argument")?;
+            let current = bot_for_terminal(client, &terminal_id)
+                .await?
+                .ok_or_else(|| CliError::Usage("not a bot terminal — run `offdesk bot adopt` first".into()))?;
+            parsed
+                .into_iter()
+                .find(|(b, _)| b.id == current.id)
+                .unwrap_or_else(|| (current.clone(), json!({
+                    "id": current.id,
+                    "name": current.name,
+                    "handle": current.handle,
+                    "role": current.role,
+                    "group": current.group,
+                    "due_at": current.due_at,
+                    "due_label": current.due_label,
+                    "status_text": current.status_text,
+                    "space_id": current.space_id,
+                    "terminal_id": current.terminal_id,
+                    "is_manager": current.is_manager,
+                })))
+        }
+    };
+    if json_out {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let spaces = client.spaces().await.unwrap_or_default();
+    super::out_line(&format!(
+        "{} (@{}){}",
+        target.name,
+        target.handle,
+        if target.is_manager { " ★" } else { "" }
+    ));
+    super::out_line(&format!("  ID:          {}", target.id));
+    super::out_line(&format!("  Space:       {}", space_label(&target.space_id, &spaces)));
+    if let Some(g) = target.group.as_deref().filter(|s| !s.trim().is_empty()) {
+        super::out_line(&format!("  Group:       {g}"));
+    }
+    if !target.role.trim().is_empty() {
+        super::out_line(&format!("  Role:        {}", target.role));
+    }
+    if let Some(due) = target.due_at.as_deref().filter(|s| !s.trim().is_empty()) {
+        let label = target.due_label.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("截止");
+        super::out_line(&format!("  Due:         {due} ({label})"));
+    } else if let Some(label) = target.due_label.as_deref().filter(|s| !s.trim().is_empty()) {
+        super::out_line(&format!("  Due label:   {label}"));
+    }
+    if let Some(status) = target.status_text.as_deref().filter(|s| !s.trim().is_empty()) {
+        super::out_line(&format!("  Status:      {status}"));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -706,6 +816,9 @@ pub struct SetBotArgs {
     pub handle: Option<String>,
     pub role: Option<String>,
     pub group: Option<String>,
+    pub due: Option<String>,
+    pub due_label: Option<String>,
+    pub status_text: Option<String>,
     pub avatar: Option<String>,
     pub color: Option<String>,
     pub avatar_file: Option<String>,
@@ -798,6 +911,9 @@ fn build_set_patch_body(
     handle: Option<String>,
     role: Option<String>,
     group: Option<Option<String>>,
+    due_at: Option<Option<String>>,
+    due_label: Option<Option<String>>,
+    status_text: Option<Option<String>>,
     space_id: Option<Option<String>>,
     is_manager: Option<bool>,
     avatar_id: Option<Option<String>>,
@@ -817,6 +933,15 @@ fn build_set_patch_body(
     if let Some(group) = group {
         // Empty string clears the group by sending explicit null
         body.insert("group".into(), json!(group));
+    }
+    if let Some(due_at) = due_at {
+        body.insert("due_at".into(), json!(due_at));
+    }
+    if let Some(due_label) = due_label {
+        body.insert("due_label".into(), json!(due_label));
+    }
+    if let Some(status_text) = status_text {
+        body.insert("status_text".into(), json!(status_text));
     }
     if let Some(space_id) = space_id {
         // `default` sends an explicit null (move to the Default Space)
@@ -842,6 +967,9 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         && args.handle.is_none()
         && args.role.is_none()
         && args.group.is_none()
+        && args.due.is_none()
+        && args.due_label.is_none()
+        && args.status_text.is_none()
         && args.space.is_none()
         && args.is_manager.is_none()
         && args.avatar.is_none()
@@ -850,7 +978,7 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         && !args.clear_avatar_image
     {
         return Err(CliError::Usage(
-            "nothing to change — pass --name, --handle, --role, --group, --avatar, --color, --avatar-file, --clear-avatar-image, --space, --manager or --no-manager".into(),
+            "nothing to change — pass --name, --handle, --role, --group, --due, --due-label, --status-text, --avatar, --color, --avatar-file, --clear-avatar-image, --space, --manager or --no-manager".into(),
         ));
     }
     let avatar_id = args.avatar.map(|raw| {
@@ -875,14 +1003,20 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         None
     };
 
-    let group = args.group.map(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    });
+    let opt_clearable = |opt: Option<String>| -> Option<Option<String>> {
+        opt.map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        })
+    };
+    let group = opt_clearable(args.group);
+    let due_at = opt_clearable(args.due);
+    let due_label = opt_clearable(args.due_label);
+    let status_text = opt_clearable(args.status_text);
     let target = target_bot(client, args.bot.as_deref()).await?;
     let space_id = match args.space {
         Some(ref s) => Some(resolve_space_arg(client, s).await?),
@@ -893,6 +1027,9 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         args.handle,
         args.role,
         group,
+        due_at,
+        due_label,
+        status_text,
         space_id,
         args.is_manager,
         avatar_id,
@@ -908,13 +1045,20 @@ pub async fn set(client: &HubClient, args: SetBotArgs) -> Result<(), CliError> {
         Some(g) => format!(" [group: {g}]"),
         None => String::new(),
     };
+    let due_status = bot_due_status_summary(&updated);
+    let due_suffix = if due_status.is_empty() {
+        String::new()
+    } else {
+        format!(" {due_status}")
+    };
     super::out_line(&format!(
-        "Updated {} {} (@{}) in {}{}.",
+        "Updated {} {} (@{}) in {}{}{}.",
         if updated.is_manager { "manager Bot" } else { "Bot" },
         updated.name,
         updated.handle,
         space_label(&updated.space_id, &spaces),
         group_suffix,
+        due_suffix,
     ));
     Ok(())
 }
@@ -1209,19 +1353,22 @@ mod tests {
             handle: handle.into(),
             role: String::new(),
             group: None,
+            due_at: None,
+            due_label: None,
+            status_text: None,
             is_manager: false,
         }
     }
 
     #[test]
-    fn set_patch_body_includes_is_manager_group_handle_and_avatar_fields_when_requested() {
-        let promote = build_set_patch_body(None, None, None, None, None, Some(true), None, None, None);
+    fn set_patch_body_includes_is_manager_group_handle_due_status_and_avatar_fields_when_requested() {
+        let promote = build_set_patch_body(None, None, None, None, None, None, None, None, Some(true), None, None, None);
         assert_eq!(Value::Object(promote), json!({ "is_manager": true }));
 
-        let demote = build_set_patch_body(None, None, None, None, Some(None), Some(false), None, None, None);
+        let demote = build_set_patch_body(None, None, None, None, None, None, None, Some(None), Some(false), None, None, None);
         assert_eq!(Value::Object(demote), json!({ "space_id": null, "is_manager": false }));
 
-        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None, None, None, None, None, None);
+        let rename_only = build_set_patch_body(Some("Atlas".into()), None, None, None, None, None, None, None, None, None, None, None);
         assert!(!rename_only.contains_key("is_manager"));
         assert_eq!(Value::Object(rename_only), json!({ "name": "Atlas" }));
 
@@ -1235,19 +1382,67 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
         );
         assert_eq!(
             Value::Object(group_and_handle),
             json!({ "handle": "boao-ops", "group": "核心中台" })
         );
 
-        let clear_group = build_set_patch_body(None, None, None, Some(None), None, None, None, None, None);
+        let clear_group = build_set_patch_body(None, None, None, Some(None), None, None, None, None, None, None, None, None);
         assert_eq!(Value::Object(clear_group), json!({ "group": null }));
+
+        let due_and_status = build_set_patch_body(
+            None,
+            None,
+            None,
+            None,
+            Some(Some("2026-12-30".into())),
+            Some(Some("交期".into())),
+            Some(Some("等客户补素材".into())),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            Value::Object(due_and_status),
+            json!({
+                "due_at": "2026-12-30",
+                "due_label": "交期",
+                "status_text": "等客户补素材"
+            })
+        );
+
+        let clear_due = build_set_patch_body(
+            None,
+            None,
+            None,
+            None,
+            Some(None),
+            Some(None),
+            Some(None),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            Value::Object(clear_due),
+            json!({ "due_at": null, "due_label": null, "status_text": null })
+        );
 
         let avatar_update = build_set_patch_body(
             Some("Nova".into()),
             None,
             Some("Growth strategist".into()),
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -1266,7 +1461,7 @@ mod tests {
             })
         );
 
-        let clear_img = build_set_patch_body(None, None, None, None, None, None, Some(None), None, Some(None));
+        let clear_img = build_set_patch_body(None, None, None, None, None, None, None, None, None, Some(None), None, Some(None));
         assert_eq!(Value::Object(clear_img), json!({ "avatar_id": null, "avatar_image": null }));
     }
 
@@ -1296,13 +1491,21 @@ mod tests {
         let mut manager = bot("abcdef123456", "boss");
         manager.is_manager = true;
         manager.group = Some("核心中台".into());
-        assert!(bot_line(&manager, &[], true).contains('★'));
-        assert!(bot_line(&manager, &[], true).contains("核心中台"));
-        assert!(!bot_line(&bot("abcdef123457", "worker"), &[], false).contains('★'));
-        // An older hub's JSON has no is_manager or group.
+        manager.due_at = Some("2026-12-30".into());
+        manager.due_label = Some("交期".into());
+        manager.status_text = Some("等客户补素材".into());
+        let line = bot_line(&manager, &[], true, true);
+        assert!(line.contains('★'));
+        assert!(line.contains("核心中台"));
+        assert!(line.contains("[交期 2026-12-30] 等客户补素材"));
+        assert!(!bot_line(&bot("abcdef123457", "worker"), &[], false, false).contains('★'));
+        // An older hub's JSON has no is_manager, group, or due/status fields.
         let parsed: TerminalBot = serde_json::from_value(json!({ "id": "x", "name": "n" })).unwrap();
         assert!(!parsed.is_manager);
         assert_eq!(parsed.group, None);
+        assert_eq!(parsed.due_at, None);
+        assert_eq!(parsed.due_label, None);
+        assert_eq!(parsed.status_text, None);
     }
 
     #[test]
