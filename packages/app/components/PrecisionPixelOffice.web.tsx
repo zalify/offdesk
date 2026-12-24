@@ -695,85 +695,90 @@ export function PrecisionPixelOffice({
   const renderSpaceStrip = () => (
     <div
       aria-label={isZh ? "空间筛选" : "Spaces"}
-      className="scrollbar-hidden flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-outline/70 bg-background-secondary px-2.5"
+      className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border-outline/70 bg-background-secondary px-2.5"
     >
-      <ActionChip
-        active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
-        onClick={() => setActiveSpace(PIXEL_OFFICE_ALL_SPACE_ID)}
-        data-testid="pixel-office-space-all"
-        className={cn(
-          "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
-          activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID
-            ? "font-semibold"
-            : "border-transparent bg-transparent",
-        )}
-      >
-        <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-foreground text-[9.5px] font-bold text-background">
-          {(resolvedOrgName[0] ?? "O").toUpperCase()}
-        </span>
-        <span className="max-w-[92px] truncate leading-none">
-          {resolvedOrgName}
-        </span>
-        <span className="font-mono text-[11px] leading-none text-foreground-muted">
-          {agents.length}
-        </span>
-      </ActionChip>
-
-      {resolvedSpaces.map((space) => {
-        const count = filterAgentsByUnifiedScope(
-          agents,
-          space.id,
-          resolvedSpaces,
-        ).length;
-        const isSel = activeSpaceId === space.id;
-        return (
-          <ActionChip
-            key={space.id}
-            active={isSel}
-            onClick={() => setActiveSpace(space.id)}
-            data-testid={`pixel-office-space-${space.id}`}
-            className={cn(
-              "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
-              isSel ? "font-semibold" : "border-transparent bg-transparent",
-            )}
-          >
-            <span
-              className="size-2 shrink-0 rounded-full"
-              style={{ backgroundColor: space.color || "#2563eb" }}
-            />
-            <span className="max-w-[88px] truncate leading-none">
-              {space.name}
-            </span>
-            {space.kind === "cloud" ? (
-              <Cloud size={10.5} className="shrink-0 text-brand" />
-            ) : null}
-            <span className="font-mono text-[11px] leading-none text-foreground-muted">
-              {count}
-            </span>
-          </ActionChip>
-        );
-      })}
-
-      {hasUnassigned ? (
+      <div className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         <ActionChip
-          active={activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID}
-          onClick={() => setActiveSpace(PIXEL_OFFICE_UNASSIGNED_SPACE_ID)}
-          data-testid="pixel-office-space-unassigned"
+          active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
+          onClick={() => setActiveSpace(PIXEL_OFFICE_ALL_SPACE_ID)}
+          data-testid="pixel-office-space-all"
           className={cn(
             "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
-            activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID
+            activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID
               ? "font-semibold"
               : "border-transparent bg-transparent",
           )}
         >
-          <span className="leading-none">{isZh ? "未分组" : "Unassigned"}</span>
+          <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-foreground text-[9.5px] font-bold text-background">
+            {(resolvedOrgName[0] ?? "O").toUpperCase()}
+          </span>
+          <span className="max-w-[92px] truncate leading-none">
+            {resolvedOrgName}
+          </span>
           <span className="font-mono text-[11px] leading-none text-foreground-muted">
-            {agents.filter((a) => !a.spaceId).length}
+            {agents.length}
           </span>
         </ActionChip>
-      ) : null}
 
-      <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-1">
+        {resolvedSpaces.map((space) => {
+          const count = filterAgentsByUnifiedScope(
+            agents,
+            space.id,
+            resolvedSpaces,
+          ).length;
+          const isSel = activeSpaceId === space.id;
+          return (
+            <ActionChip
+              key={space.id}
+              active={isSel}
+              onClick={() => setActiveSpace(space.id)}
+              data-testid={`pixel-office-space-${space.id}`}
+              className={cn(
+                "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
+                isSel ? "font-semibold" : "border-transparent bg-transparent",
+              )}
+            >
+              <span
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: space.color || "#2563eb" }}
+              />
+              <span className="max-w-[88px] truncate leading-none">
+                {space.name}
+              </span>
+              {space.kind === "cloud" ? (
+                <Cloud size={10.5} className="shrink-0 text-brand" />
+              ) : null}
+              <span className="font-mono text-[11px] leading-none text-foreground-muted">
+                {count}
+              </span>
+            </ActionChip>
+          );
+        })}
+
+        {hasUnassigned ? (
+          <ActionChip
+            active={activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID}
+            onClick={() => setActiveSpace(PIXEL_OFFICE_UNASSIGNED_SPACE_ID)}
+            data-testid="pixel-office-space-unassigned"
+            className={cn(
+              "h-7 shrink-0 items-center rounded-lg px-2 leading-none",
+              activeSpaceId === PIXEL_OFFICE_UNASSIGNED_SPACE_ID
+                ? "font-semibold"
+                : "border-transparent bg-transparent",
+            )}
+          >
+            <span className="leading-none">{isZh ? "未分组" : "Unassigned"}</span>
+            <span className="font-mono text-[11px] leading-none text-foreground-muted">
+              {agents.filter((a) => !a.spaceId).length}
+            </span>
+          </ActionChip>
+        ) : null}
+      </div>
+
+      <div
+        className="flex shrink-0 items-center gap-0.5 border-l border-border-outline/60 pl-1.5"
+        data-testid="pixel-office-space-actions"
+      >
         <ActionChip
           active={viewMode === "ops"}
           tone={viewMode === "ops" ? "brand" : "default"}

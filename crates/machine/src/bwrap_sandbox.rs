@@ -388,12 +388,13 @@ pub fn build_bwrap_command(
         ro_bin_dirs.push(sandbox_embed_bin);
     }
 
-    // Mount host `agy` builtin/bin read-only if present on host.
-    for sub in ["antigravity-cli/builtin", "antigravity-cli/bin"] {
-        let host_sub = sandbox_gemini.join(sub);
-        if host_sub.exists() {
-            cmd.arg("--ro-bind").arg(&host_sub).arg(&host_sub);
-        }
+    // Mount host `agy` builtin skills/templates read-only if present on host.
+    // Never mount `antigravity-cli/bin` read-only: `agy` atomically writes
+    // `.agentapi.<hash>.tmp` into `~/.gemini/antigravity-cli/bin/` on every
+    // `run_command`, so a read-only bind mount causes EROFS on every command.
+    let host_builtin = sandbox_gemini.join("antigravity-cli/builtin");
+    if host_builtin.exists() {
+        cmd.arg("--ro-bind").arg(&host_builtin).arg(&host_builtin);
     }
 
     // Mount each existing readonly_dir read-only, collect `<ro_dir>/bin` for PATH,
