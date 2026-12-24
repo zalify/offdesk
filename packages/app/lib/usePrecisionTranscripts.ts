@@ -28,6 +28,8 @@ import {
 import {
   getTerminalSessionView,
   getTerminalTranscript,
+  findLastConfirmedMessage,
+  isOffsetIdLessThan,
   matchesOptimisticUserPrompt,
   applyTranscriptTail,
   firstTranscriptId,
@@ -35,6 +37,8 @@ import {
   liveMessagesBase,
   MAX_TRANSCRIPT_MESSAGES,
   mergeTranscriptMessages,
+  parseOffsetId,
+  shouldPruneOptimisticMessage,
   typedPromptShape,
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
@@ -148,19 +152,26 @@ export function mergeTranscriptDelta(
     return existing as TerminalTranscriptMessage[];
   }
 
-  const incomingConfirmedUserTexts = incoming
-    .filter((m) => !m.id.startsWith("optimistic-") && m.role === "user")
-    .map((m) => m.text);
+  const confirmedMessages = [
+    ...existing.filter((m) => !m.id.startsWith("optimistic-")),
+    ...incoming.filter((m) => !m.id.startsWith("optimistic-")),
+  ];
 
   const prunedExisting =
-    incomingConfirmedUserTexts.length > 0
-      ? existing.filter((m) => {
-          if (!m.id.startsWith("optimistic-") || m.role !== "user") return true;
-          return !incomingConfirmedUserTexts.some((inc) =>
-            matchesOptimisticUserPrompt(inc, m.text),
-          );
-        })
+    confirmedMessages.length > 0
+      ? existing.filter(
+          (m) => !shouldPruneOptimisticMessage(m, confirmedMessages),
+        )
       : existing;
+
+  let firstExistingOffset: [number, number] | null = null;
+  let lastExistingOffset: [number, number] | null = null;
+  for (const m of prunedExisting) {
+    const parsed = parseOffsetId(m.id);
+    if (!parsed) continue;
+    if (!firstExistingOffset) firstExistingOffset = parsed;
+    lastExistingOffset = parsed;
+  }
 
   const result = prunedExisting.slice();
   const indexById = new Map<string, number>();
@@ -169,6 +180,7 @@ export function mergeTranscriptDelta(
   }
 
   let changed = prunedExisting.length !== existing.length;
+  let needsOffsetSort = false;
   for (const msg of incoming) {
     const idx = indexById.get(msg.id);
     if (idx !== undefined) {
@@ -176,18 +188,57 @@ export function mergeTranscriptDelta(
         result[idx] = msg;
         changed = true;
       }
-    } else {
-      indexById.set(msg.id, result.length);
-      result.push(msg);
-      changed = true;
+      continue;
     }
+    const parsed = parseOffsetId(msg.id);
+    // Defense against historical replay deltas (e.g. a re-attached watcher
+    // streaming from byte 0 with `reset: false`): never append messages older
+    // than our entire active window onto the bottom of the chat.
+    if (
+      parsed &&
+      firstExistingOffset &&
+      isOffsetIdLessThan(parsed, firstExistingOffset)
+    ) {
+      continue;
+    }
+    if (
+      parsed &&
+      lastExistingOffset &&
+      isOffsetIdLessThan(parsed, lastExistingOffset)
+    ) {
+      needsOffsetSort = true;
+    }
+    indexById.set(msg.id, result.length);
+    result.push(msg);
+    changed = true;
   }
 
   if (!changed) {
     return existing as TerminalTranscriptMessage[];
   }
 
-  return result.length > maxMessages ? result.slice(-maxMessages) : result;
+  let ordered = result;
+  if (needsOffsetSort) {
+    const withOffsets: Array<{
+      msg: TerminalTranscriptMessage;
+      key: [number, number];
+    }> = [];
+    const nonOffsetTrailing: TerminalTranscriptMessage[] = [];
+    for (const msg of result) {
+      const parsed = parseOffsetId(msg.id);
+      if (parsed) {
+        withOffsets.push({ msg, key: parsed });
+      } else {
+        nonOffsetTrailing.push(msg);
+      }
+    }
+    withOffsets.sort((a, b) =>
+      a.key[0] !== b.key[0] ? a.key[0] - b.key[0] : a.key[1] - b.key[1],
+    );
+    ordered = [...withOffsets.map((item) => item.msg), ...nonOffsetTrailing];
+  }
+
+  return ordered.length > maxMessages ? ordered.slice(-maxMessages) : ordered;
 }
 
 /**
@@ -574,6 +625,7 @@ export function computeThreadAgentActivity({
   if (!thread) return { busy: false, phase: "idle", startedAtMs: null };
   const msgs = transcriptsByThread[thread.id] ?? [];
   const lastMsg = msgs[msgs.length - 1];
+  const lastConfirmedMsg = findLastConfirmedMessage(msgs);
   const pendingSince = pendingTurnSinceByThread[thread.id] ?? null;
   const isSending = Boolean(sendingByThread[thread.id]);
   const sendError = sendErrorByThread[thread.id] ?? null;
@@ -665,18 +717,22 @@ export function computeThreadAgentActivity({
 
   if (pendingSince !== null) {
     const lastAgentAfterSend =
-      lastMsg?.role === "agent" &&
-      typeof lastMsg.at_ms === "number" &&
-      lastMsg.at_ms >= pendingSince - 1000;
+      lastConfirmedMsg?.role === "agent" &&
+      typeof lastConfirmedMsg.at_ms === "number" &&
+      lastConfirmedMsg.at_ms >= pendingSince - 1000;
     if (!lastAgentAfterSend && nowMs - pendingSince < 180_000) {
       // Wait until the user's own message (or a newer tool call) has actually
       // appeared in the transcript before switching from "Sending…" to
       // "Thinking…", so "Thinking…" never appears above/before the user bubble.
       const userBubbleLanded =
-        lastMsg !== undefined &&
-        lastMsg.role !== "agent" &&
-        (typeof lastMsg.at_ms !== "number" ||
-          lastMsg.at_ms >= pendingSince - 2000);
+        (lastMsg !== undefined &&
+          lastMsg.role !== "agent" &&
+          (typeof lastMsg.at_ms !== "number" ||
+            lastMsg.at_ms >= pendingSince - 2000)) ||
+        (lastConfirmedMsg !== undefined &&
+          lastConfirmedMsg.role !== "agent" &&
+          (typeof lastConfirmedMsg.at_ms !== "number" ||
+            lastConfirmedMsg.at_ms >= pendingSince - 2000));
       if (!userBubbleLanded && nowMs - pendingSince < 6_000) {
         return {
           busy: true,
@@ -689,7 +745,10 @@ export function computeThreadAgentActivity({
       }
       return {
         busy: true,
-        phase: lastMsg?.role === "tool" ? "tooling" : "thinking",
+        phase:
+          (lastConfirmedMsg?.role ?? lastMsg?.role) === "tool"
+            ? "tooling"
+            : "thinking",
         startedAtMs: pendingSince,
         sendError,
         canRetrySend,
@@ -1077,12 +1136,22 @@ export function usePrecisionTranscripts({
         if (merged === existing && terminalId in prev) {
           return prev;
         }
-        const last = merged[merged.length - 1];
-        if (last && !last.id.startsWith("optimistic-")) {
-          if (transcriptTailRef.current[terminalId] !== last.id) {
+        if (event.reset) {
+          const resetCursor = lastTranscriptCursor(merged);
+          if (resetCursor) readToRef.current[terminalId] = resetCursor;
+          else delete readToRef.current[terminalId];
+        }
+        const lastConfirmed = findLastConfirmedMessage(merged);
+        const hasOptimistic = merged.some((m) => m.id.startsWith("optimistic-"));
+        if (lastConfirmed) {
+          if (transcriptTailRef.current[terminalId] !== lastConfirmed.id) {
             lastTailChangeAtRef.current[terminalId] = Date.now();
           }
-          transcriptTailRef.current[terminalId] = last.id;
+          transcriptTailRef.current[terminalId] = lastConfirmed.id;
+        } else if (event.reset && merged.length === 0) {
+          delete transcriptTailRef.current[terminalId];
+        }
+        if (lastConfirmed && !hasOptimistic) {
           persistOptimisticTurn(terminalId, null);
           const timer = unconfirmedTimersRef.current[terminalId];
           if (timer !== undefined) {
@@ -1098,10 +1167,8 @@ export function usePrecisionTranscripts({
             delete next[terminalId];
             return next;
           });
-        } else if (event.reset && merged.length === 0) {
-          delete transcriptTailRef.current[terminalId];
         }
-        if (last && last.role === "agent") {
+        if (lastConfirmed && lastConfirmed.role === "agent" && !hasOptimistic) {
           setPendingTurnSinceByThread((p) => {
             if (!(terminalId in p)) return p;
             const next = { ...p };
@@ -1261,12 +1328,15 @@ export function usePrecisionTranscripts({
           if (next === prev) next = { ...prev };
           next[terminalId] = merged;
 
-          const last = merged[merged.length - 1];
-          if (last && !last.id.startsWith("optimistic-")) {
-            if (transcriptTailRef.current[terminalId] !== last.id) {
+          const lastConfirmed = findLastConfirmedMessage(merged);
+          const hasOptimistic = merged.some((m) => m.id.startsWith("optimistic-"));
+          if (lastConfirmed) {
+            if (transcriptTailRef.current[terminalId] !== lastConfirmed.id) {
               lastTailChangeAtRef.current[terminalId] = now;
             }
-            transcriptTailRef.current[terminalId] = last.id;
+            transcriptTailRef.current[terminalId] = lastConfirmed.id;
+          }
+          if (lastConfirmed && !hasOptimistic) {
             persistOptimisticTurn(terminalId, null);
             const timer = unconfirmedTimersRef.current[terminalId];
             if (timer !== undefined) {
@@ -1276,7 +1346,7 @@ export function usePrecisionTranscripts({
             clearedErrorIds.push(terminalId);
             clearedUnconfirmedIds.push(terminalId);
           }
-          if (last && last.role === "agent") {
+          if (lastConfirmed && lastConfirmed.role === "agent" && !hasOptimistic) {
             clearedPendingTurnIds.push(terminalId);
           }
           scheduleCachedTranscriptPersist(terminalId, merged);
@@ -1474,12 +1544,17 @@ export function usePrecisionTranscripts({
             if (merged === existing && thread.id in prev) {
               return prev;
             }
-            const last = merged[merged.length - 1];
-            if (last && !last.id.startsWith("optimistic-")) {
-              if (transcriptTailRef.current[thread.id] !== last.id) {
+            const lastConfirmed = findLastConfirmedMessage(merged);
+            const hasOptimistic = merged.some((m) =>
+              m.id.startsWith("optimistic-"),
+            );
+            if (lastConfirmed) {
+              if (transcriptTailRef.current[thread.id] !== lastConfirmed.id) {
                 lastTailChangeAtRef.current[thread.id] = Date.now();
               }
-              transcriptTailRef.current[thread.id] = last.id;
+              transcriptTailRef.current[thread.id] = lastConfirmed.id;
+            }
+            if (lastConfirmed && !hasOptimistic) {
               persistOptimisticTurn(thread.id, null);
               const timer = unconfirmedTimersRef.current[thread.id];
               if (timer !== undefined) {
@@ -1496,7 +1571,7 @@ export function usePrecisionTranscripts({
                 return next;
               });
             }
-            if (last && last.role === "agent") {
+            if (lastConfirmed && lastConfirmed.role === "agent" && !hasOptimistic) {
               setPendingTurnSinceByThread((p) => {
                 if (!(thread.id in p)) return p;
                 const next = { ...p };
@@ -1530,10 +1605,24 @@ export function usePrecisionTranscripts({
                   firstTranscriptId(fullRes.messages),
                   fullRes.has_earlier,
                 );
+                const backfillCursor = lastTranscriptCursor(fullRes.messages);
+                if (backfillCursor) {
+                  const prevReadTo = readToRef.current[thread.id];
+                  const prevParsed = prevReadTo ? parseOffsetId(prevReadTo) : null;
+                  const nextParsed = parseOffsetId(backfillCursor);
+                  if (
+                    !prevParsed ||
+                    (nextParsed && isOffsetIdLessThan(prevParsed, nextParsed))
+                  ) {
+                    readToRef.current[thread.id] = backfillCursor;
+                  }
+                }
                 setTranscriptsByThread((prev) => {
                   const merged = applyTranscriptTail(
                     prev[thread.id] ?? [],
                     fullRes.messages,
+                    { readTo: readToRef.current[thread.id] },
+                    roomFor(thread.id),
                   );
                   if (merged === prev[thread.id]) return prev;
                   writeCachedTranscriptTail(thread.id, merged);
@@ -1675,14 +1764,29 @@ export function usePrecisionTranscripts({
   );
 
   const hasHubSnapshot = Boolean(hubSnapshot);
+  const findBotMachineIdForThread = useCallback(
+    (
+      bots: readonly TerminalBot[],
+      threadId: string | null | undefined,
+    ): string => {
+      if (!threadId) return "";
+      const bot = bots.find(
+        (b) =>
+          !b.archived_at &&
+          (b.terminal_id === threadId ||
+            Boolean(b.sessions?.some((s) => s.terminal_id === threadId))),
+      );
+      return bot?.machine_id ?? "";
+    },
+    [],
+  );
+
   const resolvedActiveMachineId =
     activeThread?.machineId ||
     (activeThread?.id
       ? (hubSnapshot?.terminals?.find((t) => t.id === activeThread.id)
           ?.machine_id ??
-        hubBots.find((b) => !b.archived_at && b.terminal_id === activeThread.id)
-          ?.machine_id ??
-        "")
+        findBotMachineIdForThread(hubBots, activeThread.id))
       : "");
 
   // Subscribe to live WS `transcript_delta` push on `/ws/events` with SSE-style `after` cursor.
@@ -1721,9 +1825,7 @@ export function usePrecisionTranscripts({
       const machineId =
         thread.machineId ||
         hubSnapshot?.terminals?.find((t) => t.id === thread.id)?.machine_id ||
-        hubBots.find((b) => !b.archived_at && b.terminal_id === thread.id)
-          ?.machine_id ||
-        "";
+        findBotMachineIdForThread(hubBots, thread.id);
       if (!machineId) continue;
       seen.add(thread.id);
       out.push({ thread, machineId });
@@ -2076,15 +2178,11 @@ export function usePrecisionTranscripts({
           Boolean(activity.waking) ||
           pendingTurnSinceByThread[targetThread.id] != null);
 
-      const matchingBot = hubBotsRef.current.find(
-        (b) => !b.archived_at && b.terminal_id === targetThread.id,
-      );
       const resolvedMachineId =
         targetThread.machineId ||
         hubSnapshotRef.current?.terminals?.find((t) => t.id === targetThread.id)
           ?.machine_id ||
-        matchingBot?.machine_id ||
-        "";
+        findBotMachineIdForThread(hubBotsRef.current, targetThread.id);
 
       setSendingByThread((prev) => ({ ...prev, [targetThread.id]: true }));
       try {
@@ -2603,10 +2701,7 @@ export function usePrecisionTranscripts({
         thread.machineId ||
         (hubSnapshotRef.current?.terminals ?? []).find((t) => t.id === thread.id)
           ?.machine_id ||
-        hubBotsRef.current.find(
-          (b) => !b.archived_at && b.terminal_id === thread.id,
-        )?.machine_id ||
-        "";
+        findBotMachineIdForThread(hubBotsRef.current, thread.id);
       if (recallingMessageIdByThread[thread.id]) return null;
       setRecallingMessageIdByThread((prev) => ({
         ...prev,

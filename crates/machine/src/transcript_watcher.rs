@@ -37,6 +37,11 @@ pub const RESOLVE_INTERVAL: Duration = Duration::from_secs(45);
 pub const MAX_WATCHED_TERMINALS: usize = 64;
 /// Maximum newly-appended bytes read per terminal per 250ms tick.
 pub const MAX_DELTA_READ_BYTES: u64 = 512 * 1024;
+/// When a running watcher (`seeded == true`) discovers a transcript file larger
+/// than this threshold (e.g. a woken Bot resuming with `--conversation`/`--resume`
+/// or an agent relaunching inside an existing terminal), snap directly to the
+/// live tail (`reset: true`) instead of replaying from byte 0 in 512 KiB chunks.
+const INITIAL_DISCOVER_TAIL_THRESHOLD_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CachedTranscriptLocation {
@@ -595,54 +600,8 @@ impl TranscriptWatcher {
 
                     match located {
                         Some((fmt, path)) => {
-                            let same_file =
-                                entry.format == Some(fmt) && entry.path.as_ref() == Some(&path);
-                            self.path_cache.insert(tid.clone(), fmt, path.clone());
-                            if same_file {
-                                continue;
-                            }
-
-                            let had_prev_path = entry.path.is_some();
-                            let force_reset = std::mem::take(&mut entry.pending_reset);
-                            let Ok(meta) = std::fs::metadata(&path) else {
-                                entry.clear_location();
-                                self.path_cache.invalidate(&tid);
-                                continue;
-                            };
-                            let inode = file_inode(&meta);
-                            let len = meta.len();
-                            entry.format = Some(fmt);
-                            entry.path = Some(path.clone());
-                            entry.inode = inode;
-
-                            if had_prev_path || force_reset {
-                                // Session file rotated or explicitly invalidated (e.g. Claude
-                                // `/clear` / `/resume` or Antigravity rewind): emit tail with
-                                // `reset: true`.
-                                entry.last_seen_len = len;
-                                if let Ok(res) =
-                                    agent_transcript::read_tail_with_offset(fmt, &path, MAX_MESSAGES)
-                                {
-                                    entry.byte_offset = res.next_offset;
-                                    entry.last_agy_step = res.max_agy_step;
-                                    entry.total_bytes_read =
-                                        entry.total_bytes_read.saturating_add(res.bytes_read);
-                                    deltas.push(TranscriptDelta {
-                                        terminal_id: tid.clone(),
-                                        messages: res.messages,
-                                        reset: true,
-                                        usage: res.usage,
-                                    });
-                                }
-                            } else if !self.seeded {
-                                // Initial startup seed: attach at current EOF with 0 bytes read
-                                // so existing idle conversations do not flood the Hub on reconnect.
-                                entry.byte_offset = len;
-                                entry.last_seen_len = len;
-                            } else {
-                                // Newly discovered transcript file while running: read from 0.
-                                entry.byte_offset = 0;
-                                entry.last_seen_len = 0;
+                            if let Some(delta) = self.attach_located_file(&tid, fmt, path, now) {
+                                deltas.push(delta);
                             }
                         }
                         None => {
@@ -661,6 +620,97 @@ impl TranscriptWatcher {
         self.seeded = true;
         deltas.extend(self.poll_all());
         deltas
+    }
+
+    /// Attach a newly resolved `(Format, PathBuf)` to `tid`'s watcher entry.
+    /// Returns an immediate `TranscriptDelta` when a reset/tail snap is required.
+    fn attach_located_file(
+        &mut self,
+        tid: &str,
+        fmt: Format,
+        path: PathBuf,
+        now: Instant,
+    ) -> Option<TranscriptDelta> {
+        let entry = self
+            .entries
+            .entry(tid.to_string())
+            .or_insert_with(|| WatchedTerminal::new(tid.to_string()));
+        entry.last_resolved_at = Some(now);
+
+        let same_file = entry.format == Some(fmt) && entry.path.as_ref() == Some(&path);
+        self.path_cache
+            .insert(tid.to_string(), fmt, path.clone());
+        if same_file {
+            return None;
+        }
+
+        let had_prev_path = entry.path.is_some();
+        let force_reset = std::mem::take(&mut entry.pending_reset);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            entry.clear_location();
+            self.path_cache.invalidate(tid);
+            return None;
+        };
+        let inode = file_inode(&meta);
+        let len = meta.len();
+        entry.format = Some(fmt);
+        entry.path = Some(path.clone());
+        entry.inode = inode;
+
+        let tail_threshold = INITIAL_DISCOVER_TAIL_THRESHOLD_BYTES.min(self.max_delta_read_bytes);
+
+        if had_prev_path || force_reset {
+            // Session file rotated or explicitly invalidated (e.g. Claude
+            // `/clear` / `/resume` or Antigravity rewind): emit tail with
+            // `reset: true`.
+            entry.last_seen_len = len;
+            if let Ok(res) = agent_transcript::read_tail_with_offset(fmt, &path, MAX_MESSAGES) {
+                entry.byte_offset = res.next_offset;
+                entry.last_agy_step = res.max_agy_step;
+                entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
+                return Some(TranscriptDelta {
+                    terminal_id: tid.to_string(),
+                    messages: res.messages,
+                    reset: true,
+                    usage: res.usage,
+                });
+            }
+            None
+        } else if !self.seeded {
+            // Initial startup seed: attach at current EOF with 0 bytes read
+            // so existing idle conversations do not flood the Hub on reconnect.
+            entry.byte_offset = len;
+            entry.last_seen_len = len;
+            None
+        } else if len > tail_threshold {
+            // Newly discovered existing/resumed conversation file while running
+            // (e.g. hibernated Bot wake with `--conversation`/`--resume`, or agent
+            // relaunch inside a live terminal). NEVER replay from byte 0 in 512 KiB
+            // chunks — snap straight to the live tail with `reset: true` so clients
+            // stay synced with EOF and never get flooded by historical messages.
+            entry.last_seen_len = len;
+            if let Ok(res) = agent_transcript::read_tail_with_offset(fmt, &path, MAX_MESSAGES) {
+                entry.byte_offset = res.next_offset;
+                entry.last_agy_step = res.max_agy_step;
+                entry.total_bytes_read = entry.total_bytes_read.saturating_add(res.bytes_read);
+                if !res.messages.is_empty() || res.usage.is_some() {
+                    return Some(TranscriptDelta {
+                        terminal_id: tid.to_string(),
+                        messages: res.messages,
+                        reset: true,
+                        usage: res.usage,
+                    });
+                }
+            } else {
+                entry.byte_offset = len;
+            }
+            None
+        } else {
+            // Brand-new small transcript file while running: read from 0 in one tick.
+            entry.byte_offset = 0;
+            entry.last_seen_len = 0;
+            None
+        }
     }
 
     fn ensure_capacity_for(&mut self, keep_id: &str) {
@@ -968,6 +1018,82 @@ mod tests {
         assert_eq!(collected[0], "burst-msg-00-payload-padding");
         assert_eq!(collected[7], "burst-msg-07-payload-padding");
         assert!(watcher.poll_terminal("t1").is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn discovering_large_resumed_file_after_seed_snaps_to_tail_instead_of_replaying_from_zero() {
+        let path = temp_path("resumed-large");
+        {
+            let mut f = std::fs::File::create(&path).unwrap();
+            for i in 0..320 {
+                // ~280 bytes per line -> ~90 KiB (> 64 KiB threshold, > MAX_MESSAGES = 200)
+                f.write_all(&claude_line(&format!(
+                    "history-msg-{i:04}-{}",
+                    "x".repeat(60)
+                )))
+                .unwrap();
+            }
+        }
+        let file_len = std::fs::metadata(&path).unwrap().len();
+        assert!(file_len > INITIAL_DISCOVER_TAIL_THRESHOLD_BYTES);
+
+        let mut watcher = TranscriptWatcher::new(Arc::new(TranscriptPathCache::new()));
+        watcher.seeded = true;
+
+        // Simulate agent relaunch / Bot wake discovering an existing multi-turn file.
+        let delta = watcher
+            .attach_located_file("t-resumed", Format::Claude, path.clone(), Instant::now())
+            .expect("must emit immediate reset tail delta");
+        assert!(delta.reset);
+        assert_eq!(delta.messages.len(), MAX_MESSAGES);
+        assert!(
+            delta.messages.first().unwrap().text.starts_with("history-msg-0120-"),
+            "first={}",
+            delta.messages.first().unwrap().text
+        );
+        assert!(
+            delta.messages.last().unwrap().text.starts_with("history-msg-0319-"),
+            "last={}",
+            delta.messages.last().unwrap().text
+        );
+        // Byte offset is snapped straight to EOF: subsequent poll emits nothing!
+        assert_eq!(watcher.entry("t-resumed").unwrap().byte_offset, file_len);
+        assert!(watcher.poll_terminal("t-resumed").is_none());
+
+        // New live messages written after resume still stream incrementally (`reset: false`).
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&claude_line("live-after-resume")).unwrap();
+        }
+        let live = watcher
+            .poll_terminal("t-resumed")
+            .expect("live incremental delta after resume");
+        assert!(!live.reset);
+        assert_eq!(live.messages.len(), 1);
+        assert_eq!(live.messages[0].text, "live-after-resume");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn discovering_small_new_file_after_seed_reads_from_zero_incrementally() {
+        let path = temp_path("fresh-small");
+        std::fs::write(&path, &claude_line("first-turn")).unwrap();
+
+        let mut watcher = TranscriptWatcher::new(Arc::new(TranscriptPathCache::new()));
+        watcher.seeded = true;
+
+        assert!(watcher
+            .attach_located_file("t-new", Format::Claude, path.clone(), Instant::now())
+            .is_none());
+        assert_eq!(watcher.entry("t-new").unwrap().byte_offset, 0);
+
+        let d = watcher.poll_terminal("t-new").expect("reads initial turn");
+        assert!(!d.reset);
+        assert_eq!(d.messages.len(), 1);
+        assert_eq!(d.messages[0].text, "first-turn");
 
         let _ = std::fs::remove_file(&path);
     }

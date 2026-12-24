@@ -8,6 +8,7 @@ import {
   computeThreadAgentActivity,
   formatRecallErrorMessage,
   formatSendErrorMessage,
+  mergeTranscriptDelta,
   readCachedTranscriptTails,
   resolveInitialTranscriptLimit,
   runVouchesForSentMessage,
@@ -345,5 +346,76 @@ describe("formatSendErrorMessage", () => {
     expect(formatSendErrorMessage(new TypeError("Failed to fetch"), false)).toContain(
       "Network connection interrupted",
     );
+  });
+});
+
+describe("mergeTranscriptDelta", () => {
+  it("ignores ancient out-of-order replay deltas older than the active window when reset is false", () => {
+    const live = [
+      { id: "25437631:0", role: "user" as const, text: "什么情况了现在", at_ms: NOW - 60_000 },
+      { id: "25447464:0", role: "agent" as const, text: "全部上线完毕", at_ms: NOW - 30_000 },
+    ];
+    // Simulates a watcher replaying historical bytes from Yesterday 14:32 without reset
+    const ancientReplay = [
+      { id: "21316032:0", role: "agent" as const, text: "Yesterday 14:32 old msg", at_ms: NOW - 10 * 3_600_000 },
+    ];
+    expect(mergeTranscriptDelta(live, ancientReplay, false)).toBe(live);
+  });
+
+  it("sorts within-window out-of-order deltas by offset instead of appending old ids to the end", () => {
+    const existing = [
+      { id: "1000:0", role: "user" as const, text: "first", at_ms: NOW - 10_000 },
+      { id: "3000:0", role: "agent" as const, text: "third", at_ms: NOW - 2_000 },
+    ];
+    const outOfOrder = [
+      { id: "2000:0", role: "tool" as const, text: "second", at_ms: NOW - 5_000 },
+    ];
+    expect(mergeTranscriptDelta(existing, outOfOrder, false).map((m) => m.id)).toEqual([
+      "1000:0",
+      "2000:0",
+      "3000:0",
+    ]);
+  });
+
+  it("prunes stale optimistic bubbles when newer confirmed turns arrive via WS delta", () => {
+    const existing = [
+      { id: "1400000:0", role: "agent" as const, text: "reply", at_ms: NOW - 120_000 },
+      { id: "optimistic-send-old", role: "user" as const, text: "感觉有问题 Mark Averin", at_ms: NOW - 2 * 3_600_000 },
+    ];
+    const incoming = [
+      { id: "1420833:0", role: "user" as const, text: "你思考怎么做", at_ms: NOW - 5_000 },
+    ];
+    expect(mergeTranscriptDelta(existing, incoming, false).map((m) => m.id)).toEqual([
+      "1400000:0",
+      "1420833:0",
+    ]);
+  });
+});
+
+describe("computeThreadAgentActivity with stale optimistic tail", () => {
+  it("does not stay stuck in Sending when a newer confirmed user turn landed before a stale optimistic entry", () => {
+    const thread = makeThread();
+    const activity = computeThreadAgentActivity({
+      thread,
+      transcriptsByThread: {
+        [thread.id]: [
+          { id: "1420833:0", role: "user", text: "你思考怎么做", at_ms: NOW - 2_000 },
+          { id: "optimistic-send-old", role: "user", text: "stale", at_ms: NOW - 2 * 3_600_000 },
+        ],
+      },
+      backgroundTailByThread: {},
+      pendingTurnSinceByThread: { [thread.id]: NOW - 2_500 },
+      sendingByThread: {},
+      sendErrorByThread: {},
+      unconfirmedTextByThread: {},
+      stoppingByThread: {},
+      interruptedAtByThread: {},
+      answeredQuestions: {},
+      hubSnapshot: null,
+      isZh: false,
+      nowMs: NOW,
+    });
+    expect(activity.busy).toBe(true);
+    expect(activity.sending).toBeFalsy();
   });
 });
