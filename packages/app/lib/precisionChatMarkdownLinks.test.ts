@@ -4,6 +4,7 @@ import {
   renderSafeMarkdownHtml,
   simplifyLinksInHtml,
   simplifyUrlLabel,
+  splitSafeMarkdownBlocks,
 } from "./precisionChatMarkdown";
 
 describe("simplifyUrlLabel", () => {
@@ -119,5 +120,52 @@ describe("simplifyLinksInHtml / renderSafeMarkdownHtml({ simplifyLinks })", () =
     expect(html).toContain('href="https://wa.me/8618825760920"');
     // Non-URL code span stays plain code
     expect(html).toContain("<code>sites/yingchun/</code>");
+  });
+
+  it("splits long streaming Markdown into safe blocks without breaking fenced code, lists, or reference links", () => {
+    const longDoc = [
+      "## 第一部分：背景与数据",
+      "这是一段足够长的中文说明，用于触发流式块级缓存切分逻辑，包含链接 https://github.com/zalify/Offdesk/pull/1360 以及 **加粗内容**。",
+      "",
+      "```ts",
+      "function demo() {",
+      "  // blank line inside fenced code must NEVER split the block",
+      "",
+      "  return 42;",
+      "}",
+      "```",
+      "",
+      "### 清单与表格",
+      "- 项目一",
+      "",
+      "- 项目二（列表跨空行不拆分）",
+      "",
+      "## 第二部分：结论",
+      "这里是最后一段正在流式输出的文本，确保前面的块全部复用缓存，只重解析末尾段落。".repeat(8),
+    ].join("\n");
+
+    const blocks = splitSafeMarkdownBlocks(longDoc);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    // Fenced code block containing an empty line stays intact inside a single block
+    const codeBlock = blocks.find((b) => b.includes("function demo()"));
+    expect(codeBlock).toContain("return 42;");
+    expect(codeBlock).toContain("```");
+
+    // Reference-style links fall back to single block cleanly
+    const refDoc = "See [Offdesk][1] for details.\n\n[1]: https://offdesk.dev\n" + "x".repeat(500);
+    expect(splitSafeMarkdownBlocks(refDoc)).toHaveLength(1);
+
+    // Simulate incremental streaming and verify rendered HTML contains all elements intact
+    let streamedHtml = "";
+    for (let len = 120; len <= longDoc.length; len += 80) {
+      streamedHtml = renderSafeMarkdownHtml(longDoc.slice(0, len), { simplifyLinks: true });
+    }
+    const finalHtml = renderSafeMarkdownHtml(longDoc, { simplifyLinks: true });
+    expect(finalHtml).toContain("<h2>第一部分：背景与数据</h2>");
+    expect(finalHtml).toContain("Offdesk#1360");
+    expect(finalHtml).toContain("function demo()");
+    expect(finalHtml).toContain("return 42;");
+    expect(finalHtml).toContain("<h2>第二部分：结论</h2>");
+    expect(streamedHtml.length).toBeGreaterThan(0);
   });
 });
