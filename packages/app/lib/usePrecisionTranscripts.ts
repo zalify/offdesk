@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type {
   AgentRunInfo,
@@ -770,6 +770,8 @@ export function computeThreadAgentActivity({
 
 export interface UsePrecisionTranscriptsOptions {
   activeThread: LocalAgentTaskRecord | null;
+  /** Additional threads currently visible simultaneously (e.g. Multi-Pane Command Grid cells). */
+  extraVisibleThreads?: readonly LocalAgentTaskRecord[];
   hubSnapshot: BrowserStateSnapshot | null;
   hubBots?: readonly TerminalBot[];
   isZh?: boolean;
@@ -790,6 +792,7 @@ export interface UsePrecisionTranscriptsOptions {
  */
 export function usePrecisionTranscripts({
   activeThread,
+  extraVisibleThreads = [],
   hubSnapshot,
   hubBots = [],
   isZh = false,
@@ -1617,6 +1620,106 @@ export function usePrecisionTranscripts({
       });
     };
   }, [activeThread?.id, resolvedActiveMachineId, sendHubWsMessage, wsOpenGen]);
+
+  // Subscribe to live WS `transcript_delta` push on `/ws/events` with SSE-style `after` cursor
+  // for any additional threads currently open in Multi-Pane Command Grid cells.
+  const extraVisibleEntries = useMemo(() => {
+    const out: { thread: LocalAgentTaskRecord; machineId: string }[] = [];
+    const seen = new Set<string>();
+    if (activeThread?.id) seen.add(activeThread.id);
+    for (const thread of extraVisibleThreads) {
+      if (!thread?.id || seen.has(thread.id)) continue;
+      const machineId =
+        thread.machineId ||
+        hubSnapshot?.terminals?.find((t) => t.id === thread.id)?.machine_id ||
+        hubBots.find((b) => !b.archived_at && b.terminal_id === thread.id)
+          ?.machine_id ||
+        "";
+      if (!machineId) continue;
+      seen.add(thread.id);
+      out.push({ thread, machineId });
+    }
+    return out;
+  }, [activeThread?.id, extraVisibleThreads, hubBots, hubSnapshot?.terminals]);
+
+  const extraVisibleSubKey = extraVisibleEntries
+    .map((e) => `${e.machineId}:${e.thread.id}`)
+    .join("|");
+  const extraVisibleEntriesRef = useRef(extraVisibleEntries);
+  extraVisibleEntriesRef.current = extraVisibleEntries;
+
+  useEffect(() => {
+    if (!sendHubWsMessage || wsOpenGen === 0 || !extraVisibleSubKey) {
+      return;
+    }
+    const targets = extraVisibleEntriesRef.current.map(({ thread, machineId }) => ({
+      machineId,
+      terminalId: thread.id,
+    }));
+    for (const target of targets) {
+      const after = fullHistoryFetchedRef.current.has(target.terminalId)
+        ? transcriptTailRef.current[target.terminalId]
+        : undefined;
+      sendHubWsMessage({
+        type: "subscribe_transcript",
+        machine_id: target.machineId,
+        terminal_id: target.terminalId,
+        ...(after ? { after } : {}),
+      });
+    }
+    return () => {
+      for (const target of targets) {
+        sendHubWsMessage({
+          type: "unsubscribe_transcript",
+          machine_id: target.machineId,
+          terminal_id: target.terminalId,
+        });
+      }
+    };
+  }, [extraVisibleSubKey, sendHubWsMessage, wsOpenGen]);
+
+  // Hydrate full transcript history for newly mounted extra visible grid cells
+  // so every cell immediately renders complete messages instead of waiting for a delta.
+  useEffect(() => {
+    if (!extraVisibleSubKey) return;
+    for (const { thread, machineId } of extraVisibleEntriesRef.current) {
+      if (!transcriptLoadedRef.current.has(thread.id)) {
+        void pollActiveTranscript(thread, {
+          initial: false,
+          machineIdOverride: machineId,
+        });
+      }
+    }
+  }, [extraVisibleSubKey, pollActiveTranscript, wsOpenGen]);
+
+  // Safety-net 3s refresh ONLY for extra visible grid threads with an active in-flight turn.
+  const hasExtraInFlight = extraVisibleEntries.some(({ thread }) => {
+    if (pendingTurnSinceByThread[thread.id] != null) return true;
+    const msgs = transcriptsByThread[thread.id];
+    const last = msgs?.[msgs.length - 1];
+    if (last?.role === "tool" || last?.role === "user") return true;
+    return Boolean(
+      hubSnapshot?.agent_runs?.some(
+        (r) =>
+          r.terminal_id === thread.id &&
+          (r.status === "working" || r.status === "starting"),
+      ),
+    );
+  });
+
+  useEffect(() => {
+    if (!hasExtraInFlight || !extraVisibleSubKey) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      for (const { thread, machineId } of extraVisibleEntriesRef.current) {
+        void pollActiveTranscript(thread, {
+          initial: false,
+          machineIdOverride: machineId,
+        });
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [extraVisibleSubKey, hasExtraInFlight, pollActiveTranscript]);
 
   // Client-side SWR cache powered by TanStack Query:
   // - Idle threads: ZERO polling (`refetchInterval: false`), instant cache hits,

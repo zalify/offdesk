@@ -3,6 +3,13 @@ import type { AgentBrowserView, LocalAgentTaskRecord } from "@offdesk/shared";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import type { SettingsSection } from "@/lib/settingsSections";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
+import {
+  DEFAULT_COMMAND_GRID_STATE,
+  readPersistedCommandGrid,
+  writePersistedCommandGrid,
+  type CommandGridMode,
+  type PersistedCommandGridState,
+} from "@/lib/commandGrid";
 
 export type { SettingsSection };
 
@@ -184,6 +191,10 @@ export interface OdkUiState {
   fitOnOpenTerminalIds: Record<string, true>;
   activeThreadId: string | null;
   pinnedThreadIds: string[];
+  /** Multi-Pane Command Grid layout mode & assigned thread slots (desktop wide screens). */
+  commandGridMode: CommandGridMode;
+  commandGridSlotIds: (string | null)[];
+  commandGridFocusedSlot: number;
   activeSpaceId: string;
   /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
   phoneDockHiders: number;
@@ -248,6 +259,7 @@ export interface OdkUiState {
   togglePinThread: (threadId: string) => void;
   unpinThread: (threadId: string) => void;
   hydratePinnedThreadIds: (ids: readonly string[]) => void;
+  setCommandGridState: (next: Partial<PersistedCommandGridState>) => void;
   setActiveSpaceId: (spaceId: string) => void;
   /** Hides the phone dock until the returned release is called. */
   hidePhoneDock: () => () => void;
@@ -295,6 +307,7 @@ export interface OdkUiState {
 }
 
 function createInitialDataState() {
+  const initialGrid = readPersistedCommandGrid();
   return {
     activeNav: "chat" as OdkPrimaryNav,
     activeStageTab: "doc" as OdkStageTab,
@@ -305,6 +318,9 @@ function createInitialDataState() {
     fitOnOpenTerminalIds: {} as Record<string, true>,
     activeThreadId: readInitialActiveThreadId(),
     pinnedThreadIds: takeLegacyPinnedThreadIds(),
+    commandGridMode: initialGrid.mode,
+    commandGridSlotIds: initialGrid.slotIds,
+    commandGridFocusedSlot: initialGrid.focusedSlot,
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
     foldableArtifactSplitCount: 0,
@@ -520,6 +536,30 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
     set({ customOrgName: name?.trim() ? name.trim() : null });
   },
 
+  setCommandGridState: (patch) =>
+    set((state) => {
+      const nextMode = patch.mode ?? state.commandGridMode;
+      const nextSlots = patch.slotIds ?? state.commandGridSlotIds;
+      const nextFocused = patch.focusedSlot ?? state.commandGridFocusedSlot;
+      if (
+        nextMode === state.commandGridMode &&
+        nextSlots === state.commandGridSlotIds &&
+        nextFocused === state.commandGridFocusedSlot
+      ) {
+        return state;
+      }
+      writePersistedCommandGrid({
+        mode: nextMode,
+        slotIds: nextSlots,
+        focusedSlot: nextFocused,
+      });
+      return {
+        commandGridMode: nextMode,
+        commandGridSlotIds: nextSlots,
+        commandGridFocusedSlot: nextFocused,
+      };
+    }),
+
   setFocusedFileTarget: (target) => set({ focusedFileTarget: target }),
 
   focusTask: (taskId, listKey) =>
@@ -637,6 +677,9 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       fitOnOpenTerminalIds: {},
       activeThreadId: null,
       pinnedThreadIds: [],
+      commandGridMode: DEFAULT_COMMAND_GRID_STATE.mode,
+      commandGridSlotIds: [...DEFAULT_COMMAND_GRID_STATE.slotIds],
+      commandGridFocusedSlot: DEFAULT_COMMAND_GRID_STATE.focusedSlot,
       activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
       phoneDockHiders: 0,
       foldableArtifactSplitCount: 0,

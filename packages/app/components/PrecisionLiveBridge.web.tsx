@@ -131,6 +131,7 @@ import {
   registerInAppCloudLinkDispatcher,
   type CloudDeepLinkTarget,
 } from "@/lib/cloudDeepLinks";
+import { focusOrAssignGridSlot } from "@/lib/commandGrid";
 import {
   parsePinnedThreadsSetting,
   PINNED_THREADS_SETTING,
@@ -329,6 +330,7 @@ export interface PrecisionLiveBridgeProps {
 
 const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
 const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
+const EMPTY_GRID_THREADS: readonly LocalAgentTaskRecord[] = [];
 const EMPTY_QUEUED_PROMPTS: readonly never[] = [];
 
 export function isTerminalBackedThread(
@@ -692,6 +694,27 @@ export function PrecisionLiveBridge({
     onHubEvent: handleHubWsEvent,
   });
 
+  const commandGridMode = useOdkUiStore((s) => s.commandGridMode);
+  const commandGridSlotIds = useOdkUiStore((s) => s.commandGridSlotIds);
+  const extraVisibleGridThreads = useMemo(() => {
+    if (commandGridMode === "single" || commandGridSlotIds.length === 0) {
+      return EMPTY_GRID_THREADS;
+    }
+    const activeId = effectiveActiveThread?.id ?? null;
+    const byId = new Map(records.map((r) => [r.id, r] as const));
+    const out: LocalAgentTaskRecord[] = [];
+    const seen = new Set<string>();
+    for (const id of commandGridSlotIds) {
+      if (!id || id === activeId || seen.has(id)) continue;
+      const rec = byId.get(id);
+      if (rec) {
+        seen.add(id);
+        out.push(rec);
+      }
+    }
+    return out;
+  }, [commandGridMode, commandGridSlotIds, effectiveActiveThread?.id, records]);
+
   const {
     transcriptsByThread,
     backgroundTailByThread,
@@ -720,6 +743,7 @@ export function PrecisionLiveBridge({
     ingestTranscriptDelta,
   } = usePrecisionTranscripts({
     activeThread: effectiveActiveThread,
+    extraVisibleThreads: extraVisibleGridThreads,
     hubSnapshot,
     hubBots,
     isZh,
@@ -3570,6 +3594,21 @@ export function PrecisionLiveBridge({
                 onDispatchToAgent={(targetAgent, body) =>
                   handleDispatchMentionToAgent(activeThread, targetAgent, body)
                 }
+                onOpenAgent={(targetAgent) => {
+                  const ui = useOdkUiStore.getState();
+                  ui.setSelectedAgentId(targetAgent.id);
+                  selectAgent(targetAgent);
+                  const nextActiveId = useOdkUiStore.getState().activeThreadId;
+                  if (ui.commandGridMode !== "single" && nextActiveId) {
+                    const nextGrid = focusOrAssignGridSlot({
+                      mode: ui.commandGridMode,
+                      slotIds: ui.commandGridSlotIds,
+                      focusedSlot: ui.commandGridFocusedSlot,
+                      threadId: nextActiveId,
+                    });
+                    ui.setCommandGridState(nextGrid);
+                  }
+                }}
               />
             </div>
             )}
@@ -3627,6 +3666,7 @@ export function PrecisionLiveBridge({
       threadForks,
       threadOrigins,
       records,
+      selectAgent,
       setActiveThreadId,
       transcriptsByThread,
       usageByThread,

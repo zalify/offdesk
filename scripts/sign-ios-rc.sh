@@ -12,6 +12,7 @@ app="$archive/Products/$app_path"
 test -d "$app"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = dev.offdesk.ios
 plutil -extract CFBundleVersion raw "$app/Info.plist" > "$rc_dir/build-number.txt"
+plutil -extract CFBundleShortVersionString raw "$app/Info.plist" > "$rc_dir/version.txt"
 keychain="$RUNNER_TEMP/rc-signing.keychain-db"
 keychain_password=$(openssl rand -hex 24)
 cleanup() {

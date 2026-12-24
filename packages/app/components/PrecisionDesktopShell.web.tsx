@@ -1,4 +1,5 @@
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -10,7 +11,10 @@ import React, {
 import {
   ArrowLeft,
   CheckSquare,
+  Columns2,
+  Columns3,
   FolderOpen,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   PanelLeftClose,
@@ -18,6 +22,7 @@ import {
   PanelRightClose,
   Pin,
   Sparkles,
+  Square,
   Terminal,
   UserRound,
   X,
@@ -42,6 +47,15 @@ import {
   writeStoredDrawerWidth,
 } from "@/lib/drawerResize";
 import { cn } from "@/lib/cn";
+import {
+  assignGridSlotAt,
+  COMMAND_GRID_DRAG_MIME,
+  expandGridSlots,
+  focusOrAssignGridSlot,
+  reconcileGridSlots,
+  swapGridSlots,
+  type CommandGridMode,
+} from "@/lib/commandGrid";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
@@ -76,12 +90,19 @@ import {
   Badge,
   Button,
   IconButton,
+  PaneLoading,
   StatusDot,
   Tabs,
   TabsList,
   TabsTab,
   UnstyledAction,
 } from "@/components/odk-ui";
+
+const PrecisionCommandGrid = React.lazy(() =>
+  import("./PrecisionCommandGrid.web").then((m) => ({
+    default: m.PrecisionCommandGrid,
+  })),
+);
 
 export const PRECISION_SIDEBAR_WIDTH = 236;
 export const PRECISION_CHAT_COLUMN_WIDTH = 468;
@@ -837,6 +858,11 @@ export function PrecisionDesktopShell({
   const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
   const pinnedThreadIds = controlledPinnedThreadIds ?? storePinnedThreadIds;
   const unpinThread = useOdkUiStore((s) => s.unpinThread);
+  const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
+  const commandGridMode = useOdkUiStore((s) => s.commandGridMode);
+  const commandGridSlotIds = useOdkUiStore((s) => s.commandGridSlotIds);
+  const commandGridFocusedSlot = useOdkUiStore((s) => s.commandGridFocusedSlot);
+  const setCommandGridState = useOdkUiStore((s) => s.setCommandGridState);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread"
   >("thread");
@@ -1179,11 +1205,72 @@ export function PrecisionDesktopShell({
     });
   }, []);
 
+  const sortedThreadIdSet = useMemo(
+    () => new Set(sortedThreads.map((t) => t.id)),
+    [sortedThreads],
+  );
+  const reconciledGridSlots = useMemo(
+    () =>
+      reconcileGridSlots({
+        mode: commandGridMode,
+        slotIds: commandGridSlotIds,
+        validThreadIds: sortedThreadIdSet,
+      }),
+    [commandGridMode, commandGridSlotIds, sortedThreadIdSet],
+  );
+
+  const handleSelectCommandGridMode = useCallback(
+    (nextMode: CommandGridMode) => {
+      const nextSlots = expandGridSlots({
+        nextMode,
+        currentSlotIds: commandGridSlotIds,
+        activeThreadId: activeThread?.id ?? null,
+        pinnedThreadIds,
+        threads: sortedThreads,
+      });
+      const activeIdx =
+        activeThread?.id != null ? nextSlots.indexOf(activeThread.id) : -1;
+      setCommandGridState({
+        mode: nextMode,
+        slotIds: nextSlots,
+        focusedSlot: activeIdx >= 0 ? activeIdx : 0,
+      });
+      if (nextMode !== "single") {
+        if (activeNav === "bots" && agentViewMode !== "thread") {
+          setAgentViewMode("thread");
+        }
+        if (stageOpen) {
+          setStageOpen(false);
+          setStageMaximized(false);
+        }
+      }
+    },
+    [
+      activeNav,
+      activeThread?.id,
+      agentViewMode,
+      commandGridSlotIds,
+      pinnedThreadIds,
+      setCommandGridState,
+      sortedThreads,
+      stageOpen,
+    ],
+  );
+
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       const owner = agentByTerminalId.get(record.id);
       if (owner) {
         setSelectedAgentId(owner.id);
+      }
+      if (commandGridMode !== "single") {
+        const nextGrid = focusOrAssignGridSlot({
+          mode: commandGridMode,
+          slotIds: reconciledGridSlots,
+          focusedSlot: commandGridFocusedSlot,
+          threadId: record.id,
+        });
+        setCommandGridState(nextGrid);
       }
       if (controlledThreadId === undefined || controlledNav === undefined) {
         setInternalState((prev) => selectPrecisionThread(prev, record.id));
@@ -1195,10 +1282,14 @@ export function PrecisionDesktopShell({
     },
     [
       agentByTerminalId,
+      commandGridFocusedSlot,
+      commandGridMode,
       controlledNav,
       controlledThreadId,
       onSelectNav,
       onSelectThread,
+      reconciledGridSlots,
+      setCommandGridState,
       setSelectedAgentId,
     ],
   );
@@ -1237,6 +1328,15 @@ export function PrecisionDesktopShell({
       // Only fall back to the Agent workspace landing screen when it has no threads yet.
       const matched = resolveAgentPrimaryThread(agent, sortedThreads);
       if (matched) {
+        if (commandGridMode !== "single") {
+          const nextGrid = focusOrAssignGridSlot({
+            mode: commandGridMode,
+            slotIds: reconciledGridSlots,
+            focusedSlot: commandGridFocusedSlot,
+            threadId: matched.id,
+          });
+          setCommandGridState(nextGrid);
+        }
         setAgentViewMode("thread");
         if (controlledThreadId === undefined) {
           setInternalState((prev) => ({
@@ -1266,13 +1366,17 @@ export function PrecisionDesktopShell({
       onSelectNav?.("bots");
     },
     [
+      commandGridFocusedSlot,
+      commandGridMode,
       controlledNav,
       controlledThreadId,
       onSelectAgent,
-  onMarkAllAgentsRead,
+      onMarkAllAgentsRead,
       onSelectNav,
       onSelectThread,
+      reconciledGridSlots,
       renderAgentWorkspace,
+      setCommandGridState,
       setSelectedAgentId,
       sortedThreads,
     ],
@@ -1309,6 +1413,15 @@ export function PrecisionDesktopShell({
       if (owner) {
         setSelectedAgentId(owner.id);
       }
+      if (commandGridMode !== "single") {
+        const nextGrid = focusOrAssignGridSlot({
+          mode: commandGridMode,
+          slotIds: reconciledGridSlots,
+          focusedSlot: commandGridFocusedSlot,
+          threadId: record.id,
+        });
+        setCommandGridState(nextGrid);
+      }
       setAgentViewMode("thread");
       if (controlledThreadId === undefined) {
         setInternalState((prev) => ({
@@ -1319,7 +1432,16 @@ export function PrecisionDesktopShell({
       }
       onSelectThread?.(record);
     },
-    [agentByTerminalId, controlledThreadId, onSelectThread, setSelectedAgentId],
+    [
+      agentByTerminalId,
+      commandGridFocusedSlot,
+      commandGridMode,
+      controlledThreadId,
+      onSelectThread,
+      reconciledGridSlots,
+      setCommandGridState,
+      setSelectedAgentId,
+    ],
   );
 
   const handleOpenPinnedThread = useCallback(
@@ -1327,6 +1449,15 @@ export function PrecisionDesktopShell({
       const owner = agentByTerminalId.get(record.id);
       if (owner) {
         setSelectedAgentId(owner.id);
+        if (commandGridMode !== "single") {
+          const nextGrid = focusOrAssignGridSlot({
+            mode: commandGridMode,
+            slotIds: reconciledGridSlots,
+            focusedSlot: commandGridFocusedSlot,
+            threadId: record.id,
+          });
+          setCommandGridState(nextGrid);
+        }
         setAgentViewMode("thread");
         if (controlledNav === undefined) {
           setInternalState((prev) => ({
@@ -1344,10 +1475,14 @@ export function PrecisionDesktopShell({
     },
     [
       agentByTerminalId,
+      commandGridFocusedSlot,
+      commandGridMode,
       controlledNav,
       handleSelectThread,
       onSelectNav,
       onSelectThread,
+      reconciledGridSlots,
+      setCommandGridState,
       setSelectedAgentId,
     ],
   );
@@ -1546,9 +1681,17 @@ export function PrecisionDesktopShell({
         data-testid="precision-main-panel"
       >
         {(() => {
+          const isAgentOfficeOrWorkspace =
+            activeNav === "bots" &&
+            (agentViewMode !== "thread" ||
+              !workspaceAgent ||
+              (Boolean(renderAgentWorkspace) &&
+                workspaceAgentThreads.length === 0));
+          const showGridSwitcher =
+            splitMode && Boolean(renderChat) && !isAgentOfficeOrWorkspace;
           const showTopSpaces = Boolean(onSelectSpace && unifiedSpaces.length > 0);
           const showPinned = pinnedThreads.length > 0;
-          if (!showTopSpaces && !showPinned) return null;
+          if (!showTopSpaces && !showPinned && !showGridSwitcher) return null;
           const resolvedOrgName =
             orgName?.trim() || (isZh ? "全部空间" : "All Spaces");
           const orgInitial =
@@ -1557,9 +1700,40 @@ export function PrecisionDesktopShell({
             activeOfficeSpaceId === ORG_OVERVIEW_SCOPE_ID ||
             !unifiedSpaces.some((sp) => sp.id === activeOfficeSpaceId);
           const totalUnreadAllSpaces = agents.filter((a) => a.unread).length;
+          const gridModes: readonly {
+            id: CommandGridMode;
+            label: string;
+            icon: ReactNode;
+          }[] = [
+            {
+              id: "single",
+              label: isZh ? "单窗聚焦" : "Single pane",
+              icon: <Square size={12} strokeWidth={1.9} />,
+            },
+            {
+              id: "cols-2",
+              label: isZh ? "双列并排 (2×1)" : "2 columns (2×1)",
+              icon: <Columns2 size={12} strokeWidth={1.9} />,
+            },
+            {
+              id: "cols-3",
+              label: isZh ? "三列指挥台 (3×1)" : "3 columns (3×1)",
+              icon: <Columns3 size={12} strokeWidth={1.9} />,
+            },
+            {
+              id: "grid-2x2",
+              label: isZh ? "四宫格指挥台 (2×2)" : "Quad grid (2×2)",
+              icon: <LayoutGrid size={12} strokeWidth={1.9} />,
+            },
+          ];
           return (
             <div
-              className="flex shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-1"
+              className={cn(
+                "shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-1",
+                !showTopSpaces && !showPinned
+                  ? "hidden justify-end @min-[1024px]/main:flex"
+                  : "flex",
+              )}
               data-testid="precision-top-workspace-bar"
               style={noDragRegionStyle}
             >
@@ -1772,6 +1946,14 @@ export function PrecisionDesktopShell({
                       <div
                         key={rec.id}
                         data-testid={`pinned-thread-tab-${rec.id}`}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            COMMAND_GRID_DRAG_MIME,
+                            rec.id,
+                          );
+                          e.dataTransfer.effectAllowed = "copyMove";
+                        }}
                         className={cn(
                           "group/pin flex max-w-[200px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
                           isCurrent
@@ -1815,6 +1997,40 @@ export function PrecisionDesktopShell({
                           <X size={11} strokeWidth={2} />
                         </UnstyledAction>
                       </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {showGridSwitcher ? (
+                <div
+                  className={cn(
+                    "hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-outline/80 bg-background/75 p-0.5 @min-[1024px]/main:flex",
+                    !showPinned && "ml-auto",
+                  )}
+                  role="group"
+                  aria-label={isZh ? "多宫格布局切换" : "Pane layout switcher"}
+                  data-testid="precision-command-grid-switcher"
+                >
+                  {gridModes.map((item) => {
+                    const active = commandGridMode === item.id;
+                    return (
+                      <UnstyledAction
+                        key={item.id}
+                        onClick={() => handleSelectCommandGridMode(item.id)}
+                        aria-label={item.label}
+                        aria-pressed={active}
+                        title={item.label}
+                        data-testid={`command-grid-mode-${item.id}`}
+                        className={cn(
+                          "flex size-6 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          active
+                            ? "bg-brand/15 text-brand shadow-2xs"
+                            : "text-foreground-muted hover:bg-surface-hover hover:text-foreground",
+                        )}
+                      >
+                        {item.icon}
+                      </UnstyledAction>
                     );
                   })}
                 </div>
@@ -1903,6 +2119,104 @@ export function PrecisionDesktopShell({
             )}
             data-testid="precision-chat-split"
           >
+            {commandGridMode !== "single" && renderChat ? (
+              <section
+                className={cn(
+                  "box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary",
+                  stageOpen && stageMaximized && "hidden",
+                )}
+                aria-label={isZh ? "多宫格指挥台" : "Command grid"}
+                data-testid="precision-chat-column"
+              >
+                <Suspense fallback={<PaneLoading className="bg-surface" />}>
+                  <PrecisionCommandGrid
+                    mode={commandGridMode}
+                    slotIds={reconciledGridSlots}
+                    focusedSlot={commandGridFocusedSlot}
+                    threads={sortedThreads}
+                    pinnedThreadIds={pinnedThreadIds}
+                    agentByTerminalId={agentByTerminalId}
+                    threadLiveActivityById={threadLiveActivityById}
+                    activeStageTab={shownStageTab}
+                    stageOpen={stageOpen}
+                    isZh={isZh}
+                    onFocusSlot={(slotIndex, thread) => {
+                      setCommandGridState({ focusedSlot: slotIndex });
+                      if (thread && thread.id !== activeThread?.id) {
+                        const owner = agentByTerminalId.get(thread.id);
+                        if (owner) setSelectedAgentId(owner.id);
+                        if (controlledThreadId === undefined) {
+                          setInternalState((prev) => ({
+                            ...prev,
+                            activeThreadId: thread.id,
+                          }));
+                        }
+                        onSelectThread?.(thread);
+                      }
+                    }}
+                    onAssignSlot={(slotIndex, threadId) => {
+                      const nextSlots = assignGridSlotAt({
+                        mode: commandGridMode,
+                        slotIds: reconciledGridSlots,
+                        index: slotIndex,
+                        threadId,
+                      });
+                      setCommandGridState({
+                        slotIds: nextSlots,
+                        focusedSlot: slotIndex,
+                      });
+                    }}
+                    onSwapSlots={(fromIndex, toIndex) => {
+                      const nextSlots = swapGridSlots({
+                        mode: commandGridMode,
+                        slotIds: reconciledGridSlots,
+                        fromIndex,
+                        toIndex,
+                      });
+                      setCommandGridState({
+                        slotIds: nextSlots,
+                        focusedSlot: toIndex,
+                      });
+                    }}
+                    onMaximizeSlot={(thread) => {
+                      setCommandGridState({
+                        mode: "single",
+                        slotIds: [thread.id],
+                        focusedSlot: 0,
+                      });
+                      const owner = agentByTerminalId.get(thread.id);
+                      if (owner) setSelectedAgentId(owner.id);
+                      if (controlledThreadId === undefined) {
+                        setInternalState((prev) => ({
+                          ...prev,
+                          activeThreadId: thread.id,
+                        }));
+                      }
+                      onSelectThread?.(thread);
+                    }}
+                    onTogglePinThread={(threadId) => togglePinThread(threadId)}
+                    onSelectStageTab={handleSelectStageTab}
+                    onToggleStageForThread={(thread) => {
+                      const owner = agentByTerminalId.get(thread.id);
+                      if (owner) setSelectedAgentId(owner.id);
+                      if (thread.id !== activeThread?.id) {
+                        if (controlledThreadId === undefined) {
+                          setInternalState((prev) => ({
+                            ...prev,
+                            activeThreadId: thread.id,
+                          }));
+                        }
+                        onSelectThread?.(thread);
+                      }
+                      handleToggleStage();
+                    }}
+                    onNewChat={onNewChat}
+                    renderChat={renderChat}
+                  />
+                </Suspense>
+              </section>
+            ) : (
+            <>
             {showAgentFeedColumn && threadBreadcrumbAgent && renderAgentWorkspace ? (
               <div
                 className="hidden w-[300px] shrink-0 flex-col overflow-hidden border-r border-border-outline @min-[1100px]/main:flex"
@@ -2052,8 +2366,10 @@ export function PrecisionDesktopShell({
                 <div className={SLOT_EMPTY_CLASS}>{t("nav.chat")}</div>
               )}
             </section>
+            </>
+            )}
 
-            {stageOpen && !stageMaximized ? (
+            {stageOpen && !stageMaximized && commandGridMode === "single" ? (
               <div
                 role="separator"
                 aria-orientation="vertical"
@@ -2091,7 +2407,12 @@ export function PrecisionDesktopShell({
 
             {stageOpen ? (
               <section
-                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
+                className={cn(
+                  "flex min-h-0 min-w-0 flex-col overflow-hidden bg-background-secondary",
+                  commandGridMode !== "single" && !stageMaximized
+                    ? "w-[380px] shrink-0 border-l border-border-outline"
+                    : "flex-1",
+                )}
                 aria-label="Live stage"
                 data-testid="precision-live-stage"
               >

@@ -232,6 +232,42 @@
   background: rgb(var(--color-brand-rgb, 79 70 229) / 0.16);
 }
 
+.coss-chat-prose a.odk-agent-mention {
+  display: inline;
+  cursor: pointer;
+  color: var(--color-brand, #4f46e5);
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: 5px;
+  padding: 0 4px;
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.09);
+  transition: background-color 120ms ease, color 120ms ease;
+  -webkit-user-drag: none;
+}
+
+.coss-chat-prose a.odk-agent-mention:hover {
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.18);
+}
+
+.coss-chat-prose a.odk-agent-mention:has(> code) {
+  padding: 0;
+  background: transparent;
+}
+
+.coss-chat-prose a.odk-agent-mention code {
+  display: inline;
+  vertical-align: baseline;
+  color: var(--color-brand, #4f46e5);
+  font-weight: 500;
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.1);
+  transition: background-color 120ms ease;
+  -webkit-user-drag: none;
+}
+
+.coss-chat-prose a.odk-agent-mention:hover code {
+  background: rgb(var(--color-brand-rgb, 79 70 229) / 0.19);
+}
+
 .coss-chat-prose pre a.odk-file-link,
 .coss-chat-prose pre a.odk-external-link {
   color: var(--color-brand, #4f46e5);
