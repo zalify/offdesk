@@ -46,6 +46,8 @@ const FS_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
 const EVENTS_PAGE_LIMIT: u64 = 500;
 const SSE_REPLAY_LIMIT: u64 = 2000;
+const EVENTS_RAW_BATCH_SIZE: u64 = 1000;
+const EVENTS_MAX_RAW_SCAN: u64 = 10_000;
 const MAX_CONSULT_WAIT_MS: u64 = 60_000;
 
 /// Hard red-line denylist: outbound/write Bots that MUST NEVER be consulted from an embed
@@ -451,27 +453,114 @@ async fn list_outputs_best_effort(
     }
 }
 
+struct LoadedEventsPage {
+    events: Vec<EmbedEventEntry>,
+    last_seq: u64,
+    has_more: bool,
+}
+
+fn is_coalescable_chunk_type(ty: &str) -> bool {
+    matches!(ty, "agent_message_chunk" | "thought_chunk")
+}
+
+/// Coalesce adjacent `agent_message_chunk` or `thought_chunk` events in place,
+/// preserving the final chunk's `seq` so replay cursors remain exact.
+fn try_coalesce_chunk(prev: &mut EmbedEventEntry, seq: u64, next: &serde_json::Value) -> bool {
+    let same_coalescable_type = match (
+        prev.event.get("type").and_then(|v| v.as_str()),
+        next.get("type").and_then(|v| v.as_str()),
+    ) {
+        (Some(a), Some(b)) => a == b && is_coalescable_chunk_type(a),
+        _ => false,
+    };
+    if !same_coalescable_type {
+        return false;
+    }
+    let Some(next_text) = next.get("text").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if let Some(serde_json::Value::String(prev_text)) =
+        prev.event.as_object_mut().and_then(|o| o.get_mut("text"))
+    {
+        prev_text.push_str(next_text);
+        prev.seq = seq;
+        return true;
+    }
+    false
+}
+
+/// Load persisted session events after `from_seq`, coalescing adjacent text and
+/// thought chunks so long streamed replies do not exhaust the page limit.
+///
+/// The returned `last_seq` strictly equals the highest `seq` included in
+/// `events` (or `from_seq` when no rows were returned), never jumping past
+/// unreturned rows.
 fn load_events_from_db(
     conn: &Connection,
     session_id: &str,
     from_seq: u64,
-    limit: u64,
-) -> Result<(Vec<EmbedEventEntry>, u64), ApiErr> {
-    let page = agent_sessions::events_page(conn, session_id, from_seq, limit)
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
-    let mut last_seq = agent_sessions::last_event_seq(conn, session_id)
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?
-        .unwrap_or(0);
-    let mut events = Vec::with_capacity(page.len());
-    for (seq, json_str) in page {
-        if seq > last_seq {
-            last_seq = seq;
+    merged_limit: u64,
+) -> Result<LoadedEventsPage, ApiErr> {
+    let target_len = merged_limit as usize;
+    let mut events: Vec<EmbedEventEntry> = Vec::new();
+    let mut cursor = from_seq;
+    let mut returned_last_seq = from_seq;
+    let mut raw_scanned: u64 = 0;
+    let mut has_more = false;
+
+    'scan: loop {
+        let remaining_scan = EVENTS_MAX_RAW_SCAN.saturating_sub(raw_scanned);
+        if remaining_scan == 0 {
+            let probe = agent_sessions::events_page(conn, session_id, cursor, 1)
+                .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+            has_more = !probe.is_empty();
+            break;
         }
-        let event = serde_json::from_str::<serde_json::Value>(&json_str)
-            .unwrap_or_else(|_| serde_json::json!({ "raw": json_str }));
-        events.push(EmbedEventEntry { seq, event });
+        let batch_limit = EVENTS_RAW_BATCH_SIZE.min(remaining_scan);
+        let page = agent_sessions::events_page(conn, session_id, cursor, batch_limit)
+            .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
+        if page.is_empty() {
+            break;
+        }
+        let page_len = page.len() as u64;
+        raw_scanned += page_len;
+
+        for (seq, json_str) in page {
+            let event = serde_json::from_str::<serde_json::Value>(&json_str)
+                .unwrap_or_else(|_| serde_json::json!({ "raw": json_str }));
+
+            if let Some(last) = events.last_mut() {
+                if try_coalesce_chunk(last, seq, &event) {
+                    if seq > returned_last_seq {
+                        returned_last_seq = seq;
+                    }
+                    cursor = seq;
+                    continue;
+                }
+            }
+
+            if events.len() >= target_len {
+                has_more = true;
+                break 'scan;
+            }
+
+            if seq > returned_last_seq {
+                returned_last_seq = seq;
+            }
+            cursor = seq;
+            events.push(EmbedEventEntry { seq, event });
+        }
+
+        if page_len < batch_limit {
+            break;
+        }
     }
-    Ok((events, last_seq))
+
+    Ok(LoadedEventsPage {
+        events,
+        last_seq: returned_last_seq,
+        has_more,
+    })
 }
 
 /// Assemble the embed sandbox system prompt from the mother Bot's live dossier
@@ -718,6 +807,7 @@ struct ResolveSessionResponse {
     status: String,
     events: Vec<EmbedEventEntry>,
     last_seq: u64,
+    has_more: bool,
     outputs: Vec<EmbedOutputFile>,
 }
 
@@ -750,7 +840,7 @@ async fn resolve_session(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let (embed_row, status, events, last_seq) = {
+    let (embed_row, status, events_page) = {
         let conn = state
             .db
             .get()
@@ -887,9 +977,8 @@ async fn resolve_session(
         )
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("DB error: {e}")))?;
 
-        let (events, last_seq) =
-            load_events_from_db(&conn, &embed_row.id, 0, EVENTS_PAGE_LIMIT)?;
-        (embed_row, agent_status, events, last_seq)
+        let events_page = load_events_from_db(&conn, &embed_row.id, 0, EVENTS_PAGE_LIMIT)?;
+        (embed_row, agent_status, events_page)
     };
 
     let outputs = list_outputs_best_effort(
@@ -907,8 +996,9 @@ async fn resolve_session(
         thread_id: embed_row.thread_id,
         channel: embed_row.channel,
         status,
-        events,
-        last_seq,
+        events: events_page.events,
+        last_seq: events_page.last_seq,
+        has_more: events_page.has_more,
         outputs,
     }))
 }
@@ -926,6 +1016,7 @@ struct EmbedEventsQuery {
 struct EmbedEventsPageResponse {
     events: Vec<EmbedEventEntry>,
     last_seq: u64,
+    has_more: bool,
 }
 
 async fn session_events(
@@ -948,7 +1039,7 @@ async fn session_events(
         None
     };
 
-    let (events, last_seq) = {
+    let loaded = {
         let conn = state
             .db
             .get()
@@ -963,12 +1054,17 @@ async fn session_events(
     };
 
     if !is_stream {
-        return Ok(Json(EmbedEventsPageResponse { events, last_seq }).into_response());
+        return Ok(Json(EmbedEventsPageResponse {
+            events: loaded.events,
+            last_seq: loaded.last_seq,
+            has_more: loaded.has_more,
+        })
+        .into_response());
     }
 
-    let mut pending: VecDeque<Event> = VecDeque::with_capacity(events.len());
+    let mut pending: VecDeque<Event> = VecDeque::with_capacity(loaded.events.len());
     let mut last_sent_seq = from_seq;
-    for entry in events {
+    for entry in loaded.events {
         if entry.seq > last_sent_seq {
             last_sent_seq = entry.seq;
         }
@@ -990,6 +1086,7 @@ async fn session_events(
         db: db::DbPool,
         session_id: String,
         last_sent_seq: u64,
+        db_has_more: bool,
     }
 
     let sse_stream = stream::unfold(
@@ -999,11 +1096,41 @@ async fn session_events(
             db: db_pool,
             session_id: target_session_id,
             last_sent_seq,
+            db_has_more: loaded.has_more,
         },
         |mut st| async move {
             loop {
                 if let Some(ev) = st.pending.pop_front() {
                     return Some((Ok::<Event, Infallible>(ev), st));
+                }
+                if st.db_has_more {
+                    st.db_has_more = false;
+                    if let Ok(conn) = st.db.get() {
+                        if let Ok(next_page) = load_events_from_db(
+                            &conn,
+                            &st.session_id,
+                            st.last_sent_seq,
+                            SSE_REPLAY_LIMIT,
+                        ) {
+                            let mut pushed = false;
+                            for entry in next_page.events {
+                                if entry.seq > st.last_sent_seq {
+                                    st.last_sent_seq = entry.seq;
+                                    pushed = true;
+                                    st.pending.push_back(
+                                        Event::default()
+                                            .id(entry.seq.to_string())
+                                            .event("agent_event")
+                                            .data(entry.event.to_string()),
+                                    );
+                                }
+                            }
+                            if pushed {
+                                st.db_has_more = next_page.has_more;
+                                continue;
+                            }
+                        }
+                    }
                 }
                 match st.rx.recv().await {
                     Ok(AgentSessionLiveEvent::Event {
@@ -1035,15 +1162,17 @@ async fn session_events(
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         if let Ok(conn) = st.db.get() {
-                            if let Ok((missed, _)) = load_events_from_db(
+                            if let Ok(missed) = load_events_from_db(
                                 &conn,
                                 &st.session_id,
                                 st.last_sent_seq,
                                 SSE_REPLAY_LIMIT,
                             ) {
-                                for entry in missed {
+                                let mut pushed = false;
+                                for entry in missed.events {
                                     if entry.seq > st.last_sent_seq {
                                         st.last_sent_seq = entry.seq;
+                                        pushed = true;
                                         st.pending.push_back(
                                             Event::default()
                                                 .id(entry.seq.to_string())
@@ -1051,6 +1180,9 @@ async fn session_events(
                                                 .data(entry.event.to_string()),
                                         );
                                     }
+                                }
+                                if pushed {
+                                    st.db_has_more = missed.has_more;
                                 }
                             }
                         }
@@ -4601,5 +4733,229 @@ mod tests {
         assert_eq!(list_a["files"][0]["name"], "alpha-quote.png");
         assert_eq!(list_b["files"].as_array().unwrap().len(), 1);
         assert_eq!(list_b["files"][0]["name"], "beta-board.png");
+    }
+
+    #[tokio::test]
+    async fn resolve_session_coalesces_over_500_chunks_without_truncation() {
+        let (state, _bot_id) = make_state_with_bot();
+        let api_token = create_owner_api_token(&state);
+
+        let mary = mint_and_redeem(
+            &state,
+            &api_token,
+            "prod-jiashun",
+            "mary",
+            "Mary",
+            "bot-6867",
+        )
+        .await;
+        let mary_jwt = mary["token"].as_str().unwrap();
+
+        let (st, created) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-long-reply", "customerName": "Long Reply Co" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sid = created["sessionId"].as_str().unwrap().to_string();
+
+        // Seed 540 raw events matching production long bilingual reply:
+        // seq 1: user_message
+        // seq 2..=11: 10 thought_chunk rows
+        // seq 12..=539: 528 agent_message_chunk rows
+        // seq 540: turn_ended
+        let mut expected_thought = String::new();
+        let mut expected_reply = String::new();
+        {
+            let conn = state.db.get().unwrap();
+            agent_sessions::insert_event(
+                &conn,
+                &sid,
+                1,
+                &json!({ "type": "user_message", "text": "帮我起草中英双语回复" }).to_string(),
+            )
+            .unwrap();
+            for seq in 2..=11u64 {
+                let piece = format!("思考{seq}|");
+                expected_thought.push_str(&piece);
+                agent_sessions::insert_event(
+                    &conn,
+                    &sid,
+                    seq,
+                    &json!({ "type": "thought_chunk", "text": piece }).to_string(),
+                )
+                .unwrap();
+            }
+            for seq in 12..=539u64 {
+                let piece = if seq == 539 {
+                    "FINAL_TAIL_CHUNK_539".to_string()
+                } else {
+                    format!("片{seq} ")
+                };
+                expected_reply.push_str(&piece);
+                agent_sessions::insert_event(
+                    &conn,
+                    &sid,
+                    seq,
+                    &json!({ "type": "agent_message_chunk", "text": piece }).to_string(),
+                )
+                .unwrap();
+            }
+            agent_sessions::insert_event(
+                &conn,
+                &sid,
+                540,
+                &json!({ "type": "turn_ended", "stop_reason": "end_turn" }).to_string(),
+            )
+            .unwrap();
+            agent_sessions::bump_last_event_seq(&conn, &sid, 540).unwrap();
+        }
+
+        // Re-resolve session: all 540 raw rows must coalesce into 4 events with ZERO truncation.
+        let (st, resolved) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-long-reply" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resolved}");
+        assert_eq!(resolved["lastSeq"], 540);
+        assert_eq!(resolved["hasMore"], false);
+
+        let events = resolved["events"].as_array().unwrap();
+        assert_eq!(events.len(), 4, "expected 4 coalesced events, got {}", events.len());
+
+        assert_eq!(events[0]["seq"], 1);
+        assert_eq!(events[0]["event"]["type"], "user_message");
+
+        assert_eq!(events[1]["seq"], 11);
+        assert_eq!(events[1]["event"]["type"], "thought_chunk");
+        assert_eq!(events[1]["event"]["text"], expected_thought);
+
+        assert_eq!(events[2]["seq"], 539);
+        assert_eq!(events[2]["event"]["type"], "agent_message_chunk");
+        let got_reply = events[2]["event"]["text"].as_str().unwrap();
+        assert_eq!(got_reply, expected_reply);
+        assert!(got_reply.ends_with("FINAL_TAIL_CHUNK_539"));
+
+        assert_eq!(events[3]["seq"], 540);
+        assert_eq!(events[3]["event"]["type"], "turn_ended");
+    }
+
+    #[tokio::test]
+    async fn load_events_never_jumps_last_seq_past_paginated_page() {
+        let (state, _bot_id) = make_state_with_bot();
+        let api_token = create_owner_api_token(&state);
+
+        let mary = mint_and_redeem(
+            &state,
+            &api_token,
+            "prod-jiashun",
+            "mary",
+            "Mary",
+            "bot-6867",
+        )
+        .await;
+        let mary_jwt = mary["token"].as_str().unwrap();
+
+        let (st, created) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-paginated" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let sid = created["sessionId"].as_str().unwrap().to_string();
+
+        // Seed 600 non-coalescable events so EVENTS_PAGE_LIMIT (500) genuinely paginates.
+        {
+            let conn = state.db.get().unwrap();
+            for seq in 1..=600u64 {
+                agent_sessions::insert_event(
+                    &conn,
+                    &sid,
+                    seq,
+                    &json!({ "type": "user_message", "text": format!("msg-{seq}") }).to_string(),
+                )
+                .unwrap();
+            }
+            agent_sessions::bump_last_event_seq(&conn, &sid, 600).unwrap();
+        }
+
+        // First page via resolve must return events 1..=500 with lastSeq == 500 (NEVER 600!).
+        let (st, page1) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(mary_jwt),
+            Some(json!({ "customerId": "cust-paginated" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ev1 = page1["events"].as_array().unwrap();
+        assert_eq!(ev1.len(), 500);
+        assert_eq!(ev1.last().unwrap()["seq"], 500);
+        assert_eq!(page1["lastSeq"], 500);
+        assert_eq!(page1["hasMore"], true);
+
+        // Next page from seq 500 returns 501..=600 cleanly with lastSeq == 600 and hasMore == false.
+        let (st, page2) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid}/events?from_seq=500"),
+            Some(mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ev2 = page2["events"].as_array().unwrap();
+        assert_eq!(ev2.len(), 100);
+        assert_eq!(ev2.first().unwrap()["seq"], 501);
+        assert_eq!(ev2.last().unwrap()["seq"], 600);
+        assert_eq!(page2["lastSeq"], 600);
+        assert_eq!(page2["hasMore"], false);
+
+        // Verify SSE replay from_seq=500 also delivers 501..=600 completely.
+        let app = crate::routes::router().with_state(state.clone());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/api/embed/sessions/{sid}/events?from_seq=500&stream=1"))
+                    .header(header::AUTHORIZATION, format!("Bearer {mary_jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        use http_body_util::BodyExt;
+        let mut body = resp.into_body();
+        let mut collected = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(250), body.frame()).await {
+                Ok(Some(Ok(frame))) => {
+                    if let Some(data) = frame.data_ref() {
+                        collected.push_str(&String::from_utf8_lossy(data));
+                        if collected.contains("id: 600") {
+                            break;
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        assert!(collected.contains("id: 501"), "missing replay seq 501");
+        assert!(collected.contains("id: 600"), "missing replay seq 600");
+        assert!(collected.contains("msg-600"), "missing final event body");
     }
 }

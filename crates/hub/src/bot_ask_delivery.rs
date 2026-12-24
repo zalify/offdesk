@@ -327,10 +327,16 @@ impl MachineManager {
         let mut target_terminal_id = msg.to_terminal_id.clone();
         let (mut ctx, mut machine_id) = self.delivery_context(&msg.user_id, &target_terminal_id).await;
         // When a Bot's primary `terminal_id` is gone/unreachable (not hibernated), fall back
-        // to the Bot's most recent reachable active session in `terminal_bot_sessions` so
-        // inter-bot handoffs/questions never strand in `pending` forever while the Bot is live.
+        // to the Bot's sub-sessions in `terminal_bot_sessions` so inter-bot handoffs/questions
+        // never strand in `pending` forever:
+        //   1. Prefer an immediately deliverable live sub-session (or any reachable live one);
+        //   2. Else if a sub-session is already waking/hibernating, hold on it (single-flight);
+        //   3. Else wake the most recently active hibernated sub-session;
+        //   4. Else if the primary is permanently destroyed and the Bot's machine is online with
+        //      agent-start support (and this isn't a passive `context_handoff`), promote the
+        //      message to open a fresh Bot chat.
         if ctx.sleep_state == BotSleepState::Active && !ctx.reachable {
-            let candidate_ids: Vec<String> = self
+            let mut candidates = self
                 .db
                 .get()
                 .ok()
@@ -338,30 +344,93 @@ impl MachineManager {
                 .and_then(|mut map| map.remove(&msg.to_bot_id))
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|s| s.hibernated_at.is_none() && s.terminal_id != target_terminal_id)
-                .map(|s| s.terminal_id)
-                .collect();
+                .filter(|s| s.terminal_id != target_terminal_id)
+                .collect::<Vec<_>>();
+            candidates.sort_by(|a, b| {
+                let a_recent = a.last_message_at.unwrap_or(a.created_at);
+                let b_recent = b.last_message_at.unwrap_or(b.created_at);
+                b_recent
+                    .cmp(&a_recent)
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+            });
+
+            let mut found_deliverable = false;
             let mut best_reachable: Option<(String, DeliveryContext, Option<String>)> = None;
-            for sid in candidate_ids {
+            let mut best_waking: Option<(String, DeliveryContext, Option<String>)> = None;
+            let mut best_hibernated: Option<(String, DeliveryContext, Option<String>)> = None;
+
+            for session in candidates {
+                let sid = session.terminal_id;
                 let (alt_ctx, alt_machine) = self.delivery_context(&msg.user_id, &sid).await;
-                if alt_ctx.reachable {
-                    let deliverable_now = matches!(decide_delivery(&alt_ctx), DeliveryDecision::Deliver);
-                    if deliverable_now {
+                if alt_ctx.sleep_state == BotSleepState::Active && alt_ctx.reachable {
+                    if matches!(decide_delivery(&alt_ctx), DeliveryDecision::Deliver) {
                         target_terminal_id = sid;
                         ctx = alt_ctx;
                         machine_id = alt_machine;
-                        best_reachable = None;
+                        found_deliverable = true;
                         break;
                     }
                     if best_reachable.is_none() {
                         best_reachable = Some((sid, alt_ctx, alt_machine));
                     }
+                } else if matches!(
+                    alt_ctx.sleep_state,
+                    BotSleepState::Waking | BotSleepState::Hibernating
+                ) {
+                    if best_waking.is_none() {
+                        best_waking = Some((sid, alt_ctx, alt_machine));
+                    }
+                } else if alt_ctx.sleep_state == BotSleepState::Hibernated {
+                    if best_hibernated.is_none() {
+                        best_hibernated = Some((sid, alt_ctx, alt_machine));
+                    }
                 }
             }
-            if let Some((sid, alt_ctx, alt_machine)) = best_reachable {
-                target_terminal_id = sid;
-                ctx = alt_ctx;
-                machine_id = alt_machine;
+
+            if !found_deliverable {
+                if let Some((sid, alt_ctx, alt_machine)) =
+                    best_reachable.or(best_waking).or(best_hibernated)
+                {
+                    target_terminal_id = sid;
+                    ctx = alt_ctx;
+                    machine_id = alt_machine;
+                } else if msg.kind != "context_handoff" {
+                    // No live, waking, or hibernated sub-session exists. If the primary
+                    // terminal was permanently destroyed and the Bot's machine can spawn a
+                    // fresh chat, promote this message to `needs_new_chat` instead of stranding.
+                    let primary_destroyed_bot = self.db.get().ok().and_then(|conn| {
+                        let primary_destroyed =
+                            crate::db::terminal_sessions::find_by_id(&conn, &msg.to_terminal_id)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|r| r.destroyed_at.is_some());
+                        if !primary_destroyed {
+                            return None;
+                        }
+                        terminal_bots::get_bot(&conn, &msg.user_id, &msg.to_bot_id)
+                            .ok()
+                            .flatten()
+                    });
+                    if let Some(bot) = primary_destroyed_bot {
+                        if self.user_can_access_machine(&bot.user_id, &bot.machine_id).await
+                            && self
+                                .machine_supports(
+                                    &bot.machine_id,
+                                    offdesk_protocol::AGENT_START_CAPABILITY,
+                                )
+                                .await
+                        {
+                            if let Ok(conn) = self.db.get() {
+                                let _ = conn.execute(
+                                    "UPDATE bot_messages SET needs_new_chat = 1, delivery_status = 'pending', delivery_updated_at = ?1 WHERE id = ?2",
+                                    rusqlite::params![now_ms(), &msg.id],
+                                );
+                            }
+                            crate::bot_chats::wake_chats();
+                            return false;
+                        }
+                    }
+                }
             }
         }
         if ctx.sleep_state == BotSleepState::Hibernated {
@@ -1243,5 +1312,150 @@ mod tests {
             assert_eq!(ask.delivery_status.as_deref(), Some("delivered"));
         }
         assert!(matches!(rx.try_recv(), Ok(HubToMachine::SendAgentKeys { .. })));
+    }
+
+    #[tokio::test]
+    async fn bot_message_wakes_most_recent_hibernated_sub_session_when_primary_unreachable() {
+        let pool = pool();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::users::create_user(&conn, "u1", "test", "u1", "u1", None, "admin").unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "m1",
+                "u1",
+                "m1",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+        }
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                info(),
+                Some("u1".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.into(),
+                    offdesk_protocol::TERMINAL_HIBERNATE_CAPABILITY.into(),
+                ],
+            )
+            .await;
+
+        // Primary terminal `t1` is NOT reported as live (Active + unreachable).
+        // Two sub-sessions (`t-sub-old`, `t-sub-new`) are both hibernated.
+        let (msg_id, _bot_id) = {
+            let conn = pool.get().unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t1", "m1", "main", "/tmp", 80, 24).unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-boss", "m1", "boss", "/tmp", 80, 24).unwrap();
+            let bot = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t1",
+                    name: "Webmux",
+                    role: None,
+                    handle: Some("webmux"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            let boss = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-boss",
+                    name: "Boss",
+                    role: None,
+                    handle: Some("boss"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+
+            for (sid, msg_ts) in [("t-sub-old", 1_000_i64), ("t-sub-new", 2_000_i64)] {
+                crate::db::terminal_sessions::insert(&conn, sid, "m1", sid, "/tmp", 80, 24).unwrap();
+                terminal_bots::attach_session(&conn, "u1", &bot.id, sid, None).unwrap();
+                crate::db::terminal_sessions::mark_hibernated(&conn, sid, now_ms(), "/tmp", 80, 24)
+                    .unwrap();
+                conn.execute(
+                    "UPDATE terminal_sessions SET last_message_at = ?1, resume_json = ?2 WHERE id = ?3",
+                    rusqlite::params![
+                        msg_ts,
+                        r#"{"agent":"claude","argv":["claude","--resume","s1"],"cwd":"/tmp","cols":80,"rows":24,"bot":true,"manager":false}"#,
+                        sid
+                    ],
+                )
+                .unwrap();
+            }
+
+            let msg = bot_messages::send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(boss.id),
+                &bot_messages::SendInput {
+                    kind: "question",
+                    to: Some("@webmux"),
+                    text: "Fix ODK-322 now",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            (msg.id, bot.id)
+        };
+
+        // 1. First delivery tick MUST auto-wake `t-sub-new` (most recent) and hold as `held_waking`.
+        assert_eq!(manager.deliver_due_bot_messages().await, 0);
+        match rx.try_recv() {
+            Ok(HubToMachine::WakeTerminal { terminal_id, .. }) => {
+                assert_eq!(terminal_id, "t-sub-new", "must wake the most recent hibernated sub-session");
+            }
+            other => panic!("expected WakeTerminal for t-sub-new, got {other:?}"),
+        }
+        {
+            let conn = pool.get().unwrap();
+            let row = bot_messages::find_message(&conn, "u1", &msg_id).unwrap().unwrap();
+            assert_eq!(row.delivery_status, "held_waking");
+        }
+
+        // 2. While `t-sub-new` is waking, a subsequent tick MUST NOT wake `t-sub-old`.
+        assert_eq!(manager.deliver_due_bot_messages().await, 0);
+        assert!(rx.try_recv().is_err(), "must not wake a second sub-session while first is waking");
+
+        // 3. TerminalWoke + TerminalPromptReady on `t-sub-new` flushes the message into `t-sub-new`!
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalWoke {
+                    request_id: "r1".into(),
+                    terminal_id: "t-sub-new".into(),
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalPromptReady {
+                    terminal_id: "t-sub-new".into(),
+                },
+            )
+            .await;
+        {
+            let conn = pool.get().unwrap();
+            let row = bot_messages::find_message(&conn, "u1", &msg_id).unwrap().unwrap();
+            assert_eq!(row.delivery_status, "delivered");
+        }
+        match rx.try_recv() {
+            Ok(HubToMachine::SendAgentKeys { terminal_id, keys }) => {
+                assert_eq!(terminal_id, "t-sub-new");
+                assert!(
+                    matches!(keys.first(), Some(AgentKey::Text(t)) if t.contains("Fix ODK-322 now")),
+                    "unexpected keys: {keys:?}"
+                );
+            }
+            other => panic!("expected SendAgentKeys to t-sub-new, got {other:?}"),
+        }
     }
 }

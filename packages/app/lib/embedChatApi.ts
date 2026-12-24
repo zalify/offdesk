@@ -78,6 +78,7 @@ export interface ResolveEmbedSessionResponse {
   status: string;
   events: EmbedSequencedEvent[];
   lastSeq: number;
+  hasMore?: boolean;
   outputs: EmbedOutputFile[];
 }
 

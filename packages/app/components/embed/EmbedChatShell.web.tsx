@@ -160,6 +160,24 @@ function buildPastedFileName(file: File, index: number): string {
 
 export const EMBED_ASSISTANT_MESSAGE_CLASS = "min-w-0 w-full py-1";
 
+/**
+ * Compute the highest `seq` actually loaded in `events`.
+ * Intentionally does NOT seed from `res.lastSeq` so that if an initial page was
+ * truncated (e.g. >500 raw events), SSE replay starts right after the last
+ * loaded event and never skips the unreturned tail.
+ */
+export function computeHighestLoadedSeq(
+  events: readonly EmbedSequencedEvent[],
+): number {
+  let max = 0;
+  for (const item of events) {
+    if (Number.isFinite(item.seq) && item.seq > max) {
+      max = item.seq;
+    }
+  }
+  return max;
+}
+
 export function resolveStatusIndicator(
   status: string,
   authExpired: boolean,
@@ -714,14 +732,12 @@ export function EmbedChatShell(): React.ReactElement {
     })
       .then((res) => {
         if (resolveReqIdRef.current !== reqId) return;
+        const initialEvents = res.events ?? [];
         setSessionId(res.sessionId);
         setSessionStatus(res.status || "idle");
-        setEvents(res.events ?? []);
+        setEvents(initialEvents);
         setOutputs(res.outputs ?? []);
-        const highestSeq = (res.events ?? []).reduce(
-          (max, item) => (item.seq > max ? item.seq : max),
-          res.lastSeq ?? 0,
-        );
+        const highestSeq = computeHighestLoadedSeq(initialEvents);
         maxSeqRef.current = highestSeq;
         setLoadingSession(false);
 
