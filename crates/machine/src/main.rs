@@ -11,6 +11,7 @@ mod agent_transcript;
 mod agent_browser;
 mod agy_status;
 mod attach;
+mod bot_skills;
 mod cli_sync;
 mod config;
 mod fs_ops;

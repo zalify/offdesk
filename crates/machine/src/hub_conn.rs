@@ -337,6 +337,7 @@ impl HubConnection {
                 offdesk_protocol::MCP_SERVERS_CAPABILITY.to_string(),
                 offdesk_protocol::MCP_LOGIN_CAPABILITY.to_string(),
                 offdesk_protocol::MCP_EDIT_CAPABILITY.to_string(),
+                offdesk_protocol::BOT_SKILLS_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -1129,6 +1130,47 @@ async fn handle_hub_message(
                         snapshot,
                     },
                     Err(error) => MachineToHub::McpServersError { request_id, error },
+                };
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
+        }
+        HubToMachine::ListMachineSkills { request_id } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let reply = match tokio::task::spawn_blocking(crate::bot_skills::list_machine_skills)
+                    .await
+                {
+                    Ok(Ok(skills)) => MachineToHub::MachineSkillsResult { request_id, skills },
+                    Ok(Err(error)) => MachineToHub::MachineSkillsError { request_id, error },
+                    Err(err) => MachineToHub::MachineSkillsError {
+                        request_id,
+                        error: format!("skill discovery task failed: {err}"),
+                    },
+                };
+                let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
+            });
+        }
+        HubToMachine::SyncBotSkills {
+            request_id,
+            cwd,
+            skills,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let reply = match tokio::task::spawn_blocking(move || {
+                    crate::bot_skills::sync_bot_skills(&cwd, &skills)
+                })
+                .await
+                {
+                    Ok(Ok(synced_count)) => MachineToHub::BotSkillsSynced {
+                        request_id,
+                        synced_count,
+                    },
+                    Ok(Err(error)) => MachineToHub::BotSkillsSyncError { request_id, error },
+                    Err(err) => MachineToHub::BotSkillsSyncError {
+                        request_id,
+                        error: format!("skill sync task failed: {err}"),
+                    },
                 };
                 let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
             });

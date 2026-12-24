@@ -67,6 +67,7 @@ import {
 } from "@/components/odk-ui";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import { PrecisionBotSharesSection } from "./PrecisionBotShareDialog.web";
+import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface PrecisionAgentDossierPanelProps {
@@ -585,6 +586,9 @@ export function PrecisionAgentDossierPanel({
 
         {/* Members of the Space this Bot is shared with (共享 Bot) */}
         <PrecisionBotSharesSection agent={agent} />
+
+        {/* Per-Bot independent skills management & instant workspace sync */}
+        <PrecisionBotSkillsSection botId={agent.id} machineId={agent.machineId} />
 
         {/* Sub-tab switcher: Soul / Rules / Memory */}
         <SegmentedControl size="sm" className="self-start">

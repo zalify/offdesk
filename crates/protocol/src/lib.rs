@@ -1958,6 +1958,45 @@ pub const MCP_LOGIN_CAPABILITY: &str = "mcp-login-v1";
 /// (`LoginStart::fresh`), and reports a server that moved (`McpServerEntry::moved_to`).
 pub const MCP_EDIT_CAPABILITY: &str = "mcp-edit-v1";
 
+/// The node discovers installed skills on the machine and syncs per-Bot enabled
+/// skills into a Bot's workspace (`HubToMachine::ListMachineSkills` / `SyncBotSkills`).
+pub const BOT_SKILLS_CAPABILITY: &str = "bot-skills-v1";
+
+/// Longest Bot skill folder name accepted for workspace sync.
+pub const BOT_SKILL_NAME_MAX: usize = 128;
+
+/// Validates that a skill name is a safe single path segment (no traversal,
+/// path separators, drive specifiers, hidden dotfiles, or control characters).
+pub fn is_safe_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= BOT_SKILL_NAME_MAX
+        && name.trim() == name
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| !c.is_control() && c != '/' && c != '\\' && c != ':' && c != '\0')
+}
+
+/// One installed skill discovered on a machine (folder containing `SKILL.md`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MachineSkillInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub source_path: String,
+    /// Root scope where the skill was discovered (`"agents"`, `"claude"`, `"gemini"`).
+    #[serde(default)]
+    pub scope: String,
+}
+
+/// One skill enabled for a Bot to be synced into its workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotSkillSyncEntry {
+    pub name: String,
+    pub source_path: String,
+}
+
 /// How an MCP server is reached.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -3373,6 +3412,19 @@ pub enum HubToMachine {
         request_id: String,
         op: McpServersOp,
     },
+    /// Discover installed skills on the machine (nodes with BOT_SKILLS_CAPABILITY).
+    /// Answered by `MachineSkillsResult` or `MachineSkillsError`.
+    #[serde(rename = "list_machine_skills")]
+    ListMachineSkills { request_id: String },
+    /// Sync a Bot's enabled skills into its workspace `<cwd>/.claude/skills` and
+    /// `<cwd>/.agents/skills` (nodes with BOT_SKILLS_CAPABILITY).
+    /// Answered by `BotSkillsSynced` or `BotSkillsSyncError`.
+    #[serde(rename = "sync_bot_skills")]
+    SyncBotSkills {
+        request_id: String,
+        cwd: String,
+        skills: Vec<BotSkillSyncEntry>,
+    },
     /// Read one of those sessions (nodes with LOCAL_SESSIONS_CAPABILITY). Answered by
     /// `AgentTranscriptResult` or `AgentTranscriptError`.
     #[serde(rename = "local_session_transcript")]
@@ -3710,6 +3762,20 @@ pub enum MachineToHub {
     },
     #[serde(rename = "mcp_servers_error")]
     McpServersError { request_id: String, error: String },
+    #[serde(rename = "machine_skills_result")]
+    MachineSkillsResult {
+        request_id: String,
+        skills: Vec<MachineSkillInfo>,
+    },
+    #[serde(rename = "machine_skills_error")]
+    MachineSkillsError { request_id: String, error: String },
+    #[serde(rename = "bot_skills_synced")]
+    BotSkillsSynced {
+        request_id: String,
+        synced_count: u32,
+    },
+    #[serde(rename = "bot_skills_sync_error")]
+    BotSkillsSyncError { request_id: String, error: String },
     #[serde(rename = "fs_read_result")]
     FsReadResult {
         request_id: String,
@@ -6416,6 +6482,84 @@ mod login_command_tests {
         assert!(btd_wire.get("reset").is_none());
         let btd_decoded: BrowserTranscriptDelta = serde_json::from_value(btd_wire).unwrap();
         assert_eq!(btd_decoded, btd);
+    }
+
+    #[test]
+    fn bot_skills_protocol_round_trip_and_name_validation() {
+        use super::{
+            is_safe_skill_name, BotSkillSyncEntry, HubToMachine, MachineSkillInfo, MachineToHub,
+            BOT_SKILLS_CAPABILITY,
+        };
+
+        assert_eq!(BOT_SKILLS_CAPABILITY, "bot-skills-v1");
+        assert!(is_safe_skill_name("code-review"));
+        assert!(is_safe_skill_name("agently_mail"));
+        assert!(is_safe_skill_name("my.skill"));
+        assert!(!is_safe_skill_name(""));
+        assert!(!is_safe_skill_name("."));
+        assert!(!is_safe_skill_name(".."));
+        assert!(!is_safe_skill_name(".hidden"));
+        assert!(!is_safe_skill_name("../escape"));
+        assert!(!is_safe_skill_name("a/b"));
+        assert!(!is_safe_skill_name("a\\b"));
+        assert!(!is_safe_skill_name("C:drive"));
+        assert!(!is_safe_skill_name("bad\0name"));
+
+        let list_req = HubToMachine::ListMachineSkills {
+            request_id: "req-1".into(),
+        };
+        let list_wire = serde_json::to_value(&list_req).unwrap();
+        assert_eq!(list_wire["type"], "list_machine_skills");
+        let list_back: HubToMachine = serde_json::from_value(list_wire).unwrap();
+        assert!(matches!(list_back, HubToMachine::ListMachineSkills { request_id } if request_id == "req-1"));
+
+        let sync_req = HubToMachine::SyncBotSkills {
+            request_id: "req-2".into(),
+            cwd: "/work/bot".into(),
+            skills: vec![BotSkillSyncEntry {
+                name: "code-review".into(),
+                source_path: "/home/u/.agents/skills/code-review".into(),
+            }],
+        };
+        let sync_wire = serde_json::to_value(&sync_req).unwrap();
+        assert_eq!(sync_wire["type"], "sync_bot_skills");
+        let sync_back: HubToMachine = serde_json::from_value(sync_wire).unwrap();
+        assert!(matches!(
+            sync_back,
+            HubToMachine::SyncBotSkills { request_id, cwd, skills }
+            if request_id == "req-2" && cwd == "/work/bot" && skills.len() == 1
+        ));
+
+        let res = MachineToHub::MachineSkillsResult {
+            request_id: "req-1".into(),
+            skills: vec![MachineSkillInfo {
+                name: "code-review".into(),
+                description: "Review PRs".into(),
+                source_path: "/home/u/.agents/skills/code-review".into(),
+                scope: "agents".into(),
+            }],
+        };
+        let res_wire = serde_json::to_value(&res).unwrap();
+        assert_eq!(res_wire["type"], "machine_skills_result");
+        let res_back: MachineToHub = serde_json::from_value(res_wire).unwrap();
+        assert!(matches!(
+            res_back,
+            MachineToHub::MachineSkillsResult { request_id, skills }
+            if request_id == "req-1" && skills.len() == 1 && skills[0].name == "code-review"
+        ));
+
+        let synced = MachineToHub::BotSkillsSynced {
+            request_id: "req-2".into(),
+            synced_count: 1,
+        };
+        let synced_wire = serde_json::to_value(&synced).unwrap();
+        assert_eq!(synced_wire["type"], "bot_skills_synced");
+        let synced_back: MachineToHub = serde_json::from_value(synced_wire).unwrap();
+        assert!(matches!(
+            synced_back,
+            MachineToHub::BotSkillsSynced { request_id, synced_count: 1 }
+            if request_id == "req-2"
+        ));
     }
 
 }
