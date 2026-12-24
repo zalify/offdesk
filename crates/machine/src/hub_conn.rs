@@ -1248,23 +1248,38 @@ async fn handle_hub_message(
                             let pty_clone = pty.clone();
                             let tid = terminal_id.clone();
                             tokio::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                                // PowerShell takes seconds to start on a cold
-                                // PC, and what is typed before its prompt is lost
-                                #[cfg(windows)]
-                                {
-                                    let pty = pty_clone.clone();
-                                    let id = tid.clone();
-                                    let _ = tokio::task::spawn_blocking(move || {
-                                        pty.wait_for_shell_prompt(
-                                            &id,
-                                            std::time::Duration::from_secs(30),
-                                        )
-                                    })
-                                    .await;
-                                }
                                 let cmd_with_cr = format!("{}\r", cmd);
-                                let _ = pty_clone.write_to_terminal(&tid, cmd_with_cr.as_bytes());
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    // PowerShell takes seconds to start on a cold
+                                    // PC, and what is typed before its prompt is lost
+                                    #[cfg(windows)]
+                                    pty_clone.wait_for_shell_prompt(
+                                        &tid,
+                                        std::time::Duration::from_secs(30),
+                                    );
+                                    // On Unix, poll every 25ms until the shell draws its first
+                                    // prompt (fish/zsh/bash typically ready in 10–30ms) instead
+                                    // of blindly sleeping 500ms.
+                                    #[cfg(not(windows))]
+                                    {
+                                        let wait_until = std::time::Instant::now()
+                                            + std::time::Duration::from_millis(450);
+                                        while std::time::Instant::now() < wait_until {
+                                            if pty_clone
+                                                .sample_prompt_ready(&tid, false)
+                                                .and_then(|s| s.screen)
+                                                .is_some_and(|scr| !scr.trim().is_empty())
+                                            {
+                                                break;
+                                            }
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                25,
+                                            ));
+                                        }
+                                    }
+                                    let _ = pty_clone.write_to_terminal(&tid, cmd_with_cr.as_bytes());
+                                })
+                                .await;
                             });
                         }
                     }
@@ -2421,9 +2436,9 @@ async fn handle_hub_message(
 }
 
 /// Run the unified bounded incremental `TranscriptWatcher` for this Hub connection.
-/// Checks `std::fs::metadata` every 250ms (0 bytes read when unchanged), lazily
-/// re-resolves transcript paths every 15s, and handles `SubscribeTranscript` /
-/// `UnsubscribeTranscript` / `Invalidate` commands without spawning per-terminal loops.
+/// On Linux, uses zero-dependency kernel `inotify` (`AsyncFd`) for `< 2ms` instant
+/// wakeups on JSONL appends with a 2s safety fallback tick (8x fewer idle `stat()`
+/// syscalls); falls back to 250ms metadata polling on other platforms.
 fn spawn_transcript_watcher_task(
     pty: Arc<PtyManager>,
     send_tx: mpsc::Sender<OutboundHubMessage>,
@@ -2433,11 +2448,75 @@ fn spawn_transcript_watcher_task(
     use crate::transcript_watcher::{TranscriptWatcher, WatcherCommand, POLL_INTERVAL};
     tokio::spawn(async move {
         let watcher = Arc::new(std::sync::Mutex::new(TranscriptWatcher::new(path_cache)));
-        let mut interval = tokio::time::interval(POLL_INTERVAL);
+        #[cfg(target_os = "linux")]
+        let mut inotify = crate::transcript_watcher::linux_inotify::LinuxFileWatcher::new().ok();
+        #[cfg(target_os = "linux")]
+        let poll_dur = if inotify.is_some() {
+            crate::transcript_watcher::LINUX_FALLBACK_POLL_INTERVAL
+        } else {
+            POLL_INTERVAL
+        };
+        #[cfg(not(target_os = "linux"))]
+        let poll_dur = POLL_INTERVAL;
+
+        let mut interval = tokio::time::interval(poll_dur);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            tokio::select! {
+            #[cfg(target_os = "linux")]
+            let trigger_poll = {
+                let wait_inotify = async {
+                    match inotify.as_ref() {
+                        Some(w) => w.wait_event().await.is_ok(),
+                        None => std::future::pending::<bool>().await,
+                    }
+                };
+                tokio::select! {
+                    Some(cmd) = cmd_rx.recv() => {
+                        match cmd {
+                            WatcherCommand::Subscribe { terminal_id, after } => {
+                                let w = watcher.clone();
+                                let p = pty.clone();
+                                let reply = tokio::task::spawn_blocking(move || {
+                                    let mut guard = w.lock().unwrap();
+                                    let msg = guard.subscribe_catchup(&p, &terminal_id, after.as_deref());
+                                    let paths = guard.watched_paths();
+                                    (msg, paths)
+                                })
+                                .await;
+                                if let Ok((msg, paths)) = reply {
+                                    if let Some(ref mut w) = inotify {
+                                        w.sync_paths(&paths);
+                                    }
+                                    if send_tx.send(OutboundHubMessage::Json(msg)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            WatcherCommand::Unsubscribe { terminal_id } => {
+                                if let Ok(mut guard) = watcher.lock() {
+                                    guard.set_subscribed(terminal_id, false);
+                                }
+                            }
+                            WatcherCommand::Invalidate { terminal_id } => {
+                                if let Ok(mut guard) = watcher.lock() {
+                                    guard.invalidate(&terminal_id);
+                                    let paths = guard.watched_paths();
+                                    if let Some(ref mut w) = inotify {
+                                        w.sync_paths(&paths);
+                                    }
+                                }
+                            }
+                        }
+                        false
+                    }
+                    ok = wait_inotify => ok,
+                    _ = interval.tick() => true,
+                }
+            };
+
+            #[cfg(not(target_os = "linux"))]
+            let trigger_poll = tokio::select! {
                 Some(cmd) = cmd_rx.recv() => {
                     match cmd {
                         WatcherCommand::Subscribe { terminal_id, after } => {
@@ -2465,25 +2544,38 @@ fn spawn_transcript_watcher_task(
                             }
                         }
                     }
+                    false
                 }
-                _ = interval.tick() => {
-                    let w = watcher.clone();
-                    let p = pty.clone();
-                    let deltas = tokio::task::spawn_blocking(move || {
-                        let mut guard = w.lock().unwrap();
-                        guard.sync_and_poll(&p)
-                    })
-                    .await;
-                    if let Ok(deltas) = deltas {
-                        for delta in deltas {
-                            if send_tx
-                                .send(OutboundHubMessage::Json(delta.into_machine_msg()))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
+                _ = interval.tick() => true,
+            };
+
+            if !trigger_poll {
+                continue;
+            }
+
+            let w = watcher.clone();
+            let p = pty.clone();
+            let polled = tokio::task::spawn_blocking(move || {
+                let mut guard = w.lock().unwrap();
+                let deltas = guard.sync_and_poll(&p);
+                let paths = guard.watched_paths();
+                (deltas, paths)
+            })
+            .await;
+            if let Ok((deltas, paths)) = polled {
+                #[cfg(target_os = "linux")]
+                if let Some(ref mut w) = inotify {
+                    w.sync_paths(&paths);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = paths;
+                for delta in deltas {
+                    if send_tx
+                        .send(OutboundHubMessage::Json(delta.into_machine_msg()))
+                        .await
+                        .is_err()
+                    {
+                        return;
                     }
                 }
             }
