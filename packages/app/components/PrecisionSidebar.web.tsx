@@ -2510,16 +2510,15 @@ export function PrecisionSidebar({
                             className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-rose-500/25 bg-rose-500/12 px-1 font-sans text-[9.5px] font-medium leading-none text-rose-600 dark:text-rose-400"
                             title={
                               isZh
-                                ? `${group.overdueCount} 个智能体已逾期`
-                                : `${group.overdueCount} overdue`
+                                ? `${group.overdueCount} 个已逾期${group.soonCount > 0 ? ` · ${group.soonCount} 个 3 天内到期` : ""}`
+                                : `${group.overdueCount} overdue${group.soonCount > 0 ? ` · ${group.soonCount} due within 3d` : ""}`
                             }
                           >
                             {isZh
                               ? `逾期 ${group.overdueCount}`
                               : `${group.overdueCount} late`}
                           </span>
-                        ) : null}
-                        {isCollapsed && group.soonCount > 0 ? (
+                        ) : isCollapsed && group.soonCount > 0 ? (
                           <span
                             data-testid={`precision-bot-group-soon-${group.id}`}
                             className="inline-flex h-[16px] shrink-0 items-center justify-center rounded-full border border-amber-500/25 bg-amber-500/14 px-1 font-sans text-[9.5px] font-medium leading-none text-amber-700 dark:text-amber-300"
@@ -2572,7 +2571,7 @@ export function PrecisionSidebar({
                         </span>
                       </UnstyledAction>
                       {!group.isUngrouped && namedBotGroups.length > 1 ? (
-                        <span className="inline-flex shrink-0 items-center opacity-0 transition-opacity group-hover/botgrp:opacity-100 focus-within:opacity-100">
+                        <span className="hidden shrink-0 items-center group-hover/botgrp:inline-flex focus-within:inline-flex">
                           <IconButton
                             variant="ghost"
                             size="icon-xs"
