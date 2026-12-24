@@ -335,6 +335,31 @@
   line-height: 1.6;
 }
 
+/* Images uploaded to Offdesk Cloud (CloudHtmlContent) */
+.coss-chat-prose img[data-cloud-image] {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 6px 0;
+  border: 1px solid rgb(var(--color-line-soft));
+  border-radius: 8px;
+}
+
+.coss-task-prose img[data-cloud-image] {
+  cursor: zoom-in;
+}
+
+.coss-chat-prose .odk-cloud-image-state {
+  display: block;
+  margin: 6px 0;
+  padding: 20px 12px;
+  border: 1px dashed rgb(var(--color-line-soft));
+  border-radius: 8px;
+  color: rgb(var(--color-fg-3));
+  font-size: 0.75rem;
+  text-align: center;
+}
+
 .coss-task-prose h1 {
   font-size: 1.0625rem;
   margin: 14px 0 8px;

@@ -25,9 +25,9 @@ import {
   Sheet,
   SheetPopup,
   UnstyledAction,
-  HtmlContent,
 } from "@/components/odk-ui";
 import { ArtifactFrame } from "./ArtifactFrame.web";
+import { CloudHtmlContent } from "./CloudHtmlContent.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
 import {
   isExternalNavigableUrl,
@@ -875,6 +875,7 @@ export function CloudMarkdownWithCanvases({
   isZh,
   className,
   mentionHandles,
+  onOpenImage,
 }: {
   markdown: string;
   cloudWorkspace?: CloudWorkspaceState;
@@ -882,7 +883,18 @@ export function CloudMarkdownWithCanvases({
   className?: string;
   /** `@handle`s shown as mentions (task comments, OFF-198). */
   mentionHandles?: ReadonlySet<string>;
+  /** Clicking an image uploaded to Cloud, with its attachment id. */
+  onOpenImage?: (attachmentId: string) => void;
 }) {
+  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const imageId = target?.closest("a[href]") ? null : target?.getAttribute("data-cloud-image");
+    if (imageId && onOpenImage) {
+      onOpenImage(imageId);
+      return;
+    }
+    handleTaskProseClick(e);
+  };
   const render = (md: string) => {
     const html = renderSafeMarkdownHtml(md, { simplifyLinks: true });
     return mentionHandles?.size ? highlightMentionsInHtml(html, mentionHandles) : html;
@@ -895,9 +907,11 @@ export function CloudMarkdownWithCanvases({
   const hasCanvases = segments.some((s) => s.kind === "canvas");
   if (!hasCanvases) {
     return (
-      <HtmlContent
+      <CloudHtmlContent
         className={cn(TASK_PROSE_CLASS, className)}
-        onClick={handleTaskProseClick}
+        cloudWorkspace={cloudWorkspace}
+        isZh={isZh}
+        onClick={handleClick}
         html={render(markdown)}
       />
     );
@@ -915,10 +929,12 @@ export function CloudMarkdownWithCanvases({
             isZh={isZh}
           />
         ) : (
-          <HtmlContent
+          <CloudHtmlContent
             key={`md-${idx}`}
             className={TASK_PROSE_CLASS}
-            onClick={handleTaskProseClick}
+            cloudWorkspace={cloudWorkspace}
+            isZh={isZh}
+            onClick={handleClick}
             html={render(seg.content)}
           />
         ),

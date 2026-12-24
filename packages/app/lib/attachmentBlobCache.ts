@@ -45,6 +45,12 @@ export class AttachmentBlobCache {
     return this.once(`${baseUrl}:${att.id}:thumb`, async () => {
       const full = this.peek(baseUrl, att.id, "full");
       if (full) return full;
+      // The image is on the way (a task's text shows it) and is its own thumbnail
+      const loadingFull = att.name ? this.loading.get(`${baseUrl}:${att.id}:full`) : undefined;
+      if (loadingFull) {
+        const shared = await loadingFull.catch(() => null);
+        if (shared) return shared;
+      }
       const url = await fetchUrl(att.thumbUrl || att.url);
       const original =
         !att.thumbUrl || (att.size > 0 && (await this.sizeOf(url).catch(() => -1)) === att.size);
@@ -102,3 +108,6 @@ export class AttachmentBlobCache {
     return next;
   }
 }
+
+/** The app's copies, shared by the attachment list, the preview and images in task text. */
+export const cloudAttachmentBlobs = new AttachmentBlobCache();

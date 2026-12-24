@@ -11,7 +11,7 @@ import {
   selectTaskFiles,
   taskUploadErrorMessage,
 } from "@/lib/taskAttachments";
-import { AttachmentBlobCache } from "@/lib/attachmentBlobCache";
+import { cloudAttachmentBlobs } from "@/lib/attachmentBlobCache";
 import {
   clearTaskAiError,
   clearTaskAiRewrite,
@@ -1052,10 +1052,6 @@ export interface CloudMultiListViewProps {
 /** A task comment as shown: a local one (Hub) or a Cloud one, which can carry attachments. */
 type TaskCommentRow = ItemCommentInfo & { attachments?: CloudAttachmentItem[] };
 
-// Module-level blob URL cache for Cloud task attachments so thumbnails and
-// full-resolution previews survive background polling and task switches without flickering.
-const cloudAttachmentBlobs = new AttachmentBlobCache();
-
 export function CloudMultiListView({
   lists = MOCK_CLOUD_TASK_LISTS,
   tasks = MOCK_CLOUD_TASKS,
@@ -1733,6 +1729,14 @@ export function CloudMultiListView({
     },
     [cloudBaseUrl],
   );
+
+  /** Open an image shown in the task's text in the attachment preview. */
+  const openTaskTextImage = (attachmentId: string) => {
+    const index = taskAttachments.findIndex((a) => a.id === attachmentId);
+    if (index < 0) return;
+    setPreviewCommentAttachments(null);
+    setPreviewAttachmentIndex(index);
+  };
 
   const handleToggleFollowTask = async (task: CloudTaskItem) => {
     if (!cloudWorkspace || togglingFollow) return;
@@ -3408,6 +3412,7 @@ export function CloudMultiListView({
                   markdown={editNotes}
                   cloudWorkspace={cloudWorkspace}
                   isZh={isZh}
+                  onOpenImage={openTaskTextImage}
                 />
               </div>
             ) : (
@@ -3490,6 +3495,7 @@ export function CloudMultiListView({
                               isZh={isZh}
                               className="coss-comment-prose"
                               mentionHandles={commentMentionHandles}
+                              onOpenImage={openTaskTextImage}
                             />
                           ) : null}
                           {c.attachments && c.attachments.length > 0 ? (
