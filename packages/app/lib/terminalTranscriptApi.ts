@@ -188,7 +188,7 @@ export async function getTerminalSessionView(
   return (await res.json()) as TerminalSessionViewResponse;
 }
 
-function parseOffsetId(id: string): [number, number] | null {
+export function parseOffsetId(id: string): [number, number] | null {
   const sep = id.indexOf(":");
   if (sep <= 0) return null;
   const offset = Number(id.slice(0, sep));
@@ -197,8 +197,23 @@ function parseOffsetId(id: string): [number, number] | null {
   return [offset, block];
 }
 
-function isLessThan(a: [number, number], b: [number, number]): boolean {
+export function isOffsetIdLessThan(a: [number, number], b: [number, number]): boolean {
   return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+}
+
+function isLessThan(a: [number, number], b: [number, number]): boolean {
+  return isOffsetIdLessThan(a, b);
+}
+
+export function findLastConfirmedMessage(
+  messages: readonly TerminalTranscriptMessage[],
+): TerminalTranscriptMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (!messages[i].id.startsWith("optimistic-")) {
+      return messages[i];
+    }
+  }
+  return undefined;
 }
 
 function findLastOffsetId(
@@ -268,8 +283,8 @@ export function parseBotAskDeliveryMessage(
 
 /**
  * Whether a confirmed user transcript message matches an optimistic user bubble
- * (handling exact matches, Bot dossier suffixes, and Hub `[Offdesk]` ask-answer
- * prefixes).
+ * (handling exact matches, Bot dossier suffixes, Hub `[Offdesk]` ask-answer
+ * prefixes, and PTY/IME echoes that strip whitespace between tokens).
  */
 export function matchesOptimisticUserPrompt(
   confirmedText: string,
@@ -278,12 +293,62 @@ export function matchesOptimisticUserPrompt(
   const inc = typedPromptShape(confirmedText);
   const opt = typedPromptShape(optimisticText);
   if (!inc || !opt) return false;
-  return (
+  if (
     inc === opt ||
     inc.startsWith(opt) ||
     inc.endsWith(opt) ||
     (opt.length >= 6 && inc.includes(opt))
+  ) {
+    return true;
+  }
+  // Some TUI/PTY paste paths strip spaces inside CJK+ASCII input (e.g.
+  // "感觉有问题 Mark Averin ..." -> "感觉有问题MarkAverin...").
+  const incCompact = inc.replace(/\s+/g, "");
+  const optCompact = opt.replace(/\s+/g, "");
+  if (!incCompact || !optCompact) return false;
+  return (
+    incCompact === optCompact ||
+    incCompact.startsWith(optCompact) ||
+    incCompact.endsWith(optCompact) ||
+    (optCompact.length >= 6 && incCompact.includes(optCompact))
   );
+}
+
+/** A later confirmed user turn (>= 5s newer) retires any older unconfirmed optimistic bubble. */
+const STALE_OPTIMISTIC_NEWER_USER_MS = 5_000;
+/** Confirmed conversation activity >= 90s newer retires any lingering optimistic bubble. */
+const STALE_OPTIMISTIC_NEWER_ACTIVITY_MS = 90_000;
+
+/**
+ * Decide whether an optimistic user placeholder should be retired given the
+ * confirmed transcript messages currently present:
+ * 1. A confirmed user message matches its text (including whitespace-stripped echoes).
+ * 2. A strictly newer confirmed user message (>= 5s later) has already landed.
+ * 3. Confirmed transcript activity >= 90s newer than the optimistic send exists.
+ */
+export function shouldPruneOptimisticMessage(
+  optimistic: TerminalTranscriptMessage,
+  confirmed: readonly TerminalTranscriptMessage[],
+): boolean {
+  if (!optimistic.id.startsWith("optimistic-") || optimistic.role !== "user") {
+    return false;
+  }
+  const optAt = typeof optimistic.at_ms === "number" ? optimistic.at_ms : null;
+  for (const c of confirmed) {
+    if (c.id.startsWith("optimistic-")) continue;
+    if (c.role === "user" && matchesOptimisticUserPrompt(c.text, optimistic.text)) {
+      return true;
+    }
+    if (optAt !== null && typeof c.at_ms === "number") {
+      if (c.role === "user" && c.at_ms >= optAt + STALE_OPTIMISTIC_NEWER_USER_MS) {
+        return true;
+      }
+      if (c.at_ms >= optAt + STALE_OPTIMISTIC_NEWER_ACTIVITY_MS) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function mergeTranscriptMessages(
@@ -311,26 +376,18 @@ export function mergeTranscriptMessages(
     return incoming.length > maxMessages ? incoming.slice(-maxMessages) : incoming;
   }
 
-  // Drop optimistic placeholders that have now been confirmed by ANY real
-  // user message (either already in `existing` or newly arriving in `incoming`)
-  // with the same text (or containing the optimistic prompt when Hub appends a
-  // Bot dossier block or prepends `[Offdesk] 用户回答了你的问题「...」：`).
-  const confirmedUserTexts = [
-    ...existing
-      .filter((m) => !m.id.startsWith("optimistic-") && m.role === "user")
-      .map((m) => m.text),
-    ...incoming
-      .filter((m) => !m.id.startsWith("optimistic-") && m.role === "user")
-      .map((m) => m.text),
+  // Drop optimistic placeholders that have now been confirmed (or superseded by
+  // newer confirmed conversation turns) so stale bubbles never linger below newer
+  // messages with an infinite "Sending..." indicator.
+  const confirmedMessages = [
+    ...existing.filter((m) => !m.id.startsWith("optimistic-")),
+    ...incoming.filter((m) => !m.id.startsWith("optimistic-")),
   ];
   const prunedExisting =
-    confirmedUserTexts.length > 0
-      ? existing.filter((m) => {
-          if (!m.id.startsWith("optimistic-") || m.role !== "user") return true;
-          return !confirmedUserTexts.some((inc) =>
-            matchesOptimisticUserPrompt(inc, m.text),
-          );
-        })
+    confirmedMessages.length > 0
+      ? existing.filter(
+          (m) => !shouldPruneOptimisticMessage(m, confirmedMessages),
+        )
       : existing;
 
   const seen = new Set(prunedExisting.map((m) => m.id));
@@ -437,9 +494,9 @@ export function applyTranscriptTail(
       if (endAt === undefined || (message.at_ms ?? 0) >= endAt) newer.push(message);
     }
   }
-  const confirmed = [...snapshot, ...newer].filter((m) => m.role === "user");
+  const confirmed = [...snapshot, ...newer];
   const waiting = unsent.filter(
-    (m) => m.role !== "user" || !confirmed.some((c) => matchesOptimisticUserPrompt(c.text, m.text)),
+    (m) => !shouldPruneOptimisticMessage(m, confirmed),
   );
   const next = opts.reset
     ? [...older, ...snapshot]

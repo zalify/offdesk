@@ -4,6 +4,7 @@ import {
   buildTerminalTranscriptPath,
   lastTranscriptCursor,
   liveMessagesBase,
+  matchesOptimisticUserPrompt,
   mergeTranscriptMessages,
   typedPromptShape,
   type TerminalTranscriptMessage,
@@ -202,5 +203,44 @@ describe("a conversation never shows with a piece missing", () => {
     expect(liveMessagesBase(kept, run(5, 6))).toBe(kept);
     expect(liveMessagesBase(kept, [msg(40)])).toEqual([]);
     expect(liveMessagesBase([], [msg(40)])).toEqual([]);
+  });
+
+  it("matches optimistic user prompts even when PTY/IME strips spaces", () => {
+    const optimistic =
+      "感觉有问题 Mark Averin 这个是因为退多收的运费 你乱搞的 客诉也要分情况 要深入看会话";
+    const confirmed =
+      "感觉有问题MarkAverin这个是因为退多收的运费你乱搞的客诉也要分情况要深入看会话";
+    expect(matchesOptimisticUserPrompt(confirmed, optimistic)).toBe(true);
+
+    const existing: TerminalTranscriptMessage[] = [
+      { id: "100:0", role: "agent", text: "ok", at_ms: 1_000_000 },
+      { id: "optimistic-send-1", role: "user", text: optimistic, at_ms: 1_001_000 },
+    ];
+    const merged = mergeTranscriptMessages(existing, [
+      { id: "200:0", role: "user", text: confirmed, at_ms: 1_002_000 },
+    ]);
+    expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0"]);
+  });
+
+  it("prunes stale optimistic bubbles once newer confirmed turns or activity arrive", () => {
+    const t2242 = 1_798_123_320_000;
+    const t0036 = t2242 + 114 * 60_000;
+    const t0037 = t2242 + 115 * 60_000;
+    const staleOpt: TerminalTranscriptMessage = {
+      id: "optimistic-send-stale",
+      role: "user",
+      text: "never echoed verbatim",
+      at_ms: t2242,
+    };
+    const tail: TerminalTranscriptMessage[] = [
+      { id: "1417885:0", role: "agent", text: "reply at 00:36", at_ms: t0036 },
+      { id: "1420833:0", role: "user", text: "你思考怎么做", at_ms: t0037 },
+    ];
+    expect(
+      applyTranscriptTail([staleOpt], tail).map((m) => m.id),
+    ).toEqual(["1417885:0", "1420833:0"]);
+    expect(
+      mergeTranscriptMessages([staleOpt], tail).map((m) => m.id),
+    ).toEqual(["1417885:0", "1420833:0"]);
   });
 });
