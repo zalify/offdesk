@@ -1871,11 +1871,32 @@ export function usePrecisionHubState({
         const remaining = taskRefStore.list();
         setActiveThreadId(remaining[0]?.id ?? null);
       }
-      // If backed by a live Hub terminal, also destroy it on the Hub so it does not reappear
+      // If backed by a live Hub terminal OR a persisted/hibernated Bot session,
+      // destroy it on the Hub and prune it from `hubBots` so it never reappears on sync.
+      const matchingBot = hubBots.find(
+        (b) =>
+          !b.archived_at &&
+          (b.terminal_id === record.id ||
+            Boolean(b.sessions?.some((s) => s.terminal_id === record.id))),
+      );
       const isLiveTerminal =
         record.agentKind === "terminal" ||
         Boolean(hubSnapshot?.terminals?.some((t) => t.id === record.id));
-      if (isLiveTerminal) {
+      if (matchingBot) {
+        setHubBots((prev) =>
+          prev.map((bot) =>
+            bot.id === matchingBot.id && bot.sessions?.length
+              ? {
+                  ...bot,
+                  sessions: bot.sessions.filter(
+                    (s) => s.terminal_id !== record.id,
+                  ),
+                }
+              : bot,
+          ),
+        );
+      }
+      if (isLiveTerminal || matchingBot) {
         setHubSnapshot((prev) =>
           prev
             ? {
@@ -1884,7 +1905,10 @@ export function usePrecisionHubState({
               }
             : prev,
         );
-        const targetMachineId = record.machineId || options.fallbackMachineId;
+        const targetMachineId =
+          record.machineId ||
+          matchingBot?.machine_id ||
+          options.fallbackMachineId;
         if (targetMachineId) {
           const deviceId = getDeviceId();
           void (async () => {
@@ -1900,7 +1924,7 @@ export function usePrecisionHubState({
         }
       }
     },
-    [hubSnapshot?.terminals, setActiveThreadId, taskRefStore],
+    [hubBots, hubSnapshot?.terminals, setActiveThreadId, taskRefStore],
   );
 
   const selectAgent = useCallback(

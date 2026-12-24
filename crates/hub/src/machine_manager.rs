@@ -2027,7 +2027,7 @@ impl MachineManager {
         }
     }
 
-    fn db_machine_belongs_to_user(&self, user_id: &str, machine_id: &str) -> bool {
+    pub(crate) fn db_machine_belongs_to_user(&self, user_id: &str, machine_id: &str) -> bool {
         self.db
             .get()
             .ok()
@@ -3465,6 +3465,11 @@ impl MachineManager {
                             crate::db::terminal_sessions::mark_destroyed(&db_conn, &terminal_id)
                         {
                             tracing::warn!("Failed to mark terminal session as destroyed: {}", e);
+                        }
+                        if let Err(e) =
+                            crate::db::terminal_bots::detach_session(&db_conn, &terminal_id)
+                        {
+                            tracing::warn!("Failed to detach bot session on destroy: {}", e);
                         }
                     }
                     if let Some(group_id) = group_id {
