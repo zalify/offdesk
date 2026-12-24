@@ -5,6 +5,7 @@ mod api_tokens;
 mod auth;
 mod side_chats;
 mod bot_shares;
+mod bot_skills;
 mod bookmarks;
 mod bootstrap;
 mod bots;
@@ -70,6 +71,7 @@ pub fn router() -> Router<AppState> {
         .merge(bot_asks::router())
         .merge(side_chats::router())
         .merge(bot_shares::router())
+        .merge(bot_skills::router())
         .merge(bot_dossier::router())
         .merge(bot_messages::router())
         .merge(bot_routines::router())

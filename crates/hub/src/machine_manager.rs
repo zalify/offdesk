@@ -6,8 +6,10 @@ use crate::agent_browser_stream::{Frame, NodeAction, Params, Streams, ViewerMsg}
 
 mod agent_rewind;
 mod agent_runs;
+mod bot_skills;
 mod mcp_servers;
 pub use agent_rewind::{RewindError, RewindOutcome};
+pub use bot_skills::BotSkillsRpcError;
 pub use mcp_servers::McpServersError;
 mod bot_hibernation;
 mod terminal_reload;
@@ -143,6 +145,8 @@ pub enum PendingResult {
     AgentTranscript(offdesk_protocol::AgentConversation),
     LocalSessions(Vec<offdesk_protocol::LocalSession>),
     McpServers(offdesk_protocol::McpServersSnapshot),
+    MachineSkills(Vec<offdesk_protocol::MachineSkillInfo>),
+    BotSkillsSynced(u32),
     ForegroundProcessResult {
         has_foreground_process: bool,
         process_name: Option<String>,
@@ -4000,6 +4004,29 @@ impl MachineManager {
                 }
             }
             MachineToHub::McpServersError { request_id, error } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Err(error));
+                }
+            }
+            MachineToHub::MachineSkillsResult { request_id, skills } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::MachineSkills(skills)));
+                }
+            }
+            MachineToHub::MachineSkillsError { request_id, error } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Err(error));
+                }
+            }
+            MachineToHub::BotSkillsSynced {
+                request_id,
+                synced_count,
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::BotSkillsSynced(synced_count)));
+                }
+            }
+            MachineToHub::BotSkillsSyncError { request_id, error } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Err(error));
                 }
