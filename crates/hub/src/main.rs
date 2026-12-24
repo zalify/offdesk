@@ -1,45 +1,45 @@
 mod agent_browser_stream;
-mod connections;
-mod secure;
-mod tunnel_check;
+mod attach_router;
+mod auth;
+mod backup;
+mod bot_ask_delivery;
+mod bot_chats;
+mod bot_previews;
+mod bot_routing;
+mod bridge;
 mod cloud;
 #[cfg(unix)]
 mod cloud_connector;
 mod cloud_download;
 mod cloud_relay;
 mod composer;
-mod attach_router;
-mod bot_chats;
-mod auth;
-mod backup;
-mod bot_ask_delivery;
-mod bot_previews;
-mod bot_routing;
-mod bridge;
+mod connections;
+pub mod db;
 mod first_run;
 mod healthz;
-mod setup_check;
-mod shared_bots;
-mod shutdown;
-mod task_ai_writeback;
-mod todo_runs;
-pub mod db;
 mod machine_manager;
 mod managed_update;
 mod orchestration_mail_delivery;
 mod prompt_queue;
 mod routes;
+mod secure;
+mod setup_check;
+mod shared_bots;
+mod shutdown;
+mod task_ai_writeback;
+mod todo_runs;
+mod tunnel_check;
 mod versions;
+mod webhooks;
 mod ws;
 mod ws_mux;
-mod webhooks;
 
 use axum::body::Body;
 use axum::http::{header, HeaderValue};
 use axum::{http::StatusCode, response::IntoResponse, routing::any, Router};
 use clap::{Parser, Subcommand};
-use std::path::Path;
 use std::future::IntoFuture;
+use std::path::Path;
 use std::sync::Arc;
 use tower::{service_fn, ServiceBuilder, ServiceExt};
 use tower_http::cors::CorsLayer;
@@ -199,7 +199,10 @@ fn run_service(action: ServiceCommand, args: &Args) {
     use offdesk_protocol::service as svc;
     let listen = &args.listen;
     let mut spec = service_spec(listen, args.allow_idle_sleep);
-    if let Some(address) = &args.secure_listen { spec.args.extend(["--secure-listen".into(), address.clone()]); }
+    if let Some(address) = &args.secure_listen {
+        spec.args
+            .extend(["--secure-listen".into(), address.clone()]);
+    }
     let outcome = match action {
         ServiceCommand::Install => svc::install(&spec).and_then(|()| {
             // Installing is the whole first step now: the hub is up, this
@@ -221,18 +224,30 @@ fn run_service(action: ServiceCommand, args: &Args) {
             let local = first_run::register_local_node(&pool, listen);
             local.installation_result()?;
             let base_url = env_or("OFFDESK_BASE_URL", "http://localhost:4317");
-            match first_run::service_notice(&pool, &jwt_secret, &base_url, listen, &database, &local) {
+            match first_run::service_notice(
+                &pool,
+                &jwt_secret,
+                &base_url,
+                listen,
+                &database,
+                &local,
+            ) {
                 Some(notice) => {
                     println!("{notice}");
                     if first_run::should_open_browser(args.no_open) {
-                        if let Some(link) = first_run::sign_in_link(&pool, &jwt_secret, &base_url, listen) {
+                        if let Some(link) =
+                            first_run::sign_in_link(&pool, &jwt_secret, &base_url, listen)
+                        {
                             println!("  Opening it in your browser.\n");
                             first_run::open_in_browser(&link);
                         }
                     }
                 }
                 None => {
-                    println!("offdesk-hub is installed as a service and running: {}", first_run::reachable_base_url(&base_url, listen));
+                    println!(
+                        "offdesk-hub is installed as a service and running: {}",
+                        first_run::reachable_base_url(&base_url, listen)
+                    );
                 }
             }
             Ok(())
@@ -258,7 +273,12 @@ fn run_service(action: ServiceCommand, args: &Args) {
 /// Nothing is created or changed — the hub's own key signs a session for its
 /// owner, the same as at install. It has to be run on the machine the hub
 /// runs on; that is where the key is.
-async fn run_pair(args: &Args, json: bool, user_id: Option<&str>, check: bool) -> Result<(), String> {
+async fn run_pair(
+    args: &Args,
+    json: bool,
+    user_id: Option<&str>,
+    check: bool,
+) -> Result<(), String> {
     let database = first_run::database_path(args.database.as_deref());
     if !secure::store::key_path(&database).exists() {
         return Err("Start an updated Hub before creating an encrypted pairing code".into());
@@ -266,11 +286,15 @@ async fn run_pair(args: &Args, json: bool, user_id: Option<&str>, check: bool) -
     let pool = db::create_pool(&database).map_err(|e| e.to_string())?;
     let user_id = match user_id {
         Some(user) => user.to_string(),
-        None => first_run::owner_user_id(&pool).ok_or("For a multi-user Hub, choose the account with --user-id")?,
+        None => first_run::owner_user_id(&pool)
+            .ok_or("For a multi-user Hub, choose the account with --user-id")?,
     };
     let identity = secure::store::load_identity(&database)?;
     let base = env_or("OFFDESK_BASE_URL", "http://localhost:4317");
-    let base = env_or("OFFDESK_SECURE_BASE_URL", &first_run::reachable_base_url(&base, &args.listen));
+    let base = env_or(
+        "OFFDESK_SECURE_BASE_URL",
+        &first_run::reachable_base_url(&base, &args.listen),
+    );
     let connection_check = if check {
         let endpoint = tunnel_check::local_endpoint(&database, &base)?;
         let report = tunnel_check::check(&endpoint).await;
@@ -278,19 +302,29 @@ async fn run_pair(args: &Args, json: bool, user_id: Option<&str>, check: bool) -
             return Err(failure.message().into());
         }
         Some(report)
-    } else { None };
+    } else {
+        None
+    };
     // Mint only after the network check; waiting never consumes the code's TTL.
     let conn = pool.get().map_err(|e| e.to_string())?;
-    let (descriptor, expires_at) = secure::store::mint(&conn, &user_id, &base, &identity, db::now_ms())?;
+    let (descriptor, expires_at) =
+        secure::store::mint(&conn, &user_id, &base, &identity, db::now_ms())?;
     let uri = descriptor.to_url()?;
     if json {
-        println!("{}", serde_json::json!({ "pairing_uri": uri, "hub_url": descriptor.endpoint.hub_url,
+        println!(
+            "{}",
+            serde_json::json!({ "pairing_uri": uri, "hub_url": descriptor.endpoint.hub_url,
             "public_key": descriptor.endpoint.public_key, "expires_at": expires_at,
-            "connection_check": connection_check }));
+            "connection_check": connection_check })
+        );
     } else {
-        if let Some(report) = &connection_check { tunnel_check::print_report(report, false); }
+        if let Some(report) = &connection_check {
+            tunnel_check::print_report(report, false);
+        }
         println!("Scan this in the offdesk App to pair an encrypted connection. Expires in five minutes.\n");
-        if let Some(qr) = first_run::qr_code(&uri) { println!("{qr}"); }
+        if let Some(qr) = first_run::qr_code(&uri) {
+            println!("{qr}");
+        }
         println!("{uri}\n\nThis code grants access to your Hub. Keep it private.");
     }
     Ok(())
@@ -319,7 +353,10 @@ fn run_link(args: &Args) {
     let base_url = env_or("OFFDESK_BASE_URL", "http://localhost:4317");
     let Some(link) = first_run::sign_in_link(&pool, &jwt_secret, &base_url, listen) else {
         eprintln!("This hub signs in through GitHub or Google, so there is no link to print.");
-        eprintln!("Open it: {}", first_run::reachable_base_url(&base_url, listen));
+        eprintln!(
+            "Open it: {}",
+            first_run::reachable_base_url(&base_url, listen)
+        );
         std::process::exit(1);
     };
     let url = first_run::reachable_base_url(&base_url, listen);
@@ -449,7 +486,10 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
 
     if matches!(args.command, Some(Command::SetupCheck)) {
         let database = first_run::database_path(args.database.as_deref());
-        println!("{}", serde_json::to_string(&setup_check::check(&database, &args.listen).await).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string(&setup_check::check(&database, &args.listen).await).unwrap()
+        );
         return None;
     }
 
@@ -466,26 +506,48 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         run_service(*action, &args);
         return None;
     }
-    if let Some(Command::TunnelCheck { url, json, require_encrypted_only }) = &args.command {
+    if let Some(Command::TunnelCheck {
+        url,
+        json,
+        require_encrypted_only,
+    }) = &args.command
+    {
         let database = first_run::database_path(args.database.as_deref());
         let base = env_or("OFFDESK_BASE_URL", "http://localhost:4317");
-        let base = url.clone().unwrap_or_else(|| env_or("OFFDESK_SECURE_BASE_URL", &first_run::reachable_base_url(&base, &args.listen)));
+        let base = url.clone().unwrap_or_else(|| {
+            env_or(
+                "OFFDESK_SECURE_BASE_URL",
+                &first_run::reachable_base_url(&base, &args.listen),
+            )
+        });
         let endpoint = match tunnel_check::local_endpoint(&database, &base) {
             Ok(endpoint) => endpoint,
             Err(error) => {
-                if *json { println!("{}", serde_json::json!({ "error": error })); }
-                else { eprintln!("{error}"); }
+                if *json {
+                    println!("{}", serde_json::json!({ "error": error }));
+                } else {
+                    eprintln!("{error}");
+                }
                 std::process::exit(1);
             }
         };
         let report = tunnel_check::check(&endpoint).await;
         tunnel_check::print_report(&report, *json);
-        if !report.passed(*require_encrypted_only) { std::process::exit(1); }
+        if !report.passed(*require_encrypted_only) {
+            std::process::exit(1);
+        }
         return None;
     }
-    if let Some(Command::Pair { json, user_id, check }) = &args.command {
+    if let Some(Command::Pair {
+        json,
+        user_id,
+        check,
+    }) = &args.command
+    {
         if let Err(error) = run_pair(&args, *json, user_id.as_deref(), *check).await {
-            if *json { println!("{}", serde_json::json!({ "error": error })); }
+            if *json {
+                println!("{}", serde_json::json!({ "error": error }));
+            }
             eprintln!("{error}");
             std::process::exit(1);
         }
@@ -495,10 +557,17 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         action: ManagedUpdateCommand::Watch { from, to, source },
     }) = &args.command
     {
-        let (from, to, source, listen) = (from.clone(), to.clone(), source.clone(), args.listen.clone());
+        let (from, to, source, listen) = (
+            from.clone(),
+            to.clone(),
+            source.clone(),
+            args.listen.clone(),
+        );
         // Blocking on purpose: it sleeps between checks for a couple of minutes.
-        let result =
-            tokio::task::spawn_blocking(move || managed_update::run_watch(&from, &to, &source, &listen)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            managed_update::run_watch(&from, &to, &source, &listen)
+        })
+        .await;
         if let Ok(Err(error)) = result {
             eprintln!("error: {error}");
             std::process::exit(1);
@@ -521,7 +590,9 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     } else {
         match offdesk_protocol::keep_awake::prevent_idle_sleep() {
             Ok((guard, offdesk_protocol::keep_awake::KeepAwake::Held)) => {
-                tracing::info!("keeping this machine awake while the hub runs (--allow-idle-sleep to opt out)");
+                tracing::info!(
+                    "keeping this machine awake while the hub runs (--allow-idle-sleep to opt out)"
+                );
                 guard
             }
             Ok((guard, offdesk_protocol::keep_awake::KeepAwake::Unsupported)) => guard,
@@ -583,6 +654,43 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     state.manager.start_bot_routine_task();
     // Hibernates idle Bot terminals under normal / memory pressure tiers
     state.manager.start_bot_hibernation_task();
+    // Periodic SQLite hygiene (prunes delivered webhook_outbox, excess draft_versions, old run events)
+    {
+        let maint_db = state.db.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let pool = maint_db.clone();
+                match tokio::task::spawn_blocking(move || {
+                    let conn = pool.get().map_err(|e| e.to_string())?;
+                    db::maintenance::run_db_maintenance(&conn).map_err(|e| e.to_string())
+                })
+                .await
+                {
+                    Ok(Ok(report)) if report.total_pruned() > 0 || report.vacuumed => {
+                        tracing::info!(
+                            pruned_outbox = report.pruned_webhook_outbox,
+                            pruned_orphan_versions = report.pruned_orphan_draft_versions,
+                            pruned_excess_versions = report.pruned_excess_draft_versions,
+                            pruned_run_events = report.pruned_agent_run_events,
+                            vacuumed = report.vacuumed,
+                            "Hub SQLite maintenance completed"
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        tracing::warn!("Hub SQLite maintenance failed: {err}");
+                    }
+                    Err(err) => {
+                        tracing::warn!("Hub SQLite maintenance task panicked: {err}");
+                    }
+                    Ok(Ok(_)) => {}
+                }
+            }
+        });
+    }
     // Keeps each Bot's latest-message preview for the 助理 list fresh
     bot_previews::start(state.manager.clone());
     // A hub the desktop app manages follows Hub releases on its own.
@@ -593,18 +701,26 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
             .expect("Could not initialize encrypted connections"),
     );
     let inner = routes::router()
-        .merge(connections::router(args.listen.clone(), env_opt("OFFDESK_SECURE_BASE_URL"), database.clone()))
+        .merge(connections::router(
+            args.listen.clone(),
+            env_opt("OFFDESK_SECURE_BASE_URL"),
+            database.clone(),
+        ))
         .merge(secure::pairing_router(
             args.listen.clone(),
             env_opt("OFFDESK_SECURE_BASE_URL"),
             database.clone(),
             secure_identity.clone(),
         ))
-        .merge(routes::onboarding::router(env_opt("OFFDESK_SECURE_BASE_URL"), database.clone()))
+        .merge(routes::onboarding::router(
+            env_opt("OFFDESK_SECURE_BASE_URL"),
+            database.clone(),
+        ))
         .merge(ws::router())
         .with_state(state.clone());
     let encrypted = secure::router_with_identity(state.clone(), inner.clone(), secure_identity);
-    let app = inner.merge(encrypted.clone())
+    let app = inner
+        .merge(encrypted.clone())
         // Outside `inner`, so the encrypted transport can never reach it.
         .merge(healthz::router(state.db.clone()))
         .route("/api", any(api_not_found))
@@ -704,8 +820,13 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
     };
     // Returning drops the serve futures, so nothing new is accepted.
     if let Some(secure_listener) = secure_listener {
-        let secure_listener = axum::serve::ListenerExt::tap_io(secure_listener, |io| { let _ = io.set_nodelay(true); });
-        tracing::info!("Encrypted-only transport listening on {}", secure_address.unwrap());
+        let secure_listener = axum::serve::ListenerExt::tap_io(secure_listener, |io| {
+            let _ = io.set_nodelay(true);
+        });
+        tracing::info!(
+            "Encrypted-only transport listening on {}",
+            secure_address.unwrap()
+        );
         // A failed encrypted listener stops the process so the service manager
         // can restart it; never continue with a silently unavailable tunnel.
         tokio::select! {
@@ -990,17 +1111,32 @@ mod tests {
             .get(header::CONTENT_SECURITY_POLICY)
             .and_then(|v| v.to_str().ok())
             .expect("Content-Security-Policy header should be set");
-        assert!(csp.starts_with("frame-ancestors 'self'"), "unexpected csp: {csp}");
-        assert!(csp.contains("https://kitik.yunzhua.cc"), "missing kitik.yunzhua.cc: {csp}");
-        assert!(csp.contains("https://kitik-cn.yunzhua.cc"), "missing kitik-cn.yunzhua.cc: {csp}");
-        assert!(csp.contains("https://console.kitik.ai"), "missing console.kitik.ai: {csp}");
+        assert!(
+            csp.starts_with("frame-ancestors 'self'"),
+            "unexpected csp: {csp}"
+        );
+        assert!(
+            csp.contains("https://kitik.yunzhua.cc"),
+            "missing kitik.yunzhua.cc: {csp}"
+        );
+        assert!(
+            csp.contains("https://kitik-cn.yunzhua.cc"),
+            "missing kitik-cn.yunzhua.cc: {csp}"
+        );
+        assert!(
+            csp.contains("https://console.kitik.ai"),
+            "missing console.kitik.ai: {csp}"
+        );
 
         // Non-embed HTML does not get the embed frame-ancestors header
         let plain = static_file_service(&static_dir)
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
-        assert!(plain.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
+        assert!(plain
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .is_none());
 
         fs::remove_dir_all(static_dir).expect("static fixture should be removed");
     }
