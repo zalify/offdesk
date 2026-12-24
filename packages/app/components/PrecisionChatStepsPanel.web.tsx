@@ -38,7 +38,7 @@ import {
   SearchInput,
   UnstyledAction,
 } from "@/components/odk-ui";
-import { OpenArtifactTypeIcon } from "./OpenArtifactStage.web";
+import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
 
 export interface PrecisionChatStepsPanelProps {
