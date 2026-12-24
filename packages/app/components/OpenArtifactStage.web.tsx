@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   BarChart3,
   Check,
+  Download,
   Film,
   FileText,
   Globe,
@@ -23,6 +24,7 @@ import { getBaseUrl } from "@/lib/api";
 import {
   deleteOpenArtifact,
   getOpenArtifactTypeMeta,
+  hubHasEditors,
   issueOpenArtifactFrameToken,
   sendOpenArtifactToAgent,
   updateOpenArtifact,
@@ -41,6 +43,8 @@ import {
   type OpenArtifactChromeReport,
 } from "@/lib/openArtifactsBroker";
 import { cn } from "@/lib/cn";
+import { exportSlideDeck, type DeckExportFormat } from "@/lib/slideDeckExport";
+import { showNotice } from "@/lib/workspaceToast";
 import {
   Badge,
   Button,
@@ -56,6 +60,7 @@ import {
 } from "@/components/odk-ui";
 
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
+import { SlideDeckViewer, useSlideDeck } from "./SlideDeckViewer.web";
 export { OpenArtifactTypeIcon };
 
 export interface OpenArtifactStageProps {
@@ -112,7 +117,12 @@ export function OpenArtifactStage({
     setSession(null);
     void issueOpenArtifactFrameToken(artifactId)
       .then(async (res) => {
-        const shell = await shellEditorOrigin(res);
+        // The app shows slides itself, and a page is its own; the rest need their editor
+        const type = res.artifact.artifact_type;
+        const shell = type === "slides" ? null : await shellEditorOrigin(res);
+        if (type !== "slides" && type !== "page" && !shell && !(await hubHasEditors())) {
+          throw new Error("no_editor");
+        }
         if (cancelled) return;
         setShellOrigin(shell);
         setSession(res);
@@ -174,6 +184,35 @@ export function OpenArtifactStage({
       },
     });
   }, [session, shellOrigin, targetOrigin]);
+
+  const isDeck = session?.artifact.artifact_type === "slides";
+  const deck = useSlideDeck(isDeck ? artifactId : null);
+  const [exporting, setExporting] = useState(false);
+
+  const handleExport = async (format: DeckExportFormat) => {
+    if (!session || !deck.slides?.length || exporting) return;
+    setExporting(true);
+    try {
+      const { saved, missingImages, webFonts } = await exportSlideDeck(session.artifact.title, deck.slides, format);
+      const notes = [
+        missingImages > 0
+          ? isZh
+            ? `${missingImages} 张网络图片没能导出`
+            : `${missingImages} web image(s) could not be included`
+          : null,
+        webFonts ? (isZh ? "网络字体已换成系统字体" : "web fonts were replaced with system fonts") : null,
+      ].filter(Boolean);
+      const done = isZh
+        ? `已导出 ${format.toUpperCase()}（${saved.location}）`
+        : `Exported ${format.toUpperCase()} (${saved.location})`;
+      showNotice(notes.length > 0 ? `${done}${isZh ? "；" : "; "}${notes.join(isZh ? "，" : ", ")}` : done);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showNotice(isZh ? `导出失败：${message}` : `Export failed: ${message}`, { tone: "error" });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const handleSaveTitle = useCallback(async () => {
     if (!session) return;
@@ -357,6 +396,34 @@ export function OpenArtifactStage({
             </Popover>
           ) : null}
 
+          {isDeck ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={exporting || !deck.slides?.length}
+                    data-testid="slide-deck-export"
+                  >
+                    {exporting ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
+                    <span>{exporting ? (isZh ? "导出中…" : "Exporting…") : isZh ? "导出" : "Export"}</span>
+                  </Button>
+                }
+              />
+              <MenuPopup align="end">
+                <MenuItem onClick={() => void handleExport("pdf")}>
+                  <FileText size={14} />
+                  <span>PDF</span>
+                </MenuItem>
+                <MenuItem onClick={() => void handleExport("pptx")}>
+                  <Presentation size={14} />
+                  <span>{isZh ? "PPTX（每页一张图）" : "PPTX (one picture per slide)"}</span>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
+
           {onArtifactDeleted && session ? (
             <Menu>
               <MenuTrigger
@@ -434,9 +501,15 @@ export function OpenArtifactStage({
                   ? isZh
                     ? "把电脑上的 Offdesk 更新到最新版，就能在手机上打开编辑器。"
                     : "Update Offdesk on your computer to open editors on this phone."
-                  : error}
+                  : error === "no_editor"
+                    ? isZh
+                      ? "电脑上的 Offdesk 还不带这类文件的编辑器，所以暂时打不开。内容没有丢。"
+                      : "Offdesk on this computer doesn't include the editor for this type yet, so it can't be opened here. Nothing is lost."
+                    : error}
             </div>
           </div>
+        ) : isDeck ? (
+          <SlideDeckViewer slides={deck.slides} error={deck.error} isZh={isZh} />
         ) : session && frameSrc ? (
           <iframe
             ref={iframeRef}
