@@ -1,28 +1,27 @@
 use std::collections::HashMap;
 
+use offdesk_protocol::{WorkspaceLayoutNode, WorkspaceSplitDirection};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
-use offdesk_protocol::{WorkspaceLayoutNode, WorkspaceSplitDirection};
 
 pub mod agent_runs;
-pub mod integrations;
 pub mod agent_sessions;
 pub mod bookmarks;
-pub mod bot_items;
-pub mod bot_item_cloud;
-pub mod bot_item_progress;
 pub mod bot_asks;
 pub mod bot_dossier;
+pub mod bot_item_cloud;
+pub mod bot_item_progress;
+pub mod bot_items;
 pub mod bot_memory_extract;
 pub mod bot_memory_relevance;
 pub mod bot_memory_search;
-pub mod bot_text;
 pub mod bot_messages;
 pub mod bot_previews;
 pub mod bot_routines;
 pub mod bot_shares;
+pub mod bot_text;
 pub mod bot_tidy;
 pub mod bot_work_items;
 pub mod cas;
@@ -33,8 +32,10 @@ pub mod drafts;
 pub mod embed_sessions;
 pub mod hot_cache;
 pub mod hub_state;
+pub mod integrations;
 pub mod local_task_refs;
 pub mod machines;
+pub mod maintenance;
 pub mod messages;
 pub mod onboarding;
 pub mod open_artifacts;
@@ -369,7 +370,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     // Agent run requests: when a person's answer was typed in, and what it was (A3)
     for (column, definition) in [("answered_at", "INTEGER"), ("answer", "TEXT")] {
         if !column_exists(conn, "agent_run_requests", column)? {
-            conn.execute(&format!("ALTER TABLE agent_run_requests ADD COLUMN {column} {definition}"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE agent_run_requests ADD COLUMN {column} {definition}"),
+                [],
+            )?;
         }
     }
 
@@ -384,23 +388,35 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         ("report_at", "INTEGER"),
     ] {
         if !column_exists(conn, "agent_runs", column)? {
-            conn.execute(&format!("ALTER TABLE agent_runs ADD COLUMN {column} {definition}"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE agent_runs ADD COLUMN {column} {definition}"),
+                [],
+            )?;
         }
     }
 
     // Agent runs started for a Bot's terminal (dossier hooks injected by the node)
     if !column_exists(conn, "agent_runs", "bot")? {
-        conn.execute("ALTER TABLE agent_runs ADD COLUMN bot INTEGER NOT NULL DEFAULT 0", [])?;
+        conn.execute(
+            "ALTER TABLE agent_runs ADD COLUMN bot INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     // ... and for a member of the Space, through a shared Bot (db/bot_shares.rs)
     for column in ["share_id", "member_id"] {
         if !column_exists(conn, "agent_runs", column)? {
-            conn.execute(&format!("ALTER TABLE agent_runs ADD COLUMN {column} TEXT"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE agent_runs ADD COLUMN {column} TEXT"),
+                [],
+            )?;
         }
     }
     // ... and as a manager: the node held it back from editing and running commands
     if !column_exists(conn, "agent_runs", "manager")? {
-        conn.execute("ALTER TABLE agent_runs ADD COLUMN manager INTEGER NOT NULL DEFAULT 0", [])?;
+        conn.execute(
+            "ALTER TABLE agent_runs ADD COLUMN manager INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
 
     // API tokens: what each may do (B1); NULL is full access, as every older token
@@ -502,7 +518,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     // Agent runs: the name and reference a run was started with (A4)
     for column in ["label", "external_ref"] {
         if !column_exists(conn, "agent_runs", column)? {
-            conn.execute(&format!("ALTER TABLE agent_runs ADD COLUMN {column} TEXT"), [])?;
+            conn.execute(
+                &format!("ALTER TABLE agent_runs ADD COLUMN {column} TEXT"),
+                [],
+            )?;
         }
     }
 
@@ -720,7 +739,10 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("ALTER TABLE spaces ADD COLUMN cloud_org_name TEXT", [])?;
     }
     if !column_exists(conn, "spaces", "bot_group_order_json")? {
-        conn.execute("ALTER TABLE spaces ADD COLUMN bot_group_order_json TEXT", [])?;
+        conn.execute(
+            "ALTER TABLE spaces ADD COLUMN bot_group_order_json TEXT",
+            [],
+        )?;
     }
     if !column_exists(conn, "workspace_groups", "space_id")? {
         conn.execute("ALTER TABLE workspace_groups ADD COLUMN space_id TEXT", [])?;
@@ -814,10 +836,16 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("ALTER TABLE todos ADD COLUMN cloud_synced_at INTEGER", [])?;
     }
     if !column_exists(conn, "todos", "version")? {
-        conn.execute("ALTER TABLE todos ADD COLUMN version INTEGER NOT NULL DEFAULT 0", [])?;
+        conn.execute(
+            "ALTER TABLE todos ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     if !column_exists(conn, "todos", "due_has_time")? {
-        conn.execute("ALTER TABLE todos ADD COLUMN due_has_time INTEGER NOT NULL DEFAULT 0", [])?;
+        conn.execute(
+            "ALTER TABLE todos ADD COLUMN due_has_time INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     if !column_exists(conn, "todos", "reminder_minutes")? {
         conn.execute("ALTER TABLE todos ADD COLUMN reminder_minutes INTEGER", [])?;
@@ -905,7 +933,9 @@ fn migrate_legacy_todos_table(conn: &Connection) -> Result<(), rusqlite::Error> 
     drop(stmt);
 
     // Table doesn't exist yet, or already has the 0.37.0 schema.
-    if cols.is_empty() || (cols.iter().any(|c| c == "due_date") && !cols.iter().any(|c| c == "position")) {
+    if cols.is_empty()
+        || (cols.iter().any(|c| c == "due_date") && !cols.iter().any(|c| c == "position"))
+    {
         return Ok(());
     }
 
@@ -918,8 +948,16 @@ fn migrate_legacy_todos_table(conn: &Connection) -> Result<(), rusqlite::Error> 
     } else {
         "'~'"
     };
-    let source_terminal_expr = if has_terminal_id { "terminal_id" } else { "NULL" };
-    let completed_at_expr = if has_completed_at { "completed_at" } else { "NULL" };
+    let source_terminal_expr = if has_terminal_id {
+        "terminal_id"
+    } else {
+        "NULL"
+    };
+    let completed_at_expr = if has_completed_at {
+        "completed_at"
+    } else {
+        "NULL"
+    };
 
     let copy_sql = format!(
         "INSERT OR IGNORE INTO todos (
@@ -1199,8 +1237,7 @@ mod tests {
         use offdesk_protocol::{TerminalOpener, TerminalOpenerKind};
 
         let conn = migrated_db();
-        terminal_sessions::insert(&conn, "by-cli", "machine-a", "claude", "/repo", 80, 24)
-            .unwrap();
+        terminal_sessions::insert(&conn, "by-cli", "machine-a", "claude", "/repo", 80, 24).unwrap();
         terminal_sessions::insert(&conn, "by-app", "machine-a", "bash", "/repo", 80, 24).unwrap();
         let opener = TerminalOpener {
             kind: TerminalOpenerKind::Cli,
@@ -1376,10 +1413,8 @@ mod tests {
 
     #[test]
     fn create_pool_applies_high_throughput_pragmas_and_pool_size() {
-        let dir = std::env::temp_dir().join(format!(
-            "offdesk-hub-pool-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("offdesk-hub-pool-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("hub.db");
         let pool = create_pool(db_path.to_str().unwrap()).unwrap();
