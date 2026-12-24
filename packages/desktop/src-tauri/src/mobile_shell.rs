@@ -9,11 +9,17 @@ use tauri::{utils::config::WindowConfig, Url, WebviewUrl};
 pub struct EncryptedNavigationGuard {
     marker: Option<std::path::PathBuf>,
     shell: Option<Url>,
+    /// iOS asks about frames as well, Android only about the page itself.
+    asks_about_frames: bool,
 }
 
 impl EncryptedNavigationGuard {
-    pub fn new(marker: Option<std::path::PathBuf>, shell: Option<Url>) -> Self {
-        Self { marker, shell }
+    pub fn new(
+        marker: Option<std::path::PathBuf>,
+        shell: Option<Url>,
+        asks_about_frames: bool,
+    ) -> Self {
+        Self { marker, shell, asks_about_frames }
     }
 
     pub fn allows(&self, destination: &Url) -> bool {
@@ -24,7 +30,22 @@ impl EncryptedNavigationGuard {
             .unwrap_or(true);
         !configured || self.shell.as_ref()
             .is_some_and(|shell| same_document_origin(shell, destination))
+            || (self.asks_about_frames && frame_document(destination))
     }
+}
+
+/// What a page of the app may show in a frame: an Open Artifacts editor
+/// (`oa_frame`) and the pages that editor writes itself. The guard can't tell a
+/// frame from the page; the sandbox on our frames, which leaves out
+/// `allow-top-navigation`, keeps them from taking its place.
+fn frame_document(destination: &Url) -> bool {
+    if destination.scheme() == crate::oa_frame::SCHEME {
+        return destination.host_str().is_some_and(|host| !host.is_empty())
+            && destination.username().is_empty()
+            && destination.password().is_none()
+            && destination.port().is_none();
+    }
+    matches!(destination.as_str(), "about:srcdoc" | "about:blank")
 }
 
 pub fn setup_url(config: &WindowConfig, android: bool) -> Result<Url, String> {
@@ -80,7 +101,7 @@ mod tests {
         let marker = directory.join("secure-connection.json");
         let local = Url::parse("http://tauri.localhost/").unwrap();
         let remote = Url::parse("https://hub.example.com/").unwrap();
-        let guard = EncryptedNavigationGuard::new(Some(marker.clone()), Some(local.clone()));
+        let guard = EncryptedNavigationGuard::new(Some(marker.clone()), Some(local.clone()), false);
 
         // No Tauri runtime or Android plugin calls are available at this seam.
         assert!(guard.allows(&remote));
@@ -92,7 +113,7 @@ mod tests {
 
         // An unreadable path must not silently disable the navigation guard.
         std::fs::write(&marker, "not a directory").unwrap();
-        let unreadable = EncryptedNavigationGuard::new(Some(marker.join("child")), Some(local.clone()));
+        let unreadable = EncryptedNavigationGuard::new(Some(marker.join("child")), Some(local.clone()), false);
         assert!(unreadable.allows(&local));
         assert!(!unreadable.allows(&remote));
         std::fs::remove_dir_all(&directory).unwrap();
@@ -102,10 +123,34 @@ mod tests {
     fn unresolved_navigation_configuration_fails_closed() {
         let local = Url::parse("http://tauri.localhost/").unwrap();
         let remote = Url::parse("https://hub.example.com/").unwrap();
-        let guard = EncryptedNavigationGuard::new(None, Some(local.clone()));
+        let guard = EncryptedNavigationGuard::new(None, Some(local.clone()), false);
         assert!(guard.allows(&local));
         assert!(!guard.allows(&remote));
-        assert!(!EncryptedNavigationGuard::new(None, None).allows(&local));
+        assert!(!EncryptedNavigationGuard::new(None, None, false).allows(&local));
+    }
+
+    #[test]
+    fn only_ios_lets_frames_show_editors_and_written_pages() {
+        let shell = Url::parse("tauri://localhost/").unwrap();
+        let ios = EncryptedNavigationGuard::new(None, Some(shell.clone()), true);
+        let android = EncryptedNavigationGuard::new(None, Some(shell), false);
+        for frame in ["offdesk-oa://oa-12ab/oa/slides/oa_12ab/", "about:srcdoc", "about:blank"] {
+            let frame = Url::parse(frame).unwrap();
+            assert!(ios.allows(&frame), "{frame}");
+            assert!(!android.allows(&frame), "{frame}");
+        }
+        for other in [
+            "https://hub.example.com/oa/slides/oa_12ab/",
+            "offdesk-oa://user@oa-12ab/",
+            "offdesk-oa://oa-12ab:80/",
+            "offdesk-oa:///x",
+            "about:config",
+            "data:text/html,x",
+            "blob:tauri://localhost/x",
+            "ipc://localhost/",
+        ] {
+            assert!(!ios.allows(&Url::parse(other).unwrap()), "{other}");
+        }
     }
 
     #[test]

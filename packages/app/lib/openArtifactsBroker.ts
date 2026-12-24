@@ -10,7 +10,7 @@
  */
 
 import { getAuthToken, getBaseUrl } from "./api";
-import { isSecureConnection } from "./secureTransport";
+import { isSecureConnection, openSocket } from "./secureTransport";
 import {
   createOpenArtifactComment,
   deleteOpenArtifactComment,
@@ -48,6 +48,8 @@ export interface AttachOpenArtifactBrokerOptions {
   targetOrigin: string;
   /** Scoped HMAC frame token from `/api/open-artifacts/:id/frame-token`. */
   frameToken?: string;
+  /** The app serves this editor: uploads and live changes use the encrypted connection too. */
+  encryptedOnly?: boolean;
   /** Optional callback to send comments/Ask directly into the active Offdesk chat. */
   onSendToAgent?: (text: string) => Promise<void> | void;
   /** Optional callback when the editor reports chrome state (save indicator, comments, etc.). */
@@ -240,7 +242,7 @@ function capGrantConfig(
 export function attachOpenArtifactBroker(
   opts: AttachOpenArtifactBrokerOptions,
 ): () => void {
-  const { iframe, artifact, actor, targetOrigin, frameToken } = opts;
+  const { iframe, artifact, actor, targetOrigin, frameToken, encryptedOnly = false } = opts;
   const gen = 1;
   let disposed = false;
   let greeted = false;
@@ -414,7 +416,13 @@ export function attachOpenArtifactBroker(
           } else {
             throw new Error("Missing upload payload");
           }
-          const uploaded = await uploadOpenArtifactBlob(artifact.id, raw, mime, frameToken);
+          const uploaded = await uploadOpenArtifactBlob(
+            artifact.id,
+            raw,
+            mime,
+            frameToken,
+            encryptedOnly,
+          );
           return {
             id: uploaded.id,
             url: uploaded.url,
@@ -761,6 +769,13 @@ export function attachOpenArtifactBroker(
   window.addEventListener("message", onMessage);
   iframe.addEventListener("load", onIframeLoad);
 
+  const emitHubEvent = (kind: unknown, payload: unknown) => {
+    if (kind === "files") emitEvent("artifact", "files", payload);
+    else if (kind === "db") emitEvent("db", "change", payload);
+    else if (kind === "comments") emitEvent("comments", "threads", payload);
+    else if (kind === "history") emitEvent("history", "change", payload);
+  };
+
   // Live SSE subscription so agent edits (`offdesk artifact oa push`) update open editors instantly
   const sseAbort = new AbortController();
   const startSse = async () => {
@@ -794,11 +809,7 @@ export function attachOpenArtifactBroker(
           }
           if (dataLine) {
             try {
-              const parsed = JSON.parse(dataLine);
-              if (eventName === "files") emitEvent("artifact", "files", parsed);
-              else if (eventName === "db") emitEvent("db", "change", parsed);
-              else if (eventName === "comments") emitEvent("comments", "threads", parsed);
-              else if (eventName === "history") emitEvent("history", "change", parsed);
+              emitHubEvent(eventName, JSON.parse(dataLine));
             } catch {
               // ignore non-JSON heartbeat
             }
@@ -810,11 +821,39 @@ export function attachOpenArtifactBroker(
       // aborted or offline
     }
   };
-  void startSse();
+
+  // The same events over a socket: encrypted requests can't stream an answer.
+  let socket: WebSocket | null = null;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const startSocket = (reconnected: boolean) => {
+    const base = getBaseUrl().replace(/\/$/, "").replace(/^http/, "ws");
+    const ws = openSocket(`${base}/ws/open-artifacts/${encodeURIComponent(artifact.id)}/events`);
+    socket = ws;
+    ws.onopen = () => {
+      // What changed while it was down was not sent.
+      if (reconnected) emitHubEvent("files", { resync: true });
+    };
+    ws.onmessage = (message) => {
+      try {
+        const event = JSON.parse(String(message.data)) as { kind?: unknown; payload?: unknown };
+        emitHubEvent(event.kind, event.payload);
+      } catch {
+        // not an event
+      }
+    };
+    ws.onclose = () => {
+      if (!disposed) retry = setTimeout(() => startSocket(true), 3_000);
+    };
+  };
+
+  if (encryptedOnly) startSocket(false);
+  else void startSse();
 
   return () => {
     disposed = true;
     sseAbort.abort();
+    clearTimeout(retry);
+    socket?.close();
     window.removeEventListener("message", onMessage);
     iframe.removeEventListener("load", onIframeLoad);
     sheetBridgeInstance?.dispose?.();

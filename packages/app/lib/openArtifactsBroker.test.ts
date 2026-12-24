@@ -8,6 +8,7 @@ import {
   OPEN_ARTIFACT_TYPES,
   type OpenArtifactInfo,
 } from "./openArtifactsApi";
+import * as secureTransport from "./secureTransport";
 import {
   attachOpenArtifactBroker,
   buildOpenArtifactsEnvelope,
@@ -201,6 +202,76 @@ describe("Open Artifacts broker wire protocol", () => {
     } finally {
       globalThis.window = origWindow;
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it("gets live changes and sends uploads over the encrypted connection when the app serves the editor", async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const contentWindow = { postMessage: (data: Record<string, unknown>) => posted.push(data) };
+    let onMessage: ((event: MessageEvent) => void) | undefined;
+    const socket = { close: vi.fn() } as unknown as WebSocket;
+    const openSocket = vi.spyOn(secureTransport, "openSocket").mockReturnValue(socket);
+    const secureFetch = vi
+      .spyOn(secureTransport, "secureFetch")
+      .mockResolvedValue(
+        new Response(JSON.stringify({ id: "b1", url: "./_blob/b1", size: 3, mime: "image/png" })),
+      );
+    const directFetch = vi.fn().mockRejectedValue(new Error("outside the encrypted connection"));
+    vi.stubGlobal("fetch", directFetch);
+    vi.stubGlobal("window", {
+      addEventListener: (_: string, fn: (event: MessageEvent) => void) => (onMessage = fn),
+      removeEventListener: vi.fn(),
+    });
+    const origin = "offdesk-oa://oa-1";
+    const dispose = attachOpenArtifactBroker({
+      iframe: {
+        contentWindow,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as HTMLIFrameElement,
+      artifact: { id: "oa_1", artifact_type: "slides", title: "Deck" } as OpenArtifactInfo,
+      actor: { id: "u1", name: "Alice" },
+      targetOrigin: origin,
+      frameToken: "tok",
+      encryptedOnly: true,
+    });
+    try {
+      expect(openSocket.mock.calls[0]?.[0]).toMatch(/\/ws\/open-artifacts\/oa_1\/events$/);
+      const change = { kind: "files", payload: { changed: ["project/s1.html"] } };
+      socket.onmessage?.({ data: JSON.stringify(change) } as MessageEvent);
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          openArtifacts: "cap_ev",
+          cap: "artifact",
+          event: "files",
+          data: change.payload,
+        }),
+      );
+      const send = (data: Record<string, unknown>) =>
+        onMessage?.({ source: contentWindow, origin, data } as unknown as MessageEvent);
+      send({ openArtifacts: "cap_want", cap: "assets", protocol: 1 });
+      send({
+        openArtifacts: "cap",
+        id: "up",
+        cap: "assets",
+        method: "upload",
+        args: [new Blob([new Uint8Array([1, 2, 255])], { type: "image/png" })],
+        gen: 1,
+      });
+      await vi.waitFor(() =>
+        expect(posted).toContainEqual(expect.objectContaining({ openArtifacts: "cap_r", id: "up" })),
+      );
+      expect(secureFetch).toHaveBeenCalledWith(
+        "POST",
+        "/api/open-artifacts/oa_1/blobs?base64_mime=image%2Fpng",
+        "AQL/",
+      );
+      expect(directFetch).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      expect(socket.close).toHaveBeenCalled();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
     }
   });
 });

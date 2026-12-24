@@ -31,6 +31,12 @@ import {
   type OpenArtifactType,
 } from "@/lib/openArtifactsApi";
 import {
+  editorFrameAddress,
+  OpenArtifactFrameError,
+  SHELL_EDITOR_SANDBOX,
+  shellEditorOrigin,
+} from "@/lib/openArtifactFrame";
+import {
   attachOpenArtifactBroker,
   type OpenArtifactChromeReport,
 } from "@/lib/openArtifactsBroker";
@@ -85,6 +91,8 @@ export function OpenArtifactStage({
   const [session, setSession] = useState<OpenArtifactFrameSession | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Set where the app itself serves the editor (the paired iOS app). */
+  const [shellOrigin, setShellOrigin] = useState<string | null>(null);
   const [chrome, setChrome] = useState<OpenArtifactChromeReport>({});
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -103,15 +111,23 @@ export function OpenArtifactStage({
     setError(null);
     setSession(null);
     void issueOpenArtifactFrameToken(artifactId)
-      .then((res) => {
+      .then(async (res) => {
+        const shell = await shellEditorOrigin(res);
         if (cancelled) return;
+        setShellOrigin(shell);
         setSession(res);
         setTitleDraft(res.artifact.title);
         setLoading(false);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(
+          err instanceof OpenArtifactFrameError
+            ? err.problem
+            : err instanceof Error
+              ? err.message
+              : String(err),
+        );
         setLoading(false);
       });
     return () => {
@@ -122,7 +138,7 @@ export function OpenArtifactStage({
   const { frameSrc, targetOrigin } = useMemo(() => {
     if (!session) return { frameSrc: "", targetOrigin: "*" };
     const hubBase = getBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "");
-    const shellOrigin =
+    const pageOrigin =
       typeof window !== "undefined"
         ? window.location.origin && window.location.origin !== "null"
           ? window.location.origin
@@ -130,15 +146,13 @@ export function OpenArtifactStage({
             ? `${window.location.protocol}//${window.location.host}`
             : hubBase
         : hubBase;
-    const url = new URL(session.editor_url, hubBase || "http://localhost");
-    url.searchParams.set("open_artifacts_shell", shellOrigin);
-    url.searchParams.set("open_artifacts_id", session.artifact.id);
-    url.searchParams.set("oa_t", session.token);
-    return {
-      frameSrc: url.toString(),
-      targetOrigin: url.origin,
-    };
-  }, [session]);
+    const address = editorFrameAddress(session, {
+      shell: shellOrigin,
+      hub: hubBase || "http://localhost",
+      page: pageOrigin,
+    });
+    return { frameSrc: address.src, targetOrigin: address.origin };
+  }, [session, shellOrigin]);
 
   useEffect(() => {
     const iframe = iframeRef.current;
@@ -149,6 +163,7 @@ export function OpenArtifactStage({
       actor: session.actor,
       targetOrigin,
       frameToken: session.token,
+      encryptedOnly: shellOrigin !== null,
       onSendToAgent: onSendToAgentRef.current,
       onChromeReport: (report) => setChrome(report),
       onTitleChange: (nextTitle) => {
@@ -158,7 +173,7 @@ export function OpenArtifactStage({
         );
       },
     });
-  }, [session, targetOrigin]);
+  }, [session, shellOrigin, targetOrigin]);
 
   const handleSaveTitle = useCallback(async () => {
     if (!session) return;
@@ -410,7 +425,17 @@ export function OpenArtifactStage({
             <div className="text-sm font-medium text-foreground">
               {isZh ? "无法打开此 Artifact" : "Could not open artifact"}
             </div>
-            <div className="max-w-md text-xs text-foreground-muted">{error}</div>
+            <div className="max-w-md text-xs text-foreground-muted">
+              {error === "app_outdated"
+                ? isZh
+                  ? "把手机上的 Offdesk 更新到最新版，就能在这里打开编辑器。"
+                  : "Update the Offdesk app on this phone to open editors here."
+                : error === "hub_outdated"
+                  ? isZh
+                    ? "把电脑上的 Offdesk 更新到最新版，就能在手机上打开编辑器。"
+                    : "Update Offdesk on your computer to open editors on this phone."
+                  : error}
+            </div>
           </div>
         ) : session && frameSrc ? (
           <iframe
@@ -420,6 +445,7 @@ export function OpenArtifactStage({
             src={frameSrc}
             className="h-full w-full flex-1 border-0 bg-surface"
             allow="clipboard-read; clipboard-write"
+            sandbox={shellOrigin ? SHELL_EDITOR_SANDBOX : undefined}
           />
         ) : null}
       </div>

@@ -718,7 +718,18 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         ))
         .merge(ws::router())
         .with_state(state.clone());
-    let encrypted = secure::router_with_identity(state.clone(), inner.clone(), secure_identity);
+    let editors = routes::open_artifacts::assets_router(
+        state.clone(),
+        routes::open_artifacts::resolve_assets_dir(
+            args.open_artifacts_dir.as_deref(),
+            args.static_dir.as_deref(),
+        ),
+    );
+    let encrypted = secure::router_with_identity(
+        state.clone(),
+        inner.clone().merge(editors.clone()),
+        secure_identity,
+    );
     let app = inner
         .merge(encrypted.clone())
         // Outside `inner`, so the encrypted transport can never reach it.
@@ -730,13 +741,7 @@ async fn run(args: Args) -> Option<shutdown::Stopped> {
         // preflights), so it joins after the permissive CORS layer. It is not
         // part of `inner`, so the encrypted transport can never reach it.
         .merge(routes::share_public::router(state.clone()))
-        .merge(routes::open_artifacts::assets_router(
-            state.clone(),
-            routes::open_artifacts::resolve_assets_dir(
-                args.open_artifacts_dir.as_deref(),
-                args.static_dir.as_deref(),
-            ),
-        ))
+        .merge(editors)
         .fallback_service(ui_service(args.static_dir.as_deref()))
         .layer(tower_http::compression::CompressionLayer::new());
 

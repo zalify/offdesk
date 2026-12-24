@@ -465,6 +465,14 @@ async fn error(out: &offdesk_secure::outbound::Sender, id: String, message: &str
 fn api_path(path: &str) -> bool {
     path.starts_with("/api/") && !path.contains('#') && !path.contains('\\') && path.len() < 8192
 }
+/// An Open Artifacts editor's own files. The iOS app can only frame an editor
+/// it serves itself, so it reads them here rather than from the Hub's address.
+fn editor_file_path(path: &str) -> bool {
+    (path.starts_with("/oa/") || path.starts_with("/oa-assets/"))
+        && !path.contains('#')
+        && !path.contains('\\')
+        && path.len() < 8192
+}
 fn extract_safe_headers(headers: &axum::http::HeaderMap) -> (String, Vec<(String, String)>) {
     const ALLOWLIST: &[&str] = &[
         "content-type",
@@ -529,7 +537,8 @@ fn websocket_url(path: &str, token: &str) -> Result<url::Url, String> {
         url.path(),
         "/ws/events" | "/ws/terminal-previews" | "/ws/terminals-mux"
     ) || url.path().starts_with("/ws/terminal/")
-        || url.path().starts_with("/ws/agent-browser/");
+        || url.path().starts_with("/ws/agent-browser/")
+        || url.path().starts_with("/ws/open-artifacts/");
     if !allowed || url.host_str() != Some("offdesk.internal") || url.fragment().is_some() {
         return Err("Unsupported socket path".into());
     }
@@ -565,8 +574,9 @@ async fn dispatch(
             path,
             body,
         } => {
+            let editor_file = editor_file_path(&path);
             if id.len() > 64
-                || !api_path(&path)
+                || !(api_path(&path) || (editor_file && method == "GET"))
                 || !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
             {
                 error(out, id, "Invalid API request").await;
@@ -593,7 +603,8 @@ async fn dispatch(
                 || path.contains("/fs/upload")
                 || path.contains("/fs/zip")
                 || path.contains("/file")
-                || path.contains("/upload");
+                || path.contains("/upload")
+                || path.contains("/blobs");
             let request_timeout = if is_file_transfer {
                 Duration::from_secs(120)
             } else {
@@ -613,7 +624,10 @@ async fn dispatch(
                         };
                         match to_bytes(response.into_body(), max_body).await {
                             Ok(bytes) => {
-                                if supports_binary && is_binary_content_type(&content_type) {
+                                // An editor's file keeps its type: a script served without one doesn't run.
+                                if supports_binary
+                                    && (editor_file || is_binary_content_type(&content_type))
+                                {
                                     Response::HttpBinary {
                                         id,
                                         status,
@@ -1026,6 +1040,8 @@ mod tests {
             url.query_pairs().find(|(k, _)| k == "token").unwrap().1,
             "internal"
         );
+        assert!(websocket_url("/ws/open-artifacts/../machine", "token").is_err());
+        assert!(websocket_url("/ws/open-artifacts/oa_1/events", "token").is_ok());
         let mux = websocket_url("/ws/terminals-mux?device_id=phone", "internal").unwrap();
         assert_eq!(mux.path(), "/ws/terminals-mux");
         assert_eq!(
@@ -1565,6 +1581,24 @@ mod tests {
             google_client_secret: None,
         };
 
+        // An editor as the Hub ships it, and an artifact to open in it.
+        let assets_dir = root.join("open-artifacts");
+        std::fs::create_dir_all(assets_dir.join("editors/slides/assets")).unwrap();
+        std::fs::write(assets_dir.join("editors/slides/index.html"), "<p>slides</p>").unwrap();
+        std::fs::write(assets_dir.join("editors/slides/assets/a-1.js"), "run()").unwrap();
+        let artifact_id = crate::db::open_artifacts::create(
+            &pool.get().unwrap(),
+            "bin-owner",
+            "slides",
+            "Deck",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .id;
+
         // PNG magic header + 64 KiB of non-UTF8 bytes.
         let mut png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         png_bytes.extend((0..64 * 1024).map(|i| ((i * 31 + 0x80) % 256) as u8));
@@ -1596,7 +1630,12 @@ mod tests {
                 "/api/test/raw-non-utf8",
                 get(|| async { (StatusCode::OK, vec![0xffu8, 0xfe, 0x00, 0x80]) }),
             )
-            .with_state(state.clone());
+            .with_state(state.clone())
+            .merge(crate::routes::open_artifacts::assets_router(
+                state.clone(),
+                assets_dir.clone(),
+            ))
+            .route("/internal", get(|| async { "never" }));
 
         let encrypted = router(state, inner, database_str).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1663,6 +1702,90 @@ mod tests {
                 assert!(!headers.iter().any(|(k, _)| k == "x-internal-secret"));
             }
             _ => panic!("expected HttpBinary response on v3 session"),
+        }
+
+        // Editors: text files keep their content type, and only files are readable.
+        for (path, mime, text) in [
+            (format!("/oa/slides/{artifact_id}/"), "text/html; charset=utf-8", "<p>slides</p>"),
+            (
+                format!("/oa/slides/{artifact_id}/assets/a-1.js"),
+                "application/javascript; charset=utf-8",
+                "run()",
+            ),
+        ] {
+            match client.request("GET".into(), path, None).await.unwrap() {
+                Response::HttpBinary { status, content_type, data, .. } => {
+                    assert_eq!((status, content_type.as_str()), (200, mime));
+                    assert_eq!(data, text.as_bytes());
+                }
+                _ => panic!("expected an editor file"),
+            }
+        }
+        match client
+            .request("GET".into(), format!("/oa/slides/{artifact_id}/project/x.html"), None)
+            .await
+            .unwrap()
+        {
+            Response::HttpBinary { status, .. } => assert_eq!(status, 401, "needs its token"),
+            _ => panic!("expected an editor file"),
+        }
+        for (method, path) in [("POST", "/oa-assets/support.js"), ("GET", "/internal")] {
+            assert!(client.request(method.into(), path.into(), None).await.is_err());
+        }
+
+        // An upload as base64, and the event it and other changes come with.
+        let mut events = client
+            .open_socket("oa-events".into(), format!("/ws/open-artifacts/{artifact_id}/events"))
+            .await
+            .unwrap();
+        assert!(matches!(events.recv().await, Some(Response::Opened { .. })));
+        crate::routes::open_artifacts::broadcast_artifact_event(
+            &artifact_id,
+            "files",
+            serde_json::json!({ "changed": ["project/s1.html"] }),
+        );
+        match events.recv().await {
+            Some(Response::Text { data, .. }) => assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&data).unwrap(),
+                serde_json::json!({ "kind": "files", "payload": { "changed": ["project/s1.html"] } })
+            ),
+            other => panic!("expected the event, got {:?}", other.map(|r| r.id().to_owned())),
+        }
+        // Past axum's 2 MB default, which a phone's photo is
+        let photo: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i * 31 % 251) as u8).collect();
+        let uploaded = match client
+            .request(
+                "POST".into(),
+                format!("/api/open-artifacts/{artifact_id}/blobs?base64_mime=image%2Fpng"),
+                Some(base64::engine::general_purpose::STANDARD.encode(&photo)),
+            )
+            .await
+            .unwrap()
+        {
+            Response::Http { status: 200, body, .. } => {
+                serde_json::from_str::<serde_json::Value>(&body).unwrap()
+            }
+            Response::Http { status, body, .. } => panic!("upload answered {status}: {body}"),
+            _ => panic!("expected JSON"),
+        };
+        assert_eq!(uploaded["mime"], "image/png");
+        match client
+            .request(
+                "GET".into(),
+                format!(
+                    "/api/open-artifacts/{artifact_id}/blobs/{}",
+                    uploaded["id"].as_str().unwrap()
+                ),
+                None,
+            )
+            .await
+            .unwrap()
+        {
+            Response::HttpBinary { content_type, data, .. } => {
+                assert_eq!(content_type, "image/png");
+                assert_eq!(data, photo);
+            }
+            _ => panic!("expected the picture"),
         }
 
         // Non-UTF8 body with non-binary / default content-type also succeeds on v3.

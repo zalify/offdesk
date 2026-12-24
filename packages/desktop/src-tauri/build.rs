@@ -56,6 +56,7 @@ fn main() {
         "mobile_hub_url",
         "set_mobile_hub_url",
         "clear_mobile_hub_url",
+        "oa_frame_open",
         "probe_hub_version",
         "save_download",
         "open_download",
