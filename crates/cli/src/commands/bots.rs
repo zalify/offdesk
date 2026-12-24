@@ -84,6 +84,14 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show detailed info for a Terminal Bot (including due date, label, status note); default: this terminal's Bot
+    Show {
+        /// Bot @handle or id
+        bot: Option<String>,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
     /// Archive a Terminal Bot (the terminal is untouched); default: this terminal's Bot
     Archive {
         /// Bot @handle or id
@@ -105,6 +113,15 @@ pub enum BotAction {
         /// Sidebar group within its Space (e.g. "核心中台"; pass "" to clear)
         #[arg(long)]
         group: Option<String>,
+        /// Calendar due date YYYY-MM-DD (pass "" to clear)
+        #[arg(long)]
+        due: Option<String>,
+        /// Short countdown label <=12 chars (e.g. "交期", "上线"; pass "" to clear)
+        #[arg(long)]
+        due_label: Option<String>,
+        /// One-line progress/blocker note <=40 chars (pass "" to clear)
+        #[arg(long)]
+        status_text: Option<String>,
         /// Built-in portrait id (e.g. `dev`, `design`, `research`; `auto` resets; run `offdesk bot avatars` to list)
         #[arg(long)]
         avatar: Option<String>,
@@ -412,6 +429,7 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
             .await
         }
         BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
+        BotAction::Show { bot, json } => super::terminal_bots::show(client, bot, json).await,
         BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,
         BotAction::Set {
             bot,
@@ -419,6 +437,9 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
             handle,
             role,
             group,
+            due,
+            due_label,
+            status_text,
             avatar,
             color,
             avatar_file,
@@ -442,6 +463,9 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
                     handle,
                     role,
                     group,
+                    due,
+                    due_label,
+                    status_text,
                     avatar,
                     color,
                     avatar_file,

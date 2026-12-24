@@ -51,6 +51,11 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { AgentPortrait } from "./AgentPortrait.web";
+import { BotDueStatusLine } from "./BotDueStatusLine.web";
+import {
+  BOT_DUE_LABEL_MAX_LEN,
+  BOT_STATUS_TEXT_MAX_LEN,
+} from "@/lib/botDueStatus";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 const UNASSIGNED_SPACE_VAL = "__unassigned__";
@@ -218,6 +223,9 @@ export interface PrecisionAgentEditDialogProps {
       name: string;
       role: string;
       group?: string | null;
+      dueAt?: string | null;
+      dueLabel?: string | null;
+      statusText?: string | null;
       keepAwake?: boolean;
       injectNotes?: boolean;
       isManager?: boolean;
@@ -260,6 +268,9 @@ export function PrecisionAgentEditDialog({
   const [handle, setHandle] = useState("");
   const [role, setRole] = useState("");
   const [groupDraft, setGroupDraft] = useState("");
+  const [dueAtDraft, setDueAtDraft] = useState("");
+  const [dueLabelDraft, setDueLabelDraft] = useState("");
+  const [statusTextDraft, setStatusTextDraft] = useState("");
   const [emoji, setEmoji] = useState<string | null>(null);
   const [color, setColor] = useState<AgentAvatarColorId>("default");
   /** The picked portrait; `null` leaves it automatic. */
@@ -291,6 +302,9 @@ export function PrecisionAgentEditDialog({
     );
     setRole(agent.role ?? "");
     setGroupDraft(agent.group ?? "");
+    setDueAtDraft(agent.dueAt ?? "");
+    setDueLabelDraft(agent.dueLabel ?? "");
+    setStatusTextDraft(agent.statusText ?? "");
     setEmoji(savedAvatar?.emoji ?? null);
     setColor(savedAvatar?.color ?? "default");
     setAvatarId(avatarChoices[agent.id]?.avatarId ?? null);
@@ -384,10 +398,31 @@ export function PrecisionAgentEditDialog({
         if (step === "profile" && onSaveProfile) {
           const normalizedGroup = groupDraft.trim() ? groupDraft.trim() : null;
           const prevGroup = agent.group?.trim() ? agent.group.trim() : null;
+          const normalizedDueAt = dueAtDraft.trim() ? dueAtDraft.trim() : null;
+          const prevDueAt = agent.dueAt?.trim() ? agent.dueAt.trim() : null;
+          const normalizedDueLabel = dueLabelDraft.trim()
+            ? dueLabelDraft.trim()
+            : null;
+          const prevDueLabel = agent.dueLabel?.trim()
+            ? agent.dueLabel.trim()
+            : null;
+          const normalizedStatusText = statusTextDraft.trim()
+            ? statusTextDraft.trim()
+            : null;
+          const prevStatusText = agent.statusText?.trim()
+            ? agent.statusText.trim()
+            : null;
           await onSaveProfile(agent.id, {
             name: trimmedName,
             role: role.trim(),
             ...(normalizedGroup !== prevGroup ? { group: normalizedGroup } : {}),
+            ...(normalizedDueAt !== prevDueAt ? { dueAt: normalizedDueAt } : {}),
+            ...(normalizedDueLabel !== prevDueLabel
+              ? { dueLabel: normalizedDueLabel }
+              : {}),
+            ...(normalizedStatusText !== prevStatusText
+              ? { statusText: normalizedStatusText }
+              : {}),
             keepAwake,
             ...(agent.injectNotes !== undefined && injectNotes !== agent.injectNotes
               ? { injectNotes }
@@ -773,6 +808,176 @@ export function PrecisionAgentEditDialog({
               </div>
             );
           })()}
+        </div>
+
+        {/* Countdown Due Date + Label + One-line Status Note */}
+        <div
+          className="flex flex-col gap-2.5 rounded-lg border border-border-outline/80 bg-background-secondary/35 p-3"
+          data-testid="edit-agent-due-status-section"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-foreground-secondary">
+              {isZh
+                ? "截止倒计时与状态短句（可选）"
+                : "Due Countdown & Status Note (optional)"}
+            </span>
+            {dueAtDraft.trim() || dueLabelDraft.trim() || statusTextDraft.trim() ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setDueAtDraft("");
+                  setDueLabelDraft("");
+                  setStatusTextDraft("");
+                }}
+                data-testid="edit-agent-due-status-clear-all"
+                className="h-6 px-2 text-[11px] text-foreground-muted"
+              >
+                {isZh ? "全部清空" : "Clear all"}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="edit-agent-due-input"
+                  className="text-[11px] font-medium text-foreground-muted"
+                >
+                  {isZh ? "截止日期" : "Due Date"}
+                </label>
+                {dueAtDraft.trim() ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setDueAtDraft("")}
+                    data-testid="edit-agent-due-clear"
+                    className="h-5 px-1.5 text-[10.5px] text-foreground-muted"
+                  >
+                    {isZh ? "清空" : "Clear"}
+                  </Button>
+                ) : null}
+              </div>
+              <Input
+                id="edit-agent-due-input"
+                type="date"
+                size="sm"
+                value={dueAtDraft}
+                onChange={(e) => setDueAtDraft(e.target.value)}
+                data-testid="edit-agent-due-input"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="edit-agent-due-label-input"
+                  className="text-[11px] font-medium text-foreground-muted"
+                >
+                  {isZh
+                    ? `倒计时标签（≤${BOT_DUE_LABEL_MAX_LEN}字）`
+                    : `Label (≤${BOT_DUE_LABEL_MAX_LEN} chars)`}
+                </label>
+                {dueLabelDraft.trim() ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setDueLabelDraft("")}
+                    data-testid="edit-agent-due-label-clear"
+                    className="h-5 px-1.5 text-[10.5px] text-foreground-muted"
+                  >
+                    {isZh ? "清空" : "Clear"}
+                  </Button>
+                ) : null}
+              </div>
+              <Input
+                id="edit-agent-due-label-input"
+                size="sm"
+                maxLength={BOT_DUE_LABEL_MAX_LEN}
+                value={dueLabelDraft}
+                onChange={(e) => setDueLabelDraft(e.target.value)}
+                placeholder={isZh ? "默认：截止" : "Default: Due"}
+                data-testid="edit-agent-due-label-input"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {(isZh
+              ? ["交期", "上线", "发版", "复测"]
+              : ["Due", "Launch", "Ship", "Review"]
+            ).map((preset) => (
+              <Button
+                key={preset}
+                type="button"
+                size="xs"
+                variant={dueLabelDraft.trim() === preset ? "default" : "outline"}
+                onClick={() => setDueLabelDraft(preset)}
+                className="h-6 px-2 text-[11px]"
+              >
+                {preset}
+              </Button>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="edit-agent-status-text-input"
+                className="text-[11px] font-medium text-foreground-muted"
+              >
+                {isZh
+                  ? `当前状态/卡点短句（≤${BOT_STATUS_TEXT_MAX_LEN}字）`
+                  : `Status / Blocker Note (≤${BOT_STATUS_TEXT_MAX_LEN} chars)`}
+              </label>
+              {statusTextDraft.trim() ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setStatusTextDraft("")}
+                  data-testid="edit-agent-status-text-clear"
+                  className="h-5 px-1.5 text-[10.5px] text-foreground-muted"
+                >
+                  {isZh ? "清空" : "Clear"}
+                </Button>
+              ) : null}
+            </div>
+            <Input
+              id="edit-agent-status-text-input"
+              size="sm"
+              maxLength={BOT_STATUS_TEXT_MAX_LEN}
+              value={statusTextDraft}
+              onChange={(e) => setStatusTextDraft(e.target.value)}
+              placeholder={
+                isZh
+                  ? "例如：等客户补素材 / 等待确认方案"
+                  : "e.g. Waiting for client assets"
+              }
+              data-testid="edit-agent-status-text-input"
+            />
+          </div>
+
+          {dueAtDraft.trim() || statusTextDraft.trim() ? (
+            <div className="flex items-center gap-2 rounded-md border border-border-outline/60 bg-surface px-2.5 py-1.5">
+              <span className="shrink-0 text-[10.5px] text-foreground-muted">
+                {isZh ? "侧栏预览：" : "Preview:"}
+              </span>
+              <BotDueStatusLine
+                bot={{
+                  role: role.trim(),
+                  dueAt: dueAtDraft.trim() || null,
+                  dueLabel: dueLabelDraft.trim() || null,
+                  statusText: statusTextDraft.trim() || null,
+                }}
+                isZh={isZh}
+              />
+            </div>
+          ) : null}
         </div>
 
         {/* Space selector */}

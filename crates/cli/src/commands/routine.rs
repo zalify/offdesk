@@ -553,6 +553,9 @@ mod tests {
             handle: handle.into(),
             role: String::new(),
             group: None,
+            due_at: None,
+            due_label: None,
+            status_text: None,
             is_manager: false,
         };
         let all = vec![bot("aaaa1111", "probe"), bot("aaaa2222", "mate")];

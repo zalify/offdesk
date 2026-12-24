@@ -4269,6 +4269,30 @@ mod tests {
             Commands::Bot { action: BotAction::Avatars { json: true } }
         ));
         assert!(matches!(
+            parse(&[
+                "bot", "set", "@dev", "--due", "2026-12-30", "--due-label", "交期", "--status-text", "等客户补素材"
+            ])
+            .unwrap()
+            .command,
+            Commands::Bot {
+                action: BotAction::Set {
+                    ref bot,
+                    ref due,
+                    ref due_label,
+                    ref status_text,
+                    ..
+                }
+            } if bot.as_deref() == Some("@dev")
+                && due.as_deref() == Some("2026-12-30")
+                && due_label.as_deref() == Some("交期")
+                && status_text.as_deref() == Some("等客户补素材")
+        ));
+        assert!(matches!(
+            parse(&["bot", "show", "@dev", "--json"]).unwrap().command,
+            Commands::Bot { action: BotAction::Show { ref bot, json: true } }
+                if bot.as_deref() == Some("@dev")
+        ));
+        assert!(matches!(
             parse(&["oa", "types", "--json"]).unwrap().command,
             Commands::Oa { action: OpenArtifactAction::Types { json: true } }
         ));

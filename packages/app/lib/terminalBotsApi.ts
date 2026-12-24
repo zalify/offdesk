@@ -104,6 +104,12 @@ export interface TerminalBot {
   notify_on_done?: boolean;
   /** Send notification when this Bot encounters an error or cannot finish. Absent on older hubs (= true). */
   notify_on_error?: boolean;
+  /** Optional calendar due date (`YYYY-MM-DD`). Absent/null on older hubs or when unset. */
+  due_at?: string | null;
+  /** Optional short countdown label (<=12 chars; UI defaults to "截止"/"Due"). */
+  due_label?: string | null;
+  /** Optional one-line progress/blocker note (<=40 chars). */
+  status_text?: string | null;
   /** Per-Bot idle hibernation timeout in minutes; null uses the machine/global default. */
   idle_ttl_minutes?: number | null;
   /** All terminal sessions belonging to this Bot (1:N). Absent on older hubs. */
@@ -207,6 +213,12 @@ export interface PatchBotInput {
   notify_on_error?: boolean;
   /** Per-Bot idle hibernation timeout in minutes; null resets to the machine/global default. */
   idle_ttl_minutes?: number | null;
+  /** Calendar due date (`YYYY-MM-DD`), or `""`/`null` to clear. */
+  due_at?: string | null;
+  /** Short countdown label (<=12 chars), or `""`/`null` to clear. */
+  due_label?: string | null;
+  /** One-line progress/blocker note (<=40 chars), or `""`/`null` to clear. */
+  status_text?: string | null;
 }
 
 export type PatchTerminalBotInput = PatchBotInput;

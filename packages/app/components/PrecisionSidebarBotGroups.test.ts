@@ -160,4 +160,94 @@ describe("PrecisionSidebar Bot grouping & quick filter", () => {
     const html = renderSidebar({ agents: many });
     expect(html).toContain('data-testid="precision-agents-quick-filter"');
   });
+
+  it("renders Layout A compact countdown/status line, full role tooltip, and collapsed group overdue/soon badges", () => {
+    const toYmd = (offsetDays: number) => {
+      const d = new Date();
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() + offsetDays);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    };
+
+    const collapsedJson = setBotGroupCollapsedInJson(
+      null,
+      "sp-due",
+      "交付中",
+      true,
+    );
+    hubPrefsStorage.setItem(BOT_GROUP_COLLAPSED_PREF_KEY, collapsedJson);
+
+    const space: UnifiedSpace = {
+      id: "sp-due",
+      name: "交付空间",
+      kind: "local",
+      color: "#2563eb",
+      localSpaceId: "sp-due",
+      cloudListId: null,
+      cloudListKey: null,
+      orgId: null,
+      orgName: null,
+      orgSlug: null,
+      openTaskCount: 0,
+      botGroupOrder: ["进行中", "交付中"],
+    };
+
+    const html = renderSidebar({
+      activeSpaceId: "sp-due",
+      unifiedSpaces: [space],
+      agents: [
+        makeAgent("plain", {
+          name: "无状态Bot",
+          role: "原有职责说明",
+          group: "进行中",
+        }),
+        makeAgent("both", {
+          name: "带倒计时Bot",
+          role: "负责完整交付流程",
+          group: "进行中",
+          dueAt: toYmd(5),
+          dueLabel: "交期",
+          statusText: "等客户补素材",
+        }),
+        makeAgent("status-only", {
+          name: "仅短句Bot",
+          role: "负责售前沟通",
+          group: "进行中",
+          statusText: "等待确认方案",
+        }),
+        makeAgent("late", {
+          name: "逾期Bot",
+          group: "交付中",
+          dueAt: toYmd(-2),
+          dueLabel: "上线",
+        }),
+        makeAgent("soon", {
+          name: "临期Bot",
+          group: "交付中",
+          dueAt: toYmd(2),
+          dueLabel: "发版",
+        }),
+      ],
+    });
+
+    // Zero regression: unset Bot still shows its original role on line 2
+    expect(html).toContain("原有职责说明");
+    // Layout A: compact pill + status text replaces line 2; full role stays in tooltip
+    expect(html).toContain('data-testid="precision-agent-both-due-pill"');
+    expect(html).toContain('data-due-severity="normal"');
+    expect(html).toContain("交期 5d left");
+    expect(html).toContain("等客户补素材");
+    expect(html).toContain("Role: 负责完整交付流程");
+    // Status-only Bot shows status text on line 2 without a due pill
+    expect(html).toContain("等待确认方案");
+    expect(html).not.toContain('data-testid="precision-agent-status-only-due-pill"');
+    // Collapsed group header aggregates overdue (1) and soon (1) warning badges
+    expect(html).toContain('data-testid="precision-bot-group-overdue-交付中"');
+    expect(html).toContain("1 late");
+    expect(html).toContain('data-testid="precision-bot-group-soon-交付中"');
+    expect(html).toContain("1 soon");
+  });
 });
