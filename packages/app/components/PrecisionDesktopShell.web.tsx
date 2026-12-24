@@ -1019,10 +1019,15 @@ export function PrecisionDesktopShell({
       queryFn: ({ signal }) => listBotGroups(activeGroupSpaceId, signal),
       enabled: activeNav === "bots",
       staleTime: 10_000,
+      retry: false,
     },
     odkQueryClient,
   );
-  const botGroups: readonly BotGroupSummary[] = botGroupsQuery.data ?? [];
+  const botGroups: readonly BotGroupSummary[] = Array.isArray(
+    botGroupsQuery.data,
+  )
+    ? botGroupsQuery.data
+    : [];
 
   const regularThreads = useMemo(
     () =>

@@ -1,9 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import { I18nProvider } from "@/lib/i18n";
+import * as orchestrationApi from "@/lib/orchestrationApi";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
-import type { BotGroupDetail, BotGroupSummary } from "@/lib/botGroupsApi";
+import {
+  getBotGroup,
+  listBotGroups,
+  type BotGroupDetail,
+  type BotGroupSummary,
+} from "@/lib/botGroupsApi";
 import { PRECISION_NAV_ITEMS, type PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionBotGroupChat } from "./PrecisionBotGroupChat.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
@@ -25,6 +32,36 @@ function makeAgent(id: string, name: string, handle: string): PrecisionAgentMemb
 describe("PrecisionBotGroupChat & PrecisionSidebar Groups section", () => {
   afterEach(() => {
     odkQueryClient.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("listBotGroups safely returns [] for non-array payloads ({}) and 404 responses from older Hubs", async () => {
+    const spy = vi.spyOn(orchestrationApi, "orchRequest");
+    spy.mockResolvedValueOnce({});
+    expect(await listBotGroups()).toEqual([]);
+
+    spy.mockResolvedValueOnce(null);
+    expect(await listBotGroups("sp-1")).toEqual([]);
+
+    spy.mockRejectedValueOnce(new ApiError(404, "Not Found"));
+    expect(await listBotGroups()).toEqual([]);
+  });
+
+  it("getBotGroup defensively normalizes missing members and messages arrays", async () => {
+    const spy = vi.spyOn(orchestrationApi, "orchRequest");
+    spy.mockResolvedValueOnce({
+      id: "grp-minimal",
+      user_id: "u1",
+      space_id: null,
+      name: "Minimal",
+      stopped_through_seq: 0,
+      latest_seq: 0,
+      created_at: 1,
+      updated_at: 1,
+    });
+    const detail = await getBotGroup("grp-minimal");
+    expect(detail.members).toEqual([]);
+    expect(detail.messages).toEqual([]);
   });
 
   it("renders group header, stop circuit-breaker button, handoff badge, and mention chips", () => {

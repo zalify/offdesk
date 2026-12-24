@@ -2203,7 +2203,14 @@ export function PrecisionSidebar({
               </NavRow>
             ) : null}
 
-            {onNewBotGroup || botGroups.length > 0 ? (
+            {(() => {
+              const safeBotGroups: readonly BotGroupSummary[] = Array.isArray(
+                botGroups,
+              )
+                ? botGroups
+                : [];
+              if (!onNewBotGroup && safeBotGroups.length === 0) return null;
+              return (
               <div
                 className="mb-2 flex flex-col gap-0.5 border-b border-border-outline/70 pb-2"
                 data-testid="precision-bot-groups-section"
@@ -2212,8 +2219,8 @@ export function PrecisionSidebar({
                   <span className="inline-flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">
                     <span className="truncate">
                       {isZh
-                        ? `群聊 (${botGroups.length})`
-                        : `Groups (${botGroups.length})`}
+                        ? `群聊 (${safeBotGroups.length})`
+                        : `Groups (${safeBotGroups.length})`}
                     </span>
                   </span>
                   {onNewBotGroup ? (
@@ -2230,7 +2237,7 @@ export function PrecisionSidebar({
                     </IconButton>
                   ) : null}
                 </div>
-                {botGroups.length === 0 ? (
+                {safeBotGroups.length === 0 ? (
                   onNewBotGroup ? (
                     <NavRow
                       role="listitem"
@@ -2250,15 +2257,16 @@ export function PrecisionSidebar({
                     </NavRow>
                   ) : null
                 ) : (
-                  botGroups.map((group) => {
+                  safeBotGroups.map((group) => {
                     const isGroupActive = selectedBotGroupId === group.id;
+                    const members = Array.isArray(group.members) ? group.members : [];
                     const isStopped =
                       group.stopped_through_seq > 0 &&
                       group.stopped_through_seq >= group.latest_seq &&
                       group.latest_seq > 0;
                     const lastPreview = group.last_message
                       ? `${group.last_message.author_name}: ${group.last_message.text}`
-                      : group.members.map((m) => `@${m.bot_handle}`).join(" · ");
+                      : members.map((m) => `@${m.bot_handle}`).join(" · ");
                     return (
                       <NavRow
                         key={group.id}
@@ -2287,7 +2295,7 @@ export function PrecisionSidebar({
                             </Badge>
                           ) : (
                             <span className="shrink-0 font-mono text-[10.5px] text-foreground-muted">
-                              {group.members.length}
+                              {members.length}
                             </span>
                           )
                         }
@@ -2307,7 +2315,8 @@ export function PrecisionSidebar({
                   })
                 )}
               </div>
-            ) : null}
+              );
+            })()}
 
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
               <span className="inline-flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">

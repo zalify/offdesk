@@ -1,5 +1,6 @@
 // Client for Shared Bot Group Chat Rooms (hub routes in crates/hub/src/routes/bot_groups.rs).
 
+import { ApiError } from "./api";
 import { orchRequest } from "./orchestrationApi";
 
 export interface BotGroupMember {
@@ -78,19 +79,37 @@ export interface StopBotGroupResult {
   canceled_deliveries: number;
 }
 
-export function listBotGroups(
+export async function listBotGroups(
   spaceId?: string | null,
   signal?: AbortSignal,
 ): Promise<BotGroupSummary[]> {
   const query = spaceId?.trim()
     ? `?space_id=${encodeURIComponent(spaceId.trim())}`
     : "";
-  return orchRequest<BotGroupSummary[]>(
-    "GET",
-    `/api/bot-groups${query}`,
-    undefined,
-    signal,
-  );
+  try {
+    const data = await orchRequest<unknown>(
+      "GET",
+      `/api/bot-groups${query}`,
+      undefined,
+      signal,
+    );
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter(
+        (item): item is BotGroupSummary =>
+          Boolean(item && typeof item === "object" && "id" in item),
+      )
+      .map((item) => ({
+        ...item,
+        members: Array.isArray(item.members) ? item.members : [],
+        last_message: item.last_message ?? null,
+      }));
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return [];
+    }
+    throw err;
+  }
 }
 
 export function createBotGroup(
@@ -106,16 +125,31 @@ export function createBotGroup(
   return orchRequest<BotGroupSummary>("POST", "/api/bot-groups", body);
 }
 
-export function getBotGroup(
+export async function getBotGroup(
   groupId: string,
   signal?: AbortSignal,
 ): Promise<BotGroupDetail> {
-  return orchRequest<BotGroupDetail>(
+  const raw = await orchRequest<Partial<BotGroupDetail>>(
     "GET",
     `/api/bot-groups/${encodeURIComponent(groupId)}`,
     undefined,
     signal,
   );
+  if (!raw || typeof raw !== "object" || !raw.id) {
+    throw new Error("Invalid bot group payload");
+  }
+  return {
+    ...(raw as BotGroupDetail),
+    members: Array.isArray(raw.members) ? raw.members : [],
+    messages: Array.isArray(raw.messages)
+      ? raw.messages.map((m) => ({
+          ...m,
+          mentioned_bot_ids: Array.isArray(m.mentioned_bot_ids)
+            ? m.mentioned_bot_ids
+            : [],
+        }))
+      : [],
+  };
 }
 
 export function updateBotGroup(
