@@ -98,7 +98,11 @@ import {
   type BrowserOverlayMode,
 } from "@/lib/agentBrowserOverlay";
 import { upsertAgentBrowser } from "@/lib/bootstrapState";
-import { AgentBrowserOverlay } from "./AgentBrowserOverlay.web";
+const AgentBrowserOverlay = React.lazy(() =>
+  import("./AgentBrowserOverlay.web").then((m) => ({
+    default: m.AgentBrowserOverlay,
+  })),
+);
 import { useFormFactor } from "@/lib/useIsPhone";
 import {
   cleanConversationTitle,
@@ -236,11 +240,7 @@ import {
   resolveThreadDotVariant,
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
-import { PrecisionAdoptAgentDialog } from "./PrecisionAdoptAgentDialog.web";
-import { PrecisionHandoffAgentDialog } from "./PrecisionHandoffAgentDialog.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
-import { PrecisionTerminalSlot } from "./PrecisionTerminalSlot.web";
-import { PrecisionSpaceMembersDialog } from "./PrecisionSpaceMembersDialog.web";
 import { takePendingJoinedSpaceId } from "@/lib/chatSenderAttribution";
 import {
   isLocalHubUrl,
@@ -248,10 +248,39 @@ import {
 } from "./PrecisionConnectionDialog.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
-import { PrecisionNewChatDialog } from "./PrecisionNewChatDialog.web";
-import { PrecisionNewTaskDialog } from "./PrecisionNewTaskDialog.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
+
+const PrecisionAdoptAgentDialog = React.lazy(() =>
+  import("./PrecisionAdoptAgentDialog.web").then((m) => ({
+    default: m.PrecisionAdoptAgentDialog,
+  })),
+);
+const PrecisionHandoffAgentDialog = React.lazy(() =>
+  import("./PrecisionHandoffAgentDialog.web").then((m) => ({
+    default: m.PrecisionHandoffAgentDialog,
+  })),
+);
+const PrecisionTerminalSlot = React.lazy(() =>
+  import("./PrecisionTerminalSlot.web").then((m) => ({
+    default: m.PrecisionTerminalSlot,
+  })),
+);
+const PrecisionSpaceMembersDialog = React.lazy(() =>
+  import("./PrecisionSpaceMembersDialog.web").then((m) => ({
+    default: m.PrecisionSpaceMembersDialog,
+  })),
+);
+const PrecisionNewChatDialog = React.lazy(() =>
+  import("./PrecisionNewChatDialog.web").then((m) => ({
+    default: m.PrecisionNewChatDialog,
+  })),
+);
+const PrecisionNewTaskDialog = React.lazy(() =>
+  import("./PrecisionNewTaskDialog.web").then((m) => ({
+    default: m.PrecisionNewTaskDialog,
+  })),
+);
 import { useAuth } from "@/lib/auth";
 import { defaultPreferredName } from "@/lib/preferredName";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -3031,16 +3060,24 @@ export function PrecisionLiveBridge({
 
       const { machineId, terminalId, cols, rows, cwd } = slot;
       return (
-        <PrecisionTerminalSlot
-          machineId={machineId}
-          terminalId={terminalId}
-          wsUrl={terminalWsUrl(machineId, terminalId, getDeviceId())}
-          cols={cols}
-          rows={rows}
-          cwd={cwd}
-          isZh={isZh}
-          autoFocus={autoFocus}
-        />
+        <React.Suspense
+          fallback={
+            <div className="flex h-full min-h-0 w-full items-center justify-center bg-surface p-6 font-mono text-xs text-foreground-muted">
+              {isZh ? "正在加载终端…" : "Loading terminal…"}
+            </div>
+          }
+        >
+          <PrecisionTerminalSlot
+            machineId={machineId}
+            terminalId={terminalId}
+            wsUrl={terminalWsUrl(machineId, terminalId, getDeviceId())}
+            cols={cols}
+            rows={rows}
+            cwd={cwd}
+            isZh={isZh}
+            autoFocus={autoFocus}
+          />
+        </React.Suspense>
       );
     },
     [hubSnapshot?.terminals, isZh, primaryMachine?.id],
@@ -3898,81 +3935,99 @@ export function PrecisionLiveBridge({
         machines={resolvedMachines}
       />
 
-      <PrecisionSpaceMembersDialog
-        open={spaceMembersTarget !== null}
-        onOpenChange={(next) => {
-          if (!next) setSpaceMembersTarget(null);
-        }}
-        spaceId={spaceMembersTarget?.id ?? null}
-        spaceName={spaceMembersTarget?.name ?? ""}
-        currentUserId={hubUser?.id ?? null}
-        isZh={isZh}
-        onMembersChanged={() => {
-          void syncFromRealHub();
-        }}
-      />
+      {spaceMembersTarget !== null ? (
+        <React.Suspense fallback={null}>
+          <PrecisionSpaceMembersDialog
+            open
+            onOpenChange={(next) => {
+              if (!next) setSpaceMembersTarget(null);
+            }}
+            spaceId={spaceMembersTarget.id}
+            spaceName={spaceMembersTarget.name}
+            currentUserId={hubUser?.id ?? null}
+            isZh={isZh}
+            onMembersChanged={() => {
+              void syncFromRealHub();
+            }}
+          />
+        </React.Suspense>
+      ) : null}
 
-      <PrecisionNewChatDialog
-        open={newChatOpen}
-        onOpenChange={setNewChatOpen}
-        defaultPinAsAgent={newChatDefaultAgent}
-        machines={resolvedMachines.map((m) => ({
-          id: m.id,
-          name: m.name,
-          online: m.online,
-        }))}
-        recentCwds={recentCwds}
-        defaultMachineId={primaryMachine?.id ?? null}
-        defaultCwd={newChatDefaultCwd ?? recentCwds[0] ?? "~"}
-        onLaunch={launchNewChat}
-      />
+      {newChatOpen ? (
+        <React.Suspense fallback={null}>
+          <PrecisionNewChatDialog
+            open
+            onOpenChange={setNewChatOpen}
+            defaultPinAsAgent={newChatDefaultAgent}
+            machines={resolvedMachines.map((m) => ({
+              id: m.id,
+              name: m.name,
+              online: m.online,
+            }))}
+            recentCwds={recentCwds}
+            defaultMachineId={primaryMachine?.id ?? null}
+            defaultCwd={newChatDefaultCwd ?? recentCwds[0] ?? "~"}
+            onLaunch={launchNewChat}
+          />
+        </React.Suspense>
+      ) : null}
 
-      <PrecisionNewTaskDialog
-        open={newTaskOpen}
-        onOpenChange={setNewTaskOpen}
-        lists={cloudLists}
-        defaultListKey={
-          activeUnifiedSpace?.cloudListKey ??
-          cloudLists.find((l) => l.kind === "personal" && l.id !== "local-odk")
-            ?.key ??
-          null
-        }
-        onCreate={(payload) =>
-          handleCreateLocalTask(payload, {
-            label: isZh ? "重新打开" : "Reopen",
-            run: () => setNewTaskOpen(true),
-          })
-        }
-      />
+      {newTaskOpen ? (
+        <React.Suspense fallback={null}>
+          <PrecisionNewTaskDialog
+            open
+            onOpenChange={setNewTaskOpen}
+            lists={cloudLists}
+            defaultListKey={
+              activeUnifiedSpace?.cloudListKey ??
+              cloudLists.find((l) => l.kind === "personal" && l.id !== "local-odk")
+                ?.key ??
+              null
+            }
+            onCreate={(payload) =>
+              handleCreateLocalTask(payload, {
+                label: isZh ? "重新打开" : "Reopen",
+                run: () => setNewTaskOpen(true),
+              })
+            }
+          />
+        </React.Suspense>
+      ) : null}
 
-      <PrecisionAdoptAgentDialog
-        state={adoptDialog}
-        spaces={hubSpaces}
-        onChangeState={setAdoptDialog}
-        onSubmit={submitAdoptThread}
-      />
+      {adoptDialog ? (
+        <React.Suspense fallback={null}>
+          <PrecisionAdoptAgentDialog
+            state={adoptDialog}
+            spaces={hubSpaces}
+            onChangeState={setAdoptDialog}
+            onSubmit={submitAdoptThread}
+          />
+        </React.Suspense>
+      ) : null}
 
-      <PrecisionHandoffAgentDialog
-        thread={handoffTargetThread}
-        agents={agentMembers}
-        currentAgentId={
-          handoffTargetThread
-            ? (agentMembers.find(
+      {handoffTargetThread ? (
+        <React.Suspense fallback={null}>
+          <PrecisionHandoffAgentDialog
+            thread={handoffTargetThread}
+            agents={agentMembers}
+            currentAgentId={
+              agentMembers.find(
                 (a) =>
                   a.terminalId === handoffTargetThread.id ||
                   Boolean(a.sessionIds?.includes(handoffTargetThread.id)),
-              )?.id ?? null)
-            : null
-        }
-        onClose={() => setHandoffTargetThread(null)}
-        onConfirm={async (thread, agent, { injectContext }) => {
-          await handoffThreadToAgent(thread, agent, {
-            injectContext,
-            onSendPrompt: (target, prompt) => handleSendMessage(target, prompt),
-          });
-        }}
-        onPromoteNewAgent={openAdoptThread}
-      />
+              )?.id ?? null
+            }
+            onClose={() => setHandoffTargetThread(null)}
+            onConfirm={async (thread, agent, { injectContext }) => {
+              await handoffThreadToAgent(thread, agent, {
+                injectContext,
+                onSendPrompt: (target, prompt) => handleSendMessage(target, prompt),
+              });
+            }}
+            onPromoteNewAgent={openAdoptThread}
+          />
+        </React.Suspense>
+      ) : null}
 
       <PreferredNameFirstRunDialog
         isZh={isZh}
@@ -4014,27 +4069,29 @@ export function PrecisionLiveBridge({
       ) : null}
 
       {activeBrowserOverlayMachineId ? (
-        <AgentBrowserOverlay
-          mode={browserOverlayMode}
-          machineId={activeBrowserOverlayMachineId}
-          machineName={activeBrowserOverlayMachineName}
-          browsers={activeOverlayBrowsers}
-          selectedId={
-            selectedBrowserByMachine[activeBrowserOverlayMachineId] ?? null
-          }
-          deviceId={browserOverlayDeviceId}
-          terminals={hubSnapshot?.terminals ?? []}
-          activeTerminalId={effectiveActiveThread?.id ?? null}
-          onSelect={(browserId) =>
-            setSelectedBrowserByMachine((prev) => ({
-              ...prev,
-              [activeBrowserOverlayMachineId]: browserId,
-            }))
-          }
-          onClose={() => setBrowserOverlayMode("closed")}
-          onMinimize={() => setBrowserOverlayMode("mini")}
-          onExpand={() => setBrowserOverlayMode("expanded")}
-        />
+        <React.Suspense fallback={null}>
+          <AgentBrowserOverlay
+            mode={browserOverlayMode}
+            machineId={activeBrowserOverlayMachineId}
+            machineName={activeBrowserOverlayMachineName}
+            browsers={activeOverlayBrowsers}
+            selectedId={
+              selectedBrowserByMachine[activeBrowserOverlayMachineId] ?? null
+            }
+            deviceId={browserOverlayDeviceId}
+            terminals={hubSnapshot?.terminals ?? []}
+            activeTerminalId={effectiveActiveThread?.id ?? null}
+            onSelect={(browserId) =>
+              setSelectedBrowserByMachine((prev) => ({
+                ...prev,
+                [activeBrowserOverlayMachineId]: browserId,
+              }))
+            }
+            onClose={() => setBrowserOverlayMode("closed")}
+            onMinimize={() => setBrowserOverlayMode("mini")}
+            onExpand={() => setBrowserOverlayMode("expanded")}
+          />
+        </React.Suspense>
       ) : null}
     </>
   );

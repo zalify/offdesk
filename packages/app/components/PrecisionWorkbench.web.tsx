@@ -1,5 +1,5 @@
 import { useHubPref } from "@/lib/useHubPref";
-import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import { listWorkItems, type WorkItem } from "@/lib/terminalBotsApi";
@@ -24,52 +24,30 @@ import type { LocalTaskRefStore } from "@/lib/localTaskRefs";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import type { ThreadForkMap } from "@/lib/threadForks";
 import { useTheme } from "@/lib/theme";
-import {
-  PrecisionDesktopShell,
-  type PrecisionAgentMember,
-  type PrecisionDesktopShellProps,
-  type PrecisionRelayStatus,
+import type {
+  PrecisionAgentMember,
+  PrecisionDesktopShellProps,
+  PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
-import { PrecisionAgentDossierPanel } from "./PrecisionAgentDossierPanel.web";
+import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
 import {
-  PrecisionAgentEditDialog,
-  type BotRuntimeEngine,
-} from "./PrecisionAgentDialogs.web";
-import { PrecisionAgentWorkspace } from "./PrecisionAgentWorkspace.web";
-import {
-  PrecisionDocsCanvasWorkspace,
   readInitialArtifactsWorkspaceMode,
   type ArtifactsWorkspaceMode,
-} from "./PrecisionDocsCanvasWorkspace.web";
+} from "@/lib/artifactsWorkspaceMode";
 import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
-import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
-import { PrecisionPairMobileCard } from "./PrecisionPairMobileCard.web";
-import { PrecisionWorkItemDetail } from "./PrecisionWorkItemDetail.web";
-import { LiveCanvasStage } from "./LiveCanvasStage.web";
-import { TaskDocStage, type TaskDocData } from "./TaskDocStage.web";
-import {
-  CloudMultiListView,
-  countTasksByList,
-  mergeLocalTasksWithCloudTasks,
-  NoHubDegradedView,
-} from "./CloudMultiListView.web";
+import type { TaskDocData } from "./TaskDocStage.web";
+import { countTasksByList } from "@/lib/taskListCounts";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
-import {
-  PrecisionFilesView,
-  type FilesMachineOption,
-  type PinnedFolderItem,
-  type PrecisionFileNode,
+import type {
+  FilesMachineOption,
+  PinnedFolderItem,
+  PrecisionFileNode,
 } from "./PrecisionFilesView.web";
-import { PrecisionComputerView } from "./PrecisionComputerView.web";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
-import { PrecisionAppearancePanel } from "./PrecisionAppearancePanel.web";
-import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
-import { PrecisionCloudConnectPanel } from "./PrecisionCloudConnectPanel.web";
-import { PrecisionRemoteFilePreview } from "./PrecisionRemoteFilePreview.web";
 import { ArrowUpCircle, Check, Copy, LogOut, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { mintLoginCode } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -77,9 +55,7 @@ import { setDesktopRole } from "@/lib/desktopHub";
 import { isTauri, isTauriMobile } from "@/lib/platform";
 import { forgetSecureConnection } from "@/lib/secureTransport";
 import { getServerUrl } from "@/lib/serverUrl";
-import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { managedUpdateLine } from "@/lib/managedUpdate";
-import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
 import {
   Badge,
   Button,
@@ -95,11 +71,134 @@ import {
   StatusDot,
 } from "@/components/odk-ui";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
-import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useTaskListSelection } from "@/lib/useTaskListSelection";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
+
+// Code-split heavy shells, secondary workspaces, and modals so initial Chat boot
+// only downloads the active form-factor shell + Chat core.
+const PrecisionDesktopShell = React.lazy(() =>
+  import("./PrecisionDesktopShell.web").then((m) => ({
+    default: m.PrecisionDesktopShell,
+  })),
+);
+const PrecisionMobileShell = React.lazy(() =>
+  import("./PrecisionMobileShell.web").then((m) => ({
+    default: m.PrecisionMobileShell,
+  })),
+);
+const PrecisionAgentDossierPanel = React.lazy(() =>
+  import("./PrecisionAgentDossierPanel.web").then((m) => ({
+    default: m.PrecisionAgentDossierPanel,
+  })),
+);
+const PrecisionAgentEditDialog = React.lazy(() =>
+  import("./PrecisionAgentDialogs.web").then((m) => ({
+    default: m.PrecisionAgentEditDialog,
+  })),
+);
+const PrecisionAgentWorkspace = React.lazy(() =>
+  import("./PrecisionAgentWorkspace.web").then((m) => ({
+    default: m.PrecisionAgentWorkspace,
+  })),
+);
+const PrecisionDocsCanvasWorkspace = React.lazy(() =>
+  import("./PrecisionDocsCanvasWorkspace.web").then((m) => ({
+    default: m.PrecisionDocsCanvasWorkspace,
+  })),
+);
+const PrecisionPairMobileCard = React.lazy(() =>
+  import("./PrecisionPairMobileCard.web").then((m) => ({
+    default: m.PrecisionPairMobileCard,
+  })),
+);
+const PrecisionWorkItemDetail = React.lazy(() =>
+  import("./PrecisionWorkItemDetail.web").then((m) => ({
+    default: m.PrecisionWorkItemDetail,
+  })),
+);
+const LiveCanvasStage = React.lazy(() =>
+  import("./LiveCanvasStage.web").then((m) => ({
+    default: m.LiveCanvasStage,
+  })),
+);
+const TaskDocStage = React.lazy(() =>
+  import("./TaskDocStage.web").then((m) => ({
+    default: m.TaskDocStage,
+  })),
+);
+const CloudMultiListView = React.lazy(() =>
+  import("./CloudMultiListView.web").then((m) => ({
+    default: m.CloudMultiListView,
+  })),
+);
+const NoHubDegradedView = React.lazy(() =>
+  import("./CloudMultiListView.web").then((m) => ({
+    default: m.NoHubDegradedView,
+  })),
+);
+const PrecisionFilesView = React.lazy(() =>
+  import("./PrecisionFilesView.web").then((m) => ({
+    default: m.PrecisionFilesView,
+  })),
+);
+const PrecisionComputerView = React.lazy(() =>
+  import("./PrecisionComputerView.web").then((m) => ({
+    default: m.PrecisionComputerView,
+  })),
+);
+const PrecisionAppearancePanel = React.lazy(() =>
+  import("./PrecisionAppearancePanel.web").then((m) => ({
+    default: m.PrecisionAppearancePanel,
+  })),
+);
+const PrecisionSettingsView = React.lazy(() =>
+  import("./PrecisionSettingsView.web").then((m) => ({
+    default: m.PrecisionSettingsView,
+  })),
+);
+const PrecisionCloudConnectPanel = React.lazy(() =>
+  import("./PrecisionCloudConnectPanel.web").then((m) => ({
+    default: m.PrecisionCloudConnectPanel,
+  })),
+);
+const PrecisionRemoteFilePreview = React.lazy(() =>
+  import("./PrecisionRemoteFilePreview.web").then((m) => ({
+    default: m.PrecisionRemoteFilePreview,
+  })),
+);
+const PrecisionDesktopUpdateCard = React.lazy(() =>
+  import("./PrecisionDesktopUpdateCard.web").then((m) => ({
+    default: m.PrecisionDesktopUpdateCard,
+  })),
+);
+const PrecisionUiUpdateCard = React.lazy(() =>
+  import("./PrecisionUiUpdateCard.web").then((m) => ({
+    default: m.PrecisionUiUpdateCard,
+  })),
+);
+const PrecisionFeedbackDialog = React.lazy(() =>
+  import("./PrecisionFeedback.web").then((m) => ({
+    default: m.PrecisionFeedbackDialog,
+  })),
+);
+
+const LAZY_PANE_FALLBACK = (
+  <div className="flex h-full min-h-[160px] w-full flex-1 items-center justify-center bg-surface">
+    <Spinner size="md" />
+  </div>
+);
+
+function withLazyPane(node: ReactNode): ReactNode {
+  return <Suspense fallback={LAZY_PANE_FALLBACK}>{node}</Suspense>;
+}
+
+function wrapLazySlot<Args extends unknown[]>(
+  fn: (...args: Args) => ReactNode,
+): (...args: Args) => ReactNode {
+  return (...args: Args) => withLazyPane(fn(...args));
+}
 
 export interface PrecisionWorkbenchProps {
   /** The live browser button, for the phone's dock or the foldable's side rail. */
@@ -702,7 +801,7 @@ export function PrecisionWorkbench({
 
   const sharedSlots = {
     renderChat,
-    renderAgentDossier: ({
+    renderAgentDossier: wrapLazySlot(({
       agent,
       activeThread,
     }: {
@@ -715,8 +814,8 @@ export function PrecisionWorkbench({
         activeThreadTitle={activeThread?.title ?? null}
         onEditProfile={() => setEditingDossierAgent(agent)}
       />
-    ),
-    renderAgentWorkspace: ({
+    )),
+    renderAgentWorkspace: wrapLazySlot(({
       agent,
       initialTab,
       layout,
@@ -785,8 +884,8 @@ export function PrecisionWorkbench({
         onSwitchAgentRuntime={onSwitchAgentRuntime}
         onArchiveAgent={onArchiveAgent}
       />
-    ),
-    renderCanvas: ({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (
+    )),
+    renderCanvas: wrapLazySlot(({ activeThread }: { activeThread: LocalAgentTaskRecord | null }) => (
       <LiveCanvasStage
         taskRef={activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"}
         version=""
@@ -794,8 +893,8 @@ export function PrecisionWorkbench({
         syncState="idle"
         onSendInstruction={onSendCanvasInstruction}
       />
-    ),
-    renderTaskDoc: ({
+    )),
+    renderTaskDoc: wrapLazySlot(({
       mode,
       activeThread,
       surface,
@@ -914,8 +1013,8 @@ export function PrecisionWorkbench({
         </div>
       ) : (
         <TaskDocStage task={taskDocData} />
-      ),
-    renderFiles: (opts: {
+      )),
+    renderFiles: wrapLazySlot((opts: {
       activeThread: LocalAgentTaskRecord | null;
       surface: "stage" | "nav";
       /** Set by the nav page: render the 电脑 page (files is one of its sections). */
@@ -1002,7 +1101,7 @@ export function PrecisionWorkbench({
         )
       ) : (
         <NoHubDegradedView />
-      ),
+      )),
     renderTerminal:
       renderTerminal ??
       (() =>
@@ -1011,9 +1110,9 @@ export function PrecisionWorkbench({
             Terminal view
           </div>
         ) : (
-          <NoHubDegradedView />
+          withLazyPane(<NoHubDegradedView />)
         )),
-    renderMultiList: ({
+    renderMultiList: wrapLazySlot(({
       onOpenThread,
     }: {
       activeThread: LocalAgentTaskRecord | null;
@@ -1056,7 +1155,7 @@ export function PrecisionWorkbench({
           />
         </div>
       </div>
-    ),
+    )),
     renderTasksSidebar: () => (
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-0.5">
@@ -1169,7 +1268,7 @@ export function PrecisionWorkbench({
         ) : null}
       </div>
     ),
-    renderSettings: () => (
+    renderSettings: wrapLazySlot(() => (
       <PrecisionSettingsView
         isZh={isZh}
         preferredName={
@@ -1552,35 +1651,40 @@ export function PrecisionWorkbench({
           </>
         }
       />
-    ),
+    )),
   };
 
-  const dossierEditDialog = (
-    <PrecisionAgentEditDialog
-      open={Boolean(editingDossierAgent)}
-      onOpenChange={(open) => {
-        if (!open) setEditingDossierAgent(null);
-      }}
-      agent={editingDossierAgent}
-      agents={agents}
-      spaces={unifiedSpaces}
-      onSaveProfile={onAgentUpdated}
-      onMoveAgentToSpace={onMoveAgentToSpace}
-      onSwitchRuntime={onSwitchAgentRuntime}
-    />
-  );
+  const dossierEditDialog = editingDossierAgent ? (
+    <Suspense fallback={null}>
+      <PrecisionAgentEditDialog
+        open={Boolean(editingDossierAgent)}
+        onOpenChange={(open) => {
+          if (!open) setEditingDossierAgent(null);
+        }}
+        agent={editingDossierAgent}
+        agents={agents}
+        spaces={unifiedSpaces}
+        onSaveProfile={onAgentUpdated}
+        onMoveAgentToSpace={onMoveAgentToSpace}
+        onSwitchRuntime={onSwitchAgentRuntime}
+      />
+    </Suspense>
+  ) : null;
 
+  const feedbackOpen = useOdkUiStore((s) => Boolean(s.feedback));
   // 问题反馈 (OFF-176): one dialog, opened from the sidebar, ⌘K or an error notice
-  const feedbackDialog = (
-    <PrecisionFeedbackDialog
-      isZh={isZh}
-      connection={hubConnected ? resolvedRelay.mode : "offline"}
-    />
-  );
+  const feedbackDialog = feedbackOpen ? (
+    <Suspense fallback={null}>
+      <PrecisionFeedbackDialog
+        isZh={isZh}
+        connection={hubConnected ? resolvedRelay.mode : "offline"}
+      />
+    </Suspense>
+  ) : null;
 
   if (formFactor === "phone" || formFactor === "foldable") {
     return (
-      <>
+      <Suspense fallback={LAZY_PANE_FALLBACK}>
         <PrecisionMobileShell
           dockAccessory={phoneDockAccessory}
           viewportWidth={width}
@@ -1631,12 +1735,12 @@ export function PrecisionWorkbench({
         />
         {dossierEditDialog}
         {feedbackDialog}
-      </>
+      </Suspense>
     );
   }
 
   return (
-    <>
+    <Suspense fallback={LAZY_PANE_FALLBACK}>
       <PrecisionDesktopShell
         taskRefStore={taskRefStore}
         threads={threads}
@@ -1704,7 +1808,7 @@ export function PrecisionWorkbench({
       />
       {dossierEditDialog}
       {feedbackDialog}
-    </>
+    </Suspense>
   );
 }
 

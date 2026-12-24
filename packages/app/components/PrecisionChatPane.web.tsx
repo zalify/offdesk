@@ -15,6 +15,7 @@ import {
   Image as ImageIcon,
   Layers,
   Maximize2,
+  Loader2,
   Minimize2,
   Paperclip,
   Send,
@@ -55,7 +56,27 @@ import {
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import { showNotice } from "@/lib/workspaceToast";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
-import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
+import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
+const TaskAttachmentPreviewDialog = React.lazy(() =>
+  import("./TaskAttachmentPreviewDialog.web").then((m) => ({
+    default: m.TaskAttachmentPreviewDialog,
+  })),
+);
+const OpenArtifactStage = React.lazy(() =>
+  import("./OpenArtifactStage.web").then((m) => ({
+    default: m.OpenArtifactStage,
+  })),
+);
+const DraftArtifactStage = React.lazy(() =>
+  import("./DraftArtifactStage.web").then((m) => ({
+    default: m.DraftArtifactStage,
+  })),
+);
+const DatabaseView = React.lazy(() =>
+  import("./draftdb/DatabaseView.web").then((m) => ({
+    default: m.DatabaseView,
+  })),
+);
 import { useI18n } from "@/lib/i18n";
 import { ChatFileMediaStrip } from "./ChatFileMediaStrip.web";
 import {
@@ -69,9 +90,7 @@ import {
   renderSafeMarkdownHtml,
   type KnownDraftRef,
 } from "@/lib/precisionChatMarkdown";
-import { OpenArtifactStage, OpenArtifactTypeIcon } from "./OpenArtifactStage.web";
-import { DraftArtifactStage } from "./DraftArtifactStage.web";
-import { DatabaseView } from "./draftdb/DatabaseView.web";
+
 import { hasStageableArtifact } from "@/lib/artifactStage";
 import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
 import { useOdkUiStore } from "@/lib/odkUiStore";
@@ -2501,35 +2520,43 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          <OpenArtifactStage
-            artifactId={activeOpenArtifactId}
-            isZh={isZh}
-            leadingSlot={artifactSwitcherSlot}
-            expanded={openArtifactExpanded}
-            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-            onClose={() => {
-              setActiveOpenArtifactId(null);
-              setOpenArtifactExpanded(false);
-            }}
-            onArtifactUpdated={(updated) => {
-              queryClient.setQueryData<OpenArtifactInfo[]>(
-                ["odk", "open-artifacts"],
-                (prev) =>
-                  (prev ?? []).map((a) => (a.id === updated.id ? updated : a)),
-              );
-            }}
-            onArtifactDeleted={(id) => {
-              queryClient.setQueryData<OpenArtifactInfo[]>(
-                ["odk", "open-artifacts"],
-                (prev) => (prev ?? []).filter((a) => a.id !== id),
-              );
-              setActiveOpenArtifactId(null);
-              setOpenArtifactExpanded(false);
-            }}
-            onSendToAgent={(text) => {
-              void handleComposerSend(text);
-            }}
-          />
+          <React.Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
+                <Loader2 size={18} className="animate-spin" />
+              </div>
+            }
+          >
+            <OpenArtifactStage
+              artifactId={activeOpenArtifactId}
+              isZh={isZh}
+              leadingSlot={artifactSwitcherSlot}
+              expanded={openArtifactExpanded}
+              onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+              onClose={() => {
+                setActiveOpenArtifactId(null);
+                setOpenArtifactExpanded(false);
+              }}
+              onArtifactUpdated={(updated) => {
+                queryClient.setQueryData<OpenArtifactInfo[]>(
+                  ["odk", "open-artifacts"],
+                  (prev) =>
+                    (prev ?? []).map((a) => (a.id === updated.id ? updated : a)),
+                );
+              }}
+              onArtifactDeleted={(id) => {
+                queryClient.setQueryData<OpenArtifactInfo[]>(
+                  ["odk", "open-artifacts"],
+                  (prev) => (prev ?? []).filter((a) => a.id !== id),
+                );
+                setActiveOpenArtifactId(null);
+                setOpenArtifactExpanded(false);
+              }}
+              onSendToAgent={(text) => {
+                void handleComposerSend(text);
+              }}
+            />
+          </React.Suspense>
         </div>
       ) : activeDraftStage ? (
         <div
@@ -2541,30 +2568,38 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          <DraftArtifactStage
-            draft={activeDraftStage}
-            isZh={isZh}
-            expanded={openArtifactExpanded}
-            compact={previewCoversChat}
-            activeMachineId={machineId}
-            initialView={draftInitialView}
-            leadingSlot={artifactSwitcherSlot}
-            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-            onClose={() => {
-              setActiveDraftStageId(null);
-              setOpenArtifactExpanded(false);
-            }}
-            onOpenInArtifacts={onOpenDraft}
-            onDraftUpdated={onDraftUpdated}
-            onDraftDeleted={(id) => {
-              onDraftDeleted?.(id);
-              setActiveDraftStageId(null);
-              setOpenArtifactExpanded(false);
-            }}
-            onSendToAgent={(text) => {
-              void handleComposerSend(text);
-            }}
-          />
+          <React.Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
+                <Loader2 size={18} className="animate-spin" />
+              </div>
+            }
+          >
+            <DraftArtifactStage
+              draft={activeDraftStage}
+              isZh={isZh}
+              expanded={openArtifactExpanded}
+              compact={previewCoversChat}
+              activeMachineId={machineId}
+              initialView={draftInitialView}
+              leadingSlot={artifactSwitcherSlot}
+              onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+              onClose={() => {
+                setActiveDraftStageId(null);
+                setOpenArtifactExpanded(false);
+              }}
+              onOpenInArtifacts={onOpenDraft}
+              onDraftUpdated={onDraftUpdated}
+              onDraftDeleted={(id) => {
+                onDraftDeleted?.(id);
+                setActiveDraftStageId(null);
+                setOpenArtifactExpanded(false);
+              }}
+              onSendToAgent={(text) => {
+                void handleComposerSend(text);
+              }}
+            />
+          </React.Suspense>
         </div>
       ) : activeDatabaseStageId ? (
         <div
@@ -2616,18 +2651,26 @@ export function PrecisionChatPane({
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-            <DatabaseView
-              key={activeDatabaseStageId}
-              dbId={activeDatabaseStageId}
-              compact={previewCoversChat}
-              onBack={() => {
-                setActiveDatabaseStageId(null);
-                setOpenArtifactExpanded(false);
-              }}
-              onChanged={() => {
-                void queryClient.invalidateQueries({ queryKey: ["odk", "draft-databases"] });
-              }}
-            />
+            <React.Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
+                  <Loader2 size={18} className="animate-spin" />
+                </div>
+              }
+            >
+              <DatabaseView
+                key={activeDatabaseStageId}
+                dbId={activeDatabaseStageId}
+                compact={previewCoversChat}
+                onBack={() => {
+                  setActiveDatabaseStageId(null);
+                  setOpenArtifactExpanded(false);
+                }}
+                onChanged={() => {
+                  void queryClient.invalidateQueries({ queryKey: ["odk", "draft-databases"] });
+                }}
+              />
+            </React.Suspense>
           </div>
         </div>
       ) : null}
@@ -2650,17 +2693,19 @@ export function PrecisionChatPane({
         />
       ) : null}
       {sentPreview ? (
-        <TaskAttachmentPreviewDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setSentPreview(null);
-          }}
-          attachments={sentAttachmentPreviewItems(sentPreview.paths)}
-          activeIndex={sentPreview.index}
-          onSelectIndex={(index) => setSentPreview((prev) => (prev ? { ...prev, index } : prev))}
-          resolveBlobUrl={resolveSentAttachment}
-          isZh={isZh}
-        />
+        <React.Suspense fallback={null}>
+          <TaskAttachmentPreviewDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setSentPreview(null);
+            }}
+            attachments={sentAttachmentPreviewItems(sentPreview.paths)}
+            activeIndex={sentPreview.index}
+            onSelectIndex={(index) => setSentPreview((prev) => (prev ? { ...prev, index } : prev))}
+            resolveBlobUrl={resolveSentAttachment}
+            isZh={isZh}
+          />
+        </React.Suspense>
       ) : null}
     </div>
     </>
