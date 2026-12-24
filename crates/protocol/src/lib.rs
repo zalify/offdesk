@@ -1375,6 +1375,10 @@ pub struct AgentConversation {
     /// large backlog) and `messages` is a fresh live tail that should replace prior items.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,
+    /// Whether there may be messages before the first of these; `before` reads them. None:
+    /// a read with `after`, or a node that can't read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_earlier: Option<bool>,
 }
 
 /// A message for a running agent (`POST /api/agent-runs/{id}/message`): typed into its
@@ -3342,6 +3346,10 @@ pub enum HubToMachine {
         /// Only messages after this id; None: the last `limit`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
+        /// Only messages before this id, the last `limit` of them (`after` is then ignored).
+        /// Older nodes ignore it; only one that answers with `has_earlier` knows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
         limit: u32,
     },
     /// Subscribe to live incremental transcript updates for a terminal.
@@ -3382,6 +3390,10 @@ pub enum HubToMachine {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
+        /// Only messages before this id, the last `limit` of them (`after` is then ignored).
+        /// Older nodes ignore it; only one that answers with `has_earlier` knows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
         limit: u32,
     },
     /// Recall one of the person's messages in a terminal's conversation (nodes with
@@ -3648,6 +3660,9 @@ pub enum MachineToHub {
         usage: Option<SessionUsageSummary>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reset: bool,
+        /// See `AgentConversation::has_earlier`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        has_earlier: Option<bool>,
     },
     #[serde(rename = "agent_transcript_error")]
     AgentTranscriptError { request_id: String, error: String },

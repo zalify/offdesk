@@ -662,7 +662,7 @@ impl MachineManager {
         let (Some(terminal_id), None) = (run.terminal_id.clone(), run.ended_at) else {
             return Ok(offdesk_protocol::AgentConversation::default());
         };
-        self.terminal_transcript(user_id, &run.machine_id, &terminal_id, after, limit)
+        self.terminal_transcript(user_id, &run.machine_id, &terminal_id, after, None, limit)
             .await
     }
 
@@ -675,6 +675,7 @@ impl MachineManager {
         machine_id: &str,
         terminal_id: &str,
         after: Option<String>,
+        before: Option<String>,
         limit: u32,
     ) -> Result<offdesk_protocol::AgentConversation, AnswerError> {
         if !self.user_can_access_machine(user_id, machine_id).await {
@@ -806,6 +807,7 @@ impl MachineManager {
                                 agent,
                                 &session_id,
                                 after,
+                                before,
                                 limit,
                             )
                             .await;
@@ -837,6 +839,7 @@ impl MachineManager {
             request_id: request_id.clone(),
             terminal_id: terminal_id.to_string(),
             after,
+            before,
             limit: limit.clamp(1, 200),
         };
         if self
@@ -897,6 +900,7 @@ impl MachineManager {
         agent: RunAgent,
         session_id: &str,
         after: Option<String>,
+        before: Option<String>,
         limit: u32,
     ) -> Result<offdesk_protocol::AgentConversation, AnswerError> {
         if !offdesk_protocol::is_session_id(session_id) {
@@ -909,6 +913,7 @@ impl MachineManager {
             agent,
             session_id: session_id.to_string(),
             after,
+            before,
             limit: limit.clamp(1, 200),
         };
         match self.ask_machine(machine_id, &request_id, message).await? {

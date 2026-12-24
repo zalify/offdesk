@@ -124,21 +124,23 @@ pub fn read(
     after: Option<&str>,
     limit: usize,
 ) -> Result<Option<Vec<AgentMessage>>, String> {
-    read_checked(agent, session_id, after, limit).map(|opt| opt.map(|checked| checked.messages))
+    read_page(agent, session_id, after, None, limit).map(|opt| opt.map(|checked| checked.messages))
 }
 
 /// One session's conversation plus usage summary and cursor-reset signal, as
 /// `agent_transcript::read_with_usage_checked` gives a live run. None: no such session file.
-pub fn read_checked(
+pub fn read_page(
     agent: RunAgent,
     session_id: &str,
     after: Option<&str>,
+    before: Option<&str>,
     limit: usize,
 ) -> Result<Option<agent_transcript::CheckedTranscriptRead>, String> {
     read_checked_with_roots(
         agent,
         session_id,
         after,
+        before,
         limit,
         agent_transcript::claude_home().as_deref(),
         codex_home().as_deref(),
@@ -160,6 +162,7 @@ fn read_with_roots(
         agent,
         session_id,
         after,
+        None,
         limit,
         claude_dir,
         codex_dir,
@@ -168,10 +171,12 @@ fn read_with_roots(
     .map(|opt| opt.map(|checked| checked.messages))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_checked_with_roots(
     agent: RunAgent,
     session_id: &str,
     after: Option<&str>,
+    before: Option<&str>,
     limit: usize,
     claude_dir: Option<&Path>,
     codex_dir: Option<&Path>,
@@ -187,7 +192,7 @@ fn read_checked_with_roots(
     let Some((format, path)) = found else {
         return Ok(None);
     };
-    agent_transcript::read_with_usage_checked(format, &path, after, limit)
+    agent_transcript::read_page(format, &path, after, before, limit)
         .map(Some)
         .map_err(|e| e.to_string())
 }
@@ -914,6 +919,7 @@ mod tests {
             RunAgent::Claude,
             session_id,
             None,
+            None,
             50,
             Some(&root),
             None,
@@ -929,6 +935,7 @@ mod tests {
             RunAgent::Claude,
             session_id,
             Some(&all.messages[3].id),
+            None,
             10,
             Some(&root),
             None,
@@ -946,6 +953,7 @@ mod tests {
             RunAgent::Claude,
             session_id,
             Some(&all.messages[0].id),
+            None,
             2,
             Some(&root),
             None,
@@ -963,6 +971,7 @@ mod tests {
             RunAgent::Claude,
             session_id,
             Some("3:0"),
+            None,
             2,
             Some(&root),
             None,
@@ -978,6 +987,7 @@ mod tests {
             RunAgent::Claude,
             session_id,
             Some("9999999:0"),
+            None,
             2,
             Some(&root),
             None,

@@ -90,12 +90,24 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         ",
     )?;
     // `task_ref`, `task_title`, `opening`: a mention's task, and the first message of a new
-    // conversation on it
-    for column in ["chat", "from_chat", "task_ref", "task_title", "opening"] {
+    // conversation on it. `root_request_id`: cross-bot collaboration chain identifier.
+    for column in [
+        "chat",
+        "from_chat",
+        "task_ref",
+        "task_title",
+        "opening",
+        "root_request_id",
+    ] {
         if !super::column_exists(conn, "bot_messages", column)? {
             conn.execute(&format!("ALTER TABLE bot_messages ADD COLUMN {column} TEXT"), [])?;
         }
     }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bot_messages_root_request
+            ON bot_messages(root_request_id) WHERE root_request_id IS NOT NULL",
+        [],
+    )?;
     Ok(())
 }
 
@@ -137,6 +149,7 @@ pub struct MessageRow {
     #[serde(skip)]
     pub opening: Option<String>,
     pub reply_to: Option<String>,
+    pub root_request_id: Option<String>,
     pub text: String,
     pub done_means: String,
     pub delivery_status: String,
@@ -155,7 +168,7 @@ const COLUMNS: &str = concat!("m.id, m.user_id, m.space_id, m.from_bot_id, fb.na
      m.kind, m.item_id, i.number, i.title, m.reply_to, m.text, m.done_means, \
      m.delivery_status, m.delivered_at, m.created_at, m.chat, m.from_chat, \
      (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff', 'mention') AND NOT EXISTS ( \
-        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening");
+        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening, m.root_request_id");
 
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
@@ -180,6 +193,7 @@ fn message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         item_number: row.get(12)?,
         item_title: row.get(13)?,
         reply_to: row.get(14)?,
+        root_request_id: row.get(27)?,
         text: row.get(15)?,
         done_means: row.get(16)?,
         delivery_status: row.get(17)?,
@@ -312,6 +326,71 @@ pub struct SendInput<'a> {
     pub chat: Option<&'a str>,
     /// The terminal the sender is in.
     pub from_chat: Option<&'a str>,
+    /// Optional explicit collaboration chain root id. When omitted, inherited from `reply_to`
+    /// or the sender Bot's latest active incoming message on its terminal, else defaults to
+    /// the newly created message's own id.
+    pub root_request_id: Option<&'a str>,
+}
+
+/// How far back a Bot's outgoing message inherits `root_request_id` from the latest active
+/// incoming message on its terminal.
+const CHAIN_INHERIT_WINDOW_MS: i64 = 2 * 3_600_000;
+
+fn lookup_parent_root(conn: &Connection, user_id: &str, key: &str) -> rusqlite::Result<Option<String>> {
+    let key = key.trim().to_lowercase();
+    if key.len() < MIN_REPLY_PREFIX || !key.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(root_request_id, id) FROM bot_messages
+         WHERE user_id = ?1 AND id LIKE ?2 || '%'
+         LIMIT 2",
+    )?;
+    let mut rows = stmt
+        .query_map(params![user_id, key], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.len() == 1 {
+        Ok(Some(rows.remove(0)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn latest_active_incoming_root(
+    conn: &Connection,
+    user_id: &str,
+    sender: &TerminalBotRow,
+    from_chat: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Option<String>> {
+    let trimmed_chat = from_chat.map(str::trim).filter(|c| !c.is_empty());
+    let is_sub_chat = trimmed_chat.is_some_and(|c| c != sender.terminal_id);
+    let sql = if is_sub_chat {
+        "SELECT COALESCE(root_request_id, id) FROM bot_messages
+         WHERE user_id = ?1 AND to_bot_id = ?2
+           AND chat = ?3
+           AND kind != 'context_handoff'
+           AND delivery_status NOT IN ('canceled', 'failed')
+           AND COALESCE(delivered_at, created_at) >= ?4
+         ORDER BY COALESCE(delivered_at, created_at) DESC, rowid DESC
+         LIMIT 1"
+    } else {
+        "SELECT COALESCE(root_request_id, id) FROM bot_messages
+         WHERE user_id = ?1 AND to_bot_id = ?2
+           AND (chat IS NULL OR chat = ?3)
+           AND kind != 'context_handoff'
+           AND delivery_status NOT IN ('canceled', 'failed')
+           AND COALESCE(delivered_at, created_at) >= ?4
+         ORDER BY COALESCE(delivered_at, created_at) DESC, rowid DESC
+         LIMIT 1"
+    };
+    let chat_param = trimmed_chat.unwrap_or(sender.terminal_id.as_str());
+    conn.query_row(
+        sql,
+        params![user_id, sender.id, chat_param, now - CHAIN_INHERIT_WINDOW_MS],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
 }
 
 /// What to store as `chat` for a question or handoff to `target`.
@@ -586,6 +665,27 @@ pub fn send_message(
     }
 
     let id = uuid::Uuid::new_v4().to_string();
+    let root_request_id = if let Some(explicit) = input
+        .root_request_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        explicit.to_string()
+    } else if let Some(ref q) = question {
+        q.root_request_id.clone().unwrap_or_else(|| q.id.clone())
+    } else if let Some(parent_root) = input
+        .reply_to
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|key| lookup_parent_root(&tx, user_id, key).ok().flatten())
+    {
+        parent_root
+    } else if let Some(ref sender_bot) = sender {
+        latest_active_incoming_root(&tx, user_id, sender_bot, input.from_chat, now)?
+            .unwrap_or_else(|| id.clone())
+    } else {
+        id.clone()
+    };
     let is_embed_consult_reply = if kind == "reply" {
         if let Some(ref q) = question {
             let updated = tx.execute(
@@ -608,9 +708,9 @@ pub fn send_message(
     };
     tx.execute(
         "INSERT INTO bot_messages
-            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, reply_to, text, done_means,
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, reply_to, root_request_id, text, done_means,
              delivery_status, delivery_updated_at, delivered_at, created_at, chat, from_chat)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?12, ?14, ?15)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?13, ?15, ?16)",
         params![
             id,
             user_id,
@@ -620,6 +720,7 @@ pub fn send_message(
             kind,
             item_id,
             question.as_ref().map(|q| q.id.as_str()),
+            root_request_id,
             text,
             stored_done_means,
             delivery_status,
@@ -649,25 +750,33 @@ pub fn queue_notice(
         return Ok(());
     };
     let now = now_ms();
-    // The conversation of theirs that handed the item over, or got it
-    let chat: Option<String> = conn
+    let id = uuid::Uuid::new_v4().to_string();
+    // The conversation of theirs that handed the item over, or got it, plus the chain root.
+    let handoff_ctx: Option<(Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT CASE WHEN from_bot_id = ?2 THEN from_chat ELSE chat END FROM bot_messages
+            "SELECT CASE WHEN from_bot_id = ?2 THEN from_chat ELSE chat END,
+                    COALESCE(root_request_id, id)
+             FROM bot_messages
              WHERE item_id = ?1 AND kind = 'handoff' AND (from_bot_id = ?2 OR to_bot_id = ?2)
              ORDER BY created_at DESC, rowid DESC LIMIT 1",
             params![item_id, target.id],
-            |r| r.get::<_, Option<String>>(0),
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
         )
-        .optional()?
-        .flatten()
+        .optional()?;
+    let chat = handoff_ctx
+        .as_ref()
+        .and_then(|(c, _)| c.clone())
         .filter(|c| c != NEW_CHAT && *c != target.terminal_id);
+    let root_request_id = handoff_ctx
+        .and_then(|(_, r)| r)
+        .unwrap_or_else(|| id.clone());
     conn.execute(
         "INSERT INTO bot_messages
-            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, text, delivery_status,
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, root_request_id, text, delivery_status,
              delivery_updated_at, created_at, chat)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'notice', ?6, ?7, 'pending', ?8, ?8, ?9)",
+         VALUES (?1, ?2, ?3, ?4, ?5, 'notice', ?6, ?7, ?8, 'pending', ?9, ?9, ?10)",
         params![
-            uuid::Uuid::new_v4().to_string(), user_id, target.space_id, from_bot_id, target.id, item_id, text, now, chat
+            id, user_id, target.space_id, from_bot_id, target.id, item_id, root_request_id, text, now, chat
         ],
     )?;
     crate::bot_ask_delivery::wake_delivery();
@@ -731,9 +840,9 @@ pub fn queue_mention(
     let now = now_ms();
     conn.execute(
         "INSERT INTO bot_messages
-            (id, user_id, space_id, from_bot_id, to_bot_id, kind, text, delivery_status, delivery_updated_at,
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, root_request_id, text, delivery_status, delivery_updated_at,
              created_at, chat, task_ref, task_title, opening)
-         VALUES (?1, ?2, ?3, NULL, ?4, 'mention', ?5, 'pending', ?6, ?6, ?7, ?8, ?9, ?10)
+         VALUES (?1, ?2, ?3, NULL, ?4, 'mention', ?1, ?5, 'pending', ?6, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO NOTHING",
         params![
             id, target.user_id, target.space_id, target.id, mention.said(), now, chat.unwrap_or(NEW_CHAT),
@@ -780,6 +889,17 @@ pub fn queue_context_handoff_id(
     queue_line_with_kind(conn, user_id, to_bot_id, "context_handoff", text)
 }
 
+/// Queue a typed line message (`status`, `remind`, `notice`, etc.) for a Bot.
+pub fn queue_typed_notice_id(
+    conn: &Connection,
+    user_id: &str,
+    to_bot_id: &str,
+    kind: &str,
+    text: &str,
+) -> rusqlite::Result<Option<String>> {
+    queue_line_with_kind(conn, user_id, to_bot_id, kind, text)
+}
+
 fn queue_line_with_kind(
     conn: &Connection,
     user_id: &str,
@@ -792,18 +912,83 @@ fn queue_line_with_kind(
     };
     let now = now_ms();
     let id = uuid::Uuid::new_v4().to_string();
+    let root_request_id = if kind == "context_handoff" {
+        None
+    } else {
+        Some(id.as_str())
+    };
     conn.execute(
         "INSERT INTO bot_messages
-            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, text, delivery_status,
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, root_request_id, text, delivery_status,
              delivery_updated_at, created_at)
-         VALUES (?1, ?2, ?3, NULL, ?4, ?5, NULL, ?6, 'pending', ?7, ?7)",
-        params![id, user_id, target.space_id, target.id, kind, text, now],
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, NULL, ?6, ?7, 'pending', ?8, ?8)",
+        params![id, user_id, target.space_id, target.id, kind, root_request_id, text, now],
     )?;
     crate::bot_ask_delivery::wake_delivery();
     Ok(Some(id))
 }
 
 // --- delivery state --------------------------------------------------------------------------
+
+/// Cancel all undelivered/pending/held messages sharing a `root_request_id` collaboration chain.
+/// Returns the number of canceled messages.
+pub fn cancel_chain(
+    conn: &Connection,
+    user_id: &str,
+    root_request_id: &str,
+) -> rusqlite::Result<usize> {
+    let root = root_request_id.trim();
+    if root.is_empty() {
+        return Ok(0);
+    }
+    conn.execute(
+        &format!(
+            "UPDATE bot_messages
+             SET delivery_status = 'canceled', delivery_updated_at = ?3
+             WHERE user_id = ?1
+               AND (root_request_id = ?2 OR id = ?2)
+               AND delivery_status IN ({})",
+            retryable_list()
+        ),
+        params![user_id, root, now_ms()],
+    )
+}
+
+/// One-click stop circuit-breaker: cancel all undelivered/pending/held messages sharing any
+/// active `root_request_id` involving `bot_id` (as sender or recipient), plus any direct
+/// undelivered non-`context_handoff` messages involving `bot_id`.
+/// Returns the number of canceled messages.
+pub fn cancel_active_chains_for_bot(
+    conn: &Connection,
+    user_id: &str,
+    bot_id: &str,
+) -> rusqlite::Result<usize> {
+    let retryable = retryable_list();
+    conn.execute(
+        &format!(
+            "UPDATE bot_messages
+             SET delivery_status = 'canceled', delivery_updated_at = ?3
+             WHERE user_id = ?1
+               AND kind != 'context_handoff'
+               AND delivery_status IN ({retryable})
+               AND (
+                   to_bot_id = ?2
+                   OR from_bot_id = ?2
+                   OR (
+                       root_request_id IS NOT NULL
+                       AND root_request_id IN (
+                           SELECT DISTINCT root_request_id
+                           FROM bot_messages
+                           WHERE user_id = ?1
+                             AND root_request_id IS NOT NULL
+                             AND (from_bot_id = ?2 OR to_bot_id = ?2)
+                       )
+                   )
+               )"
+        ),
+        params![user_id, bot_id, now_ms()],
+    )
+}
 
 /// An archived Bot has nobody to tell: undelivered messages to it are canceled.
 pub fn close_for_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
@@ -1509,5 +1694,74 @@ mod tests {
         // The worker's own item has no requester.
         let none = list_items(&conn, "u1", &ItemFilter { requested_by: Some(&w.id), ..Default::default() }, now_ms(), 3).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn root_request_id_propagates_across_chain_and_cancel_circuit_breaker_stops_all_downstream() {
+        let conn = test_conn();
+        let a = bot(&conn, "t-a", "Alpha");
+        let b_bot = bot(&conn, "t-b", "Beta");
+        let _c = bot(&conn, "t-c", "Gamma");
+        let x = bot(&conn, "t-x", "UnrelatedX");
+        let _y = bot(&conn, "t-y", "UnrelatedY");
+
+        // 1. Root message from Owner -> Alpha: sets root_request_id = id.
+        let root_msg = send_message(&conn, "u1", &Actor::Owner, &question("@alpha", "Kick off pipeline")).unwrap();
+        assert_eq!(root_msg.root_request_id.as_deref(), Some(root_msg.id.as_str()));
+        assert!(claim_message(&conn, &root_msg.id));
+        finish_message(&conn, &root_msg.id, true).unwrap();
+
+        // 2. Alpha (on main terminal t-a) asks Beta without explicit reply_to -> inherits root_msg.id!
+        let hop1 = send_message(
+            &conn,
+            "u1",
+            &b(&a),
+            &SendInput { from_chat: Some("t-a"), ..question("@beta", "Need schema") },
+        )
+        .unwrap();
+        assert_eq!(hop1.root_request_id.as_deref(), Some(root_msg.id.as_str()));
+        assert!(claim_message(&conn, &hop1.id));
+        finish_message(&conn, &hop1.id, true).unwrap();
+
+        // 3. Beta replies to Alpha (via reply_to) -> inherits root_msg.id!
+        let reply_msg = send_message(
+            &conn,
+            "u1",
+            &b(&b_bot),
+            &SendInput { kind: "reply", reply_to: Some(&hop1.id), text: "Schema ready", ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(reply_msg.root_request_id.as_deref(), Some(root_msg.id.as_str()));
+
+        // 4. Beta also hands off work to Gamma -> inherits root_msg.id via latest active incoming message!
+        let hop2 = send_message(
+            &conn,
+            "u1",
+            &b(&b_bot),
+            &SendInput { from_chat: Some("t-b"), ..handoff("@gamma", "Run migration") },
+        )
+        .unwrap();
+        assert_eq!(hop2.root_request_id.as_deref(), Some(root_msg.id.as_str()));
+        set_message_status(&conn, &hop2.id, "held_no_agent").unwrap();
+
+        // 5. Unrelated chain X -> Y has its own root_request_id and must NOT be touched.
+        let unrelated = send_message(&conn, "u1", &b(&x), &question("@unrelatedy", "Separate work")).unwrap();
+        assert_eq!(unrelated.root_request_id.as_deref(), Some(unrelated.id.as_str()));
+        assert_ne!(unrelated.root_request_id, root_msg.root_request_id);
+
+        // 6. Stop circuit-breaker on Alpha cancels BOTH pending reply_msg (B->A) and held hop2 (B->C)!
+        let canceled = cancel_active_chains_for_bot(&conn, "u1", &a.id).unwrap();
+        assert_eq!(canceled, 2);
+        assert_eq!(find_message(&conn, "u1", &root_msg.id).unwrap().unwrap().delivery_status, "delivered");
+        assert_eq!(find_message(&conn, "u1", &hop1.id).unwrap().unwrap().delivery_status, "delivered");
+        assert_eq!(find_message(&conn, "u1", &reply_msg.id).unwrap().unwrap().delivery_status, "canceled");
+        assert_eq!(find_message(&conn, "u1", &hop2.id).unwrap().unwrap().delivery_status, "canceled");
+        // Unrelated chain stays pending!
+        assert_eq!(find_message(&conn, "u1", &unrelated.id).unwrap().unwrap().delivery_status, "pending");
+
+        // 7. Direct `cancel_chain` cancels the unrelated chain and is idempotent.
+        assert_eq!(cancel_chain(&conn, "u1", &unrelated.id).unwrap(), 1);
+        assert_eq!(cancel_chain(&conn, "u1", &unrelated.id).unwrap(), 0);
+        assert_eq!(find_message(&conn, "u1", &unrelated.id).unwrap().unwrap().delivery_status, "canceled");
     }
 }

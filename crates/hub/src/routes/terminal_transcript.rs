@@ -31,6 +31,9 @@ pub fn router() -> Router<AppState> {
 struct TranscriptQuery {
     #[serde(default)]
     after: Option<String>,
+    /// Messages before this one, for reading back through a conversation
+    #[serde(default)]
+    before: Option<String>,
     #[serde(default)]
     limit: Option<u32>,
 }
@@ -96,7 +99,7 @@ async fn get_terminal_transcript(
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     match state
         .manager
-        .terminal_transcript(&owner_user_id, &machine_id, &terminal_id, query.after, limit)
+        .terminal_transcript(&owner_user_id, &machine_id, &terminal_id, query.after, query.before, limit)
         .await
     {
         Ok(conversation) => Ok(Json(conversation)),
@@ -134,6 +137,9 @@ pub struct SessionViewResponse {
     /// and `messages` is a fresh tail that should replace prior cached messages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,
+    /// See `AgentConversation::has_earlier`; `/transcript?before=` reads them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_earlier: Option<bool>,
 }
 
 pub fn derive_session_activity(
@@ -196,6 +202,7 @@ async fn get_terminal_session_view(
             &machine_id,
             &terminal_id,
             query.after,
+            None,
             limit,
         )
         .await
@@ -206,6 +213,7 @@ async fn get_terminal_session_view(
             messages: Vec::new(),
             usage: None,
             reset: false,
+            has_earlier: None,
         },
         Err(AnswerError::BadRequest(msg)) => return Err((StatusCode::BAD_REQUEST, msg).into_response()),
         Err(AnswerError::Conflict(msg)) => return Err((StatusCode::CONFLICT, msg).into_response()),
@@ -260,6 +268,7 @@ async fn get_terminal_session_view(
         revision_ms,
         can_rewind,
         reset: conversation.reset,
+        has_earlier: conversation.has_earlier,
     }))
 }
 
@@ -343,6 +352,7 @@ mod tests {
                 request_id,
                 terminal_id,
                 after,
+                before: _,
                 limit,
             }) = rx.recv().await
             else {
@@ -359,6 +369,7 @@ mod tests {
                         found: true,
                         usage: None,
                         reset: false,
+                        has_earlier: None,
                         messages: vec![AgentMessage {
                             id: "20:0".into(),
                             role: AgentMessageRole::Tool,
@@ -402,6 +413,63 @@ mod tests {
             conv.messages[0].questions.as_ref().unwrap()[0].question,
             "Ship it?"
         );
+    }
+
+    #[tokio::test]
+    async fn older_messages_are_read_from_the_node() {
+        let (state, token) = test_state();
+        let (_, mut rx) = state
+            .manager
+            .register_machine_with_capabilities(
+                MachineInfo {
+                    id: "machine-1".into(),
+                    name: "devbox".into(),
+                    os: "linux".into(),
+                    home_dir: "/home/alice".into(),
+                    production: false,
+                },
+                Some("user-1".into()),
+                vec![AGENT_TRANSCRIPT_CAPABILITY.to_string()],
+            )
+            .await;
+        let app = router().with_state(state.clone());
+        let manager = state.manager.clone();
+        let responder = tokio::spawn(async move {
+            let Some(HubToMachine::AgentTranscript { request_id, after, before, .. }) =
+                rx.recv().await
+            else {
+                panic!("expected AgentTranscript command");
+            };
+            assert_eq!((after, before.as_deref()), (None, Some("900:1")));
+            manager
+                .handle_machine_message(
+                    "machine-1",
+                    MachineToHub::AgentTranscriptResult {
+                        request_id,
+                        found: true,
+                        usage: None,
+                        reset: false,
+                        has_earlier: Some(false),
+                        messages: Vec::new(),
+                    },
+                )
+                .await;
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/machines/machine-1/terminals/term-42/transcript?before=900:1&limit=50")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let conv: AgentConversation = serde_json::from_slice(&body).unwrap();
+        assert_eq!(conv.has_earlier, Some(false));
     }
 
     #[tokio::test]
@@ -483,6 +551,7 @@ mod tests {
                 agent,
                 session_id,
                 after,
+                before: _,
                 limit,
             }) = rx.recv().await
             else {
@@ -500,6 +569,7 @@ mod tests {
                         found: true,
                         usage: None,
                         reset: false,
+                        has_earlier: None,
                         messages: vec![AgentMessage {
                             id: "1:0".into(),
                             role: AgentMessageRole::Agent,
@@ -590,6 +660,7 @@ mod tests {
                         found: true,
                         usage: None,
                         reset: false,
+                        has_earlier: None,
                         messages: vec![AgentMessage {
                             id: "30:0".into(),
                             role: AgentMessageRole::Tool,
@@ -669,6 +740,7 @@ mod tests {
                         found: true,
                         usage: None,
                         reset: false,
+                        has_earlier: None,
                         messages: Vec::new(),
                     },
                 )
@@ -764,6 +836,7 @@ mod tests {
                                 found: false,
                                 usage: None,
                                 reset: false,
+                                has_earlier: None,
                                 messages: Vec::new(),
                             },
                         )
