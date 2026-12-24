@@ -489,6 +489,26 @@ describe("agent_transcript_delta WS pub/sub & smart polling backoff", () => {
         isDocumentHidden: true,
       }),
     ).toBe(true);
+
+    expect(
+      shouldSkipBackgroundTailPoll({
+        threadId: "dead-terminal",
+        lastDeltaAtByThread,
+        nowMs: now,
+        isDocumentHidden: false,
+        terminalLive: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldSkipBackgroundTailPoll({
+        threadId: "vanished-terminal",
+        lastDeltaAtByThread,
+        nowMs: now,
+        isDocumentHidden: false,
+        missingThreads: new Set(["vanished-terminal"]),
+      }),
+    ).toBe(true);
   });
 
   it("backs off botsStore polling interval to 45s and hydrates bots from localFirstCache before network", async () => {

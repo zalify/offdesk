@@ -32,10 +32,14 @@ import { resolveRuntimeMode } from "../lib/runtimeMode";
 import { ThemeProvider } from "../lib/theme";
 import { I18nProvider } from "../lib/i18n";
 import HomeScreen from "./index";
-import LoginScreen from "./login";
-import { SpaceInviteAcceptCard } from "../components/SpaceInviteAcceptCard.web";
 import { useOdkUiStore } from "../lib/odkUiStore";
 
+const LoginScreen = lazy(() => import("./login"));
+const SpaceInviteAcceptCard = lazy(() =>
+  import("../components/SpaceInviteAcceptCard.web").then((module) => ({
+    default: module.SpaceInviteAcceptCard,
+  })),
+);
 const CloudWebShell = lazy(() =>
   import("../components/cloud/CloudWebShell.web").then((module) => ({
     default: module.CloudWebShell,
@@ -46,11 +50,27 @@ const EmbedChatShell = lazy(() =>
     default: module.EmbedChatShell,
   })),
 );
-import { DesktopGate } from "../components/DesktopSetup.web";
+const DesktopGate = lazy(() =>
+  import("../components/DesktopSetup.web").then((module) => ({
+    default: module.DesktopGate,
+  })),
+);
+const AndroidUpdateNotification = lazy(() =>
+  import("../components/AndroidUpdateNotification").then((module) => ({
+    default: module.AndroidUpdateNotification,
+  })),
+);
+const DesktopUpdateNotification = lazy(() =>
+  import("../components/DesktopUpdateNotification.web").then((module) => ({
+    default: module.DesktopUpdateNotification,
+  })),
+);
+const IosUpdateNotification = lazy(() =>
+  import("../components/IosUpdateNotification").then((module) => ({
+    default: module.IosUpdateNotification,
+  })),
+);
 import { BootScreen } from "../components/BootScreen.web";
-import { AndroidUpdateNotification } from "../components/AndroidUpdateNotification";
-import { DesktopUpdateNotification } from "../components/DesktopUpdateNotification.web";
-import { IosUpdateNotification } from "../components/IosUpdateNotification";
 import { WorkspaceNoticeHost } from "../components/WorkspaceNoticeHost.web";
 import {
   Badge,
@@ -171,9 +191,11 @@ function AuthGate() {
   // may have a hub to set up before there is anything to sign in to.
   if (DESKTOP_SHELL) {
     return (
-      <DesktopGate>
-        <HomeScreen />
-      </DesktopGate>
+      <Suspense fallback={<BootScreen step="signin" />}>
+        <DesktopGate>
+          <HomeScreen />
+        </DesktopGate>
+      </Suspense>
     );
   }
 
@@ -183,26 +205,32 @@ function AuthGate() {
 
   if (spaceInviteToken) {
     return (
-      <SpaceInviteAcceptCard
-        token={spaceInviteToken}
-        onCancel={() => {
-          if (typeof window !== "undefined") {
-            const url = new URL(window.location.href);
-            url.searchParams.delete("space_invite");
-            window.history.replaceState({}, "", url.pathname + url.search + url.hash);
-          }
-          setSpaceInviteToken(null);
-        }}
-        onAccepted={(spaceId) => {
-          useOdkUiStore.getState().setActiveSpaceId(spaceId);
-          setSpaceInviteToken(null);
-        }}
-      />
+      <Suspense fallback={<BootScreen step="signin" />}>
+        <SpaceInviteAcceptCard
+          token={spaceInviteToken}
+          onCancel={() => {
+            if (typeof window !== "undefined") {
+              const url = new URL(window.location.href);
+              url.searchParams.delete("space_invite");
+              window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+            }
+            setSpaceInviteToken(null);
+          }}
+          onAccepted={(spaceId) => {
+            useOdkUiStore.getState().setActiveSpaceId(spaceId);
+            setSpaceInviteToken(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (!isAuthenticated) {
-    return <LoginScreen />;
+    return (
+      <Suspense fallback={<BootScreen step="signin" />}>
+        <LoginScreen />
+      </Suspense>
+    );
   }
 
   return <HomeScreen />;
@@ -254,9 +282,13 @@ export default function RootLayout() {
           <ThemeProvider>
             <AuthProvider>
               <AuthGate />
-              <AndroidUpdateNotification />
-              <IosUpdateNotification />
-              <DesktopUpdateNotification />
+              {isTauri() ? (
+                <Suspense fallback={null}>
+                  <AndroidUpdateNotification />
+                  <IosUpdateNotification />
+                  <DesktopUpdateNotification />
+                </Suspense>
+              ) : null}
               <WorkspaceNoticeHost />
               <UiUpdateLifecycle />
             </AuthProvider>
