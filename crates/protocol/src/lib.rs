@@ -3869,6 +3869,14 @@ pub enum MachineToHub {
     /// moves by `TERMINAL_ACTIVITY_STEP_MS` or more.
     #[serde(rename = "terminal_activity")]
     TerminalActivity { terminal_id: String, at_ms: i64 },
+    /// Approximate process-tree memory footprint (PSS + SwapPss or RSS, bytes)
+    /// for a live terminal. Sent periodically when it changes significantly so
+    /// the Hub can recycle idle bloated agent processes cleanly. Older hubs ignore it.
+    #[serde(rename = "terminal_memory")]
+    TerminalMemory {
+        terminal_id: String,
+        memory_bytes: u64,
+    },
     /// When the last message in a terminal's agent transcript was written (the message's
     /// own time, not when it was seen). Sent for every such terminal after a reconnect,
     /// then as it moves. Older hubs ignore it.

@@ -644,42 +644,81 @@ impl MachineManager {
         }
 
         // If the terminal is hibernated (not live in `conn.terminals`) and we have a stored
-        // `(agent, agent_session_ref)` on its Bot, serve its transcript directly from disk
-        // via `LocalSessionTranscript` without waking the Bot.
-        let is_live = {
+        // `(agent, agent_session_ref)` on its Bot or hibernated `terminal_sessions` row,
+        // serve its transcript directly from disk via `LocalSessionTranscript` without waking it.
+        let (is_live, machine_has_live_terminals) = {
             let machines = self.machines.lock().await;
             machines
                 .get(machine_id)
-                .is_some_and(|conn| conn.terminals.contains_key(terminal_id))
+                .map(|conn| {
+                    (
+                        conn.terminals.contains_key(terminal_id),
+                        !conn.terminals.is_empty(),
+                    )
+                })
+                .unwrap_or((false, false))
         };
         if !is_live {
             let offline_ref = self.db.get().ok().and_then(|db| {
-                let bot = crate::db::terminal_bots::find_bot_for_terminal(&db, user_id, terminal_id)
-                    .ok()
-                    .flatten()?;
-                // Only the Bot's primary terminal owns `bot.agent_session_ref` and `bot.sleep_state`;
-                // parallel sub-sessions in `terminal_bot_sessions` must NEVER inherit the primary
-                // session's transcript, and instead use their own `terminal_sessions` snapshot
-                // persisted when that sub-session hibernated.
-                if bot.terminal_id != terminal_id {
-                    let ts = crate::db::terminal_sessions::find_by_id(&db, terminal_id)
+                if let Some(bot) =
+                    crate::db::terminal_bots::find_bot_for_terminal(&db, user_id, terminal_id)
                         .ok()
-                        .flatten()?;
-                    if ts.hibernated_at.is_none() {
+                        .flatten()
+                {
+                    // Only the Bot's primary terminal owns `bot.agent_session_ref` and `bot.sleep_state`;
+                    // parallel sub-sessions in `terminal_bot_sessions` must NEVER inherit the primary
+                    // session's transcript, and instead use their own `terminal_sessions` snapshot
+                    // persisted when that sub-session hibernated.
+                    if bot.terminal_id != terminal_id {
+                        let ts = crate::db::terminal_sessions::find_by_id(&db, terminal_id)
+                            .ok()
+                            .flatten()?;
+                        if ts.hibernated_at.is_none() {
+                            return None;
+                        }
+                        let session_id = ts
+                            .agent_session_ref
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
+                            .map(str::to_string);
+                        let snap: Option<crate::db::terminal_bots::BotResumeSnapshot> = ts
+                            .resume_json
+                            .as_deref()
+                            .and_then(|raw| serde_json::from_str(raw).ok());
+                        let agent = snap
+                            .as_ref()
+                            .and_then(|s| s.agent)
+                            .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
+                            .or_else(|| {
+                                agent_runs::latest_for_terminal(&db, terminal_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|r| r.agent)
+                            });
+                        return Some((agent, session_id));
+                    }
+                    let session_hibernated =
+                        crate::db::terminal_sessions::is_hibernated(&db, terminal_id)
+                            .unwrap_or(false);
+                    if !session_hibernated
+                        && !matches!(
+                            bot.sleep_state,
+                            offdesk_protocol::BotSleepState::Hibernated
+                                | offdesk_protocol::BotSleepState::WakeFailed
+                                | offdesk_protocol::BotSleepState::Waking
+                        )
+                    {
                         return None;
                     }
-                    let session_id = ts
+                    let session_id = bot
                         .agent_session_ref
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
                         .map(str::to_string);
-                    let snap: Option<crate::db::terminal_bots::BotResumeSnapshot> = ts
-                        .resume_json
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str(raw).ok());
-                    let agent = snap
-                        .as_ref()
+                    let agent = bot
+                        .parsed_resume()
                         .and_then(|s| s.agent)
                         .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
                         .or_else(|| {
@@ -690,34 +729,30 @@ impl MachineManager {
                         });
                     return Some((agent, session_id));
                 }
-                let session_hibernated = crate::db::terminal_sessions::is_hibernated(&db, terminal_id)
-                    .unwrap_or(false);
-                if !session_hibernated
-                    && !matches!(
-                        bot.sleep_state,
-                        offdesk_protocol::BotSleepState::Hibernated
-                            | offdesk_protocol::BotSleepState::WakeFailed
-                            | offdesk_protocol::BotSleepState::Waking
-                    )
-                {
+
+                // Non-Bot / side-chat hibernated terminal with persisted offline session ref.
+                let ts = crate::db::terminal_sessions::find_by_id(&db, terminal_id)
+                    .ok()
+                    .flatten()?;
+                if ts.hibernated_at.is_none() {
                     return None;
                 }
-                let session_id = bot
+                let session_id = ts
                     .agent_session_ref
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && offdesk_protocol::is_session_id(s))
                     .map(str::to_string);
-                let agent = bot
-                    .parsed_resume()
-                    .and_then(|s| s.agent)
-                    .or_else(|| bot.engine.as_deref().map(RunAgent::from_name))
-                    .or_else(|| {
-                        agent_runs::latest_for_terminal(&db, terminal_id)
-                            .ok()
-                            .flatten()
-                            .map(|r| r.agent)
-                    });
+                let snap: Option<crate::db::terminal_bots::BotResumeSnapshot> = ts
+                    .resume_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok());
+                let agent = snap.as_ref().and_then(|s| s.agent).or_else(|| {
+                    agent_runs::latest_for_terminal(&db, terminal_id)
+                        .ok()
+                        .flatten()
+                        .map(|r| r.agent)
+                });
                 Some((agent, session_id))
             });
             if let Some((agent, session_id)) = offline_ref {
@@ -738,10 +773,15 @@ impl MachineManager {
                             .await;
                     }
                 } else {
-                    // Zero-turn hibernated Bot with no saved session id yet: return empty
+                    // Zero-turn hibernated Bot/terminal with no saved session id yet: return empty
                     // transcript cleanly without waking or failing.
                     return Ok(offdesk_protocol::AgentConversation::default());
                 }
+            } else if machine_has_live_terminals {
+                // Hub already holds the live terminal roster for this machine and this ID is
+                // neither live nor hibernated: short-circuit cleanly with zero Machine WS RPCs
+                // and no "no terminal" WARN storm.
+                return Ok(offdesk_protocol::AgentConversation::default());
             }
         }
 
