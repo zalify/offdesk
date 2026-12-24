@@ -187,6 +187,16 @@ describe("a conversation never shows with a piece missing", () => {
     expect(lastTranscriptCursor([...run(1, 5), { id: "optimistic-1", role: "user", text: "x" }])).toBe(after);
   });
 
+  it("keeps loaded older messages through a reset of the same file only", () => {
+    const list = run(1, 20);
+    expect(names(applyTranscriptTail(list, run(15, 30), { readTo: "1800:0", reset: true }))).toEqual(names(run(1, 30)));
+    // Recalled messages are gone from the file, so they go from the screen
+    expect(names(applyTranscriptTail(list, run(10, 12), { readTo: "2000:0", reset: true }))).toEqual(names(run(1, 12)));
+    const other = run(15, 30).map((m) => ({ ...m, text: `other ${m.text}` }));
+    expect(applyTranscriptTail(list, other, { readTo: "1800:0", reset: true })).toEqual(other);
+    expect(applyTranscriptTail(list, [], { reset: true })).toEqual([]);
+  });
+
   it("adds live messages to the copy only when they carry on from it", () => {
     const kept = run(1, 5);
     expect(liveMessagesBase(kept, run(5, 6))).toBe(kept);

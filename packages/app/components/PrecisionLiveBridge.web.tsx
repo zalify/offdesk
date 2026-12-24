@@ -758,6 +758,8 @@ export function PrecisionLiveBridge({
     questionErrorByMsgId,
     queuedByThread,
     canRewindByThread,
+    earlierMessagesStatus,
+    loadEarlierMessages,
     recallingMessageIdByThread,
     recallMessage,
     resolveThreadAgentActivity,
@@ -3664,6 +3666,12 @@ export function PrecisionLiveBridge({
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}
+                earlierMessages={
+                  activeThread ? earlierMessagesStatus(activeThread.id) : "none"
+                }
+                onLoadEarlierMessages={
+                  activeThread ? () => loadEarlierMessages(activeThread) : undefined
+                }
                 agentActivity={(() => {
                   const base = resolveThreadAgentActivity(activeThread);
                   const live = activeThread

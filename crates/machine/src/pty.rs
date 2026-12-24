@@ -1856,14 +1856,16 @@ impl PtyManager {
         )>,
         String,
     > {
-        self.agent_transcript_checked(id, after, limit)
+        self.agent_transcript_page(id, after, None, limit)
             .map(|opt| opt.map(|c| (c.messages, c.usage)))
     }
 
-    pub fn agent_transcript_checked(
+    /// `agent_transcript::read_page` for the agent in a terminal.
+    pub fn agent_transcript_page(
         &self,
         id: &str,
         after: Option<&str>,
+        before: Option<&str>,
         limit: usize,
     ) -> Result<Option<crate::agent_transcript::CheckedTranscriptRead>, String> {
         let pane_pid: Option<u32> = {
@@ -1897,7 +1899,7 @@ impl PtyManager {
             ) else {
                 return Ok(None);
             };
-            return crate::agent_transcript::read_with_usage_checked(format, &path, after, limit)
+            return crate::agent_transcript::read_page(format, &path, after, before, limit)
                 .map(Some)
                 .map_err(|e| e.to_string());
         }
@@ -1918,7 +1920,7 @@ impl PtyManager {
             });
             return match (agent, session_id) {
                 (Some(agent), Some(session_id)) => {
-                    crate::local_sessions::read_checked(agent, &session_id, after, limit)
+                    crate::local_sessions::read_page(agent, &session_id, after, before, limit)
                 }
                 _ => Ok(None),
             };

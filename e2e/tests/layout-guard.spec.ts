@@ -346,6 +346,10 @@ async function setupLongChat(page: Page) {
     backfilled: new Set<string>(),
     /** How many messages back the machine can read: few where screenshots fill the file */
     reach: Infinity,
+    /** Whether the Hub and the node can read older messages */
+    readsBack: false,
+    failEarlier: false,
+    earlierReads: 0,
     /** Returns the text that marks the last one */
     append(tid: string, n: number) {
       for (let k = 0; k < n; k++) chats[tid].push(turn(tid, chats[tid].length));
@@ -360,11 +364,19 @@ async function setupLongChat(page: Page) {
     if (!url.pathname.endsWith("/transcript")) return route.fulfill({ status: 404, body: "" });
     const after = url.searchParams.get("after");
     const limit = Number(url.searchParams.get("limit") ?? 200);
+    const before = url.searchParams.get("before");
+    if (before) {
+      state.earlierReads += 1;
+      if (state.failEarlier) return route.fulfill({ status: 503, body: "The machine is offline" });
+      const older = chats[tid].filter((m) => parseInt(m.id) < parseInt(before));
+      const page = older.slice(-Math.min(limit, state.reach));
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages: page, has_earlier: page.length < older.length }) });
+    }
     const rows = after ? chats[tid].filter((m) => parseInt(m.id) > parseInt(after)) : chats[tid];
     if (!after && limit >= 200) {
       await new Promise((r) => setTimeout(r, 400));
     }
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages: rows.slice(-Math.min(limit, after ? limit : state.reach)), reset: Boolean(after) && rows.length > limit }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages: rows.slice(-Math.min(limit, after ? limit : state.reach)), reset: Boolean(after) && rows.length > limit, ...(state.readsBack && !after ? { has_earlier: rows.length > Math.min(limit, state.reach) } : {}) }) });
     if (!after && limit >= 200) state.backfilled.add(tid);
   });
   return state;
@@ -2689,6 +2701,49 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         // From the first message the machine sent to the last, and nothing from before the hole
         await expect(scroller.getByText(`term-3 #${LONG_CHAT_TURNS + 300 - 30} `).first()).toBeInViewport();
         await expect(scroller.getByText(`term-3 #${LONG_CHAT_TURNS - 1} `)).toHaveCount(0);
+      });
+    });
+
+    test(`Older messages load from the computer, to the very first (${engine.name()})`, async () => {
+      await withLongChat(async (page, chat, open) => {
+        chat.readsBack = true;
+        chat.reach = 50;
+        await open("ZAL-363 Acme");
+        await expect.poll(() => chat.backfilled.has("term-3")).toBeTruthy();
+        const scroller = page.locator(CHAT_SCROLLER);
+        const button = page.getByTestId("chat-load-earlier-turns");
+
+        // A failed read says so, and isn't repeated until asked
+        chat.failEarlier = true;
+        await scrollAndMeasure(page, -600);
+        await expect(button).toHaveText("Couldn't load. Try again");
+        const failed = chat.earlierReads;
+        await page.waitForTimeout(300);
+        expect(chat.earlierReads).toBe(failed);
+
+        // What was at the top stays where it is when older messages come in above it
+        chat.failEarlier = false;
+        const first = scroller.getByText(`term-3 #${LONG_CHAT_TURNS - 50} `).first();
+        const top = (await first.boundingBox())!.y;
+        await button.click();
+        await expect(scroller.getByText(`term-3 #${LONG_CHAT_TURNS - 51} `).first()).toBeAttached();
+        expect(Math.abs((await first.boundingBox())!.y - top)).toBeLessThan(2);
+
+        // Scrolling up is enough for the rest
+        const start = scroller.getByText("term-3 #0 ").first();
+        await expect(async () => {
+          await scrollAndMeasure(page, -600);
+          await expect(start).toBeInViewport({ timeout: 300 });
+        }).toPass({ timeout: 10_000 });
+        await expect(button).toHaveCount(0);
+        for (const i of [0, 19, 20, 69, 70, 119]) {
+          await expect(scroller.getByText(`term-3 #${i} `)).toHaveCount(1);
+        }
+
+        // New messages don't take the older ones away
+        const last = chat.append("term-3", 2);
+        await expect(scroller.getByText(last).first()).toBeAttached({ timeout: 10_000 });
+        await expect(start).toBeAttached();
       });
     });
 

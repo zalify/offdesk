@@ -44,7 +44,7 @@ pub enum Outcome {
 
 /// Read one Bot's transcript tail and store its latest message.
 pub async fn refresh_bot(manager: &MachineManager, (bot_id, user_id, machine_id, terminal_id): &Target) -> Outcome {
-    let conversation = match manager.terminal_transcript(user_id, machine_id, terminal_id, None, TAIL).await {
+    let conversation = match manager.terminal_transcript(user_id, machine_id, terminal_id, None, None, TAIL).await {
         Ok(c) => c,
         Err(_) => return Outcome::Unavailable,
     };
@@ -213,7 +213,7 @@ mod tests {
                     manager
                         .handle_machine_message(
                             "m1",
-                            MachineToHub::AgentTranscriptResult { request_id, found, messages: messages.clone(), usage: None, reset: false },
+                            MachineToHub::AgentTranscriptResult { request_id, found, messages: messages.clone(), usage: None, reset: false, has_earlier: None },
                         )
                         .await;
                 }

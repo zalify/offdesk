@@ -477,6 +477,7 @@ impl MachineManager {
                 &preflight.machine_id,
                 &trigger.terminal_id,
                 None,
+                None,
                 EXTRACTION_TRANSCRIPT_LIMIT,
             )
             .await
@@ -1586,7 +1587,7 @@ impl MachineManager {
         let handoff = if req.carry_context {
             match tokio::time::timeout(
                 SWITCH_TRANSCRIPT_BUDGET,
-                self.terminal_transcript(user_id, &bot.machine_id, &bot.terminal_id, None, 40),
+                self.terminal_transcript(user_id, &bot.machine_id, &bot.terminal_id, None, None, 40),
             )
             .await
             {
@@ -1855,7 +1856,7 @@ impl MachineManager {
         let handoff = if req.carry_context && is_live {
             match tokio::time::timeout(
                 SWITCH_TRANSCRIPT_BUDGET,
-                self.terminal_transcript(user_id, machine_id, terminal_id, None, 40),
+                self.terminal_transcript(user_id, machine_id, terminal_id, None, None, 40),
             )
             .await
             {
@@ -4854,6 +4855,7 @@ mod tests {
                                 found: true,
                                 usage: None,
                                 reset: false,
+                                has_earlier: None,
                                 messages: vec![
                                     AgentMessage {
                                         id: "1:0".into(),
@@ -5187,6 +5189,7 @@ mod tests {
                     found: true,
                     usage: None,
                     reset: false,
+                    has_earlier: None,
                     messages: vec![AgentMessage {
                         id: "1:0".into(),
                         role: AgentMessageRole::Agent,
@@ -5499,6 +5502,7 @@ mod tests {
                                 found: true,
                                 usage: None,
                                 reset: false,
+                                has_earlier: None,
                                 messages: vec![AgentMessage {
                                     id: "1:0".into(),
                                     role: AgentMessageRole::User,
@@ -5983,6 +5987,7 @@ mod tests {
                                     messages,
                                     usage: None,
                                     reset: false,
+                                    has_earlier: None,
                                 },
                             )
                             .await;

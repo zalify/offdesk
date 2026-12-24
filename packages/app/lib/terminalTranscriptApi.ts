@@ -41,6 +41,8 @@ export interface TerminalTranscriptResponse {
   found: boolean;
   usage?: SessionUsageSummary | null;
   reset?: boolean;
+  /** Whether `before` can read older ones; absent on `after` reads and older Hubs or nodes. */
+  has_earlier?: boolean;
 }
 
 export type SessionViewActivity =
@@ -63,10 +65,13 @@ export interface TerminalSessionViewResponse {
   can_rewind?: boolean;
   /** `true` when the caller's `after` cursor was stale and `messages` is a fresh tail. */
   reset?: boolean;
+  has_earlier?: boolean;
 }
 
 export interface GetTerminalTranscriptOptions {
   after?: string;
+  /** The last `limit` messages before this one. */
+  before?: string;
   limit?: number;
   signal?: AbortSignal;
 }
@@ -74,10 +79,11 @@ export interface GetTerminalTranscriptOptions {
 export function buildTerminalTranscriptPath(
   machineId: string,
   terminalId: string,
-  opts?: Pick<GetTerminalTranscriptOptions, "after" | "limit">,
+  opts?: Pick<GetTerminalTranscriptOptions, "after" | "before" | "limit">,
 ): string {
   const params = new URLSearchParams();
   if (opts?.after) params.set("after", opts.after);
+  if (opts?.before) params.set("before", opts.before);
   if (opts?.limit && opts.limit > 0) params.set("limit", String(opts.limit));
   const qs = params.toString();
   const base = `/api/machines/${encodeURIComponent(machineId)}/terminals/${encodeURIComponent(terminalId)}/transcript`;
@@ -366,6 +372,16 @@ export function mergeTranscriptMessages(
   return combined.length > maxMessages ? combined.slice(-maxMessages) : combined;
 }
 
+/** How many messages of a conversation are kept, besides the older ones someone loads. */
+export const MAX_TRANSCRIPT_MESSAGES = 1200;
+
+/** The first message on screen that is in the file; unsent ones aren't. */
+export function firstTranscriptId(
+  messages: readonly TerminalTranscriptMessage[],
+): string | null {
+  return messages.find((m) => parseOffsetId(m.id))?.id ?? null;
+}
+
 /** The last id read from the file itself, for the next read's `after`. */
 export function lastTranscriptCursor(
   messages: readonly TerminalTranscriptMessage[],
@@ -387,21 +403,23 @@ export function lastTranscriptCursor(
  * - `readTo`: messages up to this id were read from the file without a hole.
  * - `keepOverlapping`: nothing was read yet, and a longer read follows; a copy that
  *   reaches the snapshot stays until then, so the list doesn't shrink and grow back.
+ * - `reset`: the file may have changed, so nothing after the snapshot stays.
  */
 export function applyTranscriptTail(
   existing: TerminalTranscriptMessage[],
   snapshot: TerminalTranscriptMessage[],
-  opts: { readTo?: string | null; keepOverlapping?: boolean } = {},
-  maxMessages = 1200,
+  opts: { readTo?: string | null; keepOverlapping?: boolean; reset?: boolean } = {},
+  maxMessages = MAX_TRANSCRIPT_MESSAGES,
 ): TerminalTranscriptMessage[] {
-  if (snapshot.length === 0) return existing;
+  if (snapshot.length === 0) return opts.reset ? [] : existing;
   const start = parseOffsetId(snapshot[0].id);
   const end = findLastOffsetId(snapshot);
   if (!start || !end) return mergeTranscriptMessages(existing, snapshot, maxMessages);
 
   const readTo = opts.readTo ? parseOffsetId(opts.readTo) : null;
   const joined =
-    existing.some((m) => m.id === snapshot[0].id) &&
+    // The text too: another file can have a message at the same place
+    existing.some((m) => m.id === snapshot[0].id && m.text === snapshot[0].text) &&
     (readTo ? !isLessThan(readTo, start) : Boolean(opts.keepOverlapping));
   const endAt = snapshot[snapshot.length - 1].at_ms;
 
@@ -423,7 +441,9 @@ export function applyTranscriptTail(
   const waiting = unsent.filter(
     (m) => m.role !== "user" || !confirmed.some((c) => matchesOptimisticUserPrompt(c.text, m.text)),
   );
-  const next = [...older, ...snapshot, ...newer, ...waiting];
+  const next = opts.reset
+    ? [...older, ...snapshot]
+    : [...older, ...snapshot, ...newer, ...waiting];
   if (next.length === existing.length && next.every((m, i) => m.id === existing[i].id && m.text === existing[i].text)) {
     return existing;
   }

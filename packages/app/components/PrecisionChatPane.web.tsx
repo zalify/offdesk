@@ -7,6 +7,7 @@ import React, {
   useState,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { EarlierMessagesStatus } from "@/lib/usePrecisionTranscripts";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowDown,
@@ -392,6 +393,21 @@ interface ChatScrollAnchorProps {
   /** The mounted turns: the position is kept whenever this changes. */
   rows: unknown;
   children: React.ReactNode;
+}
+
+function earlierButtonLabel(
+  hiddenCount: number,
+  status: EarlierMessagesStatus,
+  isZh: boolean,
+): string {
+  if (hiddenCount > 0) {
+    return isZh ? `显示更早的 ${hiddenCount} 条消息` : `Show ${hiddenCount} earlier messages`;
+  }
+  if (status === "loading") return isZh ? "正在加载…" : "Loading…";
+  if (status === "failed") {
+    return isZh ? "加载失败，点击重试" : "Couldn't load. Try again";
+  }
+  return isZh ? "加载更早的消息" : "Load earlier messages";
 }
 
 type ChatScrollSnapshot = { el: Element; top: number }[] | null;
@@ -1315,6 +1331,10 @@ export interface PrecisionChatPaneProps {
    * given (Claude Code and Codex terminals on a node that supports it).
    */
   onRecallMessage?: (message: TerminalTranscriptMessage) => void;
+  /** Whether messages older than the loaded ones can be read, and how that is going. */
+  earlierMessages?: EarlierMessagesStatus;
+  /** Reads them; resolves to whether there were any. */
+  onLoadEarlierMessages?: () => Promise<boolean>;
   /** The message being recalled, while the request runs. */
   recallingMessageId?: string | null;
   onSwitchModel?: (
@@ -1415,6 +1435,8 @@ export function PrecisionChatPane({
   transcriptMessages,
   fallbackMessages,
   isLoadingTranscript,
+  earlierMessages = "none",
+  onLoadEarlierMessages,
   agentActivity,
   sessionUsage,
   queuedPrompts = [],
@@ -1553,6 +1575,12 @@ export function PrecisionChatPane({
   );
   const hiddenTurnCount =
     blocks.length > 0 ? blockWindow.hiddenCount : fallbackWindow.hiddenCount;
+  const earlierMessagesRef = useRef(earlierMessages);
+  earlierMessagesRef.current = earlierMessages;
+  const onLoadEarlierMessagesRef = useRef(onLoadEarlierMessages);
+  onLoadEarlierMessagesRef.current = onLoadEarlierMessages;
+  const threadKeyRef = useRef(threadKey);
+  threadKeyRef.current = threadKey;
   const hiddenTurnCountRef = useRef(hiddenTurnCount);
   hiddenTurnCountRef.current = hiddenTurnCount;
   const visibleTurnCountRef = useRef(0);
@@ -1945,10 +1973,18 @@ export function PrecisionChatPane({
 
   // ChatScrollAnchor keeps the position when the earlier turns mount.
   const handleLoadEarlierTurns = useCallback(() => {
-    if (hiddenTurnCountRef.current <= 0) return;
-    setVisibleTurnsState({
-      threadKey,
-      limit: visibleTurnCountRef.current + VISIBLE_TURNS_STEP,
+    const showMore = () =>
+      setVisibleTurnsState({
+        threadKey,
+        limit: visibleTurnCountRef.current + VISIBLE_TURNS_STEP,
+      });
+    if (hiddenTurnCountRef.current > 0) {
+      showMore();
+      return;
+    }
+    // Everything loaded is shown: read older messages from the computer
+    void onLoadEarlierMessagesRef.current?.().then((loaded) => {
+      if (loaded && threadKeyRef.current === threadKey) showMore();
     });
   }, [threadKey]);
 
@@ -2001,7 +2037,7 @@ export function PrecisionChatPane({
     setShowJumpLatest(distFromBottom > 240);
     if (
       el.scrollTop < AUTO_LOAD_EARLIER_SCROLL_TOP_PX &&
-      hiddenTurnCountRef.current > 0 &&
+      (hiddenTurnCountRef.current > 0 || earlierMessagesRef.current === "ready") &&
       el.scrollHeight > el.clientHeight &&
       !pendingInitialScrollRef.current &&
       !forceScrollBottomRef.current
@@ -2454,18 +2490,17 @@ export function PrecisionChatPane({
           onScroll={handleScroll}
         >
           <div className="odk-selectable mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
-            {hiddenTurnCount > 0 ? (
+            {hiddenTurnCount > 0 || earlierMessages !== "none" ? (
               <div className="flex justify-center py-1">
                 <Button
                   variant="outline"
                   size="xs"
                   data-testid="chat-load-earlier-turns"
                   className="rounded-full"
+                  disabled={hiddenTurnCount === 0 && earlierMessages === "loading"}
                   onClick={handleLoadEarlierTurns}
                 >
-                  {isZh
-                    ? `显示更早的 ${hiddenTurnCount} 条消息`
-                    : `Show ${hiddenTurnCount} earlier messages`}
+                  {earlierButtonLabel(hiddenTurnCount, earlierMessages, isZh)}
                 </Button>
               </div>
             ) : null}
