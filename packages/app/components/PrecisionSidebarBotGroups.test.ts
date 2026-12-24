@@ -172,10 +172,16 @@ describe("PrecisionSidebar Bot grouping & quick filter", () => {
       return `${y}-${m}-${day}`;
     };
 
-    const collapsedJson = setBotGroupCollapsedInJson(
+    const collapsedJson1 = setBotGroupCollapsedInJson(
       null,
       "sp-due",
-      "交付中",
+      "逾期组",
+      true,
+    );
+    const collapsedJson = setBotGroupCollapsedInJson(
+      collapsedJson1,
+      "sp-due",
+      "临期组",
       true,
     );
     hubPrefsStorage.setItem(BOT_GROUP_COLLAPSED_PREF_KEY, collapsedJson);
@@ -192,7 +198,7 @@ describe("PrecisionSidebar Bot grouping & quick filter", () => {
       orgName: null,
       orgSlug: null,
       openTaskCount: 0,
-      botGroupOrder: ["进行中", "交付中"],
+      botGroupOrder: ["进行中", "逾期组", "临期组"],
     };
 
     const html = renderSidebar({
@@ -220,13 +226,13 @@ describe("PrecisionSidebar Bot grouping & quick filter", () => {
         }),
         makeAgent("late", {
           name: "逾期Bot",
-          group: "交付中",
+          group: "逾期组",
           dueAt: toYmd(-2),
           dueLabel: "上线",
         }),
         makeAgent("soon", {
           name: "临期Bot",
-          group: "交付中",
+          group: "临期组",
           dueAt: toYmd(2),
           dueLabel: "发版",
         }),
@@ -244,10 +250,10 @@ describe("PrecisionSidebar Bot grouping & quick filter", () => {
     // Status-only Bot shows status text on line 2 without a due pill
     expect(html).toContain("等待确认方案");
     expect(html).not.toContain('data-testid="precision-agent-status-only-due-pill"');
-    // Collapsed group header aggregates overdue (1) and soon (1) warning badges
-    expect(html).toContain('data-testid="precision-bot-group-overdue-交付中"');
+    // Collapsed group headers show highest-severity warning badge without squeezing group name
+    expect(html).toContain('data-testid="precision-bot-group-overdue-逾期组"');
     expect(html).toContain("1 late");
-    expect(html).toContain('data-testid="precision-bot-group-soon-交付中"');
+    expect(html).toContain('data-testid="precision-bot-group-soon-临期组"');
     expect(html).toContain("1 soon");
   });
 });
