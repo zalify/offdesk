@@ -195,8 +195,12 @@ export function shouldSkipBackgroundTailPoll(params: {
   nowMs?: number;
   isDocumentHidden?: boolean;
   freshWindowMs?: number;
+  terminalLive?: boolean;
+  missingThreads?: ReadonlySet<string>;
 }): boolean {
   if (params.isDocumentHidden) return true;
+  if (params.terminalLive === false) return true;
+  if (params.missingThreads?.has(params.threadId)) return true;
   const lastAt = params.lastDeltaAtByThread[params.threadId];
   if (typeof lastAt !== "number" || !Number.isFinite(lastAt)) return false;
   const nowMs = params.nowMs ?? Date.now();
@@ -1080,70 +1084,217 @@ export function usePrecisionTranscripts({
     return subscribeAgentTranscriptDelta(handleAgentTranscriptDelta);
   }, [handleAgentTranscriptDelta]);
 
-  const ingestTranscriptDelta = useCallback(
-    (terminalId: string, incoming: TerminalTranscriptMessage[]) => {
-      if (!terminalId) return;
-      if (incoming.length === 0) return;
-      // Messages streamed after the history was loaded are new; anything before
-      // that is the history catching up, which mustn't move the thread in the
-      // list (OFF-177).
-      const historyLoaded = fullHistoryFetchedRef.current.has(terminalId);
-      lastDeltaAtByThreadRef.current[terminalId] = Date.now();
-      wsLiveThreadsRef.current.add(terminalId);
-      transcriptLoadedRef.current.add(terminalId);
-      recordLastTranscriptMessageAt(
-        terminalId,
-        transcriptActivityAt(incoming, historyLoaded),
-      );
-      setTranscriptLoadedByThread((prev) =>
-        prev[terminalId] ? prev : { ...prev, [terminalId]: true },
-      );
-      setTranscriptLoadingId((cur) => (cur === terminalId ? null : cur));
-      setTranscriptsByThread((prev) => {
-        const merged = mergeTranscriptMessages(
-          prev[terminalId] ?? [],
-          incoming,
-          1200,
-        );
-        if (merged === prev[terminalId]) {
-          return prev;
-        }
-        const last = merged[merged.length - 1];
-        if (last && !last.id.startsWith("optimistic-")) {
-          if (transcriptTailRef.current[terminalId] !== last.id) {
-            lastTailChangeAtRef.current[terminalId] = Date.now();
-          }
-          transcriptTailRef.current[terminalId] = last.id;
-          persistOptimisticTurn(terminalId, null);
-          const timer = unconfirmedTimersRef.current[terminalId];
-          if (timer !== undefined) {
-            window.clearTimeout(timer);
-            delete unconfirmedTimersRef.current[terminalId];
-          }
-          setSendErrorByThread((errPrev) =>
-            errPrev[terminalId] ? { ...errPrev, [terminalId]: null } : errPrev,
-          );
-          setUnconfirmedTextByThread((prev) => {
-            if (!(terminalId in prev)) return prev;
-            const next = { ...prev };
-            delete next[terminalId];
-            return next;
-          });
-        }
-        if (last && last.role === "agent") {
-          setPendingTurnSinceByThread((p) => {
-            if (!(terminalId in p)) return p;
-            const next = { ...p };
-            delete next[terminalId];
-            return next;
-          });
-        }
-        writeCachedTranscriptTail(terminalId, merged);
-        void saveCachedTranscript(terminalId, merged);
-        return { ...prev, [terminalId]: merged };
-      });
+  const pendingDeltaBatchRef = useRef<Map<string, TerminalTranscriptMessage[]>>(
+    new Map(),
+  );
+  const deltaRafIdRef = useRef<number | null>(null);
+  const pendingCachePersistRef = useRef<
+    Map<string, { timer: number; messages: TerminalTranscriptMessage[] }>
+  >(new Map());
+
+  const flushCachedTranscriptPersist = useCallback((terminalId?: string) => {
+    const map = pendingCachePersistRef.current;
+    if (terminalId !== undefined) {
+      const entry = map.get(terminalId);
+      if (!entry) return;
+      if (typeof window !== "undefined") window.clearTimeout(entry.timer);
+      map.delete(terminalId);
+      writeCachedTranscriptTail(terminalId, entry.messages);
+      void saveCachedTranscript(terminalId, entry.messages);
+      return;
+    }
+    for (const [tid, entry] of map.entries()) {
+      if (typeof window !== "undefined") window.clearTimeout(entry.timer);
+      writeCachedTranscriptTail(tid, entry.messages);
+      void saveCachedTranscript(tid, entry.messages);
+    }
+    map.clear();
+  }, []);
+
+  const scheduleCachedTranscriptPersist = useCallback(
+    (terminalId: string, messages: TerminalTranscriptMessage[]) => {
+      if (typeof window === "undefined") {
+        writeCachedTranscriptTail(terminalId, messages);
+        void saveCachedTranscript(terminalId, messages);
+        return;
+      }
+      const map = pendingCachePersistRef.current;
+      const existing = map.get(terminalId);
+      if (existing) {
+        // Keep the existing timer window so continuous streaming persists at most once
+        // every 1.5s instead of running synchronous JSON.stringify + IndexedDB on every token.
+        existing.messages = messages;
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        const latest = map.get(terminalId);
+        if (!latest) return;
+        map.delete(terminalId);
+        writeCachedTranscriptTail(terminalId, latest.messages);
+        void saveCachedTranscript(terminalId, latest.messages);
+      }, 1500);
+      map.set(terminalId, { timer, messages });
     },
     [],
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onHide = () => {
+      if (document.visibilityState === "hidden") {
+        flushCachedTranscriptPersist();
+      }
+    };
+    const onPageHide = () => {
+      flushCachedTranscriptPersist();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
+      if (deltaRafIdRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(deltaRafIdRef.current);
+        deltaRafIdRef.current = null;
+      }
+      flushCachedTranscriptPersist();
+    };
+  }, [flushCachedTranscriptPersist]);
+
+  const applyTranscriptDeltaBatch = useCallback(
+    (entries: Array<[string, TerminalTranscriptMessage[]]>) => {
+      if (entries.length === 0) return;
+      const now = Date.now();
+      const loadedIds: string[] = [];
+      const clearedLoadingIds = new Set<string>();
+      const clearedErrorIds: string[] = [];
+      const clearedUnconfirmedIds: string[] = [];
+      const clearedPendingTurnIds: string[] = [];
+
+      for (const [terminalId, incoming] of entries) {
+        const historyLoaded = fullHistoryFetchedRef.current.has(terminalId);
+        lastDeltaAtByThreadRef.current[terminalId] = now;
+        wsLiveThreadsRef.current.add(terminalId);
+        transcriptLoadedRef.current.add(terminalId);
+        loadedIds.push(terminalId);
+        clearedLoadingIds.add(terminalId);
+        recordLastTranscriptMessageAt(
+          terminalId,
+          transcriptActivityAt(incoming, historyLoaded),
+        );
+      }
+
+      setTranscriptLoadedByThread((prev) => {
+        let next = prev;
+        for (const tid of loadedIds) {
+          if (!next[tid]) {
+            if (next === prev) next = { ...prev };
+            next[tid] = true;
+          }
+        }
+        return next;
+      });
+      setTranscriptLoadingId((cur) => (cur && clearedLoadingIds.has(cur) ? null : cur));
+
+      setTranscriptsByThread((prev) => {
+        let next = prev;
+        for (const [terminalId, incoming] of entries) {
+          const current = next[terminalId] ?? [];
+          const merged = mergeTranscriptMessages(current, incoming, 1200);
+          if (merged === current) continue;
+          if (next === prev) next = { ...prev };
+          next[terminalId] = merged;
+
+          const last = merged[merged.length - 1];
+          if (last && !last.id.startsWith("optimistic-")) {
+            if (transcriptTailRef.current[terminalId] !== last.id) {
+              lastTailChangeAtRef.current[terminalId] = now;
+            }
+            transcriptTailRef.current[terminalId] = last.id;
+            persistOptimisticTurn(terminalId, null);
+            const timer = unconfirmedTimersRef.current[terminalId];
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              delete unconfirmedTimersRef.current[terminalId];
+            }
+            clearedErrorIds.push(terminalId);
+            clearedUnconfirmedIds.push(terminalId);
+          }
+          if (last && last.role === "agent") {
+            clearedPendingTurnIds.push(terminalId);
+          }
+          scheduleCachedTranscriptPersist(terminalId, merged);
+        }
+        return next;
+      });
+
+      if (clearedErrorIds.length > 0) {
+        setSendErrorByThread((errPrev) => {
+          let next = errPrev;
+          for (const tid of clearedErrorIds) {
+            if (next[tid]) {
+              if (next === errPrev) next = { ...errPrev };
+              next[tid] = null;
+            }
+          }
+          return next;
+        });
+      }
+      if (clearedUnconfirmedIds.length > 0) {
+        setUnconfirmedTextByThread((uPrev) => {
+          let next = uPrev;
+          for (const tid of clearedUnconfirmedIds) {
+            if (tid in next) {
+              if (next === uPrev) next = { ...uPrev };
+              delete next[tid];
+            }
+          }
+          return next;
+        });
+      }
+      if (clearedPendingTurnIds.length > 0) {
+        setPendingTurnSinceByThread((pPrev) => {
+          let next = pPrev;
+          for (const tid of clearedPendingTurnIds) {
+            if (tid in next) {
+              if (next === pPrev) next = { ...pPrev };
+              delete next[tid];
+            }
+          }
+          return next;
+        });
+      }
+    },
+    [scheduleCachedTranscriptPersist],
+  );
+
+  const ingestTranscriptDelta = useCallback(
+    (terminalId: string, incoming: TerminalTranscriptMessage[]) => {
+      if (!terminalId || incoming.length === 0) return;
+      const batch = pendingDeltaBatchRef.current;
+      const queued = batch.get(terminalId);
+      if (queued) {
+        queued.push(...incoming);
+      } else {
+        batch.set(terminalId, [...incoming]);
+      }
+      // Coalesce high-frequency streaming deltas (<2ms from Linux inotify) to at
+      // most one React commit per animation frame (~16ms).
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        if (deltaRafIdRef.current !== null) return;
+        deltaRafIdRef.current = window.requestAnimationFrame(() => {
+          deltaRafIdRef.current = null;
+          const entries = Array.from(batch.entries());
+          batch.clear();
+          applyTranscriptDeltaBatch(entries);
+        });
+      } else {
+        const entries = Array.from(batch.entries());
+        batch.clear();
+        applyTranscriptDeltaBatch(entries);
+      }
+    },
+    [applyTranscriptDeltaBatch],
   );
 
   const pollActiveTranscript = useCallback(
@@ -1573,9 +1724,12 @@ export function usePrecisionTranscripts({
       const tid = run.terminal_id;
       if (!tid || tid === activeThread?.id || seen.has(tid)) continue;
       const term = termMap.get(tid);
-      const latestMs = Math.max(run.updated_at_ms, term?.last_activity_ms ?? 0);
+      // Never poll terminals that are not currently live/reachable on the machine
+      // (closed or hibernated terminals otherwise trigger repeated Hub "no terminal" RPCs).
+      if (!term || term.reachable === false) continue;
+      const latestMs = Math.max(run.updated_at_ms, term.last_activity_ms ?? 0);
       if (now - latestMs > 5 * 60_000) continue;
-      const machineId = term?.machine_id || run.machine_id;
+      const machineId = term.machine_id || run.machine_id;
       if (!machineId) continue;
       seen.add(tid);
       candidates.push({ machineId, terminalId: tid, updatedAt: latestMs });
@@ -1586,6 +1740,7 @@ export function usePrecisionTranscripts({
     const targets = candidates.slice(0, 4);
 
     let cancelled = false;
+    const missingInRun = new Set<string>();
     const pollTails = async () => {
       const hidden =
         typeof document !== "undefined" &&
@@ -1600,6 +1755,7 @@ export function usePrecisionTranscripts({
               lastDeltaAtByThread: lastDeltaAtByThreadRef.current,
               nowMs,
               isDocumentHidden: hidden,
+              missingThreads: missingInRun,
             })
           ) {
             return;
@@ -1608,7 +1764,12 @@ export function usePrecisionTranscripts({
             const resp = await getTerminalTranscript(machineId, terminalId, {
               limit: 6,
             });
-            if (cancelled || !resp?.found || !Array.isArray(resp.messages)) return;
+            if (cancelled) return;
+            if (!resp?.found) {
+              missingInRun.add(terminalId);
+              return;
+            }
+            if (!Array.isArray(resp.messages)) return;
             setBackgroundTailByThread((prev) => {
               const cur = prev[terminalId];
               const next = resp.messages;
@@ -1623,7 +1784,8 @@ export function usePrecisionTranscripts({
               return { ...prev, [terminalId]: next };
             });
           } catch {
-            // Best-effort background tail fetch
+            // Stop hammering a terminal that disappeared mid-interval until snapshot updates.
+            missingInRun.add(terminalId);
           }
         }),
       );

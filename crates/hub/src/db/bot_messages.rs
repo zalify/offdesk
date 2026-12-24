@@ -630,6 +630,8 @@ pub fn send_message(
         ],
     )?;
     tx.commit()?;
+    crate::bot_ask_delivery::wake_delivery();
+    crate::bot_chats::wake_chats();
     find_message(conn, user_id, &id)?.ok_or_else(|| BotError::NotFound("message not found".into()))
 }
 
@@ -668,6 +670,7 @@ pub fn queue_notice(
             uuid::Uuid::new_v4().to_string(), user_id, target.space_id, from_bot_id, target.id, item_id, text, now, chat
         ],
     )?;
+    crate::bot_ask_delivery::wake_delivery();
     Ok(())
 }
 
@@ -796,6 +799,7 @@ fn queue_line_with_kind(
          VALUES (?1, ?2, ?3, NULL, ?4, ?5, NULL, ?6, 'pending', ?7, ?7)",
         params![id, user_id, target.space_id, target.id, kind, text, now],
     )?;
+    crate::bot_ask_delivery::wake_delivery();
     Ok(Some(id))
 }
 

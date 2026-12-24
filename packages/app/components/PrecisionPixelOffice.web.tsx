@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Briefcase,
@@ -39,6 +39,7 @@ import {
   DialogTitle,
   IconButton,
   Input,
+  PaneLoading,
   Select,
   SelectItem,
   SelectPopup,
@@ -59,7 +60,11 @@ import {
   resolveThreadDotVariant,
   type PrecisionAgentMember,
 } from "./PrecisionDesktopShell.web";
-import { PrecisionTeamOpsDashboard } from "./PrecisionTeamOpsDashboard.web";
+const PrecisionTeamOpsDashboard = React.lazy(() =>
+  import("./PrecisionTeamOpsDashboard.web").then((m) => ({
+    default: m.PrecisionTeamOpsDashboard,
+  })),
+);
 
 export const PIXEL_OFFICE_ALL_SPACE_ID = "__all__";
 export const PIXEL_OFFICE_UNASSIGNED_SPACE_ID = "__unassigned__";
@@ -830,13 +835,15 @@ export function PrecisionPixelOffice({
         <>
           {renderSpaceStrip()}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <PrecisionTeamOpsDashboard
-              spaceId={opsSpaceId}
-              spaceName={opsSpaceName}
-              bots={spaceScopedAgents}
-              isZh={isZh}
-              onBack={() => setViewMode("agents")}
-            />
+            <Suspense fallback={<PaneLoading />}>
+              <PrecisionTeamOpsDashboard
+                spaceId={opsSpaceId}
+                spaceName={opsSpaceName}
+                bots={spaceScopedAgents}
+                isZh={isZh}
+                onBack={() => setViewMode("agents")}
+              />
+            </Suspense>
           </div>
         </>
       ) : (

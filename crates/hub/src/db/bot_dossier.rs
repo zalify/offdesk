@@ -135,6 +135,8 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_bot_dossier_notices_due
             ON bot_dossier_notices(status, created_at)
             WHERE status IN ('pending', 'held_typing', 'held_no_agent', 'held_confirmation', 'held_waking', 'sending');
+        CREATE INDEX IF NOT EXISTS idx_bot_dossier_notices_bot_status
+            ON bot_dossier_notices(bot_id, status);
 
         CREATE TABLE IF NOT EXISTS bot_memory_scopes (
             bot_id TEXT NOT NULL REFERENCES terminal_bots(id) ON DELETE CASCADE,
@@ -3092,6 +3094,7 @@ fn ensure_notice_for_terminal(
          VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6)",
         params![uuid::Uuid::new_v4().to_string(), user_id, bot_id, terminal_id, version, now],
     )?;
+    crate::bot_ask_delivery::wake_delivery();
     Ok(())
 }
 

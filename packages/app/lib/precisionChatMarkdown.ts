@@ -1017,17 +1017,113 @@ export interface RenderSafeMarkdownOptions {
   knownDrafts?: readonly KnownDraftRef[];
 }
 
+const SAFE_MARKED_RENDERER = (() => {
+  const renderer = new marked.Renderer();
+  renderer.html = ({ text }: { text: string }) => escapeHtml(text);
+  return renderer;
+})();
+
+const MAX_FULL_MARKDOWN_CACHE = 512;
+const MAX_BLOCK_MARKDOWN_CACHE = 1024;
+const STREAMING_BLOCK_SPLIT_MIN_LEN = 400;
+const fullMarkdownCache = new Map<string, string>();
+const blockMarkdownCache = new Map<string, string>();
+
+function setBoundedCache(cache: Map<string, string>, key: string, value: string, max: number) {
+  if (cache.size >= max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function buildRenderOptionsKey(opts?: RenderSafeMarkdownOptions): string {
+  const flags = `${opts?.linkifyFilePaths ? 1 : 0}:${opts?.simplifyLinks ? 1 : 0}`;
+  const drafts = opts?.knownDrafts;
+  if (!drafts || drafts.length === 0) return flags;
+  // Fast fingerprint of knownDrafts so adding/renaming a draft invalidates cache.
+  let fp = `${flags}:${drafts.length}:`;
+  for (let i = 0; i < drafts.length; i++) {
+    const d = drafts[i];
+    fp += `${d.id}=${d.title}|`;
+  }
+  return fp;
+}
+
 /**
- * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
- * without double-escaping characters inside inline/fenced code spans).
+ * Split a long Markdown document into independent top-level blocks at safe
+ * blank-line boundaries outside fenced code blocks, lists, blockquotes, and
+ * tables so streaming responses only re-parse the trailing active block (O(1)
+ * per token instead of O(N^2) full-document re-parsing).
  */
-export function renderSafeMarkdownHtml(
+export function splitSafeMarkdownBlocks(markdown: string): string[] {
+  // Reference link definitions (`[id]: url`) and footnotes can span the whole
+  // document, so fall back to single-pass parsing when present.
+  if (/^\s*\[[^\]]+\]:/m.test(markdown) || /\[\^[^\]]+\]/.test(markdown)) {
+    return [markdown];
+  }
+
+  const lines = markdown.split("\n");
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  const isContinuationLine = (line: string): boolean => {
+    if (!line) return false;
+    if (/^[ \t]/.test(line)) return true;
+    if (/^(?:[-*+]|\d+[.)])\s/.test(line)) return true;
+    if (line.startsWith(">")) return true;
+    if (/^[=-]{2,}\s*$/.test(line)) return true;
+    if (line.startsWith("|")) return true;
+    return false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (fenceChar === null) {
+      const openFence = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (openFence) {
+        fenceChar = openFence[1][0] as "`" | "~";
+        fenceLen = openFence[1].length;
+      }
+    } else {
+      const closeFence = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeFence.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+
+    if (fenceChar === null && trimmed === "" && current.length > 0) {
+      // Peek ahead to the next non-blank line to ensure splitting here cannot
+      // alter list/blockquote/indented/table semantics.
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === "") j++;
+      if (j < lines.length && !isContinuationLine(lines[j])) {
+        blocks.push(current.join("\n"));
+        current = [];
+        i = j - 1;
+        continue;
+      }
+    }
+
+    current.push(line);
+  }
+
+  if (current.length > 0) {
+    blocks.push(current.join("\n"));
+  }
+  return blocks.length > 0 ? blocks : [markdown];
+}
+
+function renderSingleMarkdownChunk(
   markdown: string,
   opts?: RenderSafeMarkdownOptions,
 ): string {
   if (!markdown.trim()) return "";
-  const renderer = new marked.Renderer();
-  renderer.html = ({ text }: { text: string }) => escapeHtml(text);
   const preprocessed = normalizeBareUrlsAroundCjk(
     linkifyTaskRefsInMarkdown(markdown, opts?.knownDrafts),
   );
@@ -1035,7 +1131,7 @@ export function renderSafeMarkdownHtml(
     gfm: true,
     breaks: true,
     async: false,
-    renderer,
+    renderer: SAFE_MARKED_RENDERER,
   });
   if (typeof rendered !== "string") return escapeHtml(markdown);
   const fixed = wrapMarkdownTables(fixCjkEmphasisInHtml(rendered));
@@ -1044,4 +1140,48 @@ export function renderSafeMarkdownHtml(
     ? linkifyFilePathsInHtml(withCodeUrls)
     : withCodeUrls;
   return opts?.simplifyLinks ? simplifyLinksInHtml(withFiles) : withFiles;
+}
+
+/**
+ * Render Agent Markdown safely into HTML using `marked` (escaping raw HTML blocks
+ * without double-escaping characters inside inline/fenced code spans).
+ *
+ * Uses a bounded full-document cache for settled re-renders and incremental
+ * block-level caching for long streaming replies so per-token work stays O(1).
+ */
+export function renderSafeMarkdownHtml(
+  markdown: string,
+  opts?: RenderSafeMarkdownOptions,
+): string {
+  if (!markdown.trim()) return "";
+  const optsKey = buildRenderOptionsKey(opts);
+  const fullKey = `${optsKey}\0${markdown}`;
+  const fullHit = fullMarkdownCache.get(fullKey);
+  if (fullHit !== undefined) return fullHit;
+
+  let html: string;
+  if (markdown.length >= STREAMING_BLOCK_SPLIT_MIN_LEN) {
+    const blocks = splitSafeMarkdownBlocks(markdown);
+    if (blocks.length > 1) {
+      const parts: string[] = new Array(blocks.length);
+      for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        const blockKey = `${optsKey}\0${block}`;
+        let part = blockMarkdownCache.get(blockKey);
+        if (part === undefined) {
+          part = renderSingleMarkdownChunk(block, opts);
+          setBoundedCache(blockMarkdownCache, blockKey, part, MAX_BLOCK_MARKDOWN_CACHE);
+        }
+        parts[i] = part;
+      }
+      html = parts.join("");
+    } else {
+      html = renderSingleMarkdownChunk(markdown, opts);
+    }
+  } else {
+    html = renderSingleMarkdownChunk(markdown, opts);
+  }
+
+  setBoundedCache(fullMarkdownCache, fullKey, html, MAX_FULL_MARKDOWN_CACHE);
+  return html;
 }

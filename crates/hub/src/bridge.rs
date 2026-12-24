@@ -35,7 +35,10 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 /// Nothing from the server for this long: the connection is dead.
 const SILENT_FOR: Duration = Duration::from_secs(90);
 /// Events are also looked for this often, besides being woken.
-const POLL_EVERY: Duration = Duration::from_secs(2);
+/// Fallback poll interval for bridge outbox; `wake()` triggers immediate delivery on enqueue.
+const POLL_EVERY: Duration = Duration::from_secs(15);
+/// While Cloud waits to hear what became of a mention: nothing wakes the bridge for that.
+const MENTION_POLL_EVERY: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// The run history a snapshot carries.
 const SNAPSHOT_RECENT_MS: i64 = 24 * 3600 * 1000;
@@ -344,6 +347,7 @@ async fn connect_and_serve(
             }
             _ = WAKE.notified() => {}
             _ = poll.tick() => {}
+            _ = tokio::time::sleep(MENTION_POLL_EVERY), if taken.any() => {}
             _ = ping.tick() => {
                 if heard.elapsed() > SILENT_FOR {
                     return Err("the server stopped answering".to_string());

@@ -41,6 +41,12 @@ pub(super) struct Comment {
 #[derive(Default)]
 pub(super) struct Taken(Mutex<HashSet<String>>);
 
+impl Taken {
+    pub(super) fn any(&self) -> bool {
+        !self.0.lock().unwrap().is_empty()
+    }
+}
+
 /// The person's own Bots a comment can hand a task to: those this bridge may start and talk
 /// to. `None` for a server that isn't the hub's Offdesk Cloud.
 pub(super) fn bots_message(state: &AppState, bridge: &Integration) -> Option<Value> {

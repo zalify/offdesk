@@ -2,7 +2,8 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use offdesk_protocol::{
     compression::{AttachCompressor, DEFLATE_RAW_V1},
-    encode_agent_browser_frame, encode_attach_output_frame, DirEntry, HubToMachine, MachineToHub, TerminalTitleSource,
+    encode_agent_browser_frame, encode_attach_output_frame, DirEntry, HubToMachine, MachineToHub,
+    TerminalTitleSource,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,12 +15,12 @@ use tokio_tungstenite::{
 
 use crate::acp::AcpManager;
 use crate::agent_browser::{AgentBrowserEvent, AgentBrowserManager};
-use crate::upload::UploadManager;
 use crate::attach::{AttachEvent, AttachManager};
 use crate::osc_title::OscTitleScanner;
 use crate::pty::{tmux_resize_window, tmux_window_size, PtyManager};
 use crate::session_watcher::SessionWatcher;
 use crate::stats::should_emit_stats;
+use crate::upload::UploadManager;
 
 const HUB_OUTBOUND_CAPACITY: usize = 256;
 /// Max messages drained per send batch. 64 × 16KiB PTY reads caps a merged
@@ -82,13 +83,11 @@ async fn open_hub_socket(url: &str, timeout: Duration) -> Result<HubSocket, Stri
     let config = WebSocketConfig::default()
         .max_message_size(Some(32 * 1024 * 1024))
         .max_frame_size(Some(32 * 1024 * 1024));
-    let (ws_stream, _) = tokio::time::timeout(
-        timeout,
-        connect_async_with_config(url, Some(config), true),
-    )
-    .await
-    .map_err(|_| format!("WebSocket connect timed out after {timeout:?}"))?
-    .map_err(|e| format!("WebSocket connect failed: {}", e))?;
+    let (ws_stream, _) =
+        tokio::time::timeout(timeout, connect_async_with_config(url, Some(config), true))
+            .await
+            .map_err(|_| format!("WebSocket connect timed out after {timeout:?}"))?
+            .map_err(|e| format!("WebSocket connect failed: {}", e))?;
     Ok(ws_stream)
 }
 
@@ -265,7 +264,10 @@ impl HubConnection {
             tracing::info!("Connecting to Hub at {}", self.hub_url);
             let mut authenticated_at = None;
             let mut rejected = false;
-            match self.connect_once(&mut authenticated_at, &mut rejected).await {
+            match self
+                .connect_once(&mut authenticated_at, &mut rejected)
+                .await
+            {
                 Ok(()) => tracing::info!("Hub connection closed"),
                 Err(e) => tracing::error!("Hub connection error: {}", e),
             }
@@ -523,9 +525,7 @@ impl HubConnection {
                         OutboundHubMessage::Json(MachineToHub::AgentBrowserUpdated { browser })
                     }
                     Ok(AgentBrowserEvent::Destroyed(browser_id)) => {
-                        OutboundHubMessage::Json(MachineToHub::AgentBrowserDestroyed {
-                            browser_id,
-                        })
+                        OutboundHubMessage::Json(MachineToHub::AgentBrowserDestroyed { browser_id })
                     }
                     Ok(AgentBrowserEvent::Frame {
                         browser_id,
@@ -615,12 +615,17 @@ impl HubConnection {
                 std::collections::HashMap::new();
             let mut last_sent_message: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
+            let mut last_sent_memory: std::collections::HashMap<String, u64> =
+                std::collections::HashMap::new();
+            let mut memory_poll_tick: u32 = 0;
             let mut last_screen_cache: std::collections::HashMap<
                 String,
                 (Option<i64>, Option<String>, crate::pty::ScreenRead),
             > = std::collections::HashMap::new();
             loop {
                 interval.tick().await;
+                let sample_memory = memory_poll_tick % 12 == 0;
+                memory_poll_tick = memory_poll_tick.wrapping_add(1);
                 let poll_pty = pty_for_titles.clone();
                 let screen_cache_snapshot = last_screen_cache.clone();
                 let polled = tokio::task::spawn_blocking(move || {
@@ -629,20 +634,43 @@ impl HubConnection {
                         poll_pty.terminal_screens_incremental(&panes, &screen_cache_snapshot);
                     let (agents, transcript_mtimes, last_messages) =
                         poll_pty.terminal_agents_and_transcript_mtimes(&panes);
-                    Ok::<_, String>((panes, screens, agents, transcript_mtimes, last_messages))
+                    let memories: std::collections::HashMap<String, u64> = if sample_memory {
+                        panes
+                            .iter()
+                            .filter_map(|(tid, pane)| {
+                                let pid = pane.pid?;
+                                let bytes = crate::pty_daemon::process_tree_memory(pid, Some(tid))
+                                    .total_footprint_bytes();
+                                (bytes > 0).then(|| (tid.clone(), bytes))
+                            })
+                            .collect()
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                    Ok::<_, String>((
+                        panes,
+                        screens,
+                        agents,
+                        transcript_mtimes,
+                        last_messages,
+                        memories,
+                    ))
                 })
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|polled| polled);
                 // Report nothing when the panes couldn't be read: "no agent" for every
                 // terminal would end all their runs (OFF-206)
-                let (pane_infos, screens, agents, transcript_mtimes, last_messages) = match polled {
-                    Ok(polled) => polled,
-                    Err(error) => {
-                        tracing::warn!("terminal metadata poll failed, reporting nothing: {error}");
-                        continue;
-                    }
-                };
+                let (pane_infos, screens, agents, transcript_mtimes, last_messages, memories) =
+                    match polled {
+                        Ok(polled) => polled,
+                        Err(error) => {
+                            tracing::warn!(
+                                "terminal metadata poll failed, reporting nothing: {error}"
+                            );
+                            continue;
+                        }
+                    };
                 let terminal_ids = pty_for_titles.list_terminal_ids();
                 // Drop dedup state for terminals that no longer exist so the
                 // maps can't grow without bound over a long connection.
@@ -653,6 +681,7 @@ impl HubConnection {
                 agy_status.retain(|id, _| terminal_ids.contains(id));
                 last_sent_activity.retain(|id, _| terminal_ids.contains(id));
                 last_sent_message.retain(|id, _| terminal_ids.contains(id));
+                last_sent_memory.retain(|id, _| terminal_ids.contains(id));
                 last_screen_cache.retain(|id, _| terminal_ids.contains(id));
                 for (tid, read) in &screens {
                     let pane = pane_infos.get(tid);
@@ -777,16 +806,38 @@ impl HubConnection {
                         now_ms,
                     ) {
                         if send_tx_for_titles
-                            .send(OutboundHubMessage::Json(MachineToHub::TerminalLastMessage {
-                                terminal_id: terminal_id.clone(),
-                                at_ms,
-                            }))
+                            .send(OutboundHubMessage::Json(
+                                MachineToHub::TerminalLastMessage {
+                                    terminal_id: terminal_id.clone(),
+                                    at_ms,
+                                },
+                            ))
                             .await
                             .is_err()
                         {
                             return;
                         }
                         last_sent_message.insert(terminal_id.clone(), at_ms);
+                    }
+                    if let Some(&mem_bytes) = memories.get(&terminal_id) {
+                        const MEMORY_REPORT_STEP_BYTES: u64 = 64 * 1024 * 1024;
+                        let should_send = match last_sent_memory.get(&terminal_id).copied() {
+                            None => true,
+                            Some(prev) => prev.abs_diff(mem_bytes) >= MEMORY_REPORT_STEP_BYTES,
+                        };
+                        if should_send {
+                            if send_tx_for_titles
+                                .send(OutboundHubMessage::Json(MachineToHub::TerminalMemory {
+                                    terminal_id: terminal_id.clone(),
+                                    memory_bytes: mem_bytes,
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            last_sent_memory.insert(terminal_id.clone(), mem_bytes);
+                        }
                     }
                     let title_update = match pane_info.and_then(|info| info.title.as_ref()) {
                         Some(title) => Some((title.clone(), TerminalTitleSource::Osc)),
@@ -1056,7 +1107,7 @@ async fn handle_hub_message(
     hub_url: &str,
 ) {
     match msg {
-        HubToMachine::OpenPreviewStream { .. } => {}, // handled by connection-owned JoinSet
+        HubToMachine::OpenPreviewStream { .. } => {} // handled by connection-owned JoinSet
         HubToMachine::ProbeAgents => report_installed_agents(send_tx.clone()),
         HubToMachine::ProbeModelUsage => report_model_usage(send_tx.clone()),
         HubToMachine::McpServers { request_id, op } => {
@@ -1098,7 +1149,8 @@ async fn handle_hub_message(
                 let refusal = if start.allowed_dirs.is_some() {
                     Some("A worktree is made beside the repo, outside the folders this token may start in".to_string())
                 } else {
-                    let (from, label, run_id) = (cwd.clone(), start.label.clone(), start.run_id.clone());
+                    let (from, label, run_id) =
+                        (cwd.clone(), start.label.clone(), start.run_id.clone());
                     match tokio::task::spawn_blocking(move || {
                         crate::agent_start::create_worktree(&from, label.as_deref(), &run_id)
                     })
@@ -1114,10 +1166,9 @@ async fn handle_hub_message(
                 };
                 if let Some(error) = refusal {
                     let _ = send_tx
-                        .send(OutboundHubMessage::Json(MachineToHub::TerminalCreateError {
-                            request_id,
-                            error,
-                        }))
+                        .send(OutboundHubMessage::Json(
+                            MachineToHub::TerminalCreateError { request_id, error },
+                        ))
                         .await;
                     return;
                 }
@@ -1128,24 +1179,31 @@ async fn handle_hub_message(
                 // A terminal falls back to another folder; an agent mustn't work there
                 Some(_) if !std::path::Path::new(&crate::pty::resolve_cwd(&cwd)).is_dir() => {
                     let _ = send_tx
-                        .send(OutboundHubMessage::Json(MachineToHub::TerminalCreateError {
-                            request_id,
-                            error: format!("There's no folder {cwd} on this machine"),
-                        }))
+                        .send(OutboundHubMessage::Json(
+                            MachineToHub::TerminalCreateError {
+                                request_id,
+                                error: format!("There's no folder {cwd} on this machine"),
+                            },
+                        ))
                         .await;
                     return;
                 }
                 // A scoped token's folders, by real path (symlinks can't lead out)
                 Some(start)
-                    if start.allowed_dirs.as_deref().is_some_and(|dirs| {
-                        !crate::agent_start::cwd_allowed(&cwd, dirs)
-                    }) =>
+                    if start
+                        .allowed_dirs
+                        .as_deref()
+                        .is_some_and(|dirs| !crate::agent_start::cwd_allowed(&cwd, dirs)) =>
                 {
                     let _ = send_tx
-                        .send(OutboundHubMessage::Json(MachineToHub::TerminalCreateError {
-                            request_id,
-                            error: format!("{cwd} isn't inside the folders this token may start in"),
-                        }))
+                        .send(OutboundHubMessage::Json(
+                            MachineToHub::TerminalCreateError {
+                                request_id,
+                                error: format!(
+                                    "{cwd} isn't inside the folders this token may start in"
+                                ),
+                            },
+                        ))
                         .await;
                     return;
                 }
@@ -1190,20 +1248,38 @@ async fn handle_hub_message(
                             let pty_clone = pty.clone();
                             let tid = terminal_id.clone();
                             tokio::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                                // PowerShell takes seconds to start on a cold
-                                // PC, and what is typed before its prompt is lost
-                                #[cfg(windows)]
-                                {
-                                    let pty = pty_clone.clone();
-                                    let id = tid.clone();
-                                    let _ = tokio::task::spawn_blocking(move || {
-                                        pty.wait_for_shell_prompt(&id, std::time::Duration::from_secs(30))
-                                    })
-                                    .await;
-                                }
                                 let cmd_with_cr = format!("{}\r", cmd);
-                                let _ = pty_clone.write_to_terminal(&tid, cmd_with_cr.as_bytes());
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    // PowerShell takes seconds to start on a cold
+                                    // PC, and what is typed before its prompt is lost
+                                    #[cfg(windows)]
+                                    pty_clone.wait_for_shell_prompt(
+                                        &tid,
+                                        std::time::Duration::from_secs(30),
+                                    );
+                                    // On Unix, poll every 25ms until the shell draws its first
+                                    // prompt (fish/zsh/bash typically ready in 10–30ms) instead
+                                    // of blindly sleeping 500ms.
+                                    #[cfg(not(windows))]
+                                    {
+                                        let wait_until = std::time::Instant::now()
+                                            + std::time::Duration::from_millis(450);
+                                        while std::time::Instant::now() < wait_until {
+                                            if pty_clone
+                                                .sample_prompt_ready(&tid, false)
+                                                .and_then(|s| s.screen)
+                                                .is_some_and(|scr| !scr.trim().is_empty())
+                                            {
+                                                break;
+                                            }
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                25,
+                                            ));
+                                        }
+                                    }
+                                    let _ = pty_clone.write_to_terminal(&tid, cmd_with_cr.as_bytes());
+                                })
+                                .await;
                             });
                         }
                     }
@@ -1255,11 +1331,18 @@ async fn handle_hub_message(
                 })
                 .await;
                 let _ = send_tx
-                    .send(OutboundHubMessage::Json(MachineToHub::RoutineResult { run_id, ok, output }))
+                    .send(OutboundHubMessage::Json(MachineToHub::RoutineResult {
+                        run_id,
+                        ok,
+                        output,
+                    }))
                     .await;
             });
         }
-        HubToMachine::DraftTask { request_id, payload } => {
+        HubToMachine::DraftTask {
+            request_id,
+            payload,
+        } => {
             let send_tx = send_tx.clone();
             tokio::spawn(async move {
                 let outcome = crate::task_draft::run(&payload).await;
@@ -1325,9 +1408,8 @@ async fn handle_hub_message(
             });
         }
         HubToMachine::SubscribeTranscript { terminal_id, after } => {
-            let _ = transcript_cmd_tx.send(
-                crate::transcript_watcher::WatcherCommand::Subscribe { terminal_id, after },
-            );
+            let _ = transcript_cmd_tx
+                .send(crate::transcript_watcher::WatcherCommand::Subscribe { terminal_id, after });
         }
         // 撤回: restart the agent on a copy of its session cut before the message
         HubToMachine::RewindAgent {
@@ -1372,9 +1454,8 @@ async fn handle_hub_message(
             });
         }
         HubToMachine::UnsubscribeTranscript { terminal_id } => {
-            let _ = transcript_cmd_tx.send(
-                crate::transcript_watcher::WatcherCommand::Unsubscribe { terminal_id },
-            );
+            let _ = transcript_cmd_tx
+                .send(crate::transcript_watcher::WatcherCommand::Unsubscribe { terminal_id });
         }
         HubToMachine::LocalSessions {
             request_id,
@@ -1548,7 +1629,9 @@ async fn handle_hub_message(
             let send_tx = send_tx.clone();
             tokio::spawn(async move {
                 let resolved = expand_tilde(&path);
-                let result = tokio::task::spawn_blocking(move || read_directory(&resolved, show_hidden)).await;
+                let result =
+                    tokio::task::spawn_blocking(move || read_directory(&resolved, show_hidden))
+                        .await;
                 let message = match result {
                     Ok(Ok(entries)) => MachineToHub::FsListResult {
                         request_id,
@@ -1631,11 +1714,10 @@ async fn handle_hub_message(
             let pty = pty.clone();
             let send_tx = send_tx.clone();
             tokio::spawn(async move {
-                let (has_fg, process_name) = tokio::task::spawn_blocking(move || {
-                    pty.check_foreground_process(&terminal_id)
-                })
-                .await
-                .unwrap_or((false, None));
+                let (has_fg, process_name) =
+                    tokio::task::spawn_blocking(move || pty.check_foreground_process(&terminal_id))
+                        .await
+                        .unwrap_or((false, None));
                 let _ = send_tx
                     .send(OutboundHubMessage::Json(
                         MachineToHub::ForegroundProcessResult {
@@ -1705,7 +1787,8 @@ async fn handle_hub_message(
                     match ev {
                         AttachEvent::Output(bytes) => {
                             for title in scanner.push(&bytes) {
-                                let title = title_pty.resolve_osc_title(&scanner_terminal_id, title);
+                                let title =
+                                    title_pty.resolve_osc_title(&scanner_terminal_id, title);
                                 if last_observed_title.as_deref() == Some(title.as_str()) {
                                     continue;
                                 }
@@ -1877,9 +1960,21 @@ async fn handle_hub_message(
             let reply = if attach_mgr.session_of(&attach_id).await.is_none() {
                 upload_not_found(request_id, upload_id)
             } else {
-                match upload_mgr.begin(&attach_id, &upload_id, &filename, size).await {
-                    Ok(()) => MachineToHub::AttachUploadAck { request_id, upload_id, received: 0 },
-                    Err((code, message)) => MachineToHub::AttachUploadError { request_id, upload_id, code, message },
+                match upload_mgr
+                    .begin(&attach_id, &upload_id, &filename, size)
+                    .await
+                {
+                    Ok(()) => MachineToHub::AttachUploadAck {
+                        request_id,
+                        upload_id,
+                        received: 0,
+                    },
+                    Err((code, message)) => MachineToHub::AttachUploadError {
+                        request_id,
+                        upload_id,
+                        code,
+                        message,
+                    },
                 }
             };
             let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
@@ -1897,8 +1992,17 @@ async fn handle_hub_message(
                 upload_not_found(request_id, upload_id)
             } else {
                 match upload_mgr.chunk(&attach_id, &upload_id, index, &data).await {
-                    Ok(received) => MachineToHub::AttachUploadAck { request_id, upload_id, received },
-                    Err((code, message)) => MachineToHub::AttachUploadError { request_id, upload_id, code, message },
+                    Ok(received) => MachineToHub::AttachUploadAck {
+                        request_id,
+                        upload_id,
+                        received,
+                    },
+                    Err((code, message)) => MachineToHub::AttachUploadError {
+                        request_id,
+                        upload_id,
+                        code,
+                        message,
+                    },
                 }
             };
             let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
@@ -1926,12 +2030,20 @@ async fn handle_hub_message(
                             size,
                         }
                     }
-                    Err((code, message)) => MachineToHub::AttachUploadError { request_id, upload_id, code, message },
+                    Err((code, message)) => MachineToHub::AttachUploadError {
+                        request_id,
+                        upload_id,
+                        code,
+                        message,
+                    },
                 }
             };
             let _ = send_tx.send(OutboundHubMessage::Json(reply)).await;
         }
-        HubToMachine::AttachUploadAbort { attach_id, upload_id } => {
+        HubToMachine::AttachUploadAbort {
+            attach_id,
+            upload_id,
+        } => {
             upload_mgr.abort(&attach_id, &upload_id).await;
         }
         HubToMachine::AgentSessionStart {
@@ -2184,13 +2296,29 @@ async fn handle_hub_message(
 
                 if let Some(cmd) = plan.launch_command {
                     if !cmd.is_empty() {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        // Poll shell readiness in short 25ms steps (up to 450ms) instead of
+                        // blindly sleeping 500ms before injecting the resume command.
                         let pty_write = pty.clone();
                         let tid_write = terminal_id.clone();
                         let cmd_with_cr = format!("{cmd}\r");
                         let _ = tokio::task::spawn_blocking(move || {
                             #[cfg(windows)]
                             pty_write.wait_for_shell_prompt(&tid_write, Duration::from_secs(30));
+                            #[cfg(not(windows))]
+                            {
+                                let wait_until =
+                                    std::time::Instant::now() + Duration::from_millis(450);
+                                while std::time::Instant::now() < wait_until {
+                                    if pty_write
+                                        .sample_prompt_ready(&tid_write, false)
+                                        .and_then(|s| s.screen)
+                                        .is_some_and(|scr| !scr.trim().is_empty())
+                                    {
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(25));
+                                }
+                            }
                             if let Err(err) =
                                 pty_write.write_to_terminal(&tid_write, cmd_with_cr.as_bytes())
                             {
@@ -2204,17 +2332,18 @@ async fn handle_hub_message(
                 }
 
                 // Prompt-Ready Gate: wait up to 28s for the resumed agent to be
-                // ready for input before emitting TerminalPromptReady.
+                // ready for input before emitting TerminalPromptReady. Polls every
+                // 200ms and evaluates immediately whenever `AgentSignal::Idle` arrives.
                 let mut gate = crate::pty::PromptReadyGate::new();
                 let mut saw_hook_idle = false;
                 let mut sent_agent: Option<offdesk_protocol::RunAgent> = None;
                 let mut sent_attention: Option<offdesk_protocol::TerminalAttention> = None;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(28);
-                let mut poll_tick = tokio::time::interval(Duration::from_millis(500));
+                let mut poll_tick = tokio::time::interval(Duration::from_millis(200));
                 poll_tick.tick().await;
 
                 loop {
-                    tokio::select! {
+                    let should_sample = tokio::select! {
                         _ = tokio::time::sleep_until(deadline) => {
                             tracing::warn!(
                                 "wake prompt-ready gate timed out for terminal {}",
@@ -2231,7 +2360,12 @@ async fn handle_hub_message(
                             {
                                 if sig_tid == terminal_id {
                                     saw_hook_idle = true;
+                                    true
+                                } else {
+                                    false
                                 }
+                            } else {
+                                false
                             }
                         }
                         _ = poll_tick.tick() => {
@@ -2247,53 +2381,53 @@ async fn handle_hub_message(
                                     }
                                 }
                             }
-                            let pty_poll = pty.clone();
-                            let tid_poll = terminal_id.clone();
-                            let hook_idle = saw_hook_idle;
-                            let sample = tokio::task::spawn_blocking(move || {
-                                pty_poll.sample_prompt_ready(&tid_poll, hook_idle)
-                            })
-                            .await
-                            .ok()
-                            .flatten();
-                            let Some(sample) = sample else {
-                                break;
-                            };
-                            if let Some(detected) = sample.detected_agent {
-                                if sent_agent != Some(detected) {
-                                    sent_agent = Some(detected);
-                                    let _ = send_tx
-                                        .send(OutboundHubMessage::Json(
-                                            MachineToHub::TerminalAgent {
-                                                terminal_id: terminal_id.clone(),
-                                                agent: Some(detected),
-                                            },
-                                        ))
-                                        .await;
-                                }
-                            }
-                            if sample.attention != sent_attention {
-                                sent_attention = sample.attention;
-                                let _ = send_tx
-                                    .send(OutboundHubMessage::Json(
-                                        MachineToHub::TerminalAttention {
-                                            terminal_id: terminal_id.clone(),
-                                            attention: sample.attention,
-                                        },
-                                    ))
-                                    .await;
-                            }
-                            if gate.poll(plan.expected_agent, &sample) {
-                                let _ = send_tx
-                                    .send(OutboundHubMessage::Json(
-                                        MachineToHub::TerminalPromptReady {
-                                            terminal_id: terminal_id.clone(),
-                                        },
-                                    ))
-                                    .await;
-                                break;
-                            }
+                            true
                         }
+                    };
+                    if !should_sample {
+                        continue;
+                    }
+                    let pty_poll = pty.clone();
+                    let tid_poll = terminal_id.clone();
+                    let hook_idle = saw_hook_idle;
+                    let sample = tokio::task::spawn_blocking(move || {
+                        pty_poll.sample_prompt_ready(&tid_poll, hook_idle)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let Some(sample) = sample else {
+                        break;
+                    };
+                    if let Some(detected) = sample.detected_agent {
+                        if sent_agent != Some(detected) {
+                            sent_agent = Some(detected);
+                            let _ = send_tx
+                                .send(OutboundHubMessage::Json(MachineToHub::TerminalAgent {
+                                    terminal_id: terminal_id.clone(),
+                                    agent: Some(detected),
+                                }))
+                                .await;
+                        }
+                    }
+                    if sample.attention != sent_attention {
+                        sent_attention = sample.attention;
+                        let _ = send_tx
+                            .send(OutboundHubMessage::Json(MachineToHub::TerminalAttention {
+                                terminal_id: terminal_id.clone(),
+                                attention: sample.attention,
+                            }))
+                            .await;
+                    }
+                    if gate.poll(plan.expected_agent, &sample) {
+                        let _ = send_tx
+                            .send(OutboundHubMessage::Json(
+                                MachineToHub::TerminalPromptReady {
+                                    terminal_id: terminal_id.clone(),
+                                },
+                            ))
+                            .await;
+                        break;
                     }
                 }
             });
@@ -2302,9 +2436,9 @@ async fn handle_hub_message(
 }
 
 /// Run the unified bounded incremental `TranscriptWatcher` for this Hub connection.
-/// Checks `std::fs::metadata` every 250ms (0 bytes read when unchanged), lazily
-/// re-resolves transcript paths every 15s, and handles `SubscribeTranscript` /
-/// `UnsubscribeTranscript` / `Invalidate` commands without spawning per-terminal loops.
+/// On Linux, uses zero-dependency kernel `inotify` (`AsyncFd`) for `< 2ms` instant
+/// wakeups on JSONL appends with a 2s safety fallback tick (8x fewer idle `stat()`
+/// syscalls); falls back to 250ms metadata polling on other platforms.
 fn spawn_transcript_watcher_task(
     pty: Arc<PtyManager>,
     send_tx: mpsc::Sender<OutboundHubMessage>,
@@ -2314,11 +2448,75 @@ fn spawn_transcript_watcher_task(
     use crate::transcript_watcher::{TranscriptWatcher, WatcherCommand, POLL_INTERVAL};
     tokio::spawn(async move {
         let watcher = Arc::new(std::sync::Mutex::new(TranscriptWatcher::new(path_cache)));
-        let mut interval = tokio::time::interval(POLL_INTERVAL);
+        #[cfg(target_os = "linux")]
+        let mut inotify = crate::transcript_watcher::linux_inotify::LinuxFileWatcher::new().ok();
+        #[cfg(target_os = "linux")]
+        let poll_dur = if inotify.is_some() {
+            crate::transcript_watcher::LINUX_FALLBACK_POLL_INTERVAL
+        } else {
+            POLL_INTERVAL
+        };
+        #[cfg(not(target_os = "linux"))]
+        let poll_dur = POLL_INTERVAL;
+
+        let mut interval = tokio::time::interval(poll_dur);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            tokio::select! {
+            #[cfg(target_os = "linux")]
+            let trigger_poll = {
+                let wait_inotify = async {
+                    match inotify.as_ref() {
+                        Some(w) => w.wait_event().await.is_ok(),
+                        None => std::future::pending::<bool>().await,
+                    }
+                };
+                tokio::select! {
+                    Some(cmd) = cmd_rx.recv() => {
+                        match cmd {
+                            WatcherCommand::Subscribe { terminal_id, after } => {
+                                let w = watcher.clone();
+                                let p = pty.clone();
+                                let reply = tokio::task::spawn_blocking(move || {
+                                    let mut guard = w.lock().unwrap();
+                                    let msg = guard.subscribe_catchup(&p, &terminal_id, after.as_deref());
+                                    let paths = guard.watched_paths();
+                                    (msg, paths)
+                                })
+                                .await;
+                                if let Ok((msg, paths)) = reply {
+                                    if let Some(ref mut w) = inotify {
+                                        w.sync_paths(&paths);
+                                    }
+                                    if send_tx.send(OutboundHubMessage::Json(msg)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            WatcherCommand::Unsubscribe { terminal_id } => {
+                                if let Ok(mut guard) = watcher.lock() {
+                                    guard.set_subscribed(terminal_id, false);
+                                }
+                            }
+                            WatcherCommand::Invalidate { terminal_id } => {
+                                if let Ok(mut guard) = watcher.lock() {
+                                    guard.invalidate(&terminal_id);
+                                    let paths = guard.watched_paths();
+                                    if let Some(ref mut w) = inotify {
+                                        w.sync_paths(&paths);
+                                    }
+                                }
+                            }
+                        }
+                        false
+                    }
+                    ok = wait_inotify => ok,
+                    _ = interval.tick() => true,
+                }
+            };
+
+            #[cfg(not(target_os = "linux"))]
+            let trigger_poll = tokio::select! {
                 Some(cmd) = cmd_rx.recv() => {
                     match cmd {
                         WatcherCommand::Subscribe { terminal_id, after } => {
@@ -2346,25 +2544,38 @@ fn spawn_transcript_watcher_task(
                             }
                         }
                     }
+                    false
                 }
-                _ = interval.tick() => {
-                    let w = watcher.clone();
-                    let p = pty.clone();
-                    let deltas = tokio::task::spawn_blocking(move || {
-                        let mut guard = w.lock().unwrap();
-                        guard.sync_and_poll(&p)
-                    })
-                    .await;
-                    if let Ok(deltas) = deltas {
-                        for delta in deltas {
-                            if send_tx
-                                .send(OutboundHubMessage::Json(delta.into_machine_msg()))
-                                .await
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
+                _ = interval.tick() => true,
+            };
+
+            if !trigger_poll {
+                continue;
+            }
+
+            let w = watcher.clone();
+            let p = pty.clone();
+            let polled = tokio::task::spawn_blocking(move || {
+                let mut guard = w.lock().unwrap();
+                let deltas = guard.sync_and_poll(&p);
+                let paths = guard.watched_paths();
+                (deltas, paths)
+            })
+            .await;
+            if let Ok((deltas, paths)) = polled {
+                #[cfg(target_os = "linux")]
+                if let Some(ref mut w) = inotify {
+                    w.sync_paths(&paths);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = paths;
+                for delta in deltas {
+                    if send_tx
+                        .send(OutboundHubMessage::Json(delta.into_machine_msg()))
+                        .await
+                        .is_err()
+                    {
+                        return;
                     }
                 }
             }
@@ -2418,7 +2629,11 @@ fn activity_to_report(last_sent: Option<i64>, current: Option<i64>) -> Option<i6
 /// The last message time to report for a terminal, if any: the first one seen and any new
 /// one, but a conversation in full flow only every `TERMINAL_ACTIVITY_STEP_MS` (the hub
 /// writes each to SQLite). Its final message is reported once that long has passed.
-fn last_message_to_report(last_sent: Option<i64>, current: Option<i64>, now_ms: i64) -> Option<i64> {
+fn last_message_to_report(
+    last_sent: Option<i64>,
+    current: Option<i64>,
+    now_ms: i64,
+) -> Option<i64> {
     let current = current?;
     let step = offdesk_protocol::TERMINAL_ACTIVITY_STEP_MS;
     match last_sent {
@@ -2465,8 +2680,11 @@ fn prepare_composer(message: &offdesk_protocol::ComposerMessage) -> Result<Strin
                     "image/png" => "png",
                     _ => "bin",
                 };
-                let name = message.attachments[index].filename.as_deref()
-                    .map(safe_attachment_name).unwrap_or_else(|| format!("image-{index}.{ext}"));
+                let name = message.attachments[index]
+                    .filename
+                    .as_deref()
+                    .map(safe_attachment_name)
+                    .unwrap_or_else(|| format!("image-{index}.{ext}"));
                 let path = dir.join(format!("{index}-{name}"));
                 let mut file = std::fs::OpenOptions::new()
                     .write(true)
@@ -2502,12 +2720,19 @@ pub(crate) fn safe_attachment_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base.chars().filter(|c| !c.is_control()).take(180).collect();
     let cleaned = cleaned.trim_start_matches('.').trim();
-    if cleaned.is_empty() { "attachment.bin".into() } else { cleaned.into() }
+    if cleaned.is_empty() {
+        "attachment.bin".into()
+    } else {
+        cleaned.into()
+    }
 }
 
 pub(crate) fn attachment_path_text(path: &std::path::Path) -> String {
     let text = path.to_string_lossy();
-    if text.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.')) {
+    if text
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'))
+    {
         text.into_owned()
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))
@@ -2536,7 +2761,9 @@ pub(crate) fn create_private_upload_dir() -> std::io::Result<std::path::PathBuf>
 /// a client path, overwrite an existing file, or follow a pre-created
 /// temporary symlink. A name used twice gets its index as a prefix. The
 /// files stay on disk; the caller decides when they are no longer needed.
-pub(crate) fn save_upload_files(files: &[(&str, &[u8])]) -> Result<Vec<std::path::PathBuf>, String> {
+pub(crate) fn save_upload_files(
+    files: &[(&str, &[u8])],
+) -> Result<Vec<std::path::PathBuf>, String> {
     use std::io::Write;
     let dir = create_private_upload_dir().map_err(|e| format!("Could not save attachment: {e}"))?;
     let result = (|| -> Result<Vec<std::path::PathBuf>, String> {
@@ -2548,25 +2775,39 @@ pub(crate) fn save_upload_files(files: &[(&str, &[u8])]) -> Result<Vec<std::path
                 name = format!("{index}-{name}");
             }
             let path = dir.join(name);
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
                 .map_err(|e| format!("Could not create attachment: {e}"))?;
-            file.write_all(data).map_err(|e| format!("Could not write attachment: {e}"))?;
+            file.write_all(data)
+                .map_err(|e| format!("Could not write attachment: {e}"))?;
             paths.push(path);
         }
         Ok(paths)
     })();
-    if result.is_err() { let _ = std::fs::remove_dir_all(&dir); }
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     result
 }
 
 fn handle_image_paste(base64_data: &str, _mime: &str, filename: &str) -> Result<String, String> {
     use base64::Engine;
-    if base64_data.len() > MAX_UPLOAD_BYTES * 4 / 3 + 16 { return Err("File exceeds 25 MB".into()); }
-    let data = base64::engine::general_purpose::STANDARD.decode(base64_data)
+    if base64_data.len() > MAX_UPLOAD_BYTES * 4 / 3 + 16 {
+        return Err("File exceeds 25 MB".into());
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(base64_data)
         .map_err(|e| format!("Base64 decode failed: {e}"))?;
-    if data.len() > MAX_UPLOAD_BYTES { return Err("File exceeds 25 MB".into()); }
+    if data.len() > MAX_UPLOAD_BYTES {
+        return Err("File exceeds 25 MB".into());
+    }
     let paths = save_upload_files(&[(filename, &data)])?;
-    Ok(format!("\x1b[200~{}\x1b[201~", attachment_path_text(&paths[0])))
+    Ok(format!(
+        "\x1b[200~{}\x1b[201~",
+        attachment_path_text(&paths[0])
+    ))
 }
 
 fn read_directory(path: &str, show_hidden: bool) -> Result<Vec<DirEntry>, String> {
@@ -3026,17 +3267,38 @@ mod tests {
     fn an_agent_is_active_while_it_works_or_is_typed_into() {
         let last = Some(1_000_000);
         // First report: tmux's time, even for an agent.
-        assert_eq!(terminal_activity(None, Some(900_000), Some(false), None, 2_000_000), Some(900_000));
+        assert_eq!(
+            terminal_activity(None, Some(900_000), Some(false), None, 2_000_000),
+            Some(900_000)
+        );
         // An idle agent's output (a hint going away, a recap) is not activity.
-        assert_eq!(terminal_activity(last, Some(1_900_000), Some(false), None, 2_000_000), None);
+        assert_eq!(
+            terminal_activity(last, Some(1_900_000), Some(false), None, 2_000_000),
+            None
+        );
         // Working, it is active now.
-        assert_eq!(terminal_activity(last, None, Some(true), None, 2_000_000), Some(2_000_000));
+        assert_eq!(
+            terminal_activity(last, None, Some(true), None, 2_000_000),
+            Some(2_000_000)
+        );
         // Typing into it is, and an old keystroke doesn't move it back.
-        assert_eq!(terminal_activity(last, None, Some(false), Some(1_500_000), 2_000_000), Some(1_500_000));
-        assert_eq!(terminal_activity(last, None, Some(false), Some(800_000), 2_000_000), None);
+        assert_eq!(
+            terminal_activity(last, None, Some(false), Some(1_500_000), 2_000_000),
+            Some(1_500_000)
+        );
+        assert_eq!(
+            terminal_activity(last, None, Some(false), Some(800_000), 2_000_000),
+            None
+        );
         // Any other program: its output, or typing if later.
-        assert_eq!(terminal_activity(last, Some(1_900_000), None, None, 2_000_000), Some(1_900_000));
-        assert_eq!(terminal_activity(last, Some(1_200_000), None, Some(1_500_000), 2_000_000), Some(1_500_000));
+        assert_eq!(
+            terminal_activity(last, Some(1_900_000), None, None, 2_000_000),
+            Some(1_900_000)
+        );
+        assert_eq!(
+            terminal_activity(last, Some(1_200_000), None, Some(1_500_000), 2_000_000),
+            Some(1_500_000)
+        );
         assert_eq!(terminal_activity(last, None, None, None, 2_000_000), None);
     }
 
@@ -3048,10 +3310,19 @@ mod tests {
         assert_eq!(last_message_to_report(None, Some(5_000), now), Some(5_000));
         assert_eq!(last_message_to_report(Some(5_000), Some(5_000), now), None);
         // A new message after a pause shows at once
-        assert_eq!(last_message_to_report(Some(5_000), Some(now), now), Some(now));
+        assert_eq!(
+            last_message_to_report(Some(5_000), Some(now), now),
+            Some(now)
+        );
         // Mid-conversation: held back, then sent as the last one once things go quiet
-        assert_eq!(last_message_to_report(Some(now - 10_000), Some(now), now), None);
-        assert_eq!(last_message_to_report(Some(now - 10_000), Some(now), now + 30_000), Some(now));
+        assert_eq!(
+            last_message_to_report(Some(now - 10_000), Some(now), now),
+            None
+        );
+        assert_eq!(
+            last_message_to_report(Some(now - 10_000), Some(now), now + 30_000),
+            Some(now)
+        );
         // A rewound conversation doesn't move back
         assert_eq!(last_message_to_report(Some(now), Some(5_000), now), None);
     }
@@ -3062,9 +3333,15 @@ mod tests {
         assert_eq!(activity_to_report(None, Some(1_000_000)), Some(1_000_000));
         assert_eq!(activity_to_report(Some(1_000_000), Some(1_000_000)), None);
         assert_eq!(activity_to_report(Some(1_000_000), Some(1_029_000)), None);
-        assert_eq!(activity_to_report(Some(1_000_000), Some(1_030_000)), Some(1_030_000));
+        assert_eq!(
+            activity_to_report(Some(1_000_000), Some(1_030_000)),
+            Some(1_030_000)
+        );
         // A clock that went back is reported too.
-        assert_eq!(activity_to_report(Some(1_000_000), Some(900_000)), Some(900_000));
+        assert_eq!(
+            activity_to_report(Some(1_000_000), Some(900_000)),
+            Some(900_000)
+        );
     }
 
     #[test]
@@ -3081,19 +3358,41 @@ mod tests {
     fn image_paste_returns_bracketed_path_for_single_attach_write() {
         let paste = handle_image_paste("b2ZmZGVzaw==", "application/pdf", "../../report.pdf")
             .expect("file paste should be prepared");
-        let path = std::path::PathBuf::from(paste.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap());
+        let path = std::path::PathBuf::from(
+            paste
+                .strip_prefix("\x1b[200~")
+                .unwrap()
+                .strip_suffix("\x1b[201~")
+                .unwrap(),
+        );
         assert_eq!(path.file_name().unwrap(), "report.pdf");
-        assert!(path.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("offdesk-upload-"));
+        assert!(path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("offdesk-upload-"));
         assert_eq!(std::fs::read(&path).unwrap(), b"offdesk");
         let second = handle_image_paste("bmV3", "application/pdf", "report.pdf").unwrap();
         assert_ne!(paste, second);
         assert_eq!(std::fs::read(&path).unwrap(), b"offdesk");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        let other = second.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap();
+        let other = second
+            .strip_prefix("\x1b[200~")
+            .unwrap()
+            .strip_suffix("\x1b[201~")
+            .unwrap();
         std::fs::remove_dir_all(std::path::Path::new(other).parent().unwrap()).unwrap();
-        assert_eq!(safe_attachment_name("C:\\folder\\..\\notes.txt"), "notes.txt");
+        assert_eq!(
+            safe_attachment_name("C:\\folder\\..\\notes.txt"),
+            "notes.txt"
+        );
         assert_eq!(safe_attachment_name("..\x1b\r\n"), "attachment.bin");
-        assert_eq!(attachment_path_text(std::path::Path::new("/tmp/my report's.pdf")), "'/tmp/my report'\\''s.pdf'");
+        assert_eq!(
+            attachment_path_text(std::path::Path::new("/tmp/my report's.pdf")),
+            "'/tmp/my report'\\''s.pdf'"
+        );
     }
 
     #[test]
@@ -3270,7 +3569,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let read = read_file_for_hub(env.to_str().unwrap(), None).await.ok().unwrap();
+        let read = read_file_for_hub(env.to_str().unwrap(), None)
+            .await
+            .ok()
+            .unwrap();
         assert_eq!(read.sha256, sha256_hex(b"A=1\n"));
 
         let written = write_file_for_hub(&read.path, &b64(b"A=2\n"), &read.sha256)

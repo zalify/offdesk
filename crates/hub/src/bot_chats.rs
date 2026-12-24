@@ -17,15 +17,32 @@ use crate::db::{bot_dossier, hot_cache, now_ms, terminal_sessions};
 use crate::machine_manager::{StartError, START_TIMEOUT};
 use crate::AppState;
 
-/// How often messages waiting for a conversation are looked at.
-const TICK: Duration = Duration::from_secs(5);
+/// How often messages waiting for a conversation are looked at (fallback sweep;
+/// `wake_chats()` delivers instant wakeup on new Bot messages).
+const TICK: Duration = Duration::from_secs(15);
+
+static CHATS_WAKE: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+fn chats_wake() -> &'static tokio::sync::Notify {
+    CHATS_WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Immediately wake the background Bot chat-opener task after inserting a message
+/// that may need a new conversation, eliminating multi-second polling delay.
+pub fn wake_chats() {
+    chats_wake().notify_one();
+}
 
 pub fn start(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let wake = chats_wake();
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {}
+                _ = wake.notified() => {}
+            }
             open_due(&state, None).await;
         }
     });

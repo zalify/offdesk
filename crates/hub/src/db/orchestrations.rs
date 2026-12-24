@@ -462,6 +462,9 @@ pub fn post_mail(
         "UPDATE agent_orchestrations SET updated_at = ?1 WHERE id = ?2",
         params![now, mail.orchestration_id],
     );
+    if delivery_status.is_some() {
+        crate::bot_ask_delivery::wake_delivery();
+    }
     Ok(OrchestrationMailInfo {
         id,
         orchestration_id: mail.orchestration_id.to_string(),

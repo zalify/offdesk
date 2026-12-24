@@ -24,8 +24,21 @@ use crate::db::{agent_runs, now_ms};
 use crate::machine_manager::MachineManager;
 use crate::prompt_queue::sanitize_prompt_body;
 
-/// How often pending deliveries are re-checked.
-pub const DELIVERY_TICK: Duration = Duration::from_secs(3);
+/// Fallback re-check cadence for held deliveries; newly enqueued asks, messages,
+/// dossier notices, and orchestration mails wake the loop immediately via `wake_delivery()`.
+pub const DELIVERY_TICK: Duration = Duration::from_secs(15);
+
+static DELIVERY_WAKE: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+fn delivery_wake() -> &'static tokio::sync::Notify {
+    DELIVERY_WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Immediately wake the background delivery task after inserting or answering a
+/// Bot ask, Bot message, dossier notice, or orchestration mail.
+pub fn wake_delivery() {
+    delivery_wake().notify_one();
+}
 
 /// How often routines are checked for a due slot.
 pub const ROUTINE_TICK: Duration = Duration::from_secs(30);
@@ -429,14 +442,19 @@ impl MachineManager {
         });
     }
 
-    /// The hub task that keeps retrying held deliveries.
+    /// The hub task that keeps retrying held deliveries (woken immediately on enqueue
+    /// via `wake_delivery()`, with `DELIVERY_TICK` fallback for held retries).
     pub fn start_bot_ask_delivery_task(self: &Arc<Self>) {
         let manager = Arc::clone(self);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(DELIVERY_TICK);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let wake = delivery_wake();
             loop {
-                interval.tick().await;
+                tokio::select! {
+                    _ = interval.tick() => {}
+                    _ = wake.notified() => {}
+                }
                 manager.deliver_due_bot_asks().await;
                 manager.deliver_due_dossier_notices().await;
                 manager.deliver_due_bot_messages().await;

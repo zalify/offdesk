@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Bell,
   Building2,
@@ -21,6 +21,7 @@ import {
   Button,
   NavRow,
   NoticeBanner,
+  PaneLoading,
   Select,
   SelectItem,
   SelectPopup,
@@ -60,7 +61,11 @@ import {
 } from "@/components/PrecisionLocalSpaceSettings.web";
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
-import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
+const PrecisionMcpServersView = React.lazy(() =>
+  import("./PrecisionMcpServersView.web").then((m) => ({
+    default: m.PrecisionMcpServersView,
+  })),
+);
 import { PreferredNameSettingsCard } from "./PrecisionPreferredName.web";
 import {
   PrecisionFeedbackSettingsPage,
@@ -257,7 +262,11 @@ export function PrecisionSettingsView({
       return <PrecisionFeedbackSettingsPage isZh={isZh} connection={feedbackConnection ?? null} />;
     }
     if (key === "mcp-servers") {
-      return <PrecisionMcpServersView isZh={isZh} machines={machines ?? []} />;
+      return (
+        <Suspense fallback={<PaneLoading />}>
+          <PrecisionMcpServersView isZh={isZh} machines={machines ?? []} />
+        </Suspense>
+      );
     }
     if (key === "account" && !signedIn) {
       return preferredNameCard ? (
