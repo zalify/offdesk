@@ -384,6 +384,9 @@ struct MachineConnection {
     pub installed_agents: Vec<offdesk_protocol::InstalledAgent>,
     /// Latest LLM remaining usage snapshot reported by this machine.
     pub latest_model_usage: Option<offdesk_protocol::MachineModelUsage>,
+    /// Live per-terminal process-tree memory footprint (PSS + SwapPss or RSS, bytes).
+    /// RAM-only; updated by `MachineToHub::TerminalMemory` for bloat recycling.
+    pub terminal_memory_bytes: HashMap<String, u64>,
 }
 
 /// Maximum automated Bot→Bot handoff hops in a `#channel` group chat to
@@ -522,6 +525,9 @@ pub struct MachineManager {
     /// Non-blocking trigger channel for post-hibernation incremental memory extraction.
     memory_extract_tx:
         std::sync::OnceLock<mpsc::UnboundedSender<bot_hibernation::MemoryExtractTrigger>>,
+    /// Keep-awake Bots currently undergoing an idle memory-bloat hot-recycle
+    /// (`hibernate -> immediate --resume wake`) so they return fresh at ~200 MiB.
+    bloat_recycle_bots: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl MachineManager {
@@ -625,6 +631,7 @@ impl MachineManager {
             wake_timeout: bot_hibernation::DEFAULT_WAKE_TIMEOUT,
             hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
             memory_extract_tx: std::sync::OnceLock::new(),
+            bloat_recycle_bots: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
     }
 
@@ -1207,6 +1214,7 @@ impl MachineManager {
             version: None,
             installed_agents: Vec::new(),
             latest_model_usage: None,
+            terminal_memory_bytes: HashMap::new(),
         };
 
         {
@@ -3432,6 +3440,7 @@ impl MachineManager {
                     let mut machines = self.machines.lock().await;
                     machines.get_mut(machine_id).map(|conn| {
                         let target_user_id = conn.user_id.clone();
+                        conn.terminal_memory_bytes.remove(&terminal_id);
                         let group_id = conn
                             .terminals
                             .remove(&terminal_id)
@@ -3553,6 +3562,19 @@ impl MachineManager {
                             drop(machines);
                             self.send_event(user_id, BrowserEvent::TerminalUpdated { terminal });
                         }
+                    }
+                }
+            }
+            // RAM-only footprint telemetry used by the idle reaper to recycle
+            // long-lived bloated agent processes cleanly.
+            MachineToHub::TerminalMemory {
+                terminal_id,
+                memory_bytes,
+            } => {
+                let mut machines = self.machines.lock().await;
+                if let Some(conn) = machines.get_mut(machine_id) {
+                    if conn.terminals.contains_key(&terminal_id) {
+                        conn.terminal_memory_bytes.insert(terminal_id, memory_bytes);
                     }
                 }
             }

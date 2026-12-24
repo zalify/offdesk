@@ -615,12 +615,17 @@ impl HubConnection {
                 std::collections::HashMap::new();
             let mut last_sent_message: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
+            let mut last_sent_memory: std::collections::HashMap<String, u64> =
+                std::collections::HashMap::new();
+            let mut memory_poll_tick: u32 = 0;
             let mut last_screen_cache: std::collections::HashMap<
                 String,
                 (Option<i64>, Option<String>, crate::pty::ScreenRead),
             > = std::collections::HashMap::new();
             loop {
                 interval.tick().await;
+                let sample_memory = memory_poll_tick % 12 == 0;
+                memory_poll_tick = memory_poll_tick.wrapping_add(1);
                 let poll_pty = pty_for_titles.clone();
                 let screen_cache_snapshot = last_screen_cache.clone();
                 let polled = tokio::task::spawn_blocking(move || {
@@ -629,20 +634,43 @@ impl HubConnection {
                         poll_pty.terminal_screens_incremental(&panes, &screen_cache_snapshot);
                     let (agents, transcript_mtimes, last_messages) =
                         poll_pty.terminal_agents_and_transcript_mtimes(&panes);
-                    Ok::<_, String>((panes, screens, agents, transcript_mtimes, last_messages))
+                    let memories: std::collections::HashMap<String, u64> = if sample_memory {
+                        panes
+                            .iter()
+                            .filter_map(|(tid, pane)| {
+                                let pid = pane.pid?;
+                                let bytes = crate::pty_daemon::process_tree_memory(pid, Some(tid))
+                                    .total_footprint_bytes();
+                                (bytes > 0).then(|| (tid.clone(), bytes))
+                            })
+                            .collect()
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                    Ok::<_, String>((
+                        panes,
+                        screens,
+                        agents,
+                        transcript_mtimes,
+                        last_messages,
+                        memories,
+                    ))
                 })
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|polled| polled);
                 // Report nothing when the panes couldn't be read: "no agent" for every
                 // terminal would end all their runs (OFF-206)
-                let (pane_infos, screens, agents, transcript_mtimes, last_messages) = match polled {
-                    Ok(polled) => polled,
-                    Err(error) => {
-                        tracing::warn!("terminal metadata poll failed, reporting nothing: {error}");
-                        continue;
-                    }
-                };
+                let (pane_infos, screens, agents, transcript_mtimes, last_messages, memories) =
+                    match polled {
+                        Ok(polled) => polled,
+                        Err(error) => {
+                            tracing::warn!(
+                                "terminal metadata poll failed, reporting nothing: {error}"
+                            );
+                            continue;
+                        }
+                    };
                 let terminal_ids = pty_for_titles.list_terminal_ids();
                 // Drop dedup state for terminals that no longer exist so the
                 // maps can't grow without bound over a long connection.
@@ -653,6 +681,7 @@ impl HubConnection {
                 agy_status.retain(|id, _| terminal_ids.contains(id));
                 last_sent_activity.retain(|id, _| terminal_ids.contains(id));
                 last_sent_message.retain(|id, _| terminal_ids.contains(id));
+                last_sent_memory.retain(|id, _| terminal_ids.contains(id));
                 last_screen_cache.retain(|id, _| terminal_ids.contains(id));
                 for (tid, read) in &screens {
                     let pane = pane_infos.get(tid);
@@ -789,6 +818,26 @@ impl HubConnection {
                             return;
                         }
                         last_sent_message.insert(terminal_id.clone(), at_ms);
+                    }
+                    if let Some(&mem_bytes) = memories.get(&terminal_id) {
+                        const MEMORY_REPORT_STEP_BYTES: u64 = 64 * 1024 * 1024;
+                        let should_send = match last_sent_memory.get(&terminal_id).copied() {
+                            None => true,
+                            Some(prev) => prev.abs_diff(mem_bytes) >= MEMORY_REPORT_STEP_BYTES,
+                        };
+                        if should_send {
+                            if send_tx_for_titles
+                                .send(OutboundHubMessage::Json(MachineToHub::TerminalMemory {
+                                    terminal_id: terminal_id.clone(),
+                                    memory_bytes: mem_bytes,
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            last_sent_memory.insert(terminal_id.clone(), mem_bytes);
+                        }
                     }
                     let title_update = match pane_info.and_then(|info| info.title.as_ref()) {
                         Some(title) => Some((title.clone(), TerminalTitleSource::Osc)),

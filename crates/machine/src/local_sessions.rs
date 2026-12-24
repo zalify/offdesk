@@ -13,12 +13,75 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use offdesk_protocol::{is_session_id, AgentMessage, LocalSession, RunAgent};
 use serde_json::Value;
 
 use crate::agent_transcript::{self, Format};
 use crate::codex_title::Process;
+
+const MAX_SESSION_META_CACHE: usize = 4096;
+const MAX_SESSION_PATH_CACHE: usize = 2048;
+
+#[derive(Clone)]
+struct CachedSessionMeta {
+    mtime_ms: i64,
+    len: u64,
+    session: Option<LocalSession>,
+}
+
+fn session_meta_cache() -> &'static Mutex<HashMap<PathBuf, CachedSessionMeta>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSessionMeta>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn session_path_cache() -> &'static Mutex<HashMap<(RunAgent, String), PathBuf>> {
+    static CACHE: OnceLock<Mutex<HashMap<(RunAgent, String), PathBuf>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_session_meta(
+    path: &Path,
+    mtime_ms: i64,
+    len: u64,
+    parse: impl FnOnce() -> Option<LocalSession>,
+) -> Option<LocalSession> {
+    if let Ok(guard) = session_meta_cache().lock() {
+        if let Some(entry) = guard.get(path) {
+            if entry.mtime_ms == mtime_ms && entry.len == len {
+                return entry.session.clone();
+            }
+        }
+    }
+    let parsed = parse();
+    if let Ok(mut guard) = session_meta_cache().lock() {
+        if guard.len() >= MAX_SESSION_META_CACHE {
+            guard.clear();
+        }
+        guard.insert(
+            path.to_path_buf(),
+            CachedSessionMeta {
+                mtime_ms,
+                len,
+                session: parsed.clone(),
+            },
+        );
+    }
+    parsed
+}
+
+fn file_mtime_and_len(path: &Path) -> Option<(i64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_ms = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
+    Some((mtime_ms, meta.len()))
+}
 
 /// The most of a session file read for its folder and first message, and from its end
 /// for the name Claude Code gave it last.
@@ -150,18 +213,49 @@ fn session_file_in(
     codex_dir: Option<&Path>,
     antigravity_dir: Option<&Path>,
 ) -> Option<(Format, PathBuf)> {
-    match agent {
+    // Antigravity resolves directly by session_id (O(1), no directory scan) and dynamically
+    // upgrades from `transcript.jsonl` to `transcript_full.jsonl` when created, so bypass cache.
+    if agent == RunAgent::Antigravity {
+        return antigravity_dir
+            .and_then(|dir| antigravity_transcript_file(dir, session_id))
+            .map(|p| (Format::Antigravity, p));
+    }
+    let expected_root = match agent {
+        RunAgent::Claude => claude_dir,
+        RunAgent::Codex => codex_dir,
+        _ => None,
+    }?;
+    let cache_key = (agent, session_id.to_string());
+    if let Ok(guard) = session_path_cache().lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            if cached.starts_with(expected_root) && cached.is_file() {
+                let format = match agent {
+                    RunAgent::Claude => Format::Claude,
+                    RunAgent::Codex => Format::Codex,
+                    _ => return None,
+                };
+                return Some((format, cached.clone()));
+            }
+        }
+    }
+    let resolved = match agent {
         RunAgent::Claude => claude_dir
             .and_then(|home| claude_transcript_in(home, session_id))
             .map(|p| (Format::Claude, p)),
         RunAgent::Codex => codex_dir
             .and_then(|home| codex_session_file(&home.join("sessions"), session_id))
             .map(|p| (Format::Codex, p)),
-        RunAgent::Antigravity => antigravity_dir
-            .and_then(|dir| antigravity_transcript_file(dir, session_id))
-            .map(|p| (Format::Antigravity, p)),
         _ => None,
+    };
+    if let Some((_, ref path)) = resolved {
+        if let Ok(mut guard) = session_path_cache().lock() {
+            if guard.len() >= MAX_SESSION_PATH_CACHE {
+                guard.clear();
+            }
+            guard.insert(cache_key, path.clone());
+        }
     }
+    resolved
 }
 
 fn claude_transcript_in(home: &Path, session: &str) -> Option<PathBuf> {
@@ -290,12 +384,6 @@ fn under(alive: &HashMap<u32, &Process>, mut pid: u32, roots: &HashSet<u32>) -> 
 
 // ── The session files ─────────────────────────────────────────────
 
-fn modified_ms(path: &Path) -> Option<i64> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    i64::try_from(since.as_millis()).ok()
-}
-
 fn head(path: &Path) -> Vec<u8> {
     let mut bytes = Vec::new();
     if let Ok(file) = std::fs::File::open(path) {
@@ -401,12 +489,16 @@ fn claude_sessions(projects: &Path, since_ms: i64) -> Vec<LocalSession> {
             else {
                 continue;
             };
-            let Some(updated) = modified_ms(&path).filter(|ms| *ms >= since_ms) else {
+            let Some((updated, file_len)) =
+                file_mtime_and_len(&path).filter(|(ms, _)| *ms >= since_ms)
+            else {
                 continue;
             };
-            let start = head(&path);
-            let name = claude_name(&tail(&path)).or_else(|| claude_name(&start));
-            if let Some(session) = claude_session(&start, id, updated, name) {
+            if let Some(session) = cached_session_meta(&path, updated, file_len, || {
+                let start = head(&path);
+                let name = claude_name(&tail(&path)).or_else(|| claude_name(&start));
+                claude_session(&start, id, updated, name)
+            }) {
                 sessions.push(session);
             }
         }
@@ -491,9 +583,12 @@ fn codex_sessions(sessions: &Path, since_ms: i64) -> Vec<LocalSession> {
     codex_rollouts(sessions, since_ms)
         .into_iter()
         .filter_map(|path| {
-            let updated = modified_ms(&path).filter(|ms| *ms >= since_ms)?;
+            let (updated, file_len) =
+                file_mtime_and_len(&path).filter(|(ms, _)| *ms >= since_ms)?;
             let id = codex_session_id_from_name(&path)?;
-            codex_session(&head(&path), &id, updated)
+            cached_session_meta(&path, updated, file_len, || {
+                codex_session(&head(&path), &id, updated)
+            })
         })
         .collect()
 }
@@ -891,6 +986,53 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(oob.reset, "must signal reset on out-of-bounds cursor");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_meta_cache_reuses_unchanged_and_invalidates_on_change() {
+        let root = scratch();
+        let path = root.join("11111111-1111-1111-1111-111111111111.jsonl");
+        std::fs::write(&path, "abc").unwrap();
+
+        let mut parses = 0usize;
+        let first = cached_session_meta(&path, 1_000, 3, || {
+            parses += 1;
+            Some(LocalSession {
+                agent: RunAgent::Claude,
+                session_id: "11111111-1111-1111-1111-111111111111".into(),
+                cwd: "/repo".into(),
+                title: "first".into(),
+                updated_at_ms: 1_000,
+                open_elsewhere: false,
+            })
+        });
+        assert_eq!(parses, 1);
+        assert_eq!(first.as_ref().unwrap().title, "first");
+
+        // Same (mtime_ms, len) hits cache without calling parse closure.
+        let second = cached_session_meta(&path, 1_000, 3, || {
+            parses += 1;
+            None
+        });
+        assert_eq!(parses, 1);
+        assert_eq!(second.as_ref().unwrap().title, "first");
+
+        // Changed len invalidates and re-parses.
+        let third = cached_session_meta(&path, 1_000, 10, || {
+            parses += 1;
+            Some(LocalSession {
+                agent: RunAgent::Claude,
+                session_id: "11111111-1111-1111-1111-111111111111".into(),
+                cwd: "/repo".into(),
+                title: "updated".into(),
+                updated_at_ms: 1_000,
+                open_elsewhere: false,
+            })
+        });
+        assert_eq!(parses, 2);
+        assert_eq!(third.as_ref().unwrap().title, "updated");
 
         let _ = std::fs::remove_dir_all(&root);
     }

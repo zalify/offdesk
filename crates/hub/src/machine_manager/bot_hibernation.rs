@@ -45,6 +45,14 @@ pub const DEFAULT_HIBERNATE_TIMEOUT: Duration = Duration::from_secs(15);
 const PREVIEW_REFRESH_BUDGET: Duration = Duration::from_secs(2);
 /// Fallback timeout for reaper-initiated `hibernating` if the node never answers.
 const REAPER_HIBERNATE_WATCHDOG: Duration = Duration::from_secs(30);
+/// Process-tree footprint (`PSS + SwapPss` or `RSS`) above which an idle agent
+/// process is considered bloated and eligible for accelerated hibernation or
+/// (for `keep_awake` Bots) zero-context-loss idle hot-recycle (`hibernate -> --resume`).
+pub const BLOAT_RECYCLE_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
+/// Accelerated idle TTL for non-pinned bloated Bots (`>= BLOAT_RECYCLE_THRESHOLD_BYTES`).
+pub const BLOAT_IDLE_ACCELERATED_TTL_MS: i64 = 10 * 60_000;
+/// Minimum idle window before hot-recycling a bloated `keep_awake` Bot.
+pub const BLOAT_KEEP_AWAKE_IDLE_MIN_MS: i64 = 5 * 60_000;
 
 /// Machine memory/swap pressure tier used by the idle Bot reaper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -786,6 +794,7 @@ impl MachineManager {
             String,
             Option<ResourceStats>,
             std::collections::HashMap<String, TerminalInfo>,
+            std::collections::HashMap<String, u64>,
         )> = {
             let machines = self.machines.lock().await;
             machines
@@ -800,13 +809,14 @@ impl MachineManager {
                         mid.clone(),
                         conn.latest_stats.clone(),
                         conn.terminals.clone(),
+                        conn.terminal_memory_bytes.clone(),
                     )
                 })
                 .collect()
         };
 
         let mut sent = 0;
-        for (machine_id, stats, terminals) in snapshots {
+        for (machine_id, stats, terminals, terminal_memory_bytes) in snapshots {
             let pressure = classify_memory_pressure(stats.as_ref());
             let bots = {
                 let Ok(db) = self.db.get() else { continue };
@@ -831,13 +841,22 @@ impl MachineManager {
             }
 
             let mut candidates = Vec::new();
+            let mut bloat_recycle_candidates: Vec<TerminalBotRow> = Vec::new();
             for bot in bots {
-                if bot.sleep_state != BotSleepState::Active || bot.keep_awake {
+                if bot.sleep_state != BotSleepState::Active {
                     continue;
                 }
                 let Some(term) = terminals.get(&bot.terminal_id).filter(|t| t.reachable) else {
                     continue;
                 };
+                let live_mem_bytes = terminal_memory_bytes
+                    .get(&bot.terminal_id)
+                    .copied()
+                    .unwrap_or(0);
+                let is_bloated = live_mem_bytes >= BLOAT_RECYCLE_THRESHOLD_BYTES;
+                if bot.keep_awake && !is_bloated {
+                    continue;
+                }
                 if self.in_wake_cooldown(&bot.terminal_id) {
                     continue;
                 }
@@ -893,11 +912,32 @@ impl MachineManager {
                     last_active_ms = bot.updated_at;
                 }
 
-                let ttl_ms = effective_idle_ttl_ms(pressure, bot.is_manager, bot.idle_ttl_minutes);
                 let idle_ms = now.saturating_sub(last_active_ms);
                 let working = latest_run
                     .as_ref()
                     .is_some_and(|r| r.status == AgentRunStatus::Working);
+
+                // Pass 4 eligibility: a `keep_awake` Bot whose process tree bloated past
+                // 1.5 GiB (e.g. a multi-day `agy` sitting at 3–7 GiB RAM+Swap) gets a
+                // zero-context-loss idle hot-recycle (`hibernate -> immediate --resume wake`),
+                // strictly requiring a valid saved `agent_session_ref` and complete idleness.
+                if bot.keep_awake {
+                    let has_session_ref = bot
+                        .agent_session_ref
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(offdesk_protocol::is_session_id);
+                    if !working && has_session_ref && idle_ms >= BLOAT_KEEP_AWAKE_IDLE_MIN_MS {
+                        bloat_recycle_candidates.push(bot);
+                    }
+                    continue;
+                }
+
+                let mut ttl_ms =
+                    effective_idle_ttl_ms(pressure, bot.is_manager, bot.idle_ttl_minutes);
+                if is_bloated {
+                    ttl_ms = ttl_ms.min(BLOAT_IDLE_ACCELERATED_TTL_MS);
+                }
                 let required_idle_ms = if working && has_hooks {
                     ttl_ms.saturating_mul(2)
                 } else {
@@ -907,13 +947,14 @@ impl MachineManager {
                     continue;
                 }
 
-                let estimated_bytes = self
+                let last_freed = self
                     .bot_last_freed_bytes
                     .lock()
                     .unwrap()
                     .get(&bot.terminal_id)
                     .copied()
                     .unwrap_or(0);
+                let estimated_bytes = live_mem_bytes.max(last_freed);
                 candidates.push(Candidate {
                     bot,
                     last_active_ms,
@@ -1241,6 +1282,85 @@ impl MachineManager {
                     continue;
                 }
                 self.arm_sub_session_hibernate_watchdog(tid);
+                sent += 1;
+            }
+
+            // Pass 4: Idle memory-bloat hot-recycle for `keep_awake` Bots.
+            // Hibernates cleanly with `require_idle: true`, and `on_terminal_hibernated`
+            // immediately re-wakes the Bot via `--resume` so it returns fresh (~200 MiB)
+            // with 100% preserved conversation context.
+            for bot in bloat_recycle_candidates {
+                let claimed = self
+                    .db
+                    .get()
+                    .ok()
+                    .and_then(|conn| {
+                        terminal_bots::compare_and_set_sleep_state(
+                            &conn,
+                            &bot.id,
+                            &[BotSleepState::Active],
+                            BotSleepState::Hibernating,
+                            Some(None),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(false);
+                if !claimed {
+                    continue;
+                }
+
+                self.bloat_recycle_bots
+                    .lock()
+                    .unwrap()
+                    .insert(bot.id.clone());
+                self.emit_bot_sleep_state(
+                    bot.user_id.clone(),
+                    bot.id.clone(),
+                    bot.machine_id.clone(),
+                    bot.terminal_id.clone(),
+                    BotSleepState::Hibernating,
+                    None,
+                );
+
+                let request_id = uuid::Uuid::new_v4().to_string();
+                let msg = HubToMachine::HibernateTerminal {
+                    request_id,
+                    terminal_id: bot.terminal_id.clone(),
+                    require_idle: true,
+                };
+                if self.send_to_machine(&bot.machine_id, msg).await.is_err() {
+                    self.bloat_recycle_bots.lock().unwrap().remove(&bot.id);
+                    if let Ok(conn) = self.db.get() {
+                        let _ = terminal_bots::compare_and_set_sleep_state(
+                            &conn,
+                            &bot.id,
+                            &[BotSleepState::Hibernating],
+                            BotSleepState::Active,
+                            Some(None),
+                        );
+                    }
+                    self.emit_bot_sleep_state(
+                        bot.user_id.clone(),
+                        bot.id.clone(),
+                        bot.machine_id.clone(),
+                        bot.terminal_id.clone(),
+                        BotSleepState::Active,
+                        None,
+                    );
+                    continue;
+                }
+
+                tracing::info!(
+                    bot_id = %bot.id,
+                    terminal_id = %bot.terminal_id,
+                    "initiating idle memory-bloat hot-recycle for keep_awake Bot"
+                );
+                self.arm_reaper_hibernate_watchdog(
+                    bot.id,
+                    bot.user_id,
+                    bot.machine_id,
+                    bot.terminal_id,
+                );
                 sent += 1;
             }
         }
@@ -2517,6 +2637,7 @@ impl MachineManager {
             let mut machines = self.machines.lock().await;
             if let Some(conn) = machines.get_mut(machine_id) {
                 conn.terminals.remove(&terminal_id);
+                conn.terminal_memory_bytes.remove(&terminal_id);
                 conn.user_id.clone()
             } else {
                 None
@@ -2658,8 +2779,10 @@ impl MachineManager {
                 Some(now),
             );
             // If the user submitted a prompt while the Bot was in the middle of
-            // hibernating, immediately wake it back up so the prompt isn't stranded.
-            if has_queued_prompts {
+            // hibernating, OR if this hibernation was an idle bloat hot-recycle for a
+            // `keep_awake` Bot, immediately wake it back up via `--resume`.
+            let hot_recycle = self.bloat_recycle_bots.lock().unwrap().remove(&bot_id);
+            if has_queued_prompts || hot_recycle {
                 let _ = self.ensure_bot_awake(&bot_id).await;
             } else {
                 extract_trigger = Some(MemoryExtractTrigger {
@@ -2950,6 +3073,7 @@ impl MachineManager {
         });
 
         if let Some(bot) = found_bot {
+            self.bloat_recycle_bots.lock().unwrap().remove(&bot.id);
             let user_id = bot.user_id.clone();
             if bot.terminal_id == terminal_id {
                 self.emit_bot_sleep_state(
@@ -6244,5 +6368,138 @@ mod tests {
             }
             other => panic!("expected WakeTerminal, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn bloated_keep_awake_bot_hot_recycles_when_idle_and_wakes_with_resume() {
+        let pool = test_pool();
+        let manager = Arc::new(MachineManager::new(pool.clone()));
+        let router = Arc::new(HubRouter::new());
+        manager.set_attach_router(router);
+
+        let (_conn_id, mut rx) = manager
+            .register_machine_with_capabilities(
+                machine_info("m1"),
+                Some("u1".into()),
+                vec![TERMINAL_HIBERNATE_CAPABILITY.into()],
+            )
+            .await;
+
+        let now = now_ms();
+        let idle_since = now - BLOAT_KEEP_AWAKE_IDLE_MIN_MS - 60_000;
+        let sid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::ExistingTerminals {
+                    terminals: vec![live_term("t-auto-reply", Some(idle_since))],
+                },
+            )
+            .await;
+
+        let bot_id = {
+            let conn = pool.get().unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest {
+                    terminal_id: "t-auto-reply",
+                    name: "Auto Reply",
+                    role: Some("ops"),
+                    handle: Some("autoreply"),
+                    space_id: None,
+                    is_manager: false,
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE bot_dossier_notices SET status = 'delivered' WHERE bot_id = ?1",
+                [&b.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE terminal_bots SET keep_awake = 1, engine = 'antigravity', agent_session_ref = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![sid, idle_since, &b.id],
+            )
+            .unwrap();
+            b.id
+        };
+
+        // Under threshold (500 MiB): keep_awake Bot is untouched.
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalMemory {
+                    terminal_id: "t-auto-reply".into(),
+                    memory_bytes: 500 * 1024 * 1024,
+                },
+            )
+            .await;
+        assert_eq!(manager.reap_idle_bots_once(now).await, 0);
+
+        // Over 1.5 GiB bloat threshold (3 GiB): keep_awake idle Bot triggers hot-recycle.
+        manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::TerminalMemory {
+                    terminal_id: "t-auto-reply".into(),
+                    memory_bytes: 3 * 1024 * 1024 * 1024,
+                },
+            )
+            .await;
+        assert_eq!(manager.reap_idle_bots_once(now).await, 1);
+
+        let req_id = match rx.try_recv().expect("HibernateTerminal") {
+            HubToMachine::HibernateTerminal {
+                request_id,
+                terminal_id,
+                require_idle,
+            } => {
+                assert_eq!(terminal_id, "t-auto-reply");
+                assert!(require_idle);
+                request_id
+            }
+            other => panic!("expected HibernateTerminal, got {other:?}"),
+        };
+
+        // When node confirms hibernation, Hub immediately re-wakes the keep_awake Bot
+        // via `--resume` so it returns fresh (~200 MiB) with 100% preserved context.
+        manager
+            .on_terminal_hibernated(
+                "m1",
+                req_id,
+                "t-auto-reply".into(),
+                vec!["agy".into(), "--conversation".into(), sid.into()],
+                Some(RunAgent::Antigravity),
+                Some(sid.into()),
+                "/work".into(),
+                120,
+                36,
+                3 * 1024 * 1024 * 1024,
+            )
+            .await;
+
+        match rx.try_recv().expect("WakeTerminal") {
+            HubToMachine::WakeTerminal {
+                terminal_id,
+                resume_argv,
+                agent,
+                ..
+            } => {
+                assert_eq!(terminal_id, "t-auto-reply");
+                assert_eq!(agent, Some(RunAgent::Antigravity));
+                assert_eq!(resume_argv, vec!["agy", "--conversation", sid]);
+            }
+            other => panic!("expected WakeTerminal after bloat recycle, got {other:?}"),
+        }
+
+        let bot_after = {
+            let conn = pool.get().unwrap();
+            terminal_bots::find_bot_by_id(&conn, &bot_id)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(bot_after.sleep_state, BotSleepState::Waking);
     }
 }
