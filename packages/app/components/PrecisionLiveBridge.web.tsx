@@ -131,7 +131,7 @@ import {
   registerInAppCloudLinkDispatcher,
   type CloudDeepLinkTarget,
 } from "@/lib/cloudDeepLinks";
-import { focusOrAssignGridSlot } from "@/lib/commandGrid";
+import { openInStack } from "@/lib/commandGrid";
 import {
   parsePinnedThreadsSetting,
   PINNED_THREADS_SETTING,
@@ -3594,19 +3594,35 @@ export function PrecisionLiveBridge({
                 onDispatchToAgent={(targetAgent, body) =>
                   handleDispatchMentionToAgent(activeThread, targetAgent, body)
                 }
-                onOpenAgent={(targetAgent) => {
+                onOpenAgent={(targetAgent, opts) => {
                   const ui = useOdkUiStore.getState();
+                  const prevThreadId = activeThread?.id ?? ui.activeThreadId;
                   ui.setSelectedAgentId(targetAgent.id);
                   selectAgent(targetAgent);
                   const nextActiveId = useOdkUiStore.getState().activeThreadId;
-                  if (ui.commandGridMode !== "single" && nextActiveId) {
-                    const nextGrid = focusOrAssignGridSlot({
-                      mode: ui.commandGridMode,
+                  if (!nextActiveId) return;
+                  if (ui.commandGridMode === "stack") {
+                    const sourceIdx = prevThreadId
+                      ? ui.commandGridSlotIds.indexOf(prevThreadId)
+                      : -1;
+                    const nextStack = openInStack({
                       slotIds: ui.commandGridSlotIds,
                       focusedSlot: ui.commandGridFocusedSlot,
                       threadId: nextActiveId,
+                      afterIndex: sourceIdx >= 0 ? sourceIdx : undefined,
                     });
-                    ui.setCommandGridState(nextGrid);
+                    ui.setCommandGridState(nextStack);
+                  } else if (
+                    opts?.openBeside &&
+                    isDesktopFormFactor &&
+                    prevThreadId &&
+                    prevThreadId !== nextActiveId
+                  ) {
+                    ui.setCommandGridState({
+                      mode: "stack",
+                      slotIds: [prevThreadId, nextActiveId],
+                      focusedSlot: 1,
+                    });
                   }
                 }}
               />

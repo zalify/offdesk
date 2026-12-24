@@ -1,13 +1,15 @@
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 
-export type CommandGridMode = "single" | "cols-2" | "cols-3" | "grid-2x2";
+export type CommandGridMode = "single" | "stack";
 
-export const COMMAND_GRID_STORAGE_KEY = "odk.commandGrid.v1";
+export const COMMAND_GRID_STORAGE_KEY = "odk.commandGrid.v2";
+const LEGACY_COMMAND_GRID_STORAGE_KEY = "odk.commandGrid.v1";
 export const COMMAND_GRID_DRAG_MIME = "text/x-offdesk-thread-id";
+export const MAX_STACKED_PANES = 6;
 
 export interface PersistedCommandGridState {
   mode: CommandGridMode;
-  slotIds: (string | null)[];
+  slotIds: string[];
   focusedSlot: number;
 }
 
@@ -18,223 +20,216 @@ export const DEFAULT_COMMAND_GRID_STATE: PersistedCommandGridState = {
 };
 
 export function isCommandGridMode(value: unknown): value is CommandGridMode {
-  return (
-    value === "single" ||
-    value === "cols-2" ||
-    value === "cols-3" ||
-    value === "grid-2x2"
-  );
+  return value === "single" || value === "stack";
 }
 
-export function slotCountForMode(mode: CommandGridMode): number {
-  switch (mode) {
-    case "single":
-      return 1;
-    case "cols-2":
-      return 2;
-    case "cols-3":
-      return 3;
-    case "grid-2x2":
-      return 4;
-  }
-}
-
-export function normalizeSlotIds(
-  slotIds: readonly (string | null | undefined)[],
-  count: number,
-): (string | null)[] {
+function normalizeStackIds(raw: readonly (string | null | undefined)[]): string[] {
   const seen = new Set<string>();
-  const out: (string | null)[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const raw = slotIds[i];
-    const trimmed = typeof raw === "string" ? raw.trim() : "";
-    if (!trimmed || seen.has(trimmed)) {
-      out.push(null);
-    } else {
-      seen.add(trimmed);
-      out.push(trimmed);
-    }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= MAX_STACKED_PANES) break;
   }
   return out;
 }
 
 /**
- * Reconciles existing slot assignments against the current thread list without
- * refilling slots the user intentionally cleared (only drops deleted threads
- * and enforces uniqueness / slot count).
+ * Reconciles open stacked panes against existing valid threads, dropping deleted
+ * threads and ensuring uniqueness.
  */
-export function reconcileGridSlots(params: {
-  mode: CommandGridMode;
+export function reconcileStackSlots(params: {
   slotIds: readonly (string | null | undefined)[];
   validThreadIds: ReadonlySet<string>;
-}): (string | null)[] {
-  const count = slotCountForMode(params.mode);
-  const seen = new Set<string>();
-  const out: (string | null)[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const raw = params.slotIds[i];
-    const trimmed = typeof raw === "string" ? raw.trim() : "";
-    if (
-      !trimmed ||
-      seen.has(trimmed) ||
-      !params.validThreadIds.has(trimmed)
-    ) {
-      out.push(null);
-    } else {
-      seen.add(trimmed);
-      out.push(trimmed);
-    }
+  activeThreadId?: string | null;
+}): string[] {
+  const out = normalizeStackIds(params.slotIds).filter((id) =>
+    params.validThreadIds.has(id),
+  );
+  if (
+    out.length === 0 &&
+    params.activeThreadId &&
+    params.validThreadIds.has(params.activeThreadId)
+  ) {
+    return [params.activeThreadId];
   }
   return out;
 }
 
 /**
- * Expands or switches the command grid to `nextMode`, preserving valid existing
- * slots and smartly auto-filling empty slots from:
- * 1. `activeThreadId` (if not already present)
- * 2. `pinnedThreadIds` (in Pin Bar order)
- * 3. `threads` (preferring distinct working/recent threads)
+ * Enters Stacked Panes mode with at least 2 full-height conversations whenever
+ * possible: preserves existing valid stack panes (if >= 2), otherwise opens
+ * `[activeThreadId, bestCompanion]` choosing from Pin Bar → active/in-progress → recent.
  */
-export function expandGridSlots(params: {
-  nextMode: CommandGridMode;
+export function enterStackMode(params: {
   currentSlotIds: readonly (string | null | undefined)[];
   activeThreadId: string | null;
   pinnedThreadIds: readonly string[];
   threads: readonly Pick<LocalAgentTaskRecord, "id" | "status">[];
-}): (string | null)[] {
-  const count = slotCountForMode(params.nextMode);
+}): { slotIds: string[]; focusedSlot: number } {
   const validIds = new Set(params.threads.map((t) => t.id));
-  const out = reconcileGridSlots({
-    mode: params.nextMode,
+  const out = reconcileStackSlots({
     slotIds: params.currentSlotIds,
     validThreadIds: validIds,
+    activeThreadId: params.activeThreadId,
   });
 
-  if (params.nextMode === "single") {
-    const preferred =
-      params.activeThreadId && validIds.has(params.activeThreadId)
-        ? params.activeThreadId
-        : (out[0] ?? params.threads[0]?.id ?? null);
-    return [preferred];
+  if (
+    params.activeThreadId &&
+    validIds.has(params.activeThreadId) &&
+    !out.includes(params.activeThreadId)
+  ) {
+    out.unshift(params.activeThreadId);
+    if (out.length > MAX_STACKED_PANES) {
+      out.pop();
+    }
   }
 
-  const used = new Set<string>();
-  for (const id of out) {
-    if (id) used.add(id);
+  // Ensure at least 2 panes side-by-side when entering stack mode
+  if (out.length < 2) {
+    const used = new Set(out);
+    const pickNext = (): string | null => {
+      for (const pid of params.pinnedThreadIds) {
+        if (validIds.has(pid) && !used.has(pid)) return pid;
+      }
+      for (const t of params.threads) {
+        if (
+          (t.status === "in-progress" || t.status === "in-review") &&
+          !used.has(t.id)
+        ) {
+          return t.id;
+        }
+      }
+      for (const t of params.threads) {
+        if (!used.has(t.id)) return t.id;
+      }
+      return null;
+    };
+    while (out.length < 2) {
+      const next = pickNext();
+      if (!next) break;
+      used.add(next);
+      out.push(next);
+    }
   }
 
-  const candidates: string[] = [];
-  const pushCandidate = (id: string | null | undefined) => {
-    if (!id || !validIds.has(id) || used.has(id)) return;
-    used.add(id);
-    candidates.push(id);
+  const activeIdx = params.activeThreadId
+    ? out.indexOf(params.activeThreadId)
+    : -1;
+  return {
+    slotIds: out,
+    focusedSlot: activeIdx >= 0 ? activeIdx : 0,
   };
-
-  pushCandidate(params.activeThreadId);
-  for (const pid of params.pinnedThreadIds) {
-    pushCandidate(pid);
-  }
-  // Prefer active/in-progress threads before idle threads when auto-populating
-  for (const t of params.threads) {
-    if (t.status === "in-progress" || t.status === "in-review") {
-      pushCandidate(t.id);
-    }
-  }
-  for (const t of params.threads) {
-    pushCandidate(t.id);
-  }
-
-  let cursor = 0;
-  for (let i = 0; i < count; i += 1) {
-    if (out[i] === null && cursor < candidates.length) {
-      out[i] = candidates[cursor];
-      cursor += 1;
-    }
-  }
-
-  return out;
 }
 
 /**
- * When a user selects a thread from the Sidebar or Pin Bar while in Grid mode:
- * - If that thread is already visible in a slot, focus that slot without clobbering others.
- * - Else if there is an empty slot, assign it to the first empty slot and focus it.
- * - Else replace the currently focused slot with that thread.
+ * Opens `threadId` in the horizontal stack:
+ * - If already open, focuses its existing column (no duplicate panes).
+ * - Otherwise inserts it right after `afterIndex` (or appends to the right)
+ *   so clicking `@agent` inside pane 0 slides the target pane open beside pane 0.
+ * - Caps stack length at `MAX_STACKED_PANES`, evicting the oldest pane first.
  */
-export function focusOrAssignGridSlot(params: {
-  mode: CommandGridMode;
+export function openInStack(params: {
   slotIds: readonly (string | null | undefined)[];
   focusedSlot: number;
   threadId: string;
-}): { slotIds: (string | null)[]; focusedSlot: number } {
-  const count = slotCountForMode(params.mode);
-  const next = normalizeSlotIds(params.slotIds, count);
+  afterIndex?: number;
+}): { slotIds: string[]; focusedSlot: number } {
+  const next = normalizeStackIds(params.slotIds);
   const existingIdx = next.indexOf(params.threadId);
   if (existingIdx >= 0) {
     return { slotIds: next, focusedSlot: existingIdx };
   }
-  const emptyIdx = next.indexOf(null);
-  if (emptyIdx >= 0) {
-    next[emptyIdx] = params.threadId;
-    return { slotIds: next, focusedSlot: emptyIdx };
+
+  const insertAt =
+    typeof params.afterIndex === "number" &&
+    params.afterIndex >= 0 &&
+    params.afterIndex < next.length
+      ? params.afterIndex + 1
+      : next.length;
+
+  next.splice(insertAt, 0, params.threadId);
+  let nextFocused = insertAt;
+
+  if (next.length > MAX_STACKED_PANES) {
+    // Evict the oldest pane that isn't the newly opened one
+    const evictIdx = nextFocused === 0 ? next.length - 1 : 0;
+    next.splice(evictIdx, 1);
+    if (evictIdx < nextFocused) {
+      nextFocused -= 1;
+    }
   }
-  const clampedFocus =
-    params.focusedSlot >= 0 && params.focusedSlot < count
-      ? params.focusedSlot
-      : 0;
-  next[clampedFocus] = params.threadId;
-  return { slotIds: next, focusedSlot: clampedFocus };
+
+  return { slotIds: next, focusedSlot: nextFocused };
 }
 
 /**
- * Assigns `threadId` directly into `index`. If `threadId` is already open in
- * another slot, swaps the two slots so duplicates never occur.
+ * Closes the pane at `index`. When 1 or fewer panes remain, signals
+ * `shouldExitStack: true` so the workspace returns cleanly to single-pane focus.
  */
-export function assignGridSlotAt(params: {
-  mode: CommandGridMode;
+export function closeStackPane(params: {
   slotIds: readonly (string | null | undefined)[];
+  focusedSlot: number;
   index: number;
-  threadId: string | null;
-}): (string | null)[] {
-  const count = slotCountForMode(params.mode);
-  const next = normalizeSlotIds(params.slotIds, count);
-  if (params.index < 0 || params.index >= count) return next;
-  if (!params.threadId) {
-    next[params.index] = null;
-    return next;
+}): {
+  slotIds: string[];
+  focusedSlot: number;
+  remainingActiveId: string | null;
+  shouldExitStack: boolean;
+} {
+  const next = normalizeStackIds(params.slotIds);
+  if (params.index < 0 || params.index >= next.length) {
+    const clamped = Math.min(Math.max(0, params.focusedSlot), Math.max(0, next.length - 1));
+    return {
+      slotIds: next,
+      focusedSlot: clamped,
+      remainingActiveId: next[clamped] ?? null,
+      shouldExitStack: next.length <= 1,
+    };
   }
-  const existingIdx = next.indexOf(params.threadId);
-  if (existingIdx === params.index) return next;
-  if (existingIdx >= 0) {
-    const displaced = next[params.index];
-    next[params.index] = params.threadId;
-    next[existingIdx] = displaced;
-    return next;
+  next.splice(params.index, 1);
+  if (next.length === 0) {
+    return {
+      slotIds: [],
+      focusedSlot: 0,
+      remainingActiveId: null,
+      shouldExitStack: true,
+    };
   }
-  next[params.index] = params.threadId;
-  return next;
+  let nextFocused = params.focusedSlot;
+  if (params.index < nextFocused) {
+    nextFocused -= 1;
+  } else if (nextFocused >= next.length) {
+    nextFocused = next.length - 1;
+  }
+  return {
+    slotIds: next,
+    focusedSlot: nextFocused,
+    remainingActiveId: next[nextFocused] ?? null,
+    shouldExitStack: next.length <= 1,
+  };
 }
 
-export function swapGridSlots(params: {
-  mode: CommandGridMode;
+export function reorderStackPanes(params: {
   slotIds: readonly (string | null | undefined)[];
   fromIndex: number;
   toIndex: number;
-}): (string | null)[] {
-  const count = slotCountForMode(params.mode);
-  const next = normalizeSlotIds(params.slotIds, count);
+}): string[] {
+  const next = normalizeStackIds(params.slotIds);
   if (
     params.fromIndex < 0 ||
-    params.fromIndex >= count ||
+    params.fromIndex >= next.length ||
     params.toIndex < 0 ||
-    params.toIndex >= count ||
+    params.toIndex >= next.length ||
     params.fromIndex === params.toIndex
   ) {
     return next;
   }
-  const tmp = next[params.fromIndex];
-  next[params.fromIndex] = next[params.toIndex];
-  next[params.toIndex] = tmp;
+  const [moved] = next.splice(params.fromIndex, 1);
+  next.splice(params.toIndex, 0, moved);
   return next;
 }
 
@@ -245,22 +240,37 @@ export function readPersistedCommandGrid(
     storage ?? (typeof window !== "undefined" ? window.localStorage : null);
   if (!store) return DEFAULT_COMMAND_GRID_STATE;
   try {
-    const raw = store.getItem(COMMAND_GRID_STORAGE_KEY);
+    const raw =
+      store.getItem(COMMAND_GRID_STORAGE_KEY) ??
+      store.getItem(LEGACY_COMMAND_GRID_STORAGE_KEY);
     if (!raw) return DEFAULT_COMMAND_GRID_STATE;
-    const parsed = JSON.parse(raw) as Partial<PersistedCommandGridState>;
-    const mode = isCommandGridMode(parsed?.mode) ? parsed.mode : "single";
-    const count = slotCountForMode(mode);
+    const parsed = JSON.parse(raw) as {
+      mode?: unknown;
+      slotIds?: unknown;
+      focusedSlot?: unknown;
+    };
+    const mode: CommandGridMode =
+      parsed?.mode === "stack" ||
+      parsed?.mode === "cols-2" ||
+      parsed?.mode === "cols-3" ||
+      parsed?.mode === "grid-2x2"
+        ? "stack"
+        : "single";
     const slotIds = Array.isArray(parsed?.slotIds)
-      ? normalizeSlotIds(parsed.slotIds, count)
+      ? normalizeStackIds(parsed.slotIds)
       : [];
     const focusedSlot =
       typeof parsed?.focusedSlot === "number" &&
       Number.isInteger(parsed.focusedSlot) &&
       parsed.focusedSlot >= 0 &&
-      parsed.focusedSlot < count
+      parsed.focusedSlot < slotIds.length
         ? parsed.focusedSlot
         : 0;
-    return { mode, slotIds, focusedSlot };
+    return {
+      mode: mode === "stack" && slotIds.length < 2 ? "single" : mode,
+      slotIds,
+      focusedSlot,
+    };
   } catch {
     return DEFAULT_COMMAND_GRID_STATE;
   }

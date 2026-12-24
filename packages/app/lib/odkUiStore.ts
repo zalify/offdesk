@@ -191,9 +191,9 @@ export interface OdkUiState {
   fitOnOpenTerminalIds: Record<string, true>;
   activeThreadId: string | null;
   pinnedThreadIds: string[];
-  /** Multi-Pane Command Grid layout mode & assigned thread slots (desktop wide screens). */
+  /** Horizontal Stacked Panes layout mode & open thread stack (desktop wide screens). */
   commandGridMode: CommandGridMode;
-  commandGridSlotIds: (string | null)[];
+  commandGridSlotIds: string[];
   commandGridFocusedSlot: number;
   activeSpaceId: string;
   /** Views that want the whole phone screen (a doc's canvas) and hide the dock. */
