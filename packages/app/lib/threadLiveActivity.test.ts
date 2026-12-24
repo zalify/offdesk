@@ -619,4 +619,59 @@ describe("buildThreadLiveActivityMap", () => {
 
     expect(map.has("t-codex-stale")).toBe(false);
   });
+
+  it("never quotes a stale previous-turn agent reply inside the activity pill while waking or starting a new turn", () => {
+    const oldReplyAt = now - 102 * 60_000;
+    const map = buildThreadLiveActivityMap({
+      threads: [makeThread("t-wake", "源群项目", now - 2_000)],
+      hubSnapshot: {
+        snapshot_seq: 8,
+        machines: [],
+        terminals: [
+          {
+            id: "t-wake",
+            machine_id: "mac-1",
+            title: "源群项目",
+            cwd: "/srv/app",
+            cols: 120,
+            rows: 30,
+            reachable: true,
+            last_activity_ms: now - 1_000,
+          },
+        ],
+        machine_stats: [],
+        control_leases: [],
+        agent_runs: [
+          {
+            id: "r-wake",
+            machine_id: "mac-1",
+            terminal_id: "t-wake",
+            agent: "antigravity",
+            cwd: "/srv/app",
+            status: "working",
+            started_at_ms: now - 3_000,
+            updated_at_ms: now - 1_000,
+          },
+        ],
+      },
+      transcriptsByThread: {
+        "t-wake": [
+          {
+            id: "m-old",
+            role: "agent",
+            text: "已合入：`yunzhua/site-emb#24` 已按精确 SHA (`871e4df9`) squash 合入 `main` → **`bb7d19e`**",
+            at_ms: oldReplyAt,
+          },
+        ],
+      },
+      isZh: true,
+      nowMs: now,
+    });
+
+    const activity = map.get("t-wake");
+    expect(activity?.state).toBe("working");
+    expect(activity?.summary).not.toContain("yunzhua/site-emb#24");
+    expect(activity?.summary).not.toContain("`");
+    expect(activity?.summary).toBe("正在思考与执行…");
+  });
 });
