@@ -96,6 +96,14 @@ export interface TerminalBot {
   keep_awake?: boolean;
   /** Whether pinned and related notes go into this Bot's conversations. Absent on hubs that can't turn it off. */
   inject_notes?: boolean;
+  /** Mute all system notifications for this Bot (unread dot still shows). Absent on older hubs (= false). */
+  notify_muted?: boolean;
+  /** Send notification when this Bot requests permission/confirmation. Absent on older hubs (= true). */
+  notify_on_permission?: boolean;
+  /** Send notification when this Bot finishes a task/turn. Absent on older hubs (= true). */
+  notify_on_done?: boolean;
+  /** Send notification when this Bot encounters an error or cannot finish. Absent on older hubs (= true). */
+  notify_on_error?: boolean;
   /** Per-Bot idle hibernation timeout in minutes; null uses the machine/global default. */
   idle_ttl_minutes?: number | null;
   /** All terminal sessions belonging to this Bot (1:N). Absent on older hubs. */
@@ -189,9 +197,19 @@ export interface PatchBotInput {
   keep_awake?: boolean;
   /** Put pinned and related notes into this Bot's conversations (from their next start). */
   inject_notes?: boolean;
+  /** Mute all system notifications for this Bot (unread dot still shows). */
+  notify_muted?: boolean;
+  /** Send notification when this Bot requests permission/confirmation. */
+  notify_on_permission?: boolean;
+  /** Send notification when this Bot finishes a task/turn. */
+  notify_on_done?: boolean;
+  /** Send notification when this Bot encounters an error or cannot finish. */
+  notify_on_error?: boolean;
   /** Per-Bot idle hibernation timeout in minutes; null resets to the machine/global default. */
   idle_ttl_minutes?: number | null;
 }
+
+export type PatchTerminalBotInput = PatchBotInput;
 
 export function listTerminalBots(
   scope: SpaceScope = { kind: "all" },

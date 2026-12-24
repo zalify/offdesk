@@ -618,6 +618,18 @@ struct PatchBotBody {
     /// Owner only: list pinned and related notes in the Bot's dossier.
     #[serde(default)]
     inject_notes: Option<bool>,
+    /// Owner only: mute all system notifications for this Bot (unread dot still shows).
+    #[serde(default)]
+    notify_muted: Option<bool>,
+    /// Owner only: notify when this Bot requests permission / confirmation.
+    #[serde(default)]
+    notify_on_permission: Option<bool>,
+    /// Owner only: notify when this Bot completes a task / turn.
+    #[serde(default)]
+    notify_on_done: Option<bool>,
+    /// Owner only: notify when this Bot encounters an error or cannot finish.
+    #[serde(default)]
+    notify_on_error: Option<bool>,
     /// Owner only: optional per-Bot idle TTL override in minutes (`null` clears to default).
     #[serde(default, deserialize_with = "double_option_i64")]
     idle_ttl_minutes: Option<Option<i64>>,
@@ -683,6 +695,10 @@ fn authorize_bot_patch(
         && body.dossier_notices.is_none()
         && body.keep_awake.is_none()
         && body.inject_notes.is_none()
+        && body.notify_muted.is_none()
+        && body.notify_on_permission.is_none()
+        && body.notify_on_done.is_none()
+        && body.notify_on_error.is_none()
         && body.idle_ttl_minutes.is_none()
         && body.avatar_id.is_none()
         && body.avatar_bg.is_none()
@@ -731,6 +747,17 @@ async fn patch_bot(
                 "only the owner can change bot hibernation settings",
             ));
         }
+        if (body.notify_muted.is_some()
+            || body.notify_on_permission.is_some()
+            || body.notify_on_done.is_some()
+            || body.notify_on_error.is_some())
+            && matches!(actor, Actor::Bot(_))
+        {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "only the owner can change bot notification settings",
+            ));
+        }
         let bot = terminal_bots::update_bot(
             conn,
             &user_id,
@@ -745,6 +772,10 @@ async fn patch_bot(
                 dossier_notices: body.dossier_notices,
                 keep_awake: body.keep_awake,
                 inject_notes: body.inject_notes,
+                notify_muted: body.notify_muted,
+                notify_on_permission: body.notify_on_permission,
+                notify_on_done: body.notify_on_done,
+                notify_on_error: body.notify_on_error,
                 idle_ttl_minutes: body.idle_ttl_minutes,
             },
         )
@@ -2890,5 +2921,68 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn patch_bot_notification_preferences_owner_only_and_persists() {
+        let state = test_state();
+        let (st, created) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({ "terminal_id": "t1", "name": "Notifier" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{created}");
+        assert_eq!(created["notify_muted"], false);
+        assert_eq!(created["notify_on_permission"], true);
+        assert_eq!(created["notify_on_done"], true);
+        assert_eq!(created["notify_on_error"], true);
+
+        let bot_id = created["id"].as_str().unwrap();
+
+        // Owner updates a subset of notification preferences.
+        let (st, patched) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{bot_id}"),
+            None,
+            Some(json!({
+                "notify_muted": true,
+                "notify_on_done": false
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{patched}");
+        assert_eq!(patched["notify_muted"], true);
+        assert_eq!(patched["notify_on_permission"], true);
+        assert_eq!(patched["notify_on_done"], false);
+        assert_eq!(patched["notify_on_error"], true);
+
+        // Subsequent GET reflects persisted values.
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let item = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == bot_id)
+            .unwrap();
+        assert_eq!(item["notify_muted"], true);
+        assert_eq!(item["notify_on_permission"], true);
+        assert_eq!(item["notify_on_done"], false);
+        assert_eq!(item["notify_on_error"], true);
+
+        // Bot actor cannot modify its own notification preferences.
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{bot_id}"),
+            Some("t1"),
+            Some(json!({ "notify_muted": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
     }
 }

@@ -2056,6 +2056,10 @@ export function usePrecisionHubState({
         group?: string | null;
         keepAwake?: boolean;
         injectNotes?: boolean;
+        notifyMuted?: boolean;
+        notifyOnPermission?: boolean;
+        notifyOnDone?: boolean;
+        notifyOnError?: boolean;
         isManager?: boolean;
       },
     ) => {
@@ -2074,6 +2078,18 @@ export function usePrecisionHubState({
                 : {}),
               ...(patch.injectNotes !== undefined
                 ? { inject_notes: patch.injectNotes }
+                : {}),
+              ...(patch.notifyMuted !== undefined
+                ? { notify_muted: patch.notifyMuted }
+                : {}),
+              ...(patch.notifyOnPermission !== undefined
+                ? { notify_on_permission: patch.notifyOnPermission }
+                : {}),
+              ...(patch.notifyOnDone !== undefined
+                ? { notify_on_done: patch.notifyOnDone }
+                : {}),
+              ...(patch.notifyOnError !== undefined
+                ? { notify_on_error: patch.notifyOnError }
                 : {}),
               ...(patch.isManager !== undefined
                 ? { is_manager: patch.isManager }
@@ -2099,6 +2115,18 @@ export function usePrecisionHubState({
             : {}),
           ...(patch.injectNotes !== undefined
             ? { inject_notes: patch.injectNotes }
+            : {}),
+          ...(patch.notifyMuted !== undefined
+            ? { notify_muted: patch.notifyMuted }
+            : {}),
+          ...(patch.notifyOnPermission !== undefined
+            ? { notify_on_permission: patch.notifyOnPermission }
+            : {}),
+          ...(patch.notifyOnDone !== undefined
+            ? { notify_on_done: patch.notifyOnDone }
+            : {}),
+          ...(patch.notifyOnError !== undefined
+            ? { notify_on_error: patch.notifyOnError }
             : {}),
           ...(patch.isManager !== undefined
             ? { is_manager: patch.isManager }
