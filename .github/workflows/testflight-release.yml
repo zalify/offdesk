@@ -6,6 +6,8 @@ on:
       - .github/workflows/testflight-release.yml
       - scripts/testflight-release.rb
       - scripts/testflight-release.test.rb
+      - scripts/testflight-internal.rb
+      - scripts/testflight-internal.test.rb
   workflow_dispatch:
     inputs:
       release_tag:
@@ -38,6 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: ruby scripts/testflight-release.test.rb
+      - run: ruby scripts/testflight-internal.test.rb
   distribute:
     if: github.event_name == 'workflow_dispatch'
     needs: validate

@@ -38,6 +38,9 @@ on:
       existing_build:
         description: "Only enable an already-uploaded RC build for internal testing"
         type: string
+      existing_version:
+        description: "Marketing version of existing_build (X.Y.Z); required when several versions share the build number"
+        type: string
 
 concurrency:
   group: mobile-ios-${{ inputs.tag || github.ref }}
@@ -294,7 +297,7 @@ jobs:
             exit 0
           fi
           printf '%s' "${{ steps.version.outputs.build_number }}" > "$RUNNER_TEMP/build-number.txt"
-          ruby scripts/testflight-internal.rb "$RUNNER_TEMP/build-number.txt"
+          ruby scripts/testflight-internal.rb "$RUNNER_TEMP/build-number.txt" "${{ steps.version.outputs.version }}"
 
   sign-prebuilt-rc:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.tag && inputs.prebuilt_release && !inputs.existing_build }}
@@ -334,7 +337,7 @@ jobs:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-        run: ruby scripts/testflight-internal.rb "$RUNNER_TEMP/rc/build-number.txt"
+        run: ruby scripts/testflight-internal.rb "$RUNNER_TEMP/rc/build-number.txt" "$(cat "$RUNNER_TEMP/rc/version.txt")"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -355,9 +358,10 @@ jobs:
       - name: Enable existing internal TestFlight group
         env:
           RC_BUILD: ${{ inputs.existing_build }}
+          RC_VERSION: ${{ inputs.existing_version }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
           printf '%s' "$RC_BUILD" > "$RUNNER_TEMP/build-number.txt"
-          ruby scripts/testflight-internal.rb "$RUNNER_TEMP/build-number.txt"
+          ruby scripts/testflight-internal.rb "$RUNNER_TEMP/build-number.txt" "$RC_VERSION"
