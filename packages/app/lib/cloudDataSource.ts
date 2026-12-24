@@ -429,7 +429,7 @@ export function createLocalHubDataSource(): TaskOutputDataSource {
       await deleteTodo(id);
     },
     async listOutputs() {
-      const rows = await listDrafts();
+      const rows = await listDrafts({ summaryOnly: true });
       return rows.map(mapLocalDraftToUnifiedOutput);
     },
     async createOutput(input) {
