@@ -284,6 +284,7 @@ const PrecisionNewTaskDialog = React.lazy(() =>
 );
 import { useAuth } from "@/lib/auth";
 import { defaultPreferredName } from "@/lib/preferredName";
+import { findPersonalTaskList } from "@/lib/personalTaskList";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionWorkbench } from "./PrecisionWorkbench.web";
 
@@ -547,6 +548,7 @@ export function PrecisionLiveBridge({
       if (freshDrafts.length > 0 || freshTodos.length > 0) {
         const res = await migrateLocalDataToCloud({
           cloud,
+          lists: cloudWorkspace.lists,
           todos: freshTodos,
           drafts: freshDrafts,
           existingCloudDocs: cloudWorkspace.docs.map((doc) => ({
@@ -1742,7 +1744,7 @@ export function PrecisionLiveBridge({
                 ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
               });
             } else {
-              await patchTodo(taskIdForClosure, {
+              const saved = await patchTodo(taskIdForClosure, {
                 title: draft.title,
                 notes: mergedDescription,
                 ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
@@ -1750,6 +1752,19 @@ export function PrecisionLiveBridge({
                 ...(nextDueDate ? { due_date: nextDueDate } : {}),
                 ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
               });
+              // Cloud came back while the AI was writing, and has the first version
+              if (saved.cloud_id) {
+                await cloudWorkspace
+                  .updateTask(saved.cloud_id, {
+                    title: draft.title,
+                    description: mergedDescription,
+                    ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+                    ...(nextStartDate ? { startDate: nextStartDate } : {}),
+                    ...(nextDueDate ? { dueDate: nextDueDate } : {}),
+                    ...(nextRecurrence ? { recurrence: nextRecurrence } : {}),
+                  })
+                  .catch(() => {});
+              }
               await syncFromRealHub();
             }
           },
@@ -4063,8 +4078,7 @@ export function PrecisionLiveBridge({
             lists={cloudLists}
             defaultListKey={
               activeUnifiedSpace?.cloudListKey ??
-              cloudLists.find((l) => l.kind === "personal" && l.id !== "local-odk")
-                ?.key ??
+              findPersonalTaskList(cloudLists)?.key ??
               null
             }
             onCreate={(payload) =>

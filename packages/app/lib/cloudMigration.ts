@@ -1,3 +1,4 @@
+import type { CloudTaskList } from "@offdesk/shared";
 import { DEFAULT_CLOUD_BASE_URL } from "./cloudClient";
 import {
   getDraft,
@@ -231,6 +232,11 @@ export interface ExistingCloudItemSummary {
 
 export interface MigrateLocalDataOptions {
   cloud: CloudAuthContext;
+  /**
+   * The person's Cloud lists. A to-do made for a team's list while Cloud was out of reach has
+   * that list's key as its group, and goes there; the others go where `cloud` says.
+   */
+  lists?: readonly CloudTaskList[];
   todos: readonly TodoInfo[];
   drafts: readonly DraftInfo[];
   /**
@@ -421,7 +427,14 @@ async function runMigrateLocalDataToCloud(
           ? (draftToCloudId.get(todo.draft_id) ?? null)
           : null;
         const payload = buildCloudTaskCreatePayload(todo, { sourceDocCloudId });
-        const created = await createOrAdoptCloudRecord(cloud, todo.id, payload);
+        const team = options.lists?.find(
+          (list) => list.kind === "team" && list.key === todo.project_group,
+        );
+        const created = await createOrAdoptCloudRecord(
+          team ? { ...cloud, teamId: team.id } : cloud,
+          todo.id,
+          payload,
+        );
         targetCloudId = created.id;
         targetCloudRef = created.ref;
         if (dedupKey) {

@@ -145,6 +145,29 @@ describe("migrateLocalDataToCloud", () => {
     expect(stampedTodos).toEqual([{ id: "t1", cloud_id: "cloud-102", cloud_ref: "OFF-102" }]);
   });
 
+  it("puts a to-do made for a team's list in that team, and the others in the personal list", async () => {
+    const teams: Record<string, string | null> = {};
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { id: string };
+      teams[body.id] = (init?.headers as Record<string, string>)["X-Offdesk-Team"] ?? null;
+      return new Response(JSON.stringify({ id: body.id, ref: "OFF-1" }), { status: 201 });
+    }) as unknown as typeof fetch;
+    const list = (id: string, key: string, kind: "team" | "personal") =>
+      ({ id, key, kind, name: key, orgSlug: "acme", openCount: 0 });
+    await migrateLocalDataToCloud({
+      cloud: { baseUrl: "https://cloud.offdesk.dev", token: "tok-123", fetchImpl },
+      lists: [list("personal", "ME", "personal"), list("team-1", "OFF", "team")],
+      drafts: [],
+      todos: [
+        makeTodo({ id: "for-the-team", title: "A", draft_id: null, project_group: "OFF" }),
+        makeTodo({ id: "for-myself", title: "B", draft_id: null, project_group: "ME" }),
+        makeTodo({ id: "in-a-group", title: "C", draft_id: null, project_group: "notes" }),
+      ],
+      hubAdapters: { stampDraft: async () => {}, stampTodo: async () => {} },
+    });
+    expect(teams).toEqual({ "for-the-team": "team-1", "for-myself": null, "in-a-group": null });
+  });
+
   it("links existing Cloud docs/tasks by title without creating duplicates and blocks concurrent runs", async () => {
     const postCalls: string[] = [];
     let releaseFirst!: () => void;

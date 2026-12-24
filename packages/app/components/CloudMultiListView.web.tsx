@@ -115,6 +115,7 @@ import {
   taskStatusLabel,
   type TaskCancelScope,
 } from "@/lib/taskStatus";
+import { findPersonalTaskList } from "@/lib/personalTaskList";
 import { TaskCancelMenuItems } from "./TaskCancelMenuItems.web";
 import {
   classifyAttachmentKind,
@@ -1231,12 +1232,7 @@ export function CloudMultiListView({
 
   const effectiveQuery = searchQuery ?? localQuery;
 
-  const personalList = useMemo(
-    () =>
-      lists.find((list) => list.kind === "personal" && list.id !== "local-odk") ??
-      lists.find((list) => list.kind === "personal" || list.key === "ODK"),
-    [lists],
-  );
+  const personalList = useMemo(() => findPersonalTaskList(lists), [lists]);
   const personalListKey = personalList?.key ?? "ODK";
   const isCloudPersonal = Boolean(
     personalList && personalList.id !== "local-odk",
