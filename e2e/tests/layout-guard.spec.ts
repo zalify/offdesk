@@ -2521,6 +2521,83 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  // The Hub on a computer has no editors, so the app shows slides itself. The macOS and iPhone
+  // apps are WebKit, which draws a page into a picture differently: both engines export.
+  for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]] as const) {
+    test(`Slides show without the editor and export the way they look (${name})`, async () => {
+      const browser = await engine.launch();
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", acceptDownloads: true });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      const now = new Date().toISOString();
+      const deck = { id: "oa_deck", artifact_type: "slides", title: "增长方案", created_at: now, updated_at: now };
+      const files: Record<string, string> = {
+        "project/deck.json": JSON.stringify({ order: ["b", "a"], format: { shared: ["project/deck.css"] } }),
+        "project/deck.css": ".slide{width:1280px;height:720px;background:#0a7d32}body{margin:0}",
+        "project/slides/a.html": '<section style="background:#1d4ed8"><h1>单段</h1><aside>备注</aside></section>',
+        "project/slides/b.html": '<!doctype html><html><head><link rel="stylesheet" href="../deck.css"></head><body><div class="slide">整页</div></body></html>',
+      };
+      await page.route(/\/api\/open-artifacts(\/|\?|$)/, async (route) => {
+        const { pathname, searchParams } = new URL(route.request().url());
+        if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [deck] } });
+        if (pathname.endsWith("/files")) {
+          return route.fulfill({ json: { files: Object.keys(files).map((f) => ({ path: f, size: files[f].length, hash: f, updated_at: now })) } });
+        }
+        if (pathname.endsWith("/file")) {
+          return route.fulfill({ body: files[searchParams.get("path") ?? ""], contentType: "text/plain; charset=utf-8" });
+        }
+        if (pathname.endsWith("/frame-token")) return route.fulfill({ json: { token: "t", artifact: deck } });
+        return route.fulfill({ json: {} });
+      });
+
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.getByText("产出", { exact: true }).first().click();
+      await page.getByText("PPT 与画布").first().click();
+      await page.getByText("打开", { exact: true }).first().click();
+      const slides = page.getByTestId("slide-deck-slide");
+      await expect(slides).toHaveCount(2);
+      // In the deck's order, whole and unscrolled, with no speaker notes
+      await expect(slides.nth(0).frameLocator("iframe").getByText("整页")).toBeVisible();
+      await expect(slides.nth(1).frameLocator("iframe").getByText("单段")).toBeVisible();
+      await expect(slides.nth(1).frameLocator("iframe").getByText("备注")).toBeHidden();
+      const [viewer, first] = [(await page.getByTestId("slide-deck-viewer").boundingBox())!, (await slides.nth(0).boundingBox())!];
+      expect(first.width / first.height).toBeCloseTo(16 / 9, 1);
+      expect(first.height).toBeLessThanOrEqual(viewer.height);
+      await expect(page.locator('iframe[name="open-artifacts-shell"]')).toHaveCount(0);
+      if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `slides-${name}.png`) });
+
+      for (const [item, file] of [["PDF", "增长方案.pdf"], [/^PPTX/, "增长方案.pptx"]] as const) {
+        await page.getByTestId("slide-deck-export").click();
+        const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: item }).click()]);
+        expect(download.suggestedFilename()).toBe(file);
+        const bytes = fs.readFileSync((await download.path())!);
+        if (file.endsWith(".pptx")) {
+          expect(bytes.subarray(0, 2).toString()).toBe("PK");
+          continue;
+        }
+        // The slides' own colors are in the pages, in order
+        const jpegs: string[] = [];
+        for (let at = bytes.indexOf("ffd8ff", 0, "hex"); at >= 0; at = bytes.indexOf("ffd8ff", at + 3, "hex")) {
+          jpegs.push(bytes.subarray(at, bytes.indexOf("endstream", at)).toString("base64"));
+        }
+        expect(jpegs).toHaveLength(2);
+        const colors = await page.evaluate((all) => Promise.all(all.map(async (data) => {
+          const image = new Image();
+          image.src = `data:image/jpeg;base64,${data}`;
+          await image.decode();
+          const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+          const ctx = canvas.getContext("2d")!;
+          ctx.drawImage(image, image.naturalWidth - 40, image.naturalHeight - 40, 1, 1, 0, 0, 1, 1);
+          return [image.naturalWidth, ...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+        })), jpegs);
+        [[2560, 10, 125, 50], [2560, 29, 78, 216]].forEach((want, i) => want.forEach((v, k) => {
+          expect(Math.abs(colors[i][k] - v), `page ${i + 1}: ${colors[i]}`).toBeLessThanOrEqual(6);
+        }));
+      }
+      await browser.close();
+    });
+  }
+
   // The desktop app on macOS and the iPhone app are WebKit, which has no scroll anchoring
   // to hide a height change above the viewport, so both engines run.
   for (const engine of [chromium, webkit]) {

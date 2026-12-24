@@ -51,6 +51,9 @@ export const odkQueryKeys = {
   orgFeishu: (origin: string, org: string) => ["odk", "cloud", "org-feishu", origin, org] as const,
   taskAiSettings: () => ["odk", "hub", "task-ai-settings"] as const,
   workspaceLogos: () => ["odk", "hub", "workspace-logos"] as const,
+  /** A slides artifact's file list, then the slides themselves for that state of the files. */
+  slideDeckFiles: (id: string) => ["odk", "slide-deck-files", id] as const,
+  slideDeck: (id: string, filesKey: string) => ["odk", "slide-deck", id, filesKey] as const,
   threadForks: () => ["odk", "hub", "thread-forks"] as const,
   computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,

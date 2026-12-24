@@ -25,8 +25,8 @@ export const OPEN_ARTIFACT_TYPES: readonly OpenArtifactTypeMeta[] = [
     id: "slides",
     labelEn: "Slides",
     labelZh: "PPT 演示",
-    descEn: "Editable presentation deck with speaker notes & PPTX/PDF export",
-    descZh: "可编辑演示文稿，支持演讲备注与 PPTX/PDF 导出",
+    descEn: "Presentation deck you can page through and export as PDF or PPTX",
+    descZh: "演示文稿，可直接翻看并导出 PDF / PPTX",
   },
   {
     id: "design",
@@ -281,6 +281,38 @@ export async function readOpenArtifactFileBytes(
     res.headers.get("x-oa-hash") ??
     (res.headers.get("etag") ?? "").replace(/^"|"$/g, "");
   return { bytes: new Uint8Array(buf), hash };
+}
+
+/** An upload of the artifact (`/_blob/<id>` in its files). */
+export async function readOpenArtifactBlob(
+  id: string,
+  blobId: string,
+): Promise<{ bytes: Uint8Array; mime: string } | null> {
+  const token = getAuthToken();
+  const path = `/api/open-artifacts/${encodeURIComponent(id)}/blobs/${encodeURIComponent(blobId)}`;
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = isSecureConnection()
+    ? await secureFetch("GET", path)
+    : await fetch(`${getBaseUrl()}${path}`, { method: "GET", headers });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${res.status}: ${res.statusText}`);
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    mime: res.headers.get("content-type") ?? "application/octet-stream",
+  };
+}
+
+/**
+ * Whether this Hub carries the editors: the one installed on a computer doesn't, and
+ * answers their address with an empty 404. Only a file that is there may be read from here.
+ */
+export async function hubHasEditors(): Promise<boolean> {
+  try {
+    return (await fetch(`${getBaseUrl()}/oa-assets/support.js`, { method: "HEAD" })).ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function readOpenArtifactFileText(

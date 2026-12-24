@@ -288,7 +288,7 @@ export function OpenArtifactsPane({
                       size="xs"
                       onClick={() => setSelectedId(item.id)}
                     >
-                      <span>{isZh ? "打开编辑" : "Open"}</span>
+                      <span>{isZh ? "打开" : "Open"}</span>
                     </Button>
                   </div>
                 </div>
