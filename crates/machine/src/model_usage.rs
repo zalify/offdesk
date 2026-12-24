@@ -524,69 +524,96 @@ pub fn parse_codex_wham_response(raw: &str, now_ms: i64) -> Option<ProviderModel
 }
 
 fn read_codex_session_fallback(sessions_dir: &Path) -> Option<ProviderModelUsage> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const INITIAL_TAIL_BYTES: u64 = 256 * 1024;
+    const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+
     let newest = find_newest_jsonl(sessions_dir)?;
-    let content = std::fs::read_to_string(&newest).ok()?;
-    let modified_ms = std::fs::metadata(&newest)
+    let mut file = std::fs::File::open(&newest).ok()?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    if len == 0 {
+        return None;
+    }
+    let modified_ms = meta
+        .modified()
         .ok()
-        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64);
 
-    for line in content.lines().rev() {
-        if !line.contains("\"rate_limits\"") {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let rl = val
-            .pointer("/payload/rate_limits")
-            .or_else(|| val.get("rate_limits"));
-        let Some(rl) = rl.filter(|v| v.is_object()) else {
-            continue;
-        };
-        let mut buckets = Vec::new();
-        for (key, default_secs) in [("primary", 18000i64), ("secondary", 604800i64)] {
-            if let Some(w) = rl.get(key).filter(|v| v.is_object()) {
-                if let Some(used) = w.get("used_percent").and_then(Value::as_f64) {
-                    let win_secs = w
-                        .get("window_minutes")
-                        .and_then(Value::as_i64)
-                        .map(|m| m * 60)
-                        .unwrap_or(default_secs);
-                    let win = format_window_secs(win_secs);
-                    buckets.push(ModelUsageBucket {
-                        id: win.clone(),
-                        label: win.clone(),
-                        remaining_percent: round1(100.0 - used),
-                        group: None,
-                        window: Some(win),
-                        resets_at: w
-                            .get("resets_at")
+    // Progressive bounded tail seek: avoids reading multi-hundred-MB Codex rollout
+    // JSONL files into RAM just to find the latest `rate_limits` entry near EOF.
+    let mut window = INITIAL_TAIL_BYTES.min(len);
+    let mut bytes = Vec::new();
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        bytes.clear();
+        (&mut file).take(window).read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+
+        for line in text.lines().rev() {
+            if !line.contains("\"rate_limits\"") {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let rl = val
+                .pointer("/payload/rate_limits")
+                .or_else(|| val.get("rate_limits"));
+            let Some(rl) = rl.filter(|v| v.is_object()) else {
+                continue;
+            };
+            let mut buckets = Vec::new();
+            for (key, default_secs) in [("primary", 18000i64), ("secondary", 604800i64)] {
+                if let Some(w) = rl.get(key).filter(|v| v.is_object()) {
+                    if let Some(used) = w.get("used_percent").and_then(Value::as_f64) {
+                        let win_secs = w
+                            .get("window_minutes")
                             .and_then(Value::as_i64)
-                            .and_then(unix_secs_to_iso),
-                    });
+                            .map(|m| m * 60)
+                            .unwrap_or(default_secs);
+                        let win = format_window_secs(win_secs);
+                        buckets.push(ModelUsageBucket {
+                            id: win.clone(),
+                            label: win.clone(),
+                            remaining_percent: round1(100.0 - used),
+                            group: None,
+                            window: Some(win),
+                            resets_at: w
+                                .get("resets_at")
+                                .and_then(Value::as_i64)
+                                .and_then(unix_secs_to_iso),
+                        });
+                    }
                 }
             }
+            if !buckets.is_empty() {
+                return Some(ProviderModelUsage {
+                    agent: RunAgent::Codex,
+                    account: None,
+                    plan: rl
+                        .get("plan_type")
+                        .and_then(Value::as_str)
+                        .map(capitalize_first),
+                    buckets,
+                    credits_balance: None,
+                    source: Some("session_log".to_string()),
+                    error: None,
+                    updated_at_ms: modified_ms,
+                    cli_version: None,
+                    latest_cli_version: None,
+                    active_session_count: None,
+                });
+            }
         }
-        if !buckets.is_empty() {
-            return Some(ProviderModelUsage {
-                agent: RunAgent::Codex,
-                account: None,
-                plan: rl
-                    .get("plan_type")
-                    .and_then(Value::as_str)
-                    .map(capitalize_first),
-                buckets,
-                credits_balance: None,
-                source: Some("session_log".to_string()),
-                error: None,
-                updated_at_ms: modified_ms,
-                cli_version: None,
-                latest_cli_version: None,
-                active_session_count: None,
-            });
+
+        if start == 0 || window >= MAX_TAIL_BYTES {
+            break;
         }
+        window = (window * 4).min(MAX_TAIL_BYTES).min(len);
     }
     None
 }
@@ -998,5 +1025,34 @@ mod tests {
         assert_eq!(parsed.buckets[1].remaining_percent, 93.2);
         assert_eq!(parsed.buckets[2].label, "Claude & GPT · 7d");
         assert_eq!(parsed.buckets[2].remaining_percent, 100.0);
+    }
+
+    #[test]
+    fn codex_session_fallback_reads_bounded_tail_on_large_rollout() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-codex-tail-usage-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-12-24-test.jsonl");
+
+        let mut buf = Vec::new();
+        let filler = format!("{{\"type\":\"filler\",\"data\":\"{}\"}}\n", "X".repeat(8192));
+        for _ in 0..80 {
+            buf.extend_from_slice(filler.as_bytes());
+        }
+        let rl = r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"pro","primary":{"used_percent":22.5,"window_minutes":300},"secondary":{"used_percent":10.0,"window_minutes":10080}}}}"#;
+        buf.extend_from_slice(rl.as_bytes());
+        buf.push(b'\n');
+        std::fs::write(&path, &buf).unwrap();
+
+        let parsed = read_codex_session_fallback(&dir).expect("codex fallback usage");
+        assert_eq!(parsed.agent, RunAgent::Codex);
+        assert_eq!(parsed.plan.as_deref(), Some("Pro"));
+        assert_eq!(parsed.buckets.len(), 2);
+        assert_eq!(parsed.buckets[0].remaining_percent, 77.5);
+        assert_eq!(parsed.buckets[1].remaining_percent, 90.0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -695,6 +695,16 @@ impl HubConnection {
                     );
                 }
                 attach_mgr_for_titles.retain_sessions(|id| terminal_ids.iter().any(|t| t == id));
+                // Return freed glibc per-thread malloc arenas back to the OS on the
+                // 60-second memory-sampling tick so long-lived daemons never ratchet RSS.
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                if !memories.is_empty() {
+                    // SAFETY: `malloc_trim(0)` is thread-safe in glibc and releases
+                    // free pages from arenas back to the kernel without invalidating allocations.
+                    unsafe {
+                        libc::malloc_trim(0);
+                    }
+                }
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|elapsed| elapsed.as_millis() as i64)

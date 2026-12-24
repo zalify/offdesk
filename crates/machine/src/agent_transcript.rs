@@ -19,6 +19,10 @@ use crate::codex_title::{find_named_descendants, open_files, Process};
 
 /// The most read from the end of a file when there's no `after`.
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+/// Initial progressive tail window for small `limit` polls (`limit <= 16`).
+const INITIAL_SMALL_TAIL_BYTES: u64 = 256 * 1024;
+/// Initial progressive tail window for full chat opens (`limit > 16`).
+const INITIAL_FULL_TAIL_BYTES: u64 = 512 * 1024;
 /// Where looking for the last message's time starts from; grows up to `TAIL_BYTES`.
 const LAST_MESSAGE_TAIL_BYTES: u64 = 64 * 1024;
 /// The most read after `after` (a long gap: the rest comes on the next call).
@@ -299,8 +303,7 @@ pub fn read_incremental(
 
     let consumed = last_nl + 1;
     let slice = &bytes[..consumed];
-    let mut messages = parse(format, slice, start_offset, false);
-    let mut usage = extract_usage(format, slice, false);
+    let (mut messages, mut usage) = parse_with_usage(format, slice, start_offset, false);
     // For Claude, incremental reads only scan a tail slice starting after byte 0.
     // Drop cumulative totals so clients never overwrite full-session totals with
     // a single-turn slice, while keeping live `model` and `context_*` fresh.
@@ -322,8 +325,58 @@ pub fn read_incremental(
     })
 }
 
-/// Read the tail of `path` (up to `TAIL_BYTES`) and return the messages, usage, and
-/// exact consumed byte offset for resuming incremental tailing (used on reset / rotation).
+/// Read a progressive tail slice from `file` (starting at 256 KiB / 512 KiB and
+/// expanding by 4× up to `TAIL_BYTES` only when fewer than `limit` messages or no
+/// usage summary were found in the smaller window). Avoids reading and parsing 4 MiB
+/// of giant tool_result/screenshot history on every chat open or background poll.
+fn read_progressive_tail(
+    format: Format,
+    file: &mut std::fs::File,
+    len: u64,
+    limit: usize,
+) -> std::io::Result<(Vec<AgentMessage>, Option<SessionUsageSummary>, u64, u64)> {
+    let initial = if limit <= 16 {
+        INITIAL_SMALL_TAIL_BYTES
+    } else {
+        INITIAL_FULL_TAIL_BYTES
+    };
+    let mut window = initial.min(len).max(1);
+    let mut bytes = Vec::new();
+    let mut total_bytes_read: u64 = 0;
+
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        bytes.clear();
+        file.take(window).read_to_end(&mut bytes)?;
+        total_bytes_read = total_bytes_read.saturating_add(bytes.len() as u64);
+
+        let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
+            if start == 0 || window >= TAIL_BYTES {
+                return Ok((Vec::new(), None, start, total_bytes_read));
+            }
+            window = (window * 4).min(TAIL_BYTES).min(len);
+            continue;
+        };
+
+        let consumed = last_nl + 1;
+        let skip_first = start > 0;
+        let slice = &bytes[..consumed];
+        let (messages, usage) = parse_with_usage(format, slice, start, skip_first);
+
+        let has_enough_messages = messages.len() >= limit;
+        let has_usage = usage.is_some();
+        if (has_enough_messages && has_usage) || start == 0 || window >= TAIL_BYTES {
+            let next_offset = start.saturating_add(consumed as u64);
+            return Ok((messages, usage, next_offset, total_bytes_read));
+        }
+
+        window = (window * 4).min(TAIL_BYTES).min(len);
+    }
+}
+
+/// Read the tail of `path` (progressively up to `TAIL_BYTES`) and return the messages,
+/// usage, and exact consumed byte offset for resuming incremental tailing (used on reset / rotation).
 pub fn read_tail_with_offset(
     format: Format,
     path: &Path,
@@ -340,31 +393,15 @@ pub fn read_tail_with_offset(
             bytes_read: 0,
         });
     }
-    let start = len.saturating_sub(TAIL_BYTES);
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
-    let bytes_read = bytes.len() as u64;
-    let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
-        return Ok(IncrementalRead {
-            messages: Vec::new(),
-            usage: None,
-            next_offset: start,
-            bytes_read,
-        });
-    };
-    let consumed = last_nl + 1;
-    let skip_first = start > 0;
-    let slice = &bytes[..consumed];
-    let mut messages = parse(format, slice, start, skip_first);
-    let usage = extract_usage(format, slice, skip_first);
+    let (mut messages, usage, next_offset, bytes_read) =
+        read_progressive_tail(format, &mut file, len, limit)?;
     if messages.len() > limit {
         messages.drain(..messages.len() - limit);
     }
     Ok(IncrementalRead {
         messages,
         usage,
-        next_offset: start.saturating_add(consumed as u64),
+        next_offset,
         bytes_read,
     })
 }
@@ -415,16 +452,17 @@ pub fn read_with_usage_checked(
     });
     let mut reset = requested_after.is_some() && valid_after.is_none();
 
-    let (start, max) = match valid_after {
-        Some((offset, _)) => (offset, AFTER_BYTES),
-        None => (len.saturating_sub(TAIL_BYTES), TAIL_BYTES),
+    let (mut messages, mut usage) = if let Some((offset, _)) = valid_after {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(AFTER_BYTES).read_to_end(&mut bytes)?;
+        parse_with_usage(format, &bytes, offset, false)
+    } else if len == 0 {
+        (Vec::new(), None)
+    } else {
+        let (msgs, u, _, _) = read_progressive_tail(format, &mut file, len, limit)?;
+        (msgs, u)
     };
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(max).read_to_end(&mut bytes)?;
-    let skip_first = valid_after.is_none() && start > 0;
-    let mut messages = parse(format, &bytes, start, skip_first);
-    let mut usage = extract_usage(format, &bytes, skip_first);
     // For Claude, incremental `after` reads only scan the tail slice starting at
     // `after`'s byte offset (often just a single turn). Drop cumulative totals on
     // incremental reads so clients don't overwrite full-session totals with a
@@ -583,67 +621,129 @@ fn claude_switched_model(entry: &Value) -> Option<String> {
     .then(|| format!("claude-{family}-{}", version.replace('.', "-")))
 }
 
-/// Extract live model, context window occupancy, cumulative tokens, and rate-limit
-/// percentages from a Claude Code or Codex JSONL transcript slice.
-pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<SessionUsageSummary> {
-    let mut summary = SessionUsageSummary::default();
-    let mut saw_any = false;
-    let mut offset = 0usize;
-    let mut first = true;
-
-    // Claude streams multiple JSONL lines per assistant turn (one per content block)
-    // carrying identical usage snapshots. Deduplicate by `message.id` (falling back
-    // to `requestId` or line offset), keeping the last line per turn so `output_tokens`
-    // reflects the final value.
-    struct ClaudeTurnUsage {
-        non_cached_input: u64,
-        cache_read: u64,
-        output: u64,
+#[inline]
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
     }
-    let mut claude_turns: std::collections::HashMap<String, ClaudeTurnUsage> =
-        std::collections::HashMap::new();
-    let mut claude_observed_max_ctx: u64 = 0;
-
-    while offset < bytes.len() {
-        let (line, next_offset) = match bytes[offset..].iter().position(|b| *b == b'\n') {
-            Some(rel) => (&bytes[offset..offset + rel], offset + rel + 1),
-            None => (&bytes[offset..], bytes.len()),
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let rest = &needle[1..];
+    let limit = haystack.len() - needle.len() + 1;
+    let mut pos = 0usize;
+    while pos < limit {
+        let Some(rel) = haystack[pos..limit].iter().position(|&b| b == first) else {
+            return false;
         };
-        let line_offset = offset;
-        offset = next_offset;
-        if std::mem::take(&mut first) && skip_first {
-            continue;
+        let idx = pos + rel;
+        if haystack[idx + 1..idx + needle.len()] == *rest {
+            return true;
         }
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
+        pos = idx + 1;
+    }
+    false
+}
 
+/// Fast, zero-allocation byte pre-filter run BEFORE `serde_json::from_slice::<Value>`.
+///
+/// In long-running Agent sessions (250 MB–1.2 GB JSONL files), 85%–95% of bytes are
+/// giant `tool_result` (Claude), `function_call_output` / `reasoning` (Codex), or
+/// `COMMAND_STATUS` / `VIEW_FILE` / screenshot payloads (Antigravity) that neither
+/// `parse` nor `extract_usage` ever emit. Skipping them before JSON DOM construction
+/// avoids allocating multi-megabyte `serde_json::Value` trees per read.
+#[inline]
+fn line_may_be_relevant(format: Format, line: &[u8]) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    match format {
+        Format::Claude => {
+            let has_assistant = contains_subslice(line, b"\"assistant\"");
+            if has_assistant {
+                return true;
+            }
+            if !contains_subslice(line, b"\"user\"") {
+                return false;
+            }
+            // Claude user turns containing `"tool_result"` are always discarded by
+            // `claude_entries_rich`, except `/model` stdout lines ("Set model to ").
+            if contains_subslice(line, b"\"tool_result\"")
+                && !contains_subslice(line, b"Set model to ")
+            {
+                return false;
+            }
+            true
+        }
+        Format::Codex => {
+            // Exact quoted JSON strings never match `"function_call_output"` or
+            // `"custom_tool_call_output"`, eliminating multi-MB tool output lines.
+            contains_subslice(line, b"\"message\"")
+                || contains_subslice(line, b"\"function_call\"")
+                || contains_subslice(line, b"\"custom_tool_call\"")
+                || contains_subslice(line, b"\"local_shell_call\"")
+                || contains_subslice(line, b"\"task_complete\"")
+                || contains_subslice(line, b"\"token_count\"")
+                || contains_subslice(line, b"\"turn_context\"")
+                || contains_subslice(line, b"\"session_meta\"")
+        }
+        Format::Antigravity => {
+            contains_subslice(line, b"\"USER")
+                || contains_subslice(line, b"\"PLANNER_RESPONSE\"")
+                || contains_subslice(line, b"\"GENERIC\"")
+                || contains_subslice(line, b"\"model\"")
+        }
+    }
+}
+
+struct ClaudeTurnUsage {
+    non_cached_input: u64,
+    cache_read: u64,
+    output: u64,
+}
+
+struct UsageAccumulator {
+    summary: SessionUsageSummary,
+    saw_any: bool,
+    claude_turns: std::collections::HashMap<String, ClaudeTurnUsage>,
+    claude_observed_max_ctx: u64,
+}
+
+impl UsageAccumulator {
+    fn new() -> Self {
+        Self {
+            summary: SessionUsageSummary::default(),
+            saw_any: false,
+            claude_turns: std::collections::HashMap::new(),
+            claude_observed_max_ctx: 0,
+        }
+    }
+
+    fn ingest(&mut self, format: Format, value: &Value, line_offset: usize) {
         match format {
             Format::Claude => {
                 // `/model` applies from the next turn: until that turn's own model is
                 // written, this is the one the session runs
-                if let Some(model) = claude_switched_model(&value) {
-                    summary.model = Some(model);
-                    saw_any = true;
-                    continue;
+                if let Some(model) = claude_switched_model(value) {
+                    self.summary.model = Some(model);
+                    self.saw_any = true;
+                    return;
                 }
                 if value.get("type").and_then(Value::as_str) != Some("assistant") {
-                    continue;
+                    return;
                 }
                 // Skip subagent / sidechain turns so they don't pollute main session model or context.
                 if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-                    continue;
+                    return;
                 }
                 let Some(msg) = value.get("message") else {
-                    continue;
+                    return;
                 };
                 if let Some(m) = msg.get("model").and_then(Value::as_str).map(str::trim) {
                     if !m.is_empty() && m != "<synthetic>" {
-                        summary.model = Some(m.to_string());
-                        saw_any = true;
+                        self.summary.model = Some(m.to_string());
+                        self.saw_any = true;
                     }
                 }
                 if let Some(u) = msg.get("usage") {
@@ -658,11 +758,11 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                         .unwrap_or(0);
                     let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
                     if input > 0 || cache_read > 0 || cache_create > 0 || output > 0 {
-                        saw_any = true;
+                        self.saw_any = true;
                         let ctx = input + cache_read + cache_create;
                         if ctx > 0 {
-                            summary.context_tokens = Some(ctx);
-                            claude_observed_max_ctx = claude_observed_max_ctx.max(ctx);
+                            self.summary.context_tokens = Some(ctx);
+                            self.claude_observed_max_ctx = self.claude_observed_max_ctx.max(ctx);
                         }
                         let turn_key = msg
                             .get("id")
@@ -670,7 +770,7 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                             .or_else(|| value.get("requestId").and_then(Value::as_str))
                             .map(ToOwned::to_owned)
                             .unwrap_or_else(|| format!("line:{line_offset}"));
-                        claude_turns.insert(
+                        self.claude_turns.insert(
                             turn_key,
                             ClaudeTurnUsage {
                                 non_cached_input: input + cache_create,
@@ -690,29 +790,27 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                         .and_then(Value::as_str)
                     {
                         if !m.trim().is_empty() {
-                            summary.model = Some(m.trim().to_string());
-                            saw_any = true;
+                            self.summary.model = Some(m.trim().to_string());
+                            self.saw_any = true;
                         }
                     }
                 } else if kind == "event_msg" {
                     let Some(payload) = value.get("payload") else {
-                        continue;
+                        return;
                     };
                     if payload.get("type").and_then(Value::as_str) != Some("token_count") {
-                        continue;
+                        return;
                     }
                     if let Some(info) = payload.get("info") {
                         if let Some(window) =
                             info.get("model_context_window").and_then(Value::as_u64)
                         {
                             if window > 0 {
-                                summary.context_window = Some(window);
-                                saw_any = true;
+                                self.summary.context_window = Some(window);
+                                self.saw_any = true;
                             }
                         }
                         if let Some(last) = info.get("last_token_usage") {
-                            // Codex `input_tokens` already includes `cached_input_tokens`, so
-                            // the fallback sums `input_tokens + output_tokens` (matching `total_tokens`).
                             let total = last
                                 .get("total_tokens")
                                 .and_then(Value::as_u64)
@@ -724,8 +822,8 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                                             .unwrap_or(0)
                                 });
                             if total > 0 {
-                                summary.context_tokens = Some(total);
-                                saw_any = true;
+                                self.summary.context_tokens = Some(total);
+                                self.saw_any = true;
                             }
                         }
                         if let Some(totals) = info.get("total_token_usage") {
@@ -734,34 +832,33 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
                                 .and_then(Value::as_u64)
                                 .unwrap_or(0);
                             if let Some(inp) = totals.get("input_tokens").and_then(Value::as_u64) {
-                                // Align with Claude: Input = non-cached input tokens.
-                                summary.total_input_tokens = Some(inp.saturating_sub(cached));
-                                saw_any = true;
+                                self.summary.total_input_tokens = Some(inp.saturating_sub(cached));
+                                self.saw_any = true;
                             }
                             if let Some(out) = totals.get("output_tokens").and_then(Value::as_u64) {
-                                summary.total_output_tokens = Some(out);
-                                saw_any = true;
+                                self.summary.total_output_tokens = Some(out);
+                                self.saw_any = true;
                             }
                             if totals.get("cached_input_tokens").and_then(Value::as_u64).is_some() {
-                                summary.cache_read_tokens = Some(cached);
-                                saw_any = true;
+                                self.summary.cache_read_tokens = Some(cached);
+                                self.saw_any = true;
                             }
                         }
                     }
                     if let Some(limits) = payload.get("rate_limits") {
                         if let Some(p) = limits.get("primary") {
                             if let Some(pct) = p.get("used_percent").and_then(Value::as_f64) {
-                                summary.rate_limit_primary_percent = Some(pct);
-                                saw_any = true;
+                                self.summary.rate_limit_primary_percent = Some(pct);
+                                self.saw_any = true;
                             }
                             if let Some(reset) = p.get("resets_at").and_then(Value::as_i64) {
-                                summary.rate_limit_reset_at = Some(reset);
+                                self.summary.rate_limit_reset_at = Some(reset);
                             }
                         }
                         if let Some(s) = limits.get("secondary") {
                             if let Some(pct) = s.get("used_percent").and_then(Value::as_f64) {
-                                summary.rate_limit_secondary_percent = Some(pct);
-                                saw_any = true;
+                                self.summary.rate_limit_secondary_percent = Some(pct);
+                                self.saw_any = true;
                             }
                         }
                     }
@@ -770,43 +867,73 @@ pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<S
             Format::Antigravity => {
                 if let Some(m) = value.get("model").and_then(Value::as_str) {
                     if !m.trim().is_empty() {
-                        summary.model = Some(m.trim().to_string());
-                        saw_any = true;
+                        self.summary.model = Some(m.trim().to_string());
+                        self.saw_any = true;
                     }
                 }
             }
         }
     }
 
-    // Finalize deduplicated totals and context window / percentage after scanning all lines
-    // so window resolution and field ordering are always consistent.
-    if matches!(format, Format::Claude) && !claude_turns.is_empty() {
-        let mut total_in = 0u64;
-        let mut total_cache = 0u64;
-        let mut total_out = 0u64;
-        for t in claude_turns.values() {
-            total_in = total_in.saturating_add(t.non_cached_input);
-            total_cache = total_cache.saturating_add(t.cache_read);
-            total_out = total_out.saturating_add(t.output);
+    fn finish(mut self, format: Format) -> Option<SessionUsageSummary> {
+        if matches!(format, Format::Claude) && !self.claude_turns.is_empty() {
+            let mut total_in = 0u64;
+            let mut total_cache = 0u64;
+            let mut total_out = 0u64;
+            for t in self.claude_turns.values() {
+                total_in = total_in.saturating_add(t.non_cached_input);
+                total_cache = total_cache.saturating_add(t.cache_read);
+                total_out = total_out.saturating_add(t.output);
+            }
+            self.summary.total_input_tokens = Some(total_in);
+            self.summary.cache_read_tokens = Some(total_cache);
+            self.summary.total_output_tokens = Some(total_out);
+            if self.summary.context_tokens.is_some() {
+                self.summary.context_window = Some(claude_context_window(
+                    self.summary.model.as_deref(),
+                    self.claude_observed_max_ctx,
+                ));
+            }
         }
-        summary.total_input_tokens = Some(total_in);
-        summary.cache_read_tokens = Some(total_cache);
-        summary.total_output_tokens = Some(total_out);
-        if summary.context_tokens.is_some() {
-            summary.context_window = Some(claude_context_window(
-                summary.model.as_deref(),
-                claude_observed_max_ctx,
-            ));
+
+        if let (Some(ctx), Some(window)) = (self.summary.context_tokens, self.summary.context_window)
+        {
+            if ctx > 0 && window > 0 {
+                self.summary.context_percent = Some((ctx as f64) / (window as f64) * 100.0);
+            }
         }
+
+        self.saw_any.then_some(self.summary)
+    }
+}
+
+/// Extract live model, context window occupancy, cumulative tokens, and rate-limit
+/// percentages from a Claude Code or Codex JSONL transcript slice.
+pub fn extract_usage(format: Format, bytes: &[u8], skip_first: bool) -> Option<SessionUsageSummary> {
+    let mut acc = UsageAccumulator::new();
+    let mut offset = 0usize;
+    let mut first = true;
+
+    while offset < bytes.len() {
+        let (line, next_offset) = match bytes[offset..].iter().position(|b| *b == b'\n') {
+            Some(rel) => (&bytes[offset..offset + rel], offset + rel + 1),
+            None => (&bytes[offset..], bytes.len()),
+        };
+        let line_offset = offset;
+        offset = next_offset;
+        if std::mem::take(&mut first) && skip_first {
+            continue;
+        }
+        if !line_may_be_relevant(format, line) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        acc.ingest(format, &value, line_offset);
     }
 
-    if let (Some(ctx), Some(window)) = (summary.context_tokens, summary.context_window) {
-        if ctx > 0 && window > 0 {
-            summary.context_percent = Some((ctx as f64) / (window as f64) * 100.0);
-        }
-    }
-
-    saw_any.then_some(summary)
+    acc.finish(format)
 }
 
 fn parse_id(id: &str) -> Option<(u64, u32)> {
@@ -851,6 +978,91 @@ impl ParsedEntry {
     }
 }
 
+fn ingest_message_value(
+    format: Format,
+    value: &Value,
+    at: u64,
+    messages: &mut Vec<AgentMessage>,
+) {
+    if format == Format::Antigravity
+        && value.get("type").and_then(Value::as_str) == Some("GENERIC")
+        && value.get("status").and_then(Value::as_str) == Some("INVALID")
+    {
+        // Antigravity logs rejected tool calls (e.g. schema validation failure on
+        // `ask_question`) as a PLANNER_RESPONSE followed immediately by a GENERIC
+        // step with `status: "INVALID"`. Drop the rejected interactive question
+        // card so the user never sees duplicate cards when the model retries.
+        if messages.last().is_some_and(|m: &AgentMessage| {
+            m.role == AgentMessageRole::Tool && m.questions.is_some()
+        }) {
+            messages.pop();
+        }
+        return;
+    }
+    let entries = match format {
+        Format::Claude => claude_entries_rich(value),
+        Format::Codex => codex_entries_rich(value),
+        Format::Antigravity => antigravity_entries_rich(value),
+    };
+    if entries.is_empty() {
+        return;
+    }
+    let at_ms = value
+        .get("timestamp")
+        .or_else(|| value.get("created_at"))
+        .and_then(Value::as_str)
+        .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+        .map(|time| time.timestamp_millis());
+    for (block, entry) in entries.into_iter().enumerate() {
+        messages.push(AgentMessage {
+            id: format!("{at}:{block}"),
+            role: entry.role,
+            text: entry.text,
+            at_ms,
+            tool_name: entry.tool_name,
+            questions: entry.questions,
+            plan: entry.plan,
+        });
+    }
+}
+
+/// Single-pass parser that extracts both transcript messages and live usage summary
+/// in one `serde_json::from_slice` pass over only relevant JSONL lines.
+pub fn parse_with_usage(
+    format: Format,
+    bytes: &[u8],
+    base: u64,
+    skip_first: bool,
+) -> (Vec<AgentMessage>, Option<SessionUsageSummary>) {
+    let mut messages = Vec::new();
+    let mut usage_acc = UsageAccumulator::new();
+    let mut offset = 0usize;
+    let mut first = true;
+    while offset < bytes.len() {
+        let (line, next_offset, complete) = match bytes[offset..].iter().position(|b| *b == b'\n') {
+            Some(rel) => (&bytes[offset..offset + rel], offset + rel + 1, true),
+            None => (&bytes[offset..], bytes.len(), false),
+        };
+        let line_offset = offset;
+        let at = base + line_offset as u64;
+        offset = next_offset;
+        if std::mem::take(&mut first) && skip_first {
+            continue;
+        }
+        if !line_may_be_relevant(format, line) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        usage_acc.ingest(format, &value, line_offset);
+        if complete {
+            ingest_message_value(format, &value, at, &mut messages);
+        }
+    }
+    (messages, usage_acc.finish(format))
+}
+
 /// The messages in `bytes`, which start at `base` in the file. `skip_first`: it starts
 /// mid-line (a tail), so the first line is cut and skipped. Only whole lines are read.
 pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<AgentMessage> {
@@ -871,46 +1083,13 @@ pub fn parse(format: Format, bytes: &[u8], base: u64, skip_first: bool) -> Vec<A
         if std::mem::take(&mut first) && skip_first {
             continue;
         }
+        if !line_may_be_relevant(format, line) {
+            continue;
+        }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        if format == Format::Antigravity
-            && value.get("type").and_then(Value::as_str) == Some("GENERIC")
-            && value.get("status").and_then(Value::as_str) == Some("INVALID")
-        {
-            // Antigravity logs rejected tool calls (e.g. schema validation failure on
-            // `ask_question`) as a PLANNER_RESPONSE followed immediately by a GENERIC
-            // step with `status: "INVALID"`. Drop the rejected interactive question
-            // card so the user never sees duplicate cards when the model retries.
-            if messages.last().is_some_and(|m: &AgentMessage| {
-                m.role == AgentMessageRole::Tool && m.questions.is_some()
-            }) {
-                messages.pop();
-            }
-            continue;
-        }
-        let entries = match format {
-            Format::Claude => claude_entries_rich(&value),
-            Format::Codex => codex_entries_rich(&value),
-            Format::Antigravity => antigravity_entries_rich(&value),
-        };
-        let at_ms = value
-            .get("timestamp")
-            .or_else(|| value.get("created_at"))
-            .and_then(Value::as_str)
-            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
-            .map(|time| time.timestamp_millis());
-        for (block, entry) in entries.into_iter().enumerate() {
-            messages.push(AgentMessage {
-                id: format!("{at}:{block}"),
-                role: entry.role,
-                text: entry.text,
-                at_ms,
-                tool_name: entry.tool_name,
-                questions: entry.questions,
-                plan: entry.plan,
-            });
-        }
+        ingest_message_value(format, &value, at, &mut messages);
     }
     messages
 }
@@ -2072,5 +2251,122 @@ mod tests {
             strip_offdesk_system_prefix("普通用户输入标题"),
             "普通用户输入标题"
         );
+    }
+
+    #[test]
+    fn line_prefilter_skips_giant_noise_while_preserving_all_messages_and_usage() {
+        let claude_tool_result = serde_json::to_vec(&serde_json::json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": "tu_1", "content": "x".repeat(4096) }]
+            }
+        }))
+        .unwrap();
+        assert!(!line_may_be_relevant(Format::Claude, &claude_tool_result));
+
+        let claude_model_switch = serde_json::to_vec(&serde_json::json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": "<local-command-stdout>Set model to `Opus 5.6` and saved</local-command-stdout>"
+            }
+        }))
+        .unwrap();
+        assert!(line_may_be_relevant(Format::Claude, &claude_model_switch));
+
+        let codex_output = serde_json::to_vec(&serde_json::json!({
+            "type": "response_item",
+            "payload": { "type": "function_call_output", "call_id": "c1", "output": "y".repeat(4096) }
+        }))
+        .unwrap();
+        assert!(!line_may_be_relevant(Format::Codex, &codex_output));
+
+        let codex_call = serde_json::to_vec(&serde_json::json!({
+            "type": "response_item",
+            "payload": { "type": "function_call", "name": "shell", "arguments": "{\"cmd\":\"ls\"}" }
+        }))
+        .unwrap();
+        assert!(line_may_be_relevant(Format::Codex, &codex_call));
+
+        let agy_view_file = serde_json::to_vec(&serde_json::json!({
+            "source": "TOOL",
+            "type": "VIEW_FILE",
+            "content": "z".repeat(4096)
+        }))
+        .unwrap();
+        assert!(!line_may_be_relevant(Format::Antigravity, &agy_view_file));
+
+        let agy_planner = serde_json::to_vec(&serde_json::json!({
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "response": "Done!"
+        }))
+        .unwrap();
+        assert!(line_may_be_relevant(Format::Antigravity, &agy_planner));
+    }
+
+    #[test]
+    fn progressive_tail_reads_small_window_on_large_file_without_reading_full_tail_bytes() {
+        let dir =
+            std::env::temp_dir().join(format!("offdesk-prog-tail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big-session.jsonl");
+
+        let mut buf = Vec::new();
+        // Seed > 1.5 MiB of giant tool_result noise ahead of recent turns
+        let noise_line = serde_json::to_vec(&serde_json::json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "A".repeat(16_000) }]
+            }
+        }))
+        .unwrap();
+        for _ in 0..100 {
+            buf.extend_from_slice(&noise_line);
+            buf.push(b'\n');
+        }
+        // Append 10 real turns at EOF (well within 256 KiB)
+        for i in 0..10 {
+            let u = serde_json::to_vec(&serde_json::json!({
+                "type": "user",
+                "message": { "role": "user", "content": format!("prompt-{i}") }
+            }))
+            .unwrap();
+            let a = serde_json::to_vec(&serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "id": format!("msg_{i}"),
+                    "model": "claude-opus-4-6",
+                    "usage": { "input_tokens": 1000, "cache_read_input_tokens": 2000, "output_tokens": 100 },
+                    "content": [{ "type": "text", "text": format!("reply-{i}") }]
+                }
+            }))
+            .unwrap();
+            buf.extend_from_slice(&u);
+            buf.push(b'\n');
+            buf.extend_from_slice(&a);
+            buf.push(b'\n');
+        }
+        std::fs::write(&path, &buf).unwrap();
+        assert!(buf.len() as u64 > 1_500_000);
+
+        let res = read_tail_with_offset(Format::Claude, &path, 6).unwrap();
+        assert_eq!(res.messages.len(), 6);
+        assert_eq!(res.messages.last().unwrap().text, "reply-9");
+        assert_eq!(
+            res.usage.as_ref().and_then(|u| u.model.as_deref()),
+            Some("claude-opus-4-6")
+        );
+        // Should satisfy limit=6 inside the initial 256 KiB window without reading 1.5+ MiB
+        assert!(
+            res.bytes_read <= INITIAL_SMALL_TAIL_BYTES,
+            "expected progressive tail <= {} bytes, read {}",
+            INITIAL_SMALL_TAIL_BYTES,
+            res.bytes_read
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
