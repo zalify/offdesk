@@ -1965,7 +1965,11 @@ export function createCloudWorkspaceController(
               cause: err,
             })
 
-      const nextStatus: CloudWorkspaceStatus = apiErr.isNetworkError ? 'offline' : 'error'
+      // Out of reach, or down for the moment (a deploy): `offline`, which retries by itself.
+      // Anything else (e.g. a rejected sign-in) is an `error` for the person to sort out.
+      const unreachable =
+        apiErr.isNetworkError || apiErr.status >= 500 || apiErr.status === 429
+      const nextStatus: CloudWorkspaceStatus = unreachable ? 'offline' : 'error'
 
       if (fallbackToMock && apiErr.isNetworkError) {
         setSnapshot({
@@ -2517,6 +2521,62 @@ export function createCloudWorkspaceController(
   }
 }
 
+const OFFLINE_RETRY_DELAYS_MS = [3_000, 5_000, 10_000, 20_000, 40_000, 60_000]
+
+/**
+ * Keep trying Cloud while it is out of reach: after 3s, then less and less often, up to
+ * once a minute, and at once when the network or the app comes back. Nothing is sent
+ * while the app is hidden. Returns how to stop.
+ */
+export function startOfflineRetry(retry: () => Promise<unknown>): () => void {
+  let stopped = false
+  let inFlight = false
+  let attempt = 0
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const isHidden = () =>
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
+  const schedule = () => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    if (stopped || isHidden()) return
+    const delay = OFFLINE_RETRY_DELAYS_MS[Math.min(attempt, OFFLINE_RETRY_DELAYS_MS.length - 1)]
+    timer = setTimeout(() => void run(), delay)
+  }
+
+  const run = async () => {
+    if (stopped || inFlight) return
+    inFlight = true
+    attempt += 1
+    try {
+      await retry()
+    } catch {
+      // Still out of reach
+    } finally {
+      inFlight = false
+      schedule()
+    }
+  }
+
+  const retryNow = () => {
+    if (isHidden()) return
+    attempt = 0
+    void run()
+  }
+
+  schedule()
+  if (typeof window !== 'undefined') window.addEventListener('online', retryNow)
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', retryNow)
+  return () => {
+    stopped = true
+    if (timer !== null) clearTimeout(timer)
+    if (typeof window !== 'undefined') window.removeEventListener('online', retryNow)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', retryNow)
+    }
+  }
+}
+
 export function useCloudWorkspace(
   options: UseCloudWorkspaceOptions = {},
 ): CloudWorkspaceState {
@@ -2535,6 +2595,11 @@ export function useCloudWorkspace(
   useEffect(() => {
     void controller.refresh()
   }, [controller])
+
+  useEffect(() => {
+    if (snapshot.status !== 'offline') return
+    return startOfflineRetry(() => controller.refresh({ silent: true }))
+  }, [controller, snapshot.status])
 
   // 5-second visibility-aware Cloud activity polling (mirrors offdesk-cloud web client)
   useEffect(() => {

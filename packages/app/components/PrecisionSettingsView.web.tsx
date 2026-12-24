@@ -246,7 +246,9 @@ export function PrecisionSettingsView({
   );
 
   const label = (key: SettingsSection) =>
-    key === "account" && !signedIn
+    key === "account" && cloudWorkspace?.status === "offline"
+      ? "Offdesk Cloud"
+      : key === "account" && !signedIn
       ? isZh
         ? "登录 Offdesk Cloud"
         : "Sign in to Offdesk Cloud"

@@ -37,6 +37,8 @@ import {
   Badge,
   Button,
   Input,
+  NoticeBanner,
+  NoticeBannerAction,
   SectionCard,
 } from "@/components/odk-ui";
 
@@ -169,6 +171,10 @@ interface CloudConnectCopy {
   errorInvalidUrl: string;
   errorMissingToken: string;
   localIntactHint: string;
+  offlineTitle: string;
+  offlineHint: string;
+  retryNow: string;
+  retrying: string;
 }
 
 const COPY: Record<Locale, CloudConnectCopy> = {
@@ -206,6 +212,10 @@ const COPY: Record<Locale, CloudConnectCopy> = {
     errorMissingToken: "Enter an API token to connect.",
     localIntactHint:
       "Disconnecting clears Cloud credentials only; local ODK-* sessions remain intact.",
+    offlineTitle: "Can't reach Offdesk Cloud. Retrying automatically.",
+    offlineHint: "You're still signed in, so there's no need to sign in again.",
+    retryNow: "Retry now",
+    retrying: "Retrying…",
   },
   "zh-CN": {
     title: "Offdesk Cloud 云端连接",
@@ -241,6 +251,10 @@ const COPY: Record<Locale, CloudConnectCopy> = {
     errorMissingToken: "请输入 API 令牌后再连接。",
     localIntactHint:
       "断开连接仅清除云端凭据，本地 ODK-* 会话不会受到任何影响。",
+    offlineTitle: "暂时连不上 Offdesk Cloud，正在自动重试",
+    offlineHint: "登录还在，不用重新登录。",
+    retryNow: "立即重试",
+    retrying: "重试中…",
   },
 };
 
@@ -303,6 +317,7 @@ function PrecisionCloudConnectPanelContent({
   const dotTone = resolveCloudStatusDot(workspace.status);
   const isBusy = workspace.status === "loading";
   const isConnected = workspace.status === "connected";
+  const isOffline = workspace.status === "offline";
   const canDisconnect = workspace.status !== "logged-out";
 
   const statusLabel = (() => {
@@ -452,7 +467,9 @@ function PrecisionCloudConnectPanelContent({
     ? validationError === "missingToken"
       ? copy.errorMissingToken
       : copy.errorInvalidUrl
-    : workspace.error;
+    : isOffline
+      ? null // the notice at the top says it
+      : workspace.error;
 
   return (
     <SectionCard
@@ -552,6 +569,26 @@ function PrecisionCloudConnectPanelContent({
         </>
       }
     >
+      {isOffline ? (
+        <NoticeBanner
+          data-testid="cloud-offline-banner"
+          tone="neutral"
+          title={copy.offlineTitle}
+          description={copy.offlineHint}
+          actions={
+            <NoticeBannerAction
+              actionKey="cloud:retry"
+              icon={<RefreshCw size={11} />}
+              runningLabel={copy.retrying}
+              disableWhenDone={false}
+              onAction={() => workspace.refresh({ silent: true })}
+            >
+              {copy.retryNow}
+            </NoticeBannerAction>
+          }
+        />
+      ) : null}
+
       {/* Sync summary strip (subtle inset surface inside white CardPanel) */}
       <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-border-outline bg-background-secondary/70 px-3.5 py-2.5 @md:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-0.5">
@@ -596,7 +633,8 @@ function PrecisionCloudConnectPanelContent({
         </div>
       </div>
 
-      {/* OAuth one-click sign-in */}
+      {/* OAuth one-click sign-in (not while offline: the sign-in is still good) */}
+      {isOffline ? null : (
       <div className="flex flex-col gap-2.5 rounded-lg border border-border-outline bg-surface-muted/40 px-3 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-[1_1_14rem]">
@@ -765,6 +803,7 @@ function PrecisionCloudConnectPanelContent({
           </p>
         ) : null}
       </div>
+      )}
 
       {/* Connection form */}
       <form

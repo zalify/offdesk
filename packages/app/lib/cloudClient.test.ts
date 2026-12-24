@@ -18,6 +18,7 @@ import {
   normalizeCloudBaseUrl,
   saveCloudConfig,
   setCloudConfigPersistence,
+  startOfflineRetry,
   takeLegacyCloudConfig,
   type CloudFetch,
 } from './cloudClient'
@@ -487,6 +488,71 @@ describe('createCloudWorkspaceController (useCloudWorkspace state machine)', () 
     await errController.connect({ token: 'bad_tok' })
     expect(errController.getSnapshot().status).toBe('error')
     expect(errController.getSnapshot().error).toBe('Unauthorized')
+  })
+
+  it('counts a Cloud that answers 5xx as out of reach, keeps the sign-in, and recovers', async () => {
+    let down = true
+    const storage = createMemoryStorage()
+    const controller = createCloudWorkspaceController({
+      storage,
+      fetchImpl: vi.fn<CloudFetch>(async () =>
+        down ? jsonResponse({ message: 'Bad gateway' }, 502, 'Bad Gateway') : jsonResponse([]),
+      ),
+    })
+    await controller.connect({ token: 'tok' })
+    expect(controller.getSnapshot().status).toBe('offline')
+    expect(loadCloudConfig(storage)?.token).toBe('tok')
+
+    down = false
+    await controller.refresh({ silent: true })
+    expect(controller.getSnapshot().status).toBe('connected')
+    controller.disconnect()
+  })
+})
+
+describe('startOfflineRetry', () => {
+  it('retries less and less often until stopped, whether or not a try throws', async () => {
+    vi.useFakeTimers()
+    try {
+      const retry = vi.fn(async () => {
+        throw new Error('still offline')
+      })
+      const stop = startOfflineRetry(retry)
+      await vi.advanceTimersByTimeAsync(2_999)
+      expect(retry).toHaveBeenCalledTimes(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(retry).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(retry).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(10_000 + 20_000 + 40_000 + 60_000)
+      expect(retry).toHaveBeenCalledTimes(6)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(retry).toHaveBeenCalledTimes(7)
+      stop()
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(retry).toHaveBeenCalledTimes(7)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits while the app is hidden and retries as soon as it is back', async () => {
+    vi.useFakeTimers()
+    const page = Object.assign(new EventTarget(), { visibilityState: 'hidden' })
+    vi.stubGlobal('document', page)
+    try {
+      const retry = vi.fn(async () => {})
+      const stop = startOfflineRetry(retry)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(retry).toHaveBeenCalledTimes(0)
+      page.visibilityState = 'visible'
+      page.dispatchEvent(new Event('visibilitychange'))
+      expect(retry).toHaveBeenCalledTimes(1)
+      stop()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 })
 
