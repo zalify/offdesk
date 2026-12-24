@@ -970,12 +970,56 @@ async fn destroy_terminal(
     Path((machine_id, terminal_id)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    if !state
+    let live_accessible = state
         .manager
         .user_can_access_terminal(&auth_user.user_id, &machine_id, &terminal_id)
-        .await
-    {
-        return Err((StatusCode::NOT_FOUND, "Terminal not found".to_string()));
+        .await;
+
+    if !live_accessible {
+        // Also allow deleting hibernated / offline persisted sessions or Bot
+        // sub-sessions owned by this user on this machine so deleting a sleeping
+        // session permanently removes it instead of returning 404 and resurrecting.
+        let can_delete_persisted = {
+            let machine_ok = state
+                .manager
+                .user_can_access_machine(&auth_user.user_id, &machine_id)
+                .await
+                || state
+                    .manager
+                    .db_machine_belongs_to_user(&auth_user.user_id, &machine_id);
+            if !machine_ok {
+                false
+            } else if let Ok(conn) = state.db.get() {
+                let in_sessions = crate::db::terminal_sessions::find_by_id(&conn, &terminal_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| s.machine_id == machine_id);
+                let in_bots = crate::db::terminal_bots::find_bot_for_terminal(
+                    &conn,
+                    &auth_user.user_id,
+                    &terminal_id,
+                )
+                .ok()
+                .flatten()
+                .is_some_and(|b| b.machine_id == machine_id);
+                in_sessions || in_bots
+            } else {
+                false
+            }
+        };
+
+        if !can_delete_persisted {
+            return Err((StatusCode::NOT_FOUND, "Terminal not found".to_string()));
+        }
+
+        if let Ok(conn) = state.db.get() {
+            let _ = crate::db::terminal_sessions::mark_destroyed(&conn, &terminal_id);
+            let _ = crate::db::terminal_bots::detach_session(&conn, &terminal_id);
+        }
+        state
+            .manager
+            .end_terminal_runs(Some(auth_user.user_id.clone()), &terminal_id);
+        return Ok(StatusCode::NO_CONTENT);
     }
 
     let controller_device_id = state
@@ -988,11 +1032,15 @@ async fn destroy_terminal(
         return Err((StatusCode::FORBIDDEN, "Control required".to_string()));
     }
 
-    state
+    let res = state
         .manager
         .destroy_terminal(&machine_id, &terminal_id)
-        .await
-        .map(|_| StatusCode::NO_CONTENT)
+        .await;
+    if let Ok(conn) = state.db.get() {
+        let _ = crate::db::terminal_sessions::mark_destroyed(&conn, &terminal_id);
+        let _ = crate::db::terminal_bots::detach_session(&conn, &terminal_id);
+    }
+    res.map(|_| StatusCode::NO_CONTENT)
         .map_err(|e| (StatusCode::NOT_FOUND, e))
 }
 
@@ -3611,5 +3659,94 @@ mod tests {
         let snap = state.manager.snapshot_for_user("user-a").await;
         assert_eq!(snap.spaces.len(), 1);
         assert_eq!(snap.spaces[0].id, "space-1");
+    }
+
+    #[tokio::test]
+    async fn destroy_terminal_permanently_deletes_hibernated_bot_sub_session() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "machine-a",
+                "user-a",
+                "Machine A",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-main",
+                "machine-a",
+                "Main",
+                "/work",
+                80,
+                24,
+            )
+            .unwrap();
+            crate::db::terminal_sessions::insert(
+                &conn,
+                "term-sub",
+                "machine-a",
+                "Sub",
+                "/work",
+                80,
+                24,
+            )
+            .unwrap();
+            crate::db::terminal_sessions::mark_hibernated(
+                &conn,
+                "term-sub",
+                1500,
+                "/work",
+                80,
+                24,
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO terminal_bots (id, user_id, terminal_id, machine_id, name, handle, role, created_at, updated_at)
+                 VALUES ('bot-1', 'user-a', 'term-main', 'machine-a', 'Sales', 'sales', 'Sales bot', 1000, 1000)",
+                [],
+            )
+            .unwrap();
+            crate::db::terminal_bots::attach_session(&conn, "user-a", "bot-1", "term-sub", None)
+                .unwrap();
+        }
+
+        let auth = AuthUser {
+            user_id: "user-a".to_string(),
+            api_token_name: None,
+            ..Default::default()
+        };
+
+        // `term-sub` is hibernated (not in live `machines` map): DELETE must succeed and detach it.
+        let status = super::destroy_terminal(
+            State(state.clone()),
+            auth,
+            Path(("machine-a".to_string(), "term-sub".to_string())),
+            axum::extract::Query(std::collections::HashMap::new()),
+        )
+        .await
+        .expect("hibernated sub-session delete should return 204");
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let conn = state.db.get().unwrap();
+        let destroyed_at: Option<i64> = conn
+            .query_row(
+                "SELECT destroyed_at FROM terminal_sessions WHERE id = 'term-sub'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(destroyed_at.is_some(), "hibernated session should be marked destroyed");
+        let attached_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM terminal_bot_sessions WHERE terminal_id = 'term-sub'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attached_count, 0, "deleted sub-session must be detached from terminal_bot_sessions");
     }
 }

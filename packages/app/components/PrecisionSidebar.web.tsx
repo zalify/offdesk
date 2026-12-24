@@ -121,6 +121,7 @@ import {
   Logo,
   Dialog,
   DialogBody,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -573,6 +574,8 @@ export function PrecisionSidebar({
   >("all");
   const [renameTarget, setRenameTarget] =
     useState<LocalAgentTaskRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] =
+    useState<LocalAgentTaskRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
   const {
@@ -642,6 +645,7 @@ export function PrecisionSidebar({
     Boolean(
       contextMenu ||
         renameTarget ||
+        deleteTarget ||
         assignGroupTarget ||
         switcherOpen ||
         createMenuOpen ||
@@ -1240,7 +1244,7 @@ export function PrecisionSidebar({
                   size="icon-xs"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onDeleteThread(thread);
+                    setDeleteTarget(thread);
                   }}
                   aria-label={isZh ? "删除会话" : "Delete thread"}
                   title={isZh ? "删除" : "Delete"}
@@ -3185,7 +3189,7 @@ export function PrecisionSidebar({
                 onClick={() => {
                   const target = contextMenu.record;
                   setContextMenu(null);
-                  onDeleteThread(target);
+                  setDeleteTarget(target);
                 }}
               >
                 <Trash2 strokeWidth={1.75} />
@@ -3328,6 +3332,52 @@ export function PrecisionSidebar({
           </DialogFooter>
         </form>
       </Dialog>
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        className="max-w-[400px]"
+        data-testid="precision-delete-thread-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "删除会话" : "Delete conversation"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `确定要删除「${cleanConversationTitle(deleteTarget?.title ?? "") || deleteTarget?.ref || ""}」吗？删除后将结束并移除此会话，无法撤销。`
+              : `Delete "${cleanConversationTitle(deleteTarget?.title ?? "") || deleteTarget?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDeleteTarget(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            autoFocus
+            data-testid="precision-delete-thread-confirm"
+            onClick={() => {
+              if (!deleteTarget) return;
+              const target = deleteTarget;
+              setDeleteTarget(null);
+              onDeleteThread(target);
+            }}
+          >
+            {isZh ? "确认删除" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
       <Dialog
         open={renameOrgOpen}
         onOpenChange={(open) => {

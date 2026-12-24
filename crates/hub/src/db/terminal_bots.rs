@@ -1169,6 +1169,15 @@ pub fn attach_session(
     })
 }
 
+/// Detach a secondary session row from `terminal_bot_sessions` when that session
+/// is explicitly deleted/destroyed so hibernated or deleted sessions never reappear.
+pub fn detach_session(conn: &Connection, terminal_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM terminal_bot_sessions WHERE terminal_id = ?1",
+        params![terminal_id],
+    )
+}
+
 pub(crate) fn list_sessions_by_bot(
     conn: &Connection,
     user_id: &str,

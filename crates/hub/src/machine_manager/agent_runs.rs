@@ -1446,7 +1446,7 @@ impl MachineManager {
     }
 
     /// A terminal closed (or its machine says it no longer exists): its open run is Gone.
-    pub(super) fn end_terminal_runs(&self, user_id: Option<String>, terminal_id: &str) {
+    pub(crate) fn end_terminal_runs(&self, user_id: Option<String>, terminal_id: &str) {
         self.end_terminal_runs_with_status(user_id, terminal_id, AgentRunStatus::Gone);
     }
 
