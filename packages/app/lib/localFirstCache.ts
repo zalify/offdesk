@@ -9,7 +9,9 @@ import type { TerminalTranscriptMessage } from "./terminalTranscriptApi";
 
 export type AgentMessage = TerminalTranscriptMessage;
 
-export const LOCAL_CACHE_DB_NAME = "offdesk-local-first-v1";
+// v2: conversations kept by v1 can have a hole in them
+export const LOCAL_CACHE_DB_NAME = "offdesk-local-first-v2";
+const OLD_CACHE_DB_NAME = "offdesk-local-first-v1";
 export const LOCAL_CACHE_DB_VERSION = 1;
 export const LOCAL_CACHE_MAX_THREADS = 40;
 export const LOCAL_CACHE_MAX_MESSAGES_PER_THREAD = 60;
@@ -130,6 +132,11 @@ function openCacheDb(): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => {
         const db = req.result;
+        try {
+          factory.deleteDatabase?.(OLD_CACHE_DB_NAME);
+        } catch {
+          // Only leftover space
+        }
         db.onversionchange = () => {
           try {
             db.close();

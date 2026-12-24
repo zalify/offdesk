@@ -29,6 +29,9 @@ import {
   getTerminalSessionView,
   getTerminalTranscript,
   matchesOptimisticUserPrompt,
+  applyTranscriptTail,
+  lastTranscriptCursor,
+  liveMessagesBase,
   mergeTranscriptMessages,
   typedPromptShape,
   type TerminalTranscriptMessage,
@@ -63,7 +66,8 @@ import type { ChatAgentActivity } from "@/components/PrecisionChatPane.web";
 
 const OPTIMISTIC_TURNS_STORAGE_KEY = "odk:pending-optimistic-turns:v1";
 const OPTIMISTIC_TURN_TTL_MS = 90_000;
-const TRANSCRIPT_CACHE_STORAGE_KEY = "odk:transcript-tail-cache:v1";
+// v2: v1 copies can have a hole in them
+const TRANSCRIPT_CACHE_STORAGE_KEY = "odk:transcript-tail-cache:v2";
 const TRANSCRIPT_CACHE_MAX_THREADS = 6;
 const TRANSCRIPT_CACHE_TAIL_MESSAGES = 24;
 const TRANSCRIPT_CACHE_MAX_CHARS = 180_000;
@@ -885,6 +889,12 @@ export function usePrecisionTranscripts({
   >({});
 
   const transcriptTailRef = useRef<Record<string, string>>({});
+  /**
+   * How far each thread was read from its file without a hole. Only a read moves it: live
+   * messages can start after a pause (another chat was open, the computer slept), and
+   * reading on from one of those would leave what came before it missing for good.
+   */
+  const readToRef = useRef<Record<string, string>>({});
   /** Timestamp of the last full-tail self-heal resync per thread when stuck on an in-flight tool/user turn. */
   const lastStaleResyncAtRef = useRef<Record<string, number>>({});
   const lastTailChangeAtRef = useRef<Record<string, number>>({});
@@ -1022,7 +1032,7 @@ export function usePrecisionTranscripts({
       setTranscriptsByThread((prev) => {
         const existing = prev[terminalId] ?? [];
         const merged = mergeTranscriptDelta(
-          existing,
+          historyLoaded ? existing : liveMessagesBase(existing, event.messages),
           event.messages,
           Boolean(event.reset),
           1200,
@@ -1203,7 +1213,13 @@ export function usePrecisionTranscripts({
         let next = prev;
         for (const [terminalId, incoming] of entries) {
           const current = next[terminalId] ?? [];
-          const merged = mergeTranscriptMessages(current, incoming, 1200);
+          const merged = mergeTranscriptMessages(
+            fullHistoryFetchedRef.current.has(terminalId)
+              ? current
+              : liveMessagesBase(current, incoming),
+            incoming,
+            1200,
+          );
           if (merged === current) continue;
           if (next === prev) next = { ...prev };
           next[terminalId] = merged;
@@ -1324,7 +1340,7 @@ export function usePrecisionTranscripts({
       const after =
         needsFullHistory || stuckInFlight
           ? undefined
-          : transcriptTailRef.current[thread.id];
+          : readToRef.current[thread.id];
       // Two-phase initial paint: fetch a compact 24-message tail first (~8-14 KiB,
       // fits inside the encrypted Noise tunnel's <= 16 KiB `is_small()` fast lane)
       // so the chat renders immediately, then backfill the full 200-message history
@@ -1381,12 +1397,32 @@ export function usePrecisionTranscripts({
           thread.id,
           transcriptActivityAt(res.messages, !needsFullHistory),
         );
+        const longerReadFollows =
+          needsFullHistory &&
+          fetchLimit < FULL_TRANSCRIPT_LIMIT &&
+          !deepHistoryBackfilledRef.current.has(thread.id) &&
+          res.messages.length >= fetchLimit;
+        const readTo = readToRef.current[thread.id];
+        const cursor = lastTranscriptCursor(res.messages);
+        if (cursor) readToRef.current[thread.id] = cursor;
+        else if (res.reset) delete readToRef.current[thread.id];
         if (res.messages.length > 0 || res.reset) {
           setTranscriptsByThread((prev) => {
             const existing = prev[thread.id] ?? [];
             const merged = res.reset
               ? mergeTranscriptDelta(existing, res.messages, true, 1200)
-              : mergeTranscriptMessages(existing, res.messages, 1200);
+              : after
+                ? mergeTranscriptMessages(
+                    existing,
+                    // With the message it was read from, this is always the same file:
+                    // a live message past it doesn't make it look like a new one
+                    [...existing.filter((m) => m.id === after), ...res.messages],
+                    1200,
+                  )
+                : applyTranscriptTail(existing, res.messages, {
+                    readTo,
+                    keepOverlapping: longerReadFollows,
+                  });
             if (merged === existing && thread.id in prev) {
               return prev;
             }
@@ -1435,17 +1471,16 @@ export function usePrecisionTranscripts({
           !deepHistoryBackfilledRef.current.has(thread.id)
         ) {
           deepHistoryBackfilledRef.current.add(thread.id);
-          if (res.messages.length >= fetchLimit) {
+          if (longerReadFollows) {
             void getTerminalTranscript(targetMachineId, thread.id, {
               limit: FULL_TRANSCRIPT_LIMIT,
             })
               .then((fullRes) => {
                 if (!fullRes?.messages?.length) return;
                 setTranscriptsByThread((prev) => {
-                  const merged = mergeTranscriptMessages(
+                  const merged = applyTranscriptTail(
                     prev[thread.id] ?? [],
                     fullRes.messages,
-                    1200,
                   );
                   if (merged === prev[thread.id]) return prev;
                   writeCachedTranscriptTail(thread.id, merged);
@@ -1456,6 +1491,7 @@ export function usePrecisionTranscripts({
               .catch(() => {
                 // Allow retry next time if background backfill failed transiently
                 deepHistoryBackfilledRef.current.delete(thread.id);
+                fullHistoryFetchedRef.current.delete(thread.id);
               });
           }
         }
@@ -1604,7 +1640,7 @@ export function usePrecisionTranscripts({
     const machineId = resolvedActiveMachineId;
     const terminalId = activeThread.id;
     const after = fullHistoryFetchedRef.current.has(terminalId)
-      ? transcriptTailRef.current[terminalId]
+      ? readToRef.current[terminalId]
       : undefined;
     sendHubWsMessage({
       type: "subscribe_transcript",
@@ -1658,7 +1694,7 @@ export function usePrecisionTranscripts({
     }));
     for (const target of targets) {
       const after = fullHistoryFetchedRef.current.has(target.terminalId)
-        ? transcriptTailRef.current[target.terminalId]
+        ? readToRef.current[target.terminalId]
         : undefined;
       sendHubWsMessage({
         type: "subscribe_transcript",
@@ -2562,6 +2598,7 @@ export function usePrecisionTranscripts({
         }
         return { ...prev, [thread.id]: kept };
       });
+      delete readToRef.current[thread.id];
       fullHistoryFetchedRef.current.delete(thread.id);
       void deleteCachedTranscript(thread.id);
       persistOptimisticTurn(thread.id, null);
@@ -2758,6 +2795,7 @@ export function usePrecisionTranscripts({
       return next;
     });
     delete transcriptTailRef.current[threadId];
+    delete readToRef.current[threadId];
     delete lastDeltaAtByThreadRef.current[threadId];
     fullHistoryFetchedRef.current.delete(threadId);
     deepHistoryBackfilledRef.current.delete(threadId);
