@@ -3425,7 +3425,13 @@ export function PrecisionLiveBridge({
                   const live = activeThread
                     ? threadLiveActivityById.get(activeThread.id)
                     : undefined;
-                  if (base.busy && live?.summary) {
+                  if (
+                    base.busy &&
+                    !base.waking &&
+                    !base.sending &&
+                    !base.stopping &&
+                    live?.summary
+                  ) {
                     return { ...base, detail: live.summary };
                   }
                   return base;
@@ -3433,11 +3439,26 @@ export function PrecisionLiveBridge({
                 sessionUsage={
                   activeThread ? (usageByThread[activeThread.id] ?? null) : null
                 }
-                queuedPrompts={
-                  activeThread
-                    ? (queuedByThread[activeThread.id] ?? EMPTY_QUEUED_PROMPTS)
-                    : EMPTY_QUEUED_PROMPTS
-                }
+                queuedPrompts={(() => {
+                  if (!activeThread) return EMPTY_QUEUED_PROMPTS;
+                  const raw = queuedByThread[activeThread.id];
+                  if (!raw || raw.length === 0) return EMPTY_QUEUED_PROMPTS;
+                  const tail =
+                    transcriptMessages[transcriptMessages.length - 1];
+                  if (
+                    tail?.role === "user" &&
+                    tail.id.startsWith("optimistic-send-")
+                  ) {
+                    const tailTrim = tail.text.trim();
+                    const filtered = raw.filter(
+                      (item) => item.body.trim() !== tailTrim,
+                    );
+                    return filtered.length > 0
+                      ? filtered
+                      : EMPTY_QUEUED_PROMPTS;
+                  }
+                  return raw;
+                })()}
                 onSteerQueuedPrompt={(itemId, body) => {
                   if (activeThread) steerQueuedItem(activeThread, itemId, body);
                 }}

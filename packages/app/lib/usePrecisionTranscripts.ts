@@ -2074,7 +2074,37 @@ export function usePrecisionTranscripts({
           );
           if (queuedForWake) {
             // Hub queued the prompt and triggered WakeTerminal for a hibernated/waking Bot.
-            // Show it in the queue strip instead of arming a premature 15s unconfirmed error.
+            // Immediately show the user's sent bubble in the chat stream (without arming
+            // a premature 15s unconfirmed error watchdog while the Bot wakes up).
+            const trimmedWake = text.trim();
+            if (trimmedWake && prevQueuedIds.size === 0) {
+              const wakeSentAt = Date.now();
+              const optMsg: TerminalTranscriptMessage = {
+                id: `optimistic-send-${wakeSentAt}`,
+                role: "user",
+                text: trimmedWake,
+                at_ms: wakeSentAt,
+              };
+              persistOptimisticTurn(targetThread.id, {
+                id: optMsg.id,
+                text: trimmedWake,
+                at_ms: wakeSentAt,
+              });
+              setTranscriptsByThread((prev) => {
+                const existing = prev[targetThread.id] ?? [];
+                const tail = existing[existing.length - 1];
+                if (
+                  tail?.role === "user" &&
+                  typedPromptShape(tail.text) === typedPromptShape(trimmedWake)
+                ) {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  [targetThread.id]: [...existing, optMsg],
+                };
+              });
+            }
             setQueuedByThread((prev) => ({
               ...prev,
               [targetThread.id]: nextQueued,

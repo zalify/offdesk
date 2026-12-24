@@ -274,7 +274,10 @@ function extractRecentToolMessage(
 }
 
 function extractFirstSentence(raw?: string | null): string {
-  const cleaned = cleanSingleLine(raw);
+  const cleaned = cleanSingleLine(raw)
+    // Strip inline Markdown syntax so raw backticks/bold never leak into plain-text pills
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_~]/g, "");
   if (!cleaned) return "";
   const first = cleaned.split(/(?<=[。！？.!?])\s+/)[0] ?? cleaned;
   return first.length > 68 ? `${first.slice(0, 68)}…` : first;
@@ -495,13 +498,24 @@ export function buildThreadLiveActivityMap({
         isTooling = true;
       }
 
-      // Signal 2: live tool call from transcript or background tail
+      // Signal 2: live tool call from transcript or background tail (only from current turn)
       if (!summary) {
-        const recentTool =
-          lastMsg?.role === "tool"
-            ? lastMsg
-            : extractRecentToolMessage(msgs, nowMs, 120_000);
-        if (recentTool) {
+        const lastToolFresh =
+          lastMsg?.role === "tool" &&
+          !lastMsg.questions?.length &&
+          (typeof lastMsg.at_ms !== "number" || nowMs - lastMsg.at_ms <= 120_000) &&
+          (pendingSince === null ||
+            (typeof lastMsg.at_ms === "number" &&
+              lastMsg.at_ms >= pendingSince - 2_000));
+        const recentTool = lastToolFresh
+          ? lastMsg
+          : extractRecentToolMessage(msgs, nowMs, 120_000);
+        if (
+          recentTool &&
+          (pendingSince === null ||
+            (typeof recentTool.at_ms === "number" &&
+              recentTool.at_ms >= pendingSince - 2_000))
+        ) {
           summary = summarizeToolMessage(recentTool, isZh);
           isTooling = true;
         }
@@ -527,8 +541,18 @@ export function buildThreadLiveActivityMap({
         }
       }
 
-      // Signal 5: interim agent progress sentence when work continues after reply
-      if (!summary && lastMsg?.role === "agent" && runGenuinelyWorking) {
+      // Signal 5: interim agent progress sentence ONLY when a freshly-written
+      // reply from the current in-flight turn continues into more work (never
+      // quote a stale reply from an earlier finished turn or while waking/starting).
+      if (
+        !summary &&
+        lastMsg?.role === "agent" &&
+        runGenuinelyWorking &&
+        run?.status === "working" &&
+        pendingSince === null &&
+        lastMsgAt > 0 &&
+        nowMs - lastMsgAt < 45_000
+      ) {
         const interim = extractFirstSentence(lastMsg.text);
         if (interim) {
           summary = interim;
