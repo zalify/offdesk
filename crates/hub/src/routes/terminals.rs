@@ -1013,6 +1013,17 @@ async fn destroy_terminal(
         }
 
         if let Ok(conn) = state.db.get() {
+            if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
+                &conn,
+                &auth_user.user_id,
+                &terminal_id,
+            ) {
+                let _ = crate::db::bot_messages::cancel_active_chains_for_bot(
+                    &conn,
+                    &auth_user.user_id,
+                    &bot.id,
+                );
+            }
             let _ = crate::db::terminal_sessions::mark_destroyed(&conn, &terminal_id);
             let _ = crate::db::terminal_bots::detach_session(&conn, &terminal_id);
         }
@@ -1037,6 +1048,17 @@ async fn destroy_terminal(
         .destroy_terminal(&machine_id, &terminal_id)
         .await;
     if let Ok(conn) = state.db.get() {
+        if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
+            &conn,
+            &auth_user.user_id,
+            &terminal_id,
+        ) {
+            let _ = crate::db::bot_messages::cancel_active_chains_for_bot(
+                &conn,
+                &auth_user.user_id,
+                &bot.id,
+            );
+        }
         let _ = crate::db::terminal_sessions::mark_destroyed(&conn, &terminal_id);
         let _ = crate::db::terminal_bots::detach_session(&conn, &terminal_id);
     }

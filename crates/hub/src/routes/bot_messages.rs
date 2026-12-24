@@ -7,15 +7,15 @@
 //! the delivery loop.
 
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Json,
     routing::post,
     Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::terminal_bots::{actor_from_headers, bot_err, db_err, ApiErr};
+use super::terminal_bots::{actor_from_headers, bot_err, db_err, err_resp, ApiErr};
 use crate::auth::AuthUser;
 use crate::db::bot_messages::{self, MessageFilter, MessageRow, SendInput};
 use crate::db::now_ms;
@@ -37,8 +37,11 @@ struct SendBody {
     #[serde(default)]
     item: Option<String>,
     /// Reply: the question's message id (or its short id).
-    #[serde(default)]
+    #[serde(default, alias = "in_reply_to")]
     reply_to: Option<String>,
+    /// Optional explicit collaboration chain root id.
+    #[serde(default)]
+    root_request_id: Option<String>,
     /// Handoff: `general` (default) or `code`.
     #[serde(default)]
     work_kind: Option<String>,
@@ -113,6 +116,7 @@ async fn send(
                 work_kind: body.work_kind.as_deref(),
                 chat: body.chat.as_deref(),
                 from_chat: headers.get(TERMINAL_ID_HEADER).and_then(|v| v.to_str().ok()),
+                root_request_id: body.root_request_id.as_deref(),
             },
         )
         .map_err(bot_err)?
@@ -179,6 +183,193 @@ async fn list(
     Ok(Json(rows))
 }
 
+#[derive(Serialize)]
+struct StopChainResponse {
+    canceled_messages: usize,
+}
+
+/// One-click stop circuit-breaker (`POST /api/bots/{id}/stop-chain`):
+/// accepts a Bot id (or its terminal id) and cancels all pending/held Bot messages
+/// sharing any active `root_request_id` collaboration chain involving that Bot.
+async fn stop_chain(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<StopChainResponse>, ApiErr> {
+    let conn = state.db.get().map_err(db_err)?;
+    let actor = actor_from_headers(&conn, &auth_user.user_id, &headers)?;
+    let bot = terminal_bots::get_bot(&conn, &auth_user.user_id, &id)
+        .map_err(db_err)?
+        .filter(|b| b.archived_at.is_none())
+        .or_else(|| {
+            terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &id)
+                .ok()
+                .flatten()
+        })
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))?;
+    if let Actor::Bot(ref caller_id) = actor {
+        if caller_id != &bot.id {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "a bot can only stop its own collaboration chain",
+            ));
+        }
+    }
+    let canceled_messages =
+        bot_messages::cancel_active_chains_for_bot(&conn, &auth_user.user_id, &bot.id)
+            .map_err(db_err)?;
+    Ok(Json(StopChainResponse { canceled_messages }))
+}
+
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/bot-messages", post(send).get(list))
+    Router::new()
+        .route("/api/bot-messages", post(send).get(list))
+        .route("/api/bots/{id}/stop-chain", post(stop_chain))
+        .route("/api/terminal-bots/{id}/stop-chain", post(stop_chain))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Method, Request, StatusCode},
+    };
+    use r2d2::Pool;
+    use r2d2_sqlite::SqliteConnectionManager;
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    use crate::{
+        attach_router::HubRouter,
+        auth::sign_jwt,
+        db::{
+            bot_messages::{
+                claim_message, find_message, finish_message, send_message, SendInput,
+            },
+            terminal_bots::{adopt_terminal, Actor, AdoptRequest},
+        },
+        machine_manager::MachineManager,
+        AppState,
+    };
+
+    fn test_state() -> AppState {
+        let pool = Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            crate::db::init_db(&conn).unwrap();
+            crate::db::users::create_user(&conn, "u1", "test", "u1", "u1", None, "admin").unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "m1",
+                "u1",
+                "m1",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+        }
+        AppState {
+            manager: Arc::new(MachineManager::new(pool.clone())),
+            router: Arc::new(HubRouter::new()),
+            db: pool,
+            jwt_secret: "secret".into(),
+            base_url: "http://localhost:4317".into(),
+            dev_mode: false,
+            github_client_id: None,
+            github_client_secret: None,
+            google_client_id: None,
+            google_client_secret: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_chain_route_cancels_active_chain_and_returns_count() {
+        let state = test_state();
+        let (alpha_id, hop2_id, unrelated_id) = {
+            let conn = state.db.get().unwrap();
+            for tid in ["t-a", "t-b", "t-c", "t-x", "t-y"] {
+                crate::db::terminal_sessions::insert(&conn, tid, "m1", tid, "/tmp", 80, 24).unwrap();
+            }
+            let a = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest { terminal_id: "t-a", name: "Alpha", role: None, handle: None, space_id: None, is_manager: false },
+            )
+            .unwrap();
+            let b = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest { terminal_id: "t-b", name: "Beta", role: None, handle: None, space_id: None, is_manager: false },
+            )
+            .unwrap();
+            let _c = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest { terminal_id: "t-c", name: "Gamma", role: None, handle: None, space_id: None, is_manager: false },
+            )
+            .unwrap();
+            let x = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest { terminal_id: "t-x", name: "Xray", role: None, handle: None, space_id: None, is_manager: false },
+            )
+            .unwrap();
+            let _y = adopt_terminal(
+                &conn,
+                "u1",
+                &AdoptRequest { terminal_id: "t-y", name: "Yankee", role: None, handle: None, space_id: None, is_manager: false },
+            )
+            .unwrap();
+
+            let m1 = send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(a.id.clone()),
+                &SendInput { kind: "question", to: Some("@beta"), text: "Step 1", ..Default::default() },
+            )
+            .unwrap();
+            assert!(claim_message(&conn, &m1.id));
+            finish_message(&conn, &m1.id, true).unwrap();
+
+            let m2 = send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(b.id),
+                &SendInput { kind: "question", to: Some("@gamma"), text: "Step 2", from_chat: Some("t-b"), ..Default::default() },
+            )
+            .unwrap();
+            let unrelated = send_message(
+                &conn,
+                "u1",
+                &Actor::Bot(x.id),
+                &SendInput { kind: "question", to: Some("@yankee"), text: "Other", ..Default::default() },
+            )
+            .unwrap();
+            (a.id, m2.id, unrelated.id)
+        };
+
+        let token = sign_jwt("u1", &state.jwt_secret);
+        let app = super::router().with_state(state.clone());
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/bots/{alpha_id}/stop-chain"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["canceled_messages"], 1);
+
+        let conn = state.db.get().unwrap();
+        assert_eq!(find_message(&conn, "u1", &hop2_id).unwrap().unwrap().delivery_status, "canceled");
+        assert_eq!(find_message(&conn, "u1", &unrelated_id).unwrap().unwrap().delivery_status, "pending");
+    }
 }

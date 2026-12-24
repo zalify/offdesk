@@ -8,6 +8,8 @@
 //! (it would run), over a person's typing, or onto a confirmation prompt. It needs no
 //! controller lease, and each ask is typed at most once (`bot_asks::claim_delivery`).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +45,58 @@ pub fn wake_delivery() {
 
 /// How often routines are checked for a due slot.
 pub const ROUTINE_TICK: Duration = Duration::from_secs(30);
+
+/// Deferral window (ms) for FYI-only messages (`status` / `remind`) when no urgent
+/// message is waiting for the same Bot, allowing bursts to coalesce into one turn.
+pub const FYI_COALESCE_WINDOW_MS: i64 = 2_000;
+/// Maximum number of due messages combined into a single coalesced delivery payload.
+pub const MAX_COALESCE_BATCH: usize = 8;
+
+static DEFER_WAKE_SCHEDULED: AtomicBool = AtomicBool::new(false);
+
+fn schedule_deferred_wake(delay_ms: u64) {
+    if DEFER_WAKE_SCHEDULED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let wait = Duration::from_millis(delay_ms.clamp(50, FYI_COALESCE_WINDOW_MS as u64));
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                tokio::time::sleep(wait).await;
+                DEFER_WAKE_SCHEDULED.store(false, Ordering::SeqCst);
+                wake_delivery();
+            });
+        } else {
+            DEFER_WAKE_SCHEDULED.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+fn is_fyi_deferrable_kind(kind: &str) -> bool {
+    matches!(kind, "status" | "remind")
+}
+
+fn is_urgent_kind(kind: &str) -> bool {
+    matches!(kind, "question" | "handoff" | "reply" | "review")
+}
+
+/// Combine 2..=`MAX_COALESCE_BATCH` due messages for one Bot terminal into a single
+/// multi-line `[Offdesk] 收到 N 条通知：` payload.
+pub fn format_coalesced_messages(msgs: &[&bot_messages::MessageRow]) -> String {
+    let mut lines = Vec::with_capacity(msgs.len() + 1);
+    lines.push(format!("[Offdesk] 收到 {} 条通知：", msgs.len()));
+    for (idx, msg) in msgs.iter().enumerate() {
+        let raw = bot_messages::delivery_text(msg);
+        let stripped = raw
+            .trim()
+            .strip_prefix("[Offdesk]")
+            .map(str::trim)
+            .unwrap_or_else(|| raw.trim());
+        let one_line = sanitize_prompt_body(stripped);
+        lines.push(format!("{}. {}", idx + 1, one_line));
+    }
+    lines.join("\n")
+}
 
 /// What the hub knows about a Bot's terminal right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +237,21 @@ impl MachineManager {
                 .is_ok()
     }
 
+    pub(crate) async fn type_body(&self, machine_id: &str, terminal_id: &str, body: String) -> bool {
+        let Some(keys) = self.prompt_keys_for(machine_id, &body).await else {
+            return false;
+        };
+        self.send_to_machine(
+            machine_id,
+            HubToMachine::SendAgentKeys {
+                terminal_id: terminal_id.to_string(),
+                keys,
+            },
+        )
+        .await
+        .is_ok()
+    }
+
     /// Try to type one answered or skipped ask. True if it was sent.
     pub async fn attempt_bot_ask_delivery(&self, ask: &BotAskRow) -> bool {
         let (ctx, machine_id) = self.delivery_context(&ask.user_id, &ask.terminal_id).await;
@@ -290,9 +359,10 @@ impl MachineManager {
     }
 
     async fn deliver_bot_messages_matching(&self, terminal_id: Option<&str>) -> usize {
+        let now = now_ms();
         let (due, owner_bot_id) = {
             let Ok(conn) = self.db.get() else { return 0 };
-            let due = match bot_messages::due_messages(&conn, now_ms()) {
+            let due = match bot_messages::due_messages(&conn, now) {
                 Ok(due) => due,
                 Err(error) => {
                     tracing::warn!("bot messages: {error}");
@@ -307,23 +377,81 @@ impl MachineManager {
             });
             (due, owner_bot_id)
         };
-        let mut delivered = 0;
-        // One that waits for a new conversation is `bot_chats`' to open, never typed anywhere
-        for msg in due.into_iter().filter(|m| {
-            !m.needs_new_chat
-                && terminal_id.map_or(true, |t| {
-                    t == m.to_terminal_id || owner_bot_id.as_deref() == Some(m.to_bot_id.as_str())
-                })
-        }) {
+
+        // Messages waiting for a new conversation belong to `bot_chats`, never typed here.
+        let filtered: Vec<bot_messages::MessageRow> = due
+            .into_iter()
+            .filter(|m| {
+                !m.needs_new_chat
+                    && terminal_id.map_or(true, |t| {
+                        t == m.to_terminal_id || owner_bot_id.as_deref() == Some(m.to_bot_id.as_str())
+                    })
+            })
+            .collect();
+
+        // Separate `context_handoff` messages (never coalesced) from coalescable messages,
+        // and track per-Bot urgency so FYI-only bursts defer briefly when no urgent mail waits.
+        let mut context_handoffs: Vec<bot_messages::MessageRow> = Vec::new();
+        let mut has_urgent_by_bot: HashMap<String, bool> = HashMap::new();
+        let mut group_order: Vec<(String, String)> = Vec::new();
+        let mut groups: HashMap<(String, String), Vec<bot_messages::MessageRow>> = HashMap::new();
+
+        for msg in filtered {
+            if msg.kind == "context_handoff" {
+                context_handoffs.push(msg);
+                continue;
+            }
+            if is_urgent_kind(&msg.kind) {
+                has_urgent_by_bot.insert(msg.to_bot_id.clone(), true);
+            }
+            let key = (msg.to_bot_id.clone(), msg.to_terminal_id.clone());
+            if !groups.contains_key(&key) {
+                group_order.push(key.clone());
+            }
+            groups.entry(key).or_default().push(msg);
+        }
+
+        let mut delivered = 0usize;
+        let mut min_defer_ms: Option<u64> = None;
+
+        for key in group_order {
+            let Some(msgs) = groups.remove(&key) else {
+                continue;
+            };
+            let has_urgent = has_urgent_by_bot.get(&key.0).copied().unwrap_or(false);
+            let all_fyi_deferrable = msgs.iter().all(|m| is_fyi_deferrable_kind(&m.kind));
+            if !has_urgent && all_fyi_deferrable {
+                let oldest_created = msgs.iter().map(|m| m.created_at).min().unwrap_or(now);
+                let age_ms = now.saturating_sub(oldest_created);
+                if age_ms >= 0 && age_ms < FYI_COALESCE_WINDOW_MS {
+                    let remaining = (FYI_COALESCE_WINDOW_MS - age_ms) as u64;
+                    min_defer_ms = Some(min_defer_ms.map_or(remaining, |cur| cur.min(remaining)));
+                    continue;
+                }
+            }
+            let batch_len = msgs.len().min(MAX_COALESCE_BATCH);
+            delivered += self.attempt_bot_message_batch_delivery(&msgs[..batch_len]).await;
+        }
+
+        for msg in context_handoffs {
             if self.attempt_bot_message_delivery(&msg).await {
                 delivered += 1;
             }
         }
+
+        if let Some(delay_ms) = min_defer_ms {
+            schedule_deferred_wake(delay_ms);
+        }
+
         delivered
     }
 
-    /// Same guards as an ask answer (`decide_delivery`), same atomic claim and one-at-a-time slot.
-    pub async fn attempt_bot_message_delivery(&self, msg: &bot_messages::MessageRow) -> bool {
+    /// Resolve the target terminal, delivery context, and machine for a Bot message (with
+    /// sub-session fallback and destroyed-primary promotion to `needs_new_chat`).
+    async fn resolve_bot_message_target(
+        &self,
+        msg: &bot_messages::MessageRow,
+    ) -> Option<(String, DeliveryContext, Option<String>)> {
         let mut target_terminal_id = msg.to_terminal_id.clone();
         let (mut ctx, mut machine_id) = self.delivery_context(&msg.user_id, &target_terminal_id).await;
         // When a Bot's primary `terminal_id` is gone/unreachable (not hibernated), fall back
@@ -427,53 +555,98 @@ impl MachineManager {
                                 );
                             }
                             crate::bot_chats::wake_chats();
-                            return false;
+                            return None;
                         }
                     }
                 }
             }
         }
+        Some((target_terminal_id, ctx, machine_id))
+    }
+
+    /// Same guards as an ask answer (`decide_delivery`), same atomic claim and one-at-a-time slot.
+    pub async fn attempt_bot_message_delivery(&self, msg: &bot_messages::MessageRow) -> bool {
+        self.attempt_bot_message_batch_delivery(std::slice::from_ref(msg)).await > 0
+    }
+
+    /// Deliver 1..=`MAX_COALESCE_BATCH` messages for the same `(to_bot_id, to_terminal_id)`
+    /// in one guarded delivery slot. When 2+ messages are claimed together they are combined
+    /// into a single `[Offdesk] 收到 N 条通知：` payload and marked delivered together.
+    pub async fn attempt_bot_message_batch_delivery(
+        &self,
+        msgs: &[bot_messages::MessageRow],
+    ) -> usize {
+        let Some(lead) = msgs.first() else { return 0 };
+        let Some((target_terminal_id, mut ctx, machine_id)) =
+            self.resolve_bot_message_target(lead).await
+        else {
+            return 0;
+        };
+
         if ctx.sleep_state == BotSleepState::Hibernated {
             // Passive runtime-switch handoff waits for the Bot to wake on demand rather than
             // overriding `wake: false` on a hibernated Bot.
-            if msg.kind == "context_handoff" {
-                return false;
+            if lead.kind == "context_handoff" {
+                return 0;
             }
             let status = match self.ensure_terminal_awake(&target_terminal_id).await {
                 Ok(_) => "held_waking",
                 Err(_) => "pending",
             };
             if let Ok(conn) = self.db.get() {
-                let _ = bot_messages::set_message_status(&conn, &msg.id, status);
+                for m in msgs {
+                    let _ = bot_messages::set_message_status(&conn, &m.id, status);
+                }
             }
-            return false;
+            return 0;
         }
-        let Ok(conn) = self.db.get() else { return false };
+        let Ok(conn) = self.db.get() else { return 0 };
         // The person's comment on a task goes on with it after its agent handed it over
-        let again = msg.task_ref.as_deref().filter(|_| {
-            !ctx.agent_running && self.agents_waiting(&conn).is_ok_and(|waiting| waiting.contains(&target_terminal_id))
-        });
-        ctx.agent_running |= again.is_some();
+        let waiting_for_again = !ctx.agent_running
+            && msgs.iter().any(|m| m.task_ref.is_some())
+            && self
+                .agents_waiting(&conn)
+                .is_ok_and(|waiting| waiting.contains(&target_terminal_id));
+        ctx.agent_running |= waiting_for_again;
         match decide_delivery(&ctx) {
             DeliveryDecision::Hold(status) => {
-                let _ = bot_messages::set_message_status(&conn, &msg.id, status);
-                false
+                for m in msgs {
+                    let _ = bot_messages::set_message_status(&conn, &m.id, status);
+                }
+                0
             }
             DeliveryDecision::Deliver => {
-                let Some(machine_id) = machine_id else { return false };
+                let Some(machine_id) = machine_id else { return 0 };
                 if !self.reserve_delivery_slot(&target_terminal_id) {
-                    return false;
+                    return 0;
                 }
-                if !bot_messages::claim_message(&conn, &msg.id) {
-                    return false;
+                let mut claimed: Vec<&bot_messages::MessageRow> = Vec::with_capacity(msgs.len());
+                for m in msgs {
+                    if bot_messages::claim_message(&conn, &m.id) {
+                        claimed.push(m);
+                    }
                 }
-                if let Some(task_ref) = again {
-                    self.take_up_again(&conn, &msg.user_id, &target_terminal_id, task_ref);
+                if claimed.is_empty() {
+                    return 0;
                 }
-                let line = sanitize_prompt_body(&bot_messages::delivery_text(msg));
-                let sent = self.type_line(&machine_id, &target_terminal_id, line).await;
-                let _ = bot_messages::finish_message(&conn, &msg.id, sent);
-                sent
+                if waiting_for_again {
+                    for m in &claimed {
+                        if let Some(task_ref) = m.task_ref.as_deref() {
+                            self.take_up_again(&conn, &m.user_id, &target_terminal_id, task_ref);
+                        }
+                    }
+                }
+                let sent = if claimed.len() == 1 {
+                    let line = sanitize_prompt_body(&bot_messages::delivery_text(claimed[0]));
+                    self.type_line(&machine_id, &target_terminal_id, line).await
+                } else {
+                    let payload = format_coalesced_messages(&claimed);
+                    self.type_body(&machine_id, &target_terminal_id, payload).await
+                };
+                for m in &claimed {
+                    let _ = bot_messages::finish_message(&conn, &m.id, sent);
+                }
+                if sent { claimed.len() } else { 0 }
             }
         }
     }
@@ -978,16 +1151,126 @@ mod tests {
         let boss = boss(&f);
         let first = send(&f, &boss, "first?");
         let second = send(&f, &boss, "second?");
-        // One per pass for this terminal: the second waits for a later pass.
-        assert_eq!(f.manager.deliver_due_bot_messages().await, 1);
+        // Multiple simultaneous messages for the same Bot coalesce into ONE typed delivery!
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 2);
         assert_eq!(msg_status(&f, &first.id), "delivered");
-        assert_eq!(msg_status(&f, &second.id), "pending");
-        assert!(f.rx.try_recv().is_ok());
-        assert!(f.rx.try_recv().is_err(), "the second was not typed on top of the first");
+        assert_eq!(msg_status(&f, &second.id), "delivered");
+        let (_, sent) = keys(f.rx.try_recv().expect("one coalesced command"));
+        assert!(f.rx.try_recv().is_err(), "typed as one combined delivery");
+        let text = match &sent[0] {
+            AgentKey::Text(s) | AgentKey::Paste(s) => s.as_str(),
+            other => panic!("unexpected key: {other:?}"),
+        };
+        assert!(text.starts_with("[Offdesk] 收到 2 条通知："), "{text}");
+        assert!(text.contains("first?") && text.contains("second?"), "{text}");
+
+        // A third message arriving right after waits because the terminal slot is still taken.
+        let third = send(&f, &boss, "third?");
         assert_eq!(f.manager.deliver_due_bot_messages().await, 0, "the slot is still taken");
+        assert_eq!(msg_status(&f, &third.id), "pending");
         // An ask answer for the same terminal is held back by the same slot.
         assert_eq!(f.manager.deliver_due_bot_asks().await, 0);
         assert!(f.rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn fyi_burst_defers_briefly_then_coalesces_up_to_eight_messages() {
+        let mut f = fixture(Some(RunAgent::Claude), false).await;
+        // Re-register with AGENT_PASTE_CAPABILITY so multi-line coalesced payloads keep newlines.
+        let (_id, rx) = f
+            .manager
+            .register_machine_with_capabilities(
+                info(),
+                Some("u1".into()),
+                vec![
+                    AGENT_KEYS_CAPABILITY.to_string(),
+                    offdesk_protocol::AGENT_PASTE_CAPABILITY.to_string(),
+                ],
+            )
+            .await;
+        f.rx = rx;
+        f.manager
+            .handle_machine_message("m1", MachineToHub::ExistingTerminals { terminals: vec![term()] })
+            .await;
+
+        let probe_id = {
+            let conn = f.manager.db.get().unwrap();
+            crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap()
+                .id
+        };
+
+        // 1. Fresh FYI-only messages (`status` and `remind`, < 2000ms old) with no urgent mail
+        //    are deferred briefly instead of firing immediately.
+        let (m1, m2) = {
+            let conn = f.manager.db.get().unwrap();
+            let a = bot_messages::queue_typed_notice_id(&conn, "u1", &probe_id, "status", "[Offdesk] 状态更新 A")
+                .unwrap()
+                .unwrap();
+            let b = bot_messages::queue_typed_notice_id(&conn, "u1", &probe_id, "remind", "[Offdesk] 定时提醒「早会」：同步进度")
+                .unwrap()
+                .unwrap();
+            (a, b)
+        };
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 0, "fresh FYI burst defers < 2s");
+        assert!(f.rx.try_recv().is_err());
+        assert_eq!(msg_status(&f, &m1), "pending");
+        assert_eq!(msg_status(&f, &m2), "pending");
+
+        // 2. Once the oldest FYI message ages past 2000ms, the burst lands together in one turn!
+        {
+            let conn = f.manager.db.get().unwrap();
+            conn.execute(
+                "UPDATE bot_messages SET created_at = created_at - 2500 WHERE id = ?1",
+                rusqlite::params![&m1],
+            )
+            .unwrap();
+        }
+        assert_eq!(f.manager.deliver_due_bot_messages().await, 2);
+        assert_eq!(msg_status(&f, &m1), "delivered");
+        assert_eq!(msg_status(&f, &m2), "delivered");
+        let (_, sent) = keys(f.rx.try_recv().expect("one coalesced paste"));
+        match &sent[0] {
+            AgentKey::Paste(body) => {
+                assert!(body.starts_with("[Offdesk] 收到 2 条通知：\n1. 状态更新 A\n2. 定时提醒「早会」：同步进度"), "{body}");
+            }
+            other => panic!("expected Paste for multi-line coalesced payload, got {other:?}"),
+        }
+        assert!(f.rx.try_recv().is_err());
+
+        // 3. Batch cap is 8 messages: 10 ready notices deliver 8 together and leave 2 pending.
+        let mut f2 = fixture(Some(RunAgent::Claude), false).await;
+        let probe2_id = {
+            let conn = f2.manager.db.get().unwrap();
+            crate::db::terminal_bots::find_bot_for_terminal(&conn, "u1", "t1")
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        let mut ids = Vec::new();
+        {
+            let conn = f2.manager.db.get().unwrap();
+            for i in 1..=10 {
+                let id = bot_messages::queue_line_notice_id(&conn, "u1", &probe2_id, &format!("[Offdesk] 通知 #{i}"))
+                    .unwrap()
+                    .unwrap();
+                ids.push(id);
+            }
+        }
+        assert_eq!(f2.manager.deliver_due_bot_messages().await, MAX_COALESCE_BATCH);
+        for id in &ids[..8] {
+            assert_eq!(msg_status(&f2, id), "delivered");
+        }
+        for id in &ids[8..] {
+            assert_eq!(msg_status(&f2, id), "pending");
+        }
+        let (_, sent2) = keys(f2.rx.try_recv().expect("one capped batch"));
+        let text2 = match &sent2[0] {
+            AgentKey::Text(s) | AgentKey::Paste(s) => s.as_str(),
+            other => panic!("unexpected key: {other:?}"),
+        };
+        assert!(text2.starts_with("[Offdesk] 收到 8 条通知："), "{text2}");
     }
 
     #[tokio::test]

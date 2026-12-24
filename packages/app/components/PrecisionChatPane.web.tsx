@@ -10,13 +10,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import {
   ArrowDown,
+  ArrowRightLeft,
+  Bell,
   Check,
   FileText,
   Image as ImageIcon,
   Layers,
+  Mail,
   Maximize2,
   Minimize2,
   Paperclip,
+  Reply,
   RotateCcw,
   Send,
   Sparkles,
@@ -113,6 +117,10 @@ import {
   type TerminalTranscriptMessage,
   type TerminalTranscriptQuestion,
 } from "@/lib/terminalTranscriptApi";
+import {
+  parseOffdeskSystemNotice,
+  type OffdeskSystemNotice,
+} from "@/lib/offdeskSystemMessages";
 import type { QuestionAnswerSelection } from "@/lib/questionKeystrokes";
 import type { HubChatMessage } from "@/lib/usePrecisionHubChat";
 import type { BotAskInfo } from "@/lib/botAsksApi";
@@ -652,6 +660,267 @@ function areTranscriptMessageRowPropsEqual(
   );
 }
 
+function formatBatchItemSummary(
+  item: { text: string; notice: OffdeskSystemNotice | null },
+  isZh: boolean,
+): { badge?: string; ref?: string; text: string } {
+  const n = item.notice;
+  if (!n) return { text: item.text };
+  switch (n.kind) {
+    case "question":
+      return {
+        badge: isZh ? `${n.from} 提问` : `From ${n.from}`,
+        ref: n.messageId ? `#${n.messageId}` : undefined,
+        text: n.body,
+      };
+    case "handoff":
+      return {
+        badge: isZh ? `${n.from} 移交` : `Handoff ${n.from}`,
+        ref: n.itemRef,
+        text: n.doneMeans
+          ? `${n.title} (${isZh ? "验收" : "Done"}: ${n.doneMeans})`
+          : n.title,
+      };
+    case "reply":
+      return {
+        badge: isZh ? `${n.from} 回复` : `Reply ${n.from}`,
+        text: n.body,
+      };
+    case "remind":
+      return {
+        badge: isZh ? `提醒 · ${n.title}` : `Reminder · ${n.title}`,
+        text: n.body,
+      };
+    case "notice":
+      return {
+        badge: n.from ? `${n.from} · ${n.title}` : n.title,
+        ref: n.itemRef,
+        text: n.body,
+      };
+    case "dossier":
+      return {
+        badge: isZh ? "档案同步" : "Dossier",
+        ref: n.version !== null ? `v${n.version}` : undefined,
+        text: n.botName,
+      };
+    case "batch":
+      return { text: item.text };
+  }
+}
+
+const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
+  notice,
+  isZh,
+  timeStr,
+  timeTitle,
+  knownDraftRefs,
+  knownAgentRefs,
+  onProseClick,
+}: {
+  notice: OffdeskSystemNotice;
+  isZh: boolean;
+  timeStr?: string;
+  timeTitle?: string;
+  knownDraftRefs: readonly KnownDraftRef[];
+  knownAgentRefs: readonly KnownAgentRef[];
+  onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+}) {
+  if (notice.kind === "dossier") {
+    return (
+      <div
+        className="flex w-full justify-center py-0.5"
+        data-testid="precision-offdesk-system-card"
+        data-notice-kind="dossier"
+      >
+        <ChatEventCard className="max-w-[min(92%,560px)] rounded-full bg-surface/65">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 px-3 py-1 text-xs text-foreground-muted">
+            <Sparkles size={12} strokeWidth={1.8} className="shrink-0 text-brand" />
+            <span className="font-medium text-foreground-secondary">
+              {isZh ? "档案已同步" : "Dossier synced"}
+            </span>
+            <span className="truncate text-foreground-muted">
+              「{notice.botName}」
+            </span>
+            {notice.version !== null ? (
+              <Badge variant="mono" size="sm">
+                v{notice.version}
+              </Badge>
+            ) : null}
+            {timeStr ? (
+              <span
+                className="ml-0.5 font-mono text-[10.5px] tabular-nums text-foreground-muted"
+                title={timeTitle}
+              >
+                {timeStr}
+              </span>
+            ) : null}
+          </div>
+        </ChatEventCard>
+      </div>
+    );
+  }
+
+  let icon: React.ReactNode;
+  let badgeVariant: "brand" | "neutral" | "secondary" | "warning" | "info" | "success" =
+    "neutral";
+  let headerLabel = "";
+  let headerRef: string | undefined;
+
+  switch (notice.kind) {
+    case "question":
+      icon = <Mail size={12} strokeWidth={1.8} className="shrink-0 text-brand" />;
+      badgeVariant = "brand";
+      headerLabel = isZh
+        ? `来自 ${notice.from} 的提问`
+        : `Question from ${notice.from}`;
+      headerRef = notice.messageId ? `#${notice.messageId}` : undefined;
+      break;
+    case "handoff":
+      icon = (
+        <ArrowRightLeft
+          size={12}
+          strokeWidth={1.8}
+          className="shrink-0 text-brand"
+        />
+      );
+      badgeVariant = "brand";
+      headerLabel = isZh
+        ? `${notice.from} 移交任务`
+        : `Handoff from ${notice.from}`;
+      headerRef = notice.itemRef;
+      break;
+    case "reply":
+      icon = <Reply size={12} strokeWidth={1.8} className="shrink-0 text-brand" />;
+      badgeVariant = "info";
+      headerLabel = isZh
+        ? `${notice.from} 的回复`
+        : `Reply from ${notice.from}`;
+      break;
+    case "remind":
+      icon = <Bell size={12} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />;
+      badgeVariant = "secondary";
+      headerLabel = isZh
+        ? `定时提醒 · ${notice.title}`
+        : `Reminder · ${notice.title}`;
+      break;
+    case "batch":
+      icon = <Layers size={12} strokeWidth={1.8} className="shrink-0 text-brand" />;
+      badgeVariant = "brand";
+      headerLabel = isZh
+        ? `收到 ${notice.count} 条合并通知`
+        : `${notice.count} coalesced notices`;
+      break;
+    case "notice":
+      icon = <Bell size={12} strokeWidth={1.8} className="shrink-0 text-foreground-secondary" />;
+      badgeVariant = "neutral";
+      headerLabel = notice.from
+        ? `${notice.from} · ${notice.title}`
+        : notice.title;
+      headerRef = notice.itemRef;
+      break;
+  }
+
+  return (
+    <div
+      className="flex w-full justify-center py-0.5"
+      data-testid="precision-offdesk-system-card"
+      data-notice-kind={notice.kind}
+    >
+      <ChatEventCard className="w-full max-w-[min(92%,560px)] bg-surface/40">
+        <div className="flex items-center justify-between gap-2 border-b border-border-outline/70 bg-surface/70 px-3 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {icon}
+            <Badge variant={badgeVariant} size="sm" className="max-w-full truncate">
+              {headerLabel}
+            </Badge>
+            {headerRef ? (
+              <Badge variant="mono" size="sm" className="shrink-0">
+                {headerRef}
+              </Badge>
+            ) : null}
+          </div>
+          {timeStr ? (
+            <span
+              className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted"
+              title={timeTitle}
+            >
+              {timeStr}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="px-3 py-2 text-[13px] leading-[1.55] text-foreground">
+          {notice.kind === "handoff" ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="font-medium text-foreground">{notice.title}</div>
+              {notice.doneMeans ? (
+                <div className="rounded-md bg-surface/80 px-2 py-1 text-xs text-foreground-muted">
+                  <span className="font-medium text-foreground-secondary">
+                    {isZh ? "验收标准：" : "Done means: "}
+                  </span>
+                  {notice.doneMeans}
+                </div>
+              ) : null}
+              {notice.body ? (
+                <MarkdownBubble
+                  text={notice.body}
+                  knownDrafts={knownDraftRefs}
+                  knownAgents={knownAgentRefs}
+                  onClick={onProseClick}
+                  className="!w-auto !text-[13px] !leading-[1.55]"
+                />
+              ) : null}
+            </div>
+          ) : notice.kind === "batch" ? (
+            <div className="flex flex-col divide-y divide-border-outline/60">
+              {notice.items.map((item, idx) => {
+                const summary = formatBatchItemSummary(item, isZh);
+                return (
+                  <div
+                    key={`${idx}-${item.text.slice(0, 24)}`}
+                    className="flex items-start gap-2 py-1.5 first:pt-0 last:pb-0"
+                  >
+                    <span className="mt-0.5 shrink-0 font-mono text-[11px] text-foreground-muted">
+                      {idx + 1}.
+                    </span>
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      {summary.badge || summary.ref ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {summary.badge ? (
+                            <Badge variant="neutral" size="sm">
+                              {summary.badge}
+                            </Badge>
+                          ) : null}
+                          {summary.ref ? (
+                            <Badge variant="mono" size="sm">
+                              {summary.ref}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <span className="break-words text-[12.5px] leading-[1.5] text-foreground">
+                        {summary.text}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <MarkdownBubble
+              text={notice.body}
+              knownDrafts={knownDraftRefs}
+              knownAgents={knownAgentRefs}
+              onClick={onProseClick}
+              className="!w-auto !text-[13px] !leading-[1.55]"
+            />
+          )}
+        </div>
+      </ChatEventCard>
+    </div>
+  );
+});
+
 const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   msg,
   isZh,
@@ -717,10 +986,28 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     const parsedAskDelivery = cleanText
       ? parseBotAskDeliveryMessage(cleanText)
       : null;
+    const parsedSystemNotice =
+      !parsedAskDelivery && paths.length === 0 && cleanText
+        ? parseOffdeskSystemNotice(cleanText)
+        : null;
+    if (parsedSystemNotice) {
+      return (
+        <OffdeskSystemNoticeCard
+          notice={parsedSystemNotice}
+          isZh={isZh}
+          timeStr={timeStr || undefined}
+          timeTitle={timeTitle}
+          knownDraftRefs={knownDraftRefs}
+          knownAgentRefs={knownAgentRefs}
+          onProseClick={onProseClick}
+        />
+      );
+    }
     const canRecall =
       hasRecallHandler &&
       !msg.id.startsWith("optimistic-") &&
       !parsedAskDelivery &&
+      !parsedSystemNotice &&
       Boolean(cleanText || paths.length > 0);
 
     return (
@@ -905,6 +1192,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
 interface FallbackMessageRowProps {
   msg: HubChatMessage;
+  isZh: boolean;
   knownDraftRefs: readonly KnownDraftRef[];
   knownAgentRefs: readonly KnownAgentRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -915,6 +1203,7 @@ function areFallbackMessageRowPropsEqual(
   next: FallbackMessageRowProps,
 ): boolean {
   if (
+    prev.isZh !== next.isZh ||
     prev.knownDraftRefs !== next.knownDraftRefs ||
     prev.knownAgentRefs !== next.knownAgentRefs ||
     prev.onProseClick !== next.onProseClick
@@ -932,6 +1221,7 @@ function areFallbackMessageRowPropsEqual(
 
 const FallbackMessageRow = React.memo(function FallbackMessageRow({
   msg,
+  isZh,
   knownDraftRefs,
   knownAgentRefs,
   onProseClick,
@@ -940,6 +1230,21 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
     const { sender: senderName, body: cleanBody } = parseMessageSenderPrefix(
       msg.text,
     );
+    const parsedSystemNotice = cleanBody
+      ? parseOffdeskSystemNotice(cleanBody)
+      : null;
+    if (parsedSystemNotice) {
+      return (
+        <OffdeskSystemNoticeCard
+          notice={parsedSystemNotice}
+          isZh={isZh}
+          timeStr={msg.timestamp || undefined}
+          knownDraftRefs={knownDraftRefs}
+          knownAgentRefs={knownAgentRefs}
+          onProseClick={onProseClick}
+        />
+      );
+    }
     return (
       <div className="flex flex-col items-end gap-1">
         {senderName ? (
@@ -1969,6 +2274,7 @@ export function PrecisionChatPane({
           <FallbackMessageRow
             key={msg.id}
             msg={msg}
+            isZh={isZh}
             knownDraftRefs={knownDraftRefs}
             knownAgentRefs={knownAgentRefs}
             onProseClick={handleProseClick}
