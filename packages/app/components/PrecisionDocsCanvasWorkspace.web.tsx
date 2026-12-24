@@ -93,6 +93,7 @@ import {
   LiveCanvasStage,
   type CanvasArtboard,
 } from "./LiveCanvasStage.web";
+import { CloudHtmlContent } from "./CloudHtmlContent.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
 import "./PrecisionChatPane.css";
 import {
@@ -115,7 +116,6 @@ import {
   SegmentedControlItem,
   Textarea,
   UnstyledAction,
-  HtmlContent,
 } from "@/components/odk-ui";
 
 import {
@@ -1305,9 +1305,11 @@ export function PrecisionDocsCanvasWorkspace({
           }}
         />
       ) : (
-        <HtmlContent
+        <CloudHtmlContent
           className="coss-chat-prose"
           html={previewHtml}
+          cloudWorkspace={cloudWorkspace}
+          isZh={isZh}
         />
       )}
       {cloudCanvasRefs.map((ref) => (

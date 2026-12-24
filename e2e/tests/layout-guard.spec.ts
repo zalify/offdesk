@@ -2465,6 +2465,62 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  test("Images uploaded to Cloud show in a task's text, and open in the preview", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    const blank = await context.newPage();
+    await blank.setViewportSize({ width: 1200, height: 700 });
+    await blank.setContent('<body style="margin:0;background:linear-gradient(#f60,#06f)">');
+    const image = await blank.screenshot();
+    await blank.close();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    const now = new Date().toISOString();
+    const rows = [{
+      id: "wire-1", url: "/api/attachments/wire-1", thumbUrl: "/api/attachments/wire-1?thumb", contentType: "image/png",
+      name: "home.png", size: image.length, width: 1200, height: 700, duration: null, createdAt: now,
+    }];
+    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization", "access-control-allow-methods": "*" };
+    const tokens: (string | undefined)[] = [];
+    await page.route(/^https:\/\/cloud\.test\/api\/(tasks\/task-OFF-1\/attachments|attachments\/)/, async (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().method() !== "GET") return route.fallback();
+      if (url.pathname.endsWith("/task-OFF-1/attachments")) return route.fulfill({ status: 200, headers, json: rows });
+      tokens.push(route.request().headers().authorization);
+      if (url.pathname.endsWith("/gone")) return route.fulfill({ status: 404, headers, json: { error: "Image not found" } });
+      await route.fulfill({ status: 200, headers, contentType: "image/png", body: image });
+    });
+    await page.route(/^https:\/\/cloud\.test\/api\/tasks(\?(?!.*kind=doc)|$)/, async (route) => {
+      if (route.request().method() !== "GET" || route.request().headers()["x-offdesk-team"] !== "team-off") return route.fallback();
+      return route.fulfill({ status: 200, headers, json: { tasks: [{
+        id: "task-OFF-1", ref: "OFF-1", kind: "task", name: "Offdesk 任务 1",
+        description: "**首页**\n\n![首页线框图](/api/attachments/wire-1)\n\n**已删除**\n\n![旧图](/api/attachments/gone)",
+        version: 1, status: "not-started", tags: [], startDate: null, dueDate: null, dueHasTime: false, assignee: null,
+        team: { id: "team-off", name: "Offdesk" }, path: "", commentCount: 0, attachmentCount: 1, publicToken: null,
+        source: null, doneAt: null, archivedAt: null, createdAt: now, updatedAt: now,
+      }] } });
+    });
+
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="precision-nav-tasks"]').click();
+    await page.locator('[data-testid="precision-tasks-sidebar"]').getByRole("button", { name: /Offdesk/ }).click();
+    await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+    const detail = page.locator('[data-testid="task-detail-panel"]');
+    const shown = detail.locator('img[data-cloud-image="wire-1"]');
+    await expect(shown).toBeVisible();
+    await expect.poll(() => shown.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1200);
+    // It fits the panel, and one that's gone says so instead of showing a broken icon
+    const [img, panel] = [(await shown.boundingBox())!, (await detail.boundingBox())!];
+    expect(img.width).toBeLessThanOrEqual(panel.width);
+    await expect(detail.getByText("旧图 · 图片加载失败")).toBeVisible();
+    expect(tokens.every((t) => t === "Bearer t")).toBe(true);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "task-text-images.png") });
+
+    await shown.click();
+    await expect(page.getByTestId("task-attachment-preview-dialog").locator("img")).toBeVisible();
+    await context.close();
+  });
+
   // The desktop app on macOS and the iPhone app are WebKit, which has no scroll anchoring
   // to hide a height change above the viewport, so both engines run.
   for (const engine of [chromium, webkit]) {

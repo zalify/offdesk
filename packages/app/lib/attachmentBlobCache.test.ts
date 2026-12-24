@@ -36,6 +36,16 @@ describe("attachment copies", () => {
     expect(fetchUrl).toHaveBeenCalledTimes(1);
   });
 
+  it("shares the image a task's text is already downloading with its thumbnail", async () => {
+    const { cache, fetchUrl } = setup({ "/api/attachments/a1": 471_000 });
+    const [full, thumb] = await Promise.all([
+      cache.loadFull(CLOUD, att(), fetchUrl),
+      cache.loadThumb(CLOUD, att(), fetchUrl),
+    ]);
+    expect(thumb).toBe(full);
+    expect(fetchUrl).toHaveBeenCalledTimes(1);
+  });
+
   it("downloads the full image when Cloud has a real thumbnail", async () => {
     const image = att({ name: null });
     const { cache, fetchUrl } = setup({ "/api/attachments/a1?thumb": 20_000, "/api/attachments/a1": 471_000 });
