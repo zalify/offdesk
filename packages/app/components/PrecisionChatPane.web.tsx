@@ -874,7 +874,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
   // Agent Markdown prose
   return (
-    <div className="odk-chat-turn flex w-full flex-col items-start gap-1">
+    <div className="flex w-full flex-col items-start gap-1">
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
