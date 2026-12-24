@@ -34,3 +34,18 @@ every frame there can reach them.
 
 Treat a preview like opening the file in a browser on the machine: its scripts
 run and can make network requests, so only preview files you trust.
+
+## Artifacts and canvases
+
+Pages pushed by an agent, canvas boards and HTML blocks in a doc are drawn inside the
+app's page, through one component: `ArtifactFrame` (`packages/app/components`). Don't
+write an `<iframe>` for them yourself; `odk-ui-architecture.test.ts` checks this.
+
+- The frame is sandboxed without `allow-same-origin`, so the page can't read the app's
+  page, its storage or the key Tauri asks for with every command. On Android frames do
+  get Tauri's bridge, so scripts stay off there.
+- A paired iOS app only loads its own origin, and WebKit asks about frames too: `srcdoc`
+  and remote frames are cancelled and stay white. There the frame loads the bundled
+  `artifact-frame.html`, and the HTML is posted into it. That page has the app's address,
+  so the invoke key alone keeps an artifact from calling commands: never add
+  `allow-same-origin` to it.

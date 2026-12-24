@@ -69,6 +69,7 @@ import {
   Textarea,
   UnstyledAction,
 } from "@/components/odk-ui";
+import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { ArtifactExportMenuItems, useArtifactExport } from "./ArtifactExportMenu.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
@@ -112,10 +113,10 @@ export function HtmlPreviewFrame({
   style?: React.CSSProperties;
 }) {
   return (
-    <iframe
+    <ArtifactFrame
       title={title}
       sandbox="allow-scripts allow-forms allow-popups allow-modals"
-      srcDoc={srcDoc}
+      html={srcDoc}
       data-testid={testId}
       className={cn("h-full min-h-[420px] w-full flex-1 border-0 bg-white", className)}
       style={style}
@@ -909,11 +910,11 @@ export function DraftArtifactStage({
               viewportWidth ? "justify-center p-3" : "flex-col",
             )}
           >
-            <iframe
+            <ArtifactFrame
               key={`${draft.id}:${viewingVersion?.id ?? draft.updated_at}`}
               title={title}
               sandbox="allow-scripts allow-forms allow-popups allow-modals"
-              srcDoc={iframeSrcDoc ?? ""}
+              html={iframeSrcDoc}
               data-testid="draft-artifact-stage-iframe"
               className={cn(
                 "border-0 bg-white",

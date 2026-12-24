@@ -78,6 +78,7 @@ import {
   hydrateDraft,
   mergeSummaryDraftsWithHydrated,
 } from "@/lib/usePrecisionHubState";
+import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
 import { OpenArtifactsPane } from "./OpenArtifactsPane.web";
@@ -304,11 +305,10 @@ function CloudCanvasEmbedCard({
             className="relative w-full overflow-hidden"
             style={{ height: `${scaledHeight}px` }}
           >
-            <iframe
+            <ArtifactFrame
               title={activeBoard?.label || embedRef.title}
-              {...(activeBoard?.srcDoc
-                ? { srcDoc: activeBoard.srcDoc }
-                : { src: activeRawBoard?.url ?? undefined })}
+              html={activeBoard?.srcDoc}
+              src={activeRawBoard?.url}
               sandbox="allow-scripts allow-same-origin"
               className="pointer-events-none origin-top-left border-0 bg-white"
               style={{
