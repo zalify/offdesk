@@ -16,7 +16,8 @@ use rusqlite::{params, Connection};
 use serde_json::Value;
 
 use super::bot_dossier::{
-    bump_bot, bump_scope, clean_field, memories_of, MemoryRow, MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC,
+    bump_bot_silent, bump_scope_silent, clean_field, memories_of, MemoryRow, MAX_MEMORY_TEXT,
+    MAX_MEMORY_TOPIC,
 };
 use super::bot_memory_search;
 use super::now_ms;
@@ -150,12 +151,12 @@ pub fn apply_answer(conn: &Connection, bot: &TerminalBotRow, output: &str) -> Re
         }
     }
     if touched_global {
-        bump_bot(&tx, &bot.id).map_err(|e| e.to_string())?;
+        bump_bot_silent(&tx, &bot.id).map_err(|e| e.to_string())?;
     }
     let mut sorted_scopes: Vec<String> = touched_scopes.into_iter().collect();
     sorted_scopes.sort();
     for sk in sorted_scopes {
-        bump_scope(&tx, &bot.id, &sk, false).map_err(|e| e.to_string())?;
+        bump_scope_silent(&tx, &bot.id, &sk).map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
 
@@ -531,5 +532,53 @@ mod tests {
         assert!(build_dossier_for_terminal(&conn, &bot, Some("t-alex")).unwrap().version > alex_ver_before);
         assert_eq!(build_dossier_for_terminal(&conn, &bot, Some("t-danny")).unwrap().version, danny_ver_before);
         assert_eq!(version(&conn, &bot), global_ver_before);
+    }
+
+    #[test]
+    fn tidy_bumps_versions_silently_without_queuing_dossier_notices() {
+        use crate::db::bot_dossier::{
+            add_memory_v2, bind_session_scope, create_scope, notice_status, AddMemoryOptions,
+        };
+        use crate::db::terminal_bots::attach_session;
+
+        let (conn, bot) = setup();
+        add_terminal(&conn, "t-alex", "m1");
+        attach_session(&conn, "u1", &bot.id, "t-alex", None).unwrap();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Alex", &[]).unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None)
+            .unwrap();
+
+        let g1 = mem(&conn, &bot, "policy", "old global policy");
+        let a1 = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot.id,
+            None,
+            "quote",
+            "old alex quote",
+            &AddMemoryOptions { scope_key: Some("c:alex"), ..Default::default() },
+        )
+        .unwrap()
+        .id;
+
+        // Clear any notices queued by adoption / manual owner edits above.
+        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![bot.id]).unwrap();
+        assert!(notice_status(&conn, &bot.id).unwrap().is_empty());
+
+        let global_before = version(&conn, &bot);
+        let answer = format!(
+            "{{\"ops\":[\
+              {{\"op\":\"rewrite\",\"id\":\"{g1}\",\"text\":\"new global policy\"}},\
+              {{\"op\":\"rewrite\",\"id\":\"{a1}\",\"text\":\"new alex quote\"}}\
+            ]}}"
+        );
+        apply_answer(&conn, &bot, &answer).unwrap();
+
+        assert!(version(&conn, &bot) > global_before, "global version bumped");
+        assert!(
+            notice_status(&conn, &bot.id).unwrap().is_empty(),
+            "background tidy must NEVER queue terminal dossier notices"
+        );
     }
 }

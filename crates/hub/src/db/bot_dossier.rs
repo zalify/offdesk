@@ -490,17 +490,25 @@ fn next_dossier_seq(conn: &Connection, bot_id: &str) -> rusqlite::Result<i64> {
     Ok(global_ver.max(max_scope_seq) + 1)
 }
 
-/// This Bot's global dossier changed by someone other than the Bot (its owner, the team rules,
-/// a global tidy/extract run): bump `dossier_version` and `dossier_others_version` to the next
-/// monotonic seq, and queue notices for all active sessions of the Bot.
+/// This Bot's global dossier changed by someone other than the Bot (its owner, the team rules):
+/// bump `dossier_version` and `dossier_others_version` to the next monotonic seq, and queue
+/// notices for all active sessions of the Bot.
 pub fn bump_bot(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
+    bump_bot_silent(conn, bot_id)?;
+    ensure_notice_for(conn, bot_id)
+}
+
+/// Like `bump_bot`, but silent: bumps `dossier_version` and `dossier_others_version` WITHOUT
+/// calling `ensure_notice_for`. Used by background memory extraction and nightly tidy so
+/// active terminals are never interrupted by `[Offdesk] 你是 Bot…` notices.
+pub fn bump_bot_silent(conn: &Connection, bot_id: &str) -> rusqlite::Result<()> {
     let seq = next_dossier_seq(conn, bot_id)?;
     conn.execute(
         "UPDATE terminal_bots SET dossier_version = ?2, dossier_others_version = ?2
          WHERE id = ?1",
         params![bot_id, seq],
     )?;
-    ensure_notice_for(conn, bot_id)
+    Ok(())
 }
 
 /// The Bot changed its own global dossier (memory, rules, SOUL): bump `dossier_version` only.
@@ -524,7 +532,7 @@ fn bump_for(conn: &Connection, actor: &Actor, bot_id: &str) -> rusqlite::Result<
 }
 
 /// Scope-local memory write: bump ONLY `bot_memory_scopes.changed_seq` (and `others_changed_seq`
-/// + scope-only notices when written by owner/extract/tidy). Never bumps global
+/// + scope-only notices when written by owner). Never bumps global
 /// `terminal_bots.dossier_version`, so sibling customer sessions NEVER see a diff!
 pub(crate) fn bump_scope(
     conn: &Connection,
@@ -546,6 +554,23 @@ pub(crate) fn bump_scope(
         )?;
         ensure_notice_for_scope(conn, bot_id, scope_key, seq)?;
     }
+    Ok(())
+}
+
+/// Like `bump_scope` (with `by_self = false`), but silent: bumps `changed_seq` and
+/// `others_changed_seq` WITHOUT calling `ensure_notice_for_scope`. Used by background memory
+/// extraction and nightly tidy so active sessions are never interrupted by typed notices.
+pub fn bump_scope_silent(
+    conn: &Connection,
+    bot_id: &str,
+    scope_key: &str,
+) -> rusqlite::Result<()> {
+    let seq = next_dossier_seq(conn, bot_id)?;
+    conn.execute(
+        "UPDATE bot_memory_scopes SET changed_seq = ?1, others_changed_seq = ?1
+         WHERE bot_id = ?2 AND scope_key = ?3",
+        params![seq, bot_id, scope_key],
+    )?;
     Ok(())
 }
 
@@ -4383,5 +4408,65 @@ mod tests {
         let after_backfill = search_memories_for_terminal(&conn, "u1", &Actor::Owner, &bot_id, None, "AB-123", 10, None).unwrap();
         assert_eq!(after_backfill.len(), 1);
         assert_eq!(after_backfill[0].id, m1.id);
+    }
+
+    #[test]
+    fn silent_bumps_increment_versions_without_queuing_notices_while_manual_edits_notify() {
+        let conn = test_conn();
+        add_terminal(&conn, "t1", "m1");
+        add_terminal(&conn, "t-alex", "m1");
+        let bot = adopt_terminal(
+            &conn,
+            "u1",
+            &AdoptRequest {
+                terminal_id: "t1",
+                name: "SilentTest",
+                role: None,
+                handle: None,
+                space_id: None,
+                is_manager: false,
+            },
+        )
+        .unwrap();
+        crate::db::terminal_bots::attach_session(&conn, "u1", &bot.id, "t-alex", None).unwrap();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Alex", &[]).unwrap();
+        bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None)
+            .unwrap();
+
+        // Clear initial adoption notice.
+        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![bot.id]).unwrap();
+        assert!(notice_status(&conn, &bot.id).unwrap().is_empty());
+
+        // 1. `bump_bot_silent` bumps both `dossier_version` and `dossier_others_version`, no notice!
+        let before = get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        bump_bot_silent(&conn, &bot.id).unwrap();
+        let after = get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        let others_ver: i64 = conn
+            .query_row(
+                "SELECT dossier_others_version FROM terminal_bots WHERE id = ?1",
+                params![bot.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(after.dossier_version, before.dossier_version + 1);
+        assert_eq!(others_ver, after.dossier_version);
+        assert!(notice_status(&conn, &bot.id).unwrap().is_empty());
+
+        // 2. `bump_scope_silent` bumps `changed_seq` and `others_changed_seq`, no notice!
+        bump_scope_silent(&conn, &bot.id, "c:alex").unwrap();
+        let (changed_seq, others_changed_seq): (i64, i64) = conn
+            .query_row(
+                "SELECT changed_seq, others_changed_seq FROM bot_memory_scopes WHERE bot_id = ?1 AND scope_key = 'c:alex'",
+                params![bot.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(changed_seq, after.dossier_version + 1);
+        assert_eq!(others_changed_seq, changed_seq);
+        assert!(notice_status(&conn, &bot.id).unwrap().is_empty());
+
+        // 3. Explicit owner edit (`set_soul`) still calls `bump_bot` and DOES queue a notice!
+        set_soul(&conn, "u1", &Actor::Owner, &bot.id, "Be crisp and accurate.").unwrap();
+        assert!(!notice_status(&conn, &bot.id).unwrap().is_empty());
     }
 }

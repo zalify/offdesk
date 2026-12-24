@@ -22,8 +22,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::bot_dossier::{
-    bump_bot, bump_scope, clean_field, get_scope_label, memories_of_scope, MAX_MEMORY_TEXT,
-    MAX_MEMORY_TOPIC,
+    bump_bot_silent, bump_scope_silent, clean_field, get_scope_label, memories_of_scope,
+    MAX_MEMORY_TEXT, MAX_MEMORY_TOPIC,
 };
 use super::bot_memory_search;
 use super::bot_routines::STALE_RUN_MS;
@@ -560,8 +560,8 @@ pub fn complete_extract_job(
 
     if added > 0 {
         match job.scope_key.as_deref() {
-            Some(sk) => bump_scope(&tx, &job.bot_id, sk, false)?,
-            None => bump_bot(&tx, &job.bot_id)?,
+            Some(sk) => bump_scope_silent(&tx, &job.bot_id, sk)?,
+            None => bump_bot_silent(&tx, &job.bot_id)?,
         }
     }
 
@@ -822,5 +822,87 @@ mod tests {
             .unwrap();
         }
         assert!(check_preflight(&conn, &bot_id, "t-alex", now + 1000).unwrap().is_none());
+    }
+
+    #[test]
+    fn extraction_bumps_dossier_silently_without_queuing_notices() {
+        use crate::db::bot_dossier::notice_status;
+        use crate::db::terminal_bots::get_bot;
+
+        // 1. Scoped extraction bumps scope seq without creating any dossier notice.
+        let (conn, bot_id) = setup_bot_with_scope();
+        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![bot_id]).unwrap();
+        let now = 5_000_000;
+        let preflight = check_preflight(&conn, &bot_id, "t-alex", now).unwrap().unwrap();
+        let input = long_input();
+        let job = prepare_extraction_job(&conn, &preflight, "t-alex", "/tmp", &input, 2, 850_000, now)
+            .unwrap()
+            .unwrap();
+        let output = serde_json::json!({
+            "ops": [{
+                "op": "add",
+                "topic": "报价",
+                "text": "SKU AB-123 含税报价 12.5 美元",
+                "evidence": "SKU AB-123 的含税报价为 12.5 美元"
+            }]
+        })
+        .to_string();
+        let seq_before: (i64, i64) = conn
+            .query_row(
+                "SELECT changed_seq, others_changed_seq FROM bot_memory_scopes WHERE bot_id = ?1 AND scope_key = 'c:alex'",
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        complete_extract_job(&conn, &job.job_id, Some("m1"), true, &output, now + 500).unwrap();
+        let seq_after: (i64, i64) = conn
+            .query_row(
+                "SELECT changed_seq, others_changed_seq FROM bot_memory_scopes WHERE bot_id = ?1 AND scope_key = 'c:alex'",
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(seq_after.0 > seq_before.0 && seq_after.1 == seq_after.0);
+        assert!(
+            notice_status(&conn, &bot_id).unwrap().is_empty(),
+            "scoped background extraction must NOT queue dossier notices"
+        );
+
+        // 2. Global extraction (Bot with no scopes) bumps global versions silently.
+        add_terminal(&conn, "t-global", "m1");
+        let gbot = adopt_terminal(
+            &conn,
+            "u1",
+            &AdoptRequest {
+                terminal_id: "t-global",
+                name: "GlobalBot",
+                role: None,
+                handle: None,
+                space_id: None,
+                is_manager: false,
+            },
+        )
+        .unwrap();
+        conn.execute("DELETE FROM bot_dossier_notices WHERE bot_id = ?1", params![gbot.id]).unwrap();
+        let ver_before = get_bot(&conn, "u1", &gbot.id).unwrap().unwrap().dossier_version;
+        let g_preflight = check_preflight(&conn, &gbot.id, "t-global", now).unwrap().unwrap();
+        let g_job = prepare_extraction_job(&conn, &g_preflight, "t-global", "/tmp", &input, 2, 860_000, now)
+            .unwrap()
+            .unwrap();
+        complete_extract_job(&conn, &g_job.job_id, Some("m1"), true, &output, now + 600).unwrap();
+        let gbot_after = get_bot(&conn, "u1", &gbot.id).unwrap().unwrap();
+        let others_ver: i64 = conn
+            .query_row(
+                "SELECT dossier_others_version FROM terminal_bots WHERE id = ?1",
+                params![gbot.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(gbot_after.dossier_version > ver_before);
+        assert_eq!(others_ver, gbot_after.dossier_version);
+        assert!(
+            notice_status(&conn, &gbot.id).unwrap().is_empty(),
+            "global background extraction must NOT queue dossier notices"
+        );
     }
 }

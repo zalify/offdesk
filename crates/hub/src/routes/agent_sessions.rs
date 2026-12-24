@@ -526,6 +526,17 @@ async fn cancel_agent_session(
     if matches!(row.status.as_str(), "disconnected" | "error") {
         return Err(not_live_error());
     }
+    if let Ok(conn) = state.db.get() {
+        if let Ok(Some(bot)) =
+            crate::db::terminal_bots::find_bot_for_terminal(&conn, &auth_user.user_id, &session_id)
+        {
+            let _ = crate::db::bot_messages::cancel_active_chains_for_bot(
+                &conn,
+                &auth_user.user_id,
+                &bot.id,
+            );
+        }
+    }
     state
         .manager
         .send_to_machine(&machine_id, HubToMachine::AgentSessionCancel { session_id })

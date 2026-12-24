@@ -196,6 +196,10 @@ async fn send_terminal_keys(
     Path(terminal_id): Path<String>,
     Json(req): Json<SendTerminalKeysRequest>,
 ) -> Result<StatusCode, Response> {
+    let is_interrupt = req
+        .keys
+        .iter()
+        .any(|k| matches!(k, offdesk_protocol::AgentKey::CtrlC | offdesk_protocol::AgentKey::Escape));
     state
         .manager
         .send_terminal_keys(
@@ -205,8 +209,26 @@ async fn send_terminal_keys(
             req.device_id.as_deref(),
         )
         .await
-        .map(|()| StatusCode::NO_CONTENT)
-        .map_err(map_answer_error)
+        .map_err(map_answer_error)?;
+    if is_interrupt {
+        let (owner_user_id, _, _) = state
+            .manager
+            .resolve_prompt_space_access(&auth_user.user_id, &terminal_id);
+        if let Ok(conn) = state.db.get() {
+            if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
+                &conn,
+                &owner_user_id,
+                &terminal_id,
+            ) {
+                let _ = crate::db::bot_messages::cancel_active_chains_for_bot(
+                    &conn,
+                    &owner_user_id,
+                    &bot.id,
+                );
+            }
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn jump_prompt(
@@ -263,6 +285,17 @@ async fn discard_queue(
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
     db_queue::discard_all(&conn, &auth_user.user_id, &terminal_id)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
+    if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
+        &conn,
+        &auth_user.user_id,
+        &terminal_id,
+    ) {
+        let _ = crate::db::bot_messages::cancel_active_chains_for_bot(
+            &conn,
+            &auth_user.user_id,
+            &bot.id,
+        );
+    }
     let snapshot = db_queue::get_snapshot(&conn, &auth_user.user_id, &terminal_id)
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response())?;
     drop(conn);
