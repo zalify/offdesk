@@ -177,6 +177,130 @@ describe("PrecisionPixelOffice SSR rendering", () => {
     expect(html).not.toContain('data-testid="agents-workbench-detail"');
   });
 
+  it("collapses search bar in compact phone mode by default and respects hideCompactNewButton & compactSearchOpen", () => {
+    // Default compact mode with onNewAgent: hides full search row, shows inline search toggle + New inside status strip
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(TestProviders, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionPixelOffice, {
+          compact: true,
+          agents: AGENTS,
+          spaces: SPACES,
+          onNewAgent: () => {},
+          onOpenAgentWorkspace: () => {},
+          onOpenAgentChat: () => {},
+        }),
+      }),
+    );
+    expect(collapsedHtml).not.toContain('data-testid="agents-roster-search-row"');
+    expect(collapsedHtml).toContain('data-testid="pixel-office-compact-search-toggle"');
+    expect(collapsedHtml).toContain('data-testid="pixel-office-new-agent"');
+    expect(collapsedHtml).toContain("h-10");
+    expect(collapsedHtml).toContain("pr-2");
+    expect(collapsedHtml).toContain(">看板<");
+
+    // When hideCompactNewButton is true (parent mobile header hosts Search & + New): omits both search row and inline buttons
+    const headerHostedHtml = renderToStaticMarkup(
+      createElement(TestProviders, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionPixelOffice, {
+          compact: true,
+          hideCompactNewButton: true,
+          compactSearchOpen: false,
+          agents: AGENTS,
+          spaces: SPACES,
+          onNewAgent: () => {},
+          onOpenAgentWorkspace: () => {},
+          onOpenAgentChat: () => {},
+        }),
+      }),
+    );
+    expect(headerHostedHtml).not.toContain('data-testid="agents-roster-search-row"');
+    expect(headerHostedHtml).not.toContain('data-testid="pixel-office-compact-search-toggle"');
+    expect(headerHostedHtml).not.toContain('data-testid="pixel-office-new-agent"');
+
+    // When compactSearchOpen is true: reveals search input row (still respecting hideCompactNewButton)
+    const searchOpenHtml = renderToStaticMarkup(
+      createElement(TestProviders, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionPixelOffice, {
+          compact: true,
+          hideCompactNewButton: true,
+          compactSearchOpen: true,
+          agents: AGENTS,
+          spaces: SPACES,
+          onNewAgent: () => {},
+          onOpenAgentWorkspace: () => {},
+          onOpenAgentChat: () => {},
+        }),
+      }),
+    );
+    expect(searchOpenHtml).toContain('data-testid="agents-roster-search-row"');
+    expect(searchOpenHtml).toContain('data-testid="agents-roster-search"');
+    expect(searchOpenHtml).not.toContain('data-testid="pixel-office-new-agent"');
+  });
+
+  it("renders Focus chip, pin/unread badges, and folds older sub-sessions behind a 1-line expand toggle in compact mode", () => {
+    const busyBot: PrecisionAgentMember = {
+      id: "bot-busy",
+      terminalId: "t-1",
+      machineId: "mac-1",
+      name: "架构主程",
+      role: "核心开发",
+      status: "working",
+      unread: true,
+      spaceId: "space-odk",
+      sessionIds: ["t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9"],
+    };
+    const manyThreads: LocalAgentTaskRecord[] = Array.from(
+      { length: 9 },
+      (_, i) => ({
+        id: `t-${i + 1}`,
+        ref: `ODK-${i + 1}`,
+        title: `Topic ${i + 1}`,
+        cwd: "/srv/webmux",
+        machineId: "mac-1",
+        agentKind: "claude" as const,
+        status: i === 0 ? ("in-progress" as const) : ("done" as const),
+        createdAt: 10_000 - i * 1_000,
+        updatedAt: 10_000 - i * 1_000,
+      }),
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(TestProviders, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionPixelOffice, {
+          compact: true,
+          agents: [busyBot, AGENTS[2]],
+          spaces: SPACES,
+          selectedSpaceId: "space-odk",
+          threads: manyThreads,
+          pinnedThreadIds: ["t-1", "t-6"],
+          onTogglePinThread: () => {},
+          onOpenAgentWorkspace: () => {},
+          onOpenAgentChat: () => {},
+        }),
+      }),
+    );
+
+    // Focus chip appears because we have pinned + unread bots
+    expect(html).toContain('data-testid="pixel-office-status-focus"');
+    expect(html).toContain("聚焦");
+    // Pinned Bot & Unread dot rendered
+    expect(html).toContain('data-testid="pixel-office-agent-pinned-bot-busy"');
+    expect(html).toContain('data-testid="pixel-office-agent-unread-bot-busy"');
+    // Expanded tree keeps primary (t-1), pinned (t-6), and top recent up to 3 (t-2) -> 3 visible, 6 hidden
+    expect(html).toContain('data-testid="pixel-office-tree-bot-busy"');
+    expect(html).toContain('data-testid="pixel-office-tree-thread-t-1"');
+    expect(html).toContain('data-testid="pixel-office-tree-thread-t-2"');
+    expect(html).toContain('data-testid="pixel-office-tree-thread-t-6"');
+    expect(html).toContain('data-testid="pixel-office-tree-pinned-t-6"');
+    expect(html).not.toContain('data-testid="pixel-office-tree-thread-t-9"');
+    expect(html).toContain('data-testid="pixel-office-tree-more-bot-busy"');
+    expect(html).toContain("展开其余 6 条历史会话");
+  });
+
   it("renders unified workspace header with edit, archive, and custom avatar emoji", () => {
     setAgentAvatarPref("bot-odk", { emoji: "🚀", color: "blue" });
     expect(getAgentAvatarPref("bot-odk")).toEqual({ emoji: "🚀", color: "blue" });
