@@ -195,8 +195,12 @@ export function shouldSkipBackgroundTailPoll(params: {
   nowMs?: number;
   isDocumentHidden?: boolean;
   freshWindowMs?: number;
+  terminalLive?: boolean;
+  missingThreads?: ReadonlySet<string>;
 }): boolean {
   if (params.isDocumentHidden) return true;
+  if (params.terminalLive === false) return true;
+  if (params.missingThreads?.has(params.threadId)) return true;
   const lastAt = params.lastDeltaAtByThread[params.threadId];
   if (typeof lastAt !== "number" || !Number.isFinite(lastAt)) return false;
   const nowMs = params.nowMs ?? Date.now();
@@ -1573,9 +1577,12 @@ export function usePrecisionTranscripts({
       const tid = run.terminal_id;
       if (!tid || tid === activeThread?.id || seen.has(tid)) continue;
       const term = termMap.get(tid);
-      const latestMs = Math.max(run.updated_at_ms, term?.last_activity_ms ?? 0);
+      // Never poll terminals that are not currently live/reachable on the machine
+      // (closed or hibernated terminals otherwise trigger repeated Hub "no terminal" RPCs).
+      if (!term || term.reachable === false) continue;
+      const latestMs = Math.max(run.updated_at_ms, term.last_activity_ms ?? 0);
       if (now - latestMs > 5 * 60_000) continue;
-      const machineId = term?.machine_id || run.machine_id;
+      const machineId = term.machine_id || run.machine_id;
       if (!machineId) continue;
       seen.add(tid);
       candidates.push({ machineId, terminalId: tid, updatedAt: latestMs });
@@ -1586,6 +1593,7 @@ export function usePrecisionTranscripts({
     const targets = candidates.slice(0, 4);
 
     let cancelled = false;
+    const missingInRun = new Set<string>();
     const pollTails = async () => {
       const hidden =
         typeof document !== "undefined" &&
@@ -1600,6 +1608,7 @@ export function usePrecisionTranscripts({
               lastDeltaAtByThread: lastDeltaAtByThreadRef.current,
               nowMs,
               isDocumentHidden: hidden,
+              missingThreads: missingInRun,
             })
           ) {
             return;
@@ -1608,7 +1617,12 @@ export function usePrecisionTranscripts({
             const resp = await getTerminalTranscript(machineId, terminalId, {
               limit: 6,
             });
-            if (cancelled || !resp?.found || !Array.isArray(resp.messages)) return;
+            if (cancelled) return;
+            if (!resp?.found) {
+              missingInRun.add(terminalId);
+              return;
+            }
+            if (!Array.isArray(resp.messages)) return;
             setBackgroundTailByThread((prev) => {
               const cur = prev[terminalId];
               const next = resp.messages;
@@ -1623,7 +1637,8 @@ export function usePrecisionTranscripts({
               return { ...prev, [terminalId]: next };
             });
           } catch {
-            // Best-effort background tail fetch
+            // Stop hammering a terminal that disappeared mid-interval until snapshot updates.
+            missingInRun.add(terminalId);
           }
         }),
       );
