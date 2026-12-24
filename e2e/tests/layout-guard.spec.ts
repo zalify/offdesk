@@ -344,6 +344,8 @@ async function setupLongChat(page: Page) {
   const state = {
     /** Chats whose full history, loaded after the first 24 messages, was sent */
     backfilled: new Set<string>(),
+    /** How many messages back the machine can read: few where screenshots fill the file */
+    reach: Infinity,
     /** Returns the text that marks the last one */
     append(tid: string, n: number) {
       for (let k = 0; k < n; k++) chats[tid].push(turn(tid, chats[tid].length));
@@ -362,7 +364,7 @@ async function setupLongChat(page: Page) {
     if (!after && limit >= 200) {
       await new Promise((r) => setTimeout(r, 400));
     }
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages: rows.slice(-limit) }) });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ found: true, messages: rows.slice(-Math.min(limit, after ? limit : state.reach)), reset: Boolean(after) && rows.length > limit }) });
     if (!after && limit >= 200) state.backfilled.add(tid);
   });
   return state;
@@ -2667,6 +2669,28 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await browser.close();
       }
     };
+
+    test(`A chat that moved on far past the copy kept here shows no messages with a piece missing (${engine.name()})`, async () => {
+      await withLongChat(async (page, chat, open) => {
+        await open("ZAL-363 Acme");
+        await expect.poll(() => chat.backfilled.has("term-3")).toBeTruthy();
+        // Kept on this device within 1.5 seconds
+        await page.waitForTimeout(1800);
+
+        chat.reach = 30;
+        chat.backfilled.clear();
+        const last = chat.append("term-3", 300);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.getByText("ZAL-363 Acme").first().click();
+        const scroller = page.locator(CHAT_SCROLLER);
+        await expect(scroller.getByText(last).first()).toBeVisible();
+        await expect.poll(() => chat.backfilled.has("term-3")).toBeTruthy();
+        await scrollAndMeasure(page, -600);
+        // From the first message the machine sent to the last, and nothing from before the hole
+        await expect(scroller.getByText(`term-3 #${LONG_CHAT_TURNS + 300 - 30} `).first()).toBeInViewport();
+        await expect(scroller.getByText(`term-3 #${LONG_CHAT_TURNS - 1} `)).toHaveCount(0);
+      });
+    });
 
     test(`Chat opens at the bottom and scrolls without jumps (OFF-223, ${engine.name()})`, async () => {
       await withLongChat(async (page, chat, open) => {

@@ -365,3 +365,80 @@ export function mergeTranscriptMessages(
 
   return combined.length > maxMessages ? combined.slice(-maxMessages) : combined;
 }
+
+/** The last id read from the file itself, for the next read's `after`. */
+export function lastTranscriptCursor(
+  messages: readonly TerminalTranscriptMessage[],
+): string | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (parseOffsetId(messages[i].id)) return messages[i].id;
+  }
+  return null;
+}
+
+/**
+ * Put the end of a conversation, as just read from its file, over what is on screen.
+ *
+ * `snapshot` is one unbroken stretch up to the end of the file, but it only goes back so
+ * far. What's on screen may stop hours before it (the copy kept on this device) or have a
+ * hole in it (live messages added to such a copy), and joining the two would show a
+ * conversation with a piece missing and nothing to say so. So older messages stay only
+ * when they are known to run on into the snapshot:
+ * - `readTo`: messages up to this id were read from the file without a hole.
+ * - `keepOverlapping`: nothing was read yet, and a longer read follows; a copy that
+ *   reaches the snapshot stays until then, so the list doesn't shrink and grow back.
+ */
+export function applyTranscriptTail(
+  existing: TerminalTranscriptMessage[],
+  snapshot: TerminalTranscriptMessage[],
+  opts: { readTo?: string | null; keepOverlapping?: boolean } = {},
+  maxMessages = 1200,
+): TerminalTranscriptMessage[] {
+  if (snapshot.length === 0) return existing;
+  const start = parseOffsetId(snapshot[0].id);
+  const end = findLastOffsetId(snapshot);
+  if (!start || !end) return mergeTranscriptMessages(existing, snapshot, maxMessages);
+
+  const readTo = opts.readTo ? parseOffsetId(opts.readTo) : null;
+  const joined =
+    existing.some((m) => m.id === snapshot[0].id) &&
+    (readTo ? !isLessThan(readTo, start) : Boolean(opts.keepOverlapping));
+  const endAt = snapshot[snapshot.length - 1].at_ms;
+
+  const older: TerminalTranscriptMessage[] = [];
+  const newer: TerminalTranscriptMessage[] = [];
+  const unsent: TerminalTranscriptMessage[] = [];
+  for (const message of existing) {
+    const at = parseOffsetId(message.id);
+    if (!at) unsent.push(message);
+    else if (isLessThan(at, start)) {
+      if (joined) older.push(message);
+    } else if (isLessThan(end, at)) {
+      // Live messages that came in while the file was being read. A previous session's
+      // file can have higher offsets too, but its messages are older.
+      if (endAt === undefined || (message.at_ms ?? 0) >= endAt) newer.push(message);
+    }
+  }
+  const confirmed = [...snapshot, ...newer].filter((m) => m.role === "user");
+  const waiting = unsent.filter(
+    (m) => m.role !== "user" || !confirmed.some((c) => matchesOptimisticUserPrompt(c.text, m.text)),
+  );
+  const next = [...older, ...snapshot, ...newer, ...waiting];
+  if (next.length === existing.length && next.every((m, i) => m.id === existing[i].id && m.text === existing[i].text)) {
+    return existing;
+  }
+  return next.length > maxMessages ? next.slice(-maxMessages) : next;
+}
+
+/**
+ * What live messages may be added to while a thread's history hasn't been read yet: the
+ * copy kept on this device if they carry on from it, else only the unsent messages.
+ */
+export function liveMessagesBase(
+  existing: TerminalTranscriptMessage[],
+  incoming: readonly TerminalTranscriptMessage[],
+): TerminalTranscriptMessage[] {
+  const last = lastTranscriptCursor(existing);
+  if (!last || incoming.some((m) => m.id === last)) return existing;
+  return existing.filter((m) => !parseOffsetId(m.id));
+}

@@ -19,6 +19,9 @@ use crate::codex_title::{find_named_descendants, open_files, Process};
 
 /// The most read from the end of a file when there's no `after`.
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+/// How far back a conversation's history is read when `TAIL_BYTES` holds too few messages:
+/// screenshots are megabytes each, so there it can be less than twenty.
+const HISTORY_TAIL_BYTES: u64 = 64 * 1024 * 1024;
 /// Initial progressive tail window for small `limit` polls (`limit <= 16`).
 const INITIAL_SMALL_TAIL_BYTES: u64 = 256 * 1024;
 /// Initial progressive tail window for full chat opens (`limit > 16`).
@@ -327,7 +330,8 @@ pub fn read_incremental(
 
 /// Read a progressive tail slice from `file` (starting at 256 KiB / 512 KiB and
 /// expanding by 4× up to `TAIL_BYTES` only when fewer than `limit` messages or no
-/// usage summary were found in the smaller window). Avoids reading and parsing 4 MiB
+/// usage summary were found in the smaller window, and on to `HISTORY_TAIL_BYTES` only
+/// when messages are still missing). Avoids reading and parsing 4 MiB
 /// of giant tool_result/screenshot history on every chat open or background poll.
 fn read_progressive_tail(
     format: Format,
@@ -339,6 +343,12 @@ fn read_progressive_tail(
         INITIAL_SMALL_TAIL_BYTES
     } else {
         INITIAL_FULL_TAIL_BYTES
+    };
+    // A short read (the sidebar's, every few seconds) stays cheap
+    let max_window = if limit <= 16 {
+        TAIL_BYTES
+    } else {
+        HISTORY_TAIL_BYTES
     };
     let mut window = initial.min(len).max(1);
     let mut bytes = Vec::new();
@@ -352,10 +362,10 @@ fn read_progressive_tail(
         total_bytes_read = total_bytes_read.saturating_add(bytes.len() as u64);
 
         let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
-            if start == 0 || window >= TAIL_BYTES {
+            if start == 0 || window >= max_window {
                 return Ok((Vec::new(), None, start, total_bytes_read));
             }
-            window = (window * 4).min(TAIL_BYTES).min(len);
+            window = (window * 4).min(max_window).min(len);
             continue;
         };
 
@@ -366,12 +376,13 @@ fn read_progressive_tail(
 
         let has_enough_messages = messages.len() >= limit;
         let has_usage = usage.is_some();
-        if (has_enough_messages && has_usage) || start == 0 || window >= TAIL_BYTES {
+        let far_enough = window >= max_window || (has_enough_messages && window >= TAIL_BYTES);
+        if (has_enough_messages && has_usage) || start == 0 || far_enough {
             let next_offset = start.saturating_add(consumed as u64);
             return Ok((messages, usage, next_offset, total_bytes_read));
         }
 
-        window = (window * 4).min(TAIL_BYTES).min(len);
+        window = (window * 4).min(max_window).min(len);
     }
 }
 
@@ -2217,6 +2228,36 @@ mod tests {
         assert_eq!(switched.messages[1].text, "msg-09-padding-for-offset");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Screenshots are megabytes each: the last 4 MiB can hold a handful of messages.
+    #[test]
+    fn history_is_read_past_large_lines_until_there_are_enough_messages() {
+        let path = std::env::temp_dir().join(format!("offdesk-large-lines-{}.jsonl", uuid::Uuid::new_v4()));
+        let image = "A".repeat(1024 * 1024);
+        let entries: Vec<Value> = (0..40)
+            .flat_map(|i| {
+                [
+                    serde_json::json!({"type": "user", "message": {"role": "user", "content": format!("msg-{i:02}")}}),
+                    serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "t", "content": [
+                            {"type": "image", "source": {"type": "base64", "data": image}}
+                        ]}
+                    ]}}),
+                ]
+            })
+            .collect();
+        std::fs::write(&path, lines(&entries)).unwrap();
+
+        let history = read_with_usage_checked(Format::Claude, &path, None, 24).unwrap();
+        assert_eq!(history.messages.len(), 24);
+        assert_eq!(history.messages[0].text, "msg-16");
+        assert_eq!(history.messages[23].text, "msg-39");
+        // The sidebar's short, frequent read doesn't go further back for more
+        let short = read_with_usage_checked(Format::Claude, &path, None, 6).unwrap();
+        assert!(short.messages.len() < 6);
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

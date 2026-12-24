@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyTranscriptTail,
   buildTerminalTranscriptPath,
+  lastTranscriptCursor,
+  liveMessagesBase,
   mergeTranscriptMessages,
   typedPromptShape,
   type TerminalTranscriptMessage,
@@ -124,5 +127,70 @@ describe("terminalTranscriptApi", () => {
     ];
     const merged = mergeTranscriptMessages(lateWsDelta, fullHistory);
     expect(merged.map((m) => m.id)).toEqual(["100:0", "200:0", "400:0", "500:0"]);
+  });
+});
+
+describe("a conversation never shows with a piece missing", () => {
+  const msg = (n: number, role: TerminalTranscriptMessage["role"] = "agent"): TerminalTranscriptMessage => ({
+    id: `${n * 100}:0`,
+    role,
+    text: `m${n}`,
+    at_ms: n * 1000,
+  });
+  const run = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+  const names = (list: TerminalTranscriptMessage[]) => list.map((m) => m.text);
+
+  it("drops the copy on this device when the new messages don't reach back to it", () => {
+    expect(names(applyTranscriptTail(run(1, 5), run(40, 43)))).toEqual(["m40", "m41", "m42", "m43"]);
+    expect(names(applyTranscriptTail(run(1, 5), run(40, 43), { keepOverlapping: true }))).toEqual(names(run(40, 43)));
+  });
+
+  it("drops it too when live messages were added after the hole", () => {
+    // 1-5 kept from before, 40-43 came in live, and the read starts at 42
+    const holed = [...run(1, 5), ...run(40, 43)];
+    expect(names(applyTranscriptTail(holed, run(42, 45)))).toEqual(names(run(42, 45)));
+    expect(names(applyTranscriptTail(holed, run(42, 45), { readTo: "500:0" }))).toEqual(names(run(42, 45)));
+    expect(names(applyTranscriptTail(holed, run(30, 45)))).toEqual(names(run(30, 45)));
+  });
+
+  it("keeps older messages that were read up to the new ones", () => {
+    expect(names(applyTranscriptTail(run(1, 10), run(8, 12), { readTo: "1000:0" }))).toEqual(names(run(1, 12)));
+    // First, short read of an opened conversation: the copy stays until the longer one
+    expect(names(applyTranscriptTail(run(1, 10), run(8, 12), { keepOverlapping: true }))).toEqual(names(run(1, 12)));
+    expect(names(applyTranscriptTail(run(8, 12), run(3, 12)))).toEqual(names(run(3, 12)));
+  });
+
+  it("keeps live messages past the read, but not those of an earlier session's longer file", () => {
+    expect(names(applyTranscriptTail(run(9, 14), run(8, 12)))).toEqual(names(run(8, 14)));
+    expect(names(applyTranscriptTail([msg(13)], run(8, 12)))).toEqual(names(run(8, 13)));
+    const earlier = run(50, 52).map((m) => ({ ...m, at_ms: 10 }));
+    expect(names(applyTranscriptTail(earlier, run(8, 12)))).toEqual(names(run(8, 12)));
+  });
+
+  it("keeps an unsent message last until the file has it", () => {
+    const unsent: TerminalTranscriptMessage = { id: "optimistic-1", role: "user", text: "next step please", at_ms: 1 };
+    expect(names(applyTranscriptTail([...run(1, 3), unsent], run(1, 4)))).toEqual(["m1", "m2", "m3", "m4", "next step please"]);
+    const sent = { ...msg(5, "user"), text: "next step please" };
+    expect(applyTranscriptTail([...run(1, 3), unsent], [...run(1, 4), sent]).map((m) => m.id)).not.toContain("optimistic-1");
+  });
+
+  it("returns the same list when nothing changed", () => {
+    const list = run(1, 5);
+    expect(applyTranscriptTail(list, run(3, 5), { readTo: "500:0" })).toBe(list);
+  });
+
+  it("fills a hole left by live messages when reading on from the last read", () => {
+    const after = "500:0";
+    const holed = [...run(1, 5), ...run(40, 41)];
+    const read = [msg(5), ...run(6, 41)];
+    expect(names(mergeTranscriptMessages(holed, read, 1200))).toEqual(names(run(1, 41)));
+    expect(lastTranscriptCursor([...run(1, 5), { id: "optimistic-1", role: "user", text: "x" }])).toBe(after);
+  });
+
+  it("adds live messages to the copy only when they carry on from it", () => {
+    const kept = run(1, 5);
+    expect(liveMessagesBase(kept, run(5, 6))).toBe(kept);
+    expect(liveMessagesBase(kept, [msg(40)])).toEqual([]);
+    expect(liveMessagesBase([], [msg(40)])).toEqual([]);
   });
 });
