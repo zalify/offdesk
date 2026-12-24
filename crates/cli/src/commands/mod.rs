@@ -1,4 +1,5 @@
 pub mod artifact;
+pub mod bot_groups;
 pub mod bots;
 pub mod bridges;
 pub mod browser;

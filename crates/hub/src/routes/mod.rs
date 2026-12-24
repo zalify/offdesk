@@ -33,6 +33,7 @@ pub(crate) mod spaces;
 pub(crate) mod sso;
 pub(crate) mod bot_asks;
 mod bot_dossier;
+mod bot_groups;
 pub(crate) mod bot_messages;
 mod bot_routines;
 mod terminal_bots;
@@ -71,6 +72,7 @@ pub fn router() -> Router<AppState> {
         .merge(side_chats::router())
         .merge(bot_shares::router())
         .merge(bot_dossier::router())
+        .merge(bot_groups::router())
         .merge(bot_messages::router())
         .merge(bot_routines::router())
         .merge(focus::router())

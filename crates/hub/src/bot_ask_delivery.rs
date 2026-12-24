@@ -637,8 +637,13 @@ impl MachineManager {
                     }
                 }
                 let sent = if claimed.len() == 1 {
-                    let line = sanitize_prompt_body(&bot_messages::delivery_text(claimed[0]));
-                    self.type_line(&machine_id, &target_terminal_id, line).await
+                    if claimed[0].kind == "group_turn" {
+                        let body = bot_messages::delivery_text(claimed[0]);
+                        self.type_body(&machine_id, &target_terminal_id, body).await
+                    } else {
+                        let line = sanitize_prompt_body(&bot_messages::delivery_text(claimed[0]));
+                        self.type_line(&machine_id, &target_terminal_id, line).await
+                    }
                 } else {
                     let payload = format_coalesced_messages(&claimed);
                     self.type_body(&machine_id, &target_terminal_id, payload).await

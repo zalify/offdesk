@@ -8,6 +8,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   CheckSquare,
@@ -81,6 +82,12 @@ import {
 } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
 import { PrecisionAgentRoster } from "./PrecisionAgentRoster.web";
+import {
+  CreateBotGroupDialog,
+  PrecisionBotGroupChat,
+} from "./PrecisionBotGroupChat.web";
+import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
@@ -285,7 +292,7 @@ export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
  */
 export function shouldShowAgentFeedColumn(params: {
   activeNav: PrecisionPrimaryView;
-  agentViewMode: "office" | "workspace" | "thread";
+  agentViewMode: "office" | "workspace" | "thread" | "group";
   hasWorkspaceRenderer: boolean;
   stageOpen: boolean;
   threadCount: number;
@@ -869,8 +876,12 @@ export function PrecisionDesktopShell({
   const commandGridFocusedSlot = useOdkUiStore((s) => s.commandGridFocusedSlot);
   const setCommandGridState = useOdkUiStore((s) => s.setCommandGridState);
   const [agentViewMode, setAgentViewMode] = useState<
-    "office" | "workspace" | "thread"
+    "office" | "workspace" | "thread" | "group"
   >("thread");
+  const [selectedBotGroupId, setSelectedBotGroupId] = useState<string | null>(
+    null,
+  );
+  const [createBotGroupOpen, setCreateBotGroupOpen] = useState(false);
   const [internalSpaceId, setInternalSpaceId] = useState<string>(
     ORG_OVERVIEW_SCOPE_ID,
   );
@@ -995,6 +1006,23 @@ export function PrecisionDesktopShell({
     () => filterAgentsByUnifiedScope(agents, activeOfficeSpaceId, unifiedSpaces),
     [activeOfficeSpaceId, agents, unifiedSpaces],
   );
+
+  const activeGroupSpaceId = useMemo(() => {
+    if (activeOfficeSpaceId === ORG_OVERVIEW_SCOPE_ID) return null;
+    const found = unifiedSpaces.find((sp) => sp.id === activeOfficeSpaceId);
+    return found?.localSpaceId ?? null;
+  }, [activeOfficeSpaceId, unifiedSpaces]);
+
+  const botGroupsQuery = useQuery(
+    {
+      queryKey: odkQueryKeys.hubBotGroups(activeGroupSpaceId),
+      queryFn: ({ signal }) => listBotGroups(activeGroupSpaceId, signal),
+      enabled: activeNav === "bots",
+      staleTime: 10_000,
+    },
+    odkQueryClient,
+  );
+  const botGroups: readonly BotGroupSummary[] = botGroupsQuery.data ?? [];
 
   const regularThreads = useMemo(
     () =>
@@ -1611,15 +1639,35 @@ export function PrecisionDesktopShell({
         allAgents={agents}
         onMarkAllAgentsRead={onMarkAllAgentsRead}
         hubLoading={hubLoading}
-        selectedAgentId={agentViewMode === "office" ? null : (workspaceAgent?.id ?? null)}
+        selectedAgentId={
+          agentViewMode === "office" || agentViewMode === "group"
+            ? null
+            : (workspaceAgent?.id ?? null)
+        }
         isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}
         onOpenPixelOffice={() => {
+          setSelectedBotGroupId(null);
           setAgentViewMode("office");
           if (controlledNav === undefined) {
             setInternalState((prev) => selectPrecisionNav(prev, "bots"));
           }
           onSelectNav?.("bots");
         }}
+        botGroups={botGroups}
+        selectedBotGroupId={
+          activeNav === "bots" && agentViewMode === "group"
+            ? selectedBotGroupId
+            : null
+        }
+        onSelectBotGroup={(group) => {
+          setSelectedBotGroupId(group.id);
+          setAgentViewMode("group");
+          if (controlledNav === undefined) {
+            setInternalState((prev) => selectPrecisionNav(prev, "bots"));
+          }
+          onSelectNav?.("bots");
+        }}
+        onNewBotGroup={() => setCreateBotGroupOpen(true)}
         agentByTerminalId={agentByTerminalId}
         threadLiveActivityById={threadLiveActivityById}
         threadForks={threadForks}
@@ -2034,6 +2082,17 @@ export function PrecisionDesktopShell({
           );
         })()}
         {activeNav === "bots" &&
+        agentViewMode === "group" &&
+        selectedBotGroupId ? (
+          <PrecisionBotGroupChat
+            groupId={selectedBotGroupId}
+            agents={agents}
+            onGroupDeleted={() => {
+              setSelectedBotGroupId(null);
+              setAgentViewMode("office");
+            }}
+          />
+        ) : activeNav === "bots" &&
         agentViewMode === "office" &&
         scopedAgents.length > 0 &&
         renderAgentWorkspace ? (
@@ -2654,6 +2713,21 @@ export function PrecisionDesktopShell({
         onNewChat={() => onNewChat?.()}
         onNewTask={onNewTask}
         onSelectNav={handleSelectNav}
+      />
+
+      <CreateBotGroupDialog
+        open={createBotGroupOpen}
+        onOpenChange={setCreateBotGroupOpen}
+        agents={scopedAgents.length > 0 ? scopedAgents : agents}
+        spaceId={activeGroupSpaceId}
+        onCreated={(created) => {
+          setSelectedBotGroupId(created.id);
+          setAgentViewMode("group");
+          if (controlledNav === undefined) {
+            setInternalState((prev) => selectPrecisionNav(prev, "bots"));
+          }
+          onSelectNav?.("bots");
+        }}
       />
     </div>
   );

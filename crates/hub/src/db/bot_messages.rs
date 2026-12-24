@@ -91,6 +91,7 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     // `task_ref`, `task_title`, `opening`: a mention's task, and the first message of a new
     // conversation on it. `root_request_id`: cross-bot collaboration chain identifier.
+    // `group_id`: shared Bot group room that queued a `group_turn`.
     for column in [
         "chat",
         "from_chat",
@@ -98,15 +99,17 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         "task_title",
         "opening",
         "root_request_id",
+        "group_id",
     ] {
         if !super::column_exists(conn, "bot_messages", column)? {
             conn.execute(&format!("ALTER TABLE bot_messages ADD COLUMN {column} TEXT"), [])?;
         }
     }
-    conn.execute(
+    conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_bot_messages_root_request
-            ON bot_messages(root_request_id) WHERE root_request_id IS NOT NULL",
-        [],
+            ON bot_messages(root_request_id) WHERE root_request_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_bot_messages_group
+            ON bot_messages(group_id, delivery_status) WHERE group_id IS NOT NULL;",
     )?;
     Ok(())
 }
@@ -898,6 +901,43 @@ pub fn queue_typed_notice_id(
     text: &str,
 ) -> rusqlite::Result<Option<String>> {
     queue_line_with_kind(conn, user_id, to_bot_id, kind, text)
+}
+
+/// Queue a group room turn (`kind = "group_turn"`) for a member Bot. Linked to `group_id`
+/// so the human Stop circuit-breaker can cancel any pending/held deliveries for that room.
+pub fn queue_group_turn(
+    conn: &Connection,
+    user_id: &str,
+    to_bot_id: &str,
+    group_id: &str,
+    text: &str,
+) -> rusqlite::Result<Option<String>> {
+    let Some(target) = get_bot(conn, user_id, to_bot_id)?.filter(|b| b.archived_at.is_none()) else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO bot_messages
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, item_id, text, delivery_status,
+             delivery_updated_at, created_at, group_id)
+         VALUES (?1, ?2, ?3, NULL, ?4, 'group_turn', NULL, ?5, 'pending', ?6, ?6, ?7)",
+        params![id, user_id, target.space_id, target.id, text, now, group_id],
+    )?;
+    crate::bot_ask_delivery::wake_delivery();
+    Ok(Some(id))
+}
+
+/// Cancel all pending/held deliveries belonging to a Bot group room (Human Stop circuit-breaker).
+pub fn cancel_for_group(conn: &Connection, group_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        &format!(
+            "UPDATE bot_messages SET delivery_status = 'canceled', delivery_updated_at = ?2
+             WHERE group_id = ?1 AND delivery_status IN ({})",
+            retryable_list()
+        ),
+        params![group_id, now_ms()],
+    )
 }
 
 fn queue_line_with_kind(
