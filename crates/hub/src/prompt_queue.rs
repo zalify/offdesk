@@ -105,24 +105,51 @@ impl MachineManager {
     }
 
     /// Resolve a user's terminal for prompt-queue operations, including non-archived
-    /// Bots that are currently hibernated, hibernating, waking, or wake_failed.
+    /// Bots and hibernated resumable non-Bot / side-chat terminals that are currently
+    /// hibernated, hibernating, waking, or wake_failed.
     pub(crate) async fn find_user_prompt_target(
         &self,
         user_id: &str,
         terminal_id: &str,
     ) -> Option<PromptTarget> {
-        if let Ok(conn) = self.db.get() {
+        let sleeping_target = if let Ok(conn) = self.db.get() {
             if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(&conn, terminal_id) {
                 if bot.user_id == user_id {
                     let sleep_state = self.terminal_sleep_state(&conn, terminal_id);
                     if sleep_state != BotSleepState::Active {
-                        return Some(PromptTarget::SleepingBot {
-                            machine_id: bot.machine_id,
-                            sleep_state,
-                        });
+                        Some((bot.machine_id, sleep_state))
+                    } else {
+                        None
                     }
+                } else {
+                    None
+                }
+            } else {
+                // Non-Bot / side-chat hibernated resumable terminal (`terminal_sessions`).
+                let sleep_state = self.terminal_sleep_state(&conn, terminal_id);
+                if sleep_state != BotSleepState::Active {
+                    crate::db::terminal_sessions::find_by_id(&conn, terminal_id)
+                        .ok()
+                        .flatten()
+                        .filter(|row| row.destroyed_at.is_none())
+                        .and_then(|row| {
+                            let owned = crate::db::machines::find_machines_by_user(&conn, user_id)
+                                .ok()
+                                .is_some_and(|ms| ms.iter().any(|m| m.id == row.machine_id));
+                            owned.then_some((row.machine_id, sleep_state))
+                        })
+                } else {
+                    None
                 }
             }
+        } else {
+            None
+        };
+        if let Some((machine_id, sleep_state)) = sleeping_target {
+            return Some(PromptTarget::SleepingBot {
+                machine_id,
+                sleep_state,
+            });
         }
         self.find_user_terminal(user_id, terminal_id)
             .await

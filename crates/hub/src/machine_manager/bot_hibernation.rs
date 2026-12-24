@@ -3090,6 +3090,17 @@ impl MachineManager {
                 self.try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
                     .await;
             }
+        } else if was_sub_hibernating {
+            let owner_user_id = self.db.get().ok().and_then(|db| {
+                crate::db::machines::find_machine_by_id(&db, machine_id)
+                    .ok()
+                    .flatten()
+                    .map(|m| m.user_id)
+            });
+            if let Some(user_id) = owner_user_id {
+                self.try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
+                    .await;
+            }
         }
 
         self.resolve_hibernate_waiter(&request_id, Err(reason));
@@ -3390,6 +3401,40 @@ impl MachineManager {
                     }
                 }
                 (None, Some(bot), created_run)
+            } else if was_sub_waking || was_session_hibernated {
+                let latest_open = agent_runs::latest_for_terminal(&db, &terminal_id)
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.ended_at.is_none());
+                let snap: Option<BotResumeSnapshot> = session_row
+                    .as_ref()
+                    .and_then(|s| s.resume_json.as_deref())
+                    .and_then(|raw| serde_json::from_str(raw).ok());
+                let effective_agent = snap
+                    .as_ref()
+                    .and_then(|s| s.agent)
+                    .or_else(|| latest_open.as_ref().map(|r| r.agent));
+                let mut created_run = None;
+                if latest_open.is_none() {
+                    if let Some(agent) = effective_agent {
+                        let cwd = snap
+                            .as_ref()
+                            .map(|s| s.cwd.clone())
+                            .or_else(|| session_row.as_ref().map(|s| s.cwd.clone()))
+                            .unwrap_or_default();
+                        if let Ok(run) = agent_runs::insert(
+                            &db,
+                            machine_id,
+                            &terminal_id,
+                            agent,
+                            &cwd,
+                            AgentRunStatus::Idle,
+                        ) {
+                            created_run = agent_runs::to_info(&db, &run).ok();
+                        }
+                    }
+                }
+                (None, None, created_run)
             } else {
                 return;
             }
@@ -3400,7 +3445,15 @@ impl MachineManager {
                 .as_ref()
                 .or(sub_bot.as_ref())
                 .map(|b| b.user_id.clone())
-                .or_else(|| pending_switch.as_ref().map(|s| s.user_id.clone()));
+                .or_else(|| pending_switch.as_ref().map(|s| s.user_id.clone()))
+                .or_else(|| {
+                    self.db.get().ok().and_then(|db| {
+                        crate::db::machines::find_machine_by_id(&db, machine_id)
+                            .ok()
+                            .flatten()
+                            .map(|m| m.user_id)
+                    })
+                });
             self.send_event(user_id, BrowserEvent::AgentRunUpdated { run });
         }
 
@@ -3451,6 +3504,18 @@ impl MachineManager {
                 delivered = self.deliver_bot_asks_for_terminal(&terminal_id).await > 0;
             }
             if !delivered {
+                let _ = self
+                    .try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
+                    .await;
+            }
+        } else {
+            let owner_user_id = self.db.get().ok().and_then(|db| {
+                crate::db::machines::find_machine_by_id(&db, machine_id)
+                    .ok()
+                    .flatten()
+                    .map(|m| m.user_id)
+            });
+            if let Some(user_id) = owner_user_id {
                 let _ = self
                     .try_dispatch_next_queued_prompt(&user_id, machine_id, &terminal_id)
                     .await;
@@ -6348,9 +6413,15 @@ mod tests {
             assert!(row.resume_json.is_some());
         }
 
-        // Sending a new message triggers single-flight wake for this hibernated non-Bot terminal!
-        let wake_state = manager.ensure_terminal_awake("t-side-chat").await.unwrap();
-        assert_eq!(wake_state, BotSleepState::Waking);
+        // Sending a new message via the real prompt send path wakes this hibernated
+        // non-Bot / side-chat terminal, queues the prompt, and flushes it on TerminalPromptReady.
+        manager.request_control("u1", "m1", "dev1");
+        let snapshot = manager
+            .steer_terminal_prompt("u1", "t-side-chat", "继续帮我核对问卷", Some("dev1"))
+            .await
+            .expect("sending to hibernated side-chat must wake instead of returning 404");
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].body, "继续帮我核对问卷");
         match rx.try_recv().expect("WakeTerminal") {
             HubToMachine::WakeTerminal {
                 terminal_id,
@@ -6372,6 +6443,24 @@ mod tests {
                 );
             }
             other => panic!("expected WakeTerminal, got {other:?}"),
+        }
+
+        // Simulate the node waking the terminal and reaching prompt-ready.
+        manager
+            .on_terminal_woke("m1", "t-side-chat".to_string())
+            .await;
+        manager
+            .on_terminal_prompt_ready("m1", "t-side-chat".to_string())
+            .await;
+        match rx.try_recv().expect("SendAgentKeys after side-chat wake") {
+            HubToMachine::SendAgentKeys { terminal_id, keys } => {
+                assert_eq!(terminal_id, "t-side-chat");
+                assert!(keys.iter().any(|k| matches!(
+                    k,
+                    offdesk_protocol::AgentKey::Text(t) if t.contains("继续帮我核对问卷")
+                )));
+            }
+            other => panic!("expected SendAgentKeys, got {other:?}"),
         }
     }
 
