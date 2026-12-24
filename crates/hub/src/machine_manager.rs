@@ -1672,6 +1672,10 @@ impl MachineManager {
             .unwrap_or(false)
     }
 
+    pub async fn is_machine_connected(&self, machine_id: &str) -> bool {
+        self.machines.lock().await.contains_key(machine_id)
+    }
+
     pub async fn machine_info_for_user(
         &self,
         user_id: &str,
