@@ -77,12 +77,14 @@ import { ChatFileMediaStrip } from "./ChatFileMediaStrip.web";
 import {
   isCompactionSummaryMessage,
   linkifyTaskRefsInMarkdown,
+  parseAgentHref,
   parseDraftHref,
   parseFileHrefMachineId,
   parseFileHrefPath,
   parseOpenArtifactHref,
   parseWorkItemHref,
   renderSafeMarkdownHtml,
+  type KnownAgentRef,
   type KnownDraftRef,
 } from "@/lib/precisionChatMarkdown";
 
@@ -462,11 +464,13 @@ function formatClock(ms?: number): string {
 const MarkdownBubble = React.memo(function MarkdownBubble({
   text,
   knownDrafts,
+  knownAgents,
   onClick,
   className,
 }: {
   text: string;
   knownDrafts?: readonly KnownDraftRef[];
+  knownAgents?: readonly KnownAgentRef[];
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   className?: string;
 }) {
@@ -477,8 +481,9 @@ const MarkdownBubble = React.memo(function MarkdownBubble({
       renderSafeMarkdownHtml(text, {
         linkifyFilePaths: true,
         knownDrafts,
+        knownAgents,
       }),
-    [knownDrafts, text],
+    [knownAgents, knownDrafts, text],
   );
   return (
     <HtmlContent
@@ -578,6 +583,7 @@ interface TranscriptMessageRowProps {
   machineId: string;
   activeThreadCwd?: string;
   knownDraftRefs: readonly KnownDraftRef[];
+  knownAgentRefs: readonly KnownAgentRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   compactionOpen: boolean;
   onToggleCompaction: (id: string) => void;
@@ -608,6 +614,7 @@ function areTranscriptMessageRowPropsEqual(
     prev.machineId !== next.machineId ||
     prev.activeThreadCwd !== next.activeThreadCwd ||
     prev.knownDraftRefs !== next.knownDraftRefs ||
+    prev.knownAgentRefs !== next.knownAgentRefs ||
     prev.onProseClick !== next.onProseClick ||
     prev.compactionOpen !== next.compactionOpen ||
     prev.onToggleCompaction !== next.onToggleCompaction ||
@@ -643,6 +650,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   machineId,
   activeThreadCwd,
   knownDraftRefs,
+  knownAgentRefs,
   onProseClick,
   compactionOpen,
   onToggleCompaction,
@@ -777,6 +785,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
               <MarkdownBubble
                 text={parsedAskDelivery.answer}
                 knownDrafts={knownDraftRefs}
+                knownAgents={knownAgentRefs}
                 onClick={onProseClick}
                 className="!w-auto !leading-[1.55]"
               />
@@ -787,6 +796,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             <MarkdownBubble
               text={cleanText}
               knownDrafts={knownDraftRefs}
+              knownAgents={knownAgentRefs}
               onClick={onProseClick}
               className="!w-auto !leading-[1.55]"
             />
@@ -868,6 +878,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
+        knownAgents={knownAgentRefs}
         onClick={onProseClick}
       />
       {timeStr ? (
@@ -885,6 +896,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 interface FallbackMessageRowProps {
   msg: HubChatMessage;
   knownDraftRefs: readonly KnownDraftRef[];
+  knownAgentRefs: readonly KnownAgentRef[];
   onProseClick: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
 
@@ -894,6 +906,7 @@ function areFallbackMessageRowPropsEqual(
 ): boolean {
   if (
     prev.knownDraftRefs !== next.knownDraftRefs ||
+    prev.knownAgentRefs !== next.knownAgentRefs ||
     prev.onProseClick !== next.onProseClick
   ) {
     return false;
@@ -910,6 +923,7 @@ function areFallbackMessageRowPropsEqual(
 const FallbackMessageRow = React.memo(function FallbackMessageRow({
   msg,
   knownDraftRefs,
+  knownAgentRefs,
   onProseClick,
 }: FallbackMessageRowProps) {
   if (msg.role === "user") {
@@ -933,6 +947,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
           <MarkdownBubble
             text={cleanBody}
             knownDrafts={knownDraftRefs}
+            knownAgents={knownAgentRefs}
             onClick={onProseClick}
             className="!w-auto !leading-[1.55]"
           />
@@ -948,6 +963,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
+        knownAgents={knownAgentRefs}
         onClick={onProseClick}
       />
       <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
@@ -1064,6 +1080,8 @@ export interface PrecisionChatPaneProps {
     agent: PrecisionAgentMember,
     body: string,
   ) => Promise<void> | void;
+  /** Called when the user clicks an inline `@agent` mention in a message to jump to that Agent. */
+  onOpenAgent?: (agent: PrecisionAgentMember) => void;
 }
 
 /** From this pane width the artifact preview sits beside the chat; below it (phones) it covers it. */
@@ -1124,6 +1142,7 @@ export function PrecisionChatPane({
   currentSpaceId = null,
   spaceNameById,
   onDispatchToAgent,
+  onOpenAgent,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -1248,6 +1267,19 @@ export function PrecisionChatPane({
         .map((d) => ({ id: d.id, title: d.title })),
     [hubDrafts],
   );
+  const knownAgentRefs = useMemo<readonly KnownAgentRef[]>(
+    () =>
+      agents.map((a) => ({
+        id: a.id,
+        name: a.name,
+        handle: a.handle ?? null,
+      })),
+    [agents],
+  );
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
+  const onOpenAgentRef = useRef(onOpenAgent);
+  onOpenAgentRef.current = onOpenAgent;
 
   const openArtifactsQuery = useQuery<OpenArtifactInfo[]>({
     queryKey: ["odk", "open-artifacts"],
@@ -1755,6 +1787,17 @@ export function PrecisionChatPane({
         return;
       }
 
+      const mentionedAgentId = parseAgentHref(href);
+      if (mentionedAgentId) {
+        const foundAgent = agentsRef.current.find(
+          (a) => a.id === mentionedAgentId,
+        );
+        if (foundAgent) {
+          onOpenAgentRef.current?.(foundAgent);
+        }
+        return;
+      }
+
       const oaId = parseOpenArtifactHref(href);
       if (oaId) {
         setActiveDraftStageId(null);
@@ -1875,6 +1918,7 @@ export function PrecisionChatPane({
               machineId={machineId}
               activeThreadCwd={activeThread?.cwd}
               knownDraftRefs={knownDraftRefs}
+              knownAgentRefs={knownAgentRefs}
               onProseClick={handleProseClick}
               compactionOpen={Boolean(expandedToolGroups[msg.id])}
               onToggleCompaction={handleToggleExpandedGroup}
@@ -1903,6 +1947,7 @@ export function PrecisionChatPane({
             key={msg.id}
             msg={msg}
             knownDraftRefs={knownDraftRefs}
+            knownAgentRefs={knownAgentRefs}
             onProseClick={handleProseClick}
           />
         ))
@@ -2007,6 +2052,7 @@ export function PrecisionChatPane({
       hasRecallHandler,
       isLoadingTranscript,
       isZh,
+      knownAgentRefs,
       knownDraftRefs,
       machineId,
       questionErrorByMsgId,
