@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { resolveStatusIndicator } from "./EmbedChatShell.web";
+import {
+  EMBED_ASSISTANT_MESSAGE_CLASS,
+  resolveStatusIndicator,
+} from "./EmbedChatShell.web";
 
 describe("EmbedChatShell resolveStatusIndicator", () => {
   it("maps idle disconnected (no error, not authExpired) to green Ready", () => {
@@ -33,5 +36,18 @@ describe("EmbedChatShell resolveStatusIndicator", () => {
       tone: "err",
       label: "异常",
     });
+  });
+});
+
+describe("EmbedChatShell frameless assistant layout", () => {
+  it("renders assistant replies without outer card border, surface fill, or horizontal card padding", () => {
+    const tokens = EMBED_ASSISTANT_MESSAGE_CLASS.split(/\s+/);
+    expect(tokens).not.toContain("border");
+    expect(tokens.some((t) => t.startsWith("border-"))).toBe(false);
+    expect(tokens.some((t) => t.startsWith("bg-"))).toBe(false);
+    expect(tokens.some((t) => t.startsWith("shadow"))).toBe(false);
+    expect(tokens.some((t) => t.startsWith("rounded"))).toBe(false);
+    expect(tokens.some((t) => t.startsWith("px-"))).toBe(false);
+    expect(tokens).toContain("min-w-0");
   });
 });
