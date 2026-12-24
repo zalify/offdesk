@@ -31,6 +31,9 @@ struct RewindRequest {
     text: String,
     #[serde(default)]
     device_id: Option<String>,
+    /// When `true`, also revert workspace file changes made at/after this message.
+    #[serde(default)]
+    revert_files: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,6 +71,7 @@ async fn rewind_terminal_agent(
             &req.message_id,
             &req.text,
             req.device_id.as_deref(),
+            req.revert_files,
         )
         .await
         .map_err(rewind_error_response)?;
@@ -239,6 +243,7 @@ mod tests {
                     terminal_id,
                     message_id,
                     text,
+                    ..
                 } = command
                 {
                     manager
@@ -502,5 +507,70 @@ mod tests {
         let snapshot = bot.parsed_resume().unwrap();
         assert!(snapshot.argv.is_empty());
         assert_eq!(snapshot.agent, Some(RunAgent::Codex));
+    }
+
+    #[tokio::test]
+    async fn revert_files_flag_is_forwarded_to_node_and_defaults_to_false() {
+        let (state, token) = test_state();
+        let mut rx = connect(&state, vec![AGENT_REWIND_CAPABILITY.into()]).await;
+        let state_bg = state.clone();
+        let node = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while seen.len() < 2 {
+                let cmd = rx.recv().await.expect("expected RewindAgent");
+                if let HubToMachine::RewindAgent {
+                    request_id,
+                    terminal_id,
+                    revert_files,
+                    ..
+                } = cmd
+                {
+                    seen.push(revert_files);
+                    state_bg
+                        .manager
+                        .handle_machine_message(
+                            "machine-a",
+                            MachineToHub::AgentRewound {
+                                request_id,
+                                terminal_id,
+                                agent: RunAgent::Antigravity,
+                                session_id: "conv-123".into(),
+                                resume_argv: Vec::new(),
+                            },
+                        )
+                        .await;
+                }
+            }
+            seen
+        });
+
+        let (s1, _) = post_rewind(
+            &state,
+            &token,
+            "term-1",
+            json!({ "message_id": "10:0", "text": "hello", "device_id": "device-1" }),
+            None,
+        )
+        .await;
+        assert_eq!(s1, StatusCode::OK);
+
+        let (s2, b2) = post_rewind(
+            &state,
+            &token,
+            "term-1",
+            json!({
+                "message_id": "20:0",
+                "text": "edit file",
+                "device_id": "device-1",
+                "revert_files": true
+            }),
+            None,
+        )
+        .await;
+        assert_eq!(s2, StatusCode::OK, "{b2}");
+        let parsed: serde_json::Value = serde_json::from_str(&b2).unwrap();
+        assert_eq!(parsed["agent"], "antigravity");
+
+        assert_eq!(node.await.unwrap(), vec![false, true]);
     }
 }

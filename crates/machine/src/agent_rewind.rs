@@ -15,7 +15,10 @@ use serde_json::Value;
 use crate::agent_transcript::Format;
 
 pub const NOT_FOUND: &str = "找不到这条消息，它可能已经不在当前对话里了";
-pub const UNSUPPORTED: &str = "只有 Claude Code 和 Codex 的对话可以撤回";
+pub const UNSUPPORTED: &str = "当前对话暂不支持撤回";
+pub const CODEX_REVERT_FILES_UNSUPPORTED: &str =
+    "Codex 暂不支持同时撤销文件改动，请取消勾选后仅回退对话";
+pub const AGY_HIBERNATED_UNSUPPORTED: &str = "请先唤醒这个 Antigravity 对话后再撤回";
 
 /// One complete line of a session file: where it starts and its bytes (no newline).
 struct Line<'a> {
@@ -334,6 +337,277 @@ pub fn resume_argv_for(
     Ok(out)
 }
 
+/// Resolved target inside an Antigravity `transcript.jsonl` for native rewind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyRewindTarget {
+    /// Byte offset of the target `USER_INPUT` line in `transcript.jsonl`.
+    pub cut_offset: u64,
+    /// `step_index` of the target `USER_INPUT` line (if present).
+    pub cut_step_index: Option<u64>,
+    /// How many `Up` arrow presses from `> (current)` reach this user turn.
+    pub steps_up: usize,
+    /// Total active user turns before rewind.
+    pub total_user_turns: usize,
+    /// Extracted user prompt text of the target turn.
+    pub prompt_text: String,
+}
+
+/// Extract the conversation UUID from an Antigravity transcript path
+/// (`.../antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`).
+pub fn agy_conversation_id_from_path(path: &Path) -> Option<String> {
+    let logs = path.parent()?;
+    let sys_gen = logs.parent()?;
+    let conv_dir = sys_gen.parent()?;
+    let id = conv_dir.file_name()?.to_str()?;
+    uuid::Uuid::parse_str(id).ok()?;
+    Some(id.to_string())
+}
+
+/// Locate the user turn to rewind to inside an Antigravity `transcript.jsonl`,
+/// respecting both previously recorded rewind cutoffs and `step_index` branch collapses.
+pub fn find_agy_rewind_target(
+    content: &[u8],
+    cutoffs: &[crate::agent_transcript::AgyRewindCutoff],
+    message_id: &str,
+    text: &str,
+) -> Result<AgyRewindTarget, String> {
+    struct ActiveTurn {
+        offset: u64,
+        step_index: Option<u64>,
+        text: String,
+    }
+
+    let mut active_turns: Vec<ActiveTurn> = Vec::new();
+    let mut last_step: Option<u64> = None;
+
+    for line in lines(content) {
+        let at = line.at as u64;
+        if crate::agent_transcript::offset_in_cutoffs(at, cutoffs) {
+            continue;
+        }
+        let Some(value) = parse(&line) else {
+            continue;
+        };
+        let step = value.get("step_index").and_then(Value::as_u64);
+        if let Some(s) = step {
+            if last_step.is_some_and(|prev| s <= prev) {
+                while active_turns
+                    .last()
+                    .and_then(|t| t.step_index)
+                    .is_some_and(|ts| ts >= s)
+                {
+                    active_turns.pop();
+                }
+            }
+            last_step = Some(s);
+        }
+        if let Some(prompt) = crate::agent_transcript::antigravity_user_text(&value) {
+            active_turns.push(ActiveTurn {
+                offset: at,
+                step_index: step,
+                text: prompt,
+            });
+        }
+    }
+
+    if active_turns.is_empty() {
+        return Err(NOT_FOUND.to_string());
+    }
+
+    let by_id = message_offset(message_id).and_then(|offset| {
+        let idx = active_turns.iter().position(|t| t.offset == offset as u64)?;
+        same_text(&active_turns[idx].text, text).then_some(idx)
+    });
+    let target_idx = match by_id {
+        Some(idx) => idx,
+        None if !text.trim().is_empty() => active_turns
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, t)| same_text(&t.text, text))
+            .map(|(idx, _)| idx)
+            .ok_or_else(|| NOT_FOUND.to_string())?,
+        None => return Err(NOT_FOUND.to_string()),
+    };
+
+    let total = active_turns.len();
+    let chosen = &active_turns[target_idx];
+    Ok(AgyRewindTarget {
+        cut_offset: chosen.offset,
+        cut_step_index: chosen.step_index,
+        steps_up: total.saturating_sub(target_idx),
+        total_user_turns: total,
+        prompt_text: chosen.text.clone(),
+    })
+}
+
+/// Whether `screen` currently displays Antigravity CLI's rewind picker overlay.
+pub fn agy_picker_is_open(screen: &str) -> bool {
+    screen.contains("Rewind Conversation")
+        && (screen.contains("Navigate") || screen.contains("(current)"))
+}
+
+/// Extract the currently highlighted item text (`> ...`) inside Antigravity CLI's
+/// `Rewind Conversation` picker panel (below the `Rewind Conversation` header).
+pub fn extract_agy_selected_picker_line(screen: &str) -> Option<String> {
+    let after_header = screen.rsplit_once("Rewind Conversation")?.1;
+    for raw in after_header.lines() {
+        let trimmed = raw.trim_start();
+        if let Some(rest) = trimmed
+            .strip_prefix("> ")
+            .or_else(|| trimmed.strip_prefix("❯ "))
+            .or_else(|| trimmed.strip_prefix("› "))
+        {
+            let text = rest.trim();
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Check whether a highlighted line from Antigravity's rewind picker represents
+/// `target_text`. Antigravity collapses whitespace and may truncate long prompts with `…`.
+pub fn agy_picker_matches_target(selected: &str, target_text: &str) -> bool {
+    let sel_clean = selected
+        .trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim();
+    if sel_clean.is_empty() || sel_clean == "(current)" {
+        return false;
+    }
+    let norm_sel = normalize(sel_clean);
+    let norm_target = normalize(target_text);
+    if norm_sel.is_empty() || norm_target.is_empty() {
+        return false;
+    }
+    if norm_sel == norm_target {
+        return true;
+    }
+    // Picker truncates long prompts to a single line: accept prefix match if at least
+    // 12 chars (or the full target if shorter).
+    if norm_target.starts_with(&norm_sel) {
+        return norm_sel.chars().count() >= 12.min(norm_target.chars().count());
+    }
+    false
+}
+
+/// Revert workspace files tracked in Claude Code's `file-history-snapshot` entries
+/// at or after `cut`, restoring backups from `<claude_home>/file-history/<old_id>/`
+/// or deleting newly created files whose pre-turn `backupFileName` was `null`.
+pub fn revert_claude_files_since_cut(
+    content: &[u8],
+    cut: usize,
+    old_session_id: &str,
+    claude_home: &Path,
+    fallback_cwd: Option<&Path>,
+) -> Result<usize, String> {
+    let mut earliest_backups: std::collections::BTreeMap<PathBuf, Option<String>> =
+        std::collections::BTreeMap::new();
+
+    for line in lines(content) {
+        if line.at < cut {
+            continue;
+        }
+        let Some(value) = parse(&line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("file-history-snapshot") {
+            continue;
+        }
+        let Some(backups) = value
+            .get("snapshot")
+            .and_then(|s| s.get("trackedFileBackups"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (file_key, meta) in backups {
+            let resolved = resolve_claude_backup_target_path(file_key, meta, fallback_cwd);
+            let Some(target_path) = resolved else {
+                continue;
+            };
+            let backup_name = meta
+                .get("backupFileName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            // Keep the EARLIEST snapshot at/after `cut` for each file (its state right
+            // before the first edit in the rewound region).
+            earliest_backups.entry(target_path).or_insert(backup_name);
+        }
+    }
+
+    let backup_dir = claude_home.join("file-history").join(old_session_id);
+    let mut reverted = 0usize;
+    for (target_path, backup_name) in earliest_backups {
+        match backup_name {
+            Some(fname) => {
+                // Guard against path traversal in backupFileName
+                if fname.contains('/') || fname.contains('\\') || fname.contains("..") {
+                    continue;
+                }
+                let src = backup_dir.join(&fname);
+                if !src.is_file() {
+                    continue;
+                }
+                if let Some(parent) = target_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::copy(&src, &target_path).map_err(|e| {
+                    format!(
+                        "无法恢复文件 {}：{e}",
+                        target_path.to_string_lossy()
+                    )
+                })?;
+                reverted += 1;
+            }
+            None => {
+                // File did not exist prior to the rewound turn.
+                if target_path.is_file() {
+                    std::fs::remove_file(&target_path).map_err(|e| {
+                        format!(
+                            "无法撤销新建文件 {}：{e}",
+                            target_path.to_string_lossy()
+                        )
+                    })?;
+                    reverted += 1;
+                }
+            }
+        }
+    }
+    Ok(reverted)
+}
+
+fn resolve_claude_backup_target_path(
+    file_key: &str,
+    meta: &Value,
+    fallback_cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let key_path = Path::new(file_key);
+    if key_path.is_absolute() {
+        return Some(key_path.to_path_buf());
+    }
+    if let Some(cwd) = fallback_cwd {
+        let joined = cwd.join(key_path);
+        if joined.exists() || key_path.components().count() > 1 {
+            return Some(joined);
+        }
+    }
+    if let Some(parent) = meta
+        .get("realParentDir")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(fname) = key_path.file_name() {
+            return Some(Path::new(parent).join(fname));
+        }
+    }
+    fallback_cwd.map(|cwd| cwd.join(key_path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +886,140 @@ mod tests {
             ["codex", "resume", "new", "--yolo"]
         );
         assert!(resume_argv_for(AgentKind::Antigravity, &codex, "new", true).is_err());
+    }
+
+    #[test]
+    fn find_agy_rewind_target_handles_step_collapse_and_prior_cutoffs() {
+        let lines_vec = vec![
+            r#"{"step_index":0,"source":"USER","type":"USER_INPUT","content":"<USER_REQUEST>\nALPHA\n</USER_REQUEST>"}"#.to_string(),
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","response":"A1"}"#.to_string(),
+            r#"{"step_index":2,"source":"USER","type":"USER_INPUT","content":"<USER_REQUEST>\nBETA_OLD\n</USER_REQUEST>"}"#.to_string(),
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","response":"B_OLD"}"#.to_string(),
+            // Manual /rewind back to step 2 followed by new turn BETA_NEW:
+            r#"{"step_index":2,"source":"USER","type":"USER_INPUT","content":"<USER_REQUEST>\nBETA_NEW\n</USER_REQUEST>"}"#.to_string(),
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","response":"B_NEW"}"#.to_string(),
+            r#"{"step_index":4,"source":"USER","type":"USER_INPUT","content":"<USER_REQUEST>\nGAMMA\n</USER_REQUEST>"}"#.to_string(),
+        ];
+        let content = join(&lines_vec);
+        let beta_new_offset = offset_of(&content, 4);
+        let gamma_offset = offset_of(&content, 6);
+
+        // Active turns after step collapse are: [ALPHA, BETA_NEW, GAMMA] (total=3).
+        let target_gamma =
+            find_agy_rewind_target(&content, &[], &format!("{gamma_offset}:0"), "GAMMA").unwrap();
+        assert_eq!(target_gamma.total_user_turns, 3);
+        assert_eq!(target_gamma.steps_up, 1);
+        assert_eq!(target_gamma.cut_offset, gamma_offset as u64);
+        assert_eq!(target_gamma.cut_step_index, Some(4));
+
+        let target_beta =
+            find_agy_rewind_target(&content, &[], &format!("{beta_new_offset}:0"), "BETA_NEW")
+                .unwrap();
+        assert_eq!(target_beta.steps_up, 2);
+
+        // BETA_OLD was abandoned by step collapse and must not be matched.
+        assert_eq!(
+            find_agy_rewind_target(&content, &[], "0:0", "BETA_OLD"),
+            Err(NOT_FOUND.to_string())
+        );
+
+        // With an active cutoff hiding GAMMA, only [ALPHA, BETA_NEW] remain -> BETA_NEW is steps_up=1.
+        let cutoffs = [crate::agent_transcript::AgyRewindCutoff {
+            cut_offset: gamma_offset as u64,
+            cut_step_index: Some(4),
+            file_len_at_rewind: content.len() as u64,
+        }];
+        let target_after =
+            find_agy_rewind_target(&content, &cutoffs, &format!("{beta_new_offset}:0"), "BETA_NEW")
+                .unwrap();
+        assert_eq!(target_after.total_user_turns, 2);
+        assert_eq!(target_after.steps_up, 1);
+    }
+
+    #[test]
+    fn agy_picker_screen_parser_matches_exact_and_truncated_lines() {
+        let screen = "\
+Rewind Conversation (chat only)
+Workspace and artifact files are left untouched.
+
+  Reply with ONLY: ALPHA
+(just now)
+
+> Create a file hello.txt with content hi and reply ONLY: BETA
+(just now) · 1 file changed +1 -0
+
+  (current)
+
+Keyboard: ↑/↓ Navigate  enter Select  esc Cancel";
+
+        assert!(agy_picker_is_open(screen));
+        let selected = extract_agy_selected_picker_line(screen).unwrap();
+        assert_eq!(
+            selected,
+            "Create a file hello.txt with content hi and reply ONLY: BETA"
+        );
+        assert!(agy_picker_matches_target(
+            &selected,
+            "Create a file hello.txt with content hi and reply ONLY: BETA"
+        ));
+        assert!(agy_picker_matches_target(
+            "Create a file hello.txt with…",
+            "Create a file hello.txt with content hi and reply ONLY: BETA"
+        ));
+        assert!(!agy_picker_matches_target("(current)", "ALPHA"));
+        assert!(!agy_picker_matches_target(&selected, "Reply with ONLY: ALPHA"));
+    }
+
+    #[test]
+    fn agy_conversation_id_parses_from_brain_transcript_path() {
+        let path = PathBuf::from(format!(
+            "/home/u/.gemini/antigravity-cli/brain/{OLD}/.system_generated/logs/transcript.jsonl"
+        ));
+        assert_eq!(agy_conversation_id_from_path(&path).as_deref(), Some(OLD));
+    }
+
+    #[test]
+    fn revert_claude_files_restores_backups_and_removes_created_files() {
+        let dir = scratch();
+        let claude_home = dir.join(".claude");
+        let workdir = dir.join("work");
+        let backup_dir = claude_home.join("file-history").join(OLD);
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+
+        let existing = workdir.join("notes.txt");
+        let created = workdir.join("new.txt");
+        std::fs::write(&existing, "after-edit-v2").unwrap();
+        std::fs::write(&created, "brand-new-file").unwrap();
+        std::fs::write(backup_dir.join("abc123@v1"), "original-v1").unwrap();
+        std::fs::write(backup_dir.join("abc123@v2"), "intermediate-v2").unwrap();
+
+        let lines_vec = vec![
+            format!(r#"{{"type":"user","uuid":"u1","sessionId":"{OLD}","message":{{"role":"user","content":"turn 1"}}}}"#),
+            format!(
+                r#"{{"type":"file-history-snapshot","messageId":"u2","snapshot":{{"trackedFileBackups":{{"notes.txt":{{"backupFileName":"abc123@v1","version":1,"realParentDir":"{}"}},"new.txt":{{"backupFileName":null,"version":1,"realParentDir":"{}"}}}}}}}}"#,
+                workdir.display(),
+                workdir.display()
+            ),
+            format!(r#"{{"type":"user","uuid":"u2","sessionId":"{OLD}","message":{{"role":"user","content":"edit notes"}}}}"#),
+            format!(
+                r#"{{"type":"file-history-snapshot","messageId":"u3","snapshot":{{"trackedFileBackups":{{"notes.txt":{{"backupFileName":"abc123@v2","version":2,"realParentDir":"{}"}}}}}}}}"#,
+                workdir.display()
+            ),
+        ];
+        let content = join(&lines_vec);
+        let cut = find_cut(Format::Claude, &content, &format!("{}:0", offset_of(&content, 2)), "edit notes").unwrap();
+        let reverted = revert_claude_files_since_cut(
+            &content,
+            cut,
+            OLD,
+            &claude_home,
+            Some(&workdir),
+        )
+        .unwrap();
+        assert_eq!(reverted, 2);
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "original-v1");
+        assert!(!created.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
