@@ -39,6 +39,7 @@ import {
   DialogTitle,
   IconButton,
   Input,
+  PaneLoading,
   Select,
   SelectItem,
   SelectPopup,
@@ -834,13 +835,7 @@ export function PrecisionPixelOffice({
         <>
           {renderSpaceStrip()}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
-                  <Loader2 size={18} className="animate-spin" />
-                </div>
-              }
-            >
+            <Suspense fallback={<PaneLoading />}>
               <PrecisionTeamOpsDashboard
                 spaceId={opsSpaceId}
                 spaceName={opsSpaceName}

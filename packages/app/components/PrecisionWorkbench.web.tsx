@@ -64,6 +64,7 @@ import {
   Button,
   MachineModelUsagePanel,
   NavRow,
+  PaneLoading,
   SectionCard,
   Select,
   SelectItem,
@@ -161,11 +162,7 @@ const PrecisionRemoteFilePreview = React.lazy(() =>
   })),
 );
 
-const LAZY_PANE_FALLBACK = (
-  <div className="flex h-full min-h-[160px] w-full flex-1 items-center justify-center bg-surface">
-    <Spinner size="md" />
-  </div>
-);
+const LAZY_PANE_FALLBACK = <PaneLoading className="bg-surface" />;
 
 function withLazyPane(node: ReactNode): ReactNode {
   return <Suspense fallback={LAZY_PANE_FALLBACK}>{node}</Suspense>;

@@ -21,6 +21,7 @@ import {
   Button,
   NavRow,
   NoticeBanner,
+  PaneLoading,
   Select,
   SelectItem,
   SelectPopup,
@@ -262,13 +263,7 @@ export function PrecisionSettingsView({
     }
     if (key === "mcp-servers") {
       return (
-        <Suspense
-          fallback={
-            <div className="flex flex-1 items-center justify-center p-8 text-xs text-foreground-muted">
-              {isZh ? "加载 MCP 服务…" : "Loading MCP servers…"}
-            </div>
-          }
-        >
+        <Suspense fallback={<PaneLoading />}>
           <PrecisionMcpServersView isZh={isZh} machines={machines ?? []} />
         </Suspense>
       );

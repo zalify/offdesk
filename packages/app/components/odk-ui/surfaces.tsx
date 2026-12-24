@@ -45,7 +45,7 @@ import {
   CollapsiblePanel,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Spinner } from "@/components/ui/spinner";
+import { Spinner as CossSpinner } from "@/components/ui/spinner";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -308,6 +308,37 @@ export function SectionCard({
   );
 }
 
+/**
+ * The size comes from `className` ("size-4"). There is no `size` prop: the icon would
+ * write it to the SVG's width and height, where a name like "md" is invalid and the
+ * spinner grows to fill its parent.
+ */
+export function Spinner(
+  props: Omit<React.ComponentProps<typeof CossSpinner>, "size">,
+): React.ReactElement {
+  return <CossSpinner {...props} />;
+}
+
+/**
+ * What a pane shows while its code loads (the `Suspense` fallback of a `React.lazy`
+ * pane). The spinner appears after a second, so a pane that loads sooner doesn't flash one.
+ */
+export function PaneLoading({ className }: { className?: string }): React.ReactElement {
+  return (
+    <div
+      data-testid="pane-loading"
+      className={cn(
+        "flex h-full min-h-40 w-full flex-1 items-center justify-center text-foreground-muted",
+        className,
+      )}
+    >
+      <span className="flex animate-[offdeskFadeIn_150ms_ease-out_1s_both]">
+        <Spinner className="size-5" />
+      </span>
+    </div>
+  );
+}
+
 export {
   badgeVariants,
   Card,
@@ -337,7 +368,6 @@ export {
   Collapsible,
   CollapsiblePanel,
   CollapsibleTrigger,
-  Spinner,
   Skeleton,
   Kbd,
   KbdGroup,

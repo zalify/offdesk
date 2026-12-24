@@ -64,7 +64,7 @@ Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings
 5. **Duration-Matched Feedback**:
    - `<100ms`: no spinner.
    - `100ms–1s`: disabled control only.
-   - `1–3s`: spinner or label swap.
+   - `1–3s`: spinner or label swap. A `React.lazy` pane uses `PaneLoading` (`odk-ui`) as its `Suspense` fallback: its spinner waits 1s. Size a `Spinner` with `className` (`size-4`).
    - `3s+`: live stage label + elapsed timer + Stop control; if no backend ack within `12s`, surface a direct Retry/Wake recovery action instead of an infinite spinner.
 
 ## Screen UX Review Checklist

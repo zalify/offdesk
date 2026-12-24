@@ -15,7 +15,6 @@ import {
   Image as ImageIcon,
   Layers,
   Maximize2,
-  Loader2,
   Minimize2,
   Paperclip,
   Send,
@@ -124,6 +123,7 @@ import {
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  PaneLoading,
   Radio,
   RadioGroup,
   StatusDot,
@@ -2516,13 +2516,7 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          <React.Suspense
-            fallback={
-              <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
-                <Loader2 size={18} className="animate-spin" />
-              </div>
-            }
-          >
+          <React.Suspense fallback={<PaneLoading />}>
             <OpenArtifactStage
               artifactId={activeOpenArtifactId}
               isZh={isZh}
@@ -2564,13 +2558,7 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          <React.Suspense
-            fallback={
-              <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
-                <Loader2 size={18} className="animate-spin" />
-              </div>
-            }
-          >
+          <React.Suspense fallback={<PaneLoading />}>
             <DraftArtifactStage
               draft={activeDraftStage}
               isZh={isZh}
@@ -2647,13 +2635,7 @@ export function PrecisionChatPane({
             </div>
           </div>
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-            <React.Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center p-8 text-foreground-muted">
-                  <Loader2 size={18} className="animate-spin" />
-                </div>
-              }
-            >
+            <React.Suspense fallback={<PaneLoading />}>
               <DatabaseView
                 key={activeDatabaseStageId}
                 dbId={activeDatabaseStageId}
