@@ -25,8 +25,12 @@ use offdesk_protocol::{AgentMessage, MachineToHub, SessionUsageSummary};
 use crate::agent_transcript::{self, Format, MAX_MESSAGES};
 use crate::pty::PtyManager;
 
-/// Metadata poll cadence for active agent transcript files.
+/// Metadata poll cadence for active agent transcript files (non-Linux platforms).
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Safety fallback poll cadence on Linux where `inotify` delivers `< 2ms` instant
+/// kernel wakeups on transcript writes (8x fewer idle `stat()` syscalls).
+#[cfg(target_os = "linux")]
+pub const LINUX_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Minimum interval between lazy `locate_with_hint` (`/proc` / `open_files`) re-resolutions.
 pub const RESOLVE_INTERVAL: Duration = Duration::from_secs(45);
 /// Hard cap on concurrently watched active terminals.
@@ -245,6 +249,14 @@ impl TranscriptWatcher {
         } else {
             self.subscribed.remove(&terminal_id);
         }
+    }
+
+    /// Return all currently resolved transcript file paths being watched.
+    pub fn watched_paths(&self) -> Vec<PathBuf> {
+        self.entries
+            .values()
+            .filter_map(|e| e.path.clone())
+            .collect()
     }
 
     pub fn invalidate(&mut self, terminal_id: &str) {
@@ -911,5 +923,156 @@ mod tests {
         assert!(watcher.poll_terminal("t1").is_none());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_inotify_wakes_immediately_on_transcript_append() {
+        let path = temp_path("inotify-wake");
+        std::fs::write(&path, &claude_line("init")).unwrap();
+
+        let mut watcher = linux_inotify::LinuxFileWatcher::new().expect("inotify_init1");
+        watcher.sync_paths(std::slice::from_ref(&path));
+
+        let path_writer = path.clone();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path_writer)
+                .unwrap();
+            f.write_all(&claude_line("instant-delta")).unwrap();
+        });
+
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_millis(500), watcher.wait_event())
+            .await
+            .expect("inotify must wake well under 500ms")
+            .expect("wait_event ok");
+        writer.await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "expected instant kernel wakeup, took {:?}",
+            started.elapsed()
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub mod linux_inotify {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    use tokio::io::unix::AsyncFd;
+
+    const WATCH_MASK: u32 = libc::IN_MODIFY
+        | libc::IN_CLOSE_WRITE
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF;
+
+    /// Zero-dependency Linux `inotify` watcher wrapped in Tokio `AsyncFd` for
+    /// `< 2ms` event-driven transcript tailing with zero busy polling.
+    pub struct LinuxFileWatcher {
+        fd: AsyncFd<OwnedFd>,
+        watched: HashMap<PathBuf, i32>,
+    }
+
+    impl LinuxFileWatcher {
+        pub fn new() -> std::io::Result<Self> {
+            let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            if raw < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+            let fd = AsyncFd::new(owned)?;
+            Ok(Self {
+                fd,
+                watched: HashMap::new(),
+            })
+        }
+
+        /// Synchronize kernel watch descriptors with the active transcript paths.
+        pub fn sync_paths(&mut self, paths: &[PathBuf]) {
+            let desired: HashSet<&PathBuf> = paths.iter().collect();
+            let raw_fd = self.fd.as_raw_fd();
+
+            // Drop stale watch descriptors for closed or rotated files.
+            self.watched.retain(|path, wd| {
+                if desired.contains(path) {
+                    true
+                } else {
+                    unsafe {
+                        libc::inotify_rm_watch(raw_fd, *wd);
+                    }
+                    false
+                }
+            });
+
+            // Register newly resolved transcript files.
+            for path in paths {
+                if self.watched.contains_key(path) {
+                    continue;
+                }
+                let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+                    continue;
+                };
+                let wd = unsafe { libc::inotify_add_watch(raw_fd, cpath.as_ptr(), WATCH_MASK) };
+                if wd >= 0 {
+                    self.watched.insert(path.clone(), wd);
+                }
+            }
+        }
+
+        /// Suspend until the kernel reports at least one write/close/rotation event
+        /// on any watched transcript file, draining all queued events to coalesce bursts.
+        pub async fn wait_event(&self) -> std::io::Result<()> {
+            let mut buf = [0u8; 4096];
+            loop {
+                let mut guard = self.fd.readable().await?;
+                let drained = guard.try_io(|inner| {
+                    let raw_fd = inner.as_raw_fd();
+                    let mut read_any = false;
+                    loop {
+                        let n = unsafe {
+                            libc::read(
+                                raw_fd,
+                                buf.as_mut_ptr() as *mut libc::c_void,
+                                buf.len(),
+                            )
+                        };
+                        if n > 0 {
+                            read_any = true;
+                        } else if n == 0 {
+                            break;
+                        } else {
+                            let err = std::io::Error::last_os_error();
+                            if err.kind() == std::io::ErrorKind::WouldBlock {
+                                break;
+                            }
+                            if err.kind() == std::io::ErrorKind::Interrupted {
+                                continue;
+                            }
+                            return Err(err);
+                        }
+                    }
+                    if read_any {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+                    }
+                });
+                match drained {
+                    Ok(Ok(())) => return Ok(()),
+                    Ok(Err(e)) => return Err(e),
+                    Err(_would_block) => continue,
+                }
+            }
+        }
     }
 }

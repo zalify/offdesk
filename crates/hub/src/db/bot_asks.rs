@@ -517,7 +517,11 @@ pub fn answer_ask(
     let ask = load_open(conn, user_id, id)?;
     let (option_id, text) = resolve_answer(&ask, input)?;
     let device = device.map(clean_plain).filter(|d| !d.is_empty());
-    close_ask(conn, user_id, &ask, "answered", option_id.as_deref(), Some(&text), device.as_deref())
+    let res = close_ask(conn, user_id, &ask, "answered", option_id.as_deref(), Some(&text), device.as_deref());
+    if res.is_ok() {
+        crate::bot_ask_delivery::wake_delivery();
+    }
+    res
 }
 
 /// The owner skips an open ask: closed unanswered, the Bot is told to decide itself.
