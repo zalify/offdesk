@@ -1431,11 +1431,13 @@ async fn handle_hub_message(
                 .send(crate::transcript_watcher::WatcherCommand::Subscribe { terminal_id, after });
         }
         // 撤回: restart the agent on a copy of its session cut before the message
+        // (or drive native rewind for Antigravity).
         HubToMachine::RewindAgent {
             request_id,
             terminal_id,
             message_id,
             text,
+            revert_files,
         } => {
             let pty = pty.clone();
             let send_tx = send_tx.clone();
@@ -1445,7 +1447,7 @@ async fn handle_hub_message(
                 let pty_rewind = pty.clone();
                 let tid = terminal_id.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    pty_rewind.rewind_agent(&tid, &message_id, &text)
+                    pty_rewind.rewind_agent(&tid, &message_id, &text, revert_files)
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("rewind task failed: {e}")));

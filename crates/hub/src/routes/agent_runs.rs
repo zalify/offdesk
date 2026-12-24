@@ -536,6 +536,7 @@ pub(crate) async fn session_conversation_as(
             agent,
             session_id,
             query.after,
+            None,
             query.limit.unwrap_or(100),
         )
         .await
@@ -1536,6 +1537,7 @@ mod tests {
                     found: true,
                     usage: None,
                     reset: false,
+                    has_earlier: None,
                 },
             )
             .await;
@@ -1664,6 +1666,7 @@ mod tests {
         let Some(HubToMachine::AgentTranscript {
             request_id,
             terminal_id,
+            before: _,
             limit,
             after,
         }) = commands.recv().await
@@ -1690,6 +1693,7 @@ mod tests {
                     found: true,
                     usage: None,
                     reset: false,
+                    has_earlier: None,
                 },
             )
             .await;

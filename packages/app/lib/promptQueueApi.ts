@@ -153,19 +153,23 @@ export interface TerminalRewindResult {
 }
 
 /**
- * Recall (撤回) one of the person's messages: the agent restarts in the same terminal on
- * a copy of its session cut just before that message. Needs the machine's control lease.
+ * Recall (撤回) one of the person's messages: rolls the agent back to just before that
+ * message (copy+resume for Claude/Codex, native rewind for Antigravity). When
+ * `revertFiles` is true, also reverts workspace file changes made at/after that message
+ * (supported on Antigravity and Claude Code). Needs the machine's control lease.
  */
 export const rewindTerminalMessage = (
   terminalId: string,
   messageId: string,
   text: string,
   deviceId?: string,
+  revertFiles?: boolean,
 ) =>
   queueRequest<TerminalRewindResult>("POST", buildTerminalRewindPath(terminalId), {
     message_id: messageId,
     text,
     ...(deviceId ? { device_id: deviceId } : {}),
+    ...(revertFiles ? { revert_files: true } : {}),
   });
 
 /** Pure helper to move an item up or down by one slot and return the new id order. */

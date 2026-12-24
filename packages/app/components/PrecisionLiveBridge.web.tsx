@@ -90,7 +90,19 @@ import { createTaskWithNotice } from "@/lib/taskCreateNotice";
 import { showNotice, type NoticeAction } from "@/lib/workspaceToast";
 import { isTaskImageFile, taskUploadErrorMessage } from "@/lib/taskAttachments";
 import { CheckCircle2, Globe } from "lucide-react";
-import { Button, IconButton, NoticeBanner, StatusDot } from "@/components/odk-ui";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  IconButton,
+  NoticeBanner,
+  StatusDot,
+} from "@/components/odk-ui";
 import {
   browserNeedsPerson,
   findNewHandoffs,
@@ -730,6 +742,8 @@ export function PrecisionLiveBridge({
     questionErrorByMsgId,
     queuedByThread,
     canRewindByThread,
+    earlierMessagesStatus,
+    loadEarlierMessages,
     recallingMessageIdByThread,
     recallMessage,
     resolveThreadAgentActivity,
@@ -2220,43 +2234,91 @@ export function PrecisionLiveBridge({
     ],
   );
 
-  // 撤回: restart the agent on its session cut before the message and put the
-  // message's text back in the composer (ahead of anything already typed there).
-  const handleRecallMessage = useCallback(
-    async (
-      thread: LocalAgentTaskRecord | null,
-      message: TerminalTranscriptMessage,
-    ) => {
-      if (!thread) return;
-      const result = await recallMessage(thread, message);
-      if (!result) return;
-      if (!result.ok) {
-        showNotice(result.error, { tone: "error" });
-        return;
-      }
-      const draft = (composerDraftsByThread[thread.id] ?? "").trim();
-      setComposerValueForThread(
-        thread.id,
-        draft ? `${message.text}\n\n${draft}` : message.text,
-      );
-      showNotice(isZh ? "已撤回" : "Recalled");
-    },
-    [composerDraftsByThread, isZh, recallMessage, setComposerValueForThread],
-  );
+  // Pending rewind confirmation dialog state (chat-only by default, optional file revert)
+  const [pendingRewind, setPendingRewind] = useState<{
+    thread: LocalAgentTaskRecord;
+    message: TerminalTranscriptMessage;
+    agent: "claude" | "codex" | "antigravity";
+  } | null>(null);
+  const [pendingRewindRevertFiles, setPendingRewindRevertFiles] = useState(false);
 
-  // Only Claude Code and Codex sessions can be cut, on nodes that say they can
-  const canRecallIn = useCallback(
-    (thread: LocalAgentTaskRecord | null): boolean => {
-      if (!thread || !canRewindByThread[thread.id]) return false;
+  const resolveThreadRewindAgent = useCallback(
+    (
+      thread: LocalAgentTaskRecord | null,
+    ): "claude" | "codex" | "antigravity" | null => {
+      if (!thread) return null;
       const agent = resolveConversationAgent({
         agentKind:
           hubSnapshot?.agent_runs?.find((r) => r.terminal_id === thread.id)
             ?.agent || thread.agentKind,
         title: thread.title,
       });
-      return agent === "claude" || agent === "codex";
+      if (agent === "claude" || agent === "codex" || agent === "antigravity") {
+        return agent;
+      }
+      return null;
     },
-    [canRewindByThread, hubSnapshot?.agent_runs],
+    [hubSnapshot?.agent_runs],
+  );
+
+  // Open confirmation dialog before rewinding (defaults to conversation-only;
+  // Antigravity and Claude Code also allow opting in to workspace file revert).
+  const handleRecallMessage = useCallback(
+    (
+      thread: LocalAgentTaskRecord | null,
+      message: TerminalTranscriptMessage,
+    ) => {
+      if (!thread) return;
+      const agent = resolveThreadRewindAgent(thread);
+      if (!agent) return;
+      setPendingRewindRevertFiles(false);
+      setPendingRewind({ thread, message, agent });
+    },
+    [resolveThreadRewindAgent],
+  );
+
+  const handleConfirmRewind = useCallback(async () => {
+    if (!pendingRewind) return;
+    const { thread, message, agent } = pendingRewind;
+    const revertFiles =
+      pendingRewindRevertFiles && (agent === "antigravity" || agent === "claude");
+    setPendingRewind(null);
+    const result = await recallMessage(thread, message, { revertFiles });
+    if (!result) return;
+    if (!result.ok) {
+      showNotice(result.error, { tone: "error" });
+      return;
+    }
+    const draft = (composerDraftsByThread[thread.id] ?? "").trim();
+    setComposerValueForThread(
+      thread.id,
+      draft ? `${message.text}\n\n${draft}` : message.text,
+    );
+    showNotice(
+      revertFiles
+        ? isZh
+          ? "已撤回对话并撤销文件改动"
+          : "Rewound conversation & files"
+        : isZh
+          ? "已撤回"
+          : "Rewound",
+    );
+  }, [
+    composerDraftsByThread,
+    isZh,
+    pendingRewind,
+    pendingRewindRevertFiles,
+    recallMessage,
+    setComposerValueForThread,
+  ]);
+
+  // Claude Code, Codex, and Antigravity sessions support rewind on capable nodes.
+  const canRecallIn = useCallback(
+    (thread: LocalAgentTaskRecord | null): boolean => {
+      if (!thread || !canRewindByThread[thread.id]) return false;
+      return resolveThreadRewindAgent(thread) !== null;
+    },
+    [canRewindByThread, resolveThreadRewindAgent],
   );
 
   // Send model/effort switches and slash commands directly without clearing
@@ -3435,6 +3497,12 @@ export function PrecisionLiveBridge({
                 transcriptMessages={transcriptMessages}
                 fallbackMessages={threadMessages}
                 isLoadingTranscript={isLoadingTranscript}
+                earlierMessages={
+                  activeThread ? earlierMessagesStatus(activeThread.id) : "none"
+                }
+                onLoadEarlierMessages={
+                  activeThread ? () => loadEarlierMessages(activeThread) : undefined
+                }
                 agentActivity={(() => {
                   const base = resolveThreadAgentActivity(activeThread);
                   const live = activeThread
@@ -4125,6 +4193,99 @@ export function PrecisionLiveBridge({
           />
         </React.Suspense>
       ) : null}
+
+      <Dialog
+        open={Boolean(pendingRewind)}
+        onOpenChange={(open) => {
+          if (!open) setPendingRewind(null);
+        }}
+        maxWidth="sm"
+        aria-label={isZh ? "确认撤回对话" : "Confirm rewind"}
+        data-testid="precision-rewind-confirm-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "撤回到这条消息？" : "Rewind to this message?"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? "将回退模型上下文，清除这条消息及之后的所有回复，并把原文放回输入框方便修改重发。"
+              : "Rolls the agent context back before this message, removes later turns, and places the text back in the composer."}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody className="flex flex-col gap-3">
+          {pendingRewind?.message.text ? (
+            <div className="max-h-24 overflow-hidden rounded-lg border border-border-outline bg-background-secondary/70 px-3 py-2 text-xs leading-relaxed text-foreground-secondary">
+              <div className="line-clamp-3 whitespace-pre-wrap break-words">
+                {pendingRewind.message.text}
+              </div>
+            </div>
+          ) : null}
+          {(() => {
+            const supportsFiles =
+              pendingRewind?.agent === "antigravity" ||
+              pendingRewind?.agent === "claude";
+            return (
+              <label
+                className={
+                  supportsFiles
+                    ? "flex cursor-pointer items-start gap-2.5 rounded-lg border border-border-outline bg-surface px-3 py-2.5"
+                    : "flex cursor-not-allowed items-start gap-2.5 rounded-lg border border-border-outline/70 bg-background-secondary/40 px-3 py-2.5 opacity-70"
+                }
+              >
+                <Checkbox
+                  checked={supportsFiles && pendingRewindRevertFiles}
+                  disabled={!supportsFiles}
+                  onCheckedChange={(checked) =>
+                    setPendingRewindRevertFiles(Boolean(checked))
+                  }
+                  data-testid="precision-rewind-revert-files"
+                  className="mt-0.5"
+                />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">
+                    {isZh ? "同时撤销文件改动" : "Also revert file changes"}
+                  </span>
+                  <span className="text-[11px] leading-snug text-foreground-muted">
+                    {supportsFiles
+                      ? isZh
+                        ? "撤销这条消息之后对工作区文件的修改或新建（默认仅回退对话，不改文件）"
+                        : "Reverts workspace file edits created after this message (off by default: chat only)."
+                      : isZh
+                        ? "Codex 暂仅支持回退对话，不会改动工作区文件。"
+                        : "Codex currently supports conversation-only rewind."}
+                  </span>
+                </div>
+              </label>
+            );
+          })()}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setPendingRewind(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant={pendingRewindRevertFiles ? "destructive" : "primary"}
+            size="sm"
+            data-testid="precision-rewind-confirm"
+            onClick={() => void handleConfirmRewind()}
+          >
+            {pendingRewindRevertFiles
+              ? isZh
+                ? "撤回对话和文件"
+                : "Rewind chat & files"
+              : isZh
+                ? "确认撤回对话"
+                : "Rewind chat"}
+          </Button>
+        </DialogFooter>
+      </Dialog>
 
       <PreferredNameFirstRunDialog
         isZh={isZh}

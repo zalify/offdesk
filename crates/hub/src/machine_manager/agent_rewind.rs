@@ -48,6 +48,7 @@ impl MachineManager {
         message_id: &str,
         text: &str,
         device_id: Option<&str>,
+        revert_files: bool,
     ) -> Result<RewindOutcome, RewindError> {
         let message_id = message_id.trim();
         if message_id.is_empty() {
@@ -92,6 +93,7 @@ impl MachineManager {
             terminal_id: terminal_id.to_string(),
             message_id: message_id.to_string(),
             text: text.to_string(),
+            revert_files,
         };
         if self.send_to_machine(&machine_id, message).await.is_err() {
             self.remove_pending(&request_id).await;
