@@ -22,6 +22,16 @@ export interface FeedbackDialogState {
   seq: number;
 }
 
+/** A file just exported on iOS, shown in the app before it's shared. */
+export interface ExportedFileState {
+  filename: string;
+  mime: string;
+  blobUrl: string;
+  share: () => Promise<void>;
+  /** What the file is missing, if anything. */
+  note?: string;
+}
+
 const ACTIVE_THREAD_STORAGE_KEY = "odk.precision.activeThreadId";
 const PINNED_THREADS_STORAGE_KEY = "odk.precision.pinnedThreadIds";
 export const PINNED_THREADS_SETTING = "pinned.threads";
@@ -242,6 +252,7 @@ export interface OdkUiState {
   adoptDialog: AdoptAgentDialogState | null;
   /** 问题反馈 (OFF-176): open, and what it was opened from (see lib/feedbackOpen.ts). */
   feedback: FeedbackDialogState | null;
+  exportedFile: ExportedFileState | null;
 
   // ── Unified Dispatcher Actions ────────────────────────────────────────
   setActiveNav: (nav: OdkPrimaryNav) => void;
@@ -347,6 +358,7 @@ function createInitialDataState() {
     handoffTargetThread: null as LocalAgentTaskRecord | null,
     adoptDialog: null as AdoptAgentDialogState | null,
     feedback: null as FeedbackDialogState | null,
+    exportedFile: null as ExportedFileState | null,
   };
 }
 

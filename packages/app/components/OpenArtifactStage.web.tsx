@@ -44,6 +44,7 @@ import {
 } from "@/lib/openArtifactsBroker";
 import { cn } from "@/lib/cn";
 import { exportSlideDeck, type DeckExportFormat } from "@/lib/slideDeckExport";
+import { showExported } from "@/lib/exportedFile";
 import { showNotice } from "@/lib/workspaceToast";
 import {
   Badge,
@@ -202,10 +203,12 @@ export function OpenArtifactStage({
           : null,
         webFonts ? (isZh ? "网络字体已换成系统字体" : "web fonts were replaced with system fonts") : null,
       ].filter(Boolean);
-      const done = isZh
-        ? `已导出 ${format.toUpperCase()}（${saved.location}）`
-        : `Exported ${format.toUpperCase()} (${saved.location})`;
-      showNotice(notes.length > 0 ? `${done}${isZh ? "；" : "; "}${notes.join(isZh ? "，" : ", ")}` : done);
+      showExported(
+        saved,
+        `${isZh ? "已导出" : "Exported"} ${format.toUpperCase()}`,
+        isZh,
+        notes.length > 0 ? notes.join(isZh ? "，" : ", ") : undefined,
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       showNotice(isZh ? `导出失败：${message}` : `Export failed: ${message}`, { tone: "error" });

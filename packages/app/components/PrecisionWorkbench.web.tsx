@@ -83,6 +83,7 @@ import { findPersonalTaskList } from "@/lib/personalTaskList";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { PrecisionAgentEditDialog } from "./PrecisionAgentDialogs.web";
+import { ExportedFileDialog } from "./ExportedFileDialog.web";
 import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
 
 // Code-split heavy mobile shell, secondary workspaces, and modals so initial Chat boot
@@ -1707,6 +1708,7 @@ export function PrecisionWorkbench({
         />
         {dossierEditDialog}
         {feedbackDialog}
+        <ExportedFileDialog isZh={isZh} />
       </Suspense>
     );
   }
@@ -1780,6 +1782,7 @@ export function PrecisionWorkbench({
       />
       {dossierEditDialog}
       {feedbackDialog}
+      <ExportedFileDialog isZh={isZh} />
     </>
   );
 }

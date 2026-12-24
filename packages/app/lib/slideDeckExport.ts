@@ -281,6 +281,7 @@ export async function exportSlideDeck(
   }
   const bytes = format === "pdf" ? picturesToPdf(pictures) : picturesToPptx(title, pictures);
   const saved = await saveDownloadedFile({
+    exported: true,
     filename: `${sanitizeFilename(title || "slides").replace(/\.(?:pdf|pptx)$/i, "")}.${format}`,
     mime: format === "pdf" ? "application/pdf" : PPTX_MIME,
     dataBase64: bytesToBase64(bytes),

@@ -104,4 +104,15 @@ describe("saveDownloadedFile", () => {
     expect(typeof saved.open).toBe("function");
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("hands an exported file on iOS to the app, and shares it only when asked", async () => {
+    const share = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { userAgent: "iPhone", share });
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:i", revokeObjectURL: vi.fn() });
+    const saved = await saveDownloadedFile({ ...input, exported: true });
+    expect(saved.toShow).toEqual({ filename: "a.txt" });
+    expect(share).not.toHaveBeenCalled();
+    await saved.open!();
+    expect(share).toHaveBeenCalledTimes(1);
+  });
 });

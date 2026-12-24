@@ -1,7 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { chromium, expect, test, webkit, type Locator, type Page } from "@playwright/test";
+import { chromium, devices, expect, test, webkit, type Locator, type Page } from "@playwright/test";
 
 const DIST_DIR = path.resolve(process.cwd(), "packages/app/dist");
 
@@ -2521,6 +2521,29 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await context.close();
   });
 
+  const mockDeck = async (page: Page) => {
+    const now = new Date().toISOString();
+    const deck = { id: "oa_deck", artifact_type: "slides", title: "增长方案", created_at: now, updated_at: now };
+    const files: Record<string, string> = {
+      "project/deck.json": JSON.stringify({ order: ["b", "a"], format: { shared: ["project/deck.css"] } }),
+      "project/deck.css": ".slide{width:1280px;height:720px;background:#0a7d32}body{margin:0}",
+      "project/slides/a.html": '<section style="background:#1d4ed8"><h1>单段</h1><aside>备注</aside></section>',
+      "project/slides/b.html": '<!doctype html><html><head><link rel="stylesheet" href="../deck.css"></head><body><div class="slide">整页</div></body></html>',
+    };
+    await page.route(/\/api\/open-artifacts(\/|\?|$)/, async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [deck] } });
+      if (pathname.endsWith("/files")) {
+        return route.fulfill({ json: { files: Object.keys(files).map((f) => ({ path: f, size: files[f].length, hash: f, updated_at: now })) } });
+      }
+      if (pathname.endsWith("/file")) {
+        return route.fulfill({ body: files[searchParams.get("path") ?? ""], contentType: "text/plain; charset=utf-8" });
+      }
+      if (pathname.endsWith("/frame-token")) return route.fulfill({ json: { token: "t", artifact: deck } });
+      return route.fulfill({ json: {} });
+    });
+  };
+
   // The Hub on a computer has no editors, so the app shows slides itself. The macOS and iPhone
   // apps are WebKit, which draws a page into a picture differently: both engines export.
   for (const [name, engine] of [["Chromium", chromium], ["WebKit", webkit]] as const) {
@@ -2529,26 +2552,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", acceptDownloads: true });
       const page = await context.newPage();
       await setupApiMocks(page);
-      const now = new Date().toISOString();
-      const deck = { id: "oa_deck", artifact_type: "slides", title: "增长方案", created_at: now, updated_at: now };
-      const files: Record<string, string> = {
-        "project/deck.json": JSON.stringify({ order: ["b", "a"], format: { shared: ["project/deck.css"] } }),
-        "project/deck.css": ".slide{width:1280px;height:720px;background:#0a7d32}body{margin:0}",
-        "project/slides/a.html": '<section style="background:#1d4ed8"><h1>单段</h1><aside>备注</aside></section>',
-        "project/slides/b.html": '<!doctype html><html><head><link rel="stylesheet" href="../deck.css"></head><body><div class="slide">整页</div></body></html>',
-      };
-      await page.route(/\/api\/open-artifacts(\/|\?|$)/, async (route) => {
-        const { pathname, searchParams } = new URL(route.request().url());
-        if (pathname.endsWith("/open-artifacts")) return route.fulfill({ json: { artifacts: [deck] } });
-        if (pathname.endsWith("/files")) {
-          return route.fulfill({ json: { files: Object.keys(files).map((f) => ({ path: f, size: files[f].length, hash: f, updated_at: now })) } });
-        }
-        if (pathname.endsWith("/file")) {
-          return route.fulfill({ body: files[searchParams.get("path") ?? ""], contentType: "text/plain; charset=utf-8" });
-        }
-        if (pathname.endsWith("/frame-token")) return route.fulfill({ json: { token: "t", artifact: deck } });
-        return route.fulfill({ json: {} });
-      });
+      await mockDeck(page);
 
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.getByText("产出", { exact: true }).first().click();
@@ -2597,6 +2601,50 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await browser.close();
     });
   }
+
+  test("On an iPhone an exported deck opens in the app, and is shared from there", async () => {
+    const browser = await webkit.launch();
+    const context = await browser.newContext({ ...devices["iPhone 15"], locale: "zh-CN" });
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const shared: string[] = [];
+      Object.assign(window, { shared });
+      Object.defineProperty(navigator, "canShare", { value: () => true });
+      Object.defineProperty(navigator, "share", { value: async (d: ShareData) => void shared.push(d.files![0].name) });
+    });
+    await setupApiMocks(page);
+    await mockDeck(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.getByText("产出", { exact: true }).first().click();
+    await page.getByText("PPT 与画布").first().click();
+    await page.getByText("打开", { exact: true }).first().click();
+    const shared = () => page.evaluate(() => (window as unknown as { shared: string[] }).shared);
+    const dialog = page.getByTestId("exported-file-dialog");
+
+    await page.getByTestId("slide-deck-export").click();
+    await page.getByRole("menuitem", { name: "PDF" }).click();
+    await expect(dialog.getByText("增长方案.pdf")).toBeVisible();
+    await expect(dialog.locator("canvas").first()).toBeVisible();
+    await expect(dialog.getByText("1 / 2")).toBeVisible();
+    // It fills the screen, and nothing was shared on its own
+    await expect.poll(() => dialog.boundingBox()).toEqual({ x: 0, y: 0, ...page.viewportSize()! });
+    expect(await shared()).toEqual([]);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "export-pdf-iphone.png") });
+    const share = page.getByTestId("exported-file-share");
+    await expect(share).toBeInViewport({ ratio: 1 });
+    await share.click();
+    expect(await shared()).toEqual(["增长方案.pdf"]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    await page.getByTestId("slide-deck-export").click();
+    await page.getByRole("menuitem", { name: /^PPTX/ }).click();
+    await expect(dialog.getByText("增长方案.pptx")).toBeVisible();
+    await share.click();
+    expect(await shared()).toEqual(["增长方案.pdf", "增长方案.pptx"]);
+    if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "export-pptx-iphone.png") });
+    await browser.close();
+  });
 
   // The desktop app on macOS and the iPhone app are WebKit, which has no scroll anchoring
   // to hide a height change above the viewport, so both engines run.

@@ -4,6 +4,11 @@ export interface SaveDownloadInput {
   filename: string;
   mime: string;
   dataBase64: string;
+  /**
+   * The app made this file and shows it itself (`showExportedFile`), so iOS doesn't put
+   * its share sheet over the app until the user asks for it.
+   */
+  exported?: boolean;
 }
 
 export interface SavedDownload {
@@ -15,6 +20,8 @@ export interface SavedDownload {
   blobUrl?: string;
   /** Resolved MIME type for preview / external-app handoff. */
   mime?: string;
+  /** An exported file that isn't anywhere the user can find yet: show it, with `open` to share it. */
+  toShow?: { filename: string };
 }
 
 interface NativeSaved {
@@ -98,6 +105,7 @@ async function saveViaIosShare({
   filename,
   mime,
   dataBase64,
+  exported,
 }: SaveDownloadInput): Promise<SavedDownload> {
   const safeName = sanitizeFilename(filename);
   const resolvedMime = inferMimeFromFilename(safeName, mime);
@@ -126,6 +134,16 @@ async function saveViaIosShare({
       window.open(blobUrl, "_blank", "noopener,noreferrer");
     }
   };
+
+  if (exported) {
+    return {
+      location: "已导出，点「分享」可存储到「文件」",
+      open: openInSystemSheet,
+      blobUrl,
+      mime: resolvedMime,
+      toShow: { filename: safeName },
+    };
+  }
 
   // Try opening the native iOS Share Sheet immediately (works when the download
   // finished within iOS's user-gesture window). If the gesture expired during a
