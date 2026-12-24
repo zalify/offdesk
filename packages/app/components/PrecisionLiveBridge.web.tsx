@@ -131,6 +131,7 @@ import {
   registerInAppCloudLinkDispatcher,
   type CloudDeepLinkTarget,
 } from "@/lib/cloudDeepLinks";
+import { focusOrAssignGridSlot } from "@/lib/commandGrid";
 import {
   parsePinnedThreadsSetting,
   PINNED_THREADS_SETTING,
@@ -3593,6 +3594,21 @@ export function PrecisionLiveBridge({
                 onDispatchToAgent={(targetAgent, body) =>
                   handleDispatchMentionToAgent(activeThread, targetAgent, body)
                 }
+                onOpenAgent={(targetAgent) => {
+                  const ui = useOdkUiStore.getState();
+                  ui.setSelectedAgentId(targetAgent.id);
+                  selectAgent(targetAgent);
+                  const nextActiveId = useOdkUiStore.getState().activeThreadId;
+                  if (ui.commandGridMode !== "single" && nextActiveId) {
+                    const nextGrid = focusOrAssignGridSlot({
+                      mode: ui.commandGridMode,
+                      slotIds: ui.commandGridSlotIds,
+                      focusedSlot: ui.commandGridFocusedSlot,
+                      threadId: nextActiveId,
+                    });
+                    ui.setCommandGridState(nextGrid);
+                  }
+                }}
               />
             </div>
             )}
@@ -3650,6 +3666,7 @@ export function PrecisionLiveBridge({
       threadForks,
       threadOrigins,
       records,
+      selectAgent,
       setActiveThreadId,
       transcriptsByThread,
       usageByThread,

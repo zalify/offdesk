@@ -535,6 +535,101 @@ export interface KnownDraftRef {
   title: string;
 }
 
+export interface KnownAgentRef {
+  id: string;
+  name: string;
+  handle?: string | null;
+}
+
+/**
+ * Extract an Agent id from an explicit `odk://agent/<id>` href.
+ */
+export function parseAgentHref(href: string): string | null {
+  const m = /^odk:\/\/agent\/([a-zA-Z0-9_-]{1,128})$/i.exec(href.trim());
+  return m ? m[1] : null;
+}
+
+/**
+ * Post-process rendered Markdown HTML to turn `@handle` / `@name` mentions matching
+ * a known Offdesk Agent (both inside inline `<code>@jiashun</code>` spans and in
+ * plain prose) into clickable `odk://agent/<id>` links so clicking jumps straight
+ * to that Agent. Leaves `<pre>` blocks, existing `<a>` links, and email addresses
+ * untouched.
+ */
+export function linkifyAgentMentionsInHtml(
+  html: string,
+  knownAgents?: readonly KnownAgentRef[],
+): string {
+  if (!html || !html.includes("@") || !knownAgents || knownAgents.length === 0) {
+    return html;
+  }
+
+  const byToken = new Map<string, KnownAgentRef>();
+  const tokens: string[] = [];
+  const register = (raw: string | null | undefined, agent: KnownAgentRef) => {
+    const clean = raw?.trim().replace(/^@+/, "");
+    if (!clean || clean.length < 2 || /\s/.test(clean)) return;
+    const key = clean.toLowerCase();
+    if (!byToken.has(key)) {
+      byToken.set(key, agent);
+      tokens.push(clean);
+    }
+  };
+  for (const agent of knownAgents) {
+    register(agent.handle, agent);
+  }
+  for (const agent of knownAgents) {
+    register(agent.name, agent);
+  }
+  if (tokens.length === 0) return html;
+
+  // Longest tokens first so `@jiashun-ops` matches before `@jiashun`
+  tokens.sort((a, b) => b.length - a.length);
+  const escapedAlternation = tokens
+    .map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const proseMentionRe = new RegExp(
+    `(^|[\\s([（【「《〈，。、；：,:;'"\`])@(${escapedAlternation})(?![A-Za-z0-9_.-])`,
+    "gi",
+  );
+
+  const agentAnchor = (agent: KnownAgentRef, innerHtml: string): string => {
+    const label = agent.name?.trim() || agent.handle?.trim() || agent.id;
+    return `<a href="odk://agent/${escapeHtml(agent.id)}" class="odk-agent-mention" data-agent-id="${escapeHtml(agent.id)}" title="${escapeHtml(label)}">${innerHtml}</a>`;
+  };
+
+  const parts = html.split(
+    /(<a\b[\s\S]*?<\/a>|<pre\b[\s\S]*?<\/pre>|<code\b[\s\S]*?<\/code>|<[^>]+>)/gi,
+  );
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) {
+        const lower = part.toLowerCase();
+        if (lower.startsWith("<code")) {
+          const m = /^(<code\b[^>]*>)([\s\S]*?)(<\/code>)$/i.exec(part);
+          if (!m) return part;
+          const decoded = decodeBasicHtmlEntities(m[2]).trim();
+          if (!decoded.startsWith("@") || decoded.includes("\n")) return part;
+          const agent = byToken.get(decoded.slice(1).toLowerCase());
+          if (!agent) return part;
+          return agentAnchor(agent, part);
+        }
+        return part;
+      }
+
+      if (!part.includes("@")) return part;
+      return part.replace(
+        proseMentionRe,
+        (full, lead: string, matchedToken: string) => {
+          const agent = byToken.get(matchedToken.toLowerCase());
+          if (!agent) return full;
+          return `${lead}${agentAnchor(agent, `@${matchedToken}`)}`;
+        },
+      );
+    })
+    .join("");
+}
+
 const EXPLICIT_ODK_ITEM_URI_RE =
   /(^|[\s([（【「，。：,:])((?:odk:\/\/item\/|odk-item:\/\/)(\d{1,6}))(?![\w-])/gi;
 const EXPLICIT_ODK_OA_URI_RE =
@@ -1015,6 +1110,8 @@ export interface RenderSafeMarkdownOptions {
   simplifyLinks?: boolean;
   /** Known Offdesk docs/drafts so `odk://draft/<id>` and 8-char IDs linkify cleanly. */
   knownDrafts?: readonly KnownDraftRef[];
+  /** Known Offdesk Agents so `@handle` / `@name` mentions linkify to `odk://agent/<id>`. */
+  knownAgents?: readonly KnownAgentRef[];
 }
 
 const SAFE_MARKED_RENDERER = (() => {
@@ -1040,12 +1137,24 @@ function setBoundedCache(cache: Map<string, string>, key: string, value: string,
 function buildRenderOptionsKey(opts?: RenderSafeMarkdownOptions): string {
   const flags = `${opts?.linkifyFilePaths ? 1 : 0}:${opts?.simplifyLinks ? 1 : 0}`;
   const drafts = opts?.knownDrafts;
-  if (!drafts || drafts.length === 0) return flags;
-  // Fast fingerprint of knownDrafts so adding/renaming a draft invalidates cache.
-  let fp = `${flags}:${drafts.length}:`;
-  for (let i = 0; i < drafts.length; i++) {
-    const d = drafts[i];
-    fp += `${d.id}=${d.title}|`;
+  const agents = opts?.knownAgents;
+  if ((!drafts || drafts.length === 0) && (!agents || agents.length === 0)) {
+    return flags;
+  }
+  // Fast fingerprint of knownDrafts & knownAgents so edits invalidate cache cleanly.
+  let fp = `${flags}:${drafts?.length ?? 0}:`;
+  if (drafts) {
+    for (let i = 0; i < drafts.length; i++) {
+      const d = drafts[i];
+      fp += `${d.id}=${d.title}|`;
+    }
+  }
+  if (agents && agents.length > 0) {
+    fp += `#a${agents.length}:`;
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      fp += `${a.id}=${a.handle ?? ""}:${a.name}|`;
+    }
   }
   return fp;
 }
@@ -1139,7 +1248,10 @@ function renderSingleMarkdownChunk(
   const withFiles = opts?.linkifyFilePaths
     ? linkifyFilePathsInHtml(withCodeUrls)
     : withCodeUrls;
-  return opts?.simplifyLinks ? simplifyLinksInHtml(withFiles) : withFiles;
+  const withAgents = opts?.knownAgents?.length
+    ? linkifyAgentMentionsInHtml(withFiles, opts.knownAgents)
+    : withFiles;
+  return opts?.simplifyLinks ? simplifyLinksInHtml(withAgents) : withAgents;
 }
 
 /**
