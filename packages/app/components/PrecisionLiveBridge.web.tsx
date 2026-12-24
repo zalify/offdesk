@@ -408,6 +408,12 @@ export function PrecisionLiveBridge({
   );
   const newTaskOpen = useOdkUiStore((s) => s.newTaskOpen);
   const setNewTaskOpen = useOdkUiStore((s) => s.setNewTaskOpen);
+  // Keep PrecisionNewTaskDialog lazy until first open, then stay mounted so closing
+  // during async creation preserves form state if the request fails and user reopens (OFF-213).
+  const [newTaskMounted, setNewTaskMounted] = useState(false);
+  useEffect(() => {
+    if (newTaskOpen) setNewTaskMounted(true);
+  }, [newTaskOpen]);
   const activeSpaceId = useOdkUiStore((s) => s.activeSpaceId);
   const setActiveSpaceId = useOdkUiStore((s) => s.setActiveSpaceId);
   const [spaceMembersTarget, setSpaceMembersTarget] = useState<{
@@ -3972,10 +3978,10 @@ export function PrecisionLiveBridge({
         </React.Suspense>
       ) : null}
 
-      {newTaskOpen ? (
+      {newTaskMounted ? (
         <React.Suspense fallback={null}>
           <PrecisionNewTaskDialog
-            open
+            open={newTaskOpen}
             onOpenChange={setNewTaskOpen}
             lists={cloudLists}
             defaultListKey={

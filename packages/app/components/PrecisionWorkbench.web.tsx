@@ -79,13 +79,12 @@ import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useTaskListSelection } from "@/lib/useTaskListSelection";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 
-// Code-split heavy shells, secondary workspaces, and modals so initial Chat boot
+import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
+import { PrecisionAgentEditDialog } from "./PrecisionAgentDialogs.web";
+import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
+
+// Code-split heavy mobile shell, secondary workspaces, and modals so initial Chat boot
 // only downloads the active form-factor shell + Chat core.
-const PrecisionDesktopShell = React.lazy(() =>
-  import("./PrecisionDesktopShell.web").then((m) => ({
-    default: m.PrecisionDesktopShell,
-  })),
-);
 const PrecisionMobileShell = React.lazy(() =>
   import("./PrecisionMobileShell.web").then((m) => ({
     default: m.PrecisionMobileShell,
@@ -94,11 +93,6 @@ const PrecisionMobileShell = React.lazy(() =>
 const PrecisionAgentDossierPanel = React.lazy(() =>
   import("./PrecisionAgentDossierPanel.web").then((m) => ({
     default: m.PrecisionAgentDossierPanel,
-  })),
-);
-const PrecisionAgentEditDialog = React.lazy(() =>
-  import("./PrecisionAgentDialogs.web").then((m) => ({
-    default: m.PrecisionAgentEditDialog,
   })),
 );
 const PrecisionAgentWorkspace = React.lazy(() =>
@@ -164,11 +158,6 @@ const PrecisionCloudConnectPanel = React.lazy(() =>
 const PrecisionRemoteFilePreview = React.lazy(() =>
   import("./PrecisionRemoteFilePreview.web").then((m) => ({
     default: m.PrecisionRemoteFilePreview,
-  })),
-);
-const PrecisionFeedbackDialog = React.lazy(() =>
-  import("./PrecisionFeedback.web").then((m) => ({
-    default: m.PrecisionFeedbackDialog,
   })),
 );
 
@@ -1651,32 +1640,27 @@ export function PrecisionWorkbench({
   };
 
   const dossierEditDialog = editingDossierAgent ? (
-    <Suspense fallback={null}>
-      <PrecisionAgentEditDialog
-        open={Boolean(editingDossierAgent)}
-        onOpenChange={(open) => {
-          if (!open) setEditingDossierAgent(null);
-        }}
-        agent={editingDossierAgent}
-        agents={agents}
-        spaces={unifiedSpaces}
-        onSaveProfile={onAgentUpdated}
-        onMoveAgentToSpace={onMoveAgentToSpace}
-        onSwitchRuntime={onSwitchAgentRuntime}
-      />
-    </Suspense>
+    <PrecisionAgentEditDialog
+      open={Boolean(editingDossierAgent)}
+      onOpenChange={(open) => {
+        if (!open) setEditingDossierAgent(null);
+      }}
+      agent={editingDossierAgent}
+      agents={agents}
+      spaces={unifiedSpaces}
+      onSaveProfile={onAgentUpdated}
+      onMoveAgentToSpace={onMoveAgentToSpace}
+      onSwitchRuntime={onSwitchAgentRuntime}
+    />
   ) : null;
 
-  const feedbackOpen = useOdkUiStore((s) => Boolean(s.feedback));
   // 问题反馈 (OFF-176): one dialog, opened from the sidebar, ⌘K or an error notice
-  const feedbackDialog = feedbackOpen ? (
-    <Suspense fallback={null}>
-      <PrecisionFeedbackDialog
-        isZh={isZh}
-        connection={hubConnected ? resolvedRelay.mode : "offline"}
-      />
-    </Suspense>
-  ) : null;
+  const feedbackDialog = (
+    <PrecisionFeedbackDialog
+      isZh={isZh}
+      connection={hubConnected ? resolvedRelay.mode : "offline"}
+    />
+  );
 
   if (formFactor === "phone" || formFactor === "foldable") {
     return (
@@ -1736,7 +1720,7 @@ export function PrecisionWorkbench({
   }
 
   return (
-    <Suspense fallback={LAZY_PANE_FALLBACK}>
+    <>
       <PrecisionDesktopShell
         taskRefStore={taskRefStore}
         threads={threads}
@@ -1804,7 +1788,7 @@ export function PrecisionWorkbench({
       />
       {dossierEditDialog}
       {feedbackDialog}
-    </Suspense>
+    </>
   );
 }
 

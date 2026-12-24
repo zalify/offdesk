@@ -57,11 +57,7 @@ import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import { showNotice } from "@/lib/workspaceToast";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
-const TaskAttachmentPreviewDialog = React.lazy(() =>
-  import("./TaskAttachmentPreviewDialog.web").then((m) => ({
-    default: m.TaskAttachmentPreviewDialog,
-  })),
-);
+import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 const OpenArtifactStage = React.lazy(() =>
   import("./OpenArtifactStage.web").then((m) => ({
     default: m.OpenArtifactStage,
