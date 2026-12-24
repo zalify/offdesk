@@ -55,6 +55,7 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
+import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 import type { AgentWorkspaceTab } from "./PrecisionAgentWorkspace.web";
 import {
   resolveThreadDotVariant,
@@ -1639,6 +1640,12 @@ export function PrecisionPixelOffice({
                         </div>
                       </div>
                     ) : null}
+
+                    <PrecisionBotSkillsSection
+                      botId={selectedAgent.id}
+                      machineId={selectedAgent.machineId}
+                      compact
+                    />
 
                     <div className="flex items-center gap-2 pt-1">
                       <Button

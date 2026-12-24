@@ -21,6 +21,7 @@ pub mod bot_messages;
 pub mod bot_previews;
 pub mod bot_routines;
 pub mod bot_shares;
+pub mod bot_skills;
 pub mod bot_task_chats;
 pub mod bot_text;
 pub mod bot_tidy;
@@ -938,6 +939,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_items::init_schema(conn)?;
     local_task_refs::init_schema(conn)?;
     terminal_bots::init_schema(conn)?;
+    bot_skills::init_schema(conn)?;
     bot_asks::init_schema(conn)?;
     bot_item_progress::init_schema(conn)?;
     bot_item_cloud::init_schema(conn)?;

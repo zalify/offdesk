@@ -61,6 +61,8 @@ export const odkQueryKeys = {
   terminalDossier: (agentId: string, terminalId: string) =>
     ["odk", "hub", "agent-dossier", agentId, "terminal", terminalId] as const,
   botShares: (botId: string) => ["odk", "hub", "bot-shares", botId] as const,
+  botSkills: (botId: string) => ["odk", "hub", "bot-skills", botId] as const,
+  machineSkills: (machineId: string) => ["odk", "hub", "machine-skills", machineId] as const,
   mcpServers: (machineId: string) => ["odk", "hub", "mcp-servers", machineId] as const,
   /** A checked snapshot (`?check=1`): each server's health, for a chat's MCP error card. */
   mcpServersHealth: (machineId: string) => ["odk", "hub", "mcp-health", machineId] as const,
