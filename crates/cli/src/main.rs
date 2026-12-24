@@ -1665,6 +1665,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::bots::BotAction,
     },
+    /// Shared Bot group chat rooms (`ls`, `read`, `reply`, `stop`)
+    Group {
+        #[command(subcommand)]
+        action: commands::bot_groups::GroupAction,
+    },
     /// Your ledger as a Bot: track commitments (`add`, `set`, `done`, `cancel`, `comment`, `list`, `show`)
     Item {
         #[command(subcommand)]
@@ -3023,6 +3028,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             }
         },
         Commands::Bot { action } => commands::bots::run(&hub_client, action).await,
+        Commands::Group { action } => commands::bot_groups::run(&hub_client, action).await,
         Commands::Item { action } => commands::terminal_bots::run_item(&hub_client, action).await,
         Commands::Ask(args) => commands::terminal_bots::ask(&hub_client, args).await,
         Commands::Handoff(args) => commands::delegation::handoff(&hub_client, args).await,

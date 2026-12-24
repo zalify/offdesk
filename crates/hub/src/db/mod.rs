@@ -11,6 +11,7 @@ pub mod agent_sessions;
 pub mod bookmarks;
 pub mod bot_asks;
 pub mod bot_dossier;
+pub mod bot_groups;
 pub mod bot_item_cloud;
 pub mod bot_item_progress;
 pub mod bot_items;
@@ -945,6 +946,7 @@ pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
     bot_item_cloud::init_schema(conn)?;
     bot_dossier::init_schema(conn)?;
     bot_messages::init_schema(conn)?;
+    bot_groups::init_schema(conn)?;
     bot_previews::init_schema(conn)?;
     bot_routines::init_schema(conn)?;
     side_chats::init_schema(conn)?;

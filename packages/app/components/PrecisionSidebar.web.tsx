@@ -67,6 +67,7 @@ import {
   CornerLeftUp,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
+import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import {
   ACCENT_DEFINITIONS,
@@ -239,6 +240,10 @@ export interface PrecisionSidebarProps {
   selectedAgentId?: string | null;
   isPixelOfficeOpen?: boolean;
   onOpenPixelOffice?: () => void;
+  botGroups?: readonly BotGroupSummary[];
+  selectedBotGroupId?: string | null;
+  onSelectBotGroup?: (group: BotGroupSummary) => void;
+  onNewBotGroup?: () => void;
   agentByTerminalId?: ReadonlyMap<string, PrecisionAgentMember>;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
   /** Where derived conversations came from (child → parent): side chats, subtasks, engine switches. */
@@ -352,6 +357,10 @@ export function PrecisionSidebar({
   selectedAgentId,
   isPixelOfficeOpen = false,
   onOpenPixelOffice,
+  botGroups = [],
+  selectedBotGroupId = null,
+  onSelectBotGroup,
+  onNewBotGroup,
   agentByTerminalId,
   threadLiveActivityById,
   threadForks,
@@ -2193,6 +2202,121 @@ export function PrecisionSidebar({
                 <span>{isZh ? "管理智能体" : "Manage Agents"}</span>
               </NavRow>
             ) : null}
+
+            {(() => {
+              const safeBotGroups: readonly BotGroupSummary[] = Array.isArray(
+                botGroups,
+              )
+                ? botGroups
+                : [];
+              if (!onNewBotGroup && safeBotGroups.length === 0) return null;
+              return (
+              <div
+                className="mb-2 flex flex-col gap-0.5 border-b border-border-outline/70 pb-2"
+                data-testid="precision-bot-groups-section"
+              >
+                <div className="flex items-center justify-between gap-1 px-2.5 pb-0.5">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">
+                    <span className="truncate">
+                      {isZh
+                        ? `群聊 (${safeBotGroups.length})`
+                        : `Groups (${safeBotGroups.length})`}
+                    </span>
+                  </span>
+                  {onNewBotGroup ? (
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={onNewBotGroup}
+                      aria-label={isZh ? "新建群聊" : "New Group"}
+                      title={isZh ? "新建群聊" : "New Group"}
+                      data-testid="precision-bot-groups-new"
+                      className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
+                    >
+                      <Plus size={12} strokeWidth={2} />
+                    </IconButton>
+                  ) : null}
+                </div>
+                {safeBotGroups.length === 0 ? (
+                  onNewBotGroup ? (
+                    <NavRow
+                      role="listitem"
+                      density="compact"
+                      className="text-xs text-foreground-muted"
+                      data-testid="precision-bot-groups-create-empty"
+                      onClick={onNewBotGroup}
+                      leading={
+                        <Users
+                          size={13}
+                          strokeWidth={1.85}
+                          className="shrink-0 text-foreground-muted"
+                        />
+                      }
+                    >
+                      <span>{isZh ? "+ 新建群聊" : "+ New Group"}</span>
+                    </NavRow>
+                  ) : null
+                ) : (
+                  safeBotGroups.map((group) => {
+                    const isGroupActive = selectedBotGroupId === group.id;
+                    const members = Array.isArray(group.members) ? group.members : [];
+                    const isStopped =
+                      group.stopped_through_seq > 0 &&
+                      group.stopped_through_seq >= group.latest_seq &&
+                      group.latest_seq > 0;
+                    const lastPreview = group.last_message
+                      ? `${group.last_message.author_name}: ${group.last_message.text}`
+                      : members.map((m) => `@${m.bot_handle}`).join(" · ");
+                    return (
+                      <NavRow
+                        key={group.id}
+                        role="listitem"
+                        active={isGroupActive}
+                        className="h-auto py-1.5 text-[13px]"
+                        data-active={isGroupActive ? "true" : "false"}
+                        data-testid={`precision-bot-group-room-${group.id}`}
+                        onClick={() => onSelectBotGroup?.(group)}
+                        leading={
+                          <span
+                            className={cn(
+                              "inline-flex size-6 shrink-0 items-center justify-center rounded-md border",
+                              isGroupActive
+                                ? "border-brand/30 bg-brand/10 text-brand"
+                                : "border-border-outline bg-surface text-foreground-muted",
+                            )}
+                          >
+                            <Users size={12.5} strokeWidth={1.9} />
+                          </span>
+                        }
+                        trailing={
+                          isStopped ? (
+                            <Badge variant="danger" size="sm">
+                              {isZh ? "停" : "Stop"}
+                            </Badge>
+                          ) : (
+                            <span className="shrink-0 font-mono text-[10.5px] text-foreground-muted">
+                              {members.length}
+                            </span>
+                          )
+                        }
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate font-medium text-foreground">
+                            {group.name}
+                          </span>
+                          {lastPreview ? (
+                            <span className="truncate text-[11px] text-foreground-muted">
+                              {lastPreview}
+                            </span>
+                          ) : null}
+                        </span>
+                      </NavRow>
+                    );
+                  })
+                )}
+              </div>
+              );
+            })()}
 
             <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
               <span className="inline-flex min-w-0 items-center gap-1.5 font-sans text-xs font-medium text-foreground-muted">

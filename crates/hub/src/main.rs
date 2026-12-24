@@ -4,6 +4,7 @@ mod auth;
 mod backup;
 mod bot_ask_delivery;
 mod bot_chats;
+mod bot_group_delivery;
 mod bot_previews;
 mod bot_routing;
 mod bridge;
