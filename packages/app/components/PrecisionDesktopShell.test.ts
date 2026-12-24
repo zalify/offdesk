@@ -17,7 +17,9 @@ import {
 import { resolveStableActiveThread } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
+import { ChatMenuItems, hasChatMenuItems } from "./PrecisionChatMenuItems.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
+import { Menu } from "@/components/odk-ui";
 import { clampContextMenuPosition } from "./PrecisionSidebar.web";
 import { PrecisionMobileShell } from "./PrecisionMobileShell.web";
 import {
@@ -1425,5 +1427,151 @@ describe("resolveScopedActiveThread", () => {
     expect(html).toContain('data-testid="precision-top-space-unread-all"');
     expect(html).toContain('data-testid="precision-top-space-unread-sp-site"');
     expect(html).toContain('data-testid="precision-top-space-unread-sp-trade"');
+  });
+
+  it("highlights unread & waiting pinned tabs, shows Next unread jump button, and renders sidebar Pin icons & Focus labels", () => {
+    const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
+    store.allocate({
+      sessionId: "term-main",
+      title: "Alex · Main",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-pinned-unread",
+      title: "Ops · Alerts",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+    store.allocate({
+      sessionId: "term-pinned-waiting",
+      title: "Deploy · Approval",
+      cwd: "/srv/offdesk",
+      machineId: "mac-1",
+      agentKind: "claude",
+      status: "in-progress",
+    });
+
+    const currentAgent = {
+      ...alexAgent,
+      id: "agent-current",
+      terminalId: "term-main",
+      sessionIds: ["term-main"],
+      name: "Alex",
+      unread: true,
+    };
+    const pinnedUnreadAgent = {
+      ...alexAgent,
+      id: "agent-ops",
+      terminalId: "term-pinned-unread",
+      sessionIds: ["term-pinned-unread"],
+      name: "Ops",
+      unread: true,
+    };
+    const pinnedWaitingAgent = {
+      ...alexAgent,
+      id: "agent-deploy",
+      terminalId: "term-pinned-waiting",
+      sessionIds: ["term-pinned-waiting"],
+      name: "Deploy",
+      status: "waiting" as const,
+      waitingCount: 1,
+      unread: false,
+    };
+
+    const htmlZh = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          activeThreadId: "term-main",
+          pinnedThreadIds: ["term-main", "term-pinned-unread", "term-pinned-waiting"],
+          agents: [currentAgent, pinnedUnreadAgent, pinnedWaitingAgent],
+        }),
+      }),
+    );
+
+    // Pinned bar: non-current unread tab shows brand unread dot, current tab suppresses it
+    expect(htmlZh).toContain('data-testid="pinned-thread-tab-term-pinned-unread"');
+    expect(htmlZh).toContain('data-testid="pinned-thread-unread-term-pinned-unread"');
+    expect(htmlZh).not.toContain('data-testid="pinned-thread-unread-term-main"');
+    // Waiting pinned tab gets amber wa dot + highlight border
+    expect(htmlZh).toContain('data-testid="pinned-thread-tab-term-pinned-waiting"');
+    expect(htmlZh).toContain("border-amber-500/50");
+    // Top bar renders Next unread jump button with total attention count (3)
+    expect(htmlZh).toContain('data-testid="precision-next-attention-btn"');
+    expect(htmlZh).toContain("下一条未读 (3)");
+    // Sidebar renders Pin icon on pinned Bot rows and Focus label when pinned + unread
+    expect(htmlZh).toContain('data-testid="precision-agent-pinned-agent-ops"');
+    expect(htmlZh).toContain('data-testid="precision-agent-pinned-agent-deploy"');
+    expect(htmlZh).toContain('data-testid="precision-agents-unread-filter"');
+    expect(htmlZh).toContain("聚焦 2");
+
+    // When unread === 0 but pinned agents exist, sidebar chip switches to "置顶 N" / "Pinned N"
+    const pinnedOnlyHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "bots",
+          activeThreadId: "term-main",
+          pinnedThreadIds: ["term-pinned-unread"],
+          agents: [
+            { ...currentAgent, unread: false },
+            { ...pinnedUnreadAgent, unread: false },
+          ],
+        }),
+      }),
+    );
+    expect(pinnedOnlyHtml).toContain('data-testid="precision-agents-unread-filter"');
+    expect(pinnedOnlyHtml).toContain("Pinned 1");
+    expect(pinnedOnlyHtml).not.toContain('data-testid="precision-next-attention-btn"');
+
+    // When no spaces and no pinned threads exist, an unread thread still renders the top bar with Next unread (N)
+    const attentionOnlyHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "en-US",
+        children: createElement(PrecisionDesktopShell, {
+          taskRefStore: store,
+          activeNav: "chat",
+          activeThreadId: "term-main",
+          pinnedThreadIds: [],
+          agents: [
+            { ...currentAgent, unread: false },
+            pinnedUnreadAgent,
+          ],
+        }),
+      }),
+    );
+    expect(attentionOnlyHtml).toContain('data-testid="precision-top-workspace-bar"');
+    expect(attentionOnlyHtml).toContain('data-testid="precision-next-attention-btn"');
+    expect(attentionOnlyHtml).toContain("Next unread (1)");
+  });
+
+  it("exposes Pin/Unpin in ChatMenuItems and always reports hasChatMenuItems as true", () => {
+    useOdkUiStore.getState().resetUiStore();
+    expect(hasChatMenuItems({ thread: alexThread })).toBe(true);
+
+    const renderMenu = (isZh: boolean, isPinned?: boolean) =>
+      renderToStaticMarkup(
+        createElement(
+          Menu,
+          null,
+          createElement(ChatMenuItems, { thread: alexThread, isZh, isPinned }),
+        ),
+      );
+
+    expect(renderMenu(true)).toContain('data-testid="precision-chat-menu-toggle-pin"');
+    expect(renderMenu(true)).toContain("置顶主线");
+    expect(renderMenu(false)).toContain("Pin main line");
+
+    expect(renderMenu(true, true)).toContain("取消置顶");
+    expect(renderMenu(false, true)).toContain("Unpin");
+    useOdkUiStore.getState().resetUiStore();
   });
 });

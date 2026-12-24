@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowLeftRight, GitBranch, RotateCw } from "lucide-react";
+import { ArrowLeftRight, GitBranch, Pin, PinOff, RotateCw } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
@@ -10,6 +10,8 @@ import { MenuItem } from "@/components/odk-ui";
 export interface ChatMenuItemsProps {
   thread: LocalAgentTaskRecord;
   isZh: boolean;
+  /** Optional pin-state override (defaults to `useOdkUiStore`). */
+  isPinned?: boolean;
   onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
   onReloadThread?: (record: LocalAgentTaskRecord) => void;
   reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
@@ -17,29 +19,23 @@ export interface ChatMenuItemsProps {
 }
 
 /** True when `ChatMenuItems` has at least one item for this conversation. */
-export function hasChatMenuItems({
-  thread,
-  onSwitchThreadRuntime,
-  onReloadThread,
-  reloadAvailabilityFor,
-  onBranchThread,
-}: Omit<ChatMenuItemsProps, "isZh">): boolean {
-  return Boolean(
-    onSwitchThreadRuntime ||
-      (onReloadThread && reloadAvailabilityFor?.(thread).shown) ||
-      (onBranchThread && canBranch(thread)),
-  );
+export function hasChatMenuItems(_props: Omit<ChatMenuItemsProps, "isZh">): boolean {
+  return true;
 }
 
 /** The conversation actions in the chat header's ⋯ menu, on phone, foldable and desktop. */
 export function ChatMenuItems({
   thread,
   isZh,
+  isPinned: controlledIsPinned,
   onSwitchThreadRuntime,
   onReloadThread,
   reloadAvailabilityFor,
   onBranchThread,
 }: ChatMenuItemsProps) {
+  const storeIsPinned = useOdkUiStore((s) => s.pinnedThreadIds.includes(thread.id));
+  const isPinned = controlledIsPinned ?? storeIsPinned;
+  const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
   const reloadRunning = useOdkUiStore(
     (s) => s.actionStates[chatReloadActionKey(thread.id)]?.status === "running",
   );
@@ -47,6 +43,21 @@ export function ChatMenuItems({
 
   return (
     <>
+      <MenuItem
+        data-testid="precision-chat-menu-toggle-pin"
+        onClick={() => togglePinThread(thread.id)}
+      >
+        {isPinned ? <PinOff size={14} /> : <Pin size={14} />}
+        <span className="flex-1">
+          {isPinned
+            ? isZh
+              ? "取消置顶"
+              : "Unpin"
+            : isZh
+              ? "置顶主线"
+              : "Pin main line"}
+        </span>
+      </MenuItem>
       {onSwitchThreadRuntime ? (
         <MenuItem
           data-testid="precision-chat-menu-switch-runtime"

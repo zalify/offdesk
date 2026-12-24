@@ -156,6 +156,10 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import {
+  filterAgentsForFocusMode,
+  isAgentPinned,
+} from "@/lib/pinnedUnreadFocus";
+import {
   BOT_GROUP_COLLAPSED_PREF_KEY,
   BOT_GROUP_ORDER_PREF_KEY,
   BOT_QUICK_FILTER_THRESHOLD,
@@ -251,6 +255,8 @@ export interface PrecisionSidebarProps {
   /** Where derived conversations came from (child → parent): side chats, subtasks, engine switches. */
   threadForks?: ThreadForkMap;
   activeThread: LocalAgentTaskRecord | null;
+  /** Optional controlled pinned thread IDs (defaults to `useOdkUiStore`). */
+  pinnedThreadIds?: readonly string[];
   regularThreads: readonly LocalAgentTaskRecord[];
   /** Every conversation, outside this space too: names the one a derived conversation came from. */
   allThreads?: readonly LocalAgentTaskRecord[];
@@ -367,6 +373,7 @@ export function PrecisionSidebar({
   threadLiveActivityById,
   threadForks,
   activeThread,
+  pinnedThreadIds: controlledPinnedThreadIds,
   regularThreads,
   allThreads,
   formatThreadRef,
@@ -896,10 +903,31 @@ export function PrecisionSidebar({
       : (unifiedSpaces.find((sp) => sp.id === activeSpaceId) ?? null);
   const isOrgOverview = !activeSpace;
   const spaceCopy = spaceSwitcherCopy(orgLayer, isZh);
+  const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const effectivePinnedThreadIds =
+    controlledPinnedThreadIds ?? storePinnedThreadIds;
+  const pinnedThreadIdSet = useMemo(
+    () => new Set(effectivePinnedThreadIds),
+    [effectivePinnedThreadIds],
+  );
   const unreadAgentsInScope = agents.filter((a) => a.unread);
   const unreadAgentCount = unreadAgentsInScope.length;
-  const effectiveUnreadOnly = agentsUnreadOnly && unreadAgentCount > 0;
-  const visibleSidebarAgents = effectiveUnreadOnly ? unreadAgentsInScope : agents;
+  const pinnedAgentCount = useMemo(
+    () => agents.filter((a) => isAgentPinned(a, pinnedThreadIdSet)).length,
+    [agents, pinnedThreadIdSet],
+  );
+  const canToggleFocusFilter = unreadAgentCount > 0 || pinnedAgentCount > 0;
+  const effectiveUnreadOnly = agentsUnreadOnly && canToggleFocusFilter;
+  const visibleSidebarAgents = useMemo(
+    () =>
+      effectiveUnreadOnly
+        ? filterAgentsForFocusMode({
+            agents,
+            pinnedThreadIds: effectivePinnedThreadIds,
+          })
+        : agents,
+    [agents, effectiveUnreadOnly, effectivePinnedThreadIds],
+  );
   const botScopeKey = activeSpaceId || ORG_OVERVIEW_SCOPE_ID;
   const collapsedBotGroupsForSpace = useMemo(
     () => parseBotGroupCollapsedMap(savedBotGroupsCollapsed)[botScopeKey] ?? {},
@@ -1005,6 +1033,7 @@ export function PrecisionSidebar({
   ]);
 
   const renderSidebarAgentRow = (agent: PrecisionAgentMember) => {
+    const isPinnedAgent = isAgentPinned(agent, pinnedThreadIdSet);
     const isActive = selectedAgentId
       ? selectedAgentId === agent.id
       : activeThread?.id === agent.terminalId;
@@ -1436,6 +1465,15 @@ export function PrecisionSidebar({
               >
                 {agent.name}
               </span>
+              {isPinnedAgent ? (
+                <Pin
+                  size={10}
+                  strokeWidth={2.1}
+                  className="shrink-0 text-brand/80"
+                  data-testid={`precision-agent-pinned-${agent.id}`}
+                  aria-label={isZh ? "已置顶主线" : "Pinned main line"}
+                />
+              ) : null}
               {agent.isManager ? (
                 <Crown
                   size={11}
@@ -2338,7 +2376,7 @@ export function PrecisionSidebar({
                     aria-hidden="true"
                   />
                 ) : null}
-                {unreadAgentCount > 0 ? (
+                {canToggleFocusFilter ? (
                   <UnstyledAction
                     onClick={() => setAgentsUnreadOnly((prev) => !prev)}
                     aria-pressed={effectiveUnreadOnly}
@@ -2348,9 +2386,18 @@ export function PrecisionSidebar({
                         ? isZh
                           ? "显示全部智能体"
                           : "Show all Agents"
-                        : isZh
-                          ? `仅看 ${unreadAgentCount} 个有未读消息的智能体`
-                          : `Filter to ${unreadAgentCount} unread Agents`
+                        : effectivePinnedThreadIds.length > 0 &&
+                            unreadAgentCount > 0
+                          ? isZh
+                            ? `聚焦置顶主线与 ${unreadAgentCount} 个未读智能体`
+                            : `Focus pinned main lines & ${unreadAgentCount} unread Agents`
+                          : unreadAgentCount === 0 && pinnedAgentCount > 0
+                            ? isZh
+                              ? `仅看 ${pinnedAgentCount} 个置顶主线智能体`
+                              : `Filter to ${pinnedAgentCount} pinned Agents`
+                            : isZh
+                              ? `仅看 ${unreadAgentCount} 个有未读消息的智能体`
+                              : `Filter to ${unreadAgentCount} unread Agents`
                     }
                     className={cn(
                       "inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full px-1.5 font-mono text-[10px] font-semibold transition-colors",
@@ -2360,9 +2407,18 @@ export function PrecisionSidebar({
                     )}
                   >
                     <span>
-                      {isZh
-                        ? `未读 ${unreadAgentCount}`
-                        : `${unreadAgentCount} unread`}
+                      {effectivePinnedThreadIds.length > 0 &&
+                      unreadAgentCount > 0
+                        ? isZh
+                          ? `聚焦 ${unreadAgentCount}`
+                          : `Focus ${unreadAgentCount}`
+                        : unreadAgentCount === 0 && pinnedAgentCount > 0
+                          ? isZh
+                            ? `置顶 ${pinnedAgentCount}`
+                            : `Pinned ${pinnedAgentCount}`
+                          : isZh
+                            ? `未读 ${unreadAgentCount}`
+                            : `${unreadAgentCount} unread`}
                     </span>
                   </UnstyledAction>
                 ) : null}

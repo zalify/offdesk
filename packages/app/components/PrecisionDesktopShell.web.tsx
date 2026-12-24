@@ -74,6 +74,11 @@ import {
   filterThreadsByUnifiedScope,
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
+import {
+  pickNextAttentionThread,
+  resolvePinnedThreadEntries,
+  summarizeAttentionTargets,
+} from "@/lib/pinnedUnreadFocus";
 import { PrecisionCommandPalette } from "./PrecisionCommandPalette.web";
 import {
   PrecisionPixelOffice,
@@ -91,6 +96,7 @@ import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
+  ActionChip,
   Badge,
   Button,
   IconButton,
@@ -978,16 +984,27 @@ export function PrecisionDesktopShell({
     [activeOfficeSpaceId, handleSelectOfficeSpace, onSelectSpace, unifiedSpaces],
   );
 
-  const pinnedThreads = useMemo(() => {
-    if (pinnedThreadIds.length === 0) return [];
-    const byId = new Map(sortedThreads.map((t) => [t.id, t] as const));
-    const list: LocalAgentTaskRecord[] = [];
-    for (const id of pinnedThreadIds) {
-      const rec = byId.get(id);
-      if (rec) list.push(rec);
-    }
-    return list;
-  }, [pinnedThreadIds, sortedThreads]);
+  const pinnedEntries = useMemo(
+    () =>
+      resolvePinnedThreadEntries({
+        pinnedThreadIds,
+        threads: sortedThreads,
+        agents,
+        threadLiveActivityById,
+      }),
+    [pinnedThreadIds, sortedThreads, agents, threadLiveActivityById],
+  );
+
+  const attentionSummary = useMemo(
+    () =>
+      summarizeAttentionTargets({
+        pinnedEntries,
+        agents,
+        threads: sortedThreads,
+        threadLiveActivityById,
+      }),
+    [pinnedEntries, agents, sortedThreads, threadLiveActivityById],
+  );
 
   const agentByTerminalId = useMemo(() => {
     const direct = new Map<string, PrecisionAgentMember>();
@@ -1083,6 +1100,24 @@ export function PrecisionDesktopShell({
     selectedAgentRecord,
     sortedThreads,
   ]);
+
+  const nextAttention = useMemo(
+    () =>
+      pickNextAttentionThread({
+        pinnedEntries,
+        agents,
+        threads: sortedThreads,
+        threadLiveActivityById,
+        activeThreadId: activeThread?.id ?? null,
+      }),
+    [
+      pinnedEntries,
+      agents,
+      sortedThreads,
+      threadLiveActivityById,
+      activeThread?.id,
+    ],
+  );
 
   // Keep selectedAgentId aligned with the owner of an explicitly opened thread
   // when in agent thread view so breadcrumb and scoped fallback never diverge.
@@ -1683,6 +1718,7 @@ export function PrecisionDesktopShell({
         threadLiveActivityById={threadLiveActivityById}
         threadForks={threadForks}
         activeThread={activeThread}
+        pinnedThreadIds={pinnedThreadIds}
         regularThreads={regularThreads}
         allThreads={sortedThreads}
         formatThreadRef={formatThreadDisplayRef}
@@ -1751,8 +1787,17 @@ export function PrecisionDesktopShell({
           const showGridSwitcher =
             splitMode && Boolean(renderChat) && !isAgentOfficeOrWorkspace;
           const showTopSpaces = Boolean(onSelectSpace && unifiedSpaces.length > 0);
-          const showPinned = pinnedThreads.length > 0;
-          if (!showTopSpaces && !showPinned && !showGridSwitcher) return null;
+          const showPinned = pinnedEntries.length > 0;
+          const showAttentionJump =
+            attentionSummary.total > 0 && Boolean(nextAttention);
+          if (
+            !showTopSpaces &&
+            !showPinned &&
+            !showGridSwitcher &&
+            !showAttentionJump
+          ) {
+            return null;
+          }
           const resolvedOrgName =
             orgName?.trim() || (isZh ? "全部空间" : "All Spaces");
           const orgInitial =
@@ -1765,7 +1810,7 @@ export function PrecisionDesktopShell({
             <div
               className={cn(
                 "shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-1",
-                !showTopSpaces && !showPinned
+                !showTopSpaces && !showPinned && !showAttentionJump
                   ? "hidden justify-end @min-[1024px]/main:flex"
                   : "flex",
               )}
@@ -1957,26 +2002,15 @@ export function PrecisionDesktopShell({
                     className="shrink-0 text-foreground-muted"
                     aria-hidden="true"
                   />
-                  {pinnedThreads.map((rec) => {
+                  {pinnedEntries.map((entry) => {
+                    const rec = entry.thread;
                     const isCurrent =
                       (activeNav === "chat" ||
                         (activeNav === "bots" && agentViewMode === "thread")) &&
                       activeThread?.id === rec.id;
-                    const owner = agentByTerminalId.get(rec.id);
-                    const live = threadLiveActivityById?.get(rec.id);
-                    const dotTone =
-                      live?.state === "waiting"
-                        ? "wa"
-                        : live?.state === "working"
-                          ? "run"
-                          : live?.state === "error"
-                            ? "err"
-                            : "idle";
-                    const clean = cleanConversationTitle(rec.title) || rec.ref;
-                    const label =
-                      owner && !clean.startsWith(owner.name)
-                        ? `${owner.name} · ${clean}`
-                        : clean;
+                    const showUnread = entry.unread && !isCurrent;
+                    const showWaiting = entry.waiting && !isCurrent;
+                    const label = entry.label;
                     return (
                       <div
                         key={rec.id}
@@ -1990,10 +2024,14 @@ export function PrecisionDesktopShell({
                           e.dataTransfer.effectAllowed = "copyMove";
                         }}
                         className={cn(
-                          "group/pin flex max-w-[200px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                          "group/pin flex max-w-[210px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
                           isCurrent
-                            ? "border-brand/40 bg-brand/10 font-medium text-foreground"
-                            : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                            ? "border-brand/50 bg-brand/10 font-medium text-foreground"
+                            : showWaiting
+                              ? "border-amber-500/50 bg-amber-500/10 font-medium text-foreground hover:bg-amber-500/15"
+                              : showUnread
+                                ? "border-brand/45 bg-brand/8 font-semibold text-foreground hover:bg-brand/14"
+                                : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
                         )}
                       >
                         <UnstyledAction
@@ -2011,10 +2049,23 @@ export function PrecisionDesktopShell({
                           }}
                           onMouseLeave={() => pinnedHoverRef.current?.cancel()}
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          title={label}
+                          title={
+                            showWaiting
+                              ? `${label} · ${isZh ? "等待回复" : "Waiting"}`
+                              : showUnread
+                                ? `${label} · ${isZh ? "有未读回复" : "Unread reply"}`
+                                : label
+                          }
                         >
-                          <StatusDot tone={dotTone} size="xs" />
+                          <StatusDot tone={entry.dotTone} size="xs" />
                           <span className="truncate">{label}</span>
+                          {showUnread ? (
+                            <span
+                              data-testid={`pinned-thread-unread-${rec.id}`}
+                              className="size-1.5 shrink-0 rounded-full bg-brand ring-2 ring-brand/25"
+                              aria-label={isZh ? "有未读消息" : "Unread"}
+                            />
+                          ) : null}
                         </UnstyledAction>
                         <UnstyledAction
                           onMouseEnter={() => pinnedHoverRef.current?.cancel()}
@@ -2037,11 +2088,45 @@ export function PrecisionDesktopShell({
                 </div>
               ) : null}
 
+              {showAttentionJump && nextAttention ? (
+                <ActionChip
+                  tone="brand"
+                  onClick={() => {
+                    pinnedHoverRef.current?.cancel();
+                    handleOpenPinnedThread(nextAttention.thread);
+                  }}
+                  data-testid="precision-next-attention-btn"
+                  title={
+                    isZh
+                      ? `跳转到 ${nextAttention.label}（${nextAttention.kind === "waiting" ? "待回复" : "未读"}）`
+                      : `Jump to ${nextAttention.label} (${nextAttention.kind === "waiting" ? "waiting" : "unread"})`
+                  }
+                  className={cn(
+                    "h-[26px] shrink-0 px-2.5 text-[11.5px] font-medium",
+                    !showPinned && "ml-auto",
+                  )}
+                >
+                  {nextAttention.kind === "waiting" ? (
+                    <StatusDot tone="wa" size="xs" />
+                  ) : (
+                    <span
+                      className="size-1.5 shrink-0 rounded-full bg-brand"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {isZh
+                      ? `下一条未读 (${attentionSummary.total})`
+                      : `Next unread (${attentionSummary.total})`}
+                  </span>
+                </ActionChip>
+              ) : null}
+
               {showGridSwitcher ? (
                 <div
                   className={cn(
                     "hidden shrink-0 items-center gap-1 @min-[1024px]/main:flex",
-                    !showPinned && "ml-auto",
+                    !showPinned && !showAttentionJump && "ml-auto",
                   )}
                   data-testid="precision-command-grid-switcher"
                 >

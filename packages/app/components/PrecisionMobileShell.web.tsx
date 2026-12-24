@@ -4,6 +4,7 @@ import { BotDueStatusLine } from "./BotDueStatusLine.web";
 import { buildBotSidebarTooltip } from "@/lib/botDueStatus";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ArrowRight,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
@@ -21,6 +22,7 @@ import {
   PanelLeftOpen,
   Terminal,
   Pencil,
+  Pin,
   Monitor,
   Plus,
   RefreshCw,
@@ -58,6 +60,14 @@ import {
 import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
+import {
+  filterAgentsForFocusMode,
+  isAgentPinned,
+  pickNextAttentionThread,
+  resolvePinnedThreadEntries,
+  summarizeAttentionTargets,
+  type ResolvedPinnedThreadEntry,
+} from "@/lib/pinnedUnreadFocus";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
@@ -344,7 +354,20 @@ export function PrecisionMobileShell({
   const setFoldableStageOpen = useOdkUiStore((s) => s.setStageOpen);
   const selectedAgentId = useOdkUiStore((s) => s.selectedAgentId);
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
+  const pinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
+  const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
+  const pinnedThreadSet = useMemo(
+    () => new Set(pinnedThreadIds),
+    [pinnedThreadIds],
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileAgentsFocusOnly, setMobileAgentsFocusOnly] = useState(false);
+  const [phoneBotsSearchOpen, setPhoneBotsSearchOpen] = useState(false);
+  useEffect(() => {
+    if (activeNav !== "bots") {
+      setPhoneBotsSearchOpen(false);
+    }
+  }, [activeNav]);
   // Foldable focus-mode collapse state: false = [Left List | Right Chat], true = full-width Chat
   const [foldableListCollapsed, setFoldableListCollapsed] = useState(false);
   // Per-Agent expandable session tree state (matches PC sidebar tree on Foldable & Phone)
@@ -390,7 +413,6 @@ export function PrecisionMobileShell({
 
   const startThreadLongPress = useCallback(
     (rec: LocalAgentTaskRecord, e: React.PointerEvent) => {
-      if (!onDeleteThread && !onHandoffThread && !onAdoptThread && !onBranchThread) return;
       if (e.pointerType === "mouse" && e.button !== 0) return;
       clearLongPress();
       longPressFiredRef.current = false;
@@ -401,7 +423,7 @@ export function PrecisionMobileShell({
         setThreadActionTarget(rec);
       }, 480);
     },
-    [clearLongPress, onAdoptThread, onBranchThread, onDeleteThread, onHandoffThread],
+    [clearLongPress],
   );
 
   const moveThreadLongPress = useCallback(
@@ -535,6 +557,28 @@ export function PrecisionMobileShell({
     () => filterAgentsByUnifiedScope(agents, activeOfficeSpaceId, unifiedSpaces),
     [activeOfficeSpaceId, agents, unifiedSpaces],
   );
+  const unreadAgentCount = useMemo(
+    () =>
+      scopedAgents.reduce(
+        (sum, a) => sum + (a.unread || (a.waitingCount ?? 0) > 0 ? 1 : 0),
+        0,
+      ),
+    [scopedAgents],
+  );
+  const pinnedEntries = useMemo(
+    () =>
+      resolvePinnedThreadEntries({
+        pinnedThreadIds,
+        threads: sortedThreads,
+        agents,
+        threadLiveActivityById,
+      }),
+    [pinnedThreadIds, sortedThreads, agents, threadLiveActivityById],
+  );
+  const canShowAgentsFocusFilter =
+    pinnedEntries.length > 0 || unreadAgentCount > 0;
+  const effectiveAgentsFocusOnly =
+    mobileAgentsFocusOnly && canShowAgentsFocusFilter;
   const mobileBotScopeKey = activeOfficeSpaceId || ORG_OVERVIEW_SCOPE_ID;
   const mobileCollapsedBotGroups = useMemo(
     () =>
@@ -562,15 +606,31 @@ export function PrecisionMobileShell({
     () => filterAgentsByQuery(scopedAgents, mobileAgentQuery),
     [scopedAgents, mobileAgentQuery],
   );
+  const mobileVisibleAgents = useMemo(
+    () =>
+      effectiveAgentsFocusOnly
+        ? filterAgentsForFocusMode({
+            agents: mobileFilteredAgents,
+            pinnedThreadIds,
+          })
+        : mobileFilteredAgents,
+    [effectiveAgentsFocusOnly, mobileFilteredAgents, pinnedThreadIds],
+  );
   const mobileBotGroups = useMemo(
     () =>
-      mobileIsGroupedBotList
-        ? groupAgentsForSidebar(mobileFilteredAgents, {
+      mobileIsGroupedBotList && !effectiveAgentsFocusOnly
+        ? groupAgentsForSidebar(mobileVisibleAgents, {
             groupOrder: mobileBotGroupOrder,
             isZh,
           })
         : [],
-    [mobileIsGroupedBotList, mobileFilteredAgents, mobileBotGroupOrder, isZh],
+    [
+      mobileIsGroupedBotList,
+      effectiveAgentsFocusOnly,
+      mobileVisibleAgents,
+      mobileBotGroupOrder,
+      isZh,
+    ],
   );
   const toggleMobileBotGroupCollapsed = useCallback(
     (groupId: string) => {
@@ -643,6 +703,74 @@ export function PrecisionMobileShell({
     return resolved;
   }, [activeNav, activeThreadId, botChatOpen, selectedAgentRecord, sortedThreads]);
 
+  const attentionSummary = useMemo(
+    () =>
+      summarizeAttentionTargets({
+        pinnedEntries,
+        agents: scopedAgents,
+        threads: regularThreads,
+        threadLiveActivityById,
+      }),
+    [pinnedEntries, scopedAgents, regularThreads, threadLiveActivityById],
+  );
+  const nextAttention = useMemo(
+    () =>
+      pickNextAttentionThread({
+        pinnedEntries,
+        agents: scopedAgents,
+        threads: regularThreads,
+        threadLiveActivityById,
+        activeThreadId: activeThread?.id ?? null,
+      }),
+    [
+      pinnedEntries,
+      scopedAgents,
+      regularThreads,
+      threadLiveActivityById,
+      activeThread?.id,
+    ],
+  );
+
+  const handleOpenThreadTarget = useCallback(
+    (
+      thread: LocalAgentTaskRecord,
+      ownerAgent?: PrecisionAgentMember | null,
+    ) => {
+      const resolvedOwner =
+        ownerAgent ?? agentByTerminalId.get(thread.id) ?? null;
+      setSelectedAgentId(resolvedOwner ? resolvedOwner.id : null);
+      onSelectThread(thread);
+      setDrawerOpen(false);
+      setAgentWorkspaceOpen(false);
+      if (isFoldable) {
+        setBotChatOpen(false);
+        if (activeNav !== "chat" && activeNav !== "bots") {
+          setActiveNav("chat");
+        }
+      } else if (activeNav === "bots" && resolvedOwner) {
+        setBotChatOpen(true);
+      } else {
+        setActiveNav("chat");
+        setBotChatOpen(false);
+      }
+    },
+    [
+      activeNav,
+      agentByTerminalId,
+      isFoldable,
+      onSelectThread,
+      setActiveNav,
+      setSelectedAgentId,
+    ],
+  );
+
+  const handleOpenPinnedEntry = useCallback(
+    (entry: ResolvedPinnedThreadEntry) => {
+      handleOpenThreadTarget(entry.thread, entry.ownerAgent);
+    },
+    [handleOpenThreadTarget],
+  );
+
   const threadOrigins = useMemo(
     () => resolveThreadOrigins(sortedThreads, threadForks ?? EMPTY_THREAD_FORKS),
     [sortedThreads, threadForks],
@@ -678,7 +806,6 @@ export function PrecisionMobileShell({
     setDrawerOpen(false);
   };
   const openThreadActions = (rec: LocalAgentTaskRecord, e: React.MouseEvent) => {
-    if (!onDeleteThread && !onHandoffThread && !onAdoptThread && !onBranchThread) return;
     e.preventDefault();
     clearLongPress();
     setThreadActionTarget(rec);
@@ -985,6 +1112,100 @@ export function PrecisionMobileShell({
     </div>
   ) : null;
 
+  const renderPinnedFocusStrip = (
+    placement: "master" | "detail" | "phone-roster" | "drawer",
+  ) => {
+    if (pinnedEntries.length === 0 && attentionSummary.total === 0) return null;
+    const isTight = placement === "master" || placement === "drawer";
+    return (
+      <div
+        data-testid="mobile-pinned-threads-bar"
+        data-placement={placement}
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 bg-surface/90",
+          placement === "master" &&
+            "mb-1 border-y border-border-outline/70 bg-background-secondary/50 px-2.5 py-1.5",
+          placement === "detail" &&
+            "border-b border-border-outline/70 px-2.5 py-1.5",
+          placement === "phone-roster" &&
+            "border-b border-border-outline/70 px-3 py-1.5",
+          placement === "drawer" &&
+            "rounded-lg border border-border-outline/70 bg-surface px-2 py-1.5",
+        )}
+      >
+        {pinnedEntries.length > 0 ? (
+          <Pin
+            size={12}
+            strokeWidth={2}
+            aria-hidden="true"
+            className="shrink-0 text-foreground-muted"
+          />
+        ) : null}
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {pinnedEntries.length > 0 ? (
+            pinnedEntries.map((entry) => {
+              const isCurrent = activeThread?.id === entry.thread.id;
+              const needsAttention = entry.waiting || entry.unread;
+              return (
+                <UnstyledAction
+                  key={entry.thread.id}
+                  data-testid={`mobile-pinned-tab-${entry.thread.id}`}
+                  data-active={isCurrent ? "" : undefined}
+                  title={entry.label}
+                  onClick={() => handleOpenPinnedEntry(entry)}
+                  className={cn(
+                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] leading-none transition-colors",
+                    isTight ? "max-w-[144px]" : "max-w-[168px]",
+                    isCurrent
+                      ? "border-brand/55 bg-brand/12 font-semibold text-foreground"
+                      : needsAttention
+                        ? "border-brand/50 bg-brand/8 font-medium text-foreground hover:bg-brand/14"
+                        : "border-border-outline/80 bg-background/80 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  <StatusDot tone={entry.dotTone} size="xs" />
+                  <span className="min-w-0 truncate">{entry.label}</span>
+                  {needsAttention ? (
+                    <span
+                      aria-hidden="true"
+                      data-testid={`mobile-pinned-unread-${entry.thread.id}`}
+                      className="size-1.5 shrink-0 rounded-full bg-brand"
+                    />
+                  ) : null}
+                </UnstyledAction>
+              );
+            })
+          ) : (
+            <span className="truncate text-[11px] font-medium text-foreground-muted">
+              {isZh
+                ? `${attentionSummary.total} 条未读 / 待处理`
+                : `${attentionSummary.total} unread / waiting`}
+            </span>
+          )}
+        </div>
+        {nextAttention ? (
+          <UnstyledAction
+            data-testid="mobile-next-attention-btn"
+            title={
+              isZh
+                ? `跳转到：${nextAttention.label}`
+                : `Jump to: ${nextAttention.label}`
+            }
+            onClick={() => handleOpenThreadTarget(nextAttention.thread)}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-brand/40 bg-brand/10 px-2 text-[11px] font-semibold leading-none text-brand transition-colors hover:bg-brand/18"
+          >
+            <span>
+              {isZh
+                ? `下一条 (${attentionSummary.total})`
+                : `Next (${attentionSummary.total})`}
+            </span>
+            <ArrowRight size={11} strokeWidth={2.2} aria-hidden="true" />
+          </UnstyledAction>
+        ) : null}
+      </div>
+    );
+  };
+
   // Slide-over drawer backed by official Coss UI Sheet (native slide motion + Esc + backdrop blur)
   const drawerOverlay = (
     <>
@@ -1276,6 +1497,10 @@ export function PrecisionMobileShell({
           </Button>
         ) : null}
 
+        {activeNav === "bots" || activeNav === "chat"
+          ? renderPinnedFocusStrip("drawer")
+          : null}
+
         {activeNav === "bots" ? (
           <div
             className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto border-t border-border-outline pt-2"
@@ -1283,10 +1508,24 @@ export function PrecisionMobileShell({
             aria-label={isZh ? "智能体" : "Agents"}
             data-testid="precision-mobile-agents-list"
           >
-            <div className="px-2 pb-1 text-xs font-medium text-foreground-muted">
-              {isZh
-                ? `智能体 (${scopedAgents.length})`
-                : `Agents (${scopedAgents.length})`}
+            <div className="flex items-center justify-between gap-1 px-2 pb-1">
+              <span className="text-xs font-medium text-foreground-muted">
+                {isZh
+                  ? `智能体 (${scopedAgents.length})`
+                  : `Agents (${scopedAgents.length})`}
+              </span>
+              {canShowAgentsFocusFilter ? (
+                <ActionChip
+                  active={effectiveAgentsFocusOnly}
+                  data-testid="mobile-agents-focus-filter"
+                  aria-pressed={effectiveAgentsFocusOnly}
+                  onClick={() => setMobileAgentsFocusOnly((prev) => !prev)}
+                  className="h-6 gap-1 px-2 text-[11px]"
+                >
+                  <Pin size={10} strokeWidth={2} />
+                  <span>{isZh ? "聚焦" : "Focus"}</span>
+                </ActionChip>
+              ) : null}
             </div>
             {mobileShowAgentQuickFilter ? (
               <div className="relative px-1.5 pb-1.5">
@@ -1325,15 +1564,22 @@ export function PrecisionMobileShell({
                   ? "当前空间暂无智能体。点击上方「新建智能体」或切换其他空间。"
                   : "No Agents in this Space yet."}
               </div>
-            ) : mobileFilteredAgents.length === 0 ? (
+            ) : mobileVisibleAgents.length === 0 ? (
               <div className="px-2 py-4 text-xs leading-relaxed text-foreground-muted">
-                {isZh ? "没有匹配的智能体。" : "No matching Agents."}
+                {effectiveAgentsFocusOnly
+                  ? isZh
+                    ? "没有置顶或未读的智能体。"
+                    : "No pinned or unread Agents."
+                  : isZh
+                    ? "没有匹配的智能体。"
+                    : "No matching Agents."}
               </div>
             ) : (() => {
               const renderMobileAgentRow = (agent: PrecisionAgentMember) => {
                 const active = selectedAgentId
                   ? selectedAgentId === agent.id
                   : activeThread?.id === agent.terminalId;
+                const agentPinned = isAgentPinned(agent, pinnedThreadSet);
                 const agentThreads = collectAgentThreads(agent, sortedThreads);
                 const hasMultipleSessions = agentThreads.length > 1;
                 const defaultExpanded =
@@ -1442,15 +1688,26 @@ export function PrecisionMobileShell({
                       }
                     >
                       <span className="flex min-w-0 flex-col">
-                        <span
-                          className={cn(
-                            "truncate text-[13px]",
-                            agent.unread
-                              ? "font-semibold text-foreground"
-                              : "font-medium text-foreground",
-                          )}
-                        >
-                          {agent.name}
+                        <span className="flex min-w-0 items-center gap-1">
+                          <span
+                            className={cn(
+                              "truncate text-[13px]",
+                              agent.unread
+                                ? "font-semibold text-foreground"
+                                : "font-medium text-foreground",
+                            )}
+                          >
+                            {agent.name}
+                          </span>
+                          {agentPinned ? (
+                            <Pin
+                              size={11}
+                              strokeWidth={2}
+                              data-testid={`mobile-agent-pinned-icon-${agent.id}`}
+                              aria-label={isZh ? "已置顶主线" : "Pinned"}
+                              className="shrink-0 text-brand"
+                            />
+                          ) : null}
                         </span>
                         <BotDueStatusLine
                           bot={agent}
@@ -1500,8 +1757,18 @@ export function PrecisionMobileShell({
                                   : "text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
                               )}
                             >
-                              <span className="min-w-0 flex-1 truncate">
-                                {label}
+                              <span className="flex min-w-0 flex-1 items-center gap-1">
+                                <span className="min-w-0 flex-1 truncate">
+                                  {label}
+                                </span>
+                                {pinnedThreadSet.has(rec.id) ? (
+                                  <Pin
+                                    size={10}
+                                    strokeWidth={2}
+                                    aria-hidden="true"
+                                    className="shrink-0 text-brand"
+                                  />
+                                ) : null}
                               </span>
                               {isPrimary ? (
                                 <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] text-foreground-muted">
@@ -1526,8 +1793,8 @@ export function PrecisionMobileShell({
                 );
               };
 
-              if (!mobileIsGroupedBotList) {
-                return mobileFilteredAgents.map(renderMobileAgentRow);
+              if (!mobileIsGroupedBotList || effectiveAgentsFocusOnly) {
+                return mobileVisibleAgents.map(renderMobileAgentRow);
               }
 
               return mobileBotGroups.map((group) => {
@@ -1963,6 +2230,28 @@ export function PrecisionMobileShell({
               </div>
 
               <div className="flex flex-col gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="precision-mobile-sheet-pin-thread-btn"
+                  className="h-10 w-full justify-start gap-2.5"
+                  onClick={() => {
+                    const target = threadActionTarget;
+                    setThreadActionTarget(null);
+                    togglePinThread(target.id);
+                  }}
+                >
+                  <Pin size={15} strokeWidth={1.8} />
+                  <span>
+                    {pinnedThreadSet.has(threadActionTarget.id)
+                      ? isZh
+                        ? "取消置顶主线"
+                        : "Unpin thread"
+                      : isZh
+                        ? "置顶主线"
+                        : "Pin thread"}
+                  </span>
+                </Button>
                 {onBranchThread && canBranch(threadActionTarget) ? (
                   <Button
                     variant="outline"
@@ -2261,10 +2550,6 @@ export function PrecisionMobileShell({
     const foldableMasterMode: "bots" | "chat" =
       activeNav === "bots" ? "bots" : "chat";
 
-    const unreadAgentCount = scopedAgents.reduce(
-      (sum, a) => sum + (a.unread || (a.waitingCount ?? 0) > 0 ? 1 : 0),
-      0,
-    );
     const waitingThreadCount = regularThreads.reduce(
       (sum, t) => sum + (threadForks?.get(t.id)?.state === "review" ? 1 : 0),
       0,
@@ -2338,6 +2623,7 @@ export function PrecisionMobileShell({
       const isSelected = activeAgent
         ? activeAgent.id === agent.id
         : selectedAgentId === agent.id;
+      const agentPinned = isAgentPinned(agent, pinnedThreadSet);
       const agentThreads = collectAgentThreads(agent, sortedThreads);
       const hasMultipleSessions = agentThreads.length > 1;
       const defaultExpanded = hasMultipleSessions && isSelected;
@@ -2489,15 +2775,26 @@ export function PrecisionMobileShell({
             }
           >
             <span className="flex min-w-0 flex-col">
-              <span
-                className={cn(
-                  "truncate text-[13px] leading-snug",
-                  agent.unread
-                    ? "font-semibold text-foreground"
-                    : "font-medium text-foreground",
-                )}
-              >
-                {agent.name}
+              <span className="flex min-w-0 items-center gap-1">
+                <span
+                  className={cn(
+                    "truncate text-[13px] leading-snug",
+                    agent.unread
+                      ? "font-semibold text-foreground"
+                      : "font-medium text-foreground",
+                  )}
+                >
+                  {agent.name}
+                </span>
+                {agentPinned ? (
+                  <Pin
+                    size={11}
+                    strokeWidth={2}
+                    data-testid={`mobile-agent-pinned-icon-${agent.id}`}
+                    aria-label={isZh ? "已置顶主线" : "Pinned"}
+                    className="shrink-0 text-brand"
+                  />
+                ) : null}
               </span>
               <BotDueStatusLine
                 bot={agent}
@@ -2560,6 +2857,14 @@ export function PrecisionMobileShell({
                         className="shrink-0"
                       />
                       <span className="min-w-0 flex-1 truncate">{label}</span>
+                      {pinnedThreadSet.has(rec.id) ? (
+                        <Pin
+                          size={10}
+                          strokeWidth={2}
+                          aria-hidden="true"
+                          className="shrink-0 text-brand"
+                        />
+                      ) : null}
                       {isPrimary ? (
                         <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] font-medium text-foreground-muted">
                           {isZh ? "主会话" : "Main"}
@@ -2885,6 +3190,9 @@ export function PrecisionMobileShell({
                     </div>
                   </div>
 
+                  {/* Pinned main lines & unread attention strip */}
+                  {renderPinnedFocusStrip("master")}
+
                   {/* Master List Body */}
                   {foldableMasterMode === "bots" ? (
                     <div
@@ -2893,6 +3201,32 @@ export function PrecisionMobileShell({
                       aria-label={isZh ? "智能体" : "Agents"}
                       data-testid="foldable-agents-list"
                     >
+                      {canShowAgentsFocusFilter ? (
+                        <div className="flex items-center justify-between gap-1 px-1 pb-1">
+                          <span className="text-[11px] font-medium text-foreground-muted">
+                            {effectiveAgentsFocusOnly
+                              ? isZh
+                                ? `置顶+未读 (${mobileVisibleAgents.length})`
+                                : `Pinned & unread (${mobileVisibleAgents.length})`
+                              : isZh
+                                ? `全部 (${scopedAgents.length})`
+                                : `All (${scopedAgents.length})`}
+                          </span>
+                          <ActionChip
+                            active={effectiveAgentsFocusOnly}
+                            data-testid="mobile-agents-focus-filter"
+                            aria-pressed={effectiveAgentsFocusOnly}
+                            onClick={() =>
+                              setMobileAgentsFocusOnly((prev) => !prev)
+                            }
+                            className="h-6 gap-1 px-2 text-[11px]"
+                          >
+                            <Pin size={10} strokeWidth={2} />
+                            <span>{isZh ? "聚焦" : "Focus"}</span>
+                          </ActionChip>
+                        </div>
+                      ) : null}
+
                       {mobileShowAgentQuickFilter ? (
                         <div className="relative px-0.5 pb-1.5">
                           <Search
@@ -2930,12 +3264,18 @@ export function PrecisionMobileShell({
                             ? "当前空间暂无智能体，点右上角 + 新建。"
                             : "No Agents in this Space yet."}
                         </div>
-                      ) : mobileFilteredAgents.length === 0 ? (
+                      ) : mobileVisibleAgents.length === 0 ? (
                         <div className="px-2 py-6 text-center text-xs text-foreground-muted">
-                          {isZh ? "没有匹配的智能体" : "No matching Agents"}
+                          {effectiveAgentsFocusOnly
+                            ? isZh
+                              ? "没有置顶或未读的智能体"
+                              : "No pinned or unread Agents"
+                            : isZh
+                              ? "没有匹配的智能体"
+                              : "No matching Agents"}
                         </div>
-                      ) : !mobileIsGroupedBotList ? (
-                        mobileFilteredAgents.map(renderFoldableAgentRow)
+                      ) : !mobileIsGroupedBotList || effectiveAgentsFocusOnly ? (
+                        mobileVisibleAgents.map(renderFoldableAgentRow)
                       ) : (
                         mobileBotGroups.map((group) => {
                           const isCollapsed =
@@ -3263,6 +3603,11 @@ export function PrecisionMobileShell({
                     : "min-w-0 flex-1",
                 )}
               >
+                {/* Pinned main lines & unread attention strip when left Master pane is collapsed */}
+                {!showFoldableMasterPane
+                  ? renderPinnedFocusStrip("detail")
+                  : null}
+
                 {/* Compact thread pill switcher only when left list is hidden and current Agent has 2+ threads */}
                 {!showFoldableMasterPane && activeAgentThreads.length > 1 ? (
                   <div
@@ -3609,6 +3954,34 @@ export function PrecisionMobileShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {showingBotsRoster ? (
+            <>
+              <IconButton
+                variant="ghost"
+                size="icon-sm"
+                active={phoneBotsSearchOpen}
+                aria-pressed={phoneBotsSearchOpen}
+                aria-label={isZh ? "搜索智能体" : "Search agents"}
+                title={isZh ? "搜索智能体" : "Search agents"}
+                data-testid="phone-bots-search-toggle"
+                onClick={() => setPhoneBotsSearchOpen((prev) => !prev)}
+              >
+                <Search size={16} strokeWidth={1.9} />
+              </IconButton>
+              {onNewAgent ? (
+                <Button
+                  variant="primary"
+                  size="xs"
+                  data-testid="phone-bots-new-agent"
+                  onClick={onNewAgent}
+                  className="h-7 gap-1 rounded-lg px-2.5 text-xs font-medium"
+                >
+                  <Plus size={13} strokeWidth={2.2} />
+                  <span>{isZh ? "新建" : "New"}</span>
+                </Button>
+              ) : null}
+            </>
+          ) : null}
           {/* One button on phones, so the title keeps its room: every action is in the menu */}
           {showingConversation ? (
             <DropdownMenu>
@@ -3731,8 +4104,14 @@ export function PrecisionMobileShell({
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
             data-testid="precision-mobile-bots-page"
           >
+            {renderPinnedFocusStrip("phone-roster")}
             <PrecisionPixelOffice
               compact
+              compactSearchOpen={phoneBotsSearchOpen}
+              onCompactSearchOpenChange={setPhoneBotsSearchOpen}
+              hideCompactNewButton={Boolean(onNewAgent)}
+              pinnedThreadIds={pinnedThreadIds}
+              onTogglePinThread={togglePinThread}
               agents={agents}
               spaces={spaces}
               unifiedSpaces={unifiedSpaces}

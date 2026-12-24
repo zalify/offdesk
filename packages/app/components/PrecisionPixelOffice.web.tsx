@@ -10,6 +10,7 @@ import {
   Loader2,
   MessageSquare,
   Pencil,
+  Pin,
   Plus,
   Search,
   Sparkles,
@@ -20,6 +21,11 @@ import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { CloudTeamMember } from "@/lib/cloudClient";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import {
+  filterAgentsForFocusMode,
+  isAgentPinned,
+  partitionCompactAgentThreads,
+} from "@/lib/pinnedUnreadFocus";
 import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
 import {
   filterAgentsByUnifiedScope,
@@ -97,6 +103,7 @@ export interface PixelAgentSeat {
 
 export type AgentRosterStatusFilter =
   | "all"
+  | "focus"
   | "waiting"
   | "working"
   | "idle"
@@ -343,6 +350,16 @@ export interface PrecisionPixelOfficeProps {
   onNewTask?: () => void;
   /** Phone single-column mode: tapping an employee navigates to full-screen workspace. */
   compact?: boolean;
+  /** Controlled compact search bar open state (phone mode). */
+  compactSearchOpen?: boolean;
+  /** Callback when compact search bar open state changes. */
+  onCompactSearchOpenChange?: (open: boolean) => void;
+  /** Hide the inline "+ New" button in compact mode when the parent header provides it. */
+  hideCompactNewButton?: boolean;
+  /** Hub-synced pinned thread IDs (used for Focus filtering & pin indicators). */
+  pinnedThreadIds?: readonly string[];
+  /** Optional callback to toggle pin state for a thread. */
+  onTogglePinThread?: (threadId: string) => void;
   className?: string;
 }
 
@@ -383,6 +400,11 @@ export function PrecisionPixelOffice({
   onNewAgent,
   onNewTask,
   compact = false,
+  compactSearchOpen,
+  onCompactSearchOpenChange,
+  hideCompactNewButton = false,
+  pinnedThreadIds = [],
+  onTogglePinThread,
   className,
 }: PrecisionPixelOfficeProps) {
   const { locale } = useI18n();
@@ -416,9 +438,24 @@ export function PrecisionPixelOffice({
   };
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [internalCompactSearchOpen, setInternalCompactSearchOpen] =
+    useState(false);
+  const effectiveCompactSearchOpen =
+    compactSearchOpen !== undefined
+      ? compactSearchOpen
+      : internalCompactSearchOpen;
+  const setEffectiveCompactSearchOpen = (next: boolean) => {
+    if (compactSearchOpen === undefined) {
+      setInternalCompactSearchOpen(next);
+    }
+    onCompactSearchOpenChange?.(next);
+  };
   const [statusFilter, setStatusFilter] =
     useState<AgentRosterStatusFilter>("all");
   const [expandedAgentIds, setExpandedAgentIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedMoreAgentIds, setExpandedMoreAgentIds] = useState<
     Record<string, boolean>
   >({});
   const [viewMode, setViewMode] = useState<"agents" | "ops">("agents");
@@ -491,6 +528,27 @@ export function PrecisionPixelOffice({
     [spaceScopedAgents],
   );
 
+  const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
+
+  const unreadCount = useMemo(
+    () => spaceScopedAgents.filter((a) => Boolean(a.unread)).length,
+    [spaceScopedAgents],
+  );
+
+  const focusAgents = useMemo(
+    () =>
+      filterAgentsForFocusMode({
+        agents: spaceScopedAgents,
+        pinnedThreadIds,
+      }),
+    [pinnedThreadIds, spaceScopedAgents],
+  );
+
+  const showFocusChip =
+    pinnedThreadIds.length > 0 || counts.waiting > 0 || unreadCount > 0;
+  const effectiveStatusFilter: AgentRosterStatusFilter =
+    statusFilter === "focus" && !showFocusChip ? "all" : statusFilter;
+
   // Pre-compute each agent's threads & active counts for crisp roster rendering
   const agentMetaById = useMemo(() => {
     const map = new Map<
@@ -531,11 +589,16 @@ export function PrecisionPixelOffice({
   // Filtered list by status chip + search query
   const visibleAgents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return spaceScopedAgents.filter((agent) => {
-      if (statusFilter !== "all" && agent.status !== statusFilter) {
-        return false;
-      }
-      if (!q) return true;
+    const base =
+      effectiveStatusFilter === "focus"
+        ? focusAgents
+        : spaceScopedAgents.filter(
+            (agent) =>
+              effectiveStatusFilter === "all" ||
+              agent.status === effectiveStatusFilter,
+          );
+    if (!q) return base;
+    return base.filter((agent) => {
       const meta = agentMetaById.get(agent.id);
       const latestTitle = meta?.latestThread
         ? cleanConversationTitle(meta.latestThread.title).toLowerCase()
@@ -555,7 +618,13 @@ export function PrecisionPixelOffice({
         latestRef.includes(q)
       );
     });
-  }, [agentMetaById, searchQuery, spaceScopedAgents, statusFilter]);
+  }, [
+    agentMetaById,
+    effectiveStatusFilter,
+    focusAgents,
+    searchQuery,
+    spaceScopedAgents,
+  ]);
 
   const selectedAgent = useMemo(() => {
     if (visibleAgents.length === 0) return null;
@@ -644,6 +713,16 @@ export function PrecisionPixelOffice({
       label: isZh ? "全部" : "All",
       count: counts.total,
     },
+    ...(showFocusChip
+      ? [
+          {
+            id: "focus" as const,
+            label: isZh ? "聚焦" : "Focus",
+            count: focusAgents.length,
+            toneClass: "text-brand",
+          },
+        ]
+      : []),
     ...(counts.waiting > 0
       ? [
           {
@@ -693,12 +772,18 @@ export function PrecisionPixelOffice({
     : null;
   const opsSpaceName = activeSpaceObj ? activeSpaceObj.name : resolvedOrgName;
 
+  const showSearchRow =
+    !compact || effectiveCompactSearchOpen || searchQuery.trim().length > 0;
+
   const renderSpaceStrip = () => (
     <div
       aria-label={isZh ? "空间筛选" : "Spaces"}
-      className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border-outline/70 bg-background-secondary px-2.5"
+      className={cn(
+        "flex shrink-0 items-center gap-1.5 border-b border-border-outline/70 bg-background-secondary px-2.5",
+        compact ? "h-10" : "h-12",
+      )}
     >
-      <div className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+      <div className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 pr-2">
         <ActionChip
           active={activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID}
           onClick={() => setActiveSpace(PIXEL_OFFICE_ALL_SPACE_ID)}
@@ -788,10 +873,13 @@ export function PrecisionPixelOffice({
           }
           data-testid="pixel-office-ops-toggle"
           title={isZh ? "打开团队运营看板" : "Open Team Ops Dashboard"}
-          className="h-7 shrink-0 items-center rounded-lg px-2 text-[11.5px] leading-none"
+          className={cn(
+            "h-7 shrink-0 items-center rounded-lg leading-none",
+            compact ? "px-1.5 text-[11px]" : "px-2 text-[11.5px]",
+          )}
         >
           <Activity size={12} strokeWidth={1.9} />
-          <span>{isZh ? "运营看板" : "Ops"}</span>
+          <span>{compact ? (isZh ? "看板" : "Ops") : isZh ? "运营看板" : "Ops"}</span>
         </ActionChip>
         {onRenameOrg ? (
           <IconButton
@@ -867,56 +955,84 @@ export function PrecisionPixelOffice({
         {/* Single crisp h-12 Space switcher strip (matches Tasks & Detail header height) */}
         {renderSpaceStrip()}
 
-        {/* Compact Search + New Agent toolbar (mirrors Tasks UI) */}
-        <div className="flex shrink-0 items-center gap-1.5 px-2.5 pt-2 pb-1.5">
-          <div className="relative min-w-0 flex-1">
-            <Search
-              size={13}
-              className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 text-foreground-muted"
-            />
-            <Input
-              size="sm"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isZh ? "搜索智能体…" : "Search agents…"}
-              className="pl-7 pr-7"
-              data-testid="agents-roster-search"
-            />
-            {searchQuery ? (
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => setSearchQuery("")}
-                aria-label={isZh ? "清除搜索" : "Clear search"}
-                className="absolute top-1/2 right-1 z-10 h-5 w-5 -translate-y-1/2 text-foreground-muted"
+        {/* Compact Search + New Agent toolbar (mirrors Tasks UI; collapsible in compact phone mode) */}
+        {showSearchRow ? (
+          <div
+            data-testid="agents-roster-search-row"
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 px-2.5",
+              compact ? "pt-1.5 pb-1" : "pt-2 pb-1.5",
+            )}
+          >
+            <div className="relative min-w-0 flex-1">
+              <Search
+                size={13}
+                className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 text-foreground-muted"
+              />
+              <Input
+                size="sm"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isZh ? "搜索智能体…" : "Search agents…"}
+                className="pl-7 pr-7"
+                data-testid="agents-roster-search"
+              />
+              {searchQuery || (compact && effectiveCompactSearchOpen) ? (
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => {
+                    if (searchQuery) {
+                      setSearchQuery("");
+                    } else if (compact) {
+                      setEffectiveCompactSearchOpen(false);
+                    }
+                  }}
+                  aria-label={
+                    searchQuery
+                      ? isZh
+                        ? "清除搜索"
+                        : "Clear search"
+                      : isZh
+                        ? "关闭搜索"
+                        : "Close search"
+                  }
+                  className="absolute top-1/2 right-1 z-10 h-5 w-5 -translate-y-1/2 text-foreground-muted"
+                >
+                  <X size={11} />
+                </IconButton>
+              ) : null}
+            </div>
+            {onNewAgent && !(compact && hideCompactNewButton) ? (
+              <Button
+                variant="primary"
+                size="xs"
+                onClick={onNewAgent}
+                data-testid="pixel-office-new-agent"
+                className="h-8 shrink-0 gap-1 px-2.5"
               >
-                <X size={11} />
-              </IconButton>
+                <Plus size={13} strokeWidth={2.2} />
+                <span>{isZh ? "新建" : "New"}</span>
+              </Button>
             ) : null}
           </div>
-          {onNewAgent ? (
-            <Button
-              variant="primary"
-              size="xs"
-              onClick={onNewAgent}
-              data-testid="pixel-office-new-agent"
-              className="h-8 shrink-0 gap-1 px-2.5"
-            >
-              <Plus size={13} strokeWidth={2.2} />
-              <span>{isZh ? "新建" : "New"}</span>
-            </Button>
-          ) : null}
-        </div>
+        ) : null}
 
-        {/* Compact Status Filter Strip + Optional Sync Space to Cloud */}
-        <div className="scrollbar-hidden flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto px-2.5 pb-2">
-          <div className="flex items-center gap-1">
+        {/* Compact Status Filter Strip + Optional Sync Space to Cloud (and compact inline Search/+New when hidden) */}
+        <div
+          className={cn(
+            "flex shrink-0 items-center justify-between gap-1.5 px-2.5",
+            compact ? "pt-1 pb-1.5" : "pb-2",
+          )}
+        >
+          <div className="scrollbar-hidden flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             {statusChips.map((chip) => {
-              const active = statusFilter === chip.id;
+              const active = effectiveStatusFilter === chip.id;
               return (
                 <ActionChip
                   key={chip.id}
                   active={active}
+                  data-testid={`pixel-office-status-${chip.id}`}
                   onClick={() =>
                     setStatusFilter((prev) =>
                       prev === chip.id && chip.id !== "all" ? "all" : chip.id,
@@ -940,50 +1056,83 @@ export function PrecisionPixelOffice({
             })}
           </div>
 
-          {activeSpaceObj &&
-          activeSpaceObj.kind === "local" &&
-          cloudSignedIn &&
-          onPromoteSpaceToCloud ? (
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={promotingSpaceId === activeSpaceObj.id}
-              onClick={async () => {
-                setPromotingSpaceId(activeSpaceObj.id);
-                setPromoteNotice(null);
-                try {
-                  await onPromoteSpaceToCloud(activeSpaceObj);
-                  setPromoteNotice({
-                    tone: "success",
-                    text: isZh
-                      ? `「${activeSpaceObj.name}」已升级为云端空间`
-                      : `"${activeSpaceObj.name}" synced to Cloud Space`,
-                  });
-                } catch (err) {
-                  setPromoteNotice({
-                    tone: "error",
-                    text:
-                      err instanceof Error
-                        ? err.message
-                        : isZh
-                          ? "升级为云端空间失败，请稍后重试"
-                          : "Failed to sync Space to Cloud",
-                  });
-                } finally {
-                  setPromotingSpaceId(null);
-                }
-              }}
-              data-testid="pixel-office-promote-cloud-space"
-              className="h-6 shrink-0 gap-1 px-2 text-[11px]"
-            >
-              {promotingSpaceId === activeSpaceObj.id ? (
-                <Loader2 size={11} className="animate-spin" />
-              ) : (
-                <Cloud size={11} strokeWidth={1.9} />
-              )}
-              <span>{isZh ? "同步云端" : "Sync Cloud"}</span>
-            </Button>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-1">
+            {activeSpaceObj &&
+            activeSpaceObj.kind === "local" &&
+            cloudSignedIn &&
+            onPromoteSpaceToCloud ? (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={promotingSpaceId === activeSpaceObj.id}
+                onClick={async () => {
+                  setPromotingSpaceId(activeSpaceObj.id);
+                  setPromoteNotice(null);
+                  try {
+                    await onPromoteSpaceToCloud(activeSpaceObj);
+                    setPromoteNotice({
+                      tone: "success",
+                      text: isZh
+                        ? `「${activeSpaceObj.name}」已升级为云端空间`
+                        : `"${activeSpaceObj.name}" synced to Cloud Space`,
+                    });
+                  } catch (err) {
+                    setPromoteNotice({
+                      tone: "error",
+                      text:
+                        err instanceof Error
+                          ? err.message
+                          : isZh
+                            ? "升级为云端空间失败，请稍后重试"
+                            : "Failed to sync Space to Cloud",
+                    });
+                  } finally {
+                    setPromotingSpaceId(null);
+                  }
+                }}
+                data-testid="pixel-office-promote-cloud-space"
+                className={cn(
+                  "h-6 shrink-0 gap-1",
+                  compact ? "px-1.5 text-[10.5px]" : "px-2 text-[11px]",
+                )}
+              >
+                {promotingSpaceId === activeSpaceObj.id ? (
+                  <Loader2 size={11} className="animate-spin" />
+                ) : (
+                  <Cloud size={11} strokeWidth={1.9} />
+                )}
+                <span>{isZh ? "同步云端" : "Sync Cloud"}</span>
+              </Button>
+            ) : null}
+
+            {compact && !showSearchRow && !hideCompactNewButton ? (
+              <>
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => setEffectiveCompactSearchOpen(true)}
+                  aria-label={isZh ? "搜索智能体" : "Search agents"}
+                  title={isZh ? "搜索智能体" : "Search agents"}
+                  data-testid="pixel-office-compact-search-toggle"
+                  className="h-6 w-6 shrink-0 text-foreground-muted hover:text-foreground"
+                >
+                  <Search size={13} strokeWidth={1.9} />
+                </IconButton>
+                {onNewAgent ? (
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    onClick={onNewAgent}
+                    data-testid="pixel-office-new-agent"
+                    className="h-6 shrink-0 gap-0.5 px-2 text-[11px]"
+                  >
+                    <Plus size={12} strokeWidth={2.2} />
+                    <span>{isZh ? "新建" : "New"}</span>
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
         </div>
 
         {promoteNotice ? (
@@ -1031,7 +1180,7 @@ export function PrecisionPixelOffice({
                   <Sparkles size={18} strokeWidth={1.7} />
                 </div>
                 <div className="text-xs font-medium text-foreground-secondary">
-                  {searchQuery || statusFilter !== "all"
+                  {searchQuery || effectiveStatusFilter !== "all"
                     ? isZh
                       ? "没有匹配的智能体"
                       : "No matching agents"
@@ -1039,7 +1188,7 @@ export function PrecisionPixelOffice({
                       ? "当前空间还没有智能体"
                       : "No agents in this Space yet"}
                 </div>
-                {searchQuery || statusFilter !== "all" ? (
+                {searchQuery || effectiveStatusFilter !== "all" ? (
                   <Button
                     variant="outline"
                     size="xs"
@@ -1110,6 +1259,7 @@ export function PrecisionPixelOffice({
                     : "";
 
                 const agentThreads = meta?.threads ?? [];
+                const agentPinned = isAgentPinned(agent, pinnedSet);
                 const hasTreeSessions = compact && agentThreads.length > 1;
                 const defaultTreeExpanded =
                   hasTreeSessions &&
@@ -1121,6 +1271,77 @@ export function PrecisionPixelOffice({
                 const isTreeExpanded =
                   hasTreeSessions &&
                   (expandedAgentIds[agent.id] ?? defaultTreeExpanded);
+                const showSpaceMetaRow =
+                  !compact ||
+                  (activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID &&
+                    Boolean(spaceObj));
+                const treePartition = isTreeExpanded
+                  ? partitionCompactAgentThreads({
+                      threads: agentThreads,
+                      primaryTerminalId: agent.terminalId,
+                      activeThreadId,
+                      pinnedThreadIds,
+                      maxVisible: 3,
+                    })
+                  : null;
+                const isShowingAllTreeThreads = Boolean(
+                  expandedMoreAgentIds[agent.id],
+                );
+                const renderedTreeThreads = treePartition
+                  ? isShowingAllTreeThreads
+                    ? agentThreads
+                    : treePartition.visibleThreads
+                  : [];
+                const hiddenTreeCount = treePartition
+                  ? treePartition.hiddenThreads.length
+                  : 0;
+
+                const renderSessionMeta = () =>
+                  hasTreeSessions ? (
+                    <UnstyledAction
+                      data-testid={`pixel-office-tree-toggle-${agent.id}`}
+                      aria-expanded={isTreeExpanded}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExpandedAgentIds((prev) => ({
+                          ...prev,
+                          [agent.id]: !(
+                            prev[agent.id] ?? defaultTreeExpanded
+                          ),
+                        }));
+                      }}
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1 rounded-md border border-border-outline/70 bg-background-secondary/80 font-medium text-foreground-secondary transition-colors hover:text-foreground",
+                        compact
+                          ? "px-1.5 py-0 text-[10.5px] leading-4"
+                          : "px-1.5 py-0.5 text-[11px]",
+                      )}
+                    >
+                      {isTreeExpanded ? (
+                        <ChevronDown size={10.5} strokeWidth={2} />
+                      ) : (
+                        <ChevronRight size={10.5} strokeWidth={2} />
+                      )}
+                      <span>
+                        {isZh
+                          ? `${agentThreads.length} 会话`
+                          : `${agentThreads.length} chats`}
+                      </span>
+                    </UnstyledAction>
+                  ) : (
+                    <span
+                      className={cn(
+                        "shrink-0 text-foreground-muted",
+                        compact && "text-[10.5px]",
+                      )}
+                    >
+                      {isZh
+                        ? `${meta?.totalSessions ?? 0} 对话`
+                        : `${meta?.totalSessions ?? 0} ${
+                            (meta?.totalSessions ?? 0) === 1 ? "chat" : "chats"
+                          }`}
+                    </span>
+                  );
 
                 return (
                   <div
@@ -1133,7 +1354,8 @@ export function PrecisionPixelOffice({
                     onClick={() => handleSelectRow(agent)}
                     data-testid={`pixel-office-roster-${agent.id}`}
                     className={cn(
-                      "group relative flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors",
+                      "group relative flex w-full items-start gap-2.5 px-3 text-left transition-colors",
+                      compact ? "py-2" : "py-2.5",
                       isSel
                         ? "bg-brand-soft/65 shadow-[inset_2px_0_0_var(--color-brand)]"
                         : "hover:bg-background-secondary/70",
@@ -1164,6 +1386,13 @@ export function PrecisionPixelOffice({
                           <span className="truncate text-[13.5px] font-semibold text-foreground">
                             {agent.name}
                           </span>
+                          {agentPinned ? (
+                            <Pin
+                              size={10.5}
+                              className="shrink-0 text-brand"
+                              data-testid={`pixel-office-agent-pinned-${agent.id}`}
+                            />
+                          ) : null}
                           {agent.isManager ? (
                             <Badge
                               variant="warning"
@@ -1181,6 +1410,13 @@ export function PrecisionPixelOffice({
                           />
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
+                          {agent.unread ? (
+                            <span
+                              data-testid={`pixel-office-agent-unread-${agent.id}`}
+                              aria-label={isZh ? "有未读消息" : "Unread"}
+                              className="size-2 shrink-0 rounded-full bg-brand"
+                            />
+                          ) : null}
                           {agent.status === "waiting" ? (
                             <Badge variant="warning" size="sm">
                               {isZh ? "等你确认" : "Needs you"}
@@ -1220,87 +1456,58 @@ export function PrecisionPixelOffice({
                         </div>
                       </div>
 
-                      {/* Live task / conversation line */}
-                      <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-foreground-secondary">
-                        {showLatestRef ? (
-                          <span className="shrink-0 font-mono text-[11px] font-medium text-foreground-muted">
-                            {latestTaskRef}
-                          </span>
-                        ) : null}
-                        <span className="truncate">{latestSummary}</span>
+                      {/* Live task / conversation line (in compact mode without Space badge, inline session toggle/count on right) */}
+                      <div className="flex min-w-0 items-center justify-between gap-2 text-[12px] text-foreground-secondary">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          {showLatestRef ? (
+                            <span className="shrink-0 font-mono text-[11px] font-medium text-foreground-muted">
+                              {latestTaskRef}
+                            </span>
+                          ) : null}
+                          <span className="truncate">{latestSummary}</span>
+                        </div>
+                        {!showSpaceMetaRow ? renderSessionMeta() : null}
                       </div>
 
-                      {/* Quiet single-line micro-meta: Space · Session count */}
-                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-[11px] text-foreground-muted">
-                        {activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID &&
-                        spaceObj ? (
-                          <>
-                            <span className="inline-flex min-w-0 items-center gap-1">
-                              <span
-                                className="size-1.5 shrink-0 rounded-full"
-                                style={{
-                                  backgroundColor: spaceObj.color || "#2563eb",
-                                }}
-                              />
-                              <span className="max-w-[96px] truncate">
-                                {spaceObj.name}
+                      {/* Quiet single-line micro-meta: Space · Session count (omitted in compact Space view to save a full row) */}
+                      {showSpaceMetaRow ? (
+                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-[11px] text-foreground-muted">
+                          {activeSpaceId === PIXEL_OFFICE_ALL_SPACE_ID &&
+                          spaceObj ? (
+                            <>
+                              <span className="inline-flex min-w-0 items-center gap-1">
+                                <span
+                                  className="size-1.5 shrink-0 rounded-full"
+                                  style={{
+                                    backgroundColor: spaceObj.color || "#2563eb",
+                                  }}
+                                />
+                                <span className="max-w-[96px] truncate">
+                                  {spaceObj.name}
+                                </span>
                               </span>
-                            </span>
-                            <span aria-hidden="true" className="opacity-50">
-                              ·
-                            </span>
-                          </>
-                        ) : null}
-                        {hasTreeSessions ? (
-                          <UnstyledAction
-                            data-testid={`pixel-office-tree-toggle-${agent.id}`}
-                            aria-expanded={isTreeExpanded}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedAgentIds((prev) => ({
-                                ...prev,
-                                [agent.id]: !(
-                                  prev[agent.id] ?? defaultTreeExpanded
-                                ),
-                              }));
-                            }}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-outline/70 bg-background-secondary/80 px-1.5 py-0.5 text-[11px] font-medium text-foreground-secondary transition-colors hover:text-foreground"
-                          >
-                            {isTreeExpanded ? (
-                              <ChevronDown size={11} strokeWidth={2} />
-                            ) : (
-                              <ChevronRight size={11} strokeWidth={2} />
-                            )}
-                            <span>
-                              {isZh
-                                ? `${agentThreads.length} 会话`
-                                : `${agentThreads.length} chats`}
-                            </span>
-                          </UnstyledAction>
-                        ) : (
-                          <span className="shrink-0">
-                            {isZh
-                              ? `${meta?.totalSessions ?? 0} 对话`
-                              : `${meta?.totalSessions ?? 0} ${
-                                  (meta?.totalSessions ?? 0) === 1
-                                    ? "chat"
-                                    : "chats"
-                                }`}
-                          </span>
-                        )}
-                      </div>
+                              <span aria-hidden="true" className="opacity-50">
+                                ·
+                              </span>
+                            </>
+                          ) : null}
+                          {renderSessionMeta()}
+                        </div>
+                      ) : null}
                     </div>
                   </UnstyledAction>
 
                   {isTreeExpanded ? (
                     <div
                       data-testid={`pixel-office-tree-${agent.id}`}
-                      className="mb-2 ml-8 mr-3 flex flex-col gap-0.5 border-l border-border-outline/80 pl-2.5 pt-0.5"
+                      className="mb-1.5 ml-8 mr-3 flex flex-col gap-0.5 border-l border-border-outline/80 pl-2.5 pt-0.5"
                     >
-                      {agentThreads.map((rec, idx) => {
+                      {renderedTreeThreads.map((rec) => {
+                        const originalIdx = agentThreads.indexOf(rec);
                         const isPrimary =
-                          rec.id === agent.terminalId || idx === 0;
+                          rec.id === agent.terminalId || originalIdx === 0;
                         const isRecActive = activeThreadId === rec.id;
+                        const isRecPinned = pinnedSet.has(rec.id);
                         const rawTitle = cleanConversationTitle(rec.title, "");
                         const label =
                           rawTitle &&
@@ -1312,61 +1519,150 @@ export function PrecisionPixelOffice({
                                 ? `${agent.name} 主会话`
                                 : `${agent.name} Main`
                               : isZh
-                                ? `会话 ${idx + 1}`
-                                : `Chat ${idx + 1}`;
+                                ? `会话 ${originalIdx + 1}`
+                                : `Chat ${originalIdx + 1}`;
                         const recAge =
                           rec.updatedAt > 0
                             ? formatThreadActivityAge(rec.updatedAt, nowMs, isZh)
                             : "";
                         return (
-                          <UnstyledAction
+                          <div
                             key={rec.id}
-                            data-testid={`pixel-office-tree-thread-${rec.id}`}
-                            onClick={() => {
-                              onSelectAgent?.(agent);
-                              if (onOpenThread) {
-                                onOpenThread(rec);
-                              } else {
-                                onOpenAgentChat(agent);
-                              }
-                            }}
-                            className={cn(
-                              "flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors",
-                              isRecActive
-                                ? "bg-brand/10 font-medium text-brand"
-                                : "text-foreground-secondary hover:bg-background-secondary/80 hover:text-foreground",
-                            )}
+                            className="flex min-w-0 items-center gap-0.5"
                           >
-                            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                              <StatusDot
-                                tone={resolveThreadDotVariant(rec.status)}
-                                size="sm"
-                                className="shrink-0"
-                              />
-                              <span className="min-w-0 flex-1 truncate">
-                                {label}
+                            <UnstyledAction
+                              data-testid={`pixel-office-tree-thread-${rec.id}`}
+                              onClick={() => {
+                                onSelectAgent?.(agent);
+                                if (onOpenThread) {
+                                  onOpenThread(rec);
+                                } else {
+                                  onOpenAgentChat(agent);
+                                }
+                              }}
+                              className={cn(
+                                "flex min-h-[32px] min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors",
+                                isRecActive
+                                  ? "bg-brand/10 font-medium text-brand"
+                                  : "text-foreground-secondary hover:bg-background-secondary/80 hover:text-foreground",
+                              )}
+                            >
+                              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                <StatusDot
+                                  tone={resolveThreadDotVariant(rec.status)}
+                                  size="sm"
+                                  className="shrink-0"
+                                />
+                                {isRecPinned && !onTogglePinThread ? (
+                                  <Pin
+                                    size={10.5}
+                                    className="shrink-0 text-brand"
+                                    data-testid={`pixel-office-tree-pinned-${rec.id}`}
+                                  />
+                                ) : null}
+                                <span className="min-w-0 flex-1 truncate">
+                                  {label}
+                                </span>
+                                {isPrimary ? (
+                                  <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] font-medium text-foreground-muted">
+                                    {isZh ? "主会话" : "Main"}
+                                  </span>
+                                ) : null}
                               </span>
-                              {isPrimary ? (
-                                <span className="shrink-0 rounded bg-background-secondary px-1 py-0.5 text-[9.5px] font-medium text-foreground-muted">
-                                  {isZh ? "主会话" : "Main"}
+                              {recAge ? (
+                                <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
+                                  {recAge}
                                 </span>
                               ) : null}
-                            </span>
-                            {recAge ? (
-                              <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-foreground-muted">
-                                {recAge}
-                              </span>
+                            </UnstyledAction>
+                            {onTogglePinThread ? (
+                              <IconButton
+                                variant="ghost"
+                                size="icon-xs"
+                                onClick={() => onTogglePinThread(rec.id)}
+                                aria-label={
+                                  isRecPinned
+                                    ? isZh
+                                      ? "取消置顶会话"
+                                      : "Unpin chat"
+                                    : isZh
+                                      ? "置顶会话"
+                                      : "Pin chat"
+                                }
+                                title={
+                                  isRecPinned
+                                    ? isZh
+                                      ? "取消置顶"
+                                      : "Unpin"
+                                    : isZh
+                                      ? "置顶"
+                                      : "Pin"
+                                }
+                                data-testid={`pixel-office-tree-pin-toggle-${rec.id}`}
+                                className={cn(
+                                  "size-6 shrink-0",
+                                  isRecPinned
+                                    ? "text-brand"
+                                    : "text-foreground-muted/50 hover:text-foreground",
+                                )}
+                              >
+                                <Pin
+                                  size={10.5}
+                                  strokeWidth={1.9}
+                                  className={cn(
+                                    "shrink-0",
+                                    isRecPinned && "text-brand",
+                                  )}
+                                  data-testid={
+                                    isRecPinned
+                                      ? `pixel-office-tree-pinned-${rec.id}`
+                                      : undefined
+                                  }
+                                />
+                              </IconButton>
                             ) : null}
-                          </UnstyledAction>
+                          </div>
                         );
                       })}
+                      {hiddenTreeCount > 0 ? (
+                        <UnstyledAction
+                          data-testid={`pixel-office-tree-more-${agent.id}`}
+                          onClick={() =>
+                            setExpandedMoreAgentIds((prev) => ({
+                              ...prev,
+                              [agent.id]: !prev[agent.id],
+                            }))
+                          }
+                          className="flex min-h-[30px] w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[11.5px] font-medium text-foreground-muted transition-colors hover:bg-background-secondary/80 hover:text-foreground"
+                        >
+                          <ChevronDown
+                            size={11}
+                            strokeWidth={2}
+                            className={cn(
+                              "shrink-0 transition-transform",
+                              isShowingAllTreeThreads && "rotate-180",
+                            )}
+                          />
+                          <span>
+                            {isShowingAllTreeThreads
+                              ? isZh
+                                ? "收起历史会话"
+                                : "Hide older chats"
+                              : isZh
+                                ? `展开其余 ${hiddenTreeCount} 条历史会话`
+                                : `Show ${hiddenTreeCount} older ${
+                                    hiddenTreeCount === 1 ? "chat" : "chats"
+                                  }`}
+                          </span>
+                        </UnstyledAction>
+                      ) : null}
                       {onStartAgentThread ? (
                         <UnstyledAction
                           data-testid={`pixel-office-tree-new-${agent.id}`}
                           onClick={() => {
                             void onStartAgentThread(agent);
                           }}
-                          className="flex min-h-[34px] w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-left text-xs font-medium text-foreground-muted transition-colors hover:bg-background-secondary/80 hover:text-foreground"
+                          className="flex min-h-[32px] w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-xs font-medium text-foreground-muted transition-colors hover:bg-background-secondary/80 hover:text-foreground"
                         >
                           <Plus size={12} strokeWidth={2} />
                           <span>{isZh ? "新建会话" : "New chat"}</span>
