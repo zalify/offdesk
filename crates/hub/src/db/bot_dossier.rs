@@ -2638,7 +2638,9 @@ pub fn render_dossier(input: &DossierInput<'_>) -> String {
          - 超过十行的内容写成文档：`offdesk draft write --title … < file`，回复里只说一句结论并附上文档。\n\
          - 表格用 `offdesk db`，文件用 `offdesk fetch`。\n\
          - 需要用户决定时，直接在聊天回复里列出简明选项和你的推荐，让用户直接回复即可（不要用 `offdesk ask` 弹确认卡片）。\n\
-         - 遇到多模块并行或需要多角色协作的复杂任务时（若运行在 Antigravity / `agy`），先读 `offdesk` skill 并直接调用 `swarm` 并行拆活；简单单步任务直接做，不用开 swarm。\n",
+         \n## 并行推进（Antigravity / agy）\n\
+         - 只要任务包含 **2 个及以上可并行子项**（多客户/多文档/多仓库批处理、前后端或多模块同时修改、并行调研+编码+自测、多视角分析），**默认先读取 `auto-swarm` skill（解锁 `swarm` 权限）并立刻用 `swarm` 并行拆活**，不要串行硬扛。\n\
+         - 只有单步小任务（快速问答、改 1 个小文件、发单条消息）直接自己做，不用开 swarm。\n",
     );
 
     if let Some(scope_label) = input.active_scope_label {

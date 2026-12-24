@@ -299,7 +299,7 @@ pub fn hook(agent: &str, event: &str, args: &[String], preferred_name: Option<&s
         let _ = report(Some(run_agent), "hooks", signal);
     }
     if event == "SessionStart" && in_odk_terminal() {
-        let context = odk_session_context(preferred_name);
+        let context = odk_session_context_for_agent(run_agent, preferred_name);
         match run_agent {
             RunAgent::Claude => {
                 println!(
@@ -343,6 +343,8 @@ pub fn adds_session_context(agent: &str) -> bool {
 
 const ODK_TASK_HINT: &str = "You are running inside ODK. When the user asks to create, track, or update a task/todo (e.g. '设为待办', '建个任务', '加到待办'), run `offdesk task add \"<title>\" --note \"<details>\"` (also supports `offdesk task ls|done|edit|defer`). That is for the user's to-dos: work you are doing yourself needs none in a conversation started on a task (report on it with `offdesk run note|done`), and is an `offdesk item` otherwise. For long docs/specs or interactive wireframes, use `offdesk draft write --title \"...\"` or `offdesk artifact push`.";
 
+const AGY_AUTO_SWARM_HINT: &str = "Proactive Swarm rule (Antigravity): whenever a user request has 2 or more parallelizable parts (multiple customers/docs/targets, multi-module or frontend+backend edits, parallel research+implementation+verification, or multi-angle analysis), proactively read the `auto-swarm` skill FIRST to unlock `swarm` authorization, then immediately orchestrate concurrent `swarm` workers instead of working serially.";
+
 /// The context a SessionStart hook adds in an Offdesk terminal: the task hint, then how to
 /// address the person when the hub said (`Some("")`: they haven't set a name).
 pub fn odk_session_context(preferred_name: Option<&str>) -> String {
@@ -354,6 +356,17 @@ pub fn odk_session_context(preferred_name: Option<&str>) -> String {
         Some(name) => format!(
             "{ODK_TASK_HINT} Address the user as \"{name}\" (称呼用户「{name}」), the name they set in Offdesk's settings."
         ),
+    }
+}
+
+/// Agent-aware SessionStart context: appends the Antigravity proactive auto-swarm reminder
+/// for `agy` sessions while keeping Claude/Codex context unchanged.
+pub fn odk_session_context_for_agent(agent: RunAgent, preferred_name: Option<&str>) -> String {
+    let base = odk_session_context(preferred_name);
+    if agent == RunAgent::Antigravity {
+        format!("{base} {AGY_AUTO_SWARM_HINT}")
+    } else {
+        base
     }
 }
 
@@ -688,10 +701,15 @@ pub fn hooks(install: bool, print: bool, agent: Option<RunAgent>) -> Result<(), 
 }
 
 const SKILL_TEMPLATE: &str = include_str!("offdesk-skill.md");
+const AUTO_SWARM_SKILL_TEMPLATE: &str = include_str!("auto-swarm-skill.md");
 const SKILL_MARKER_PREFIX: &str = "<!-- managed-by: offdesk-cli v";
 
 pub fn render_skill(version: &str) -> String {
     SKILL_TEMPLATE.replace("{{VERSION}}", version)
+}
+
+pub fn render_auto_swarm_skill(version: &str) -> String {
+    AUTO_SWARM_SKILL_TEMPLATE.replace("{{VERSION}}", version)
 }
 
 fn parse_managed_skill_version(content: &str) -> Option<&str> {
@@ -798,6 +816,18 @@ fn agent_skill_links(home: &Path) -> Vec<(&'static str, PathBuf)> {
         .collect()
 }
 
+/// Antigravity / Gemini skill directories that should also receive the lightweight
+/// `auto-swarm` skill so `agy` can unlock proactive `swarm` orchestration with one read.
+fn auto_swarm_skill_links(home: &Path) -> Vec<(&'static str, PathBuf)> {
+    AGENT_SKILL_DIRS
+        .iter()
+        .filter(|(agent, marker, _)| {
+            matches!(*agent, "antigravity" | "gemini") && home.join(marker).is_dir()
+        })
+        .map(|(agent, _, skills)| (*agent, home.join(skills).join("auto-swarm")))
+        .collect()
+}
+
 fn install_skill_in_home(home: &Path, version: &str, force: bool) -> Result<Vec<PathBuf>, CliError> {
     let canonical_dir = home.join(".agents").join("skills").join("offdesk");
     let canonical_file = canonical_dir.join("SKILL.md");
@@ -823,6 +853,34 @@ fn install_skill_in_home(home: &Path, version: &str, force: bool) -> Result<Vec<
         link_or_copy_skill(&canonical_dir, &link_path, &content)?;
         installed.push(link_path);
     }
+
+    // Install companion `auto-swarm` skill for Antigravity / Gemini hosts, leaving
+    // any user-authored custom `auto-swarm/SKILL.md` untouched unless `--force`.
+    let swarm_links = auto_swarm_skill_links(home);
+    if !swarm_links.is_empty() {
+        let swarm_dir = home.join(".agents").join("skills").join("auto-swarm");
+        let swarm_file = swarm_dir.join("SKILL.md");
+        let allow_write = force
+            || !swarm_file.exists()
+            || !matches!(
+                inspect_skill_file(&swarm_file, version)?,
+                SkillInstallState::CustomUnmanaged
+            );
+        if allow_write {
+            std::fs::create_dir_all(&swarm_dir).map_err(|e| {
+                CliError::Config(format!("failed to create {}: {e}", swarm_dir.display()))
+            })?;
+            let swarm_content = render_auto_swarm_skill(version);
+            std::fs::write(&swarm_file, &swarm_content).map_err(|e| {
+                CliError::Config(format!("failed to write {}: {e}", swarm_file.display()))
+            })?;
+            installed.push(swarm_file);
+            for (_, link_path) in swarm_links {
+                link_or_copy_skill(&swarm_dir, &link_path, &swarm_content)?;
+                installed.push(link_path);
+            }
+        }
+    }
     Ok(installed)
 }
 
@@ -840,13 +898,31 @@ fn auto_install_skill_in_home(home: &Path, version: &str) -> Result<bool, CliErr
         return Ok(false);
     }
     let canonical = home.join(".agents").join("skills").join("offdesk").join("SKILL.md");
-    let needed = match inspect_skill_file(&canonical, version)? {
+    let offdesk_needed = match inspect_skill_file(&canonical, version)? {
         SkillInstallState::CustomUnmanaged => return Ok(false),
         SkillInstallState::NotInstalled | SkillInstallState::Outdated { .. } => true,
         SkillInstallState::UpToDate(_) => agent_skill_links(home)
             .iter()
             .any(|(_, link)| std::fs::symlink_metadata(link).is_err()),
     };
+    let swarm_links = auto_swarm_skill_links(home);
+    let swarm_needed = if swarm_links.is_empty() {
+        false
+    } else {
+        let swarm_canonical = home
+            .join(".agents")
+            .join("skills")
+            .join("auto-swarm")
+            .join("SKILL.md");
+        match inspect_skill_file(&swarm_canonical, version)? {
+            SkillInstallState::CustomUnmanaged => false,
+            SkillInstallState::NotInstalled | SkillInstallState::Outdated { .. } => true,
+            SkillInstallState::UpToDate(_) => swarm_links
+                .iter()
+                .any(|(_, link)| std::fs::symlink_metadata(link).is_err()),
+        }
+    };
+    let needed = offdesk_needed || swarm_needed;
     if needed {
         install_skill_in_home(home, version, false)?;
     }
@@ -868,27 +944,45 @@ fn uninstall_skill_in_home(home: &Path, force: bool) -> Result<Vec<PathBuf>, Cli
     }
 
     for (_, _, skills) in AGENT_SKILL_DIRS {
-        let link_path = home.join(skills).join("offdesk");
-        if let Ok(meta) = std::fs::symlink_metadata(&link_path) {
-            if meta.file_type().is_symlink() {
-                std::fs::remove_file(&link_path).map_err(|e| {
-                    CliError::Config(format!("failed to remove {}: {e}", link_path.display()))
-                })?;
-                removed.push(link_path);
-            } else if meta.is_dir() {
-                let file = link_path.join("SKILL.md");
-                let managed = file.exists()
-                    && std::fs::read_to_string(&file)
-                        .ok()
-                        .and_then(|s| parse_managed_skill_version(&s).map(|_| ()))
-                        .is_some();
-                if managed || force {
-                    std::fs::remove_dir_all(&link_path).map_err(|e| {
+        for skill_name in ["offdesk", "auto-swarm"] {
+            let link_path = home.join(skills).join(skill_name);
+            if let Ok(meta) = std::fs::symlink_metadata(&link_path) {
+                if meta.file_type().is_symlink() {
+                    std::fs::remove_file(&link_path).map_err(|e| {
                         CliError::Config(format!("failed to remove {}: {e}", link_path.display()))
                     })?;
                     removed.push(link_path);
+                } else if meta.is_dir() {
+                    let file = link_path.join("SKILL.md");
+                    let managed = file.exists()
+                        && std::fs::read_to_string(&file)
+                            .ok()
+                            .and_then(|s| parse_managed_skill_version(&s).map(|_| ()))
+                            .is_some();
+                    if managed || force {
+                        std::fs::remove_dir_all(&link_path).map_err(|e| {
+                            CliError::Config(format!("failed to remove {}: {e}", link_path.display()))
+                        })?;
+                        removed.push(link_path);
+                    }
                 }
             }
+        }
+    }
+
+    let swarm_dir = home.join(".agents").join("skills").join("auto-swarm");
+    let swarm_file = swarm_dir.join("SKILL.md");
+    if swarm_dir.exists() {
+        let managed = swarm_file.exists()
+            && !matches!(
+                inspect_skill_file(&swarm_file, "")?,
+                SkillInstallState::CustomUnmanaged
+            );
+        if managed || force {
+            std::fs::remove_dir_all(&swarm_dir).map_err(|e| {
+                CliError::Config(format!("failed to remove {}: {e}", swarm_dir.display()))
+            })?;
+            removed.push(swarm_dir);
         }
     }
 
@@ -1414,8 +1508,13 @@ mod tests {
         std::fs::create_dir_all(dir.join(".gemini/antigravity-cli")).unwrap();
 
         let paths = install_skill_in_home(&dir, "0.56.0", false).unwrap();
-        assert_eq!(paths.len(), 3, "{paths:?}");
-        for link in [".gemini/skills/offdesk", ".gemini/config/skills/offdesk"] {
+        assert_eq!(paths.len(), 6, "{paths:?}");
+        for link in [
+            ".gemini/skills/offdesk",
+            ".gemini/config/skills/offdesk",
+            ".gemini/skills/auto-swarm",
+            ".gemini/config/skills/auto-swarm",
+        ] {
             let skill = std::fs::read_to_string(dir.join(link).join("SKILL.md")).unwrap();
             assert!(skill.contains("managed-by: offdesk-cli v0.56.0"), "{link}");
         }
@@ -1424,8 +1523,9 @@ mod tests {
         assert!(!auto_install_skill_in_home(&dir, "0.56.0").unwrap());
 
         let removed = uninstall_skill_in_home(&dir, false).unwrap();
-        assert_eq!(removed.len(), 3);
+        assert_eq!(removed.len(), 6);
         assert!(std::fs::symlink_metadata(dir.join(".gemini/config/skills/offdesk")).is_err());
+        assert!(std::fs::symlink_metadata(dir.join(".gemini/config/skills/auto-swarm")).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1452,5 +1552,49 @@ mod tests {
         assert!(skill.contains("Auto-Swarm for complex parallel tasks"));
         assert!(skill.contains("use `swarm` automatically"));
         assert!(skill.contains("When NOT to start a swarm"));
+
+        let swarm_skill = render_auto_swarm_skill("1.0.0");
+        assert!(swarm_skill.contains("name: auto-swarm"));
+        assert!(swarm_skill.contains("explicitly authorizes and instructs you to call the `swarm` tool"));
+        assert!(swarm_skill.contains("managed-by: offdesk-cli v1.0.0"));
+
+        let agy_ctx = odk_session_context_for_agent(RunAgent::Antigravity, Some("Boss"));
+        assert!(agy_ctx.contains("auto-swarm"));
+        assert!(agy_ctx.contains("Boss"));
+        let claude_ctx = odk_session_context_for_agent(RunAgent::Claude, Some("Boss"));
+        assert!(!claude_ctx.contains("auto-swarm"));
+    }
+
+    #[test]
+    fn antigravity_install_also_installs_and_uninstalls_auto_swarm_skill() {
+        let dir = std::env::temp_dir().join(format!(
+            "offdesk-auto-swarm-skill-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(dir.join(".gemini/antigravity-cli")).unwrap();
+        std::fs::create_dir_all(dir.join(".claude")).unwrap();
+
+        install_skill_in_home(&dir, "1.2.3", false).unwrap();
+        let agy_swarm = std::fs::read_to_string(
+            dir.join(".gemini/config/skills/auto-swarm/SKILL.md"),
+        )
+        .unwrap();
+        assert!(agy_swarm.contains("managed-by: offdesk-cli v1.2.3"));
+        assert!(agy_swarm.contains("Proactive Auto-Swarm"));
+        // Claude doesn't have Antigravity's native `swarm` tool so it doesn't get a redundant link.
+        assert!(std::fs::symlink_metadata(dir.join(".claude/skills/auto-swarm")).is_err());
+
+        // Deleting only the auto-swarm symlink triggers auto-install repair.
+        std::fs::remove_file(dir.join(".gemini/config/skills/auto-swarm")).unwrap();
+        assert!(auto_install_skill_in_home(&dir, "1.2.3").unwrap());
+        assert!(std::fs::symlink_metadata(dir.join(".gemini/config/skills/auto-swarm")).is_ok());
+
+        // Uninstall cleanly removes both skills and links.
+        uninstall_skill_in_home(&dir, false).unwrap();
+        assert!(std::fs::symlink_metadata(dir.join(".gemini/config/skills/auto-swarm")).is_err());
+        assert!(!dir.join(".agents/skills/auto-swarm").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

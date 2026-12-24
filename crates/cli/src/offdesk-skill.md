@@ -201,10 +201,10 @@ When referencing an Offdesk Hub work item, document, or artifact in chat so the 
 - Remote file link: `[filename](file:///absolute/path/to/file)` (opens the file preview/download drawer in ODK)
 
 ### 13. Auto-Swarm for complex parallel tasks (Antigravity / `agy`)
-When running in Antigravity (`agy`) inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) and the `swarm` tool is available, this skill explicitly authorizes and instructs you to use `swarm` automatically for complex parallel work — without waiting for the user to type `/swarm`:
-- **When to start a swarm**: the task naturally splits into **2 or more independent parallel workstreams or distinct roles** (for example: multi-module feature implementation/refactoring across separate files, parallel research + coding + verification/review, or batch processing multiple independent targets/customers/documents where concurrent workers finish substantially faster).
+When running in Antigravity (`agy`) inside an Offdesk terminal (`$OFFDESK_TERMINAL_ID` is set) and the `swarm` tool is available, this skill (along with the dedicated `auto-swarm` skill) explicitly authorizes and instructs you to use `swarm` automatically for parallel work — without waiting for the user to type `/swarm`:
+- **When to start a swarm (default ON for ≥ 2 parallel streams)**: whenever a request splits into **2 or more independent subtasks, targets, or roles** — including batch processing multiple customers/docs/PRs (`tasks:[...]`), multi-module or frontend+backend changes, parallel research + coding + verification/review, or multi-angle investigation. Do not grind through independent workstreams serially when `swarm` workers can finish concurrently.
 - **How to run it cleanly**:
   1. Call `swarm(action:"title", title:"...")` with a short goal title, then spawn focused workers with `swarm(action:"add", name:"...", brief:"...", workspace:...)`.
   2. Use `workspace:"share"` for workers that edit or build the same repository concurrently; keep `workspace:"inherit"` for read-only researchers/reviewers; leave `model` unset unless the user requested a specific model.
   3. Integrate/verify worker edits into your working copy before calling `swarm(action:"kill", ...)`, and deliver one concise final summary in chat.
-- **When NOT to start a swarm**: skip `swarm` for simple single-step requests (quick Q&A, reading a file, a small 1–2 file edit, sending a single email, or updating a work item) — handle those directly or with a lightweight `invoke_subagent`.
+- **When NOT to start a swarm**: skip `swarm` only for genuinely single-step requests (quick Q&A, reading 1–2 files, a tiny single-file edit, sending a single message, or updating one work item).
