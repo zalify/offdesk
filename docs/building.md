@@ -108,7 +108,9 @@ this path. Apple's public API rejects internal-group build assignment: rely
 on the existing automatic internal distribution, or add the build in App
 Store Connect. The script verifies the internal testing state after Apple
 processing. Use the `existing_build` workflow input to resume this step
-without recompiling, signing or uploading the binary again.
+without recompiling, signing or uploading the binary again, with
+`existing_version` (X.Y.Z): build numbers repeat across versions, and the
+script stops when a number alone matches more than one build.
 
 Record the commit, build number and physical-device results for every
 candidate. Validate Chinese IME punctuation/dictation, keyboard show/hide,
