@@ -255,6 +255,21 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("shows agent-made HTML only through ArtifactFrame (srcDoc and remote frames stay white in the paired iOS app)", () => {
+    // Frames of a trusted editor or of the browser-only Cloud pages, not agent HTML in the app
+    const allowed = new Set([
+      "components/ArtifactFrame.web.tsx",
+      "components/OpenArtifactStage.web.tsx",
+      "components/cloud/CloudWebSpecialtyViews.web.tsx",
+    ]);
+    const violations = ALL_GUARDED_FILES.filter(
+      (file) =>
+        !allowed.has(file.label) &&
+        /<iframe\s*\n/.test(fs.readFileSync(file.fullPath, "utf8")),
+    ).map((file) => file.label);
+    expect(violations).toEqual([]);
+  });
+
   it("forbids legacy Primitives imports across all web components and routes", () => {
     const violations: string[] = [];
     const legacyPrimitivesImport = /Primitives\.(web|css)/;

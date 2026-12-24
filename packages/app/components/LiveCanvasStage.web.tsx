@@ -28,6 +28,7 @@ import {
   Input,
   StatusDot,
 } from "@/components/odk-ui";
+import { ArtifactFrame } from "./ArtifactFrame.web";
 
 export type CanvasZoomLevel = 75 | 100 | 125;
 
@@ -457,18 +458,18 @@ function InfiniteCanvasViewport({
                 }}
               >
                 {placed.board.srcDoc || placed.board.src ? (
-                  <iframe
+                  <ArtifactFrame
                     title={placed.board.label}
-                    {...(placed.board.srcDoc
-                      ? {
-                          srcDoc: placed.board.srcDoc,
-                          sandbox: allowScripts ? "allow-scripts" : "",
-                        }
-                      : {
-                          src: placed.board.src,
-                          // Same as the doc's inline canvas preview, so served boards load their own assets.
-                          sandbox: "allow-scripts allow-same-origin",
-                        })}
+                    html={placed.board.srcDoc}
+                    src={placed.board.src}
+                    sandbox={
+                      placed.board.srcDoc
+                        ? allowScripts
+                          ? "allow-scripts"
+                          : ""
+                        : // Same as the doc's inline canvas preview, so served boards load their own assets.
+                          "allow-scripts allow-same-origin"
+                    }
                     width={placed.w}
                     height={placed.h}
                     tabIndex={interactiveMode ? 0 : -1}

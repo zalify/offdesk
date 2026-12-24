@@ -17,6 +17,7 @@ import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
 import { wrapMarkdownTables } from "@/lib/markdownTables";
 import { isExternalNavigableUrl, openExternalUrl } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
+import { ArtifactFrame } from "./ArtifactFrame.web";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 
@@ -807,10 +808,10 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
           {code}
         </pre>
       ) : (
-        <iframe
+        <ArtifactFrame
           title={`${kind} artifact preview`}
           sandbox={kind === "html" ? "allow-scripts" : ""}
-          srcDoc={srcDoc}
+          html={srcDoc}
           style={{
             width: "100%",
             height: expanded ? 560 : kind === "html" ? 360 : 260,

@@ -27,6 +27,7 @@ import {
   UnstyledAction,
   HtmlContent,
 } from "@/components/odk-ui";
+import { ArtifactFrame } from "./ArtifactFrame.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
 import {
   isExternalNavigableUrl,
@@ -222,11 +223,10 @@ function StripArtboardFrame({
       }}
     >
       {hasContent ? (
-        <iframe
+        <ArtifactFrame
           title={label}
-          {...(board.html?.trim()
-            ? { srcDoc: board.html }
-            : { src: board.url ?? undefined })}
+          html={board.html?.trim() ? board.html : undefined}
+          src={board.url}
           sandbox=""
           referrerPolicy="no-referrer"
           loading="lazy"
@@ -669,11 +669,10 @@ function CloudCanvasViewerOverlay({
                   }}
                 >
                   {hasContent ? (
-                    <iframe
+                    <ArtifactFrame
                       title={label}
-                      {...(board.html?.trim()
-                        ? { srcDoc: board.html }
-                        : { src: board.url ?? undefined })}
+                      html={board.html?.trim() ? board.html : undefined}
+                      src={board.url}
                       sandbox=""
                       referrerPolicy="no-referrer"
                       tabIndex={-1}

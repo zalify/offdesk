@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Empty page an artifact is written into on the paired iOS app (lib/artifactFrame.ts).
+     Only ever framed with a sandbox that leaves out allow-same-origin. -->
+<script>
+(function () {
+  if (window.parent === window) return;
+  window.addEventListener("message", function onMessage(event) {
+    var data = event.data;
+    if (event.source !== window.parent || !data || data.type !== "offdesk-artifact-frame:html") return;
+    window.removeEventListener("message", onMessage);
+    document.open();
+    document.write(String(data.html));
+    document.close();
+  });
+  window.parent.postMessage({ type: "offdesk-artifact-frame:ready" }, "*");
+})();
+</script>
+</head>
+<body></body>
+</html>

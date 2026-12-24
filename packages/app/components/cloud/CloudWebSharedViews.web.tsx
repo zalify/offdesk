@@ -8,6 +8,7 @@ import type {
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { handleCloudWebMarkdownClick } from "@/lib/cloudDeepLinks";
 import { useI18n } from "@/lib/i18n";
+import { ArtifactFrame } from "../ArtifactFrame.web";
 import { CloudWebPublicChrome } from "./CloudWebPublicChrome.web";
 import {
   Badge,
@@ -228,7 +229,7 @@ export function CloudWebSharedCanvasView({
                       </CardFrameHeader>
                       <CardPanel className="overflow-hidden bg-white p-0">
                         {frameUrl ? (
-                          <iframe
+                          <ArtifactFrame
                             src={frameUrl}
                             title={board.title ?? board.name ?? board.id}
                             sandbox="allow-scripts allow-same-origin"
@@ -236,8 +237,8 @@ export function CloudWebSharedCanvasView({
                             style={{ height }}
                           />
                         ) : board.html ? (
-                          <iframe
-                            srcDoc={board.html}
+                          <ArtifactFrame
+                            html={board.html}
                             title={board.title ?? board.name ?? board.id}
                             sandbox="allow-scripts"
                             className="block w-full border-0"
