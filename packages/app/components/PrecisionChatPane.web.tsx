@@ -874,7 +874,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
   // Agent Markdown prose
   return (
-    <div className="flex w-full flex-col items-start gap-1">
+    <div className="odk-chat-turn flex w-full flex-col items-start gap-1">
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
@@ -1081,7 +1081,10 @@ export interface PrecisionChatPaneProps {
     body: string,
   ) => Promise<void> | void;
   /** Called when the user clicks an inline `@agent` mention in a message to jump to that Agent. */
-  onOpenAgent?: (agent: PrecisionAgentMember) => void;
+  onOpenAgent?: (
+    agent: PrecisionAgentMember,
+    opts?: { openBeside?: boolean },
+  ) => void;
 }
 
 /** From this pane width the artifact preview sits beside the chat; below it (phones) it covers it. */
@@ -1793,7 +1796,9 @@ export function PrecisionChatPane({
           (a) => a.id === mentionedAgentId,
         );
         if (foundAgent) {
-          onOpenAgentRef.current?.(foundAgent);
+          onOpenAgentRef.current?.(foundAgent, {
+            openBeside: e.metaKey || e.ctrlKey || e.shiftKey,
+          });
         }
         return;
       }

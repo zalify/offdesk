@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  assignGridSlotAt,
-  expandGridSlots,
-  focusOrAssignGridSlot,
+  closeStackPane,
+  enterStackMode,
+  MAX_STACKED_PANES,
+  openInStack,
   readPersistedCommandGrid,
-  reconcileGridSlots,
-  slotCountForMode,
-  swapGridSlots,
+  reconcileStackSlots,
+  reorderStackPanes,
   writePersistedCommandGrid,
 } from "./commandGrid";
 
@@ -20,140 +20,138 @@ function makeStorage() {
   };
 }
 
-describe("commandGrid helpers", () => {
-  it("maps modes to expected slot counts", () => {
-    expect(slotCountForMode("single")).toBe(1);
-    expect(slotCountForMode("cols-2")).toBe(2);
-    expect(slotCountForMode("cols-3")).toBe(3);
-    expect(slotCountForMode("grid-2x2")).toBe(4);
-  });
-
-  it("expands slots prioritizing activeThreadId, pinnedThreadIds, running threads, then recent threads", () => {
+describe("stacked panes helpers", () => {
+  it("enters stack mode with activeThread + best companion (pinned -> in-progress -> recent)", () => {
     const threads = [
-      { id: "t-idle-1", status: "not-started" as const },
-      { id: "t-run-1", status: "in-progress" as const },
-      { id: "t-pin-1", status: "not-started" as const },
+      { id: "t-idle", status: "not-started" as const },
+      { id: "t-run", status: "in-progress" as const },
+      { id: "t-pin", status: "not-started" as const },
       { id: "t-active", status: "not-started" as const },
-      { id: "t-idle-2", status: "not-started" as const },
     ];
 
-    const slots = expandGridSlots({
-      nextMode: "grid-2x2",
-      currentSlotIds: [],
-      activeThreadId: "t-active",
-      pinnedThreadIds: ["t-pin-1"],
-      threads,
-    });
-
-    expect(slots).toEqual(["t-active", "t-pin-1", "t-run-1", "t-idle-1"]);
-  });
-
-  it("preserves existing slots when expanding from 2 columns to 2x2", () => {
-    const threads = [
-      { id: "t1", status: "not-started" as const },
-      { id: "t2", status: "not-started" as const },
-      { id: "t3", status: "in-progress" as const },
-      { id: "t4", status: "not-started" as const },
-    ];
-
-    const expanded = expandGridSlots({
-      nextMode: "grid-2x2",
-      currentSlotIds: ["t2", "t1"],
-      activeThreadId: "t2",
-      pinnedThreadIds: ["t4"],
-      threads,
-    });
-
-    expect(expanded).toEqual(["t2", "t1", "t4", "t3"]);
-  });
-
-  it("reconciles deleted threads to null without refilling intentionally cleared slots", () => {
-    const valid = new Set(["t1", "t3"]);
     expect(
-      reconcileGridSlots({
-        mode: "grid-2x2",
-        slotIds: ["t1", null, "t-deleted", "t3"],
-        validThreadIds: valid,
+      enterStackMode({
+        currentSlotIds: [],
+        activeThreadId: "t-active",
+        pinnedThreadIds: ["t-pin"],
+        threads,
       }),
-    ).toEqual(["t1", null, null, "t3"]);
-  });
-
-  it("focusOrAssignGridSlot focuses existing slot without replacing others", () => {
-    const res = focusOrAssignGridSlot({
-      mode: "cols-3",
-      slotIds: ["t1", "t2", "t3"],
+    ).toEqual({
+      slotIds: ["t-active", "t-pin"],
       focusedSlot: 0,
-      threadId: "t3",
     });
-    expect(res).toEqual({ slotIds: ["t1", "t2", "t3"], focusedSlot: 2 });
-  });
 
-  it("focusOrAssignGridSlot fills first empty slot before replacing focused slot", () => {
-    const fillEmpty = focusOrAssignGridSlot({
-      mode: "cols-3",
-      slotIds: ["t1", null, "t3"],
-      focusedSlot: 0,
-      threadId: "t4",
-    });
-    expect(fillEmpty).toEqual({ slotIds: ["t1", "t4", "t3"], focusedSlot: 1 });
-
-    const replaceFocused = focusOrAssignGridSlot({
-      mode: "cols-2",
-      slotIds: ["t1", "t2"],
-      focusedSlot: 1,
-      threadId: "t9",
-    });
-    expect(replaceFocused).toEqual({ slotIds: ["t1", "t9"], focusedSlot: 1 });
-  });
-
-  it("assignGridSlotAt swaps instead of duplicating an already-open thread", () => {
     expect(
-      assignGridSlotAt({
-        mode: "cols-3",
+      enterStackMode({
+        currentSlotIds: [],
+        activeThreadId: "t-active",
+        pinnedThreadIds: [],
+        threads,
+      }),
+    ).toEqual({
+      slotIds: ["t-active", "t-run"],
+      focusedSlot: 0,
+    });
+  });
+
+  it("openInStack focuses existing pane without duplicating, and inserts beside afterIndex", () => {
+    expect(
+      openInStack({
         slotIds: ["t1", "t2", "t3"],
-        index: 0,
+        focusedSlot: 0,
         threadId: "t3",
       }),
-    ).toEqual(["t3", "t2", "t1"]);
+    ).toEqual({ slotIds: ["t1", "t2", "t3"], focusedSlot: 2 });
 
     expect(
-      assignGridSlotAt({
-        mode: "cols-2",
+      openInStack({
         slotIds: ["t1", "t2"],
-        index: 1,
-        threadId: null,
+        focusedSlot: 0,
+        threadId: "t-child",
+        afterIndex: 0,
       }),
-    ).toEqual(["t1", null]);
+    ).toEqual({ slotIds: ["t1", "t-child", "t2"], focusedSlot: 1 });
   });
 
-  it("swaps grid slots cleanly", () => {
+  it("caps stacked panes at MAX_STACKED_PANES by evicting oldest pane", () => {
+    const full = Array.from({ length: MAX_STACKED_PANES }, (_, i) => `t${i}`);
+    const res = openInStack({
+      slotIds: full,
+      focusedSlot: MAX_STACKED_PANES - 1,
+      threadId: "t-new",
+    });
+    expect(res.slotIds).toHaveLength(MAX_STACKED_PANES);
+    expect(res.slotIds[0]).toBe("t1");
+    expect(res.slotIds[res.slotIds.length - 1]).toBe("t-new");
+    expect(res.focusedSlot).toBe(MAX_STACKED_PANES - 1);
+  });
+
+  it("closeStackPane exits stack cleanly when only 1 pane remains", () => {
     expect(
-      swapGridSlots({
-        mode: "grid-2x2",
-        slotIds: ["t1", "t2", "t3", "t4"],
-        fromIndex: 0,
-        toIndex: 3,
+      closeStackPane({
+        slotIds: ["t1", "t2", "t3"],
+        focusedSlot: 1,
+        index: 1,
       }),
-    ).toEqual(["t4", "t2", "t3", "t1"]);
+    ).toEqual({
+      slotIds: ["t1", "t3"],
+      focusedSlot: 1,
+      remainingActiveId: "t3",
+      shouldExitStack: false,
+    });
+
+    expect(
+      closeStackPane({
+        slotIds: ["t1", "t2"],
+        focusedSlot: 1,
+        index: 1,
+      }),
+    ).toEqual({
+      slotIds: ["t1"],
+      focusedSlot: 0,
+      remainingActiveId: "t1",
+      shouldExitStack: true,
+    });
   });
 
-  it("round-trips persisted state safely and ignores corrupt JSON", () => {
+  it("reconciles deleted threads and reorders panes cleanly", () => {
+    expect(
+      reconcileStackSlots({
+        slotIds: ["t1", "deleted", "t2", "t1"],
+        validThreadIds: new Set(["t1", "t2"]),
+      }),
+    ).toEqual(["t1", "t2"]);
+
+    expect(
+      reorderStackPanes({
+        slotIds: ["t1", "t2", "t3"],
+        fromIndex: 2,
+        toIndex: 0,
+      }),
+    ).toEqual(["t3", "t1", "t2"]);
+  });
+
+  it("round-trips persisted state and migrates legacy v1 grid modes to stack", () => {
     const storage = makeStorage();
     writePersistedCommandGrid(
-      { mode: "cols-3", slotIds: ["t1", "t2", null], focusedSlot: 1 },
+      { mode: "stack", slotIds: ["t1", "t2", "t3"], focusedSlot: 2 },
       storage,
     );
     expect(readPersistedCommandGrid(storage)).toEqual({
-      mode: "cols-3",
-      slotIds: ["t1", "t2", null],
-      focusedSlot: 1,
+      mode: "stack",
+      slotIds: ["t1", "t2", "t3"],
+      focusedSlot: 2,
     });
 
-    storage.setItem("odk.commandGrid.v1", "{bad-json");
-    expect(readPersistedCommandGrid(storage)).toEqual({
-      mode: "single",
-      slotIds: [],
-      focusedSlot: 0,
+    const legacyStorage = makeStorage();
+    legacyStorage.setItem(
+      "odk.commandGrid.v1",
+      JSON.stringify({ mode: "grid-2x2", slotIds: ["t1", "t2"], focusedSlot: 1 }),
+    );
+    expect(readPersistedCommandGrid(legacyStorage)).toEqual({
+      mode: "stack",
+      slotIds: ["t1", "t2"],
+      focusedSlot: 1,
     });
   });
 });

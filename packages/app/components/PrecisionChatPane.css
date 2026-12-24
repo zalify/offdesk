@@ -420,6 +420,12 @@
   background: rgb(var(--color-brand-rgb, 79 70 229) / 0.1);
 }
 
+/* Skip offscreen layout/paint for settled chat turns (critical when 2–6 stacked panes run simultaneously) */
+.odk-chat-turn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
 @keyframes coss-thinking-pulse {
   0%,
   80%,
