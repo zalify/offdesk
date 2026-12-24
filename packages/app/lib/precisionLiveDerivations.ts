@@ -13,6 +13,11 @@ import {
 import type { RelayFailoverController } from "@/lib/relayFailover";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import { mergeAgentSessionLinks } from "@/lib/agentSessionsStore";
+import {
+  findPersonalTaskList,
+  hubGroupListId,
+  LOCAL_PERSONAL_LIST_ID,
+} from "@/lib/personalTaskList";
 import { isTaskEnded } from "@/lib/taskStatus";
 import type {
   PrecisionAgentMember,
@@ -205,9 +210,14 @@ export function deriveMergedListsAndTasks(params: {
 
   const cloudIdSet = new Set(cloudTasks.map((t) => t.id));
   const cloudRefSet = new Set(cloudTasks.map((t) => t.ref));
-  const cloudPersonalList = cloudLists.find(
-    (l) => l.kind === "personal" && l.id !== "local-odk",
-  );
+  const personalList = findPersonalTaskList(cloudLists);
+  const cloudPersonalList =
+    personalList?.id === LOCAL_PERSONAL_LIST_ID ? undefined : personalList;
+  // A to-do made while Cloud was out of reach has its list's key as its group
+  const cloudListOfGroup = (group: string) =>
+    cloudLists.find(
+      (l) => l.id !== LOCAL_PERSONAL_LIST_ID && l.key === group.toUpperCase(),
+    );
   const unifiedPersonalKey = cloudPersonalList?.key ?? "ODK";
 
   const hubTaskItems: CloudTaskItem[] = hubTodos
@@ -220,12 +230,14 @@ export function deriveMergedListsAndTasks(params: {
       const rawGroup = todo.project_group?.trim() ?? "";
       const isDefaultGroup =
         !rawGroup || rawGroup === "~" || rawGroup.toUpperCase() === "ODK";
+      const cloudList = isDefaultGroup ? undefined : cloudListOfGroup(rawGroup);
       return {
         id: todo.id,
         ref: todo.cloud_ref || `ODK-${idx + 1}`,
         listKey: isDefaultGroup
           ? unifiedPersonalKey
-          : rawGroup.toUpperCase().slice(0, 6),
+          : (cloudList?.key ?? rawGroup.toUpperCase().slice(0, 6)),
+        teamId: cloudList?.kind === "team" ? cloudList.id : null,
         title: todo.title,
         status: mapTodoStatusToCloud(todo.status),
         isLocalOnly: !todo.cloud_id,
@@ -234,17 +246,17 @@ export function deriveMergedListsAndTasks(params: {
     });
 
   const hubGroupLists = new Map<string, CloudTaskList>();
-  const localPersonalOpenCount = hubTaskItems.filter(
-    (t) => t.listKey === unifiedPersonalKey && !isTaskEnded(t.status),
-  ).length;
+  const localOpenCount = (listKey: string) =>
+    hubTaskItems.filter((t) => t.listKey === listKey && !isTaskEnded(t.status))
+      .length;
   if (!cloudPersonalList) {
-    hubGroupLists.set("local-odk", {
-      id: "local-odk",
+    hubGroupLists.set(LOCAL_PERSONAL_LIST_ID, {
+      id: LOCAL_PERSONAL_LIST_ID,
       orgSlug: "local",
       key: "ODK",
       name: isZh ? "个人（本地）" : "Personal (Local)",
       kind: "personal",
-      openCount: localPersonalOpenCount,
+      openCount: localOpenCount(unifiedPersonalKey),
     });
   }
 
@@ -253,8 +265,10 @@ export function deriveMergedListsAndTasks(params: {
     if (!rawGroup || rawGroup === "~" || rawGroup.toUpperCase() === "ODK") {
       continue;
     }
+    // On Cloud already, or going to a list there: that list has it
+    if (todo.cloud_id || cloudListOfGroup(rawGroup)) continue;
     const listKey = rawGroup.toUpperCase().slice(0, 6);
-    const listId = `hub:${rawGroup}`;
+    const listId = hubGroupListId(rawGroup);
     const isOpen = !isTaskEnded(todo.status);
     const prev = hubGroupLists.get(listId);
     if (prev) {
@@ -272,12 +286,8 @@ export function deriveMergedListsAndTasks(params: {
   }
 
   const normalizedCloudLists = cloudLists
-    .filter((l) => l.id !== "local-odk")
-    .map((l) =>
-      cloudPersonalList && l.id === cloudPersonalList.id
-        ? { ...l, openCount: l.openCount + localPersonalOpenCount }
-        : l,
-    );
+    .filter((l) => l.id !== LOCAL_PERSONAL_LIST_ID)
+    .map((l) => ({ ...l, openCount: l.openCount + localOpenCount(l.key) }));
 
   const mergedLists: CloudTaskList[] = [
     ...Array.from(hubGroupLists.values()),

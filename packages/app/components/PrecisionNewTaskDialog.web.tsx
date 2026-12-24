@@ -12,6 +12,7 @@ import {
   extractTransferFiles,
   isTaskImageFile,
 } from "@/lib/taskAttachments";
+import { findPersonalTaskList } from "@/lib/personalTaskList";
 import {
   ActionChip,
   Button,
@@ -79,13 +80,7 @@ export function PrecisionNewTaskDialog({
       ),
     [lists],
   );
-  const personalList = useMemo(
-    () =>
-      selectableLists.find((l) => l.kind === "personal") ??
-      lists.find((l) => l.kind === "personal") ??
-      null,
-    [lists, selectableLists],
-  );
+  const personalList = useMemo(() => findPersonalTaskList(lists) ?? null, [lists]);
   const resolvedDefaultKey =
     (defaultListKey &&
     selectableLists.some((l) => l.key === defaultListKey)
@@ -323,7 +318,7 @@ export function PrecisionNewTaskDialog({
               const activeKey = targetListKey || resolvedDefaultKey;
               const matched = selectableLists.find((l) => l.key === activeKey);
               const label = matched
-                ? `${matched.key} · ${matched.kind === "personal" ? (isZh ? "个人" : "Personal") : matched.name}`
+                ? `${matched.key} · ${matched.id === personalList?.id ? (isZh ? "个人" : "Personal") : matched.name}`
                 : activeKey;
               return (
                 <Select
@@ -341,7 +336,7 @@ export function PrecisionNewTaskDialog({
                     {selectableLists.map((list) => (
                       <SelectItem key={list.id} value={list.key}>
                         {list.key} ·{" "}
-                        {list.kind === "personal"
+                        {list.id === personalList?.id
                           ? isZh
                             ? "个人"
                             : "Personal"

@@ -79,6 +79,7 @@ import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useTaskListSelection } from "@/lib/useTaskListSelection";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
+import { findPersonalTaskList } from "@/lib/personalTaskList";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
 import { PrecisionAgentEditDialog } from "./PrecisionAgentDialogs.web";
@@ -661,13 +662,7 @@ export function PrecisionWorkbench({
   const cloudTeamTaskLists = effectiveTaskLists.filter(
     (l) => l.kind === "team",
   );
-  const personalTaskList =
-    effectiveTaskLists.find(
-      (l) => l.kind === "personal" && l.id !== "local-odk",
-    ) ??
-    effectiveTaskLists.find(
-      (l) => l.kind === "personal" || l.key === "ODK",
-    );
+  const personalTaskList = findPersonalTaskList(effectiveTaskLists);
   const personalTaskListKey = personalTaskList?.key ?? "ODK";
   const isCloudPersonalTaskList = Boolean(
     personalTaskList && personalTaskList.id !== "local-odk",
