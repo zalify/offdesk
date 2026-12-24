@@ -612,3 +612,27 @@ pub fn resolve_bot_ask_owner(
     Ok(None)
 }
 
+/// Returns true when `user_id` is a Space Member of at least one Space whose
+/// active Bots run on `machine_id`, allowing the member to preview/download
+/// deliverables and upload chat attachments on that shared Space's machine.
+pub fn user_shares_machine(
+    conn: &Connection,
+    user_id: &str,
+    machine_id: &str,
+) -> rusqlite::Result<bool> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1
+             FROM space_members sm
+             JOIN terminal_bots tb ON tb.space_id = sm.space_id
+             WHERE sm.user_id = ?1
+               AND tb.machine_id = ?2
+               AND tb.archived_at IS NULL
+             LIMIT 1",
+            params![user_id, machine_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(exists.is_some())
+}
+

@@ -340,8 +340,8 @@ pub fn list_drafts_filtered(
                         (SELECT machine_id FROM terminal_sessions WHERE id = drafts.source_terminal_id LIMIT 1)
                     ),
                     cloud_id, cloud_ref, cloud_synced_at,
-                    octet_length(content) AS content_bytes,
-                    substr(content, 1, {SUMMARY_PREVIEW_CHARS}) AS content_preview
+                    COALESCE(content_bytes, octet_length(content)) AS content_bytes,
+                    COALESCE(content_preview, substr(content, 1, {SUMMARY_PREVIEW_CHARS})) AS content_preview
              FROM drafts
              WHERE user_id = ?1
                AND database_id IS NULL
@@ -1601,5 +1601,61 @@ mod tests {
         assert_eq!(searched[0].summary_only, Some(true));
         assert_eq!(searched[0].content_bytes, Some(large_body.len()));
         assert!(searched[0].tags.contains(&"perf".to_string()));
+    }
+
+    #[test]
+    fn materialized_content_bytes_and_preview_stay_in_sync_across_writes() {
+        let conn = test_conn();
+        let initial = "中文摘要测试：".to_string() + &"a".repeat(300);
+        let d = upsert_draft(&conn, "u1", "MetaSync", &initial, "p", None, false, false).unwrap();
+
+        let (bytes, preview): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT content_bytes, content_preview FROM drafts WHERE id = ?1",
+                params![d.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(bytes, Some(initial.len() as i64));
+        assert_eq!(
+            preview.as_deref(),
+            Some(initial.chars().take(SUMMARY_PREVIEW_CHARS).collect::<String>().as_str())
+        );
+
+        let updated_body = "Updated body after edit";
+        update_draft(
+            &conn,
+            "u1",
+            &d.id,
+            DraftPatch {
+                content: Some(updated_body),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (bytes2, preview2): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT content_bytes, content_preview FROM drafts WHERE id = ?1",
+                params![d.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(bytes2, Some(updated_body.len() as i64));
+        assert_eq!(preview2.as_deref(), Some(updated_body));
+
+        append_draft(&conn, "u1", &d.id, " + tail", "").unwrap();
+        let expected_appended = format!("{updated_body} + tail");
+        let summary = list_drafts_filtered(
+            &conn,
+            "u1",
+            &DraftListFilter {
+                summary_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let row = summary.iter().find(|r| r.id == d.id).unwrap();
+        assert_eq!(row.content_bytes, Some(expected_appended.len()));
+        assert_eq!(row.content_preview.as_deref(), Some(expected_appended.as_str()));
     }
 }

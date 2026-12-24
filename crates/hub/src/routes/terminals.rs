@@ -1026,17 +1026,38 @@ async fn check_foreground_process(
     }))
 }
 
+/// Authorize file read/download/upload/list access on `machine_id` for either
+/// the machine's owner or a Space Member of a shared Space whose active Bots run
+/// on `machine_id` (required so colleagues can preview/download `.docx`/`.pdf`/image
+/// deliverables and attach files in shared Space chats). Destructive `fs_op` and
+/// `write_file` remain owner-only.
+async fn can_access_machine_files(state: &AppState, user_id: &str, machine_id: &str) -> bool {
+    if state.manager.user_can_access_machine(user_id, machine_id).await {
+        return true;
+    }
+    if !state.manager.is_machine_connected(machine_id).await {
+        return false;
+    }
+    let db = state.db.clone();
+    let uid = user_id.to_string();
+    let mid = machine_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        db.get()
+            .ok()
+            .and_then(|conn| crate::db::space_members::user_shares_machine(&conn, &uid, &mid).ok())
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 async fn list_directory(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(machine_id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Vec<DirEntry>>, (StatusCode, String)> {
-    if !state
-        .manager
-        .user_can_access_machine(&auth_user.user_id, &machine_id)
-        .await
-    {
+    if !can_access_machine_files(&state, &auth_user.user_id, &machine_id).await {
         return Err((StatusCode::NOT_FOUND, "Machine not found".to_string()));
     }
 
@@ -1072,11 +1093,7 @@ async fn read_file(
     use crate::machine_manager::FsReadFailure;
     use offdesk_protocol::FsReadErrorCode as Code;
 
-    if !state
-        .manager
-        .user_can_access_machine(&auth_user.user_id, &machine_id)
-        .await
-    {
+    if !can_access_machine_files(&state, &auth_user.user_id, &machine_id).await {
         return fs_read_error(
             StatusCode::NOT_FOUND,
             "machine_not_found",
@@ -1341,11 +1358,7 @@ async fn fs_transfer(
     msg: impl FnOnce(String) -> offdesk_protocol::HubToMachine,
     timeout: std::time::Duration,
 ) -> Result<crate::machine_manager::FsTransferReply, Response> {
-    if !state
-        .manager
-        .user_can_access_machine(&auth_user.user_id, machine_id)
-        .await
-    {
+    if !can_access_machine_files(state, &auth_user.user_id, machine_id).await {
         return Err(fs_read_error(
             StatusCode::NOT_FOUND,
             "machine_not_found",
@@ -1470,11 +1483,7 @@ async fn fs_upload_abort(
     Path(machine_id): Path<String>,
     Json(body): Json<UploadIdBody>,
 ) -> Response {
-    if !state
-        .manager
-        .user_can_access_machine(&auth_user.user_id, &machine_id)
-        .await
-    {
+    if !can_access_machine_files(&state, &auth_user.user_id, &machine_id).await {
         return fs_read_error(
             StatusCode::NOT_FOUND,
             "machine_not_found",
