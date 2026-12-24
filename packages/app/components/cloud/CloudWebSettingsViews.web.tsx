@@ -178,7 +178,12 @@ export function CloudWebAccountView({
       setEditingKey(false);
       setKeyStatus(isZh ? "个人编号前缀已更新。" : "Personal key updated.");
     } catch (err) {
-      setKeyStatus(err instanceof CloudWebApiError ? err.message : isZh ? "更新失败，请使用 2–6 位大写字母。" : "Could not update key.");
+      const taken = err instanceof CloudWebApiError && err.code === "key_taken";
+      setKeyStatus(
+        taken
+          ? isZh ? "这个前缀你的任务列表用过，换一个吧。" : "One of your task lists uses or used this key. Pick a different one."
+          : err instanceof CloudWebApiError ? err.message : isZh ? "更新失败，请使用 2–6 位大写字母。" : "Could not update key.",
+      );
     } finally {
       setSavingKey(false);
     }

@@ -693,6 +693,12 @@
           "markdownDescription": "Enables the native_term_snap_bottom command without any pre-configured scope."
         },
         {
+          "description": "Enables the oa_frame_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-oa-frame-open",
+          "markdownDescription": "Enables the oa_frame_open command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_download command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-download",
@@ -991,6 +997,12 @@
           "type": "string",
           "const": "deny-native-term-snap-bottom",
           "markdownDescription": "Denies the native_term_snap_bottom command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the oa_frame_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-oa-frame-open",
+          "markdownDescription": "Denies the oa_frame_open command without any pre-configured scope."
         },
         {
           "description": "Denies the open_download command without any pre-configured scope.",

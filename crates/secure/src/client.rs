@@ -309,7 +309,11 @@ impl Client {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().await.insert(id.clone(), tx);
-        let is_file_transfer = path.contains("/fs/read") || path.contains("/fs/upload/");
+        let is_file_transfer = path.contains("/fs/read")
+            || path.contains("/fs/upload/")
+            || path.starts_with("/oa/")
+            || path.starts_with("/oa-assets/")
+            || path.contains("/blobs");
         let timeout_secs = if is_file_transfer { 180 } else { 40 };
         if let Err(error) = self
             .send(Request::Http {

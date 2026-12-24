@@ -315,12 +315,32 @@ export async function publishOpenArtifactFiles(
   return resp.hashes ?? {};
 }
 
+function toBase64(bytes: Uint8Array): string {
+  let chars = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    chars += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(chars);
+}
+
 export async function uploadOpenArtifactBlob(
   id: string,
   bytes: Uint8Array,
   mimeType: string,
   frameToken?: string,
+  /** Send it over the encrypted connection, which only carries text. */
+  encrypted = false,
 ): Promise<{ id: string; url: string; size: number; mime: string }> {
+  if (encrypted) {
+    const mime = encodeURIComponent(mimeType || "application/octet-stream");
+    const sent = await secureFetch(
+      "POST",
+      `/api/open-artifacts/${encodeURIComponent(id)}/blobs?base64_mime=${mime}`,
+      toBase64(bytes),
+    );
+    if (!sent.ok) throw new Error(`${sent.status}: ${sent.statusText}`);
+    return (await sent.json()) as { id: string; url: string; size: number; mime: string };
+  }
   const token = getAuthToken();
   const baseUrl = getBaseUrl();
   const qs = frameToken ? `?oa_t=${encodeURIComponent(frameToken)}` : "";

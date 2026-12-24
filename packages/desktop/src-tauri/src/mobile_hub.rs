@@ -35,7 +35,9 @@ pub fn encrypted_navigation_guard<R: Runtime>() -> tauri::plugin::TauriPlugin<R>
                     .find(|window| window.label == "main")
                     .and_then(|config| crate::mobile_shell::setup_url(config, cfg!(target_os = "android")).ok())
             });
-            app.manage(crate::mobile_shell::EncryptedNavigationGuard::new(marker, shell));
+            app.manage(crate::mobile_shell::EncryptedNavigationGuard::new(
+                marker, shell, cfg!(target_os = "ios"),
+            ));
             Ok(())
         })
         .on_navigation(|webview, destination| {

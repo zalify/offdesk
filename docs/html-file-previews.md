@@ -49,3 +49,21 @@ write an `<iframe>` for them yourself; `odk-ui-architecture.test.ts` checks this
   `artifact-frame.html`, and the HTML is posted into it. That page has the app's address,
   so the invoke key alone keeps an artifact from calling commands: never add
   `allow-same-origin` to it.
+
+## Open Artifacts editors in the paired iOS app
+
+Slides, sheets, whiteboards and the other editors are framed from the Hub's address. A
+paired iOS app can't do that (see above), so it serves them itself:
+
+- The page asks the shell (`oa_frame_open`), then frames
+  `offdesk-oa://<artifact>/oa/<type>/<id>/`. `oa_frame.rs` answers each request by reading
+  `/oa/…` or `/oa-assets/…` from the Hub over the encrypted connection, and nothing else of
+  the Hub. Uploads and live changes (`/ws/open-artifacts/{id}/events`) use that connection too.
+- Every artifact is an origin of its own, apart from the app's, so an editor keeps its
+  storage and its nested frames and still can't read the app's page.
+- Tauri counts a custom scheme as a local page, so the invoke key alone keeps a page there
+  from calling commands. Never give that frame `allow-top-navigation`: as the app's own
+  window it would get the key.
+- Built editor files (`assets/`, named by their content) are kept in the app's cache, by Hub.
+
+It needs an app and a Hub that both have this; otherwise the page says which one to update.

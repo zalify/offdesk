@@ -1261,6 +1261,20 @@ pub async fn secure_request<R: Runtime>(
         .request(method, path, body)
         .await
 }
+/// The active Hub's public key, which tells paired Hubs apart.
+#[cfg(any(mobile, test))]
+pub fn hub_key<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    Some(read_status(app).ok()??.endpoint.public_key)
+}
+/// A GET over the encrypted connection, for the shell's own use.
+#[cfg(any(mobile, test))]
+pub async fn hub_get<R: Runtime>(app: &AppHandle<R>, path: String) -> Result<Response, String> {
+    use tauri::Manager;
+    connected(app, &app.state::<SecureState>())
+        .await?
+        .request("GET".into(), path, None)
+        .await
+}
 #[tauri::command]
 pub async fn secure_socket_open<R: Runtime>(
     app: AppHandle<R>,

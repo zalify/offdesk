@@ -16,6 +16,10 @@ mod file_preview;
 // Catches an MCP sign-in's callback for another machine (desktop and phones).
 mod mcp_relay;
 mod native_term;
+// Open Artifacts editors in the paired iOS app.
+#[cfg(any(mobile, test))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod oa_frame;
 // Asked by the phone's setup screen before it opens a hub.
 #[cfg(any(mobile, test))]
 #[cfg_attr(not(mobile), allow(dead_code))]
@@ -74,7 +78,9 @@ pub fn run() {
         .plugin(tauri_plugin_offdesk_android_keepalive::init());
 
     #[cfg(target_os = "ios")]
-    let builder = builder.plugin(tauri_plugin_offdesk_ios_tabbar::init());
+    let builder = builder
+        .plugin(tauri_plugin_offdesk_ios_tabbar::init())
+        .register_asynchronous_uri_scheme_protocol(oa_frame::SCHEME, oa_frame::protocol);
 
     #[cfg(desktop)]
     let builder = configure_desktop(builder);
@@ -83,6 +89,7 @@ pub fn run() {
     // are how the setup screen and the hub's own UI change that choice.
     #[cfg(mobile)]
     let builder = builder
+        .manage(oa_frame::OaFrames::default())
         .plugin(mobile_hub::encrypted_navigation_guard())
         .plugin(tauri_plugin_barcode_scanner::init())
         .invoke_handler(tauri::generate_handler![
@@ -94,6 +101,7 @@ pub fn run() {
             mobile_hub::mobile_hub_url,
             mobile_hub::set_mobile_hub_url,
             mobile_hub::clear_mobile_hub_url,
+            oa_frame::oa_frame_open,
             hub_version::probe_hub_version,
             secure::secure_pairing_identity,
             secure::secure_hubs,

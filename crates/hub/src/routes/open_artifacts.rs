@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use axum::{
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Path, Query, State,
+    },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -15,6 +18,7 @@ use axum::{
     routing::{get, patch, post},
     Router,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures::stream::Stream;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use offdesk_protocol::AgentKey;
@@ -139,7 +143,11 @@ pub fn router() -> Router<AppState> {
             get(read_file).put(write_file).delete(delete_file),
         )
         .route("/api/open-artifacts/{id}/publish", post(publish_files))
-        .route("/api/open-artifacts/{id}/blobs", post(upload_blob))
+        .route(
+            "/api/open-artifacts/{id}/blobs",
+            // The largest file, as base64
+            post(upload_blob).layer(DefaultBodyLimit::max(MAX_BLOB_BYTES / 3 * 4 + 4)),
+        )
         .route("/api/open-artifacts/{id}/blobs/{blob_id}", get(get_blob))
         .route("/api/open-artifacts/{id}/db/get", post(db_get_handler))
         .route("/api/open-artifacts/{id}/db/list", post(db_list_handler))
@@ -164,6 +172,7 @@ pub fn router() -> Router<AppState> {
             post(restore_history_rev),
         )
         .route("/api/open-artifacts/{id}/events", get(events_sse))
+        .route("/ws/open-artifacts/{id}/events", get(events_ws))
 }
 
 #[derive(Deserialize, Default)]
@@ -615,25 +624,43 @@ fn resolve_artifact_user(
     Err(StatusCode::UNAUTHORIZED)
 }
 
+const MAX_BLOB_BYTES: usize = 25 * 1024 * 1024;
+
+#[derive(Deserialize, Default)]
+struct UploadQuery {
+    oa_t: Option<String>,
+    /// The body is this file as base64: encrypted requests only carry text.
+    base64_mime: Option<String>,
+}
+
 async fn upload_blob(
     State(state): State<AppState>,
     auth: Result<AuthUser, AuthError>,
     Path(id): Path<String>,
-    Query(q): Query<FrameQuery>,
+    Query(q): Query<UploadQuery>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = resolve_artifact_user(&state, auth, q.oa_t.as_deref(), &id)?;
+    let (body, mime) = match q.base64_mime {
+        Some(mime) => (
+            Bytes::from(BASE64.decode(&body).map_err(|_| StatusCode::BAD_REQUEST)?),
+            mime,
+        ),
+        None => {
+            let mime = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_string();
+            (body, mime)
+        }
+    };
     let body_len = body.len();
-    let mime = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
     let mime_for_db = mime.clone();
     let blob_id = run_db(&state.db, move |conn| {
         let _ = require_artifact_conn(conn, &user_id, &id)?;
-        if body.is_empty() || body.len() > 25 * 1024 * 1024 {
+        if body.is_empty() || body.len() > MAX_BLOB_BYTES {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         open_artifacts::put_blob(conn, &id, &mime_for_db, &body)
@@ -1040,6 +1067,56 @@ async fn events_sse(
     });
     let stream = futures::StreamExt::chain(initial, updates);
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))))
+}
+
+/// The same events over a WebSocket, which the encrypted transport can carry.
+async fn events_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let user_id = params
+        .get("token")
+        .and_then(|t| crate::auth::verify_bearer_token(t, &state.db, &state.jwt_secret).ok());
+    let Some(user_id) = user_id else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let id_for_db = id.clone();
+    let allowed = run_db(&state.db, move |conn| {
+        require_artifact_conn(conn, &user_id, &id_for_db).map(|_| ())
+    })
+    .await;
+    if let Err(status) = allowed {
+        return status.into_response();
+    }
+    let rx = subscribe_artifact(&id);
+    ws.on_upgrade(move |socket| send_events(socket, rx))
+}
+
+async fn send_events(mut socket: WebSocket, mut rx: broadcast::Receiver<OpenArtifactEvent>) {
+    loop {
+        let event = tokio::select! {
+            event = rx.recv() => match event {
+                Ok(event) => event,
+                Err(broadcast::error::RecvError::Lagged(_)) => OpenArtifactEvent {
+                    kind: "files".into(),
+                    payload: json!({ "resync": true }),
+                },
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => continue,
+            },
+        };
+        let Ok(text) = serde_json::to_string(&event) else {
+            continue;
+        };
+        if socket.send(Message::Text(text.into())).await.is_err() {
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

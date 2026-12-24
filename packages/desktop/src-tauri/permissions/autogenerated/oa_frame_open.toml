@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-oa-frame-open"
+description = "Enables the oa_frame_open command without any pre-configured scope."
+commands.allow = ["oa_frame_open"]
+
+[[permission]]
+identifier = "deny-oa-frame-open"
+description = "Denies the oa_frame_open command without any pre-configured scope."
+commands.deny = ["oa_frame_open"]
