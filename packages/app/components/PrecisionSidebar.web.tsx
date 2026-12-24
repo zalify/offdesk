@@ -83,6 +83,7 @@ import {
   type SidebarThreadViewMode,
 } from "@/lib/precisionThreadGrouping";
 import { cn } from "@/lib/cn";
+import { COMMAND_GRID_DRAG_MIME } from "@/lib/commandGrid";
 import {
   ConversationAgentLogo,
   cleanConversationTitle,
@@ -805,6 +806,11 @@ export function PrecisionSidebar({
           )}
           data-active={isActive ? "true" : "false"}
           data-testid={`precision-thread-${record.ref}`}
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData(COMMAND_GRID_DRAG_MIME, record.id);
+            e.dataTransfer.effectAllowed = "copyMove";
+          }}
           onClick={() => onSelectThread(record)}
           onMouseEnter={(e) => {
             if (!isActive) {
@@ -1137,6 +1143,11 @@ export function PrecisionSidebar({
           data-session-role={sessionRole}
           data-archived-entry={opts?.archived ? "true" : undefined}
           data-testid={`precision-agent-thread-${thread.id}`}
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData(COMMAND_GRID_DRAG_MIME, thread.id);
+            e.dataTransfer.effectAllowed = "copyMove";
+          }}
           onClick={openThisThread}
           onMouseEnter={(e) => {
             if (!isThreadActive) {
@@ -1270,6 +1281,12 @@ export function PrecisionSidebar({
           className="group/agent h-auto min-h-[42px] items-center gap-2 py-1.5"
           data-active={isActive ? "true" : "false"}
           data-testid={`precision-agent-${agent.id}`}
+          draggable={Boolean(agent.terminalId)}
+          onDragStart={(e) => {
+            if (!agent.terminalId) return;
+            e.dataTransfer.setData(COMMAND_GRID_DRAG_MIME, agent.terminalId);
+            e.dataTransfer.effectAllowed = "copyMove";
+          }}
           onClick={() => {
             if (isActive && isOnPrimaryThread && hasExpandableEntries) {
               setExpandedAgentIds((prev) => ({
