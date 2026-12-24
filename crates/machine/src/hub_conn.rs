@@ -1375,6 +1375,7 @@ async fn handle_hub_message(
             request_id,
             terminal_id,
             after,
+            before,
             limit,
         } => {
             let pty = pty.clone();
@@ -1383,17 +1384,23 @@ async fn handle_hub_message(
             tokio::spawn(async move {
                 let read = tokio::task::spawn_blocking(move || {
                     if let Some((format, path)) = path_cache.get_fresh(&terminal_id) {
-                        match crate::agent_transcript::read_with_usage_checked(
+                        match crate::agent_transcript::read_page(
                             format,
                             &path,
                             after.as_deref(),
+                            before.as_deref(),
                             limit as usize,
                         ) {
                             Ok(result) => return Ok(Some(result)),
                             Err(_) => path_cache.invalidate(&terminal_id),
                         }
                     }
-                    pty.agent_transcript_checked(&terminal_id, after.as_deref(), limit as usize)
+                    pty.agent_transcript_page(
+                        &terminal_id,
+                        after.as_deref(),
+                        before.as_deref(),
+                        limit as usize,
+                    )
                 })
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()));
@@ -1404,6 +1411,7 @@ async fn handle_hub_message(
                         messages: checked.messages,
                         usage: checked.usage,
                         reset: checked.reset,
+                        has_earlier: checked.has_earlier,
                     },
                     Ok(None) => MachineToHub::AgentTranscriptResult {
                         request_id,
@@ -1411,6 +1419,7 @@ async fn handle_hub_message(
                         messages: Vec::new(),
                         usage: None,
                         reset: false,
+                        has_earlier: None,
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };
@@ -1497,15 +1506,17 @@ async fn handle_hub_message(
             agent,
             session_id,
             after,
+            before,
             limit,
         } => {
             let send_tx = send_tx.clone();
             tokio::spawn(async move {
                 let read = tokio::task::spawn_blocking(move || {
-                    crate::local_sessions::read_checked(
+                    crate::local_sessions::read_page(
                         agent,
                         &session_id,
                         after.as_deref(),
+                        before.as_deref(),
                         limit as usize,
                     )
                 })
@@ -1518,6 +1529,7 @@ async fn handle_hub_message(
                         messages: checked.messages,
                         usage: checked.usage,
                         reset: checked.reset,
+                        has_earlier: checked.has_earlier,
                     },
                     Ok(None) => MachineToHub::AgentTranscriptResult {
                         request_id,
@@ -1525,6 +1537,7 @@ async fn handle_hub_message(
                         messages: Vec::new(),
                         usage: None,
                         reset: false,
+                        has_earlier: None,
                     },
                     Err(error) => MachineToHub::AgentTranscriptError { request_id, error },
                 };

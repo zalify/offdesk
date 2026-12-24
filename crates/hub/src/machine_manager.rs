@@ -3871,6 +3871,7 @@ impl MachineManager {
                 found,
                 usage,
                 reset,
+                has_earlier,
             } => {
                 if let Some(tx) = self.pending.lock().await.remove(&request_id) {
                     let _ = tx.send(Ok(PendingResult::AgentTranscript(
@@ -3879,6 +3880,7 @@ impl MachineManager {
                             found,
                             usage,
                             reset,
+                            has_earlier,
                         },
                     )));
                 }

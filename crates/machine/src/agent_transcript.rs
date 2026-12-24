@@ -328,6 +328,15 @@ pub fn read_incremental(
     })
 }
 
+/// What `read_progressive_tail` found. `start`: where in the file it began to read.
+struct TailRead {
+    messages: Vec<AgentMessage>,
+    usage: Option<SessionUsageSummary>,
+    start: u64,
+    next_offset: u64,
+    bytes_read: u64,
+}
+
 /// Read a progressive tail slice from `file` (starting at 256 KiB / 512 KiB and
 /// expanding by 4× up to `TAIL_BYTES` only when fewer than `limit` messages or no
 /// usage summary were found in the smaller window, and on to `HISTORY_TAIL_BYTES` only
@@ -338,7 +347,7 @@ fn read_progressive_tail(
     file: &mut std::fs::File,
     len: u64,
     limit: usize,
-) -> std::io::Result<(Vec<AgentMessage>, Option<SessionUsageSummary>, u64, u64)> {
+) -> std::io::Result<TailRead> {
     let initial = if limit <= 16 {
         INITIAL_SMALL_TAIL_BYTES
     } else {
@@ -363,7 +372,13 @@ fn read_progressive_tail(
 
         let Some(last_nl) = bytes.iter().rposition(|b| *b == b'\n') else {
             if start == 0 || window >= max_window {
-                return Ok((Vec::new(), None, start, total_bytes_read));
+                return Ok(TailRead {
+                    messages: Vec::new(),
+                    usage: None,
+                    start,
+                    next_offset: start,
+                    bytes_read: total_bytes_read,
+                });
             }
             window = (window * 4).min(max_window).min(len);
             continue;
@@ -379,7 +394,13 @@ fn read_progressive_tail(
         let far_enough = window >= max_window || (has_enough_messages && window >= TAIL_BYTES);
         if (has_enough_messages && has_usage) || start == 0 || far_enough {
             let next_offset = start.saturating_add(consumed as u64);
-            return Ok((messages, usage, next_offset, total_bytes_read));
+            return Ok(TailRead {
+                messages,
+                usage,
+                start,
+                next_offset,
+                bytes_read: total_bytes_read,
+            });
         }
 
         window = (window * 4).min(max_window).min(len);
@@ -404,8 +425,13 @@ pub fn read_tail_with_offset(
             bytes_read: 0,
         });
     }
-    let (mut messages, usage, next_offset, bytes_read) =
-        read_progressive_tail(format, &mut file, len, limit)?;
+    let TailRead {
+        mut messages,
+        usage,
+        next_offset,
+        bytes_read,
+        ..
+    } = read_progressive_tail(format, &mut file, len, limit)?;
     if messages.len() > limit {
         messages.drain(..messages.len() - limit);
     }
@@ -426,6 +452,87 @@ pub struct CheckedTranscriptRead {
     /// switching files such as `transcript.jsonl` -> `transcript_full.jsonl`, or lagged by
     /// more than `limit` / `AFTER_BYTES`) and the returned window jumped to the live tail.
     pub reset: bool,
+    /// Whether the file goes on before the first of `messages` (`AgentConversation::has_earlier`).
+    pub has_earlier: Option<bool>,
+}
+
+/// The last `limit` messages before `before`, for reading back through a conversation.
+/// Screenshots are passed over, however many there are, until there is something to show.
+pub fn read_before(
+    format: Format,
+    path: &Path,
+    before: &str,
+    limit: usize,
+) -> std::io::Result<CheckedTranscriptRead> {
+    let limit = limit.clamp(1, MAX_MESSAGES);
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let Some((offset, block)) =
+        parse_id(before).filter(|(offset, _)| *offset < len && is_line_boundary(&mut file, *offset))
+    else {
+        // Another file by now: its messages are not the ones before `before`
+        return Ok(CheckedTranscriptRead {
+            messages: Vec::new(),
+            usage: None,
+            reset: true,
+            has_earlier: None,
+        });
+    };
+    let mut end = offset;
+    if block > 0 {
+        // Earlier blocks of the same line
+        file.seek(SeekFrom::Start(offset))?;
+        let mut line = Vec::new();
+        std::io::BufReader::new(&mut file).read_until(b'\n', &mut line)?;
+        end += line.len() as u64;
+    }
+
+    let mut window = INITIAL_FULL_TAIL_BYTES;
+    let mut bytes = Vec::new();
+    loop {
+        let start = end.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        bytes.clear();
+        (&mut file).take(end - start).read_to_end(&mut bytes)?;
+        let (mut messages, _) = parse_with_usage(format, &bytes, start, start > 0);
+        messages.retain(|message| parse_id(&message.id).is_some_and(|id| id < (offset, block)));
+
+        let widest = window >= HISTORY_TAIL_BYTES;
+        if messages.len() >= limit || start == 0 || (widest && !messages.is_empty()) {
+            let cut = messages.len().saturating_sub(limit);
+            messages.drain(..cut);
+            return Ok(CheckedTranscriptRead {
+                messages,
+                usage: None,
+                reset: false,
+                has_earlier: Some(cut > 0 || start > 0),
+            });
+        }
+        if widest {
+            // Nothing to show in all of it: go on before its first whole line
+            let first_line = bytes.iter().position(|b| *b == b'\n').map(|i| i as u64 + 1);
+            end = first_line
+                .map(|n| start + n)
+                .filter(|next| *next < end)
+                .unwrap_or(start);
+        } else {
+            window = (window * 4).min(HISTORY_TAIL_BYTES);
+        }
+    }
+}
+
+/// A conversation's messages before `before`, else after `after`, else its last ones.
+pub fn read_page(
+    format: Format,
+    path: &Path,
+    after: Option<&str>,
+    before: Option<&str>,
+    limit: usize,
+) -> std::io::Result<CheckedTranscriptRead> {
+    match before {
+        Some(before) => read_before(format, path, before, limit),
+        None => read_with_usage_checked(format, path, after, limit),
+    }
 }
 
 /// Returns `true` when `offset` sits cleanly at the start of a JSONL line in `file`.
@@ -463,16 +570,17 @@ pub fn read_with_usage_checked(
     });
     let mut reset = requested_after.is_some() && valid_after.is_none();
 
-    let (mut messages, mut usage) = if let Some((offset, _)) = valid_after {
+    let (mut messages, mut usage, start) = if let Some((offset, _)) = valid_after {
         file.seek(SeekFrom::Start(offset))?;
         let mut bytes = Vec::new();
         file.take(AFTER_BYTES).read_to_end(&mut bytes)?;
-        parse_with_usage(format, &bytes, offset, false)
+        let (messages, usage) = parse_with_usage(format, &bytes, offset, false);
+        (messages, usage, offset)
     } else if len == 0 {
-        (Vec::new(), None)
+        (Vec::new(), None, 0)
     } else {
-        let (msgs, u, _, _) = read_progressive_tail(format, &mut file, len, limit)?;
-        (msgs, u)
+        let tail = read_progressive_tail(format, &mut file, len, limit)?;
+        (tail.messages, tail.usage, tail.start)
     };
     // For Claude, incremental `after` reads only scan the tail slice starting at
     // `after`'s byte offset (often just a single turn). Drop cumulative totals on
@@ -485,6 +593,7 @@ pub fn read_with_usage_checked(
             u.total_output_tokens = None;
         }
     }
+    let mut has_earlier = valid_after.is_none().then_some(start > 0);
     if let Some(after_id) = valid_after {
         messages.retain(|message| parse_id(&message.id).is_some_and(|id| id > after_id));
         if messages.len() > limit {
@@ -494,14 +603,17 @@ pub fn read_with_usage_checked(
             // messages in the gap were skipped.
             messages.drain(..messages.len() - limit);
             reset = true;
+            has_earlier = Some(true);
         }
     } else if messages.len() > limit {
         messages.drain(..messages.len() - limit);
+        has_earlier = Some(true);
     }
     Ok(CheckedTranscriptRead {
         messages,
         usage,
         reset,
+        has_earlier,
     })
 }
 
