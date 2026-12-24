@@ -64,6 +64,31 @@ describe("botSkillsApi requests", () => {
       ],
     });
   });
+
+  it("defensively normalizes empty/non-array payloads and older-Hub 404 responses", async () => {
+    request.mockResolvedValueOnce({});
+    const emptyRes = await getBotSkills("bot-empty");
+    expect(emptyRes).toEqual({
+      bot_id: "bot-empty",
+      machine_id: "",
+      cwd: null,
+      configured_skills: [],
+      available_skills: [],
+      machine_online: false,
+      machine_error: null,
+    });
+
+    request.mockResolvedValueOnce(null);
+    const nullRes = await getBotSkills("bot-null");
+    expect(nullRes.configured_skills).toEqual([]);
+    expect(nullRes.available_skills).toEqual([]);
+
+    request.mockRejectedValueOnce(new Error("404: Not Found"));
+    const olderHubRes = await getBotSkills("bot-old");
+    expect(olderHubRes.unsupported).toBe(true);
+    expect(olderHubRes.configured_skills).toEqual([]);
+    expect(olderHubRes.available_skills).toEqual([]);
+  });
 });
 
 describe("botSkillsApi pure helpers", () => {
@@ -120,6 +145,18 @@ describe("botSkillsApi pure helpers", () => {
       scope: "claude",
       missingOnMachine: false,
     });
+  });
+
+  it("defensively returns [] when mergeBotSkills receives empty or malformed payloads", () => {
+    expect(mergeBotSkills({} as unknown as BotSkillsResponse)).toEqual([]);
+    expect(mergeBotSkills(null)).toEqual([]);
+    expect(mergeBotSkills(undefined)).toEqual([]);
+    expect(
+      mergeBotSkills({
+        available_skills: "bad" as unknown as BotSkillsResponse["available_skills"],
+        configured_skills: {} as unknown as BotSkillsResponse["configured_skills"],
+      }),
+    ).toEqual([]);
   });
 
   it("filters skills by name, description, or scope case-insensitively", () => {

@@ -150,7 +150,10 @@ export function PrecisionBotSkillsSection({
   );
 
   // Gracefully hide on older Hubs that do not expose `/api/bots/{id}/skills` yet.
-  if (query.isError && isUnsupportedBotSkillsError(query.error) && !query.data) {
+  if (
+    query.data?.unsupported ||
+    (query.isError && isUnsupportedBotSkillsError(query.error) && !query.data)
+  ) {
     return null;
   }
 

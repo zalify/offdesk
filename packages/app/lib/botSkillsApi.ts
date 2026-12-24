@@ -38,6 +38,8 @@ export interface BotSkillsResponse {
   available_skills: MachineSkillInfo[];
   machine_online: boolean;
   machine_error?: string | null;
+  /** True when the connected Hub predates `/api/bots/{id}/skills` (404/405). */
+  unsupported?: boolean;
 }
 
 export interface PutBotSkillsResponse {
@@ -60,39 +62,97 @@ export interface MergedBotSkill {
   missingOnMachine: boolean;
 }
 
-export function listMachineSkills(
+function normalizeBotSkillsResponse(
+  botId: string,
+  raw: unknown,
+): BotSkillsResponse {
+  const obj =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    bot_id: typeof obj.bot_id === "string" ? obj.bot_id : botId,
+    machine_id: typeof obj.machine_id === "string" ? obj.machine_id : "",
+    cwd: typeof obj.cwd === "string" ? obj.cwd : null,
+    configured_skills: Array.isArray(obj.configured_skills)
+      ? (obj.configured_skills as BotSkillRow[])
+      : [],
+    available_skills: Array.isArray(obj.available_skills)
+      ? (obj.available_skills as MachineSkillInfo[])
+      : [],
+    machine_online: Boolean(obj.machine_online),
+    machine_error:
+      typeof obj.machine_error === "string" ? obj.machine_error : null,
+  };
+}
+
+export async function listMachineSkills(
   machineId: string,
   signal?: AbortSignal,
 ): Promise<MachineSkillsResponse> {
-  return orchRequest<MachineSkillsResponse>(
+  const raw = await orchRequest<unknown>(
     "GET",
     `/api/machines/${encodeURIComponent(machineId)}/skills`,
     undefined,
     signal,
   );
+  const obj =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    machine_id: typeof obj.machine_id === "string" ? obj.machine_id : machineId,
+    skills: Array.isArray(obj.skills) ? (obj.skills as MachineSkillInfo[]) : [],
+  };
 }
 
-export function getBotSkills(
+export async function getBotSkills(
   botId: string,
   signal?: AbortSignal,
 ): Promise<BotSkillsResponse> {
-  return orchRequest<BotSkillsResponse>(
-    "GET",
-    `/api/bots/${encodeURIComponent(botId)}/skills`,
-    undefined,
-    signal,
-  );
+  try {
+    const raw = await orchRequest<unknown>(
+      "GET",
+      `/api/bots/${encodeURIComponent(botId)}/skills`,
+      undefined,
+      signal,
+    );
+    return normalizeBotSkillsResponse(botId, raw);
+  } catch (err) {
+    if (isUnsupportedBotSkillsError(err)) {
+      return {
+        bot_id: botId,
+        machine_id: "",
+        cwd: null,
+        configured_skills: [],
+        available_skills: [],
+        machine_online: false,
+        machine_error: null,
+        unsupported: true,
+      };
+    }
+    throw err;
+  }
 }
 
-export function saveBotSkills(
+export async function saveBotSkills(
   botId: string,
   skills: BotSkillInput[],
 ): Promise<PutBotSkillsResponse> {
-  return orchRequest<PutBotSkillsResponse>(
+  const raw = await orchRequest<unknown>(
     "PUT",
     `/api/bots/${encodeURIComponent(botId)}/skills`,
     { skills },
   );
+  const obj =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    bot_id: typeof obj.bot_id === "string" ? obj.bot_id : botId,
+    machine_id: typeof obj.machine_id === "string" ? obj.machine_id : "",
+    cwd: typeof obj.cwd === "string" ? obj.cwd : null,
+    configured_skills: Array.isArray(obj.configured_skills)
+      ? (obj.configured_skills as BotSkillRow[])
+      : [],
+    synced: Boolean(obj.synced),
+    synced_count: typeof obj.synced_count === "number" ? obj.synced_count : 0,
+    sync_error: typeof obj.sync_error === "string" ? obj.sync_error : null,
+  };
 }
 
 /**
@@ -100,15 +160,22 @@ export function saveBotSkills(
  * alphabetically sorted list so toggling a skill never causes rows to jump.
  */
 export function mergeBotSkills(
-  data: Pick<BotSkillsResponse, "available_skills" | "configured_skills">,
+  data?: Partial<Pick<BotSkillsResponse, "available_skills" | "configured_skills">> | null,
 ): MergedBotSkill[] {
+  const availableSkills = Array.isArray(data?.available_skills)
+    ? data.available_skills
+    : [];
+  const configuredSkills = Array.isArray(data?.configured_skills)
+    ? data.configured_skills
+    : [];
+
   const configuredByName = new Map<string, BotSkillRow>();
-  for (const row of data.configured_skills) {
+  for (const row of configuredSkills) {
     configuredByName.set(row.skill_name, row);
   }
 
   const merged = new Map<string, MergedBotSkill>();
-  for (const avail of data.available_skills) {
+  for (const avail of availableSkills) {
     const cfg = configuredByName.get(avail.name);
     merged.set(avail.name, {
       name: avail.name,
@@ -120,7 +187,7 @@ export function mergeBotSkills(
     });
   }
 
-  for (const cfg of data.configured_skills) {
+  for (const cfg of configuredSkills) {
     if (!merged.has(cfg.skill_name) && cfg.enabled) {
       merged.set(cfg.skill_name, {
         name: cfg.skill_name,
