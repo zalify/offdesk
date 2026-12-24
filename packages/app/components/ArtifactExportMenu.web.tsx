@@ -9,6 +9,7 @@ import {
   exportMarkdownToPdf,
   exportMarkdownToWord,
 } from "@/lib/artifactExport";
+import { showExported } from "@/lib/exportedFile";
 import { showNotice } from "@/lib/workspaceToast";
 import {
   IconButton,
@@ -58,55 +59,31 @@ export function useArtifactExport(props: ArtifactExportSource) {
         const content = await props.getContent();
         if (format === "pdf") {
           const saved = await exportMarkdownToPdf(props.title, content);
-          showNotice(
-            isZh
-              ? `已导出 PDF 文档（${saved.location}）`
-              : `Exported PDF document (${saved.location})`,
-          );
+          showExported(saved, isZh ? "已导出 PDF 文档" : "Exported PDF document", isZh);
           return;
         }
         if (format === "word") {
           const saved = await exportMarkdownToWord(props.title, content);
-          showNotice(
-            isZh
-              ? `已导出 Word 文档（${saved.location}）`
-              : `Exported Word document (${saved.location})`,
-          );
+          showExported(saved, isZh ? "已导出 Word 文档" : "Exported Word document", isZh);
           return;
         }
         const saved = await exportMarkdownToMd(props.title, content);
-        showNotice(
-          isZh
-            ? `已导出 Markdown（${saved.location}）`
-            : `Exported Markdown (${saved.location})`,
-        );
+        showExported(saved, isZh ? "已导出 Markdown" : "Exported Markdown", isZh);
         return;
       }
 
       if (format === "pdf") {
         const saved = await exportDatabaseToPdf(props.dbId, { db: props.db, isZh });
-        showNotice(
-          isZh
-            ? `已导出 PDF 文档（${saved.location}）`
-            : `Exported PDF document (${saved.location})`,
-        );
+        showExported(saved, isZh ? "已导出 PDF 文档" : "Exported PDF document", isZh);
         return;
       }
       if (format === "word") {
         const saved = await exportDatabaseToWord(props.dbId, { db: props.db, isZh });
-        showNotice(
-          isZh
-            ? `已导出 Word 文档（${saved.location}）`
-            : `Exported Word document (${saved.location})`,
-        );
+        showExported(saved, isZh ? "已导出 Word 文档" : "Exported Word document", isZh);
         return;
       }
       const saved = await exportDatabaseToCsv(props.dbId, { db: props.db, isZh });
-      showNotice(
-        isZh
-          ? `已导出 CSV 表格（${saved.location}）`
-          : `Exported CSV table (${saved.location})`,
-      );
+      showExported(saved, isZh ? "已导出 CSV 表格" : "Exported CSV table", isZh);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showNotice(isZh ? `导出失败：${msg}` : `Export failed: ${msg}`);

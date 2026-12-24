@@ -903,6 +903,7 @@ export async function exportMarkdownToWord(
   const base = sanitizeFilename(title || "document");
   const filename = base.toLowerCase().endsWith(".docx") ? base : `${base}.docx`;
   return saveDownloadedFile({
+    exported: true,
     filename,
     mime: DOCX_MIME,
     dataBase64: bytesToBase64(bytes),
@@ -918,6 +919,7 @@ export async function exportMarkdownToPdf(
     const base = sanitizeFilename(title || "document");
     const filename = base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
     return await saveDownloadedFile({
+      exported: true,
       filename,
       mime: PDF_MIME,
       dataBase64: bytesToBase64(bytes),
@@ -937,6 +939,7 @@ export async function exportMarkdownToMd(
   const base = sanitizeFilename(title || "document");
   const filename = base.toLowerCase().endsWith(".md") ? base : `${base}.md`;
   return saveDownloadedFile({
+    exported: true,
     filename,
     mime: MD_MIME,
     dataBase64: bytesToBase64(bytes),
@@ -953,6 +956,7 @@ export async function exportDatabaseToWord(
   const base = sanitizeFilename(db.name || "table");
   const filename = base.toLowerCase().endsWith(".docx") ? base : `${base}.docx`;
   return saveDownloadedFile({
+    exported: true,
     filename,
     mime: DOCX_MIME,
     dataBase64: bytesToBase64(bytes),
@@ -970,6 +974,7 @@ export async function exportDatabaseToPdf(
     const base = sanitizeFilename(db.name || "table");
     const filename = base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
     return await saveDownloadedFile({
+      exported: true,
       filename,
       mime: PDF_MIME,
       dataBase64: bytesToBase64(bytes),
@@ -990,6 +995,7 @@ export async function exportDatabaseToCsv(
   const base = sanitizeFilename(db.name || "table");
   const filename = base.toLowerCase().endsWith(".csv") ? base : `${base}.csv`;
   return saveDownloadedFile({
+    exported: true,
     filename,
     mime: CSV_MIME,
     dataBase64: bytesToBase64(strToU8(csv)),
