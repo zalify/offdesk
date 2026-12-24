@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { isImeComposingEvent } from "@/lib/imeGuard";
-import { Globe, MessageSquare, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Terminal, UserCheck } from "lucide-react";
+import { Globe, MessageSquare, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Settings, Terminal, UserCheck } from "lucide-react";
 import type { ChatReloadAvailability } from "@/lib/chatReload";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { useI18n } from "@/lib/i18n";
@@ -63,6 +63,10 @@ export interface PrecisionLiveChatHeaderProps {
   browserNeedsYou?: boolean;
   /** Opens the floating live Agent Browser window. */
   onOpenBrowser?: () => void;
+  /** Opens or toggles the right-side Bot quick-settings drawer (shown when an active Bot is focused). */
+  onToggleBotSettings?: () => void;
+  /** Whether the right-side Bot quick-settings drawer is currently open. */
+  botSettingsOpen?: boolean;
   /**
    * What the main column shows (desktop, conversation with a live terminal).
    * When set, the header shows an icon-only 终端 / 对话 switch instead of the open-terminal button;
@@ -107,6 +111,8 @@ export function PrecisionLiveChatHeader({
   browserCount = 0,
   browserNeedsYou = false,
   onOpenBrowser,
+  onToggleBotSettings,
+  botSettingsOpen = false,
   mainView,
   onSelectMainView,
 }: PrecisionLiveChatHeaderProps) {
@@ -502,6 +508,21 @@ export function PrecisionLiveChatHeader({
                   ) : null}
                 </MenuPopup>
               </DropdownMenu>
+            ) : null}
+
+            {activeAgent && onToggleBotSettings ? (
+              <IconButton
+                variant="outline"
+                size="icon-sm"
+                active={botSettingsOpen}
+                data-testid="precision-bot-settings-toggle"
+                onClick={onToggleBotSettings}
+                aria-label={isZh ? "智能体快捷设置" : "Bot quick settings"}
+                title={isZh ? "智能体快捷设置" : "Bot quick settings"}
+                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              >
+                <Settings size={15} strokeWidth={1.75} />
+              </IconButton>
             ) : null}
 
             {!stageOpen ? (

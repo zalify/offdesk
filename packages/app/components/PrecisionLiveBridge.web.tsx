@@ -61,9 +61,15 @@ import {
   type ChatReloadAvailability,
 } from "@/lib/chatReload";
 import {
+  PrecisionAgentEditDialog,
   PrecisionThreadRuntimeSwitchDialog,
   type BotRuntimeEngine,
 } from "./PrecisionAgentDialogs.web";
+import {
+  detectBotNotificationTransitions,
+  dispatchBotSystemNotification,
+  type ThreadNotificationActivityState,
+} from "@/lib/botNotifications";
 import {
   buildConversationHandoffPrompt,
   buildSideChatIntro,
@@ -260,9 +266,19 @@ import {
   PrecisionConnectionDialog,
 } from "./PrecisionConnectionDialog.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
+import {
+  buildBotSessionTabs,
+  PrecisionBotSessionTabs,
+} from "./PrecisionBotSessionTabs.web";
 import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
+
+const PrecisionBotSettingsDrawer = React.lazy(() =>
+  import("./PrecisionBotSettingsDrawer.web").then((m) => ({
+    default: m.PrecisionBotSettingsDrawer,
+  })),
+);
 
 const PrecisionAdoptAgentDialog = React.lazy(() =>
   import("./PrecisionAdoptAgentDialog.web").then((m) => ({
@@ -2663,6 +2679,129 @@ export function PrecisionLiveBridge({
 
   const [switchRuntimeThread, setSwitchRuntimeThread] =
     useState<LocalAgentTaskRecord | null>(null);
+  const [botSettingsAgentId, setBotSettingsAgentId] = useState<string | null>(
+    null,
+  );
+  const [editingDrawerAgentId, setEditingDrawerAgentId] = useState<
+    string | null
+  >(null);
+  const [creatingBotSessionId, setCreatingBotSessionId] = useState<
+    string | null
+  >(null);
+
+  const botSettingsAgent = useMemo(
+    () =>
+      botSettingsAgentId
+        ? (agentMembers.find((a) => a.id === botSettingsAgentId) ?? null)
+        : null,
+    [agentMembers, botSettingsAgentId],
+  );
+  const editingDrawerAgent = useMemo(
+    () =>
+      editingDrawerAgentId
+        ? (agentMembers.find((a) => a.id === editingDrawerAgentId) ?? null)
+        : null,
+    [agentMembers, editingDrawerAgentId],
+  );
+  const botSettingsMachineName = useMemo(() => {
+    if (!botSettingsAgent) return null;
+    return (
+      resolvedMachines.find((m) => m.id === botSettingsAgent.machineId)?.name ??
+      botSettingsAgent.machineId
+    );
+  }, [botSettingsAgent, resolvedMachines]);
+
+  // Observe Bot-owned thread transitions and fire browser system notifications only
+  // when permitted by each Bot's per-Bot notification settings (notify_muted / notify_on_*).
+  const prevBotNotifyStatesRef = useRef<
+    Map<string, ThreadNotificationActivityState>
+  >(new Map());
+  useEffect(() => {
+    const nextStates = new Map<string, ThreadNotificationActivityState>();
+    const titles = new Map<string, string>();
+    for (const rec of records) {
+      titles.set(rec.id, cleanConversationTitle(rec.title, ""));
+      const live = threadLiveActivityById.get(rec.id);
+      const botForRec = hubBots.find(
+        (b) =>
+          !b.archived_at &&
+          (b.terminal_id === rec.id ||
+            Boolean(b.sessions?.some((s) => s.terminal_id === rec.id))),
+      );
+      if (
+        botForRec?.stuck_reason === "run_error" ||
+        botForRec?.run_status === "error"
+      ) {
+        nextStates.set(rec.id, "error");
+      } else if (live?.state === "waiting") {
+        nextStates.set(rec.id, "waiting");
+      } else if (live?.state === "working") {
+        nextStates.set(rec.id, "working");
+      } else {
+        nextStates.set(rec.id, "idle");
+      }
+    }
+
+    const candidates = detectBotNotificationTransitions({
+      prevStates: prevBotNotifyStatesRef.current,
+      nextStates,
+      bots: agentMembers,
+      threadTitles: titles,
+      isZh,
+    });
+    prevBotNotifyStatesRef.current = nextStates;
+
+    for (const item of candidates) {
+      const bot = agentMembers.find((a) => a.id === item.botId);
+      if (!bot) continue;
+      dispatchBotSystemNotification({
+        bot,
+        kind: item.kind,
+        title: item.title,
+        body: item.body,
+        tag: `offdesk:bot:${item.botId}:${item.threadId}:${item.kind}`,
+        onClick: () => {
+          useOdkUiStore.getState().setSelectedAgentId(bot.id);
+          setActiveThreadId(item.threadId);
+        },
+      });
+    }
+  }, [agentMembers, hubBots, isZh, records, setActiveThreadId, threadLiveActivityById]);
+
+  const handleCreateBotSubSession = useCallback(
+    async (agent: PrecisionAgentMember) => {
+      if (creatingBotSessionId === agent.id) return;
+      setCreatingBotSessionId(agent.id);
+      try {
+        const created = await startAgentSession(agent, {
+          fallbackMachineId:
+            primaryMachine?.id ?? hubChat.hubStatus.machineId ?? undefined,
+          fallbackCwd: recentCwds[0] ?? "~",
+        });
+        useOdkUiStore.getState().setSelectedAgentId(agent.id);
+        setActiveThreadId(created.id);
+      } catch (err) {
+        showNotice(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? "新建子会话失败"
+              : "Failed to start new session",
+        );
+      } finally {
+        setCreatingBotSessionId(null);
+      }
+    },
+    [
+      creatingBotSessionId,
+      hubChat.hubStatus.machineId,
+      isZh,
+      primaryMachine?.id,
+      recentCwds,
+      setActiveThreadId,
+      startAgentSession,
+    ],
+  );
 
   // 重载对话 (OFF-197): restart the agent on the same session so its MCP servers load again.
   const reloadAvailabilityFor = useCallback(
@@ -3367,6 +3506,17 @@ export function PrecisionLiveBridge({
                 activeTerminalId: activeThread?.id ?? null,
               })
             }
+            botSettingsOpen={
+              Boolean(activeAgent) && botSettingsAgentId === activeAgent?.id
+            }
+            onToggleBotSettings={
+              activeAgent
+                ? () =>
+                    setBotSettingsAgentId((prev) =>
+                      prev === activeAgent.id ? null : activeAgent.id,
+                    )
+                : undefined
+            }
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
                 ? activeThread && terminalThreadIds.has(activeThread.id)
@@ -3393,6 +3543,25 @@ export function PrecisionLiveBridge({
                 "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
             )}
           >
+            {activeAgent && !hideHeader && commandGridMode === "single" ? (
+              <PrecisionBotSessionTabs
+                tabs={buildBotSessionTabs({
+                  agent: activeAgent,
+                  bot: hubBots.find((b) => b.id === activeAgent.id) ?? null,
+                  threads: records,
+                  liveActivityById: threadLiveActivityById,
+                  isZh,
+                })}
+                activeTerminalId={activeThread?.id ?? activeAgent.terminalId}
+                creating={creatingBotSessionId === activeAgent.id}
+                isZh={isZh}
+                onSelectSession={(terminalId) => {
+                  useOdkUiStore.getState().setSelectedAgentId(activeAgent.id);
+                  setActiveThreadId(terminalId);
+                }}
+                onCreateSession={() => void handleCreateBotSubSession(activeAgent)}
+              />
+            ) : null}
             {activeThread && activeOrigin ? (
               <ThreadOriginBar
                 origin={activeOrigin}
@@ -3730,7 +3899,13 @@ export function PrecisionLiveBridge({
     },
     [
       allAgentBrowsers,
+      botSettingsAgentId,
+      commandGridMode,
+      creatingBotSessionId,
+      handleCreateBotSubSession,
+      hubBots,
       openAgentBrowserOverlay,
+      threadLiveActivityById,
       isDesktopFormFactor,
       terminalThreadIds,
       mainShowsTerminal,
@@ -4284,6 +4459,48 @@ export function PrecisionLiveBridge({
         enabled={hubConnected}
         suggestion={preferredNameSuggestion}
       />
+
+      {botSettingsAgent ? (
+        <React.Suspense fallback={null}>
+          <PrecisionBotSettingsDrawer
+            open
+            onOpenChange={(next) => {
+              if (!next) setBotSettingsAgentId(null);
+            }}
+            agent={botSettingsAgent}
+            machineName={botSettingsMachineName}
+            onOpenManageAgents={() => {
+              useOdkUiStore.getState().setActiveNav("bots");
+            }}
+            onSwitchRuntime={handleSwitchAgentRuntime}
+            onOpenDossier={() => {
+              const ui = useOdkUiStore.getState();
+              ui.setActiveStageTab("agent");
+              ui.setStageOpen(true);
+            }}
+            onEditProfile={() => setEditingDrawerAgentId(botSettingsAgent.id)}
+            onArchiveAgent={archiveAgent}
+            onBotPatched={() => {
+              void syncFromRealHub();
+            }}
+          />
+        </React.Suspense>
+      ) : null}
+
+      {editingDrawerAgent ? (
+        <PrecisionAgentEditDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setEditingDrawerAgentId(null);
+          }}
+          agent={editingDrawerAgent}
+          agents={agentMembers}
+          spaces={unifiedSpaces}
+          onSaveProfile={updateAgent}
+          onMoveAgentToSpace={handleMoveAgentToSpace}
+          onSwitchRuntime={handleSwitchAgentRuntime}
+        />
+      ) : null}
 
       <PrecisionThreadRuntimeSwitchDialog
         open={Boolean(switchRuntimeThread)}

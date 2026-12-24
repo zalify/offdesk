@@ -115,6 +115,22 @@ pub struct TerminalBotRow {
     /// Whether the dossier lists the Bot's pinned and related notes. The notes themselves
     /// stay, and the Bot can still look them up.
     pub inject_notes: bool,
+    /// Owner-only: mute all system notifications for this Bot (unread dot still shows).
+    pub notify_muted: bool,
+    /// Owner-only: send notification when this Bot requests permission / confirmation.
+    pub notify_on_permission: bool,
+    /// Owner-only: send notification when this Bot finishes a task / turn.
+    pub notify_on_done: bool,
+    /// Owner-only: send notification when this Bot encounters an error or cannot complete.
+    pub notify_on_error: bool,
+}
+
+/// Categories of system notifications a Bot can emit to the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotNotifyEvent {
+    Permission,
+    Done,
+    Error,
 }
 
 /// Snapshot persisted in `terminal_bots.resume_json` when a Bot hibernates so
@@ -142,11 +158,25 @@ impl TerminalBotRow {
             .as_deref()
             .and_then(|s| serde_json::from_str::<BotResumeSnapshot>(s).ok())
     }
+
+    /// Whether a system notification should be dispatched for `event` given this Bot's
+    /// per-Bot notification preferences (`notify_muted` overrides all event categories).
+    pub fn should_notify(&self, event: BotNotifyEvent) -> bool {
+        if self.notify_muted {
+            return false;
+        }
+        match event {
+            BotNotifyEvent::Permission => self.notify_on_permission,
+            BotNotifyEvent::Done => self.notify_on_done,
+            BotNotifyEvent::Error => self.notify_on_error,
+        }
+    }
 }
 
 const BOT_COLUMNS: &str = "id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine, \
      agent_session_ref, created_at, updated_at, archived_at, is_manager, dossier_version, dossier_notices, \
-     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name, inject_notes";
+     sleep_state, hibernated_at, keep_awake, idle_ttl_minutes, resume_json, group_name, inject_notes, \
+     notify_muted, notify_on_permission, notify_on_done, notify_on_error";
 
 fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
     let sleep_state_str: String = row.get(16)?;
@@ -174,6 +204,10 @@ fn bot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBotRow> {
         resume_json: row.get(20)?,
         group_name: row.get(21)?,
         inject_notes: row.get::<_, i64>(22)? != 0,
+        notify_muted: row.get::<_, i64>(23)? != 0,
+        notify_on_permission: row.get::<_, i64>(24)? != 0,
+        notify_on_done: row.get::<_, i64>(25)? != 0,
+        notify_on_error: row.get::<_, i64>(26)? != 0,
     })
 }
 
@@ -291,6 +325,19 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !super::column_exists(conn, "terminal_bots", "inject_notes")? {
         conn.execute("ALTER TABLE terminal_bots ADD COLUMN inject_notes INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    // Per-Bot notification preferences: purely additive columns with backwards-compatible defaults.
+    if !super::column_exists(conn, "terminal_bots", "notify_muted")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN notify_muted INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "notify_on_permission")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN notify_on_permission INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "notify_on_done")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN notify_on_done INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    if !super::column_exists(conn, "terminal_bots", "notify_on_error")? {
+        conn.execute("ALTER TABLE terminal_bots ADD COLUMN notify_on_error INTEGER NOT NULL DEFAULT 1", [])?;
     }
     // Batch 4 (delegation): who handed an item over (NULL = owner/self) and what kind of
     // work it is (`general` | `code`; code items need a PR or diff to enter review).
@@ -1343,6 +1390,14 @@ pub struct BotPatch<'a> {
     pub idle_ttl_minutes: Option<Option<i64>>,
     /// `None` leaves the flag alone. Owner only (the route enforces it).
     pub inject_notes: Option<bool>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub notify_muted: Option<bool>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub notify_on_permission: Option<bool>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub notify_on_done: Option<bool>,
+    /// `None` leaves the flag alone. Owner only (the route enforces it).
+    pub notify_on_error: Option<bool>,
 }
 
 /// Rename / re-role / move a Bot. Moving it re-stamps the Space on its items.
@@ -1392,6 +1447,10 @@ pub fn update_bot(
     let dossier_notices = patch.dossier_notices.unwrap_or(bot.dossier_notices);
     let keep_awake = patch.keep_awake.unwrap_or(bot.keep_awake);
     let inject_notes = patch.inject_notes.unwrap_or(bot.inject_notes);
+    let notify_muted = patch.notify_muted.unwrap_or(bot.notify_muted);
+    let notify_on_permission = patch.notify_on_permission.unwrap_or(bot.notify_on_permission);
+    let notify_on_done = patch.notify_on_done.unwrap_or(bot.notify_on_done);
+    let notify_on_error = patch.notify_on_error.unwrap_or(bot.notify_on_error);
     let idle_ttl_minutes = match patch.idle_ttl_minutes {
         Some(Some(m)) => {
             if !(1..=10_080).contains(&m) {
@@ -1420,9 +1479,28 @@ pub fn update_bot(
     tx.execute(
         "UPDATE terminal_bots SET name = ?1, role = ?2, space_id = ?3, is_manager = ?4, updated_at = ?5,
                 dossier_notices = ?8, keep_awake = ?9, idle_ttl_minutes = ?10, handle = ?11, group_name = ?12,
-                inject_notes = ?13
+                inject_notes = ?13, notify_muted = ?14, notify_on_permission = ?15, notify_on_done = ?16,
+                notify_on_error = ?17
          WHERE id = ?6 AND user_id = ?7",
-        params![name, role, space_id, is_manager, now, id, user_id, dossier_notices, keep_awake, idle_ttl_minutes, handle, group_name, inject_notes],
+        params![
+            name,
+            role,
+            space_id,
+            is_manager,
+            now,
+            id,
+            user_id,
+            dossier_notices,
+            keep_awake,
+            idle_ttl_minutes,
+            handle,
+            group_name,
+            inject_notes,
+            notify_muted,
+            notify_on_permission,
+            notify_on_done,
+            notify_on_error,
+        ],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
@@ -2486,5 +2564,82 @@ pub(crate) mod tests {
             "destroyed active primary terminal must not appear in sessions: {:?}",
             dead_view.sessions
         );
+    }
+
+    #[test]
+    fn notification_prefs_migration_defaults_patch_and_gating() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Legacy terminal_bots table without notify_* columns.
+        conn.execute_batch(
+            "
+            CREATE TABLE users (id TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_id TEXT NOT NULL, display_name TEXT NOT NULL, avatar_url TEXT, role TEXT NOT NULL DEFAULT 'user', created_at INTEGER NOT NULL);
+            CREATE TABLE machines (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, machine_secret_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'offline', os TEXT, home_dir TEXT, last_seen_at INTEGER, created_at INTEGER NOT NULL);
+            CREATE TABLE terminal_sessions (id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, title TEXT NOT NULL, cwd TEXT NOT NULL, cols INTEGER NOT NULL, rows INTEGER NOT NULL, created_at INTEGER NOT NULL, destroyed_at INTEGER);
+            CREATE TABLE terminal_bots (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, space_id TEXT, terminal_id TEXT NOT NULL, machine_id TEXT NOT NULL, name TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', engine TEXT, agent_session_ref TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER);
+            INSERT INTO users VALUES ('u1', 'local', 'u1', 'U1', NULL, 'admin', 1);
+            INSERT INTO machines VALUES ('m1', 'u1', 'M1', 'h', 'online', 'linux', '/tmp', 1, 1);
+            INSERT INTO terminal_sessions VALUES ('t1', 'm1', 't', '/tmp', 80, 24, 1, NULL);
+            INSERT INTO terminal_bots VALUES ('b1', 'u1', NULL, 't1', 'm1', 'Legacy', 'legacy', '', 'claude', NULL, 1, 1, NULL);
+            ",
+        )
+        .unwrap();
+
+        init_db(&conn).unwrap();
+        init_db(&conn).unwrap();
+
+        let bot = get_bot(&conn, "u1", "b1").unwrap().unwrap();
+        assert!(!bot.notify_muted);
+        assert!(bot.notify_on_permission);
+        assert!(bot.notify_on_done);
+        assert!(bot.notify_on_error);
+        assert!(bot.should_notify(BotNotifyEvent::Permission));
+        assert!(bot.should_notify(BotNotifyEvent::Done));
+        assert!(bot.should_notify(BotNotifyEvent::Error));
+
+        // Partial update disables only notify_on_done, preserving other flags.
+        let updated = update_bot(
+            &conn,
+            "u1",
+            "b1",
+            &BotPatch {
+                notify_on_done: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!updated.notify_muted);
+        assert!(updated.notify_on_permission);
+        assert!(!updated.notify_on_done);
+        assert!(updated.notify_on_error);
+        assert!(updated.should_notify(BotNotifyEvent::Permission));
+        assert!(!updated.should_notify(BotNotifyEvent::Done));
+        assert!(updated.should_notify(BotNotifyEvent::Error));
+
+        // Muting overrides all categories without clobbering individual preferences.
+        let muted = update_bot(
+            &conn,
+            "u1",
+            "b1",
+            &BotPatch {
+                notify_muted: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(muted.notify_muted);
+        assert!(muted.notify_on_permission);
+        assert!(!muted.notify_on_done);
+        assert!(muted.notify_on_error);
+        assert!(!muted.should_notify(BotNotifyEvent::Permission));
+        assert!(!muted.should_notify(BotNotifyEvent::Done));
+        assert!(!muted.should_notify(BotNotifyEvent::Error));
+
+        // Serialized view exposes all 4 fields at top level.
+        let view = view_of(&conn, "b1", &HashMap::new(), &["m1"]);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["notify_muted"], true);
+        assert_eq!(json["notify_on_permission"], true);
+        assert_eq!(json["notify_on_done"], false);
+        assert_eq!(json["notify_on_error"], true);
     }
 }
