@@ -3214,10 +3214,10 @@ pub struct PromptReadyGate {
 }
 
 impl PromptReadyGate {
-    /// Fallback idle polls (~1.6s at 200ms/poll) once the expected agent process
+    /// Fallback idle polls (~4.0s at 200ms/poll) once the expected agent process
     /// is running with no attention prompt and not working, in case a freshly
-    /// launched agent has not opened a session file yet and changed its TUI text.
-    const DETECTED_IDLE_FALLBACK_POLLS: u32 = 8;
+    /// launched or resumed agent changed its TUI text or screen capture is unavailable.
+    const DETECTED_IDLE_FALLBACK_POLLS: u32 = 20;
 
     pub fn new() -> Self {
         Self {
@@ -3264,12 +3264,15 @@ impl PromptReadyGate {
                 }
             }
             offdesk_protocol::RunAgent::Antigravity => {
+                // Never short-circuit on `has_open_session`: resuming via
+                // `agy --conversation <uuid>` makes `has_open_session` true at
+                // t=50ms from `/proc/<pid>/cmdline` before agy's TUI mounts its
+                // input reader, which causes early SendAgentKeys to be dropped.
                 if sample.detected_agent == Some(offdesk_protocol::RunAgent::Antigravity)
-                    && (sample.has_open_session
-                        || sample
-                            .screen
-                            .as_deref()
-                            .is_some_and(screen_has_agy_ready_ui))
+                    && sample
+                        .screen
+                        .as_deref()
+                        .is_some_and(screen_has_agy_ready_ui)
                 {
                     self.ready_streak += 1;
                     self.ready_streak >= 2
@@ -3279,12 +3282,14 @@ impl PromptReadyGate {
                 }
             }
             offdesk_protocol::RunAgent::Codex => {
+                // Same guard for `codex resume <uuid>`: require visible Codex
+                // ready UI when screen capture is available instead of firing
+                // immediately on cmdline session detection.
                 if sample.detected_agent == Some(offdesk_protocol::RunAgent::Codex)
-                    && (sample.has_open_session
-                        || sample
-                            .screen
-                            .as_deref()
-                            .is_some_and(screen_has_codex_ready_ui))
+                    && sample
+                        .screen
+                        .as_deref()
+                        .is_some_and(screen_has_codex_ready_ui)
                 {
                     self.ready_streak += 1;
                     self.ready_streak >= 2
@@ -3351,12 +3356,23 @@ fn resolve_wake_target(
     (argv, agent)
 }
 
+fn is_launch_command_echo(line: &str) -> bool {
+    line.contains("OFFDESK_RUN_ID=")
+        || line.contains("--conversation")
+        || line.contains("--dangerously-skip-permissions")
+        || line.contains("--permission-mode")
+        || line.contains("agy --")
+        || line.contains("codex resume")
+        || line.contains("codex --")
+        || line.contains("claude --")
+}
+
 fn screen_has_claude_prompt(screen: &str) -> bool {
     screen
         .lines()
         .rev()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .filter(|l| !l.is_empty() && !is_launch_command_echo(l))
         .take(10)
         .any(|line| line.starts_with('❯') || line.starts_with('›') || line.starts_with('>'))
 }
@@ -3366,7 +3382,7 @@ fn screen_has_agy_ready_ui(screen: &str) -> bool {
         .lines()
         .rev()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .filter(|l| !l.is_empty() && !is_launch_command_echo(l))
         .take(8)
         .any(|line| {
             let lc = line.to_ascii_lowercase();
@@ -3382,7 +3398,7 @@ fn screen_has_codex_ready_ui(screen: &str) -> bool {
         .lines()
         .rev()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("OFFDESK_RUN_ID="))
+        .filter(|l| !l.is_empty() && !is_launch_command_echo(l))
         .take(10)
         .any(|line| {
             let lc = line.to_ascii_lowercase();
@@ -5212,10 +5228,11 @@ mod tests {
         assert!(!agy_gate.poll(Some(RunAgent::Antigravity), &agy_sample));
         assert!(agy_gate.poll(Some(RunAgent::Antigravity), &agy_sample));
 
-        // Codex -> needs 2 consecutive idle polls (400ms) with rollout open
+        // Codex -> needs 2 consecutive idle polls (400ms) with Codex TUI visible
         let mut codex_gate = PromptReadyGate::new();
         let codex_sample = PromptReadySample {
             detected_agent: Some(RunAgent::Codex),
+            screen: Some("OpenAI Codex\n› \n? for shortcuts".into()),
             has_open_session: true,
             ..Default::default()
         };
@@ -5766,7 +5783,7 @@ mod tests {
         assert!(!codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
         assert!(codex_gate.poll(Some(RunAgent::Codex), &codex_tui));
 
-        // Unknown future Codex TUI still passes via 8-poll (1.6s) idle safety net.
+        // Unknown future Codex TUI still passes via 20-poll (4.0s) idle safety net.
         let mut fallback_gate = PromptReadyGate::new();
         let unknown_tui = PromptReadySample {
             detected_agent: Some(RunAgent::Codex),
@@ -5774,10 +5791,35 @@ mod tests {
             has_open_session: false,
             ..Default::default()
         };
-        for _ in 0..7 {
+        for _ in 0..19 {
             assert!(!fallback_gate.poll(Some(RunAgent::Codex), &unknown_tui));
         }
         assert!(fallback_gate.poll(Some(RunAgent::Codex), &unknown_tui));
+
+        // Resumed Antigravity (`agy --conversation <uuid>`): `has_open_session` is true
+        // from cmdline immediately at process start and shell echoes `> agy --conversation ...`.
+        // Must NOT fire prematurely before agy actually renders its ready TUI!
+        let mut agy_resume_gate = PromptReadyGate::new();
+        let agy_booting = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some(
+                "> agy --conversation 7bd68d74-7e49-45be-88e9-f1190fca38e2 --dangerously-skip-permissions\n"
+                    .into(),
+            ),
+            has_open_session: true,
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            assert!(!agy_resume_gate.poll(Some(RunAgent::Antigravity), &agy_booting));
+        }
+        let agy_tui_ready = PromptReadySample {
+            detected_agent: Some(RunAgent::Antigravity),
+            screen: Some("Antigravity\n❯ \n? for shortcuts".into()),
+            has_open_session: true,
+            ..Default::default()
+        };
+        assert!(!agy_resume_gate.poll(Some(RunAgent::Antigravity), &agy_tui_ready));
+        assert!(agy_resume_gate.poll(Some(RunAgent::Antigravity), &agy_tui_ready));
 
         // Fresh Claude: shell echo of `OFFDESK_RUN_ID=...` must NOT count as Claude prompt.
         let mut claude_gate = PromptReadyGate::new();
