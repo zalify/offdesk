@@ -273,6 +273,7 @@ import {
 import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
+import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
 
 const PrecisionBotSettingsDrawer = React.lazy(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
@@ -4469,6 +4470,13 @@ export function PrecisionLiveBridge({
             }}
             agent={botSettingsAgent}
             machineName={botSettingsMachineName}
+            skillsSection={
+              <PrecisionBotSkillsSection
+                botId={botSettingsAgent.id}
+                machineId={botSettingsAgent.machineId}
+                compact
+              />
+            }
             onOpenManageAgents={() => {
               useOdkUiStore.getState().setActiveNav("bots");
             }}
