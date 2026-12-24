@@ -493,6 +493,9 @@ pub struct MachineManager {
     thread_msg_wait_at: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     /// Runs whose folder trust prompt the hub already answered itself (once per run).
     folder_trust_auto: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Terminals (to their machine) with a coding agent in the foreground, as the nodes say.
+    /// An agent that handed its work over stays there, though its run has ended.
+    agents_here: Arc<std::sync::Mutex<HashMap<String, String>>>,
     /// Optional reference to the attach router so the hibernation reaper can check active viewers.
     attach_router: std::sync::OnceLock<Arc<crate::attach_router::HubRouter>>,
     /// Per-terminal single-flight locks for `ensure_bot_awake`.
@@ -618,6 +621,7 @@ impl MachineManager {
             terminal_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             thread_msg_wait_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
             folder_trust_auto: Arc::new(std::sync::Mutex::new(Default::default())),
+            agents_here: Default::default(),
             attach_router: std::sync::OnceLock::new(),
             bot_wake_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             bot_woke_at: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -1200,6 +1204,8 @@ impl MachineManager {
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
         let machine_id = info.id.clone();
         let conn_id = uuid::Uuid::new_v4().to_string();
+        // It says again which terminals have an agent
+        self.agents_here.lock().unwrap().retain(|_, machine| *machine != machine_id);
 
         let conn = MachineConnection {
             preview_lifetime: tokio_util::sync::CancellationToken::new(),

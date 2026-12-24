@@ -80,6 +80,7 @@ import {
 } from "@/lib/api";
 import type {
   CloudAttachmentItem,
+  CloudBot,
   CloudFollowersResult,
   CloudWorkspaceState,
 } from "@/lib/cloudClient";
@@ -95,7 +96,12 @@ import {
   StagedTaskFileList,
   useStagedTaskFiles,
 } from "./TaskFileChips.web";
-import { mentionableMembers, mentionedAgents } from "@/lib/commentMentions";
+import {
+  agentsToHandTo,
+  mentionableMembers,
+  waitingBotsNotice,
+  withCloudBots,
+} from "@/lib/commentMentions";
 import { resolveAgentHandle } from "@/lib/composerAgentMention";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
 import { describeBotError } from "@/lib/botErrors";
@@ -1131,6 +1137,9 @@ export function CloudMultiListView({
   const [commentBusy, setCommentBusy] = useState(false);
   // A Bot @-mentioned in a comment that couldn't be handed the task
   const [commentMentionError, setCommentMentionError] = useState<string | null>(null);
+  const [commentMentionNotice, setCommentMentionNotice] = useState<string | null>(null);
+  // The person's Bots on any computer, which Cloud can hand a task to
+  const [cloudBots, setCloudBots] = useState<CloudBot[]>([]);
   // The Bot a task is being handed to: one at a time, so a second tap can't start it twice
   const [assigning, setAssigning] = useState<{ taskId: string; agentId: string } | null>(null);
   const assigningRef = useRef(false);
@@ -1508,14 +1517,16 @@ export function CloudMultiListView({
       mentionableMembers(selectedTeamMembers ?? []).map((m) => m.handle),
     );
     for (const agent of agents ?? []) handles.add(resolveAgentHandle(agent));
+    for (const bot of cloudBots) handles.add(bot.handle);
     // Cloud's own agents, as its web showed them
     for (const name of ["claude", "codex", "antigravity"]) handles.add(name);
     return handles;
-  }, [selectedTeamMembers, agents]);
+  }, [selectedTeamMembers, agents, cloudBots]);
 
   // Reset transient per-task UI state only when switching to a different task
   useEffect(() => {
     setCommentMentionError(null);
+    setCommentMentionNotice(null);
     setShareCopied(false);
     setEditingTitle(false);
     setPreviewAttachmentIndex(null);
@@ -1533,6 +1544,9 @@ export function CloudMultiListView({
     let cancelled = false;
     const cw = cloudWorkspaceRef.current;
     if (isSelectedTaskCloud && cw) {
+      void cw.listMyBots?.().then((bots) => {
+        if (!cancelled) setCloudBots(bots);
+      }, () => {});
       void cw
         .listComments(selectedTaskKey)
         .then((rows) => {
@@ -1773,6 +1787,7 @@ export function CloudMultiListView({
     if ((!trimmed && staged.length === 0) || commentBusy) return;
     setCommentBusy(true);
     commentFiles.setProblem(null);
+    let handedTo: CloudBot[] = [];
     try {
       if (isCloudTask && cloudWorkspace) {
         // The files upload as the comment's drafts, then the comment posts with them
@@ -1826,6 +1841,7 @@ export function CloudMultiListView({
           }
         });
         commentFiles.clear();
+        handedTo = created.handedTo ?? [];
         setTaskComments((prev) => [
           ...prev,
           {
@@ -1846,9 +1862,11 @@ export function CloudMultiListView({
       }
       setCommentDraft("");
       setCommentMentionError(null);
+      setCommentMentionNotice(waitingBotsNotice(handedTo, isZh));
       // Each @-mentioned Bot is handed the task with this comment; it works on in the
-      // background while the task stays open (teammates are notified by Cloud itself)
-      const bots = onAssignTaskToBot ? mentionedAgents(trimmed, agents ?? []) : [];
+      // background while the task stays open (teammates are notified by Cloud itself).
+      // Cloud has done it for those it answered with: doing it here too would start two
+      const bots = onAssignTaskToBot ? agentsToHandTo(trimmed, agents ?? [], handedTo) : [];
       const failed: string[] = [];
       for (const bot of bots) {
         try {
@@ -3509,12 +3527,22 @@ export function CloudMultiListView({
                 data-testid="task-comment-mention-error"
               />
             ) : null}
+            {commentMentionNotice ? (
+              <NoticeBanner
+                tone="neutral"
+                title={commentMentionNotice}
+                data-testid="task-comment-mention-notice"
+              />
+            ) : null}
             <TaskCommentComposer
               value={commentDraft}
               onChange={setCommentDraft}
               onSubmit={() => void handleSubmitTaskComment(task)}
               busy={commentBusy}
-              agents={onAssignTaskToBot ? (agents ?? []) : []}
+              agents={withCloudBots(
+                onAssignTaskToBot ? (agents ?? []) : [],
+                !localTodo && !promotable ? cloudBots : [],
+              )}
               members={commentMembers}
               isZh={isZh}
               files={

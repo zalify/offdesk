@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 import {
+  agentsToHandTo,
   commentMentionBeingTyped,
   commentMentionCandidates,
   filterMentionMembers,
@@ -8,6 +9,8 @@ import {
   memberMentionHandle,
   mentionableMembers,
   mentionedAgents,
+  waitingBotsNotice,
+  withCloudBots,
 } from "./commentMentions";
 
 const AGENTS: PrecisionAgentMember[] = [
@@ -106,5 +109,38 @@ describe("commentMentionBeingTyped", () => {
     expect(commentMentionBeingTyped("请 @odk 看", 6)).toEqual({ query: "odk", start: 2, end: 6 });
     expect(commentMentionBeingTyped("me@odk")).toBeNull();
     expect(commentMentionBeingTyped("@odk 看")).toBeNull();
+  });
+});
+
+describe("Bots Cloud hands a task to (OFF-227)", () => {
+  const cloud = (handle: string, online = true) => ({
+    id: `c-${handle}`,
+    name: handle.toUpperCase(),
+    handle,
+    machine: "studio",
+    online,
+  });
+
+  it("offers the ones only Cloud knows of after this Hub's own", () => {
+    const all = withCloudBots(AGENTS, [cloud("odk"), cloud("ops", false)]);
+    expect(all.map((a) => [a.id, a.status])).toEqual([
+      ["b1", "idle"],
+      ["b2", "working"],
+      ["cloud:c-ops", "offline"],
+    ]);
+  });
+
+  it("leaves the app only the ones Cloud didn't hand it to", () => {
+    const ids = (handedTo?: ReturnType<typeof cloud>[]) =>
+      agentsToHandTo("@odk @odk-pm go", AGENTS, handedTo).map((a) => a.id);
+    // A Cloud or Hub from before this hands over none
+    expect(ids()).toEqual(["b1", "b2"]);
+    expect(ids([cloud("odk")])).toEqual(["b2"]);
+    expect(ids([cloud("odk"), cloud("odk-pm", false)])).toEqual([]);
+  });
+
+  it("says who starts later", () => {
+    expect(waitingBotsNotice([cloud("odk")], true)).toBeNull();
+    expect(waitingBotsNotice([cloud("odk"), cloud("ops", false)], true)).toContain("OPS");
   });
 });

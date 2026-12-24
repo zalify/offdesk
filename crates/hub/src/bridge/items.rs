@@ -23,7 +23,7 @@ const NOTICE_CLIP: usize = 800;
 
 /// Whether a bridge goes to the hub's own Offdesk Cloud: the same host, or the site
 /// (`offdesk.so`) of the Cloud's app host (`app.offdesk.so`).
-fn is_cloud(bridge_url: &str, cloud_url: &str) -> bool {
+pub(super) fn is_cloud(bridge_url: &str, cloud_url: &str) -> bool {
     let host = |url: &str| {
         reqwest::Url::parse(url)
             .ok()
@@ -38,7 +38,7 @@ fn is_cloud(bridge_url: &str, cloud_url: &str) -> bool {
 }
 
 /// This hub's Offdesk Cloud; in tests, the bridge server next to them.
-fn own_cloud() -> &'static str {
+pub(super) fn own_cloud() -> &'static str {
     if cfg!(test) {
         "http://127.0.0.1"
     } else {

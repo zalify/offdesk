@@ -37,6 +37,8 @@ const SILENT_FOR: Duration = Duration::from_secs(90);
 /// Events are also looked for this often, besides being woken.
 /// Fallback poll interval for bridge outbox; `wake()` triggers immediate delivery on enqueue.
 const POLL_EVERY: Duration = Duration::from_secs(15);
+/// While Cloud waits to hear what became of a mention: nothing wakes the bridge for that.
+const MENTION_POLL_EVERY: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// The run history a snapshot carries.
 const SNAPSHOT_RECENT_MS: i64 = 24 * 3600 * 1000;
@@ -64,6 +66,7 @@ fn shares_message(state: &AppState, bridge: &Integration) -> Value {
 }
 
 mod items;
+mod mentions;
 
 /// How a bridge's connection is doing, for its listing.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -286,6 +289,9 @@ async fn connect_and_serve(
 
     // One `items` at a time: the next goes once the server answered what became of the last
     let items_out = items::Outgoing::default();
+    // The Bots a comment can mention, again whenever they change
+    let mut bots_sent: Option<Value> = None;
+    let taken = mentions::Taken::default();
     let mut last_sent = 0i64;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -297,6 +303,10 @@ async fn connect_and_serve(
             ws.send(send(shares_message(state, bridge)))
                 .await
                 .map_err(|_| "the connection dropped".to_string())?;
+        }
+        if let Some(bots) = mentions::bots_message(state, bridge).filter(|bots| bots_sent.as_ref() != Some(bots)) {
+            ws.send(send(bots.clone())).await.map_err(|_| "the connection dropped".to_string())?;
+            bots_sent = Some(bots);
         }
         // What's queued and not sent on this connection yet
         loop {
@@ -326,6 +336,10 @@ async fn connect_and_serve(
         if let Some(message) = items_out.next(state, bridge).await {
             ws.send(send(message)).await.map_err(|_| "the connection dropped".to_string())?;
         }
+        // After the run's own events, which say what task it's on
+        for ack in mentions::settled(state, bridge, &taken) {
+            ws.send(send(ack)).await.map_err(|_| "the connection dropped".to_string())?;
+        }
         tokio::select! {
             _ = cancel.cancelled() => {
                 let _ = ws.close(None).await;
@@ -333,6 +347,7 @@ async fn connect_and_serve(
             }
             _ = WAKE.notified() => {}
             _ = poll.tick() => {}
+            _ = tokio::time::sleep(MENTION_POLL_EVERY), if taken.any() => {}
             _ = ping.tick() => {
                 if heard.elapsed() > SILENT_FOR {
                     return Err("the server stopped answering".to_string());
@@ -345,7 +360,7 @@ async fn connect_and_serve(
                 heard = Instant::now();
                 match message {
                     Some(Ok(Message::Text(text))) => {
-                        if let Some(reply) = handle(state, bridge, &items_out, &text).await {
+                        if let Some(reply) = handle(state, bridge, &items_out, &taken, &text).await {
                             ws.send(send(reply)).await.map_err(|_| "the connection dropped".to_string())?;
                         }
                     }
@@ -567,13 +582,16 @@ enum ServerMessage {
     /// What a person did on the server to a work item's task. Sent again until it's
     /// answered with `item_change_ack`.
     ItemChange { change_id: i64, item_id: String, change: items::Change },
+    /// The person mentioned one of their Bots in a task's comment. Sent again until it's
+    /// answered with `mention_ack`.
+    Mention { mention_id: String, bot_id: String, task: mentions::Task, comment: mentions::Comment },
     Pong,
     #[serde(other)]
     Other,
 }
 
 /// Handles one message from the server; the reply to send, if any.
-async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgoing, text: &str) -> Option<Value> {
+async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgoing, taken: &mentions::Taken, text: &str) -> Option<Value> {
     let message = match serde_json::from_str::<ServerMessage>(text) {
         Ok(message) => message,
         Err(_) => {
@@ -608,6 +626,9 @@ async fn handle(state: &AppState, bridge: &Integration, items_out: &items::Outgo
         ServerMessage::ItemChange { change_id, item_id, change } => {
             let applied = items::apply(state, bridge, *change_id, item_id, change).await;
             return Some(json!({ "type": "item_change_ack", "change_id": change_id, "ok": applied.is_ok(), "error": applied.err() }));
+        }
+        ServerMessage::Mention { mention_id, bot_id, task, comment } => {
+            return mentions::take(state, bridge, taken, mention_id, bot_id, task, comment).await;
         }
         ServerMessage::Messages { command_id, run_id, after, limit } => {
             let caller = bridge_caller(bridge);
@@ -873,6 +894,7 @@ async fn command(state: &AppState, bridge: &Integration, message: ServerMessage)
         | ServerMessage::Other
         | ServerMessage::ItemsAck { .. }
         | ServerMessage::ItemChange { .. }
+        | ServerMessage::Mention { .. }
         | ServerMessage::Messages { .. }
         | ServerMessage::MemberMessages { .. }
         | ServerMessage::Sessions { .. }

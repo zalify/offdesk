@@ -215,6 +215,28 @@ task (`external_ref`) has `on`, that task's ref, and becomes that task instead o
     `runs:answer` or `runs:approve`.
   - Events these write carry `payload.via: "cloud"`.
 
+## Mentions
+
+A person can mention one of their own Bots in a comment on a task (`@odk`), and the hub hands
+the Bot that task, with no app open. Only a Bot's own person can: a teammate's mention is
+words. This is only for the hub's Offdesk Cloud (`OFFDESK_CLOUD_URL`), and needs `runs:start`
+and `runs:message`.
+
+- After the snapshot, and again whenever it changes, the hub sends `{ "type": "bots", "bots":
+  [{ "id", "name", "handle", "machine_id" }] }`: every Bot this bridge may start (its machine,
+  agent and folder). One missing from the list can't be mentioned any more.
+- For each Bot a comment mentions, the server sends `{ "type": "mention", "mention_id",
+  "bot_id", "task": { "ref", "title", "description" }, "comment": { "text", "files" } }`
+  (`files`: how many were posted with it), when the comment is posted, on every connection and
+  with every ping, until the hub answers `{ "type": "mention_ack", "mention_id", "ok",
+  "run_id"?, "error"? }`.
+- The hub takes each `mention_id` once. The comment goes into the Bot's conversation on that
+  task when one goes on (hibernated ones wake), else a new one starts, whose run has the task's
+  ref as `external_ref`. `run_id` is the run that got it.
+- It answers once the Bot has the comment, or can't get it. While the Bot's machine is
+  offline, an earlier comment is still opening the conversation, or the hourly limit is
+  reached, it says nothing, and the mention waits on the server.
+
 ## Revoking
 
 `offdesk bridges off <name>` or `rm <name>` (or Settings) hangs up at once; a removed

@@ -8,9 +8,11 @@
  *   them (src/followers.ts `mentionedUsers`). A personal or local task has no one to
  *   mention.
  * - `@agent` — a local Bot. Sending the comment also hands the task to that Bot (the same
- *   hand-off as「交给 Bot」, with the comment as the request).
+ *   hand-off as「交给 Bot」, with the comment as the request). On a Cloud task, Cloud has the
+ *   hub the Bot is on do it (OFF-227); the app hands over only those Cloud didn't.
  */
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
+import type { CloudBot } from "@/lib/cloudClient";
 import { filterMentionAgents, resolveAgentHandle } from "@/lib/composerAgentMention";
 
 export interface MentionableMember {
@@ -195,4 +197,47 @@ export function highlightMentionsInHtml(
           ),
     )
     .join("");
+}
+
+/** The Bots a comment can mention: those of this Hub, then the ones only Cloud knows of. */
+export function withCloudBots(
+  agents: readonly PrecisionAgentMember[],
+  cloudBots: readonly CloudBot[],
+): PrecisionAgentMember[] {
+  const known = new Set(agents.map((a) => resolveAgentHandle(a).toLowerCase()));
+  return [
+    ...agents,
+    ...cloudBots
+      .filter((bot) => !known.has(bot.handle.toLowerCase()))
+      .map((bot): PrecisionAgentMember => ({
+        id: `cloud:${bot.id}`,
+        terminalId: "",
+        machineId: "",
+        name: bot.name,
+        handle: bot.handle,
+        machineOnline: bot.online,
+        status: bot.online ? "idle" : "offline",
+      })),
+  ];
+}
+
+/** The mentioned Bots the app hands the task to itself: Cloud didn't (`handedTo`). */
+export function agentsToHandTo(
+  text: string,
+  agents: readonly PrecisionAgentMember[],
+  handedTo: readonly CloudBot[] = [],
+): PrecisionAgentMember[] {
+  const handed = new Set(handedTo.map((bot) => bot.handle.toLowerCase()));
+  return mentionedAgents(text, agents).filter(
+    (agent) => !handed.has(resolveAgentHandle(agent).toLowerCase()),
+  );
+}
+
+/** What to say after a comment about the Bots whose computer is off; null when none is. */
+export function waitingBotsNotice(handedTo: readonly CloudBot[], isZh: boolean): string | null {
+  const names = handedTo.filter((bot) => !bot.online).map((bot) => bot.name);
+  if (names.length === 0) return null;
+  return isZh
+    ? `${names.join("、")} 所在的电脑离线，上线后会自动开始处理`
+    : `${names.join(", ")} will start once the computer is back online.`;
 }

@@ -22,6 +22,9 @@
 //!
 //! A fourth kind, `notice`, is internal: the review flow's lines ("handed back", "accepted",
 //! "rejected") reuse the table and the delivery loop; their `text` is the finished line.
+//!
+//! A fifth, `mention`, is the owner's: a comment on a Cloud task that mentions the Bot
+//! (`bridge::mentions`). It goes into the Bot's conversation on that task, or opens one.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -49,6 +52,8 @@ const LINE_CLIP: usize = 1_200;
 const MIN_REPLY_PREFIX: usize = 4;
 /// `chat` of a message whose conversation is still to be opened.
 pub const NEW_CHAT: &str = "new";
+/// What a mention's message id starts with; the rest is Cloud's id for it, so it's taken once.
+pub const MENTION_ID: &str = "mention:";
 /// Conversations one Bot may open with another in a day; two Bots asking each other in new
 /// conversations would otherwise never stop.
 pub const MAX_NEW_CHATS_PER_DAY: i64 = 10;
@@ -84,7 +89,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_bot_messages_user ON bot_messages(user_id, created_at DESC);
         ",
     )?;
-    for column in ["chat", "from_chat"] {
+    // `task_ref`, `task_title`, `opening`: a mention's task, and the first message of a new
+    // conversation on it
+    for column in ["chat", "from_chat", "task_ref", "task_title", "opening"] {
         if !super::column_exists(conn, "bot_messages", column)? {
             conn.execute(&format!("ALTER TABLE bot_messages ADD COLUMN {column} TEXT"), [])?;
         }
@@ -122,6 +129,13 @@ pub struct MessageRow {
     /// What the item is called (`WorkItemRow::task_ref`).
     pub item_ref: Option<String>,
     pub item_title: Option<String>,
+    /// The Cloud task a mention is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_ref: Option<String>,
+    #[serde(skip)]
+    pub task_title: Option<String>,
+    #[serde(skip)]
+    pub opening: Option<String>,
     pub reply_to: Option<String>,
     pub text: String,
     pub done_means: String,
@@ -140,8 +154,8 @@ const COLUMNS: &str = concat!("m.id, m.user_id, m.space_id, m.from_bot_id, fb.na
      COALESCE((SELECT ts.id FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL), tb.terminal_id), \
      m.kind, m.item_id, i.number, i.title, m.reply_to, m.text, m.done_means, \
      m.delivery_status, m.delivered_at, m.created_at, m.chat, m.from_chat, \
-     (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff') AND NOT EXISTS ( \
-        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"));
+     (m.chat IS NOT NULL AND m.kind IN ('question', 'handoff', 'mention') AND NOT EXISTS ( \
+        SELECT 1 FROM terminal_sessions ts WHERE ts.id = m.chat AND ts.destroyed_at IS NULL)), ", super::bot_work_items::item_ref_sql!("i"), ", m.task_ref, m.task_title, m.opening");
 
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
@@ -175,6 +189,9 @@ fn message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
         from_chat: row.get(21)?,
         needs_new_chat: row.get(22)?,
         item_ref: row.get(23)?,
+        task_ref: row.get(24)?,
+        task_title: row.get(25)?,
+        opening: row.get(26)?,
     })
 }
 
@@ -209,6 +226,9 @@ pub fn delivery_text(msg: &MessageRow) -> String {
 /// The first message of a conversation opened for this message: nothing is cut, and a
 /// handoff carries its full text, since it isn't limited to one typed line.
 pub fn opening_text(msg: &MessageRow) -> String {
+    if let Some(opening) = &msg.opening {
+        return opening.clone();
+    }
     let text = text_for_agent(msg, MAX_MESSAGE_TEXT);
     if msg.kind == "handoff" && msg.item_title.as_deref() != Some(msg.text.trim()) {
         return format!("{text}\n\n{}", msg.text.trim());
@@ -219,6 +239,10 @@ pub fn opening_text(msg: &MessageRow) -> String {
 /// What the new conversation is called in the lists: ticket `ODK-12 <title>` for handoffs,
 /// or who asked and about what for questions.
 pub fn chat_label(msg: &MessageRow) -> String {
+    if let Some(on) = &msg.task_ref {
+        let title: String = msg.task_title.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()).collect();
+        return format!("{on} {}", clip(title.trim(), 60)).trim().to_string();
+    }
     let about = msg.item_title.clone().unwrap_or_else(|| first_line_title(&msg.text));
     let about: String = about.chars().filter(|c| !c.is_control()).collect();
     let about = about.trim();
@@ -253,6 +277,11 @@ fn text_for_agent(msg: &MessageRow, limit: usize) -> String {
                 clip(&msg.text, limit),
                 short = msg.short_id
             )
+        }
+        "mention" => {
+            let on = msg.task_ref.as_deref().unwrap_or_default();
+            let cut = if msg.text.chars().count() > limit { "（没显示全，全文在任务评论里）" } else { "" };
+            format!("[Offdesk] 用户在任务 {on} 的评论里 @ 了你：{}{cut}", clip(&msg.text, limit))
         }
         "reply" => format!("[Offdesk] {from} 回复了你的问题：{}", clip(&msg.text, limit + 400)),
         _ => msg.text.clone(),
@@ -643,6 +672,89 @@ pub fn queue_notice(
     )?;
     crate::bot_ask_delivery::wake_delivery();
     Ok(())
+}
+
+/// A comment on a Cloud task that mentions a Bot.
+pub struct TaskMention<'a> {
+    pub task_ref: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub text: &'a str,
+    /// Images and files posted with it, which stay on the task.
+    pub files: u32,
+}
+
+impl TaskMention<'_> {
+    fn said(&self) -> String {
+        let text = clean_text(self.text, true);
+        match self.files {
+            0 => text,
+            n => format!("{text}\n（附了 {n} 个文件，在任务评论里）"),
+        }
+    }
+
+    /// The first message of a conversation started on the task: as the app's own hand-off
+    /// (packages/app/lib/taskHandoffPrompt.ts).
+    fn opening(&self) -> String {
+        let on = self.task_ref;
+        let quoted: Vec<String> = self.said().lines().map(|l| format!("> {l}").trim_end().to_string()).collect();
+        let mut parts = vec![
+            format!("请处理任务 {on}：{}", clean_text(self.title, false)),
+            format!("任务评论里 @ 了你：\n\n{}", quoted.join("\n")),
+        ];
+        let description = clean_text(self.description, true);
+        if !description.is_empty() {
+            parts.push(format!("任务描述：\n\n{description}"));
+        }
+        let mut how = vec![
+            format!("这个任务在 Offdesk 里，按下面的方式回报，{on} 上会同步显示："),
+            "- 有值得说的进展：offdesk run note \"…\"".to_string(),
+            "- 卡住需要帮助：offdesk run blocked \"…\"".to_string(),
+        ];
+        if !offdesk_protocol::checklist::items(&description).is_empty() {
+            how.push("- 做完描述里的一条待办：offdesk run check <序号或条目文字>（序号按待办在描述里的顺序从 1 数；只勾选那一条，不改描述其他内容）".to_string());
+        }
+        how.push("- 全部做完：offdesk run done \"改了什么、怎么验证\" --link <PR 链接>（任务转为待审核）".to_string());
+        parts.push(how.join("\n"));
+        parts.join("\n\n")
+    }
+}
+
+/// Queue a mention for a Bot: into its conversation `chat`, or a new one. Once per `id`.
+pub fn queue_mention(
+    conn: &Connection,
+    id: &str,
+    target: &TerminalBotRow,
+    chat: Option<&str>,
+    mention: &TaskMention<'_>,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO bot_messages
+            (id, user_id, space_id, from_bot_id, to_bot_id, kind, text, delivery_status, delivery_updated_at,
+             created_at, chat, task_ref, task_title, opening)
+         VALUES (?1, ?2, ?3, NULL, ?4, 'mention', ?5, 'pending', ?6, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(id) DO NOTHING",
+        params![
+            id, target.user_id, target.space_id, target.id, mention.said(), now, chat.unwrap_or(NEW_CHAT),
+            mention.task_ref, mention.title, mention.opening()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Whether a mention that opens the Bot's conversation on this task is still on its way.
+pub fn opens_chat_on(conn: &Connection, bot_id: &str, task_ref: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM bot_messages WHERE to_bot_id = ?1 AND kind = 'mention'
+                AND task_ref = ?2 COLLATE NOCASE AND delivery_status IN ({}, 'sending')
+                AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.id = chat AND ts.destroyed_at IS NULL))",
+            retryable_list()
+        ),
+        params![bot_id, task_ref],
+        |r| r.get(0),
+    )
 }
 
 /// Queue a finished line for a Bot that belongs to no work item (routine reminders). Returns

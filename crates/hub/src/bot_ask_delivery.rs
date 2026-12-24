@@ -314,7 +314,7 @@ impl MachineManager {
 
     /// Same guards as an ask answer (`decide_delivery`), same atomic claim and one-at-a-time slot.
     pub async fn attempt_bot_message_delivery(&self, msg: &bot_messages::MessageRow) -> bool {
-        let (ctx, machine_id) = self.delivery_context(&msg.user_id, &msg.to_terminal_id).await;
+        let (mut ctx, machine_id) = self.delivery_context(&msg.user_id, &msg.to_terminal_id).await;
         if ctx.sleep_state == BotSleepState::Hibernated {
             // Passive runtime-switch handoff waits for the Bot to wake on demand rather than
             // overriding `wake: false` on a hibernated Bot.
@@ -331,6 +331,11 @@ impl MachineManager {
             return false;
         }
         let Ok(conn) = self.db.get() else { return false };
+        // The person's comment on a task goes on with it after its agent handed it over
+        let again = msg.task_ref.as_deref().filter(|_| {
+            !ctx.agent_running && self.agents_waiting(&conn).is_ok_and(|waiting| waiting.contains(&msg.to_terminal_id))
+        });
+        ctx.agent_running |= again.is_some();
         match decide_delivery(&ctx) {
             DeliveryDecision::Hold(status) => {
                 let _ = bot_messages::set_message_status(&conn, &msg.id, status);
@@ -343,6 +348,9 @@ impl MachineManager {
                 }
                 if !bot_messages::claim_message(&conn, &msg.id) {
                     return false;
+                }
+                if let Some(task_ref) = again {
+                    self.take_up_again(&conn, &msg.user_id, &msg.to_terminal_id, task_ref);
                 }
                 let line = sanitize_prompt_body(&bot_messages::delivery_text(msg));
                 let sent = self.type_line(&machine_id, &msg.to_terminal_id, line).await;
