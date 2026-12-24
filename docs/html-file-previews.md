@@ -42,8 +42,11 @@ app's page, through one component: `ArtifactFrame` (`packages/app/components`). 
 write an `<iframe>` for them yourself; `odk-ui-architecture.test.ts` checks this.
 
 - The frame is sandboxed without `allow-same-origin`, so the page can't read the app's
-  page, its storage or the key Tauri asks for with every command. On Android frames do
-  get Tauri's bridge, so scripts stay off there.
+  page, its storage or the key Tauri asks for with every command.
+- On Android every frame gets Tauri's bridge and its key, so `ArtifactFrame` turns scripts
+  off there, for all pages. One that has scripts can look unfinished, so it comes with
+  **Open full preview** (`RunArtifactButton`): the preview WebView described above, where
+  scripts run and the app is out of reach. The page can read nothing but itself there.
 - A paired iOS app only loads its own origin, and WebKit asks about frames too: `srcdoc`
   and remote frames are cancelled and stay white. There the frame loads the bundled
   `artifact-frame.html`, and the HTML is posted into it. That page has the app's address,

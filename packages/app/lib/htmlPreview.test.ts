@@ -3,6 +3,7 @@ import type { DirEntry } from "@offdesk/shared";
 import { RemoteFileError } from "./api";
 import type { RemoteFile } from "./api";
 import {
+  htmlResponse,
   answerPreviewRequest,
   fileResponse,
   isHtmlFile,
@@ -172,5 +173,14 @@ describe("answerPreviewRequest", () => {
     expect((await answerPreviewRequest("/r", "/r/a", fail("not_found"))).status).toBe(404);
     expect((await answerPreviewRequest("/r", "/r/a", fail("too_large"))).status).toBe(413);
     expect((await answerPreviewRequest("/r", "/r/a", fail("machine_disconnected"))).status).toBe(502);
+  });
+});
+
+describe("htmlResponse", () => {
+  it("serves the one page, whatever is in it, and nothing else", () => {
+    const page = htmlResponse("/artifact.html", "/artifact.html", "<p>你好</p>");
+    expect(page).toMatchObject({ status: 200, mime: "text/html; charset=utf-8" });
+    expect(new TextDecoder().decode(Uint8Array.from(atob(page.dataBase64), (c) => c.charCodeAt(0)))).toBe("<p>你好</p>");
+    expect(htmlResponse("/Users/me/.env", "/artifact.html", "x").status).toBe(404);
   });
 });

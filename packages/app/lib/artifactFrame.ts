@@ -41,6 +41,18 @@ export function allowsScripts(sandbox: string): boolean {
   return tokensOf(sandbox).includes("allow-scripts");
 }
 
+/** On Android a frame's scripts get Tauri's bridge and its key, so none may run there. */
+export function sandboxWithoutScripts(sandbox: string): string {
+  return tokensOf(sandbox)
+    .filter((token) => token !== "allow-scripts")
+    .join(" ");
+}
+
+/** Whether a page may look unfinished with its scripts off. */
+export function hasScripts(html: string): boolean {
+  return /<script\b|<[a-z][^>]*\son[a-z]+\s*=\s*["']/i.test(html);
+}
+
 /** The page with its scripts off, for frames whose own sandbox would have blocked them. */
 export function withoutScripts(html: string): string {
   const policy = `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'">`;

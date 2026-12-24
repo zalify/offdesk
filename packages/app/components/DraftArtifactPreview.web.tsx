@@ -17,7 +17,9 @@ import { linkifyInlineTagsInHtml } from "@/lib/draftTags";
 import { wrapMarkdownTables } from "@/lib/markdownTables";
 import { isExternalNavigableUrl, openExternalUrl } from "@/lib/openExternalUrl";
 import { tryOpenInAppCloudLink } from "@/lib/cloudDeepLinks";
+import { useI18n } from "@/lib/i18n";
 import { ArtifactFrame } from "./ArtifactFrame.web";
+import { RunArtifactButton } from "./RunArtifactButton.web";
 import { useOpenDirectory } from "./OpenDirectoryContext";
 import { DatabaseEmbed } from "./draftdb/DatabaseEmbed.web";
 
@@ -678,6 +680,7 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
   onOpenStage?: () => void;
 }) {
   const { definition } = useTheme();
+  const { locale } = useI18n();
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -749,6 +752,9 @@ const SandboxedArtifactCard = memo(function SandboxedArtifactCard({
           {kind.toUpperCase()}
         </span>
         <div style={{ flex: 1 }} />
+        {kind === "html" ? (
+          <RunArtifactButton title="HTML" html={code} isZh={locale === "zh-CN"} />
+        ) : null}
         {onOpenStage && (
           <Button
             variant="outline"
