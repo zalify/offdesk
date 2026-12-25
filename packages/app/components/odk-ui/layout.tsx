@@ -413,7 +413,8 @@ export function FilterChips<Id extends string>({
       data-testid={`${testId}-filters`}
       className={cn(
         "scrollbar-hidden flex shrink-0 items-center overflow-x-auto",
-        touch ? "gap-1.5 px-4 pt-0.5 pb-2.5" : "gap-1 px-3 pb-2",
+        // Small phones: closer together, so a row that nearly fits does
+        touch ? "gap-1.5 px-4 pt-0.5 pb-2.5 max-[379px]:gap-1" : "gap-1 px-3 pb-2",
       )}
     >
       {items.map((item) => {
@@ -426,7 +427,7 @@ export function FilterChips<Id extends string>({
             onClick={() => onChange(item.id)}
             className={cn(
               "inline-flex shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              touch ? "h-8 px-3.5 text-[13px]" : "h-[26px] px-2.5 text-xs",
+              touch ? "h-8 px-3.5 text-[13px] max-[379px]:px-2.5" : "h-[26px] px-2.5 text-xs",
               on
                 ? "bg-foreground font-medium text-background"
                 : "bg-accent text-muted-foreground hover:text-foreground",
