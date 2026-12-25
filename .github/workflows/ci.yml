@@ -236,6 +236,46 @@ jobs:
 
       - run: pnpm --filter @offdesk/app build
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: packages/app/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Pure static-dist + mocked-API layout regression suite (Chromium + WebKit).
+  # Runs right after frontend-build without waiting for Rust binaries or Docker Compose.
+  layout-guard:
+    needs: [changes, frontend-build]
+    if: needs.changes.outputs.runtime == 'true'
+    name: Layout Guard (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.0-noble
+      options: --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v6
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: packages/app/dist
+
+      - run: pnpm exec playwright test e2e/tests/layout-guard.spec.ts --shard=${{ matrix.shard }}/2
+        env:
+          CI: "true"
+          E2E_FULLY_PARALLEL: "1"
+          E2E_WORKERS: "2"
+
   # The Rust binaries the E2E images run, compiled once per change to the
   # Rust sources (or their build stage) and cached by that content: a change
   # that leaves crates/ alone reuses them instead of compiling for minutes.
@@ -273,18 +313,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The suite in four slices on separate runners, each with its own hub and
-  # node (the tests share one machine, so a single stack runs them serially).
+  # Live Hub + Node + Browser E2E suite (excludes layout-guard.spec.ts, which
+  # runs in parallel right after frontend-build in the `layout-guard` job).
   e2e:
     needs: [changes, e2e-binaries]
     if: needs.changes.outputs.runtime == 'true'
-    name: E2E (${{ matrix.shard }}/4)
+    name: E2E
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v6
 
@@ -308,7 +344,7 @@ jobs:
       - run: pnpm e2e:ci
         env:
           E2E_RUST_BINARIES: prebuilt
-          E2E_SHARD: ${{ matrix.shard }}/4
+          E2E_TEST_IGNORE: layout-guard.spec.ts
 
   # Pull requests run this only when they touch what it depends on (see
   # scripts/ci/changed-scope.mjs); pushes to main run it on every runtime change.
@@ -388,7 +424,7 @@ jobs:
   ci-result:
     name: CI Result
     if: always()
-    needs: [changes, site-check, rust-check, windows-check, native-check, frontend-build, e2e-binaries, e2e, android-check]
+    needs: [changes, site-check, rust-check, windows-check, native-check, frontend-build, layout-guard, e2e-binaries, e2e, android-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

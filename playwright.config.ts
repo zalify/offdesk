@@ -1,9 +1,23 @@
 import { defineConfig } from "@playwright/test";
 
+const testIgnore = process.env.E2E_TEST_IGNORE
+  ? process.env.E2E_TEST_IGNORE.split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+  : undefined;
+
+const workers = (() => {
+  const raw = process.env.E2E_WORKERS?.trim();
+  if (!raw) return 1;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+})();
+
 export default defineConfig({
   testDir: "./e2e/tests",
-  fullyParallel: false,
-  workers: 1,
+  testIgnore,
+  fullyParallel: process.env.E2E_FULLY_PARALLEL === "1",
+  workers,
   timeout: 60_000,
   // A net, not a fix. A 91-test browser suite on a shared CI runner has a
   // timing tail, and with no retries a single unlucky test reddens the whole

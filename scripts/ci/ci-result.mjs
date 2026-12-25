@@ -8,6 +8,7 @@ export const JOB_SCOPE = {
   'windows-check': 'runtime',
   'native-check': 'runtime',
   'frontend-build': 'runtime',
+  'layout-guard': 'runtime',
   'e2e-binaries': 'runtime',
   'e2e': 'runtime',
   'android-check': 'android',
