@@ -1706,6 +1706,8 @@ enum Commands {
         #[command(subcommand)]
         action: commands::learning::LearnAction,
     },
+    /// Capture and triage Bot/platform improvement leads (`offdesk improve "<observation>"`, `list`, `show`, `link`, `verify`, `resolve`, `dismiss`, `maintainer`)
+    Improve(commands::improve::ImproveArgs),
     /// Inside a side chat (支线对话): `title` names it in a few words, `done` hands it back for
     /// the user to confirm, `reopen` goes back to work. Only the user closes it
     Chat {
@@ -3045,6 +3047,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Routine { action } => commands::routine::run(&hub_client, action).await,
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
         Commands::Learn { action } => commands::learning::run(&hub_client, action).await,
+        Commands::Improve(args) => commands::improve::run(&hub_client, args).await,
         Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
         Commands::Chat { action } => commands::side_chat::run(&hub_client, action).await,
         Commands::Soul { action } => commands::dossier::run_soul(&hub_client, action).await,

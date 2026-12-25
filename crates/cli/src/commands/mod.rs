@@ -8,6 +8,7 @@ pub mod delegation;
 pub mod dossier;
 pub mod draft;
 pub mod fetch;
+pub mod improve;
 pub mod key;
 pub mod kill;
 pub mod layout;

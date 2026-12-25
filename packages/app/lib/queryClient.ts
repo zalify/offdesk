@@ -64,6 +64,19 @@ export const odkQueryKeys = {
   computerSections: () => ["odk", "hub", "computer-sections"] as const,
   agentDossier: (agentId: string) => ["odk", "hub", "agent-dossier", agentId] as const,
   botLearning: (botId: string) => ["odk", "hub", "bot-learning", botId] as const,
+  botImprovements: (
+    spaceId: string | null,
+    botId: string | null,
+    status: string,
+  ) =>
+    [
+      "odk",
+      "hub",
+      "bot-improvements",
+      spaceId ?? "__all__",
+      botId ?? "__all__",
+      status,
+    ] as const,
   botRoutines: (botId: string) => ["odk", "hub", "bot-routines", botId] as const,
   terminalDossier: (agentId: string, terminalId: string) =>
     ["odk", "hub", "agent-dossier", agentId, "terminal", terminalId] as const,

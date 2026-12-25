@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Flag,
   GraduationCap,
   History,
   Loader2,
@@ -39,7 +40,10 @@ import {
   Input,
   NoticeBanner,
   SearchInput,
+  SegmentedControl,
+  SegmentedControlItem,
 } from "@/components/odk-ui";
+import { BotImprovementsPanel } from "./BotImprovementsPanel.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
 export interface BotLearningCache {
@@ -193,6 +197,9 @@ export function PrecisionBotLearningTab({
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
 
+  // Sub-section switcher: Learned Lessons vs. Improvement Clues
+  const [section, setSection] = useState<"lessons" | "improvements">("lessons");
+
   // Lessons filter & search state
   const [statusFilter, setStatusFilter] = useState<LessonStatus>("active");
   const [searchQuery, setSearchQuery] = useState("");
@@ -237,6 +244,7 @@ export function PrecisionBotLearningTab({
 
   // Reset per-Bot UI state when switching to another Bot.
   useEffect(() => {
+    setSection("lessons");
     setStatusFilter("active");
     setSearchQuery("");
     setServerSearchResults(null);
@@ -504,7 +512,38 @@ export function PrecisionBotLearningTab({
       data-testid="precision-bot-learning-tab"
       className="flex flex-col gap-3"
     >
-      {/* Learned Lessons (自主沉淀经验) */}
+      {/* Section switcher: Learned Lessons / Improvement Clues */}
+      <SegmentedControl size="sm" className="self-start">
+        <SegmentedControlItem
+          aria-pressed={section === "lessons"}
+          data-checked={section === "lessons" ? "" : undefined}
+          onClick={() => setSection("lessons")}
+          data-testid="bot-learning-section-lessons"
+          className="text-xs"
+        >
+          <GraduationCap size={12} />
+          <span>{isZh ? "自主沉淀经验" : "Learned Lessons"}</span>
+        </SegmentedControlItem>
+        <SegmentedControlItem
+          aria-pressed={section === "improvements"}
+          data-checked={section === "improvements" ? "" : undefined}
+          onClick={() => setSection("improvements")}
+          data-testid="bot-learning-section-improvements"
+          className="text-xs"
+        >
+          <Flag size={12} />
+          <span>{isZh ? "改进线索" : "Improvements"}</span>
+        </SegmentedControlItem>
+      </SegmentedControl>
+
+      {section === "improvements" ? (
+        <BotImprovementsPanel
+          botId={agent.id}
+          isZh={isZh}
+          onFlashNotice={onFlashNotice}
+        />
+      ) : (
+      /* Learned Lessons (自主沉淀经验) */
       <section className="flex flex-col gap-2.5">
         <div className="flex items-center gap-1.5">
           <GraduationCap size={14} className="text-foreground-muted" />
@@ -892,6 +931,7 @@ export function PrecisionBotLearningTab({
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

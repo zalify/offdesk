@@ -1056,6 +1056,26 @@ pub fn due_messages(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Message
         ),
         params![now],
     )?;
+    let expired_failed: Vec<(String, String, String, Option<String>, String)> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, user_id, to_bot_id, space_id, kind FROM bot_messages
+             WHERE delivery_status IN ({retryable}) AND created_at < ?1"
+        ))?;
+        let rows = stmt.query_map(params![now - DELIVERY_GIVE_UP_MS], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let stale_failed: Vec<(String, String, String, Option<String>, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, to_bot_id, space_id, kind FROM bot_messages
+             WHERE delivery_status = 'sending' AND delivery_updated_at < ?1",
+        )?;
+        let rows = stmt.query_map(params![now - SENDING_STALE_MS], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
     conn.execute(
         &format!(
             "UPDATE bot_messages SET delivery_status = 'failed', delivery_updated_at = ?1
@@ -1068,6 +1088,28 @@ pub fn due_messages(conn: &Connection, now: i64) -> rusqlite::Result<Vec<Message
          WHERE delivery_status = 'sending' AND delivery_updated_at < ?2",
         params![now, now - SENDING_STALE_MS],
     )?;
+    for (msg_id, user_id, to_bot_id, space_id, kind) in expired_failed {
+        record_delivery_failure_improvement(
+            conn,
+            &user_id,
+            &msg_id,
+            &to_bot_id,
+            space_id.as_deref(),
+            &kind,
+            "expired",
+        );
+    }
+    for (msg_id, user_id, to_bot_id, space_id, kind) in stale_failed {
+        record_delivery_failure_improvement(
+            conn,
+            &user_id,
+            &msg_id,
+            &to_bot_id,
+            space_id.as_deref(),
+            &kind,
+            "stale_sending",
+        );
+    }
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} {FROM_CLAUSE} WHERE m.delivery_status IN ({retryable}) ORDER BY m.created_at ASC, m.rowid ASC"
     ))?;
@@ -1134,12 +1176,69 @@ pub fn mark_opened(conn: &Connection, id: &str, terminal_id: &str) -> rusqlite::
 /// Opening its conversation failed after the machine was asked: not tried again, since a
 /// conversation may exist there and a retry would open another.
 pub fn fail_message(conn: &Connection, id: &str) -> rusqlite::Result<()> {
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE bot_messages SET delivery_status = 'failed', delivery_updated_at = ?1
          WHERE id = ?2 AND delivery_status = 'sending'",
         params![now_ms(), id],
     )?;
+    if changed > 0 {
+        if let Ok(Some((user_id, to_bot_id, space_id, kind))) = conn
+            .query_row(
+                "SELECT user_id, to_bot_id, space_id, kind FROM bot_messages WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()
+        {
+            record_delivery_failure_improvement(
+                conn,
+                &user_id,
+                id,
+                &to_bot_id,
+                space_id.as_deref(),
+                &kind,
+                "send_failed",
+            );
+        }
+    }
     Ok(())
+}
+
+fn record_delivery_failure_improvement(
+    conn: &Connection,
+    user_id: &str,
+    msg_id: &str,
+    to_bot_id: &str,
+    space_id: Option<&str>,
+    kind: &str,
+    reason: &str,
+) {
+    if let Err(error) = super::bot_improvements::record_improvement(
+        conn,
+        user_id,
+        &super::bot_improvements::NewImprovement {
+            observation: &format!(
+                "Bot 消息投递失败（kind={kind}，reason={reason}，message={msg_id}）"
+            ),
+            area: Some("platform"),
+            explicit_dedupe_key: Some("global:platform:bot_message_delivery_failed"),
+            key_label: Some("bot_message_delivery_failed"),
+            source: Some("hub_delivery_fail"),
+            bot_id: Some(to_bot_id),
+            space_id,
+            evidence_ref: Some(&format!("bot-message:{msg_id}")),
+            ..Default::default()
+        },
+    ) {
+        tracing::warn!("bot_improvements hook (delivery_fail) for {msg_id}: {error}");
+    }
 }
 
 // --- listing ---------------------------------------------------------------------------------
