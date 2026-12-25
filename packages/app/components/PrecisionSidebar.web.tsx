@@ -182,7 +182,7 @@ import type {
   PrecisionNavItemId,
   PrecisionPrimaryView,
 } from "./PrecisionDesktopShell.web";
-import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
+import type { OutputsFilter } from "@/lib/outputsList";
 import {
   WorkspaceLogoPicker,
   WorkspaceSquareLogo,
@@ -291,7 +291,7 @@ export interface PrecisionSidebarProps {
   onNewMemo?: () => void;
   onNewDoc?: () => void;
   onNewTable?: () => void;
-  artifactsMode?: ArtifactsWorkspaceMode;
+  artifactsMode?: OutputsFilter;
   onSelectThread: (record: LocalAgentTaskRecord) => void;
   onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
@@ -405,7 +405,7 @@ export function PrecisionSidebar({
   onNewMemo,
   onNewDoc,
   onNewTable,
-  artifactsMode = "docs",
+  artifactsMode = "doc",
   onSelectThread,
   onRenameThread,
   onAdoptThread,
@@ -2002,14 +2002,14 @@ export function PrecisionSidebar({
               };
             }
             if (activeNav === "docs") {
-              if (artifactsMode === "notes" && onNewMemo) {
+              if (artifactsMode === "memo" && onNewMemo) {
                 return {
                   label: isZh ? "记闪念" : "New Memo",
                   title: isZh ? "记一条闪念" : "Capture a memo",
                   onClick: onNewMemo,
                 };
               }
-              if (artifactsMode === "tables" && onNewTable) {
+              if (artifactsMode === "table" && onNewTable) {
                 return {
                   label: isZh ? "新建表格" : "New Table",
                   title: isZh ? "新建表格" : "New Table",

@@ -76,7 +76,6 @@ import {
 } from "./PrecisionTaskListParts.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import {
-  PhoneTaskPage,
   TaskCommentDock,
   TaskDatesChip,
   TaskDetailHeader,
@@ -140,6 +139,7 @@ import {
   StatusDot,
   Textarea,
   UnstyledAction,
+  PhonePage,
 } from "@/components/odk-ui";
 
 // ── Pure Types & Filtering / Grouping Helpers (tested in CloudMultiListView.test.ts) ──
@@ -2844,13 +2844,13 @@ export function CloudMultiListView({
           )}
         </div>
       ) : (
-        <PhoneTaskPage
+        <PhonePage
           open={Boolean(selectedTask)}
           onClose={() => setSelectedTaskId(null)}
           title={selectedTask?.title ?? t("nav.tasks")}
         >
           {selectedTask ? renderTaskDetail(selectedTask) : null}
-        </PhoneTaskPage>
+        </PhonePage>
       )}
 
       {/* In-app Task Attachment Preview Dialog (images, videos, PDFs, audio, text & download) */}

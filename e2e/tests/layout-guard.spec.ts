@@ -1904,10 +1904,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       expect(header.height).toBeLessThanOrEqual(50);
       const title = (await stage.locator('[data-testid="draft-artifact-stage-title"]').boundingBox())!;
       expect(title.width).toBeGreaterThan(100);
-      for (const id of ["comments-btn", "more", "expand", "close"]) {
+      for (const id of ["comments-btn", "more"]) {
         const b = (await stage.locator(`[data-testid="draft-artifact-stage-${id}"]`).boundingBox())!;
         expect(b.x + b.width).toBeLessThanOrEqual(width);
       }
+
+      // Widening and closing are in the row of tabs, and nowhere else
+      await expect(page.getByTestId("unified-viewer-expand-toggle")).toBeVisible();
+      await expect(page.getByTestId("unified-viewer-close-all")).toBeVisible();
+      await expect(stage.getByTestId("draft-artifact-stage-expand")).toHaveCount(0);
+      await expect(stage.getByTestId("draft-artifact-stage-close")).toHaveCount(0);
 
       const more = stage.locator('[data-testid="draft-artifact-stage-more"]');
       await more.click();
@@ -2273,6 +2279,138 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await context.close();
       });
     }
+  }
+
+  // ODK-272: everything made is in one list; what is picked is beside it, or over it on a phone
+  for (const screen of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "desktop", width: 1280, height: 800, touch: false },
+  ]) {
+    test(`Outputs: one list, and what is picked in it, on ${screen.name}`, async ({ browser }) => {
+      const phone = screen.name === "phone";
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      const now = Date.now();
+      const memo = {
+        id: "memo-1", title: "", content: "周五前把定价页的截图换掉 #文案", user_id: "u1", project_group: "~",
+        source_terminal_id: null, pinned: false, archived: false, tags: ["文案"], inline_tags: ["文案"],
+        created_at: now - 60_000, updated_at: now - 60_000,
+      };
+      await setupApiMocks(page, [memo]);
+      await hideFeedbackHint(page);
+      const table = {
+        id: "db-1", name: "投放数据", project_group: "~", row_count: 1, created_at: now, updated_at: now,
+        columns: ["花费", "点击", "备注"].map((name, i) => ({ id: `c${i}`, name, type: "text" })),
+        views: [{ id: "v1", name: "全部", type: "table", filters: [], sorts: [] }],
+      };
+      let deleted = false;
+      await page.route(/\/api\/draft-databases(\/|\?|$)/, async (route) => {
+        const { pathname } = new URL(route.request().url());
+        if (route.request().method() === "DELETE") {
+          deleted = true;
+          return route.fulfill({ status: 204 });
+        }
+        if (pathname.endsWith("/draft-databases")) return route.fulfill({ json: deleted ? [] : [table] });
+        if (pathname.endsWith("/rows/query")) {
+          return route.fulfill({
+            json: {
+              rows: [{ id: "r1", database_id: "db-1", title: "第一周", properties: { 花费: 320 }, has_content: false, created_at: now, updated_at: now }],
+              total: 1,
+            },
+          });
+        }
+        return route.fulfill({ json: table });
+      });
+      const saved: { content?: string }[] = [];
+      await page.route(/\/api\/drafts\/draft-1$/, async (route) => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        const patch = route.request().postDataJSON();
+        saved.push(patch);
+        return route.fulfill({ json: { ...memo, id: "draft-1", tags: [], inline_tags: [], ...patch, updated_at: Date.now() } });
+      });
+
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.getByTestId("precision-nav-docs").click();
+      const audit = async (label: string) => {
+        await page.waitForTimeout(400);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `outputs-${screen.name}-${label}.png`) });
+        }
+        expect(await auditLayout(page, `${screen.name}/outputs-${label}`)).toEqual([]);
+      };
+      const rows = page.locator('[data-testid^="output-row-"]');
+      const open = (key: string) => page.getByTestId(`output-row-${key}`).getByRole("button").click();
+      const back = async () => {
+        if (!phone) return;
+        await page.getByTestId("detail-back").click();
+        await expect(page.getByTestId("detail-bar")).toHaveCount(0);
+      };
+      await expect(rows).toHaveCount(4);
+      await expect(page.getByTestId("detail-placeholder")).toHaveCount(phone ? 0 : 1);
+      await audit("list");
+      await page.getByTestId("outputs-filter-table").click();
+      await expect(rows).toHaveCount(1);
+      await page.getByTestId("outputs-filter-all").click();
+      await page.getByTestId("outputs-search-toggle").click();
+      await page.getByTestId("outputs-search").fill("差距清单");
+      await expect(rows).toHaveCount(1);
+      await page.getByTestId("outputs-search").press("Escape");
+      await expect(rows).toHaveCount(4);
+
+      // The list and the detail stand side by side, or the detail has the phone's whole screen
+      await open("draft:draft-1");
+      const bar = page.getByTestId("detail-bar");
+      await expect(bar).toBeVisible();
+      const barLeft = async () => Math.round((await bar.boundingBox())!.x);
+      if (phone) {
+        await expect.poll(barLeft).toBe(0);
+        expect(Math.round((await bar.boundingBox())!.width)).toBe(screen.width);
+      } else expect(await barLeft()).toBeGreaterThan(290);
+      await audit("doc");
+      if (!phone) {
+        await page.getByTestId("detail-expand").click();
+        await expect(page.getByTestId("outputs-list")).toBeHidden();
+        await page.getByTestId("detail-expand").click();
+        await expect(page.getByTestId("outputs-list")).toBeVisible();
+      }
+
+      // What was written is kept when leaving without saving
+      await page.getByTestId("doc-view-edit").click();
+      await page.locator("textarea").first().fill("# 改过的正文");
+      await expect(page.getByTestId("doc-save")).toBeVisible();
+      await audit("doc-edit");
+      if (phone) await back();
+      else await open("table:db-1");
+      await expect.poll(() => saved.at(-1)?.content).toBe("# 改过的正文");
+
+      // A table, deleted only after being asked
+      if (phone) await open("table:db-1");
+      await expect(page.getByTestId("draftdb-name")).toHaveText("投放数据");
+      await audit("table");
+      await page.getByTestId("draftdb-more").click();
+      await page.getByTestId("draftdb-delete").click();
+      await page.waitForTimeout(300);
+      expect(deleted).toBe(false);
+      await page.getByTestId("confirm-delete").click();
+      await expect(rows).toHaveCount(3);
+      await expect(bar).toHaveCount(0);
+
+      // The memos have a stream of their own under the same filter
+      await page.getByTestId("outputs-filter-memo").click();
+      await expect(page.getByTestId("draft-quick-composer")).toBeVisible();
+      await audit("memos");
+      await page.getByTestId("draft-card-memo-1").click();
+      await expect(page.getByTestId("memo-detail")).toBeVisible();
+      await audit("memo");
+      await back();
+      await context.close();
+    });
   }
 
   test("Desktop (1440x900) has zero overflow or overlap bugs", async ({ browser }) => {
@@ -3309,8 +3447,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.getByText("产出", { exact: true }).first().click();
-      await page.getByText("PPT 与画布").first().click();
-      await page.getByText("打开", { exact: true }).first().click();
+      await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
       const slides = page.getByTestId("slide-deck-slide");
       await expect(slides).toHaveCount(2);
       // In the deck's order, whole and unscrolled, with no speaker notes
@@ -3369,8 +3506,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await mockDeck(page);
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.getByText("产出", { exact: true }).first().click();
-    await page.getByText("PPT 与画布").first().click();
-    await page.getByText("打开", { exact: true }).first().click();
+    await page.getByTestId("output-row-open-artifact:oa_deck").getByRole("button").click();
     const shared = () => page.evaluate(() => (window as unknown as { shared: string[] }).shared);
     const dialog = page.getByTestId("exported-file-dialog");
 

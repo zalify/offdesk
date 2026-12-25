@@ -152,7 +152,13 @@ const MARKDOWN_CSS = `
 .odk-md h3 { font-size: 1.05em; }
 .odk-md p { margin: 0.55em 0; }
 .odk-md ul, .odk-md ol { margin: 0.5em 0; padding-left: 1.4em; }
+.odk-md ul { list-style: disc; }
+.odk-md ul ul { list-style: circle; }
+.odk-md ol { list-style: decimal; }
 .odk-md li { margin: 0.2em 0; }
+.odk-md li::marker { color: var(--odk-fg2); }
+.odk-md li:has(> input[type="checkbox"]), .odk-md li:has(> p > input[type="checkbox"]) { list-style: none; margin-left: -1.4em; }
+.odk-md li input[type="checkbox"] { margin: 0 0.45em 0 0; vertical-align: -0.1em; }
 .odk-md blockquote {
   margin: 0.7em 0; padding: 0.5em 0.85em;
   border-left: 3px solid var(--odk-accent);

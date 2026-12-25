@@ -93,7 +93,7 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
               size={compact ? "lg" : "default"}
               data-testid={`draft-tag-chip-${t}`}
               data-inline={isInline ? "true" : undefined}
-              title={isInline ? `#${t} comes from the body; edit the text to remove it` : `#${t}`}
+              title={isInline ? (isZh ? `#${t} 来自正文，改正文就能去掉` : `#${t} comes from the text; edit it to remove the tag`) : `#${t}`}
               className={cn(
                 "max-w-full gap-1 font-mono font-normal",
                 isInline && "border-dashed text-muted-foreground",
@@ -104,7 +104,7 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
               {!isInline && (
                 <UnstyledAction
                   data-testid={`draft-tag-remove-${t}`}
-                  aria-label={`Remove tag ${t}`}
+                  aria-label={isZh ? `去掉标签 ${t}` : `Remove tag ${t}`}
                   disabled={busy}
                   onClick={() => void remove(t)}
                   className={cn(
@@ -182,7 +182,7 @@ export function TagEditor({ tags, inlineTags, allPaths, compact, onChange }: Tag
       )}
       {hasInline && (
         <div className="text-[11px] leading-snug text-muted-foreground">
-          Dashed tags come from <code className="font-mono">#tags</code> in the body; edit the text to remove them.
+          {isZh ? "虚线标签来自正文里的 #标签，改正文就能去掉。" : "Dashed tags come from #tags in the text; edit the text to remove them."}
         </div>
       )}
     </div>

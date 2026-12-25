@@ -8,6 +8,7 @@ import { hubErrorMessage } from "@/lib/draftDatabases";
 import { MONO, Popover, Sheet } from "../draftdb/ui.web";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
+import { useI18n } from "@/lib/i18n";
 
 interface EmbedTableButtonProps {
   databases: DraftDatabase[];
@@ -28,6 +29,8 @@ export function EmbedTableButton({
   onEmbed,
   onDatabaseCreated,
 }: EmbedTableButtonProps) {
+  const isZh = useI18n().locale === "zh-CN";
+  const label = isZh ? "插入表格" : "Insert a table";
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [name, setName] = useState("");
@@ -83,7 +86,7 @@ export function EmbedTableButton({
     <div style={{ display: "flex", flexDirection: "column", gap: 10, fontFamily: MONO }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ fontSize: rem(11), color: colors.fg2, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-          New embedded table
+          {isZh ? "新建表格" : "New table"}
         </div>
         <div className="flex items-center gap-1.5">
           <Input
@@ -91,7 +94,7 @@ export function EmbedTableButton({
             autoFocus
             data-testid="note-embed-table-name"
             value={name}
-            placeholder="Table name…"
+            placeholder={isZh ? "表格名称" : "Table name"}
             onChange={(e) => {
               setName(e.target.value);
               if (error) setError(null);
@@ -112,7 +115,7 @@ export function EmbedTableButton({
             onClick={() => void handleCreate()}
           >
             <Plus className="size-3.5" />
-            {busy ? "…" : "Embed"}
+            {isZh ? "插入" : "Insert"}
           </Button>
         </div>
         {error && (
@@ -133,7 +136,7 @@ export function EmbedTableButton({
           }}
         >
           <div style={{ fontSize: rem(11), color: colors.fg2, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-            Embed existing table
+            {isZh ? "插入已有的表格" : "Insert an existing table"}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 3, maxHeight: 180, overflowY: "auto" }}>
             {databases.map((db) => (
@@ -146,7 +149,7 @@ export function EmbedTableButton({
                 leading={<Table2 className="size-3.5 shrink-0 text-primary" />}
                 trailing={
                   <span className="shrink-0 text-[10.5px] text-muted-foreground">
-                    {db.row_count} {db.row_count === 1 ? "row" : "rows"}
+                    {isZh ? `${db.row_count} 行` : `${db.row_count} ${db.row_count === 1 ? "row" : "rows"}`}
                   </span>
                 }
                 className="border-border/60 bg-background font-mono text-xs"
@@ -169,8 +172,8 @@ export function EmbedTableButton({
           size="icon-sm"
           active={open}
           data-testid="note-embed-table-btn"
-          aria-label="Embed Table"
-          title="Embed Table"
+          aria-label={label}
+          title={label}
           onClick={() => {
             setAnchor(btnRef.current);
             setOpen((o) => !o);
@@ -184,20 +187,20 @@ export function EmbedTableButton({
           variant={open ? "secondary" : "outline"}
           size="xs"
           data-testid="note-embed-table-btn"
-          aria-label="Embed Table"
-          title="Embed Table"
+          aria-label={label}
+          title={label}
           onClick={() => {
             setAnchor(btnRef.current);
             setOpen((o) => !o);
           }}
         >
           <Table2 className="size-3.5" />
-          Embed Table
+          {label}
         </Button>
       )}
       {open &&
         (compact ? (
-          <Sheet title="Embed Table" onClose={() => setOpen(false)} testId="note-embed-table-panel">
+          <Sheet title={label} onClose={() => setOpen(false)} testId="note-embed-table-panel">
             {body}
           </Sheet>
         ) : (

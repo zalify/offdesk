@@ -1,38 +1,31 @@
-import { hubPrefsStorage } from "@/lib/hubPrefs";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { isImeComposingEvent } from "@/lib/imeGuard";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   AtSign,
   Check,
   CheckSquare,
-  ChevronLeft,
-  Cloud,
   Copy,
   Eye,
   FileText,
   Globe,
+  GlobeLock,
+  History,
   Layers,
-  Lightbulb,
   Loader2,
   Maximize2,
   MessageSquare,
-  Minimize2,
   MoreHorizontal,
   Pencil,
   Plus,
-  RotateCcw,
-  Save,
-  Send,
   Share2,
-  Sparkles,
-  Table2,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   addItemComment,
   appendDraft,
+  createDraftDatabase,
   createTodo,
   deleteDraft,
   deleteItemComment,
@@ -64,6 +57,7 @@ import { subscribeDraftSyncEvents } from "@/lib/draftEvents";
 import {
   buildPromotedDocPatch,
   buildTagTree,
+  draftDisplayTitle,
   excerptFromMarkdown,
   flattenTagPaths,
   hubSupportsTags,
@@ -71,23 +65,46 @@ import {
   type DraftSmartView,
 } from "@/lib/draftTags";
 import { useI18n } from "@/lib/i18n";
-import { isTauri, isTauriMobile } from "@/lib/platform";
-import { useHidePhoneDock } from "@/lib/useHidePhoneDock";
-import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
+import { formatInboxTime } from "@/lib/imInboxModel";
+import { useOdkUiStore } from "@/lib/odkUiStore";
+import {
+  createOpenArtifact,
+  getOpenArtifactTypeMeta,
+  listOpenArtifacts,
+  type OpenArtifactInfo,
+  type OpenArtifactType,
+} from "@/lib/openArtifactsApi";
+import {
+  buildOutputs,
+  filterOutputs,
+  outputKeyOf,
+  outputRowMeta,
+  type OutputItem,
+} from "@/lib/outputsList";
+import { showNotice } from "@/lib/workspaceToast";
 import {
   hydrateDraft,
   mergeSummaryDraftsWithHydrated,
 } from "@/lib/usePrecisionHubState";
 import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
-import { ArtifactExportMenu } from "./ArtifactExportMenu.web";
-import { OpenArtifactsPane } from "./OpenArtifactsPane.web";
-import { DatabasesPane } from "./draftdb/DatabasesPane.web";
+import { ArtifactExportMenuItems, useArtifactExport } from "./ArtifactExportMenu.web";
+import { OpenArtifactStage } from "./OpenArtifactStage.web";
+import {
+  NewOutputMenu,
+  OUTPUT_FILTERS,
+  OutputIcon,
+  OutputsEmpty,
+} from "./PrecisionOutputsParts.web";
+import { TaskCommentDock, TaskPortrait } from "./PrecisionTaskDetailParts.web";
+import { TaskCommentComposer } from "./TaskCommentComposer.web";
+import { DatabaseView } from "./draftdb/DatabaseView.web";
 import { LazyShareButton } from "./draftdb/ShareControl.web";
 import { useDraftDatabases } from "./draftdb/useDraftDatabases";
-import { HistoryButton, VersionBanner } from "./draftdb/VersionHistory.web";
+import { DraftHistoryPanel, VersionBanner } from "./draftdb/VersionHistory.web";
 import { DraftsBrowser } from "./drafts/DraftsBrowser.web";
 import { EmbedTableButton } from "./drafts/EmbedTableButton.web";
+import { MemoDetail } from "./drafts/MemoDetail.web";
 import { TagEditor } from "./drafts/TagEditor.web";
 import {
   LiveCanvasStage,
@@ -100,39 +117,54 @@ import {
   ActionChip,
   Badge,
   Button,
+  ConfirmDeleteDialog,
+  DetailBar,
+  DetailBarAction,
+  DetailBarButton,
+  DetailBarMenu,
+  DetailBody,
+  DetailMessage,
+  DetailPanel,
+  DetailSaveState,
+  DetailTitle,
+  DetailTitleField,
   Dialog,
   DialogBody,
   DialogHeader,
   DialogTitle,
+  FilterChips,
   IconButton,
-  Input,
+  ListBody,
+  ListDetailPage,
+  ListHeader,
+  ListRow,
   Menu,
   MenuItem,
   MenuPopup,
   MenuSeparator,
   MenuTrigger,
-  SearchInput,
   SegmentedControl,
   SegmentedControlItem,
   Textarea,
   UnstyledAction,
+  usePageFrame,
 } from "@/components/odk-ui";
 
-import {
-  ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY,
-  readInitialArtifactsWorkspaceMode,
-  type ArtifactsWorkspaceMode,
-} from "@/lib/artifactsWorkspaceMode";
-export {
-  ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY,
-  readInitialArtifactsWorkspaceMode,
-  type ArtifactsWorkspaceMode,
-};
+/** What is open besides a doc, which `selectedId` has. */
+interface OpenOutput {
+  source: "memo" | "table" | "open-artifact";
+  id: string;
+  viewId?: string;
+  /** The doc it was opened from: the way back leads there. */
+  fromDocId?: string;
+}
 
 export interface PrecisionDocsCanvasWorkspaceProps {
-  /** `"nav"` = full-page workspace (Notes / Docs & Canvas / Tables); `"stage"` = compact right-stage Doc editor. */
+  /** `"nav"`: the 产出 page, everything made in one list. `"stage"`: a chat's side panel, docs only. */
   surface?: "nav" | "stage";
-  /** Compact phone layout (switches Notes/Tables/Docs into touch-friendly single-column mode). */
+  /** The agent behind a conversation or an agent's id, for "who made it". */
+  agentNameOf?: (terminalId: string | null, botId: string | null) => string | null;
+  /** The side panel on a phone (`"stage"`). */
   compact?: boolean;
   /** Optional initial drafts hydrated from Hub bootstrap. */
   initialDrafts?: readonly DraftInfo[];
@@ -159,8 +191,6 @@ export interface PrecisionDocsCanvasWorkspaceProps {
   /** Imperative one-shot doc focus target (e.g. clicking an in-app Cloud doc link). */
   focusedDocId?: string | null;
   focusedDocSeq?: number;
-  /** Notifies parent when the user switches between 闪念 / 文档 / 表格 so sidebar stays in sync. */
-  onWorkspaceModeChange?: (mode: ArtifactsWorkspaceMode) => void;
   /** Spawn a task linked back to the current Output/Doc (mirrors Cloud `sourceId`). */
   onSpawnTaskFromDoc?: (input: {
     title: string;
@@ -344,7 +374,8 @@ function buildArtboardFromDoc(
 
 export function PrecisionDocsCanvasWorkspace({
   surface = "nav",
-  compact = false,
+  agentNameOf,
+  compact: compactStage = false,
   initialDrafts,
   sourceTerminalId,
   activeMachineId = null,
@@ -358,26 +389,19 @@ export function PrecisionDocsCanvasWorkspace({
   createRequest,
   focusedDocId,
   focusedDocSeq = 0,
-  onWorkspaceModeChange,
   onSpawnTaskFromDoc,
 }: PrecisionDocsCanvasWorkspaceProps) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tauriDesktop = isTauri() && !isTauriMobile();
+  const onPage = surface === "nav";
+  const { density: pageDensity } = usePageFrame();
+  const density = onPage ? pageDensity : compactStage ? "touch" : "dense";
+  /** Sized for a finger, with sheets in place of popovers. */
+  const compact = density === "touch";
+  const filter = useOdkUiStore((s) => s.outputsFilter);
+  const setFilter = useOdkUiStore((s) => s.setOutputsFilter);
 
-  const [workspaceMode, setWorkspaceMode] = useState<ArtifactsWorkspaceMode>(
-    readInitialArtifactsWorkspaceMode,
-  );
-  const handleSelectWorkspaceMode = useCallback(
-    (next: ArtifactsWorkspaceMode) => {
-      setWorkspaceMode(next);
-      onWorkspaceModeChange?.(next);
-      hubPrefsStorage.setItem(ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY, next);
-    },
-    [onWorkspaceModeChange],
-  );
-
-  // Flomo Notes filter & interaction state
+  // The memos' own filters
   const [notesSmartView, setNotesSmartView] = useState<DraftSmartView>("all");
   const [notesProject, setNotesProject] = useState<string | null>(null);
   const [notesTag, setNotesTag] = useState<string | null>(null);
@@ -385,14 +409,8 @@ export function PrecisionDocsCanvasWorkspace({
   const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
-  const [dbOpenRequest, setDbOpenRequest] = useState<{
-    id: string;
-    viewId?: string;
-    nonce: number;
-  } | null>(null);
-  const [tableCreateNonce, setTableCreateNonce] = useState(0);
-  const [tableDetailOpen, setTableDetailOpen] = useState(false);
-  const [oaRefreshNonce, setOaRefreshNonce] = useState(0);
+  const [openOther, setOpenOther] = useState<OpenOutput | null>(null);
+  const [creating, setCreating] = useState(false);
   const lastCreateSeqRef = useRef<number>(0);
   const lastFocusedDocSeqRef = useRef<number>(0);
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
@@ -403,14 +421,16 @@ export function PrecisionDocsCanvasWorkspace({
   const [loading, setLoading] = useState<boolean>(!initialDrafts);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(
-    initialDrafts?.[0]?.id ?? null,
+    onPage ? null : (initialDrafts?.[0]?.id ?? null),
   );
   const [pickedViewMode, setViewMode] = useState<DocViewMode>("preview");
   const [stageScope, setStageScope] = useState<"thread" | "all">("thread");
   const [fullscreen, setFullscreen] = useState(false);
-  const [mobileDocOpen, setMobileDocOpen] = useState(false);
+  const [deletingDoc, setDeletingDoc] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
 
-  const dbState = useDraftDatabases(surface === "nav", undefined, activeSpaceId);
+  const dbState = useDraftDatabases(onPage, undefined, activeSpaceId);
 
   // Editor state for the active draft
   const [titleDraft, setTitleDraft] = useState("");
@@ -498,7 +518,7 @@ export function PrecisionDocsCanvasWorkspace({
       return merged;
     });
     const sorted = [...initialDrafts]
-      .filter((d) => !d.archived && (surface !== "nav" || !isMemoDraft(d)))
+      .filter((d) => !d.archived)
       .sort((a, b) => b.updated_at - a.updated_at);
     setSelectedId((prev) => {
       const visible =
@@ -511,7 +531,7 @@ export function PrecisionDocsCanvasWorkspace({
             })()
           : sorted;
       if (prev && (isCloudOnlyDocId(prev) || visible.some((d) => d.id === prev))) return prev;
-      return visible[0]?.id ?? null;
+      return onPage ? null : (visible[0]?.id ?? null);
     });
   }, [initialDrafts, sourceTerminalId, stageScope, surface]);
 
@@ -536,9 +556,7 @@ export function PrecisionDocsCanvasWorkspace({
                 );
                 return matched.length > 0 ? matched : activeOnly;
               })()
-            : surface === "nav"
-              ? activeOnly.filter((d) => !isMemoDraft(d))
-              : activeOnly;
+            : activeOnly;
         setSelectedId((prev) => {
           if (
             keepSelection &&
@@ -547,7 +565,7 @@ export function PrecisionDocsCanvasWorkspace({
           ) {
             return prev;
           }
-          return visible[0]?.id ?? null;
+          return onPage ? null : (visible[0]?.id ?? null);
         });
       } catch (err) {
         setError(
@@ -568,16 +586,13 @@ export function PrecisionDocsCanvasWorkspace({
     void syncDrafts(true);
   }, [syncDrafts]);
 
+  const openDocRef = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     if (!focusedDocId || !focusedDocSeq) return;
     if (focusedDocSeq === lastFocusedDocSeqRef.current) return;
     lastFocusedDocSeqRef.current = focusedDocSeq;
-    handleSelectWorkspaceMode("docs");
-    setSearch("");
-    setSelectedId(focusedDocId);
-    setViewMode("preview");
-    setMobileDocOpen(true);
-  }, [focusedDocId, focusedDocSeq, handleSelectWorkspaceMode]);
+    openDocRef.current(focusedDocId);
+  }, [focusedDocId, focusedDocSeq]);
 
   useEffect(() => {
     return subscribeDraftSyncEvents(() => {
@@ -592,14 +607,6 @@ export function PrecisionDocsCanvasWorkspace({
       }
     };
   }, []);
-
-  const openDatabaseById = useCallback(
-    (id: string, viewId?: string) => {
-      setDbOpenRequest({ id, viewId, nonce: Date.now() });
-      handleSelectWorkspaceMode("tables");
-    },
-    [handleSelectWorkspaceMode],
-  );
 
   const handleQuickCreateNote = useCallback(
     async (payload: { title: string; content: string }) => {
@@ -676,12 +683,9 @@ export function PrecisionDocsCanvasWorkspace({
         onDraftsChanged?.(next.filter((d) => !d.archived));
         return next;
       });
-      setSelectedId(updated.id);
-      setMobileDocOpen(true);
-      setViewMode("preview");
-      handleSelectWorkspaceMode("docs");
+      openDocRef.current(updated.id);
     },
-    [handleSelectWorkspaceMode, isZh, onDraftsChanged],
+    [isZh, onDraftsChanged],
   );
 
   const handleArchiveNote = useCallback(
@@ -752,13 +756,18 @@ export function PrecisionDocsCanvasWorkspace({
     [activeSpaceId, isZh, onSpawnTaskFromDoc],
   );
 
-  const selectedDoc = useMemo(
-    () => scopedDrafts.find((d) => d.id === selectedId) ?? null,
-    [scopedDrafts, selectedId],
-  );
+  const selectedDoc = useMemo((): UnifiedDocDraft | null => {
+    if (!selectedId) return null;
+    const listed = scopedDrafts.find((d) => d.id === selectedId);
+    if (listed) return listed;
+    // One cut down to a line counts as a memo in the list; it stays open as the doc it was
+    const cut = activeHubDrafts.find((d) => d.id === selectedId);
+    return cut ? { ...cut, origin: cut.cloud_id ? "synced" : "local" } : null;
+  }, [activeHubDrafts, scopedDrafts, selectedId]);
+  const selectedDocIdRef = useRef<string | null>(null);
+  selectedDocIdRef.current = selectedDoc?.id ?? null;
 
   const [cloudShareBusy, setCloudShareBusy] = useState(false);
-  const [cloudShareCopied, setCloudShareCopied] = useState(false);
 
   const selectedCloudDocSummary = useMemo(() => {
     if (!selectedDoc || !cloudConnected || !isCloudOnlyDocId(selectedDoc.id)) {
@@ -781,28 +790,40 @@ export function PrecisionDocsCanvasWorkspace({
         typeof navigator !== "undefined" &&
         navigator.clipboard
       ) {
-        await navigator.clipboard.writeText(res.shareUrl).catch(() => {});
-        setCloudShareCopied(true);
-        window.setTimeout(() => setCloudShareCopied(false), 2000);
+        const copied = await navigator.clipboard.writeText(res.shareUrl).then(
+          () => true,
+          () => false,
+        );
+        showNotice(
+          copied
+            ? isZh
+              ? "已公开，链接已复制"
+              : "Public now, link copied"
+            : isZh
+              ? "已公开"
+              : "Public now",
+        );
       }
     } finally {
       setCloudShareBusy(false);
     }
-  }, [cloudShareBusy, cloudWorkspace, selectedCloudDocSummary]);
+  }, [cloudShareBusy, cloudWorkspace, isZh, selectedCloudDocSummary]);
 
   const handleCopyCloudDocShareUrl = useCallback(async () => {
     if (!cloudWorkspace || !selectedCloudDocSummary?.publicToken) return;
     const url = `${cloudWorkspace.baseUrl}/s/${encodeURIComponent(selectedCloudDocSummary.publicToken)}`;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(url).catch(() => {});
-      setCloudShareCopied(true);
-      window.setTimeout(() => setCloudShareCopied(false), 2000);
+      await navigator.clipboard.writeText(url).then(
+        () => showNotice(isZh ? "链接已复制" : "Link copied"),
+        () => {},
+      );
     }
-  }, [cloudWorkspace, selectedCloudDocSummary]);
+  }, [cloudWorkspace, isZh, selectedCloudDocSummary]);
 
   // Sync editor buffers when switching selected doc; auto-open Canvas for wireframe docs
   useEffect(() => {
     setViewingVersion(null);
+    setHistoryOpen(false);
     if (!selectedDoc) {
       setTitleDraft("");
       setContentDraft("");
@@ -1017,19 +1038,26 @@ export function PrecisionDocsCanvasWorkspace({
             .catch(() => {});
         }
       }
-      setSavedAt(Date.now());
+      if (selectedDocIdRef.current === selectedDoc.id) setSavedAt(Date.now());
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : isZh
-            ? "保存失败"
-            : "Failed to save doc",
-      );
+      const reason = err instanceof Error ? err.message : String(err);
+      const message = isZh
+        ? `「${titleDraft.trim() || selectedDoc.title}」没有保存：${reason}`
+        : `“${titleDraft.trim() || selectedDoc.title}” was not saved: ${reason}`;
+      // The doc may have been left: then its own page can't say so
+      if (selectedDocIdRef.current === selectedDoc.id) setError(message);
+      else showNotice(message, { tone: "error" });
     } finally {
       setSaving(false);
     }
   }, [contentDraft, isDirty, isZh, onDraftsChanged, saving, selectedDoc, titleDraft]);
+
+  // Leaving a doc keeps what was typed
+  const saveBeforeLeaving = useRef(() => {});
+  saveBeforeLeaving.current = () => {
+    if (isDirty) void handleSave();
+  };
+  useEffect(() => () => saveBeforeLeaving.current(), []);
 
   // ⌘S / Ctrl+S keyboard shortcut to save active doc
   useEffect(() => {
@@ -1062,8 +1090,8 @@ export function PrecisionDocsCanvasWorkspace({
         onDraftsChanged?.(next);
         return next;
       });
-      setSelectedId(created.id);
-      setMobileDocOpen(true);
+      if (onPage) openDocRef.current(created.id);
+      else setSelectedId(created.id);
       setViewMode("edit");
     } catch (err) {
       setError(
@@ -1078,25 +1106,18 @@ export function PrecisionDocsCanvasWorkspace({
     }
   };
 
-  // Handle imperative create requests dispatched from the global sidebar Split Create button
+  // 新建 asked for from outside the page
   const handleCreateDocRef = useRef<() => Promise<void>>(() => Promise.resolve());
   handleCreateDocRef.current = handleCreateDoc;
+  const startMemoRef = useRef(() => {});
+  const handleCreateTableRef = useRef<() => Promise<void>>(() => Promise.resolve());
   useEffect(() => {
     if (!createRequest?.seq || createRequest.seq === lastCreateSeqRef.current) return;
     lastCreateSeqRef.current = createRequest.seq;
-    if (createRequest.kind === "memo") {
-      setNotesSmartView("all");
-      handleSelectWorkspaceMode("notes");
-      setComposerFocusNonce((n) => n + 1);
-    } else if (createRequest.kind === "doc") {
-      handleSelectWorkspaceMode("docs");
-      void handleCreateDocRef.current();
-    } else if (createRequest.kind === "table") {
-      setTableDetailOpen(false);
-      handleSelectWorkspaceMode("tables");
-      setTableCreateNonce((n) => n + 1);
-    }
-  }, [createRequest?.kind, createRequest?.seq, handleSelectWorkspaceMode]);
+    if (createRequest.kind === "memo") startMemoRef.current();
+    else if (createRequest.kind === "doc") void handleCreateDocRef.current();
+    else if (createRequest.kind === "table") void handleCreateTableRef.current();
+  }, [createRequest?.kind, createRequest?.seq]);
 
   const handleDeleteDoc = async (docId: string) => {
     setError(null);
@@ -1111,7 +1132,7 @@ export function PrecisionDocsCanvasWorkspace({
         const next = prev.filter((d) => d.id !== docId);
         onDraftsChanged?.(next);
         if (selectedId === docId) {
-          setSelectedId(next[0]?.id ?? null);
+          setSelectedId(onPage ? null : (next[0]?.id ?? null));
         }
         return next;
       });
@@ -1273,17 +1294,110 @@ export function PrecisionDocsCanvasWorkspace({
     return inlineBoards;
   }, [cloudCanvasesQuery.data, contentDraft, titleDraft, viewingVersion]);
 
-  const isMobileNavReader =
-    compact && surface === "nav" && workspaceMode === "docs" && mobileDocOpen;
-  // A doc's canvas on a phone gets the whole screen: the bottom dock steps aside
-  useHidePhoneDock(isMobileNavReader && viewMode === "canvas");
-  useMobileBackHandler(isMobileNavReader, () => {
-    if (viewMode === "canvas") {
-      setViewMode("preview");
-      return;
+  const openArtifactsQuery = useQuery<OpenArtifactInfo[], Error>(
+    {
+      queryKey: odkQueryKeys.openArtifacts(activeSpaceId),
+      queryFn: () => listOpenArtifacts({ spaceId: activeSpaceId || undefined }),
+      enabled: onPage,
+      refetchInterval: 30_000,
+    },
+    odkQueryClient,
+  );
+  const refreshOpenArtifacts = () =>
+    odkQueryClient.invalidateQueries({ queryKey: odkQueryKeys.openArtifacts(activeSpaceId) });
+
+  const openDoc = (id: string) => {
+    if (id === selectedId && !openOther) return;
+    saveBeforeLeaving.current();
+    setError(null);
+    setOpenOther(null);
+    setSelectedId(id);
+    setCommentsOpen(false);
+    setViewMode("preview");
+  };
+  openDocRef.current = openDoc;
+  const openOtherOutput = (next: OpenOutput) => {
+    saveBeforeLeaving.current();
+    setError(null);
+    setSelectedId(null);
+    setOpenOther(next);
+  };
+  const openTable = (id: string, viewId?: string) =>
+    openOtherOutput({ source: "table", id, viewId, fromDocId: selectedId ?? undefined });
+  const closeOutput = () => {
+    const fromDocId = openOther?.fromDocId;
+    saveBeforeLeaving.current();
+    setError(null);
+    setOpenOther(null);
+    setSelectedId(fromDocId ?? null);
+  };
+  const openOutput = (item: OutputItem) => {
+    if (item.source === "doc") openDoc(item.id);
+    else openOtherOutput({ source: item.source, id: item.id });
+  };
+  const showMemosTagged = (tag: string) => {
+    closeOutput();
+    setSearch("");
+    setNotesSmartView("all");
+    setNotesTag(tag);
+    setFilter("memo");
+  };
+
+  const startMemo = () => {
+    closeOutput();
+    setNotesSmartView("all");
+    setFilter("memo");
+    setComposerFocusNonce((n) => n + 1);
+  };
+  startMemoRef.current = startMemo;
+  const create = async (make: () => Promise<OpenOutput>) => {
+    if (creating) return;
+    setCreating(true);
+    try {
+      openOtherOutput(await make());
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      showNotice(isZh ? `新建失败：${reason}` : `Could not create it: ${reason}`, { tone: "error" });
+    } finally {
+      setCreating(false);
     }
-    setMobileDocOpen(false);
-  });
+  };
+  const handleCreateTable = () =>
+    create(async () => {
+      const table = await createDraftDatabase({
+        name: isZh ? "未命名表格" : "Untitled table",
+        project_group: defaultProject || "~",
+        ...(activeSpaceId ? { space_id: activeSpaceId } : {}),
+      });
+      void dbState.refresh();
+      return { source: "table", id: table.id };
+    });
+  handleCreateTableRef.current = handleCreateTable;
+  const handleCreateArtifact = (type: OpenArtifactType) =>
+    create(async () => {
+      const meta = getOpenArtifactTypeMeta(type);
+      const artifact = await createOpenArtifact({
+        artifact_type: type,
+        title: isZh ? `未命名${meta.labelZh}` : `Untitled ${meta.labelEn}`,
+        space_id: activeSpaceId || undefined,
+      });
+      void refreshOpenArtifacts();
+      return { source: "open-artifact", id: artifact.id };
+    });
+
+  const outputs = useMemo(
+    () =>
+      onPage
+        ? buildOutputs({
+            docs: unifiedDrafts,
+            memos: activeMemoHubDrafts,
+            tables: dbState.databases,
+            openArtifacts: openArtifactsQuery.data ?? [],
+            isZh,
+          })
+        : [],
+    [activeMemoHubDrafts, dbState.databases, isZh, onPage, openArtifactsQuery.data, unifiedDrafts],
+  );
 
   // Shared by the preview pane and the fullscreen dialog, so both show the
   // same artifacts and Cloud canvas embeds.
@@ -1296,12 +1410,10 @@ export function PrecisionDocsCanvasWorkspace({
           sourceMachineId={selectedLocalDraft.source_machine_id}
           activeMachineId={activeMachineId}
           compact={compact}
-          onOpenDatabase={openDatabaseById}
+          onOpenDatabase={openTable}
           onOpenStage={() => setViewMode("canvas")}
           onSelectTag={(clickedTag) => {
-            setNotesSmartView("all");
-            setNotesTag(clickedTag);
-            handleSelectWorkspaceMode("notes");
+            showMemosTagged(clickedTag);
           }}
         />
       ) : (
@@ -1325,142 +1437,63 @@ export function PrecisionDocsCanvasWorkspace({
     </>
   );
 
+  const docExport = useArtifactExport({
+    kind: "doc",
+    title:
+      (viewingVersion ? viewingVersion.title : titleDraft) ||
+      selectedDoc?.title ||
+      (isZh ? "未命名文档" : "Untitled"),
+    getContent: async () => {
+      if (viewingVersion) return viewingVersion.content;
+      if (contentDraft) return contentDraft;
+      if (!selectedDoc) return "";
+      if (!isCloudOnlyDocId(selectedDoc.id) && selectedDoc.summary_only) {
+        return (await hydrateDraft(selectedDoc)).content;
+      }
+      return selectedDoc.content || "";
+    },
+    isZh,
+  });
+  const handleSpawnTask = async () => {
+    if (!selectedDoc || !onSpawnTaskFromDoc) return;
+    const title = titleDraft.trim() || selectedDoc.title;
+    setSpawningTask(true);
+    try {
+      await onSpawnTaskFromDoc({
+        title,
+        notes: isZh ? `来源于产出文档「${title}」` : `Spawned from doc "${title}"`,
+        draftId: isCloudOnlyDocId(selectedDoc.id) ? undefined : selectedDoc.id,
+        cloudSourceId: selectedDoc.cloud_id ?? undefined,
+      });
+    } finally {
+      setSpawningTask(false);
+    }
+  };
+
   // ── Editor + Preview + Canvas pane (shared by both `nav` and `stage`) ────
-  const showCanvasTab = surface === "nav" || canvasArtboards.length > 0;
+  const barButton = compact ? "icon-lg" : "icon-sm";
+  const barIcon = compact ? 19 : 16;
+  const showCanvasTab = canvasArtboards.length > 0;
   const editorPane = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-      {/* Clean single-row action bar */}
-      <div className="@container/docbar box-border flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline/80 bg-surface px-2.5 sm:px-3.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {isMobileNavReader ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => setMobileDocOpen(false)}
-              data-testid="artifacts-mobile-back-to-list"
-              className="-ml-1 shrink-0 gap-0.5 px-1.5 text-foreground-secondary"
-            >
-              <ChevronLeft size={15} strokeWidth={2} />
-              <span>{isZh ? "文档" : "Docs"}</span>
-            </Button>
-          ) : null}
-
-          {/* Native Coss UI SegmentedControl for Preview / Edit / Canvas */}
-          {!isCanvasFile ? (
-            <SegmentedControl size="sm" className="shrink-0">
-              {(
-                [
-                  { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
-                  { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
-                  ...(showCanvasTab
-                    ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
-                    : []),
-                ] as const
-              ).map(({ id, icon: Icon, label }) => (
-                <SegmentedControlItem
-                  key={id}
-                  aria-pressed={viewMode === id}
-                  onClick={() => setViewMode(id)}
-                  className="gap-1 px-2 text-xs sm:gap-1.5 sm:px-2.5"
-                >
-                  <Icon size={12} strokeWidth={1.8} />
-                  <span>{label}</span>
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-          ) : (
-            <span className="truncate text-[13px] font-medium text-foreground">
-              {titleDraft || (isZh ? "未命名画布" : "Untitled canvas")}
-            </span>
-          )}
-
-          {surface === "stage" ? (
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              onClick={() => {
-                setViewMode("edit");
-                void handleCreateDoc();
-              }}
-              aria-label={isZh ? "新建文档" : "New doc"}
-              title={isZh ? "新建文档" : "New doc"}
-              className="shrink-0"
-            >
-              <Plus size={13} />
-            </IconButton>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {savedAt && !isDirty ? (
-            <span className="hidden items-center gap-1 text-xs text-foreground-muted sm:inline-flex">
-              <Check size={12} className="text-success" />
-              <span>{isZh ? "已保存" : "Saved"}</span>
-            </span>
-          ) : null}
-
-          {!compact && selectedDoc && onSpawnTaskFromDoc ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={spawningTask}
-              onClick={async () => {
-                setSpawningTask(true);
-                try {
-                  await onSpawnTaskFromDoc({
-                    title: titleDraft.trim() || selectedDoc.title,
-                    notes: isZh
-                      ? `来源于产出文档「${titleDraft.trim() || selectedDoc.title}」`
-                      : `Spawned from doc "${titleDraft.trim() || selectedDoc.title}"`,
-                    draftId: isCloudOnlyDocId(selectedDoc.id)
-                      ? undefined
-                      : selectedDoc.id,
-                    cloudSourceId: selectedDoc.cloud_id ?? undefined,
-                  });
-                } finally {
-                  setSpawningTask(false);
-                }
-              }}
-              title={isZh ? "从当前产出拆出一条任务" : "Spawn a task from this doc"}
-              className="hidden px-2 @min-[780px]/docbar:inline-flex"
-            >
-              <CheckSquare size={12} />
-              <span>{isZh ? "拆任务" : "Task"}</span>
-            </Button>
-          ) : null}
-
-          {selectedDoc ? (
-            <Button
-              variant={commentsOpen ? "secondary" : "ghost"}
-              size="xs"
-              onClick={() => setCommentsOpen((prev) => !prev)}
-              title={isZh ? "查看或添加评论" : "Comments"}
-              className="gap-1 px-1.5 sm:px-2"
-            >
-              <MessageSquare size={12} />
-              {docComments.length > 0 ? (
-                <span className="font-mono text-[11px]">{docComments.length}</span>
-              ) : (
-                <span className="hidden @min-[780px]/docbar:inline">{isZh ? "评论" : "Comments"}</span>
-              )}
-            </Button>
-          ) : null}
-
-          {!compact && selectedDoc && onReferenceDocInChat ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => onReferenceDocInChat(titleDraft || selectedDoc.title)}
-              title={isZh ? "在对话中引用此文档" : "Reference doc in chat"}
-              className="hidden px-2 @min-[780px]/docbar:inline-flex"
-            >
-              <AtSign size={12} />
-              <span>{isZh ? "引用" : "Cite"}</span>
-            </Button>
-          ) : null}
-
-          {!compact && selectedLocalDraft && dbState.available === true ? (
-            <span className="hidden @min-[780px]/docbar:inline-flex">
+      <DetailBar
+        actions={
+          selectedDoc ? (
+          <>
+            {isDirty || saving ? (
+              <DetailBarButton
+                primary
+                busy={saving}
+                disabled={saving}
+                onClick={() => void handleSave()}
+                data-testid="doc-save"
+              >
+                {isZh ? "保存" : "Save"}
+              </DetailBarButton>
+            ) : savedAt ? (
+              <DetailSaveState state="saved" />
+            ) : null}
+            {viewMode === "edit" && selectedLocalDraft && dbState.available === true ? (
               <EmbedTableButton
                 databases={dbState.databases}
                 defaultProject={selectedLocalDraft.project_group || defaultProject || "~"}
@@ -1470,248 +1503,164 @@ export function PrecisionDocsCanvasWorkspace({
                 onEmbed={handleEmbedTableInDoc}
                 onDatabaseCreated={() => void dbState.refresh()}
               />
-            </span>
-          ) : null}
-
-          {!compact && selectedLocalDraft ? (
-            <span className="hidden @min-[780px]/docbar:inline-flex">
+            ) : null}
+            <DetailBarAction
+              label={isZh ? "评论" : "Comments"}
+              active={commentsOpen}
+              aria-pressed={commentsOpen}
+              data-testid="doc-comments"
+              onClick={() => setCommentsOpen((prev) => !prev)}
+            >
+              <MessageSquare />
+            </DetailBarAction>
+            {selectedLocalDraft ? (
               <LazyShareButton
                 targetId={selectedLocalDraft.id}
                 compact={compact}
+                size={barButton}
                 testId="doc-share-button"
                 onCreated={() => void syncDrafts(true)}
               >
-                <Share2 size={13} strokeWidth={1.8} />
+                <Share2 size={barIcon} strokeWidth={1.8} />
               </LazyShareButton>
-            </span>
-          ) : !compact && selectedCloudDocSummary && cloudWorkspace ? (
-            <div className="hidden items-center gap-0.5 @min-[780px]/docbar:inline-flex">
-              <Button
-                type="button"
-                variant={selectedCloudDocSummary.publicToken ? "secondary" : "ghost"}
-                size="xs"
-                disabled={cloudShareBusy}
-                onClick={() => void handleToggleCloudDocShare()}
-                data-testid="cloud-doc-public-share-toggle"
-                title={
-                  selectedCloudDocSummary.publicToken
-                    ? isZh
-                      ? "关闭公开只读链接"
-                      : "Stop public sharing"
-                    : isZh
-                      ? "开启公开只读链接并复制"
-                      : "Share public read-only link"
-                }
-                className={cn(
-                  "gap-1 px-2",
-                  selectedCloudDocSummary.publicToken
-                    ? "text-brand"
-                    : "text-foreground-muted hover:text-foreground",
-                )}
-              >
-                <Globe size={12} strokeWidth={1.8} />
-                <span>
-                  {selectedCloudDocSummary.publicToken
-                    ? isZh
-                      ? "已公开"
-                      : "Public"
-                    : isZh
-                      ? "分享"
-                      : "Share"}
-                </span>
-              </Button>
-              {selectedCloudDocSummary.publicToken ? (
-                <IconButton
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => void handleCopyCloudDocShareUrl()}
-                  aria-label={isZh ? "复制公开链接" : "Copy public link"}
-                  title={isZh ? "复制公开链接" : "Copy public link"}
+            ) : selectedCloudDocSummary && cloudWorkspace ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      variant="ghost"
+                      size={barButton}
+                      disabled={cloudShareBusy}
+                      aria-label={isZh ? "分享" : "Share"}
+                      title={isZh ? "分享" : "Share"}
+                      data-testid="cloud-doc-public-share-toggle"
+                      className={cn(selectedCloudDocSummary.publicToken && "text-brand")}
+                    />
+                  }
                 >
-                  {cloudShareCopied ? (
-                    <Check size={12} className="text-success" />
+                  <Share2 size={barIcon} strokeWidth={1.8} />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  {selectedCloudDocSummary.publicToken ? (
+                    <>
+                      <MenuItem onClick={() => void handleCopyCloudDocShareUrl()}>
+                        <Copy />
+                        <span>{isZh ? "复制公开链接" : "Copy public link"}</span>
+                      </MenuItem>
+                      <MenuItem onClick={() => void handleToggleCloudDocShare()}>
+                        <GlobeLock />
+                        <span>{isZh ? "停止公开" : "Stop sharing"}</span>
+                      </MenuItem>
+                    </>
                   ) : (
-                    <Copy size={12} />
+                    <MenuItem onClick={() => void handleToggleCloudDocShare()}>
+                      <Globe />
+                      <span>{isZh ? "公开并复制链接" : "Make public and copy link"}</span>
+                    </MenuItem>
                   )}
-                </IconButton>
-              ) : null}
-            </div>
-          ) : null}
-
-          {!compact && selectedLocalDraft ? (
-            <span className="hidden @min-[780px]/docbar:inline-flex">
-              <HistoryButton
-                draftId={selectedLocalDraft.id}
-                currentTitle={titleDraft}
-                compact={compact}
-                iconOnly
-                refreshKey={selectedLocalDraft.updated_at}
-                onView={(v) => setViewingVersion(v)}
-              />
-            </span>
-          ) : null}
-
-          {selectedDoc ? (
-            <ArtifactExportMenu
-              kind="doc"
-              title={
-                (viewingVersion ? viewingVersion.title : titleDraft) ||
-                selectedDoc.title ||
-                (isZh ? "未命名文档" : "Untitled")
-              }
-              getContent={async () => {
-                if (viewingVersion) return viewingVersion.content;
-                if (contentDraft) return contentDraft;
-                if (!isCloudOnlyDocId(selectedDoc.id) && selectedDoc.summary_only) {
-                  return (await hydrateDraft(selectedDoc)).content;
-                }
-                return selectedDoc.content || "";
-              }}
-              isZh={isZh}
-              size={compact ? "icon-sm" : "icon-xs"}
-              testId="docs-workspace-export-btn"
-            />
-          ) : null}
-
-          {!compact && selectedDoc ? (
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              data-testid="docs-workspace-fullscreen-btn"
-              onClick={() => setFullscreen((prev) => !prev)}
-              aria-label={
-                fullscreen
-                  ? isZh
-                    ? "退出全屏"
-                    : "Exit fullscreen"
-                  : isZh
-                    ? "全屏查看"
-                    : "Fullscreen"
-              }
-              title={
-                fullscreen
-                  ? isZh
-                    ? "退出全屏 (Esc)"
-                    : "Exit fullscreen (Esc)"
-                  : isZh
-                    ? "全屏查看"
-                    : "Fullscreen"
-              }
-            >
-              {fullscreen ? (
-                <Minimize2 size={13} strokeWidth={1.8} />
-              ) : (
-                <Maximize2 size={13} strokeWidth={1.8} />
-              )}
-            </IconButton>
-          ) : null}
-
-          {selectedDoc ? (
-            <Button
-              variant={isDirty ? "default" : "outline"}
-              size="xs"
-              disabled={!isDirty || saving}
-              onClick={() => void handleSave()}
-              className={cn(!isDirty && "hidden @min-[780px]/docbar:inline-flex")}
-            >
-              {saving ? (
-                <Loader2 size={12} className="animate-spin" />
-              ) : (
-                <Save size={12} strokeWidth={1.8} />
-              )}
-              <span>{isZh ? "保存" : "Save"}</span>
-            </Button>
-          ) : null}
-
-          {/* Consolidated overflow menu on phone, foldable, and narrow desktop panes (< xl) */}
-          {selectedDoc ? (
-            <Menu>
-              <MenuTrigger
-                aria-label={isZh ? "更多操作" : "More actions"}
-                className={cn(
-                  "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground",
-                  !compact && "@min-[780px]/docbar:hidden",
-                )}
-                data-testid="artifacts-mobile-more-menu"
-              >
-                <MoreHorizontal size={16} strokeWidth={1.8} />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem onClick={() => setCommentsOpen((prev) => !prev)}>
-                  <MessageSquare size={13} />
-                  <span>
-                    {isZh ? "评论" : "Comments"}
-                    {docComments.length > 0 ? ` (${docComments.length})` : ""}
-                  </span>
-                </MenuItem>
+                </MenuPopup>
+              </Menu>
+            ) : null}
+          </>
+          ) : null
+        }
+        menu={
+          selectedDoc ? (
+            <DetailBarMenu testId="doc-more" anchorRef={setMoreAnchor}>
                 {onReferenceDocInChat ? (
-                  <MenuItem
-                    onClick={() =>
-                      onReferenceDocInChat(titleDraft || selectedDoc.title)
-                    }
-                  >
-                    <AtSign size={13} />
+                  <MenuItem onClick={() => onReferenceDocInChat(titleDraft || selectedDoc.title)}>
+                    <AtSign />
                     <span>{isZh ? "在对话中引用" : "Cite in chat"}</span>
                   </MenuItem>
                 ) : null}
                 {onSpawnTaskFromDoc ? (
-                  <MenuItem
-                    onClick={() =>
-                      void onSpawnTaskFromDoc({
-                        title: titleDraft.trim() || selectedDoc.title,
-                        notes: isZh
-                          ? `来源于产出文档「${titleDraft.trim() || selectedDoc.title}」`
-                          : `Spawned from doc "${titleDraft.trim() || selectedDoc.title}"`,
-                        draftId: isCloudOnlyDocId(selectedDoc.id)
-                          ? undefined
-                          : selectedDoc.id,
-                        cloudSourceId: selectedDoc.cloud_id ?? undefined,
-                      })
-                    }
-                  >
-                    <CheckSquare size={13} />
-                    <span>{isZh ? "基于文档建任务" : "Spawn task"}</span>
+                  <MenuItem disabled={spawningTask} onClick={() => void handleSpawnTask()}>
+                    <CheckSquare />
+                    <span>{isZh ? "建一个任务" : "Make a task of it"}</span>
                   </MenuItem>
                 ) : null}
-                {selectedCloudDocSummary && cloudWorkspace ? (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem onClick={() => void handleToggleCloudDocShare()}>
-                      <Globe size={13} />
-                      <span>
-                        {selectedCloudDocSummary.publicToken
-                          ? isZh
-                            ? "关闭公开分享"
-                            : "Stop public sharing"
-                          : isZh
-                            ? "开启公开分享并复制"
-                            : "Share public link"}
-                      </span>
-                    </MenuItem>
-                    {selectedCloudDocSummary.publicToken ? (
-                      <MenuItem onClick={() => void handleCopyCloudDocShareUrl()}>
-                        <Copy size={13} />
-                        <span>{isZh ? "复制公开链接" : "Copy public link"}</span>
-                      </MenuItem>
-                    ) : null}
-                  </>
+                {selectedLocalDraft ? (
+                  <MenuItem onClick={() => setHistoryOpen(true)} data-testid="doc-history">
+                    <History />
+                    <span>{isZh ? "历史版本" : "Version history"}</span>
+                  </MenuItem>
                 ) : null}
+                <MenuSeparator />
+                <ArtifactExportMenuItems
+                  kind="doc"
+                  isZh={isZh}
+                  busy={docExport.busy}
+                  runExport={docExport.runExport}
+                />
                 <MenuSeparator />
                 <MenuItem
                   variant="destructive"
-                  onClick={() => {
-                    void handleDeleteDoc(selectedDoc.id);
-                    setMobileDocOpen(false);
-                  }}
+                  onClick={() => setDeletingDoc(true)}
+                  data-testid="doc-delete"
                 >
-                  <Trash2 size={13} />
-                  <span>{isZh ? "删除文档" : "Delete doc"}</span>
+                  <Trash2 />
+                  <span>{isZh ? "删除" : "Delete"}</span>
                 </MenuItem>
-              </MenuPopup>
-            </Menu>
-          ) : null}
-        </div>
-      </div>
+            </DetailBarMenu>
+          ) : null
+        }
+      >
+        {!selectedDoc ? null : isCanvasFile ? (
+          <DetailTitle value={titleDraft || (isZh ? "未命名画布" : "Untitled canvas")} />
+        ) : (
+          <SegmentedControl size="sm" className="shrink-0">
+            {(
+              [
+                { id: "preview", icon: Eye, label: isZh ? "预览" : "Preview" },
+                { id: "edit", icon: Pencil, label: isZh ? "编辑" : "Edit" },
+                ...(showCanvasTab
+                  ? ([{ id: "canvas", icon: Layers, label: isZh ? "画布" : "Canvas" }] as const)
+                  : []),
+              ] as const
+            ).map(({ id, icon: Icon, label }) => (
+              <SegmentedControlItem
+                key={id}
+                aria-pressed={viewMode === id}
+                data-testid={`doc-view-${id}`}
+                onClick={() => setViewMode(id)}
+                className="gap-1.5 px-2.5 text-xs"
+              >
+                <Icon size={12} strokeWidth={1.8} className="hidden @min-[480px]/detailbar:block" />
+                <span>{label}</span>
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
+        )}
+        {onPage ? null : (
+          <DetailBarAction
+            label={isZh ? "新建文档" : "New doc"}
+            onClick={() => void handleCreateDoc()}
+          >
+            <Plus />
+          </DetailBarAction>
+        )}
+      </DetailBar>
+      {historyOpen && selectedLocalDraft ? (
+        <DraftHistoryPanel
+          draftId={selectedLocalDraft.id}
+          currentTitle={titleDraft}
+          compact={compact}
+          anchor={moreAnchor}
+          onClose={() => setHistoryOpen(false)}
+          onView={(version) => {
+            setViewingVersion(version);
+            setViewMode("preview");
+          }}
+        />
+      ) : null}
+      {selectedDoc ? (
+        <ConfirmDeleteDialog
+          open={deletingDoc}
+          name={selectedDoc.title || (isZh ? "未命名文档" : "Untitled Doc")}
+          onClose={() => setDeletingDoc(false)}
+          onDelete={() => handleDeleteDoc(selectedDoc.id)}
+        />
+      ) : null}
 
       {/* Compact doc switcher strip ONLY in desktop `stage` mode (never on phone `nav` mode) */}
       {surface === "stage" && scopedDrafts.length > 0 ? (
@@ -1801,24 +1750,16 @@ export function PrecisionDocsCanvasWorkspace({
           <div className="text-sm font-medium text-foreground">
             {loading
               ? isZh
-                ? "正在同步产出…"
-                : "Syncing Artifacts…"
-              : surface === "stage"
-                ? isZh
+                ? "正在加载…"
+                : "Loading…"
+              : isZh
                   ? `当前对话（${activeTaskRef}）暂无关联产出`
-                  : `No Artifacts linked to ${activeTaskRef}`
-                : isZh
-                  ? "还没有产出"
-                  : "No Artifacts yet"}
+                  : `No Artifacts linked to ${activeTaskRef}`}
           </div>
           <div className="max-w-xs text-xs leading-relaxed text-foreground-muted">
-            {surface === "stage"
-              ? isZh
-                ? "为当前对话新建文档或方案，它会自动关联到此对话。"
-                : "Create a doc or spec here and it will stay linked to this conversation."
-              : isZh
-                ? "创建一个 Markdown 文档记录方案、规格或会议纪要，并可随时切到画布视图预览结构。"
-                : "Create a Markdown doc for specs, plans, or notes, and switch to Canvas anytime to inspect its structure."}
+            {isZh
+              ? "为当前对话新建文档或方案，它会自动关联到此对话。"
+              : "Create a doc or spec here and it will stay linked to this conversation."}
           </div>
           {!loading ? (
             <Button variant="default" size="sm" onClick={() => void handleCreateDoc()}>
@@ -1846,8 +1787,7 @@ export function PrecisionDocsCanvasWorkspace({
           />
         </div>
       ) : viewMode === "preview" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-          <div className="mx-auto max-w-[740px]">
+        <DetailBody>
             <h1 className="odk-selectable mb-3 text-xl font-semibold text-foreground">
               {(viewingVersion ? viewingVersion.title : titleDraft) ||
                 (isZh ? "未命名文档" : "Untitled Doc")}
@@ -1864,15 +1804,13 @@ export function PrecisionDocsCanvasWorkspace({
               </div>
             ) : null}
             {previewBody}
-          </div>
-        </div>
+        </DetailBody>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3.5 py-3 sm:px-5 sm:py-4">
-          <Input
+        <DetailBody className="gap-3">
+          <DetailTitleField
             value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            placeholder={isZh ? "文档标题…" : "Document title…"}
-            className="border-transparent bg-transparent px-1 text-base font-semibold shadow-none focus-visible:border-border-outline focus-visible:bg-surface"
+            onChange={setTitleDraft}
+            placeholder={isZh ? "文档标题" : "Document title"}
           />
           {selectedLocalDraft && tagsSupported ? (
             <TagEditor
@@ -1893,9 +1831,9 @@ export function PrecisionDocsCanvasWorkspace({
             }
             className="min-h-[320px] flex-1 resize-none border-border-outline bg-background/50 font-mono text-[13px] leading-relaxed"
           />
-        </div>
+        </DetailBody>
       )}
-      {/* Fullscreen review dialog (accessible from both stage and nav modes) */}
+      {/* The side panel's full screen */}
       <Dialog
         open={fullscreen}
         onOpenChange={setFullscreen}
@@ -1931,257 +1869,235 @@ export function PrecisionDocsCanvasWorkspace({
           )}
         </DialogBody>
       </Dialog>
-      {/* Collapsible Comments Drawer for current Output/Doc */}
       {selectedDoc && commentsOpen ? (
-        <div className="shrink-0 border-t border-border-outline bg-background px-4 py-3">
-          <div className="mb-2 flex items-center justify-between text-xs font-medium text-foreground-secondary">
-            <span>
-              {isZh ? `评论 (${docComments.length})` : `Comments (${docComments.length})`}
-            </span>
-            {selectedDoc.origin !== "local" ? (
-              <Badge variant="info" size="sm">
-                <Cloud size={10} className="mr-1" />
-                {selectedDoc.origin === "cloud"
-                  ? isZh
-                    ? "云端文档"
-                    : "Cloud Doc"
-                  : isZh
-                    ? "已同步云端"
-                    : "Synced"}
-              </Badge>
+        <section
+          data-testid="doc-comments-panel"
+          aria-label={isZh ? "评论" : "Comments"}
+          className="flex max-h-[55%] shrink-0 flex-col border-t border-border bg-surface"
+        >
+          <div className="flex h-10 shrink-0 items-center gap-1.5 pr-2 pl-4 text-sm font-semibold text-foreground">
+            <span>{isZh ? "评论" : "Comments"}</span>
+            {docComments.length > 0 ? (
+              <span className="font-normal tabular-nums text-muted-foreground">
+                {docComments.length}
+              </span>
             ) : null}
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => setCommentsOpen(false)}
+              aria-label={isZh ? "收起评论" : "Close comments"}
+              className="ml-auto"
+            >
+              <X size={16} strokeWidth={1.8} />
+            </IconButton>
           </div>
           {docComments.length > 0 ? (
-            <div className="mb-2.5 flex max-h-[140px] flex-col gap-1.5 overflow-y-auto">
-              {docComments.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-surface px-2.5 py-1.5 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <span className="font-medium text-foreground">
-                      {c.author_name || (isZh ? "我" : "Me")}
-                    </span>
-                    <p className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
-                      {c.body}
-                    </p>
-                  </div>
-                  <IconButton
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() => void handleDeleteDocComment(c.id)}
-                    aria-label={isZh ? "删除评论" : "Delete comment"}
-                  >
-                    <Trash2 size={11} />
-                  </IconButton>
-                </div>
-              ))}
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pb-3">
+              <div className="mx-auto flex w-full max-w-[728px] flex-col gap-4">
+                {docComments.map((c) => {
+                  const author = c.author_name || (isZh ? "我" : "Me");
+                  return (
+                    <div key={c.id} className="group flex items-start gap-2.5">
+                      <TaskPortrait name={author} className="mt-0.5 size-7 rounded-full text-xs" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {author}
+                          </span>
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                            {formatInboxTime(c.created_at, Date.now(), isZh)}
+                          </span>
+                          <UnstyledAction
+                            onClick={() => void handleDeleteDocComment(c.id)}
+                            aria-label={isZh ? "删除评论" : "Delete comment"}
+                            title={isZh ? "删除评论" : "Delete comment"}
+                            className="ml-auto shrink-0 rounded p-1 text-muted-foreground transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60 pointer-fine:opacity-0"
+                          >
+                            <Trash2 size={12} />
+                          </UnstyledAction>
+                        </div>
+                        <p className="odk-selectable m-0 mt-0.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                          {c.body}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ) : null}
-          <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <Input
-                size="sm"
-                value={commentInput}
-                onChange={(e) => setCommentInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeComposingEvent(e)) return;
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSubmitDocComment();
-                  }
-                }}
-                placeholder={isZh ? "写一条评论，回车发送…" : "Add a comment…"}
-              />
-            </div>
-            <Button
-              variant="default"
-              size="xs"
-              disabled={commentBusy || !commentInput.trim()}
-              onClick={() => void handleSubmitDocComment()}
-            >
-              <Send size={11} />
-            </Button>
-          </div>
-        </div>
+          <TaskCommentDock>
+            <TaskCommentComposer
+              value={commentInput}
+              onChange={setCommentInput}
+              onSubmit={() => void handleSubmitDocComment()}
+              busy={commentBusy}
+              agents={[]}
+              members={[]}
+              isZh={isZh}
+            />
+          </TaskCommentDock>
+        </section>
       ) : null}
     </div>
   );
 
-  // Compact stage mode: return editor directly
+  // A chat's side panel is the doc alone
   if (surface === "stage") {
     return (
-      <div
-        data-testid="precision-docs-stage"
-        className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
+      <DetailPanel
+        density={density}
+        onToggleExpanded={compact ? undefined : () => setFullscreen(true)}
       >
-        {editorPane}
-      </div>
+        <div
+          data-testid="precision-docs-stage"
+          className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
+        >
+          {editorPane}
+        </div>
+      </DetailPanel>
     );
   }
 
-  // Full-page `nav` mode: Coss UI CardFrame muted header with Notes / Docs / Tables switcher
-  return (
-    <div
-      data-testid="precision-docs-canvas-workspace"
-      className="flex h-full min-h-0 flex-col bg-background-secondary font-sans text-foreground"
-    >
-      {/* 48px Coss CardFrame header (hidden while reading a doc full-screen on mobile) */}
-      {!isMobileNavReader ? (
-      <div
-        data-testid="artifacts-workspace-header"
-        data-tauri-drag-region={tauriDesktop ? true : undefined}
-        className="flex h-12 shrink-0 select-none items-center justify-between gap-2 px-3 sm:px-4"
-        style={
-          (tauriDesktop ? { WebkitAppRegion: "drag" } : undefined) as
-            | React.CSSProperties
-            | undefined
+  const now = Date.now();
+  const openKey = openOther
+    ? outputKeyOf(openOther.source, openOther.id)
+    : selectedId
+      ? outputKeyOf("doc", selectedId)
+      : null;
+  const listed = filterOutputs(outputs, filter, search);
+  const listLoading =
+    outputs.length === 0 && (loading || dbState.loading || openArtifactsQuery.isLoading);
+  const openMemo =
+    openOther?.source === "memo" ? (drafts.find((d) => d.id === openOther.id) ?? null) : null;
+  let detail: React.ReactNode = null;
+  if (openOther?.source === "table") {
+    detail = (
+      <DatabaseView
+        key={`${openOther.id}|${openOther.viewId ?? ""}`}
+        dbId={openOther.id}
+        initialViewId={openOther.viewId}
+        compact={compact}
+        onChanged={() => void dbState.refresh()}
+        onDeleted={() => {
+          closeOutput();
+          void dbState.refresh();
+        }}
+      />
+    );
+  } else if (openOther?.source === "open-artifact") {
+    detail = (
+      <OpenArtifactStage
+        key={openOther.id}
+        artifactId={openOther.id}
+        isZh={isZh}
+        onSendToAgent={
+          onSendCanvasInstruction
+            ? (text) => onSendCanvasInstruction(text, "Open Artifact")
+            : undefined
         }
-      >
-        <div
-          className="scrollbar-hidden flex min-w-0 items-center gap-2 overflow-x-auto"
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        >
-          <SegmentedControl size="sm" className="shrink-0">
-            <SegmentedControlItem
-              data-testid="artifacts-mode-notes"
-              aria-pressed={workspaceMode === "notes"}
-              onClick={() => handleSelectWorkspaceMode("notes")}
-              className="gap-1.5 px-2.5 text-xs"
-            >
-              <Lightbulb size={12.5} strokeWidth={1.85} />
-              <span>{isZh ? "闪念" : "Memos"}</span>
-              <span className="font-mono text-[11px] opacity-65">
-                {activeMemoHubDrafts.length}
-              </span>
-            </SegmentedControlItem>
-            <SegmentedControlItem
-              data-testid="artifacts-mode-docs"
-              aria-pressed={workspaceMode === "docs"}
-              onClick={() => handleSelectWorkspaceMode("docs")}
-              className="gap-1.5 px-2.5 text-xs"
-            >
-              <FileText size={12.5} strokeWidth={1.85} />
-              <span>{isZh ? "文档" : "Docs"}</span>
-              <span className="font-mono text-[11px] opacity-65">
-                {unifiedDrafts.length}
-              </span>
-            </SegmentedControlItem>
-            {dbState.available !== false ? (
-              <SegmentedControlItem
-                data-testid="artifacts-mode-tables"
-                aria-pressed={workspaceMode === "tables"}
-                onClick={() => handleSelectWorkspaceMode("tables")}
-                className="gap-1.5 px-2.5 text-xs"
-              >
-                <Table2 size={12.5} strokeWidth={1.85} />
-                <span>{isZh ? "多维表" : "Databases"}</span>
-                {dbState.databases.length > 0 ? (
-                  <span className="font-mono text-[11px] opacity-65">
-                    {dbState.databases.length}
-                  </span>
-                ) : null}
-              </SegmentedControlItem>
-            ) : null}
-            <SegmentedControlItem
-              data-testid="artifacts-mode-open-artifacts"
-              aria-pressed={workspaceMode === "open-artifacts"}
-              onClick={() => handleSelectWorkspaceMode("open-artifacts")}
-              className="gap-1.5 px-2.5 text-xs"
-            >
-              <Sparkles size={12.5} strokeWidth={1.85} />
-              <span>{isZh ? "PPT 与画布" : "Studio"}</span>
-            </SegmentedControlItem>
-          </SegmentedControl>
-        </div>
+        onArtifactUpdated={() => void refreshOpenArtifacts()}
+        onArtifactDeleted={() => {
+          closeOutput();
+          void refreshOpenArtifacts();
+        }}
+      />
+    );
+  } else if (openMemo) {
+    detail = (
+      <MemoDetail
+        key={openMemo.id}
+        memo={openMemo}
+        activeMachineId={activeMachineId}
+        onSave={handleInlineEditNote}
+        onCopy={handleCopyNote}
+        onArchive={(draft) => {
+          handleArchiveNote(draft);
+          closeOutput();
+        }}
+        onDelete={async (draft) => {
+          await handleDeleteDoc(draft.id);
+          closeOutput();
+        }}
+        onSelectTag={showMemosTagged}
+        onShareCreated={() => void syncDrafts(true)}
+        onPromoteToDoc={handlePromoteMemoToDoc}
+        onTurnIntoTodo={handleTurnNoteIntoTodo}
+        onSend={
+          onReferenceDocInChat
+            ? (draft) => onReferenceDocInChat(draftDisplayTitle(draft, 60))
+            : undefined
+        }
+      />
+    );
+  } else if (selectedDoc) {
+    detail = editorPane;
+  }
 
-        <div
-          className="flex shrink-0 items-center gap-1.5"
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        >
-          {cloudConnected && !compact ? (
-            <span
-              data-testid="artifacts-cloud-status"
-              className="hidden items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-foreground-muted sm:inline-flex"
-            >
-              <Cloud size={12} className="shrink-0 text-brand" />
-              <span>{isZh ? "云端已连接" : "Cloud synced"}</span>
-            </span>
-          ) : null}
-          <IconButton
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => {
-              void syncDrafts(true);
-              if (dbState.available !== false) void dbState.refresh();
-              setOaRefreshNonce((n) => n + 1);
+  // The 产出 page: everything made in one list, and what's picked in it
+  return (
+    <ListDetailPage
+      testId="precision-docs-canvas-workspace"
+      label={t("nav.docsCanvas")}
+      placeholder={isZh ? "选一个产出，在这里看内容" : "Pick an output to see it here"}
+      detail={detail}
+      onCloseDetail={closeOutput}
+      // A table opened from a doc leads back to the doc
+      alwaysBack={Boolean(openOther?.fromDocId)}
+      list={
+        <>
+          <ListHeader
+            testId="outputs"
+            title={t("nav.docsCanvas")}
+            search={{
+              label: isZh ? "搜索产出" : "Search outputs",
+              query: search,
+              onQueryChange: setSearch,
             }}
-            aria-label={isZh ? "刷新" : "Refresh"}
-            title={isZh ? "刷新" : "Refresh"}
-            className="text-foreground-muted hover:text-foreground"
           >
-            <RotateCcw size={14} strokeWidth={1.8} />
-          </IconButton>
-          {compact && workspaceMode === "docs" ? (
-            <Button
-              variant="primary"
-              size="xs"
-              disabled={saving}
-              onClick={() => void handleCreateDoc()}
-              data-testid="precision-new-doc-btn"
-              aria-label={isZh ? "新建文档" : "New doc"}
-              className="h-8 w-8 gap-1 px-0 sm:w-auto sm:px-2.5"
-            >
-              <Plus size={14} strokeWidth={2.1} />
-              <span className="hidden sm:inline">
-                {isZh ? "新建文档" : "New doc"}
-              </span>
-            </Button>
-          ) : compact && workspaceMode === "tables" && !tableDetailOpen ? (
-            <Button
-              variant="primary"
-              size="xs"
-              onClick={() => setTableCreateNonce((n) => n + 1)}
-              data-testid="precision-new-table-btn"
-              aria-label={isZh ? "新建表格" : "New table"}
-              className="h-8 w-8 gap-1 px-0 sm:w-auto sm:px-2.5"
-            >
-              <Plus size={14} strokeWidth={2.1} />
-              <span className="hidden sm:inline">
-                {isZh ? "新建表格" : "New table"}
-              </span>
-            </Button>
+            <NewOutputMenu
+              tablesAvailable={dbState.available !== false}
+              creating={creating || saving}
+              onNewDoc={() => void handleCreateDoc()}
+              onNewMemo={startMemo}
+              onNewTable={() => void handleCreateTable()}
+              onNewArtifact={(type) => void handleCreateArtifact(type)}
+            />
+          </ListHeader>
+          <FilterChips
+            testId="outputs"
+            label={isZh ? "类型" : "Kind"}
+            items={OUTPUT_FILTERS.map(({ id, zh, en }) => ({ id, label: isZh ? zh : en }))}
+            value={filter}
+            onChange={setFilter}
+          />
+          {error && !detail ? (
+            <div role="alert" className="mx-3 mb-2 rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">
+              {error}
+            </div>
           ) : null}
-        </div>
-      </div>
-      ) : null}
-
-      {/* Flush inner rounded-t-xl pure white CardPanel (matches Chat & Tasks frame) */}
-      <div className="-mx-px -mb-px flex min-h-0 flex-1 overflow-hidden rounded-t-xl border-t border-border-outline bg-surface shadow-xs">
-        {workspaceMode === "notes" ? (
-          <div
-            data-testid="precision-notes-browser"
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
-          >
+          {filter === "memo" ? (
             <DraftsBrowser
               drafts={memoHubDrafts}
               loading={loading}
               smartView={notesSmartView}
               compact={compact}
               activeMachineId={activeMachineId}
-              dbAvailable={dbState.available === true}
-              dbCount={dbState.databases.length}
+              activeId={openMemo?.id ?? null}
               project={notesProject}
               tag={notesTag}
               selectedDate={notesDate}
+              query={search}
+              onClearQuery={() => setSearch("")}
               composerFocusNonce={composerFocusNonce}
-              onOpenTables={() => handleSelectWorkspaceMode("tables")}
               onSmartViewChange={setNotesSmartView}
               onProjectChange={setNotesProject}
               onTagChange={setNotesTag}
               onDateChange={setNotesDate}
               copiedId={copiedId}
               onQuickCreate={handleQuickCreateNote}
+              onOpen={(draft) => openOtherOutput({ source: "memo", id: draft.id })}
               onCopy={handleCopyNote}
               onArchive={handleArchiveNote}
               onDelete={(draft) => handleDeleteDoc(draft.id)}
@@ -2190,261 +2106,40 @@ export function PrecisionDocsCanvasWorkspace({
               onShareCreated={() => void syncDrafts(true)}
               onTurnIntoTodo={handleTurnNoteIntoTodo}
               onPromoteToDoc={handlePromoteMemoToDoc}
-              onOpenStage={(draft) => {
-                setSelectedId(draft.id);
-                setMobileDocOpen(true);
-                setViewMode("canvas");
-                handleSelectWorkspaceMode("docs");
-              }}
-              onSend={
-                onReferenceDocInChat
-                  ? (draft) =>
-                      onReferenceDocInChat(
-                        draft.title ||
-                          (draft.summary_only
-                            ? (draft.content_preview ?? draft.content)
-                            : draft.content
-                          ).slice(0, 60),
-                      )
-                  : undefined
-              }
             />
-          </div>
-        ) : workspaceMode === "tables" ? (
-          <div
-            data-testid="precision-tables-pane"
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-          >
-            <DatabasesPane
-              databases={dbState.databases}
-              loading={dbState.loading}
-              error={dbState.error}
-              defaultProject={defaultProject || "~"}
-              defaultSpaceId={activeSpaceId}
-              compact={compact}
-              createNonce={tableCreateNonce}
-              hideCreateButton
-              onRefresh={() => void dbState.refresh()}
-              openRequest={dbOpenRequest}
-              onOpenChange={setTableDetailOpen}
-            />
-          </div>
-        ) : workspaceMode === "open-artifacts" ? (
-          <div
-            data-testid="precision-open-artifacts-pane"
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-          >
-            <OpenArtifactsPane
-              isZh={isZh}
-              activeSpaceId={activeSpaceId}
-              sourceTerminalId={sourceTerminalId}
-              refreshNonce={oaRefreshNonce}
-              onSendToAgent={
-                onSendCanvasInstruction
-                  ? (text) => onSendCanvasInstruction(text, "Open Artifact")
-                  : undefined
-              }
-            />
-          </div>
-        ) : compact && !mobileDocOpen ? (
-          /* Mobile list-first searchable document browser (replaces cramped horizontal chip strip) */
-          <div
-            data-testid="artifacts-mobile-doc-list"
-            className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface"
-          >
-            <div className="shrink-0 border-b border-border-outline/70 px-3 py-2">
-              <SearchInput
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={
-                  isZh
-                    ? `搜索 ${unifiedDrafts.length} 篇文档…`
-                    : `Search ${unifiedDrafts.length} docs…`
-                }
-              />
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              {loading && filteredDrafts.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 py-12 text-xs text-foreground-muted">
-                  <Loader2 size={14} className="animate-spin" />
-                  <span>{isZh ? "正在同步文档…" : "Syncing docs…"}</span>
-                </div>
-              ) : filteredDrafts.length === 0 ? (
-                <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-foreground-muted">
-                  <span>
-                    {search.trim()
-                      ? isZh
-                        ? "没有匹配的文档"
-                        : "No matching docs"
-                      : isZh
-                        ? "暂无文档"
-                        : "No docs yet"}
-                  </span>
-                </div>
+          ) : (
+            <ListBody testId="outputs-list">
+              {listed.length === 0 ? (
+                <OutputsEmpty
+                  loading={listLoading}
+                  searching={search.trim().length > 0}
+                  filter={filter}
+                  creating={creating || saving}
+                  onNewDoc={() => void handleCreateDoc()}
+                />
               ) : (
-                filteredDrafts.map((doc) => {
-                  const snippet = excerptFromMarkdown(
-                    doc.summary_only
-                      ? (doc.content_preview ?? doc.content ?? "")
-                      : (doc.content || ""),
-                    90,
-                  );
-                  return (
-                    <UnstyledAction
-                      key={doc.id}
-                      onClick={() => {
-                        setSelectedId(doc.id);
-                        setViewMode("preview");
-                        setMobileDocOpen(true);
-                      }}
-                      className="flex w-full flex-col gap-1 border-b border-border-outline/70 px-4 py-3 text-left transition-colors hover:bg-surface-hover/40 active:bg-surface-hover/60"
-                    >
-                      <div className="line-clamp-1 font-sans text-[14px] font-medium leading-snug text-foreground">
-                        {doc.title || (isZh ? "未命名文档" : "Untitled Doc")}
-                      </div>
-                      {snippet ? (
-                        <div className="line-clamp-1 text-[12px] leading-snug text-foreground-muted">
-                          {snippet}
-                        </div>
-                      ) : null}
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-foreground-muted">
-                        {doc.origin !== "local" ? (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 text-brand">
-                            <Cloud size={10} />
-                            <span>
-                              {doc.origin === "cloud"
-                                ? isZh
-                                  ? "云端"
-                                  : "Cloud"
-                                : isZh
-                                  ? "已同步"
-                                  : "Synced"}
-                            </span>
-                          </span>
-                        ) : null}
-                        {doc.project_group ? (
-                          <span className="max-w-[120px] truncate rounded bg-surface-muted px-1.5 py-0 font-mono text-[10px] text-foreground-secondary">
-                            {doc.project_group}
-                          </span>
-                        ) : null}
-                        <span className="ml-auto shrink-0 font-mono text-[10.5px]">
-                          {formatShortDate(doc.updated_at)}
-                        </span>
-                      </div>
-                    </UnstyledAction>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Left docs list column (hidden on phone compact; crisp divider & generous width) */}
-            {!compact ? (
-              <aside className="flex w-[248px] shrink-0 flex-col border-r border-border bg-background-secondary/45 md:w-[268px] lg:w-[296px]">
-          <div className="border-b border-border/70 p-2.5">
-            <SearchInput
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={isZh ? "搜索文档…" : "Search docs…"}
-            />
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-2">
-            {loading && drafts.length === 0 ? (
-              <div className="flex items-center gap-2 px-2 py-4 text-xs text-foreground-muted">
-                <Loader2 size={13} className="animate-spin" />
-                <span>{isZh ? "正在加载…" : "Loading…"}</span>
-              </div>
-            ) : filteredDrafts.length === 0 ? (
-              <div className="px-2 py-6 text-center text-xs text-foreground-muted">
-                {search.trim()
-                  ? isZh
-                    ? "没有匹配的文档"
-                    : "No matching docs"
-                  : isZh
-                    ? "暂无文档"
-                    : "No docs yet"}
-              </div>
-            ) : (
-              filteredDrafts.map((doc) => {
-                const active = doc.id === selectedId;
-                return (
-                  <div
-                    key={doc.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelectedId(doc.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setSelectedId(doc.id);
-                      }
-                    }}
-                    className={cn(
-                      "group relative flex w-full cursor-pointer flex-col rounded-lg border px-2.5 py-2 text-left transition-colors",
-                      active
-                        ? "border-border-outline bg-surface text-foreground shadow-xs"
-                        : "border-transparent bg-transparent text-foreground-secondary hover:bg-surface-hover/50 hover:text-foreground",
+                listed.map((item) => (
+                  <ListRow
+                    key={item.key}
+                    testId={`output-row-${item.key}`}
+                    icon={<OutputIcon icon={item.icon} />}
+                    title={item.title}
+                    meta={outputRowMeta(
+                      item,
+                      agentNameOf?.(item.terminalId, item.botId) ?? null,
+                      now,
+                      isZh,
                     )}
-                  >
-                    <div className="min-w-0 w-full">
-                      <div className="line-clamp-2 text-[13px] font-medium leading-snug">
-                        {doc.title || (isZh ? "未命名文档" : "Untitled Doc")}
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-foreground-muted">
-                        {doc.origin !== "local" ? (
-                          <span
-                            className="inline-flex shrink-0 items-center text-brand"
-                            title={
-                              doc.origin === "cloud"
-                                ? isZh
-                                  ? "云端文档"
-                                  : "Cloud doc"
-                                : isZh
-                                  ? "已同步云端"
-                                  : "Synced to Cloud"
-                            }
-                          >
-                            <Cloud size={11} />
-                          </span>
-                        ) : null}
-                        {doc.project_group ? (
-                          <span className="min-w-0 truncate">
-                            {doc.project_group}
-                          </span>
-                        ) : null}
-                        <span className="ml-auto shrink-0 font-mono text-[10.5px]">
-                          {formatShortDate(doc.updated_at)}
-                        </span>
-                      </div>
-                    </div>
-                    <IconButton
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={isZh ? "删除文档" : "Delete doc"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeleteDoc(doc.id);
-                      }}
-                      className="absolute right-1.5 top-1.5 hidden h-6 w-6 bg-surface/95 text-foreground-muted shadow-2xs transition-opacity hover:bg-danger/10 hover:text-danger [@media(hover:hover)]:group-hover:inline-flex"
-                      title={isZh ? "删除文档" : "Delete doc"}
-                    >
-                      <Trash2 size={12} />
-                    </IconButton>
-                  </div>
-                );
-              })
-            )}
-          </div>
-              </aside>
-            ) : null}
-
-            {editorPane}
-          </>
-        )}
-      </div>
-    </div>
+                    active={item.key === openKey}
+                    onOpen={() => openOutput(item)}
+                  />
+                ))
+              )}
+            </ListBody>
+          )}
+        </>
+      }
+    />
   );
 }
 

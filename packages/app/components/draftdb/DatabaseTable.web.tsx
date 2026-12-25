@@ -298,7 +298,7 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
         </div>
       )}
 
-      <div ref={scrollerRef} data-testid="draftdb-scroller" onScroll={onScroll} style={{ flex: 1, minHeight: 0, overflow: "auto", position: "relative", background: colors.bg1 }}>
+      <div ref={scrollerRef} data-testid="draftdb-scroller" onScroll={onScroll} className="overflow-x-auto overflow-y-auto" style={{ flex: 1, minHeight: 0, position: "relative", background: colors.bg1 }}>
         <div style={{ width: totalWidth, minWidth: "100%" }}>
           <div
             style={{
@@ -325,7 +325,7 @@ export function DatabaseTable({ db, view, compact, active, onViewChange, onSchem
                   onCheckedChange={() => setSelected(selected.size > 0 ? new Set() : new Set(rows.loaded().map((r) => r.id)))}
                 />
               </span>
-              <span style={{ paddingLeft: 4 }}>Title</span>
+              <span style={{ paddingLeft: 4 }}>{isZh ? "标题" : "Title"}</span>
             </div>
             {columns.map((c) => (
               <UnstyledAction

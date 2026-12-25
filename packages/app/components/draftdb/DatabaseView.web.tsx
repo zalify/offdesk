@@ -2,9 +2,10 @@
 // page laid over it. The table stays mounted under the row page so going
 // back keeps the scroll position and the page cache.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 
 import {
+  deleteDraftDatabase,
   getDraftDatabase,
   updateDraftDatabase,
 } from "@/lib/api";
@@ -22,8 +23,15 @@ import {
 import {
   ActionChip,
   Button,
+  ConfirmDeleteDialog,
+  DetailBar,
+  DetailBarMenu,
+  DetailMessage,
+  DetailTitle,
   IconButton,
   Input,
+  MenuItem,
+  MenuSeparator,
   NavRow,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -35,7 +43,11 @@ import { DatabaseTable } from "./DatabaseTable.web";
 import { REFRESH_MS } from "./usePoll";
 import { RowPage } from "./RowPage.web";
 import { ShareControl } from "./ShareControl.web";
-import { ArtifactExportMenu } from "../ArtifactExportMenu.web";
+import {
+  ArtifactExportMenuItems,
+  useArtifactExport,
+} from "../ArtifactExportMenu.web";
+import { showNotice } from "@/lib/workspaceToast";
 import { MONO, Popover } from "./ui.web";
 
 const VIEW_SAVE_DEBOUNCE_MS = 500;
@@ -44,16 +56,17 @@ export function DatabaseView({
   dbId,
   compact,
   initialViewId,
-  onBack,
   onChanged,
+  onDeleted,
 }: {
   dbId: string;
   /** Opens on this view instead of the first one (from a database embed). */
   initialViewId?: string;
   compact: boolean;
-  onBack: () => void;
   /** The database list is stale (renamed, row count changed). */
   onChanged: () => void;
+  /** Offers deleting the table, and is told once it is gone. */
+  onDeleted?: () => void;
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -63,8 +76,6 @@ export function DatabaseView({
   const [viewId, setViewId] = useState<string | null>(initialViewId ?? null);
   const [addAnchor, setAddAnchor] = useState<HTMLElement | null>(null);
   const [rowId, setRowId] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
-  const [nameDraft, setNameDraft] = useState("");
   const [tabMenu, setTabMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
 
   const dbRef = useRef<DraftDatabase | null>(null);
@@ -224,18 +235,24 @@ export function DatabaseView({
     return () => window.clearInterval(t);
   }, [refreshDb, rowId]);
 
+  const tableExport = useArtifactExport({
+    kind: "table",
+    dbId,
+    title: db?.name ?? "",
+    db,
+    isZh,
+  });
+  const [deleting, setDeleting] = useState(false);
+
   const header: React.CSSProperties = { fontFamily: MONO, color: colors.fg0 };
 
   if (!db || !activeView) {
     return (
-      <div style={{ ...header, padding: 16, fontSize: rem(13), color: colors.fg2 }}>
-        <Button type="button" size={compact ? "sm" : "xs"} variant="outline" onClick={onBack}>
-          <ChevronLeft size={13} />
-          {isZh ? "返回" : "Back"}
-        </Button>
-        <div style={{ marginTop: 12 }} role={loadError ? "alert" : undefined}>
-          {loadError ?? (isZh ? "正在加载表格…" : "Loading table…")}
-        </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <DetailBar />
+        <DetailMessage loading={!loadError} tone={loadError ? "danger" : "default"}>
+          {loadError}
+        </DetailMessage>
       </div>
     );
   }
@@ -244,82 +261,59 @@ export function DatabaseView({
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", position: "relative", ...header }}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        {compact ? (
-          <IconButton
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            data-testid="draftdb-back"
-            aria-label={isZh ? "返回表格列表" : "Back to tables"}
-            onClick={onBack}
-          >
-            <ChevronLeft size={13} />
-          </IconButton>
-        ) : (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="draftdb-back"
-            aria-label={isZh ? "返回表格列表" : "Back to tables"}
-            onClick={onBack}
-          >
-            <ChevronLeft size={13} />
-            {isZh ? "返回" : "Back"}
-          </Button>
-        )}
-        {renaming ? (
-          <Input
-            autoFocus
-            size={compact ? "default" : "sm"}
-            data-testid="draftdb-name-input"
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-            onFocus={(e) => e.currentTarget.select()}
-            onBlur={() => {
-              setRenaming(false);
-              const n = nameDraft.trim();
-              if (n && n !== db.name) void guarded(() => saveDb({ name: n }));
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              else if (e.key === "Escape") {
-                setNameDraft(db.name);
-                setRenaming(false);
-              }
-            }}
-            className="flex-1 font-semibold"
+      <DetailBar
+        actions={
+          <ShareControl
+            kind="database"
+            targetId={db.id}
+            viewId={activeView.id}
+            compact={compact}
+            size={compact ? "icon-lg" : "icon-sm"}
           />
-        ) : (
-          <UnstyledAction
-            data-testid="draftdb-name"
-            title="Click to rename"
-            onClick={() => {
-              setNameDraft(db.name);
-              setRenaming(true);
-            }}
-            style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", background: "transparent", color: colors.fg0, fontSize: rem(14), fontWeight: 600, cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minHeight: compact ? 36 : undefined }}
-          >
-            {db.name}
-          </UnstyledAction>
-        )}
-        <ArtifactExportMenu
-          kind="table"
-          dbId={db.id}
-          title={db.name}
-          db={db}
-          isZh={isZh}
-          size={compact ? "icon-sm" : "icon-xs"}
-          testId="draftdb-export"
+        }
+        menu={
+          <DetailBarMenu testId="draftdb-more">
+            <ArtifactExportMenuItems
+              kind="table"
+              isZh={isZh}
+              busy={tableExport.busy}
+              runExport={tableExport.runExport}
+            />
+            {onDeleted ? (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  variant="destructive"
+                  onClick={() => setDeleting(true)}
+                  data-testid="draftdb-delete"
+                >
+                  <Trash2 />
+                  <span>{isZh ? "删除" : "Delete"}</span>
+                </MenuItem>
+              </>
+            ) : null}
+          </DetailBarMenu>
+        }
+      >
+        <DetailTitle
+          value={db.name}
+          testId="draftdb-name"
+          onRename={(name) => void guarded(() => saveDb({ name }))}
         />
-        <ShareControl kind="database" targetId={db.id} viewId={activeView.id} compact={compact} />
-        {!compact && (
-          <span style={{ fontSize: rem(11.5), color: colors.fg2, whiteSpace: "nowrap" }}>
-            {db.project_group}
-          </span>
-        )}
-      </div>
+      </DetailBar>
+      <ConfirmDeleteDialog
+        open={deleting}
+        name={db.name}
+        onClose={() => setDeleting(false)}
+        onDelete={async () => {
+          try {
+            await deleteDraftDatabase(db.id);
+            onDeleted?.();
+          } catch (err) {
+            showNotice(hubErrorMessage(err), { tone: "error" });
+          }
+        }}
+      />
 
       <div className="scrollbar-hidden flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 px-3 py-1.5">
         {db.views.map((v) => {
@@ -412,7 +406,7 @@ export function DatabaseView({
                 void addView(t);
               }}
             >
-              {t === "table" ? "table view" : "board view"}
+              {t === "table" ? (isZh ? "表格视图" : "Table view") : isZh ? "看板视图" : "Board view"}
             </NavRow>
           ))}
         </Popover>

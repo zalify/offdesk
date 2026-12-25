@@ -53,6 +53,30 @@ Every card in Settings is a `SectionCard` from `odk-ui`; new cards elsewhere sho
 - No card inside a card: use a hairline between sections, or one inset box.
 - `odk-ui-architecture.test.ts` checks these for the Settings files.
 
+## Page Layouts
+
+A page is built from the named parts in `odk-ui/layout.tsx`. The shell says how its screen is laid out, once, with `PageFrameProvider`; the parts take their sizes, the way back and "over the list or beside it" from that. **A page fills slots and never asks which device it is on**: no `isPhone`, no `density` prop, no own header row. What a page needs and no part has is added to the part, for every end at once.
+
+| Part | What it is |
+| --- | --- |
+| `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
+| `ListHeader` | The one row over the list: avatar, name (or a menu, or segments), search, then `ListHeaderAction`s with + last |
+| `FilterChips` | One row of kinds or states, one of them on |
+| `ListBody`, `ListSectionHeading` | The scrolling part; the line over a group, which folds it when it gets `onToggle` |
+| `ListRow` | One thing: `icon`, `title`, `meta` (who and when), `trailing` (a count, a state) |
+| `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
+| `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu` |
+| `DetailBarAction`, `DetailBarButton`, `DetailBarMenu` | An icon; a button with text (at most one is `primary`); ⋯, with Delete last |
+| `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames), the name while writing, 保存中 / 已保存 |
+| `DetailBody`, `DetailMessage` | A column to read or write in; one line for loading, errors or nothing picked |
+| `DetailPanel` | Around a detail shown in a chat's side panel |
+| `ConfirmDeleteDialog` | Asks once before something that can't be brought back is deleted |
+| `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
+
+- Pass icons bare (`<Plus />`): the part gives them their size.
+- See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
+- `odk-ui-architecture.test.ts` keeps new header rows out of screens. Pages from before these parts are on its list; take them off it as they move over.
+
 ## Agent & Bot Transcript Craft
 
 Both `BotChatWorkspace.web.tsx` and `TerminalChatOverlay.web.tsx` are **siblings** and MUST share `AgentActivityFeed.web.tsx`:

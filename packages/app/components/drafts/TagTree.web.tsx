@@ -1,11 +1,13 @@
 import { useCallback, useState } from "react";
-import { Archive, ChevronDown, ChevronRight, Hash, Inbox, Table2, X } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Hash, Inbox, X } from "lucide-react";
 
 import { Button, NavRow, UnstyledAction } from "@/components/odk-ui";
 import { MONO } from "../draftdb/ui.web";
 import { ActivityHeatmap } from "./ActivityHeatmap.web";
 import { ellipsis } from "./chipStyle";
 import { tagTestId, type DraftSmartView, type TagNode } from "@/lib/draftTags";
+import { hubPrefsStorage } from "@/lib/hubPrefs";
+import { useI18n } from "@/lib/i18n";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 
@@ -13,7 +15,7 @@ const COLLAPSED_KEY = "offdesk:drafts-tag-collapsed";
 
 function loadCollapsed(): Set<string> {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(hubPrefsStorage.getItem(COLLAPSED_KEY) ?? "[]");
     return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : []);
   } catch {
     return new Set();
@@ -21,11 +23,7 @@ function loadCollapsed(): Set<string> {
 }
 
 function saveCollapsed(set: Set<string>): void {
-  try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify(Array.from(set)));
-  } catch {
-    // Storage may be blocked; the tree still works for this session.
-  }
+  hubPrefsStorage.setItem(COLLAPSED_KEY, JSON.stringify(Array.from(set)));
 }
 
 export interface SmartViewCounts {
@@ -48,9 +46,6 @@ interface TagTreeProps {
   project: string | null;
   tag: string | null;
   compact: boolean;
-  dbAvailable?: boolean;
-  dbCount?: number;
-  onOpenTables?: () => void;
   onSelectSmartView: (view: DraftSmartView) => void;
   onSelectDate: (date: string | null) => void;
   onSelectProject: (project: string | null) => void;
@@ -172,15 +167,14 @@ export function TagTree({
   project,
   tag,
   compact,
-  dbAvailable = false,
-  dbCount = 0,
-  onOpenTables,
   onSelectSmartView,
   onSelectDate,
   onSelectProject,
   onSelectTag,
   onClear,
 }: TagTreeProps) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const toggle = useCallback((key: string) => {
     setCollapsed((cur) => {
@@ -232,7 +226,7 @@ export function TagTree({
       />
 
       <Row
-        label="All"
+        label={isZh ? "全部" : "All"}
         count={totalCount}
         compact={compact}
         icon={<Inbox size={12} />}
@@ -242,7 +236,7 @@ export function TagTree({
       />
       {tagsSupported && (
         <Row
-          label="Untagged"
+          label={isZh ? "没有标签" : "Untagged"}
           count={smartCounts.untagged}
           compact={compact}
           icon={<Hash size={12} />}
@@ -252,7 +246,7 @@ export function TagTree({
         />
       )}
       <Row
-        label="Archived"
+        label={isZh ? "已归档" : "Archived"}
         count={smartCounts.archived}
         compact={compact}
         icon={<Archive size={12} />}
@@ -267,23 +261,24 @@ export function TagTree({
           size={compact ? "sm" : "xs"}
           data-testid="drafts-tag-clear"
           onClick={onClear}
-          className="ml-5 mt-0.5 self-start font-mono text-[11px] text-muted-foreground"
+          className="ml-5 mt-0.5 self-start text-xs text-muted-foreground"
         >
           <X className="size-3" />
-          clear filters
+          {isZh ? "清除筛选" : "Clear filters"}
         </Button>
       )}
 
       {tagsSupported && (
         <>
-          {sectionLabel("tags")}
+          {sectionLabel(isZh ? "标签" : "Tags")}
           {tree.length === 0 ? (
             <div
               data-testid="drafts-tag-empty"
               style={{ padding: "2px 8px", fontSize: rem(11.5), lineHeight: 1.5, color: colors.fg2 }}
             >
-              Type <code style={{ fontFamily: MONO }}>#topic/sub</code> in a note or run{" "}
-              <code style={{ fontFamily: MONO }}>offdesk memo &quot;... #topic&quot;</code>.
+              {isZh ? "在闪念里写 " : "Write "}
+              <code style={{ fontFamily: MONO }}>{isZh ? "#主题" : "#topic"}</code>
+              {isZh ? "，就会出现在这里。" : " in a memo and it shows up here."}
             </div>
           ) : (
             renderNodes(tree, 0)
@@ -291,9 +286,9 @@ export function TagTree({
         </>
       )}
 
-      {sectionLabel("projects")}
+      {sectionLabel(isZh ? "项目" : "Projects")}
       {projects.length === 0 ? (
-        <div style={{ padding: "2px 8px", fontSize: rem(11.5), color: colors.fg2 }}>none</div>
+        <div style={{ padding: "2px 8px", fontSize: rem(11.5), color: colors.fg2 }}>{isZh ? "无" : "None"}</div>
       ) : (
         projects.map((p) => (
           <Row
@@ -308,20 +303,6 @@ export function TagTree({
         ))
       )}
 
-      {dbAvailable && onOpenTables && (
-        <>
-          {sectionLabel("tables")}
-          <Row
-            label="Embedded Tables"
-            count={dbCount}
-            compact={compact}
-            icon={<Table2 size={12} />}
-            selected={false}
-            testId="drafts-mode-databases"
-            onSelect={onOpenTables}
-          />
-        </>
-      )}
     </div>
   );
 }

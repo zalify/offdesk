@@ -102,7 +102,7 @@ import {
 } from "./PrecisionBotGroupChat.web";
 import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
-import type { ArtifactsWorkspaceMode } from "./PrecisionDocsCanvasWorkspace.web";
+import type { OutputsFilter } from "@/lib/outputsList";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
   ActionChip,
@@ -576,7 +576,7 @@ export interface PrecisionDesktopShellProps {
   /** Called when the user triggers New Table from the global Split Create button. */
   onNewTable?: () => void;
   /** Active Artifacts sub-mode so the Split Create button reflects the current Artifacts tab. */
-  artifactsMode?: ArtifactsWorkspaceMode;
+  artifactsMode?: OutputsFilter;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
   /** Spawn a brand-new conversation nested directly under an Agent in the sidebar. */
@@ -3086,7 +3086,11 @@ export function PrecisionDesktopShell({
               )
             ) : activeNav === "docs" ? (
               renderTaskDoc ? (
-                renderTaskDoc({ mode: "doc", activeThread, surface: "nav" })
+                renderTaskDoc({
+                  mode: "doc",
+                  activeThread,
+                  surface: "nav",
+                })
               ) : (
                 <div className={SLOT_EMPTY_CLASS}>
                   {t("nav.docsCanvas")}

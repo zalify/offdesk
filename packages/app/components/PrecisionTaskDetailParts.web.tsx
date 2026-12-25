@@ -24,7 +24,6 @@ import {
 import type { CloudTaskStatus } from "@offdesk/shared";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { useVisualViewport } from "@/lib/hooks";
 import { isImeComposingEvent } from "@/lib/imeGuard";
 import { nativePadsSafeArea, usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
 import {
@@ -56,8 +55,6 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
-  Sheet,
-  SheetPopup,
   UnstyledAction,
 } from "@/components/odk-ui";
 import { AgentPortrait } from "./AgentPortrait.web";
@@ -699,54 +696,6 @@ export function TaskSharedChip({
         </MenuItem>
       </MenuPopup>
     </Menu>
-  );
-}
-
-/**
- * The task over the whole phone screen, like a chat. It follows the visible part of the
- * screen, so the comment box sits right on the keyboard and the bar stays at the top.
- */
-export function PhoneTaskPage({
-  open,
-  onClose,
-  title,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  children: React.ReactNode;
-}) {
-  const viewport = useVisualViewport();
-  const padded = nativePadsSafeArea();
-  // What it showed stays while it slides away
-  const shown = React.useRef(children);
-  if (open) shown.current = children;
-  return (
-    <Sheet
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-    >
-      <SheetPopup
-        side="right"
-        showCloseButton={false}
-        initialFocus={false}
-        aria-label={title}
-        style={
-          !padded && viewport && viewport.height > 0
-            ? { top: viewport.offsetTop, height: viewport.height }
-            : undefined
-        }
-        className={cn(
-          "w-screen max-w-none border-0 bg-surface",
-          !padded && "pt-[env(safe-area-inset-top)]",
-        )}
-      >
-        {shown.current}
-      </SheetPopup>
-    </Sheet>
   );
 }
 

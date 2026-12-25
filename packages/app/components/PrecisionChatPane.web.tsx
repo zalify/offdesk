@@ -161,6 +161,7 @@ import {
   ChatEventCard,
   ChatEventDisclosure,
   ChatEventRow,
+  DetailPanel,
 } from "@/components/odk-ui";
 import type { SessionUsageSummary } from "@/lib/composerEngineControls";
 import {
@@ -1995,6 +1996,21 @@ export function PrecisionChatPane({
     openChatArtifact,
   ]);
 
+  // One preview over the whole chat needs no row of tabs. Whichever row is on top has the only
+  // buttons to widen and close.
+  const viewerHasTabs = !(
+    previewCoversChat &&
+    viewerState.tabs.length === 1 &&
+    activeViewerTab?.kind !== "file"
+  );
+  const viewerControls =
+    viewerHasTabs || !activeViewerTab
+      ? {}
+      : {
+          onToggleExpanded: () => setOpenArtifactExpanded((v) => !v),
+          onClose: () => handleCloseViewerTab(activeViewerTab.key),
+        };
+
   const artifactSwitcherSlot =
     unifiedArtifacts.length > 1 ? (
       <Menu>
@@ -3077,12 +3093,7 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          {!(
-            previewCoversChat &&
-            resolvedViewerTabs.length === 1 &&
-            (activeViewerTab.kind === "draft" ||
-              activeViewerTab.kind === "open-artifact")
-          ) ? (
+          {viewerHasTabs ? (
             <UnifiedContentViewerBar
               tabs={resolvedViewerTabs}
               activeKey={activeViewerTab.key}
@@ -3122,32 +3133,35 @@ export function PrecisionChatPane({
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
               <React.Suspense fallback={<PaneLoading />}>
-                <OpenArtifactStage
-                  artifactId={activeViewerTab.entityId}
-                  isZh={isZh}
+                <DetailPanel
+                  density={previewCoversChat ? "touch" : "dense"}
                   expanded={openArtifactExpanded}
-                  onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-                  onClose={() => handleCloseViewerTab(activeViewerTab.key)}
-                  onArtifactUpdated={(updated) => {
-                    queryClient.setQueryData<OpenArtifactInfo[]>(
-                      ["odk", "open-artifacts"],
-                      (prev) =>
-                        (prev ?? []).map((a) =>
-                          a.id === updated.id ? updated : a,
-                        ),
-                    );
-                  }}
-                  onArtifactDeleted={(id) => {
-                    queryClient.setQueryData<OpenArtifactInfo[]>(
-                      ["odk", "open-artifacts"],
-                      (prev) => (prev ?? []).filter((a) => a.id !== id),
-                    );
-                    handleCloseViewerTab(makeOpenArtifactTabKey(id));
-                  }}
-                  onSendToAgent={(text) => {
-                    void handleComposerSend(text);
-                  }}
-                />
+                  {...viewerControls}
+                >
+                  <OpenArtifactStage
+                    artifactId={activeViewerTab.entityId}
+                    isZh={isZh}
+                    onArtifactUpdated={(updated) => {
+                      queryClient.setQueryData<OpenArtifactInfo[]>(
+                        ["odk", "open-artifacts"],
+                        (prev) =>
+                          (prev ?? []).map((a) =>
+                            a.id === updated.id ? updated : a,
+                          ),
+                      );
+                    }}
+                    onArtifactDeleted={(id) => {
+                      queryClient.setQueryData<OpenArtifactInfo[]>(
+                        ["odk", "open-artifacts"],
+                        (prev) => (prev ?? []).filter((a) => a.id !== id),
+                      );
+                      handleCloseViewerTab(makeOpenArtifactTabKey(id));
+                    }}
+                    onSendToAgent={(text) => {
+                      void handleComposerSend(text);
+                    }}
+                  />
+                </DetailPanel>
               </React.Suspense>
             </div>
           ) : activeViewerTab.kind === "draft" && activeDraftStage ? (
@@ -3163,13 +3177,8 @@ export function PrecisionChatPane({
                   compact={previewCoversChat}
                   activeMachineId={machineId}
                   initialView={activeViewerTab.initialView ?? "preview"}
-                  leadingSlot={
-                    previewCoversChat && resolvedViewerTabs.length === 1
-                      ? artifactSwitcherSlot
-                      : undefined
-                  }
-                  onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-                  onClose={() => handleCloseViewerTab(activeViewerTab.key)}
+                  leadingSlot={viewerHasTabs ? undefined : artifactSwitcherSlot}
+                  {...viewerControls}
                   onOpenInArtifacts={onOpenDraft}
                   onDraftUpdated={onDraftUpdated}
                   onDraftDeleted={(id) => {
@@ -3188,17 +3197,22 @@ export function PrecisionChatPane({
               className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
             >
               <React.Suspense fallback={<PaneLoading />}>
-                <DatabaseView
-                  key={activeViewerTab.entityId}
-                  dbId={activeViewerTab.entityId}
-                  compact={previewCoversChat}
-                  onBack={() => handleCloseViewerTab(activeViewerTab.key)}
-                  onChanged={() => {
-                    void queryClient.invalidateQueries({
-                      queryKey: ["odk", "draft-databases"],
-                    });
-                  }}
-                />
+                <DetailPanel
+                  density={previewCoversChat ? "touch" : "dense"}
+                  expanded={openArtifactExpanded}
+                  {...viewerControls}
+                >
+                  <DatabaseView
+                    key={activeViewerTab.entityId}
+                    dbId={activeViewerTab.entityId}
+                    compact={previewCoversChat}
+                    onChanged={() => {
+                      void queryClient.invalidateQueries({
+                        queryKey: ["odk", "draft-databases"],
+                      });
+                    }}
+                  />
+                </DetailPanel>
               </React.Suspense>
             </div>
           ) : (
