@@ -25,7 +25,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/odk-ui";
+import { DocxViewer } from "./DocxViewer.web";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
+import { XlsxViewer } from "./XlsxViewer.web";
 
 export type AttachmentMediaKind =
   | "image"
@@ -148,6 +150,17 @@ export function TaskAttachmentPreviewDialog({
     ? classifyAttachmentKind(activeAtt)
     : "file";
   const mime = activeAtt ? resolveAttachmentMime(activeAtt) : "";
+  const activeExt = (activeAtt?.name || "").split(".").pop()?.toLowerCase() ?? "";
+  const isDocx =
+    kind === "file" &&
+    (activeExt === "docx" ||
+      mime ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  const isXlsx =
+    kind === "file" &&
+    (activeExt === "xlsx" ||
+      mime ===
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 
   const canPrev = activeIndex > 0;
   const canNext = activeIndex >= 0 && activeIndex < attachments.length - 1;
@@ -384,6 +397,14 @@ export function TaskAttachmentPreviewDialog({
                   isZh={isZh}
                   onPageCount={setPdfPageCount}
                 />
+              ) : isDocx ? (
+                <div className="h-[68vh] w-full overflow-auto rounded-xl border border-border-outline bg-surface">
+                  <DocxViewer blobUrl={blobUrl} isZh={isZh} />
+                </div>
+              ) : isXlsx ? (
+                <div className="h-[68vh] w-full overflow-hidden rounded-xl border border-border-outline bg-surface">
+                  <XlsxViewer blobUrl={blobUrl} isZh={isZh} />
+                </div>
               ) : kind === "text" && textPreview !== null ? (
                 <pre className="max-h-[65vh] w-full overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border-outline bg-surface-muted/30 p-4 font-mono text-xs leading-relaxed text-foreground">
                   {textPreview}

@@ -28,6 +28,9 @@ describe("UnifiedContentViewerBar", () => {
       resolveUnifiedViewerTabIconKind({ kind: "file", filePath: "/tmp/data.csv" }),
     ).toBe("spreadsheet");
     expect(
+      resolveUnifiedViewerTabIconKind({ kind: "file", filePath: "/tmp/budget.xlsx" }),
+    ).toBe("spreadsheet");
+    expect(
       resolveUnifiedViewerTabIconKind({ kind: "file", filePath: "/tmp/spec.pdf" }),
     ).toBe("document");
     expect(

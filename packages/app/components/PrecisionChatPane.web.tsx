@@ -14,9 +14,11 @@ import {
   ArrowRightLeft,
   Bell,
   Check,
+  Download,
   FileText,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Mail,
   Paperclip,
   Reply,
@@ -29,6 +31,7 @@ import {
   FileSearch,
   Sparkles,
   Table2,
+  X,
 } from "lucide-react";
 import type {
   AgentRunInfo,
@@ -41,11 +44,20 @@ import { parseMessageSenderPrefix } from "@/lib/chatSenderAttribution";
 import {
   createDraftDatabase,
   readFile,
+  readRange as apiReadRange,
   RemoteFileError,
   upsertDraft,
   type DraftDatabase,
   type DraftInfo,
 } from "@/lib/api";
+import { describeFetchError } from "@/lib/fetchRemoteFile";
+import { blobToBase64, downloadRemote } from "@/lib/fileManager";
+import {
+  inferMimeFromFilename,
+  saveDownloadedFile,
+  type SavedDownload,
+} from "@/lib/saveDownload";
+import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   createOpenArtifact,
   getOpenArtifactTypeMeta,
@@ -58,12 +70,14 @@ import {
 } from "@/lib/chatArtifacts";
 import {
   EMPTY_UNIFIED_VIEWER_STATE,
+  classifyRemoteFileKind,
   closeUnifiedViewerTab,
   makeDatabaseTabKey,
   makeDraftTabKey,
   makeFileTabKey,
   makeOpenArtifactTabKey,
   openUnifiedViewerTab,
+  resolveChatFileOpenMode,
   selectUnifiedViewerTab,
   type UnifiedViewerTab,
   type UnifiedViewerTabsState,
@@ -71,6 +85,8 @@ import {
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import { showNotice } from "@/lib/workspaceToast";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
+import { DocumentReaderModal } from "./DocumentReaderModal.web";
+import { MediaLightbox, type MediaLightboxItem } from "./MediaLightbox.web";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
 import { UnifiedContentViewerBar } from "./UnifiedContentViewerBar.web";
@@ -1636,6 +1652,31 @@ export function PrecisionChatPane({
   const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
   const [creatingArtifact, setCreatingArtifact] = useState(false);
 
+  // Ephemeral overlays: WeChat/Feishu media lightbox, centered document/audio modal,
+  // and direct binary download progress pill (never hijacking the split pane).
+  const [lightboxState, setLightboxState] = useState<{
+    items: MediaLightboxItem[];
+    index: number;
+    machineId: string;
+    cwd?: string;
+    galleryPaths: string[];
+  } | null>(null);
+  const [readerModalState, setReaderModalState] = useState<{
+    machineId: string;
+    filePath: string;
+    cwd?: string;
+    mode: "document" | "audio";
+  } | null>(null);
+  const [directDownload, setDirectDownload] = useState<{
+    fileName: string;
+    path: string;
+    phase: "fetching" | "saving" | "done" | "error";
+    progress: { done: number; total: number } | null;
+    saved?: SavedDownload;
+    error?: string;
+  } | null>(null);
+  const directDownloadSeqRef = useRef(0);
+
   const openArtifactsDataRef = useRef(openArtifactsQuery.data);
   openArtifactsDataRef.current = openArtifactsQuery.data;
 
@@ -1729,18 +1770,31 @@ export function PrecisionChatPane({
     if (!anySplitArtifactOpen) return;
     return useOdkUiStore.getState().holdFoldableArtifactSplit();
   }, [anySplitArtifactOpen]);
-  useMobileBackHandler(anySplitArtifactOpen, () => {
-    if (openArtifactExpanded) {
-      setOpenArtifactExpanded(false);
-      return;
-    }
-    setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
-  });
+  useMobileBackHandler(
+    Boolean(lightboxState || readerModalState || anySplitArtifactOpen),
+    () => {
+      if (lightboxState) {
+        setLightboxState(null);
+        return;
+      }
+      if (readerModalState) {
+        setReaderModalState(null);
+        return;
+      }
+      if (openArtifactExpanded) {
+        setOpenArtifactExpanded(false);
+        return;
+      }
+      setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
+    },
+  );
 
-  // Reset split preview when switching conversations so another chat's tabs don't linger.
+  // Reset split preview & modals when switching conversations so another chat's state doesn't linger.
   useEffect(() => {
     setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
     setOpenArtifactExpanded(false);
+    setLightboxState(null);
+    setReaderModalState(null);
   }, [threadKey]);
 
   const handleSelectViewerTab = useCallback((key: string) => {
@@ -1787,6 +1841,278 @@ export function PrecisionChatPane({
       );
     },
     [],
+  );
+
+  const triggerDirectBinaryDownload = useCallback(
+    (params: { machineId: string; filePath: string; cwd?: string }) => {
+      const fileName = pathBasename(params.filePath) || params.filePath;
+      const seq = (directDownloadSeqRef.current += 1);
+      setDirectDownload({
+        fileName,
+        path: params.filePath,
+        phase: "fetching",
+        progress: null,
+      });
+
+      const run = async (): Promise<SavedDownload> => {
+        const mime = inferMimeFromFilename(fileName) || "application/octet-stream";
+        try {
+          const blob = await downloadRemote({
+            machineId: params.machineId,
+            path: params.filePath,
+            size: 0,
+            api: { readRange: apiReadRange },
+            onProgress: (done, total) => {
+              if (directDownloadSeqRef.current === seq) {
+                setDirectDownload((prev) =>
+                  prev ? { ...prev, progress: { done, total } } : prev,
+                );
+              }
+            },
+          });
+          if (directDownloadSeqRef.current === seq) {
+            setDirectDownload((prev) =>
+              prev ? { ...prev, phase: "saving" } : prev,
+            );
+          }
+          const dataBase64 = await blobToBase64(blob);
+          return await saveDownloadedFile({
+            filename: fileName,
+            mime,
+            dataBase64,
+          });
+        } catch (rangeErr) {
+          const msg =
+            rangeErr instanceof Error ? rangeErr.message : String(rangeErr);
+          const canFallback = /404|501|outdated|not supported|unknown/i.test(
+            msg,
+          );
+          if (!canFallback) throw rangeErr;
+          const file = await readFile(
+            params.machineId,
+            params.filePath,
+            params.cwd,
+          );
+          if (directDownloadSeqRef.current === seq) {
+            setDirectDownload((prev) =>
+              prev ? { ...prev, phase: "saving" } : prev,
+            );
+          }
+          return await saveDownloadedFile({
+            filename: file.name || fileName,
+            mime: file.mime || mime,
+            dataBase64: file.data_base64,
+          });
+        }
+      };
+
+      void run()
+        .then((saved) => {
+          if (directDownloadSeqRef.current !== seq) return;
+          setDirectDownload({
+            fileName,
+            path: params.filePath,
+            phase: "done",
+            progress: null,
+            saved,
+          });
+        })
+        .catch((err) => {
+          if (directDownloadSeqRef.current !== seq) return;
+          setDirectDownload({
+            fileName,
+            path: params.filePath,
+            phase: "error",
+            progress: null,
+            error: describeFetchError(err, params.filePath),
+          });
+        });
+    },
+    [],
+  );
+
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+
+  const openMediaInLightbox = useCallback(
+    (params: {
+      machineId: string;
+      filePath: string;
+      cwd?: string;
+      gallery?: readonly { path: string; machineId?: string; kind?: "image" | "video" }[];
+    }) => {
+      const targetKind =
+        classifyRemoteFileKind(params.filePath) === "video" ? "video" : "image";
+      const rawGallery =
+        params.gallery && params.gallery.length > 0
+          ? params.gallery
+          : [{ path: params.filePath, machineId: params.machineId, kind: targetKind }];
+      let normalized = rawGallery
+        .map((entry) => {
+          const entryKind =
+            entry.kind ??
+            (classifyRemoteFileKind(entry.path) === "video"
+              ? ("video" as const)
+              : classifyRemoteFileKind(entry.path) === "image"
+                ? ("image" as const)
+                : null);
+          if (!entryKind) return null;
+          const entryMachineId = entry.machineId || params.machineId;
+          return {
+            path: entry.path,
+            machineId: entryMachineId,
+            kind: entryKind,
+          };
+        })
+        .filter((e): e is { path: string; machineId: string; kind: "image" | "video" } =>
+          Boolean(e && e.path && e.machineId),
+        );
+
+      // WeChat/Feishu-style cross-message gallery: when clicking a single image
+      // attached in this conversation, allow flipping through all images in the thread.
+      if (normalized.length <= 1) {
+        const seen = new Set<string>();
+        const threadMedia: Array<{ path: string; machineId: string; kind: "image" | "video" }> = [];
+        for (const block of blocksRef.current) {
+          if (block.kind !== "message" || block.message.role !== "user") continue;
+          const { paths } = extractAllAttachments(block.message.text);
+          for (const p of paths) {
+            if (!p || seen.has(p)) continue;
+            const kind = classifyRemoteFileKind(p);
+            if (kind === "image" || kind === "video") {
+              seen.add(p);
+              threadMedia.push({ path: p, machineId: params.machineId, kind });
+            }
+          }
+        }
+        if (threadMedia.length > 1 && seen.has(params.filePath)) {
+          normalized = threadMedia;
+        }
+      }
+
+      if (!normalized.some((e) => e.path === params.filePath)) {
+        normalized.unshift({
+          path: params.filePath,
+          machineId: params.machineId,
+          kind: targetKind,
+        });
+      }
+
+      const items: MediaLightboxItem[] = normalized.map((entry) => {
+        const name = sentAttachmentName(entry.path) || pathBasename(entry.path) || entry.path;
+        const cachedBlobUrl = odkQueryClient.getQueryData<string>(
+          odkQueryKeys.remoteFileBlob(entry.machineId, entry.path),
+        );
+        const mime = inferMimeFromFilename(name) || undefined;
+        return {
+          id: entry.path,
+          name,
+          subtitle: entry.path,
+          kind: entry.kind,
+          mime,
+          src: cachedBlobUrl,
+          thumbSrc: entry.kind === "image" ? cachedBlobUrl : undefined,
+          resolveUrl: async () => {
+            const hit = odkQueryClient.getQueryData<string>(
+              odkQueryKeys.remoteFileBlob(entry.machineId, entry.path),
+            );
+            if (hit) return hit;
+            return await odkQueryClient.fetchQuery({
+              queryKey: odkQueryKeys.remoteFileBlob(entry.machineId, entry.path),
+              queryFn: async () => {
+                if (entry.kind === "video") {
+                  try {
+                    const blob = await downloadRemote({
+                      machineId: entry.machineId,
+                      path: entry.path,
+                      size: 0,
+                      api: { readRange: apiReadRange },
+                    });
+                    const typed = mime
+                      ? new Blob([blob], { type: mime })
+                      : blob;
+                    return URL.createObjectURL(typed);
+                  } catch {
+                    // Fall back to readFile for older nodes
+                  }
+                }
+                try {
+                  return remoteFileBlobUrl(
+                    await readFile(entry.machineId, entry.path, params.cwd),
+                  );
+                } catch (err) {
+                  if (err instanceof RemoteFileError && err.code === "not_found") {
+                    throw new Error(
+                      isZh
+                        ? "这个文件已经不在电脑上了"
+                        : "This file is no longer on the computer",
+                    );
+                  }
+                  throw err;
+                }
+              },
+              staleTime: Infinity,
+              gcTime: 10 * 60_000,
+            });
+          },
+        };
+      });
+
+      const activeIdx = Math.max(
+        0,
+        normalized.findIndex((e) => e.path === params.filePath),
+      );
+      setLightboxState({
+        items,
+        index: activeIdx,
+        machineId: params.machineId,
+        cwd: params.cwd,
+        galleryPaths: normalized.map((e) => e.path),
+      });
+    },
+    [isZh],
+  );
+
+  const openChatFileByMode = useCallback(
+    (params: {
+      machineId: string;
+      filePath: string;
+      cwd?: string;
+      galleryPaths?: readonly string[];
+    }) => {
+      const mode = resolveChatFileOpenMode(params.filePath);
+      if (mode === "lightbox") {
+        const gallery = params.galleryPaths
+          ?.filter((p) => resolveChatFileOpenMode(p) === "lightbox")
+          .map((p) => ({ path: p, machineId: params.machineId }));
+        openMediaInLightbox({
+          machineId: params.machineId,
+          filePath: params.filePath,
+          cwd: params.cwd,
+          gallery: gallery && gallery.length > 0 ? gallery : undefined,
+        });
+        return;
+      }
+      if (mode === "document-modal" || mode === "audio-modal") {
+        setReaderModalState({
+          machineId: params.machineId,
+          filePath: params.filePath,
+          cwd: params.cwd,
+          mode: mode === "audio-modal" ? "audio" : "document",
+        });
+        return;
+      }
+      if (mode === "download") {
+        triggerDirectBinaryDownload(params);
+        return;
+      }
+      openFileInUnifiedViewer(params);
+    },
+    [
+      openFileInUnifiedViewer,
+      openMediaInLightbox,
+      triggerDirectBinaryDownload,
+    ],
   );
 
   const handleSelectGalleryPath = useCallback(
@@ -2344,7 +2670,7 @@ export function PrecisionChatPane({
           parseFileHrefMachineId(href);
         const resolvedMachineId = linkMachineId || machineId || "";
         if (!filePath.endsWith("/") && resolvedMachineId) {
-          openFileInUnifiedViewer({
+          openChatFileByMode({
             machineId: resolvedMachineId,
             filePath,
             cwd: activeThreadCwdRef.current,
@@ -2358,7 +2684,7 @@ export function PrecisionChatPane({
         }
       }
     },
-    [isZh, machineId, openFileInUnifiedViewer],
+    [isZh, machineId, openChatFileByMode],
   );
 
   const onRecallMessageRef = useRef(onRecallMessage);
@@ -2380,7 +2706,7 @@ export function PrecisionChatPane({
     (paths: string[], index: number) => {
       const targetPath = paths[index];
       if (machineId && targetPath && !targetPath.endsWith("/")) {
-        openFileInUnifiedViewer({
+        openChatFileByMode({
           machineId,
           filePath: targetPath,
           cwd: activeThreadCwdRef.current,
@@ -2390,21 +2716,24 @@ export function PrecisionChatPane({
       }
       setSentPreview({ paths, index });
     },
-    [machineId, openFileInUnifiedViewer],
+    [machineId, openChatFileByMode],
   );
   const handleOpenMedia = useCallback(
     (item: LocalMediaRef, gallery: readonly LocalMediaRef[]) => {
       const resolvedMachineId = item.machineId || machineId;
       if (!resolvedMachineId) return;
-      const galleryPaths = gallery.map((g) => g.path).filter(Boolean);
-      openFileInUnifiedViewer({
+      openMediaInLightbox({
         machineId: resolvedMachineId,
         filePath: item.path,
         cwd: activeThreadCwdRef.current,
-        galleryPaths: galleryPaths.length > 0 ? galleryPaths : undefined,
+        gallery: gallery.map((g) => ({
+          path: g.path,
+          machineId: g.machineId || resolvedMachineId,
+          kind: g.kind,
+        })),
       });
     },
-    [machineId, openFileInUnifiedViewer],
+    [machineId, openMediaInLightbox],
   );
 
   const hasRecallHandler = Boolean(onRecallMessage);
@@ -3220,6 +3549,153 @@ export function PrecisionChatPane({
               {isZh ? "内容不可用或已删除" : "Content unavailable or deleted"}
             </div>
           )}
+        </div>
+      ) : null}
+
+      {lightboxState ? (
+        <MediaLightbox
+          open
+          items={lightboxState.items}
+          activeIndex={lightboxState.index}
+          onSelectIndex={(index) =>
+            setLightboxState((prev) => (prev ? { ...prev, index } : prev))
+          }
+          onClose={() => setLightboxState(null)}
+          onDockToSide={(item) => {
+            const target = lightboxState;
+            setLightboxState(null);
+            openFileInUnifiedViewer({
+              machineId: target.machineId,
+              filePath: item.id,
+              cwd: target.cwd,
+              galleryPaths:
+                target.galleryPaths.length > 1
+                  ? target.galleryPaths
+                  : undefined,
+            });
+          }}
+          isZh={isZh}
+          testId="chat-media-lightbox"
+        />
+      ) : null}
+
+      {readerModalState ? (
+        <DocumentReaderModal
+          open
+          title={
+            pathBasename(readerModalState.filePath) || readerModalState.filePath
+          }
+          subtitle={readerModalState.filePath}
+          mode={readerModalState.mode}
+          isZh={isZh}
+          onClose={() => setReaderModalState(null)}
+          onDockToSide={() => {
+            const target = readerModalState;
+            setReaderModalState(null);
+            openFileInUnifiedViewer({
+              machineId: target.machineId,
+              filePath: target.filePath,
+              cwd: target.cwd,
+            });
+          }}
+          testId="chat-document-reader-modal"
+        >
+          <React.Suspense fallback={<PaneLoading />}>
+            <PrecisionRemoteFilePreview
+              key={`${readerModalState.machineId}:${readerModalState.filePath}`}
+              machineId={readerModalState.machineId}
+              path={readerModalState.filePath}
+              cwd={readerModalState.cwd}
+              embeddedInTabs
+              onReferenceInChat={(p) => {
+                setReaderModalState(null);
+                handleReferenceFileInChat(p);
+              }}
+            />
+          </React.Suspense>
+        </DocumentReaderModal>
+      ) : null}
+
+      {directDownload ? (
+        <div
+          data-testid="chat-direct-download-card"
+          className="pointer-events-auto absolute right-4 bottom-20 z-30 flex max-w-[min(92%,380px)] flex-col gap-2 rounded-xl border border-border-outline bg-surface px-3.5 py-2.5 text-xs shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {directDownload.phase === "fetching" ||
+              directDownload.phase === "saving" ? (
+                <Loader2 size={14} className="shrink-0 animate-spin text-brand" />
+              ) : directDownload.phase === "done" ? (
+                <Check size={14} className="shrink-0 text-emerald-500" />
+              ) : (
+                <Download size={14} className="shrink-0 text-danger" />
+              )}
+              <span
+                className="truncate font-medium text-foreground"
+                title={directDownload.path}
+              >
+                {directDownload.fileName}
+              </span>
+            </div>
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              aria-label={isZh ? "关闭下载提示" : "Dismiss download"}
+              onClick={() => setDirectDownload(null)}
+            >
+              <X size={13} strokeWidth={1.9} />
+            </IconButton>
+          </div>
+          {directDownload.phase === "fetching" ||
+          directDownload.phase === "saving" ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-foreground-muted">
+                {directDownload.phase === "saving"
+                  ? isZh
+                    ? "拉取完成，正在保存到本机…"
+                    : "Saving to device…"
+                  : directDownload.progress && directDownload.progress.total > 0
+                    ? isZh
+                      ? `正在下载 ${Math.min(100, Math.round((directDownload.progress.done / directDownload.progress.total) * 100))}%…`
+                      : `Downloading ${Math.min(100, Math.round((directDownload.progress.done / directDownload.progress.total) * 100))}%…`
+                    : isZh
+                      ? "正在从远端机器拉取文件…"
+                      : "Fetching file from remote machine…"}
+              </span>
+              {directDownload.progress && directDownload.progress.total > 0 ? (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-border-outline">
+                  <div
+                    className="h-full rounded-full bg-brand transition-[width] duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.round((directDownload.progress.done / directDownload.progress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : directDownload.phase === "done" && directDownload.saved ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 flex-1 break-all text-foreground-secondary">
+                {isZh
+                  ? `已保存到 ${directDownload.saved.location}`
+                  : `Saved to ${directDownload.saved.location}`}
+              </span>
+              {directDownload.saved.open ? (
+                <Button
+                  variant="default"
+                  size="xs"
+                  onClick={() => void directDownload.saved?.open?.()}
+                >
+                  {isZh ? "打开" : "Open"}
+                </Button>
+              ) : null}
+            </div>
+          ) : directDownload.error ? (
+            <span className="break-words text-danger">
+              {directDownload.error}
+            </span>
+          ) : null}
         </div>
       ) : null}
 

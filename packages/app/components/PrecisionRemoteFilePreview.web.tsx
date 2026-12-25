@@ -60,11 +60,16 @@ import {
 } from "@/components/odk-ui";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
 import { DocxViewer } from "./DocxViewer.web";
+import { XlsxViewer } from "./XlsxViewer.web";
 import { HtmlPreviewFrame } from "./DraftArtifactStage.web";
+import { clampZoom as clampPdfZoom, stepZoom as stepPdfZoom } from "@/lib/pdfPreview";
 import "./PrecisionChatPane.css";
 
 const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+const XLSX_MIME =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const INLINE_MEDIA_KINDS = new Set<RemoteFileViewerKind>([
   "image",
@@ -72,6 +77,7 @@ const INLINE_MEDIA_KINDS = new Set<RemoteFileViewerKind>([
   "audio",
   "pdf",
   "docx",
+  "xlsx",
 ]);
 
 const EXTRA_MEDIA_MIME_MAP: Record<string, string> = {
@@ -84,6 +90,7 @@ const EXTRA_MEDIA_MIME_MAP: Record<string, string> = {
   flac: "audio/flac",
   aac: "audio/aac",
   opus: "audio/opus",
+  xlsx: XLSX_MIME,
 };
 
 export function resolveInlineMediaMime(filename: string): string {
@@ -244,6 +251,8 @@ export function PrecisionRemoteFilePreview({
     "preview",
   );
   const [csvView, setCsvView] = useState<"table" | "source">("table");
+  const [pdfZoom, setPdfZoom] = useState(1);
+  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
 
   // Interactive image viewer state
   const [imageZoom, setImageZoom] = useState(1);
@@ -297,6 +306,8 @@ export function PrecisionRemoteFilePreview({
     panDragRef.current = null;
     setMarkdownView("preview");
     setCsvView("table");
+    setPdfZoom(1);
+    setPdfPageCount(null);
   }, [path]);
 
   // Reset pan when zooming back to fit or smaller
@@ -792,6 +803,13 @@ export function PrecisionRemoteFilePreview({
   const docxBlobUrl =
     (inlineMedia?.mime === DOCX_MIME ? inlineMedia.blobUrl : null) ||
     (preview?.isBinary && downloadResult?.saved?.mime === DOCX_MIME
+      ? downloadResult.saved.blobUrl
+      : null) ||
+    null;
+
+  const xlsxBlobUrl =
+    (inlineMedia?.mime === XLSX_MIME ? inlineMedia.blobUrl : null) ||
+    (preview?.isBinary && downloadResult?.saved?.mime === XLSX_MIME
       ? downloadResult.saved.blobUrl
       : null) ||
     null;
@@ -1323,14 +1341,63 @@ export function PrecisionRemoteFilePreview({
         ) : pdfBlobUrl ? (
           // pdf.js canvas pages, not an iframe on the blob: Android WebView has
           // no built-in PDF viewer and shows an iframe'd PDF as a blank pane.
-          <PdfCanvasViewer
-            blobUrl={pdfBlobUrl}
-            zoom={1}
-            isZh={isZh}
-            className="flex min-h-full w-full flex-col gap-3 bg-surface-muted/40 p-3"
-          />
+          <div
+            data-testid="precision-file-pdf-viewer"
+            className="flex h-full min-h-0 flex-col"
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background/80 px-3 py-1.5">
+              <span className="font-mono text-[11px] tabular-nums text-foreground-muted">
+                {pdfPageCount
+                  ? isZh
+                    ? `共 ${pdfPageCount} 页`
+                    : `${pdfPageCount} pages`
+                  : "PDF"}
+              </span>
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="icon-xs"
+                  onClick={() => setPdfZoom((z) => stepPdfZoom(z, -1))}
+                  title={isZh ? "缩小" : "Zoom out"}
+                  data-testid="precision-file-pdf-zoom-out"
+                >
+                  <ZoomOut size={13} strokeWidth={1.9} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setPdfZoom(1)}
+                  title={isZh ? "重置缩放 (100%)" : "Reset zoom (100%)"}
+                  className="min-w-[54px] font-mono text-[11px] tabular-nums"
+                  data-testid="precision-file-pdf-zoom-reset"
+                >
+                  {Math.round(clampPdfZoom(pdfZoom) * 100)}%
+                </Button>
+                <Button
+                  variant="outline"
+                  size="icon-xs"
+                  onClick={() => setPdfZoom((z) => stepPdfZoom(z, 1))}
+                  title={isZh ? "放大" : "Zoom in"}
+                  data-testid="precision-file-pdf-zoom-in"
+                >
+                  <ZoomIn size={13} strokeWidth={1.9} />
+                </Button>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto">
+              <PdfCanvasViewer
+                blobUrl={pdfBlobUrl}
+                zoom={pdfZoom}
+                isZh={isZh}
+                onPageCount={setPdfPageCount}
+                className="flex min-h-full w-full flex-col gap-3 bg-surface-muted/40 p-3"
+              />
+            </div>
+          </div>
         ) : docxBlobUrl ? (
           <DocxViewer blobUrl={docxBlobUrl} isZh={isZh} />
+        ) : xlsxBlobUrl ? (
+          <XlsxViewer blobUrl={xlsxBlobUrl} isZh={isZh} />
         ) : imageBlobUrl ? (
           <div
             data-testid="precision-file-image-viewer"
