@@ -959,10 +959,7 @@ export function PrecisionMobileInbox({
             <div
               role="tablist"
               aria-label={isZh ? "消息筛选" : "Message filters"}
-              className={cn(
-                "flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-                compact ? "gap-1" : "gap-1.5",
-              )}
+              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {filterPills.map((pill) => {
                 const active = filter === pill.id;
@@ -987,8 +984,8 @@ export function PrecisionMobileInbox({
                     className={cn(
                       "shrink-0 rounded-full font-medium",
                       compact
-                        ? "h-6 px-2 text-[11px]"
-                        : "h-7 px-2.5 text-[11.5px]",
+                        ? "h-6 px-1.5 text-[11px]"
+                        : "h-7 px-2 text-[11px]",
                       active
                         ? "border-brand/40 bg-brand/12 text-brand"
                         : "border-border-outline bg-surface text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
