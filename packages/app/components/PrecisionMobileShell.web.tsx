@@ -175,6 +175,7 @@ import {
   TabsTab,
   UnstyledAction,
   SearchInput,
+  PageFrameProvider,
 } from "@/components/odk-ui";
 import {
   ConversationAgentLogo,
@@ -3379,53 +3380,64 @@ export function PrecisionMobileShell({
       </nav>
     );
     // Tasks and messages have a list of their own on the left, with the navigation under it
-    const pageHasNav = mobileImMode === "inbox" && activeNav === "tasks";
+    const pageHasNav =
+      mobileImMode === "inbox" && (activeNav === "tasks" || activeNav === "docs");
+    const pageLayout = {
+      split: true,
+      density: "touch" as const,
+      headerLeading: accountMenu,
+      listClassName: leftWidth,
+      listFooter: pageHasNav ? (
+        <>
+          {dockAccessory ? (
+            <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
+          ) : null}
+          <div data-notice-avoid="" className="shrink-0 border-t border-border">
+            {navBar}
+          </div>
+        </>
+      ) : undefined,
+    };
     const foldablePage = (
-      <div
-        // Pages share a Suspense boundary: without a key, the one just left stays in the
-        // document, navigation included, while the next one loads
-        key={activeNav}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-        data-testid={`precision-view-${activeNav}`}
+      <PageFrameProvider
+        frame={{
+          density: "touch",
+          split: true,
+          account: accountMenu,
+          navigation: pageLayout.listFooter,
+          listWidthClassName: leftWidth,
+        }}
       >
-        {activeNav === "tasks"
-          ? renderMultiList?.({
-              activeThread,
-              layout: {
-                split: true,
-                density: "touch",
-                headerLeading: accountMenu,
-                listClassName: leftWidth,
-                listFooter: pageHasNav ? (
-                  <>
-                    {dockAccessory ? (
-                      <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
-                    ) : null}
-                    <div data-notice-avoid="" className="shrink-0 border-t border-border">
-                      {navBar}
-                    </div>
-                  </>
-                ) : undefined,
-                onNewTask,
-              },
-              onOpenThread: (id) => {
-                const matched = sortedThreads.find(
-                  (r) => r.id === id || r.ref === id,
-                );
-                if (matched) onSelectThread(matched);
-                setActiveNav("chat");
-              },
-            })
-          : activeNav === "docs"
-            ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
-            : activeNav === "files"
-              ? renderFiles?.({
-                  activeThread,
-                  surface: "nav",
-                  onOpenThread: openThreadFromNav,
-                })
-              : renderSettings?.({ onClose: () => setActiveNav("chat") })}
-      </div>
+        <div
+          // Pages share a Suspense boundary: without a key, the one just left stays in the
+          // document, navigation included, while the next one loads
+          key={activeNav}
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          data-testid={`precision-view-${activeNav}`}
+        >
+          {activeNav === "tasks"
+            ? renderMultiList?.({
+                activeThread,
+                layout: { ...pageLayout, onNewTask },
+                onOpenThread: (id) => {
+                  const matched = sortedThreads.find(
+                    (r) => r.id === id || r.ref === id,
+                  );
+                  if (matched) onSelectThread(matched);
+                  setActiveNav("chat");
+                },
+              })
+            : activeNav === "docs"
+              ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+              : activeNav === "files"
+                ? renderFiles?.({
+                    activeThread,
+                    surface: "nav",
+                    onOpenThread: openThreadFromNav,
+                  })
+                : renderSettings?.({ onClose: () => setActiveNav("chat") })}
+        </div>
+      </PageFrameProvider>
     );
 
     if (mobileImMode === "inbox") {
@@ -4299,9 +4311,10 @@ export function PrecisionMobileShell({
   const phoneChatFillsScreen =
     mobileImMode === "inbox" &&
     (showingPhoneInboxChat || showingBotsWorkspace || (activeNav === "bots" && botChatOpen));
+  // Its `ListHeader` is the top of the screen
+  const pageHasOwnHeader = activeNav === "tasks" || activeNav === "docs";
   const hidePhoneTopBar =
-    activeNav === "tasks" ||
-    activeNav === "docs" ||
+    pageHasOwnHeader ||
     showingBotsWorkspace ||
     // An artifact preview in full screen, which has its own toolbar
     (showingConversation && phoneDockHidden);
@@ -4548,10 +4561,10 @@ export function PrecisionMobileShell({
             !keyboardOpen &&
             !nativeSafeAreaHandled &&
             "pb-[env(safe-area-inset-bottom)]",
-          hidePhoneTopBar && activeNav !== "tasks" && "bg-background-secondary",
+          hidePhoneTopBar && !pageHasOwnHeader && "bg-background-secondary",
           hidePhoneTopBar &&
             !nativeSafeAreaHandled &&
-            (activeNav === "tasks"
+            (pageHasOwnHeader
               ? "pt-[env(safe-area-inset-top)]"
               : "pt-[max(8px,env(safe-area-inset-top))]"),
         )}
@@ -4669,7 +4682,13 @@ export function PrecisionMobileShell({
                 },
               })
             : activeNav === "docs"
-              ? renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })
+              ? (
+                  <PageFrameProvider
+                    frame={{ density: "touch", split: false, account: accountMenu }}
+                  >
+                    {renderTaskDoc?.({ mode: "doc", activeThread, surface: "nav" })}
+                  </PageFrameProvider>
+                )
               : activeNav === "files"
                 ? renderFiles?.({
                     activeThread,

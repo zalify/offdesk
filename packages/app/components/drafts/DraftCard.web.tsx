@@ -8,11 +8,9 @@ import {
   Copy,
   FileText,
   MoreHorizontal,
-  PanelRight,
   Pencil,
   Plus,
   RotateCcw,
-  Send,
   Share2,
   Terminal,
   Trash2,
@@ -41,7 +39,6 @@ import {
   isShortMemo,
   relativeTime,
 } from "@/lib/draftTags";
-import { hasStageableArtifact } from "@/lib/artifactStage";
 import type { DraftInfo } from "@/lib/api";
 import { hydrateDraft } from "@/lib/usePrecisionHubState";
 
@@ -51,6 +48,8 @@ interface DraftCardProps {
   draft: DraftInfo;
   activeMachineId?: string | null;
   compact: boolean;
+  /** It is the one open beside the list. */
+  active?: boolean;
   copied: boolean;
   selectedTag: string | null;
   onOpen: () => void;
@@ -63,8 +62,6 @@ interface DraftCardProps {
   onShareCreated?: () => void;
   onTurnIntoTodo?: () => void;
   onPromoteToDoc?: () => Promise<void> | void;
-  onOpenStage?: () => void;
-  onSend?: () => void;
 }
 
 /** Compact card timestamp: `20:12` today, `12-16 20:12` this year, else `2025-12-16`. */
@@ -138,6 +135,7 @@ export function DraftCard({
   draft: d,
   activeMachineId = null,
   compact,
+  active = false,
   copied,
   selectedTag,
   onOpen,
@@ -150,8 +148,6 @@ export function DraftCard({
   onShareCreated,
   onTurnIntoTodo,
   onPromoteToDoc,
-  onOpenStage,
-  onSend,
 }: DraftCardProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -159,7 +155,6 @@ export function DraftCard({
 
   const previewContent = d.summary_only ? (d.content_preview ?? d.content) : d.content;
   const shortMemo = useMemo(() => isShortMemo(d), [d]);
-  const stageable = useMemo(() => hasStageableArtifact(previewContent), [previewContent]);
   const excerpt = useMemo(() => (shortMemo ? "" : excerptFromMarkdown(previewContent)), [shortMemo, previewContent]);
   const badges = useMemo(() => (shortMemo ? [] : detectArtifactBadges(previewContent)), [shortMemo, previewContent]);
   const displayTitle = useMemo(() => draftDisplayTitle(d), [d]);
@@ -301,24 +296,20 @@ export function DraftCard({
         e.stopPropagation();
         setMenuOpen(true);
       }}
-      className="-mr-1.5 -mt-1 shrink-0 text-foreground-muted hover:text-foreground"
+      className="-my-2 -mr-1.5 shrink-0 text-foreground-muted hover:text-foreground"
     >
       <MoreHorizontal className="size-4" />
     </IconButton>
-  ) : (
+  ) : null;
+  // At the end of the last line, where they cover nothing; the rest is on the memo's own page
+  const hoverActions = compact || busyInline ? null : (
     <div
       onClick={(e) => e.stopPropagation()}
-      className={cn(
-        "-mr-1 -mt-0.5 flex shrink-0 items-center gap-0.5 transition-opacity duration-150",
-        busyInline || confirmDelete
-          ? "opacity-100"
-          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-      )}
+      className="-my-1.5 -mr-1.5 flex shrink-0 items-center opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100"
     >
       <IconButton
         variant="ghost"
         size="icon-xs"
-        active={editing}
         data-testid={`draft-card-edit-${d.id}`}
         title={t("编辑", "Edit")}
         aria-label={t("编辑", "Edit")}
@@ -329,7 +320,6 @@ export function DraftCard({
       <IconButton
         variant="ghost"
         size="icon-xs"
-        active={appending}
         data-testid={`draft-card-append-${d.id}`}
         title={t("追加", "Append")}
         aria-label={t("追加", "Append")}
@@ -337,122 +327,16 @@ export function DraftCard({
       >
         <Plus className="size-3.5" />
       </IconButton>
-      {onOpenStage && stageable ? (
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          data-testid={`draft-card-stage-${d.id}`}
-          title={t("在画布中打开", "Open in Stage")}
-          aria-label={t("在画布中打开", "Open in Stage")}
-          onClick={onOpenStage}
-        >
-          <PanelRight className="size-3.5" />
-        </IconButton>
-      ) : null}
-      {onPromoteToDoc ? (
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          data-testid={`draft-card-promote-doc-${d.id}`}
-          title={t("转为文档", "Promote to doc")}
-          aria-label={t("转为文档", "Promote to doc")}
-          onClick={() => void onPromoteToDoc()}
-        >
-          <FileText className="size-3.5" />
-        </IconButton>
-      ) : null}
-      {onTurnIntoTodo ? (
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          data-testid={`draft-card-to-todo-${d.id}`}
-          title={t("转为任务", "Turn into task")}
-          aria-label={t("转为任务", "Turn into task")}
-          onClick={onTurnIntoTodo}
-        >
-          <CheckSquare className="size-3.5" />
-        </IconButton>
-      ) : null}
       <IconButton
         variant="ghost"
         size="icon-xs"
-        title={t("复制", "Copy")}
-        aria-label={t("复制", "Copy")}
+        title={copied ? t("已复制", "Copied") : t("复制", "Copy")}
+        aria-label={copied ? t("已复制", "Copied") : t("复制", "Copy")}
         onClick={onCopy}
         className={copied ? "text-success-foreground" : undefined}
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
       </IconButton>
-      {onSend ? (
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          title={t("发送到终端", "Send to terminal")}
-          aria-label={t("发送到终端", "Send to terminal")}
-          onClick={onSend}
-        >
-          <Send className="size-3.5" />
-        </IconButton>
-      ) : null}
-      <LazyShareButton
-        targetId={d.id}
-        compact={false}
-        testId={`draft-card-share-${d.id}`}
-        buttonStyle={{
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: 24,
-          height: 24,
-          borderRadius: 6,
-          border: 0,
-          background: "transparent",
-          color: "inherit",
-          cursor: "pointer",
-          opacity: 0.8,
-        }}
-        onCreated={onShareCreated}
-      >
-        <Share2 size={13} />
-      </LazyShareButton>
-      <IconButton
-        variant="ghost"
-        size="icon-xs"
-        data-testid={`draft-card-archive-${d.id}`}
-        title={d.archived ? t("恢复", "Restore") : t("归档", "Archive")}
-        aria-label={d.archived ? t("恢复", "Restore") : t("归档", "Archive")}
-        onClick={onArchive}
-      >
-        {d.archived ? <RotateCcw className="size-3.5" /> : <Archive className="size-3.5" />}
-      </IconButton>
-      {confirmDelete ? (
-        <>
-          <Button
-            variant="destructive-outline"
-            size="xs"
-            data-testid={`draft-card-delete-confirm-${d.id}`}
-            disabled={deleting}
-            onClick={() => void handleConfirmDelete()}
-          >
-            {deleting ? "…" : t("删除", "Delete")}
-          </Button>
-          <Button variant="ghost" size="xs" onClick={() => setConfirmDelete(false)}>
-            {t("取消", "Cancel")}
-          </Button>
-        </>
-      ) : (
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          data-testid={`draft-card-delete-${d.id}`}
-          title={t("删除", "Delete")}
-          aria-label={t("删除", "Delete")}
-          onClick={() => setConfirmDelete(true)}
-          className="hover:text-destructive-foreground"
-        >
-          <Trash2 className="size-3.5" />
-        </IconButton>
-      )}
     </div>
   );
 
@@ -476,6 +360,7 @@ export function DraftCard({
         "group relative flex min-w-0 shrink-0 flex-col gap-2 rounded-xl border border-border-outline bg-card px-3.5 py-3 text-left shadow-xs/5 outline-none transition-[border-color,box-shadow] duration-150",
         "focus-visible:ring-2 focus-visible:ring-ring/40",
         busyInline ? "cursor-default" : "cursor-pointer hover:border-border hover:shadow-sm/5",
+        active && "border-brand/40 bg-brand/5 hover:border-brand/40",
       )}
     >
       {/* Title row (documents & titled memos) with actions on the right */}
@@ -643,66 +528,69 @@ export function DraftCard({
 
       {/* Footer: meta · artifact badges · tags (single quiet line that wraps) */}
       {hasFooter ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-[11.5px] leading-none text-foreground-muted">
-          <span
-            title={`${formatFullTimestamp(d.created_at)} · ${t("更新于", "updated")} ${relativeTime(d.updated_at)}`}
-            className="shrink-0 tabular-nums"
-          >
-            {formatCardTime(d.created_at)}
-          </span>
-          {d.source_terminal_id ? (
+        <div className="flex min-w-0 items-end gap-2">
+          <div className="flex min-h-5 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5 text-[11.5px] leading-none text-foreground-muted">
             <span
-              data-testid={`draft-card-cli-badge-${d.id}`}
-              title={t(`来自终端 ${d.source_terminal_id}`, `Captured from terminal ${d.source_terminal_id}`)}
-              className="inline-flex shrink-0 items-center gap-1"
+              title={`${formatFullTimestamp(d.created_at)} · ${t("更新于", "updated")} ${relativeTime(d.updated_at)}`}
+              className="shrink-0 tabular-nums"
             >
-              <Terminal className="size-3 opacity-70" />
-              CLI
+              {formatCardTime(d.created_at)}
             </span>
-          ) : null}
-          {projectLabel ? (
-            <span className="min-w-0 max-w-[40%] truncate" title={projectLabel}>
-              {projectLabel}
-            </span>
-          ) : null}
-          {d.archived ? (
-            <Badge variant="outline" size="sm">
-              {t("已归档", "Archived")}
-            </Badge>
-          ) : null}
-          {badges.length > 0 ? (
-            <span data-testid={`draft-card-badges-${d.id}`} className="inline-flex flex-wrap items-center gap-1">
-              {badges.map((b) => (
-                <Badge key={b} variant="secondary" size="sm" className="font-mono">
-                  {b}
-                </Badge>
-              ))}
-            </span>
-          ) : null}
-          {shown.map((tag) => {
-            const isActive = selectedTag?.toLowerCase() === tag.toLowerCase();
-            const isInline = inline.has(tag.toLowerCase());
-            return (
-              <UnstyledAction
-                key={tag}
-                data-testid={`draft-card-tag-${d.id}-${tag}`}
-                title={isInline ? t(`#${tag}（来自正文）`, `#${tag} (from the body)`) : `#${tag}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectTag(tag);
-                }}
-                className={cn(
-                  "inline-flex h-5 max-w-full items-center rounded-md px-1.5 text-[11.5px] transition-colors",
-                  isActive
-                    ? "bg-primary/10 text-primary"
-                    : "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-                )}
+            {d.source_terminal_id ? (
+              <span
+                data-testid={`draft-card-cli-badge-${d.id}`}
+                title={t(`来自终端 ${d.source_terminal_id}`, `Captured from terminal ${d.source_terminal_id}`)}
+                className="inline-flex shrink-0 items-center gap-1"
               >
-                <span className="truncate">#{tag}</span>
-              </UnstyledAction>
-            );
-          })}
-          {hidden > 0 ? <span className="shrink-0">+{hidden}</span> : null}
+                <Terminal className="size-3 opacity-70" />
+                CLI
+              </span>
+            ) : null}
+            {projectLabel ? (
+              <span className="min-w-0 max-w-[40%] truncate" title={projectLabel}>
+                {projectLabel}
+              </span>
+            ) : null}
+            {d.archived ? (
+              <Badge variant="outline" size="sm">
+                {t("已归档", "Archived")}
+              </Badge>
+            ) : null}
+            {badges.length > 0 ? (
+              <span data-testid={`draft-card-badges-${d.id}`} className="inline-flex flex-wrap items-center gap-1">
+                {badges.map((b) => (
+                  <Badge key={b} variant="secondary" size="sm" className="font-mono">
+                    {b}
+                  </Badge>
+                ))}
+              </span>
+            ) : null}
+            {shown.map((tag) => {
+              const isActive = selectedTag?.toLowerCase() === tag.toLowerCase();
+              const isInline = inline.has(tag.toLowerCase());
+              return (
+                <UnstyledAction
+                  key={tag}
+                  data-testid={`draft-card-tag-${d.id}-${tag}`}
+                  title={isInline ? t(`#${tag}（来自正文）`, `#${tag} (from the body)`) : `#${tag}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTag(tag);
+                  }}
+                  className={cn(
+                    "inline-flex h-5 max-w-full items-center rounded-md px-1.5 text-[11.5px] transition-colors",
+                    isActive
+                      ? "bg-primary/10 text-primary"
+                      : "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+                  )}
+                >
+                  <span className="truncate">#{tag}</span>
+                </UnstyledAction>
+              );
+            })}
+            {hidden > 0 ? <span className="shrink-0">+{hidden}</span> : null}
+          </div>
+          {hoverActions}
         </div>
       ) : null}
 
@@ -756,17 +644,6 @@ export function DraftCard({
                   startAppend();
                 }}
               />
-              {onOpenStage && stageable ? (
-                <SheetActionRow
-                  testId={`draft-card-stage-${d.id}`}
-                  icon={<PanelRight className="size-4" />}
-                  label={t("在画布中打开", "Open in Stage")}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenStage();
-                  }}
-                />
-              ) : null}
               {onPromoteToDoc ? (
                 <SheetActionRow
                   testId={`draft-card-promote-doc-${d.id}`}
@@ -797,16 +674,6 @@ export function DraftCard({
                   setMenuOpen(false);
                 }}
               />
-              {onSend ? (
-                <SheetActionRow
-                  icon={<Send className="size-4" />}
-                  label={t("发送到终端", "Send to terminal")}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSend();
-                  }}
-                />
-              ) : null}
               <LazyShareButton
                 targetId={d.id}
                 compact

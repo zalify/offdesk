@@ -8,3 +8,4 @@ export * from "./date-time-pickers";
 export * from "./patterns";
 export * from "./usage";
 export * from "./html";
+export * from "./layout";

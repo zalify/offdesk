@@ -87,8 +87,9 @@ export interface DraftArtifactStageProps {
   initialView?: "preview" | "edit" | "source";
   /** Optional switcher dropdown rendered on the left of the top bar. */
   leadingSlot?: React.ReactNode;
-  onToggleExpanded: () => void;
-  onClose: () => void;
+  /** Left out where the row of tabs above already has these buttons. */
+  onToggleExpanded?: () => void;
+  onClose?: () => void;
   /** Opens this draft in the full Artifacts -> Docs workspace. */
   onOpenInArtifacts?: (draft: DraftInfo) => void;
   /** Called whenever title, content, or restored version updates on the Hub. */
@@ -371,7 +372,7 @@ export function DraftArtifactStage({
       await deleteDraft(draft.id);
       setDeleteOpen(false);
       onDraftDeleted?.(draft.id);
-      onClose();
+      onClose?.();
       showNotice(isZh ? "已删除产物" : "Artifact deleted");
     } catch {
       showNotice(isZh ? "删除失败" : "Failed to delete");
@@ -638,21 +639,23 @@ export function DraftArtifactStage({
                       <span className="text-[11px] text-foreground-muted">{comments.length}</span>
                     ) : null}
                   </MenuItem>
-                  <MenuItem
-                    data-testid="draft-artifact-stage-expand-item"
-                    onClick={onToggleExpanded}
-                  >
-                    {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                    <span>
-                      {expanded
-                        ? isZh
-                          ? "退出全屏"
-                          : "Exit full screen"
-                        : isZh
-                          ? "全屏"
-                          : "Full screen"}
-                    </span>
-                  </MenuItem>
+                  {onToggleExpanded ? (
+                    <MenuItem
+                      data-testid="draft-artifact-stage-expand-item"
+                      onClick={onToggleExpanded}
+                    >
+                      {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                      <span>
+                        {expanded
+                          ? isZh
+                            ? "退出全屏"
+                            : "Exit full screen"
+                          : isZh
+                            ? "全屏"
+                            : "Full screen"}
+                      </span>
+                    </MenuItem>
+                  ) : null}
                   <MenuSeparator />
                 </>
               ) : null}
@@ -724,7 +727,7 @@ export function DraftArtifactStage({
             </MenuPopup>
           </Menu>
 
-          {!compact ? (
+          {!compact && onToggleExpanded ? (
             <IconButton
               variant="ghost"
               size="icon-sm"
@@ -737,16 +740,18 @@ export function DraftArtifactStage({
             </IconButton>
           ) : null}
 
-          <IconButton
-            variant="ghost"
-            size="icon-sm"
-            aria-label={isZh ? "关闭预览" : "Close preview"}
-            title={isZh ? "关闭预览" : "Close preview"}
-            onClick={onClose}
-            data-testid="draft-artifact-stage-close"
-          >
-            <X size={14} />
-          </IconButton>
+          {onClose ? (
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              aria-label={isZh ? "关闭预览" : "Close preview"}
+              title={isZh ? "关闭预览" : "Close preview"}
+              onClick={onClose}
+              data-testid="draft-artifact-stage-close"
+            >
+              <X size={14} />
+            </IconButton>
+          ) : null}
 
           {morePanel === "share" ? (
             <ShareOverlay

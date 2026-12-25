@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { useMemo } from "react";
 
 import { UnstyledAction } from "@/components/odk-ui";
@@ -40,6 +41,7 @@ export function ActivityHeatmap({
   onSelectDate,
   weeks = 12,
 }: ActivityHeatmapProps) {
+  const isZh = useI18n().locale === "zh-CN";
   const grid = useMemo(() => buildHeatmapGrid(drafts, weeks), [drafts, weeks]);
 
   const statItem = (value: number, label: string, testId: string) => (
@@ -90,15 +92,15 @@ export function ActivityHeatmap({
       }}
     >
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6 }}>
-        {statItem(memoCount, "memos", "drafts-stat-memos")}
-        {statItem(tagCount, "tags", "drafts-stat-tags")}
-        {statItem(grid.activeDays, "days", "drafts-stat-days")}
+        {statItem(memoCount, isZh ? "闪念" : "memos", "drafts-stat-memos")}
+        {statItem(tagCount, isZh ? "标签" : "tags", "drafts-stat-tags")}
+        {statItem(grid.activeDays, isZh ? "天" : "days", "drafts-stat-days")}
       </div>
 
       <div
         data-testid="drafts-heatmap"
         role="grid"
-        aria-label="Memo activity heatmap"
+        aria-label={isZh ? "每天记了多少闪念" : "Memos per day"}
         style={{
           display: "grid",
           gridTemplateColumns: `repeat(${weeks}, minmax(0, 1fr))`,
@@ -109,7 +111,9 @@ export function ActivityHeatmap({
           <div key={colIdx} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
             {col.map((cell) => {
               const selected = selectedDate === cell.date;
-              const title = `${cell.date} · ${cell.count} ${cell.count === 1 ? "memo" : "memos"}`;
+              const title = isZh
+                ? `${cell.date} · ${cell.count} 条`
+                : `${cell.date} · ${cell.count} ${cell.count === 1 ? "memo" : "memos"}`;
               return (
                 <UnstyledAction
                   key={cell.date}

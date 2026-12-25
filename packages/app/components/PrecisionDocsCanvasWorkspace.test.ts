@@ -1,83 +1,40 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
-import { hydrateHubPrefs } from "@/lib/hubPrefs";
+import { describe, expect, it } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { mergeSummaryDraftsWithHydrated } from "@/lib/usePrecisionHubState";
 import { CREATABLE_OPEN_ARTIFACT_TYPES, OPEN_ARTIFACT_TYPES } from "@/lib/openArtifactsApi";
-import { DatabaseList } from "./draftdb/DatabaseList.web";
 import { QuickComposer } from "./drafts/QuickComposer.web";
-import {
-  ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY,
-  PrecisionDocsCanvasWorkspace,
-  readInitialArtifactsWorkspaceMode,
-} from "./PrecisionDocsCanvasWorkspace.web";
+import { PageFrameProvider } from "@/components/odk-ui";
+import { PrecisionDocsCanvasWorkspace } from "./PrecisionDocsCanvasWorkspace.web";
 
-describe("readInitialArtifactsWorkspaceMode", () => {
-  const originalWindow = (globalThis as { window?: unknown }).window;
-
-  afterEach(() => {
-    if (originalWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window;
-    } else {
-      (globalThis as { window?: unknown }).window = originalWindow;
-    }
-  });
-
-  // The choice is a preference in the Hub's settings (lib/hubPrefs.ts)
-  function stubLocalStorage(value: string | null) {
-    hydrateHubPrefs(value === null ? {} : { [`pref.${ARTIFACTS_WORKSPACE_MODE_STORAGE_KEY}`]: value });
-  }
-
-  it("defaults to docs when window or stored preference is absent", () => {
-    delete (globalThis as { window?: unknown }).window;
-    expect(readInitialArtifactsWorkspaceMode()).toBe("docs");
-
-    stubLocalStorage(null);
-    expect(readInitialArtifactsWorkspaceMode()).toBe("docs");
-
-    stubLocalStorage("invalid");
-    expect(readInitialArtifactsWorkspaceMode()).toBe("docs");
-  });
-
-  it("restores saved notes, docs, or tables preference", () => {
-    stubLocalStorage("notes");
-    expect(readInitialArtifactsWorkspaceMode()).toBe("notes");
-
-    stubLocalStorage("tables");
-    expect(readInitialArtifactsWorkspaceMode()).toBe("tables");
-
-    stubLocalStorage("docs");
-    expect(readInitialArtifactsWorkspaceMode()).toBe("docs");
-  });
-});
-
-describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
-  it("renders unified muted CardFrame header in PrecisionDocsCanvasWorkspace", () => {
+describe("The 产出 page", () => {
+  it("is one row (产出, search, +), the kinds, and a list", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
-        children: createElement(PrecisionDocsCanvasWorkspace, {
-          surface: "nav",
-          initialDrafts: [],
-        }),
+        children: createElement(PrecisionDocsCanvasWorkspace, { surface: "nav", initialDrafts: [] }),
       }),
     );
 
     expect(html).toContain('data-testid="precision-docs-canvas-workspace"');
-    expect(html).toContain("bg-background-secondary");
-    expect(html).toContain('data-testid="artifacts-workspace-header"');
-    expect(html).toContain('data-testid="artifacts-mode-notes"');
-    expect(html).toContain("闪念");
-    expect(html).toContain('data-testid="artifacts-mode-docs"');
-    expect(html).toContain("多维表");
-    expect(html).toContain("PPT 与画布");
-    expect(html).not.toContain("Open Artifacts");
+    expect(html).toContain('data-testid="outputs-search-toggle"');
+    expect(html).toContain('data-testid="outputs-new"');
+    const filters = [...html.matchAll(/data-testid="outputs-filter-([a-z]+)"[^>]*>([^<]*)</g)];
+    expect(filters.map((m) => [m[1], m[2]])).toEqual([
+      ["all", "全部"],
+      ["doc", "文档"],
+      ["table", "表格"],
+      ["canvas", "画布"],
+      ["memo", "闪念"],
+    ]);
+    // Nothing is opened on its own: the wide page says to pick one
+    expect(html).toContain('data-testid="detail-placeholder"');
     expect(CREATABLE_OPEN_ARTIFACT_TYPES.some((t) => t.id === "docs")).toBe(false);
     expect(OPEN_ARTIFACT_TYPES.some((t) => t.id === "docs")).toBe(true);
   });
 
-  it("splits 闪念 and 文档 counts cleanly with zero overlap", () => {
+  it("lists docs and memos together, each once", () => {
     const now = Date.now();
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
@@ -127,12 +84,10 @@ describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
       }),
     );
 
-    const notesBtn = html.match(/data-testid="artifacts-mode-notes"[\s\S]*?<\/button>/)?.[0] ?? "";
-    const docsBtn = html.match(/data-testid="artifacts-mode-docs"[\s\S]*?<\/button>/)?.[0] ?? "";
-    expect(notesBtn).toContain("闪念");
-    expect(notesBtn).toContain(">1<");
-    expect(docsBtn).toContain("文档");
-    expect(docsBtn).toContain(">2<");
+    const rows = [...html.matchAll(/data-testid="output-row-([^"]+)"/g)].map((m) => m[1]);
+    expect(rows.sort()).toEqual(["draft:doc-1", "draft:doc-2", "draft:memo-1"]);
+    expect(html).toContain("一条随手记的闪念 #ideas");
+    expect(html).toContain("你 · 刚刚");
   });
 
   it("renders QuickComposer using native Coss InputGroup styling without legacy inline border", () => {
@@ -153,69 +108,21 @@ describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
     expect(html).not.toContain("border:1px solid");
   });
 
-  it("hides top-right New Doc button on desktop while keeping it on compact mobile", () => {
-    const desktopHtml = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionDocsCanvasWorkspace, {
-          surface: "nav",
-          compact: false,
-          initialDrafts: [],
-        }),
-      }),
-    );
-    expect(desktopHtml).not.toContain('data-testid="precision-new-doc-btn"');
-
-    const mobileHtml = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionDocsCanvasWorkspace, {
-          surface: "nav",
-          compact: true,
-          initialDrafts: [],
-        }),
-      }),
-    );
-    expect(mobileHtml).toContain('data-testid="precision-new-doc-btn"');
-  });
-
-  it("renders localized Coss UI Tables list without hardcoded English copy", () => {
+  it("has no page beside the list on a phone, and the avatar in its row", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
-        children: createElement(DatabaseList, {
-          databases: [
-            {
-              id: "db-1",
-              name: "视频链接解析实测",
-              project_group: "resolve",
-              row_count: 11,
-              columns: [],
-              views: [],
-              created_at: Date.now() - 7_200_000,
-              updated_at: Date.now() - 7_200_000,
-            },
-          ],
-          loading: false,
-          error: null,
-          defaultProject: "~",
-          compact: false,
-          onOpen: () => {},
-          onCreated: () => {},
+        children: createElement(PageFrameProvider, {
+          frame: { split: false, density: "touch", account: createElement("i", { id: "avatar" }) },
+          children: createElement(PrecisionDocsCanvasWorkspace, { surface: "nav", initialDrafts: [] }),
         }),
       }),
     );
-
-    expect(html).toContain('data-testid="draftdb-list"');
-    expect(html).toContain('data-testid="draftdb-list-item-db-1"');
-    expect(html).toContain("视频链接解析实测");
-    expect(html).toContain("11 行");
-    expect(html).toContain("新建表格");
-    expect(html).not.toContain("new database");
-    expect(html).not.toContain("11 rows");
+    expect(html).not.toContain('data-testid="page-detail"');
+    expect(html).toContain('id="avatar"');
   });
 
-  it("classifies summary_only drafts cleanly between 闪念 and 文档 and preserves hydrated cache", () => {
+  it("classifies summary_only drafts by their preview and preserves hydrated cache", () => {
     const now = Date.now();
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
@@ -258,10 +165,9 @@ describe("Artifacts UI polish (header chrome & localized Tables list)", () => {
       }),
     );
 
-    const notesBtn = html.match(/data-testid="artifacts-mode-notes"[\s\S]*?<\/button>/)?.[0] ?? "";
-    const docsBtn = html.match(/data-testid="artifacts-mode-docs"[\s\S]*?<\/button>/)?.[0] ?? "";
-    expect(notesBtn).toContain(">1<");
-    expect(docsBtn).toContain(">1<");
+    expect(html).toContain("随手记一条闪念 #ideas");
+    expect(html).toContain("性能方案");
+    expect(html.match(/data-testid="output-row-/g)).toHaveLength(2);
 
     // mergeSummaryDraftsWithHydrated preserves full body when updated_at matches, invalidates when bumped.
     const hydrated = {

@@ -63,6 +63,8 @@ export interface ComposerTextareaProps
   value: string;
   /** One row, between the buttons that `ComposerActions` puts on both sides. */
   compact?: boolean;
+  /** Nothing stands left of the text (no attach button), so it starts at the edge. */
+  flushStart?: boolean;
   /** Called when the text makes the box grow or shrink. */
   onHeightChange?: () => void;
 }
@@ -72,6 +74,7 @@ export function ComposerTextarea({
   ref,
   value,
   compact = false,
+  flushStart = false,
   onHeightChange,
   ...props
 }: ComposerTextareaProps): React.ReactElement {
@@ -101,7 +104,8 @@ export function ComposerTextarea({
       value={value}
       className={cn(
         "block w-full [&_textarea]:block [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted [&_textarea]:placeholder:overflow-hidden [&_textarea]:placeholder:text-ellipsis [&_textarea]:placeholder:whitespace-nowrap",
-        compact && "[&_textarea]:pr-14 [&_textarea]:pl-12",
+        compact && "[&_textarea]:pr-14",
+        compact && (flushStart ? "[&_textarea]:pl-4" : "[&_textarea]:pl-12"),
       )}
       {...props}
     />

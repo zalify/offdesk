@@ -5,6 +5,7 @@
 // The Hub's own links are used for databases, and for a Hub at a public address without Cloud.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { Share2 } from "lucide-react";
 
 import { createDraftShare, listDraftShares, revokeDraftShare } from "@/lib/api";
 import type { DraftShare } from "@/lib/api";
@@ -12,6 +13,7 @@ import { hubErrorMessage } from "@/lib/draftDatabases";
 import { EXPIRY_OPTIONS, expiryLabel, relativeAgo, summarizeAssets, truncateMiddle } from "@/lib/draftShares";
 import {
   Button,
+  IconButton,
   Select,
   SelectItem,
   SelectPopup,
@@ -147,6 +149,7 @@ export function ShareControl({
   targetId,
   viewId,
   compact,
+  size,
   onCreated,
 }: {
   kind: "draft" | "database";
@@ -154,9 +157,13 @@ export function ShareControl({
   /** Database shares: the currently open view. */
   viewId?: string;
   compact: boolean;
+  /** As an icon button of a bar. */
+  size?: "icon-sm" | "icon-lg";
   /** Called after a share is created (sharing pins a draft, so callers refresh it). */
   onCreated?: () => void;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const state = useDraftShares(targetId);
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -170,29 +177,54 @@ export function ShareControl({
   const active = kind === "draft" ? draftActive : (state.shares?.length ?? 0) > 0;
   if (state.available === false) return null;
 
+  const toggle = () => {
+    setAnchor(btnRef.current);
+    setOpen((o) => !o);
+  };
+  const label = active
+    ? isZh
+      ? "分享（链接有效）"
+      : "Share (link active)"
+    : isZh
+      ? "分享"
+      : "Share";
+
   return (
     <>
-      <Button
-        ref={btnRef}
-        type="button"
-        size={compact ? "sm" : "xs"}
-        variant={open ? "secondary" : "outline"}
-        data-testid="draft-share-button"
-        title={active ? "Share (link active)" : "Share"}
-        aria-label={active ? "Share (link active)" : "Share"}
-        onClick={() => {
-          setAnchor(btnRef.current);
-          setOpen((o) => !o);
-        }}
-      >
-        share
-        {active && (
-          <span
-            data-testid="draft-share-marker"
-            style={{ width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }}
-          />
-        )}
-      </Button>
+      {size ? (
+        <IconButton
+          ref={btnRef}
+          variant="ghost"
+          size={size}
+          active={open}
+          data-testid="draft-share-button"
+          title={label}
+          aria-label={label}
+          onClick={toggle}
+          className={active ? "text-brand" : undefined}
+        >
+          <Share2 size={size === "icon-lg" ? 18 : 15} strokeWidth={1.8} />
+        </IconButton>
+      ) : (
+        <Button
+          ref={btnRef}
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant={open ? "secondary" : "outline"}
+          data-testid="draft-share-button"
+          title={label}
+          aria-label={label}
+          onClick={toggle}
+        >
+          {isZh ? "分享" : "Share"}
+          {active && (
+            <span
+              data-testid="draft-share-marker"
+              style={{ width: 6, height: 6, borderRadius: 999, background: colors.accent, display: "inline-block" }}
+            />
+          )}
+        </Button>
+      )}
       {open ? (
         <ShareOverlay
           kind={kind}
@@ -218,6 +250,7 @@ export function LazyShareButton({
   compact,
   testId,
   buttonStyle,
+  size,
   children,
   onCreated,
 }: {
@@ -225,6 +258,8 @@ export function LazyShareButton({
   compact: boolean;
   testId?: string;
   buttonStyle?: CSSProperties;
+  /** As an icon button of a bar, in place of `buttonStyle`. */
+  size?: "icon-sm" | "icon-lg";
   children: React.ReactNode;
   onCreated?: () => void;
 }) {
@@ -250,6 +285,7 @@ export function LazyShareButton({
   };
 
   const { locale } = useI18n();
+  const label = locale === "zh-CN" ? "分享" : "Share";
   const panel = (
     <DraftSharePanel
       kind="draft"
@@ -264,16 +300,31 @@ export function LazyShareButton({
 
   return (
     <>
-      <UnstyledAction
-        ref={btnRef}
-        data-testid={testId}
-        title="Share"
-        aria-label="Share"
-        onClick={handleToggle}
-        style={buttonStyle}
-      >
-        {children}
-      </UnstyledAction>
+      {size ? (
+        <IconButton
+          ref={btnRef}
+          variant="ghost"
+          size={size}
+          active={open}
+          data-testid={testId}
+          title={label}
+          aria-label={label}
+          onClick={handleToggle}
+        >
+          {children}
+        </IconButton>
+      ) : (
+        <UnstyledAction
+          ref={btnRef}
+          data-testid={testId}
+          title={label}
+          aria-label={label}
+          onClick={handleToggle}
+          style={buttonStyle}
+        >
+          {children}
+        </UnstyledAction>
+      )}
       {open &&
         (compact ? (
           <Sheet title={locale === "zh-CN" ? "分享链接" : "Share"} onClose={() => setOpen(false)} testId="draft-share-panel">

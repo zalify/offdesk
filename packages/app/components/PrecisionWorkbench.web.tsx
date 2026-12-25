@@ -32,10 +32,6 @@ import type {
 import type { PrecisionMobileShellProps } from "./PrecisionMobileShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
-import {
-  readInitialArtifactsWorkspaceMode,
-  type ArtifactsWorkspaceMode,
-} from "@/lib/artifactsWorkspaceMode";
 import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 import type { TaskDocData } from "./TaskDocStage.web";
 import { countTasksByList } from "@/lib/taskListCounts";
@@ -699,9 +695,7 @@ export function PrecisionWorkbench({
     nav: "chat" | "bots" | "tasks" | "docs" | "files" | "settings";
     seq: number;
   } | null>(null);
-  const [artifactsMode, setArtifactsMode] = useState<ArtifactsWorkspaceMode>(
-    readInitialArtifactsWorkspaceMode,
-  );
+  const artifactsMode = useOdkUiStore((s) => s.outputsFilter);
   const [artifactsCreateRequest, setArtifactsCreateRequest] = useState<{
     kind: "memo" | "doc" | "table";
     seq: number;
@@ -733,17 +727,21 @@ export function PrecisionWorkbench({
     if (focusedDocTarget.seq !== lastFocusedDocSeqRef.current) {
       lastFocusedDocSeqRef.current = focusedDocTarget.seq;
       navFocusSeqRef.current += 1;
-      setArtifactsMode("docs");
       setFocusNavRequest({ nav: "docs", seq: navFocusSeqRef.current });
     }
   }, [focusedDocTarget?.docId, focusedDocTarget?.seq]);
 
+  const outputAgentName = (terminalId: string | null, botId: string | null): string | null =>
+    agents?.find(
+      (a) =>
+        (botId !== null && a.id === botId) ||
+        (terminalId !== null &&
+          (a.terminalId === terminalId || a.sessionIds?.includes(terminalId))),
+    )?.name ?? null;
+
   const dispatchArtifactCreate = (kind: "memo" | "doc" | "table") => {
     navFocusSeqRef.current += 1;
     artifactCreateSeqRef.current += 1;
-    setArtifactsMode(
-      kind === "memo" ? "notes" : kind === "table" ? "tables" : "docs",
-    );
     setFocusNavRequest({ nav: "docs", seq: navFocusSeqRef.current });
     setArtifactsCreateRequest({ kind, seq: artifactCreateSeqRef.current });
   };
@@ -924,7 +922,7 @@ export function PrecisionWorkbench({
       ) : hubConnected ? (
         <div className="flex h-full min-h-0 flex-col">
           {(surface ?? "stage") === "nav" && cloudMigrationAuth ? (
-            <div className="shrink-0 bg-background-secondary px-4 pt-3 empty:hidden">
+            <div className="shrink-0 bg-surface px-3 py-2 empty:hidden">
               <CloudMigrationBanner
                 cloudBaseUrl={cloudMigrationAuth.baseUrl}
                 cloudToken={cloudMigrationAuth.token}
@@ -942,9 +940,11 @@ export function PrecisionWorkbench({
                   : "nav-doc"
               }
               surface={surface ?? "stage"}
+              agentNameOf={outputAgentName}
               compact={formFactor === "phone"}
               initialDrafts={hubDrafts}
-              sourceTerminalId={activeThread?.id ?? null}
+              // On the 产出 page nothing belongs to the chat that happens to be open elsewhere
+              sourceTerminalId={(surface ?? "stage") === "nav" ? null : (activeThread?.id ?? null)}
               activeMachineId={
                 activeThread?.machineId ?? filesMachines?.[0]?.id ?? null
               }
@@ -953,7 +953,7 @@ export function PrecisionWorkbench({
                   ? activeSpaceId
                   : null
               }
-              defaultProject={activeThread?.cwd || "~"}
+              defaultProject={(surface ?? "stage") === "nav" ? "~" : activeThread?.cwd || "~"}
               activeTaskRef={
                 activeThread?.cloudBinding?.cloudRef ?? activeThread?.ref ?? "ODK"
               }
@@ -973,9 +973,6 @@ export function PrecisionWorkbench({
                 (surface ?? "stage") === "nav"
                   ? (focusedDocTarget?.seq ?? 0)
                   : 0
-              }
-              onWorkspaceModeChange={
-                (surface ?? "stage") === "nav" ? setArtifactsMode : undefined
               }
               onSpawnTaskFromDoc={
                 onCreateLocalTask

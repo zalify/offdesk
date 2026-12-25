@@ -310,9 +310,10 @@ export function TaskCommentComposer({
             <StagedTaskFileList staged={files} isZh={isZh} disabled={busy} />
           </div>
         ) : null}
-        <div className={cn("relative", !files && "[&_textarea]:pl-4")}>
+        <div className="relative">
           <ComposerTextarea
             compact
+            flushStart={!files}
             value={value}
             data-testid="task-comment-input"
             role="combobox"

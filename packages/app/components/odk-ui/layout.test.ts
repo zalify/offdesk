@@ -1,0 +1,126 @@
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { I18nProvider } from "@/lib/i18n";
+import {
+  DetailBar,
+  DetailPanel,
+  DetailTitle,
+  ListBody,
+  ListDetailPage,
+  ListHeader,
+  ListRow,
+  ListSectionHeading,
+  PageFrameProvider,
+  type PageFrame,
+} from "./layout";
+
+const noop = () => {};
+const DESKTOP: PageFrame = { density: "dense", split: true };
+const FOLDABLE: PageFrame = {
+  density: "touch",
+  split: true,
+  account: createElement("i", { id: "avatar" }),
+  navigation: createElement("nav", { id: "navigation" }),
+  listWidthClassName: "w-[400px]",
+};
+const PHONE: PageFrame = { ...FOLDABLE, split: false, navigation: undefined };
+
+function render(node: ReactNode, frame?: PageFrame) {
+  return renderToStaticMarkup(
+    createElement(I18nProvider, {
+      initialPreference: "zh-CN",
+      children: frame ? createElement(PageFrameProvider, { frame, children: node }) : node,
+    }),
+  );
+}
+
+const page = (over: Partial<Parameters<typeof ListDetailPage>[0]> = {}) =>
+  createElement(ListDetailPage, {
+    label: "产出",
+    placeholder: "选一个",
+    onCloseDetail: noop,
+    detail: createElement(DetailBar, { children: createElement(DetailTitle, { value: "方案" }) }),
+    list: createElement(ListHeader, { testId: "x", title: "产出" }),
+    ...over,
+  });
+
+describe("ListDetailPage", () => {
+  it("shows the detail beside the list, with room to expand and no way back", () => {
+    for (const frame of [DESKTOP, FOLDABLE]) {
+      const html = render(page(), frame);
+      expect(html).toContain('data-testid="page-detail"');
+      expect(html).toContain('data-testid="detail-expand"');
+      expect(html).not.toContain('data-testid="detail-back"');
+    }
+  });
+
+  it("needs a way back beside the list when one detail opened another", () => {
+    expect(render(page({ alwaysBack: true }), DESKTOP)).toContain('data-testid="detail-back"');
+  });
+
+  it("says what to do where the detail will be, and only where there is room for it", () => {
+    expect(render(page({ detail: null }), DESKTOP)).toContain("选一个");
+    const phone = render(page({ detail: null }), PHONE);
+    expect(phone).not.toContain('data-testid="page-detail"');
+    expect(phone).not.toContain("选一个");
+  });
+
+  it("takes the avatar, the navigation and the list's width from the shell", () => {
+    const foldable = render(page(), FOLDABLE);
+    expect(foldable).toContain('id="avatar"');
+    expect(foldable).toContain('id="navigation"');
+    expect(foldable).toContain("w-[400px]");
+    const desktop = render(page());
+    expect(desktop).toContain("w-[296px]");
+    expect(desktop).not.toContain('id="avatar"');
+  });
+});
+
+describe("DetailPanel", () => {
+  it("gives the same bar a close button and a lower height in a side panel", () => {
+    const html = render(
+      createElement(DetailPanel, {
+        density: "dense",
+        onClose: noop,
+        children: createElement(DetailBar),
+      }),
+    );
+    expect(html).toContain('data-testid="detail-close"');
+    expect(html).toContain("h-11");
+    expect(html).not.toContain('data-testid="detail-back"');
+    expect(html).not.toContain('data-testid="detail-expand"');
+  });
+});
+
+describe("the list's parts", () => {
+  const row = createElement(ListRow, {
+    title: "方案",
+    meta: "你 · 刚刚",
+    active: true,
+    onOpen: noop,
+  });
+
+  it("marks the open row only where it is shown beside the list", () => {
+    expect(render(row, DESKTOP)).toContain('aria-current="true"');
+    expect(render(row, PHONE)).not.toContain("aria-current");
+  });
+
+  it("folds a group only when it can be", () => {
+    const plain = render(
+      createElement(ListBody, { children: createElement(ListSectionHeading, { label: "今天" }) }),
+    );
+    expect(plain).toContain("<h3");
+    expect(plain).not.toContain("aria-expanded");
+    const folding = render(
+      createElement(ListSectionHeading, {
+        label: "已完成",
+        count: 3,
+        collapsed: true,
+        onToggle: noop,
+      }),
+    );
+    expect(folding).toContain('aria-expanded="false"');
+    expect(folding).toContain(">3<");
+  });
+});

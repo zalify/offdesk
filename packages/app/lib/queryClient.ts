@@ -31,6 +31,8 @@ export const odkQueryKeys = {
   hubBotGroups: (spaceId: string | null) =>
     ["odk", "hub", "bot-groups", spaceId ?? "__all__"] as const,
   hubBotGroup: (groupId: string) => ["odk", "hub", "bot-group", groupId] as const,
+  /** Slides, designs, boards and sheets of a Space (null: of all). */
+  openArtifacts: (spaceId: string | null) => ["odk", "hub", "open-artifacts", spaceId ?? "__all__"] as const,
   hubSpaces: () => ["odk", "hub", "spaces"] as const,
   /** Portraits picked for Agents (the `agent.avatars` Hub setting). */
   hubAgentAvatars: () => ["odk", "hub", "agent-avatars"] as const,

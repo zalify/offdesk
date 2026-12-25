@@ -4,6 +4,7 @@ import type { ChatArtifactItem } from "@/lib/chatArtifacts";
 import type { OpenArtifactType } from "@/lib/openArtifactsApi";
 import type { AdoptAgentDialogState } from "@/components/PrecisionAdoptAgentDialog.web";
 import type { SettingsSection } from "@/lib/settingsSections";
+import type { OutputsFilter } from "@/lib/outputsList";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import {
   DEFAULT_COMMAND_GRID_STATE,
@@ -270,6 +271,8 @@ export interface OdkUiState {
   connectionDialogOpen: boolean;
   /** The phone panel beside the chat: opened or closed by hand, or `null` (first run decides). */
   phonePanelOpen: boolean | null;
+  /** Which kind the 产出 page shows; kept while the app is open, so coming back finds it. */
+  outputsFilter: OutputsFilter;
   /** A message a screen outside the chat just sent, to show there until the transcript has it. */
   sentTurn: { threadId: string; text: string } | null;
   handoffTargetThread: LocalAgentTaskRecord | null;
@@ -338,6 +341,7 @@ export interface OdkUiState {
   ) => void;
 
   setFeedback: (next: FeedbackDialogState | null) => void;
+  setOutputsFilter: (next: OutputsFilter) => void;
 
   /** Reset store state to clean defaults (used in unit tests). */
   resetUiStore: () => void;
@@ -383,6 +387,7 @@ function createInitialDataState() {
     newTaskOpen: false,
     connectionDialogOpen: false,
     phonePanelOpen: null as boolean | null,
+    outputsFilter: "all" as OutputsFilter,
     sentTurn: null as { threadId: string; text: string } | null,
     handoffTargetThread: null as LocalAgentTaskRecord | null,
     adoptDialog: null as AdoptAgentDialogState | null,
@@ -561,6 +566,7 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
   setSettingsSection: (section) => set({ settingsSection: section }),
 
   setFeedback: (next) => set({ feedback: next }),
+  setOutputsFilter: (next) => set({ outputsFilter: next }),
 
   openMcpServers: ({ machineId, serverName }) => {
     mcpServersFocusSeq += 1;

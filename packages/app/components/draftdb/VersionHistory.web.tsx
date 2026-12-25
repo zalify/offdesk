@@ -8,10 +8,22 @@ import { getDraftVersion, listDraftVersions, restoreDraftVersion } from "@/lib/a
 import type { DraftInfo, DraftVersion, DraftVersionInfo } from "@/lib/api";
 import { hubErrorMessage } from "@/lib/draftDatabases";
 import { formatBytes, relativeAgo } from "@/lib/draftShares";
+import { formatFullTimestamp } from "@/lib/draftTags";
+import { useI18n } from "@/lib/i18n";
 import { Button, IconButton, NavRow, NoticeBanner } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import { MONO, Popover, Sheet } from "./ui.web";
+
+/** When a version was kept: 3 分钟前, or the day and the time once it is older than that. */
+function versionTime(ms: number, isZh: boolean): string {
+  if (!isZh) return relativeAgo(ms);
+  const minutes = Math.floor((Date.now() - ms) / 60_000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} 小时前`;
+  return formatFullTimestamp(ms);
+}
 
 export interface DraftVersionsState {
   /** False when the hub has no version history for this draft. */
@@ -67,6 +79,8 @@ export function HistoryOverlay({
   onClose: () => void;
   onView: (version: DraftVersion) => void;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const { versions } = state;
   const [viewError, setViewError] = useState<string | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -94,7 +108,9 @@ export function HistoryOverlay({
       )}
       {versions && versions.length === 0 && (
         <div style={{ color: colors.fg2, fontSize: rem(12), padding: 6, lineHeight: 1.45 }}>
-          No earlier versions yet — a version is saved each time this draft changes.
+          {isZh
+            ? "还没有更早的版本。每次保存都会留一份。"
+            : "No earlier versions yet. One is kept each time this is saved."}
         </div>
       )}
       {(versions ?? []).map((v) => (
@@ -109,11 +125,11 @@ export function HistoryOverlay({
         >
           <span className="flex min-w-0 flex-col items-start gap-0.5">
             <span>
-              {relativeAgo(v.created_at)} <span style={{ color: colors.fg2 }}>· {formatBytes(v.size)}</span>
+              {versionTime(v.created_at, isZh)} <span style={{ color: colors.fg2 }}>· {formatBytes(v.size)}</span>
             </span>
             {v.title !== currentTitle && (
               <span style={{ color: colors.fg2, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {v.title || "(untitled)"}
+                {v.title || (isZh ? "（没有标题）" : "(untitled)")}
               </span>
             )}
           </span>
@@ -123,7 +139,7 @@ export function HistoryOverlay({
   );
 
   return compact ? (
-    <Sheet title="Version history" onClose={onClose} testId="draft-history-panel">
+    <Sheet title={isZh ? "历史版本" : "Version history"} onClose={onClose} testId="draft-history-panel">
       {list}
     </Sheet>
   ) : (
@@ -150,6 +166,8 @@ export function HistoryButton({
   refreshKey?: number | string;
   onView: (version: DraftVersion) => void;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const state = useDraftVersions(draftId, refreshKey);
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -177,8 +195,8 @@ export function HistoryButton({
           variant="ghost"
           active={open}
           data-testid="draft-history-button"
-          title="Version history"
-          aria-label="Version history"
+          title={isZh ? "历史版本" : "Version history"}
+          aria-label={isZh ? "历史版本" : "Version history"}
           onClick={toggle}
         >
           <History size={14} />
@@ -190,11 +208,11 @@ export function HistoryButton({
           size={compact ? "sm" : "xs"}
           variant={open ? "secondary" : "outline"}
           data-testid="draft-history-button"
-          title="Version history"
-          aria-label="Version history"
+          title={isZh ? "历史版本" : "Version history"}
+          aria-label={isZh ? "历史版本" : "Version history"}
           onClick={toggle}
         >
-          history
+          {isZh ? "历史版本" : "History"}
         </Button>
       )}
       {open ? (
@@ -209,6 +227,36 @@ export function HistoryButton({
         />
       ) : null}
     </>
+  );
+}
+
+/** The versions of a draft, opened from a menu: `anchor` is the menu's button. */
+export function DraftHistoryPanel({
+  draftId,
+  onClose,
+  onView,
+  currentTitle,
+  compact,
+  anchor,
+}: {
+  draftId: string;
+  currentTitle: string;
+  compact: boolean;
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  onView: (version: DraftVersion) => void;
+}) {
+  const state = useDraftVersions(draftId);
+  return (
+    <HistoryOverlay
+      draftId={draftId}
+      currentTitle={currentTitle}
+      compact={compact}
+      state={state}
+      anchor={anchor}
+      onClose={onClose}
+      onView={onView}
+    />
   );
 }
 
@@ -227,6 +275,8 @@ export function VersionBanner({
   onBack: () => void;
   onRestored: (draft: DraftInfo) => void;
 }) {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -250,9 +300,14 @@ export function VersionBanner({
       icon={<History size={14} className={error ? "text-danger" : "text-brand"} />}
       title={
         <>
-          viewing version from {relativeAgo(version.created_at)}
+          {isZh
+            ? `正在看 ${versionTime(version.created_at, true)} 的版本`
+            : `Viewing the version from ${versionTime(version.created_at, false)}`}
           {version.title !== currentTitle && (
-            <span className="text-foreground-muted"> · titled “{version.title || "(untitled)"}”</span>
+            <span className="text-foreground-muted">
+              {" · "}
+              {version.title || (isZh ? "（没有标题）" : "(untitled)")}
+            </span>
           )}
         </>
       }
@@ -273,7 +328,7 @@ export function VersionBanner({
             disabled={busy}
             onClick={() => void restore()}
           >
-            {busy ? "restoring…" : "restore this version"}
+            {isZh ? (busy ? "恢复中…" : "恢复这个版本") : busy ? "Restoring…" : "Restore this version"}
           </Button>
           <Button
             type="button"
@@ -282,7 +337,7 @@ export function VersionBanner({
             data-testid="draft-history-back"
             onClick={onBack}
           >
-            back to current
+            {isZh ? "回到当前版本" : "Back to current"}
           </Button>
         </>
       }

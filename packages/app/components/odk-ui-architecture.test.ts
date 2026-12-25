@@ -307,6 +307,21 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(violations).toEqual([]);
   });
 
+  it("builds page header rows from odk-ui/layout (ListHeader, DetailBar), not by hand", () => {
+    // Pages from before these parts. Take one off when it moves over; add none.
+    const notMovedYet = [
+      "components/PrecisionDesktopShell.web.tsx",
+      "components/PrecisionLiveChatHeader.web.tsx",
+      "components/PrecisionMobileShell.web.tsx",
+      "components/PrecisionTaskDetailParts.web.tsx",
+      "components/PrecisionTaskListParts.web.tsx",
+    ];
+    const byHand = ALL_GUARDED_FILES.filter((file) =>
+      (fs.readFileSync(file.fullPath, "utf8") as string).includes("h-[52px]"),
+    ).map((file) => file.label);
+    expect(byHand).toEqual(notMovedYet);
+  });
+
   it("enforces TanStack Query for core server hooks and Zustand for unified client stores", () => {
     const queryBackedFiles = [
       path.join(APP_ROOT, "lib/usePrecisionHubState.ts"),

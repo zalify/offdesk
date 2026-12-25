@@ -704,7 +704,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
   it("keeps the global Split Create button persistent across every nav tab with contextual labels", () => {
     const renderShell = (
       activeNav: "chat" | "bots" | "tasks" | "docs" | "files",
-      artifactsMode?: "notes" | "docs" | "tables",
+      artifactsMode?: "memo" | "doc" | "table",
     ) =>
       renderToStaticMarkup(
         createElement(I18nProvider, {
@@ -738,15 +738,15 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(botsHtml).toContain('data-testid="precision-global-create-split"');
     expect(botsHtml).toContain("新建智能体");
 
-    const memosHtml = renderShell("docs", "notes");
+    const memosHtml = renderShell("docs", "memo");
     expect(memosHtml).toContain('data-testid="precision-global-create-split"');
     expect(memosHtml).toContain("记闪念");
 
-    const docsHtml = renderShell("docs", "docs");
+    const docsHtml = renderShell("docs", "doc");
     expect(docsHtml).toContain('data-testid="precision-global-create-split"');
     expect(docsHtml).toContain("新建文档");
 
-    const tablesHtml = renderShell("docs", "tables");
+    const tablesHtml = renderShell("docs", "table");
     expect(tablesHtml).toContain('data-testid="precision-global-create-split"');
     expect(tablesHtml).toContain("新建表格");
 

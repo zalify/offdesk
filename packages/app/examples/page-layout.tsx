@@ -1,0 +1,215 @@
+/**
+ * odk-ui 的页面布局示例：同一个页面，换一个 PageFrame 就是另一端。只在开发服务器里打开，不进正式构建：
+ *   pnpm --filter @offdesk/app dev:web  →  http://localhost:8081/examples/page-layout.html
+ */
+import "../global.css";
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { FileText, MessageSquare, Plus, Table2, Trash2 } from "lucide-react";
+import {
+  ConfirmDeleteDialog,
+  DetailBar,
+  DetailBarAction,
+  DetailBarButton,
+  DetailBarMenu,
+  DetailBody,
+  DetailTitle,
+  FilterChips,
+  ListBody,
+  ListDetailPage,
+  ListEmpty,
+  ListHeader,
+  ListHeaderAction,
+  ListRow,
+  ListSectionHeading,
+  MenuItem,
+  PageFrameProvider,
+  SegmentedControl,
+  SegmentedControlItem,
+  type PageFrame,
+} from "@/components/odk-ui";
+import { I18nProvider } from "@/lib/i18n";
+
+const Avatar = () => (
+  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground text-sm font-semibold text-background">
+    我
+  </span>
+);
+
+const FRAMES: Record<
+  "phone" | "foldable" | "desktop",
+  { label: string; width: string; frame: PageFrame }
+> = {
+  phone: {
+    label: "手机",
+    width: "w-[390px]",
+    frame: { density: "touch", split: false, account: <Avatar /> },
+  },
+  foldable: {
+    label: "折叠屏",
+    width: "w-[820px]",
+    frame: {
+      density: "touch",
+      split: true,
+      account: <Avatar />,
+      navigation: (
+        <div className="shrink-0 border-t border-border p-4 text-center text-xs text-muted-foreground">
+          导航
+        </div>
+      ),
+      listWidthClassName: "w-[clamp(300px,46%,420px)]",
+    },
+  },
+  desktop: { label: "电脑", width: "w-full", frame: { density: "dense", split: true } },
+};
+
+const ITEMS = [
+  { id: "a", kind: "doc", title: "发布说明", meta: "你 · 刚刚" },
+  { id: "b", kind: "table", title: "投放数据", meta: "4 行 · 1 小时" },
+  {
+    id: "c",
+    kind: "doc",
+    title: "一个很长很长的标题，在每一端都只占一行，放不下就省略",
+    meta: "Acme · 昨天",
+  },
+] as const;
+
+/** 页面只写内容，不知道自己在哪一端。 */
+function ExamplePage() {
+  const [items, setItems] = useState<
+    { id: string; kind: "doc" | "table"; title: string; meta: string }[]
+  >([...ITEMS]);
+  const [kind, setKind] = useState<"all" | "doc" | "table">("all");
+  const [query, setQuery] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [folded, setFolded] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const open = items.find((item) => item.id === openId) ?? null;
+  const shown = items.filter(
+    (item) => (kind === "all" || item.kind === kind) && item.title.includes(query),
+  );
+  return (
+    <ListDetailPage
+      label="示例"
+      placeholder="选一个，在这里看内容"
+      onCloseDetail={() => setOpenId(null)}
+      list={
+        <>
+          <ListHeader
+            testId="example"
+            title="示例"
+            search={{ label: "搜索", query, onQueryChange: setQuery }}
+          >
+            <ListHeaderAction label="新建">
+              <Plus />
+            </ListHeaderAction>
+          </ListHeader>
+          <FilterChips
+            testId="example"
+            label="类型"
+            items={[
+              { id: "all", label: "全部" },
+              { id: "doc", label: "文档" },
+              { id: "table", label: "表格" },
+            ]}
+            value={kind}
+            onChange={setKind}
+          />
+          <ListBody>
+            <ListSectionHeading label="普通分组" />
+            {shown.length === 0 ? <ListEmpty>没有找到</ListEmpty> : null}
+            {shown.map((item) => (
+              <ListRow
+                key={item.id}
+                icon={item.kind === "doc" ? <FileText /> : <Table2 />}
+                title={item.title}
+                meta={item.meta}
+                active={item.id === openId}
+                onOpen={() => setOpenId(item.id)}
+              />
+            ))}
+            <ListSectionHeading
+              label="能收起的分组"
+              count={2}
+              collapsed={folded}
+              onToggle={() => setFolded((prev) => !prev)}
+            />
+          </ListBody>
+        </>
+      }
+      detail={
+        open ? (
+          <>
+            <DetailBar
+              actions={
+                <>
+                  <DetailBarButton primary>保存</DetailBarButton>
+                  <DetailBarAction label="评论">
+                    <MessageSquare />
+                  </DetailBarAction>
+                </>
+              }
+              menu={
+                <DetailBarMenu>
+                  <MenuItem variant="destructive" onClick={() => setDeleting(true)}>
+                    <Trash2 />
+                    <span>删除</span>
+                  </MenuItem>
+                </DetailBarMenu>
+              }
+            >
+              <DetailTitle
+                value={open.title}
+                onRename={(title) =>
+                  setItems((prev) =>
+                    prev.map((item) => (item.id === open.id ? { ...item, title } : item)),
+                  )
+                }
+              />
+            </DetailBar>
+            <DetailBody className="gap-3">
+              <p className="m-0 text-sm leading-relaxed">返回、展开、按钮大小都由组件决定。</p>
+            </DetailBody>
+            <ConfirmDeleteDialog
+              name={open.title}
+              open={deleting}
+              onClose={() => setDeleting(false)}
+              onDelete={() => setItems((prev) => prev.filter((item) => item.id !== open.id))}
+            />
+          </>
+        ) : null
+      }
+    />
+  );
+}
+
+function Examples() {
+  const [end, setEnd] = useState<keyof typeof FRAMES>(() =>
+    window.innerWidth < 680 ? "phone" : window.innerWidth <= 1024 ? "foldable" : "desktop",
+  );
+  const { width, frame } = FRAMES[end];
+  return (
+    <main className="flex h-dvh flex-col items-center gap-3 bg-background p-4 font-sans text-foreground">
+      <SegmentedControl aria-label="哪一端">
+        {(Object.keys(FRAMES) as (keyof typeof FRAMES)[]).map((id) => (
+          <SegmentedControlItem key={id} aria-pressed={id === end} onClick={() => setEnd(id)}>
+            {FRAMES[id].label}
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
+      <div
+        className={`flex min-h-0 max-w-full flex-1 overflow-hidden rounded-xl border border-border ${width}`}
+      >
+        <PageFrameProvider key={end} frame={frame}>
+          <ExamplePage />
+        </PageFrameProvider>
+      </div>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <I18nProvider initialPreference="zh-CN">
+    <Examples />
+  </I18nProvider>,
+);

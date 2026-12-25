@@ -42,14 +42,18 @@ import {
   attachOpenArtifactBroker,
   type OpenArtifactChromeReport,
 } from "@/lib/openArtifactsBroker";
-import { cn } from "@/lib/cn";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import { exportSlideDeck, type DeckExportFormat } from "@/lib/slideDeckExport";
 import { showExported } from "@/lib/exportedFile";
 import { showNotice } from "@/lib/workspaceToast";
 import {
-  Badge,
   Button,
-  IconButton,
+  ConfirmDeleteDialog,
+  DetailBar,
+  DetailBarButton,
+  DetailBarMenu,
+  DetailSaveState,
+  DetailTitle,
   Input,
   Menu,
   MenuItem,
@@ -67,32 +71,19 @@ export { OpenArtifactTypeIcon };
 export interface OpenArtifactStageProps {
   artifactId: string;
   isZh: boolean;
-  /** Optional switcher dropdown rendered on the left of the top bar. */
-  leadingSlot?: React.ReactNode;
   /** Optional override to deliver comments/Ask straight into the active chat composer/session. */
   onSendToAgent?: (text: string) => Promise<void> | void;
-  /** Optional close button handler (e.g. side-panel in Chat or Back to Gallery). */
-  onClose?: () => void;
   /** Called when the artifact title changes or is deleted. */
   onArtifactUpdated?: (artifact: OpenArtifactInfo) => void;
   onArtifactDeleted?: (id: string) => void;
-  /** Optional fullscreen toggle callback managed by parent. */
-  expanded?: boolean;
-  onToggleExpanded?: () => void;
-  className?: string;
 }
 
 export function OpenArtifactStage({
   artifactId,
   isZh,
-  leadingSlot,
   onSendToAgent,
-  onClose,
   onArtifactUpdated,
   onArtifactDeleted,
-  expanded = false,
-  onToggleExpanded,
-  className,
 }: OpenArtifactStageProps) {
   const [session, setSession] = useState<OpenArtifactFrameSession | null>(null);
   const [loading, setLoading] = useState(true);
@@ -100,12 +91,11 @@ export function OpenArtifactStage({
   /** Set where the app itself serves the editor (the paired iOS app). */
   const [shellOrigin, setShellOrigin] = useState<string | null>(null);
   const [chrome, setChrome] = useState<OpenArtifactChromeReport>({});
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState("");
   const [askText, setAskText] = useState("");
   const [askOpen, setAskOpen] = useState(false);
   const [askBusy, setAskBusy] = useState(false);
   const [askSent, setAskSent] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const onSendToAgentRef = useRef(onSendToAgent);
@@ -127,7 +117,6 @@ export function OpenArtifactStage({
         if (cancelled) return;
         setShellOrigin(shell);
         setSession(res);
-        setTitleDraft(res.artifact.title);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -178,7 +167,6 @@ export function OpenArtifactStage({
       onSendToAgent: onSendToAgentRef.current,
       onChromeReport: (report) => setChrome(report),
       onTitleChange: (nextTitle) => {
-        setTitleDraft(nextTitle);
         setSession((prev) =>
           prev ? { ...prev, artifact: { ...prev.artifact, title: nextTitle } } : prev,
         );
@@ -217,22 +205,16 @@ export function OpenArtifactStage({
     }
   };
 
-  const handleSaveTitle = useCallback(async () => {
+  const handleRename = async (title: string) => {
     if (!session) return;
-    const clean = titleDraft.trim();
-    setEditingTitle(false);
-    if (!clean || clean === session.artifact.title) {
-      setTitleDraft(session.artifact.title);
-      return;
-    }
     try {
-      const updated = await updateOpenArtifact(session.artifact.id, { title: clean });
+      const updated = await updateOpenArtifact(session.artifact.id, { title });
       setSession((prev) => (prev ? { ...prev, artifact: updated } : prev));
       onArtifactUpdated?.(updated);
-    } catch {
-      setTitleDraft(session.artifact.title);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : String(err), { tone: "error" });
     }
-  }, [session, titleDraft, onArtifactUpdated]);
+  };
 
   const handleAskAgent = useCallback(async () => {
     if (!session || !askText.trim() || askBusy) return;
@@ -263,225 +245,128 @@ export function OpenArtifactStage({
 
   const handleDelete = useCallback(async () => {
     if (!session) return;
-    await deleteOpenArtifact(session.artifact.id);
-    onArtifactDeleted?.(session.artifact.id);
+    try {
+      await deleteOpenArtifact(session.artifact.id);
+      onArtifactDeleted?.(session.artifact.id);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : String(err), { tone: "error" });
+    }
   }, [session, onArtifactDeleted]);
 
-  const typeMeta = session
-    ? getOpenArtifactTypeMeta(session.artifact.artifact_type)
-    : null;
   const canAskAgent = Boolean(onSendToAgent || session?.artifact.terminal_id);
 
   return (
     <div
       data-testid="open-artifact-stage"
-      className={cn(
-        "@container flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface",
-        className,
-      )}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface"
     >
-      {/* Top Bar */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {leadingSlot}
-          {typeMeta ? (
-            <Badge variant="outline" size="sm">
-              <OpenArtifactTypeIcon type={typeMeta.id} size={12} />
-              <span className="hidden @min-[480px]:inline">
-                {isZh ? typeMeta.labelZh : typeMeta.labelEn}
-              </span>
-            </Badge>
-          ) : null}
-
-          {session ? (
-            editingTitle ? (
-              <div className="w-56 min-w-0 shrink">
-                <Input
-                  size="sm"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={() => void handleSaveTitle()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void handleSaveTitle();
-                    if (e.key === "Escape") {
-                      setTitleDraft(session.artifact.title);
-                      setEditingTitle(false);
-                    }
-                  }}
-                  autoFocus
+      <DetailBar
+        actions={
+          <>
+            {canAskAgent && session ? (
+              <Popover open={askOpen} onOpenChange={setAskOpen}>
+                <PopoverTrigger
+                  render={
+                    <DetailBarButton aria-label={isZh ? "让智能体修改" : "Ask the agent"}>
+                      <Sparkles />
+                      <span className="hidden @min-[480px]/detailbar:inline">
+                        {isZh ? "让智能体修改" : "Ask the agent"}
+                      </span>
+                      <span className="@min-[480px]/detailbar:hidden">{isZh ? "修改" : "Ask"}</span>
+                    </DetailBarButton>
+                  }
                 />
-              </div>
-            ) : (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setEditingTitle(true)}
-                title={isZh ? "点击重命名" : "Click to rename"}
-                className="min-w-0 max-w-[240px] shrink truncate font-medium text-foreground"
-              >
-                <span className="truncate">{session.artifact.title}</span>
-              </Button>
-            )
-          ) : null}
-
-          {chrome.saved === "saving" || chrome.saved === "dirty" ? (
-            <span className="shrink-0 text-[11px] text-foreground-muted">
-              {isZh ? "保存中…" : "Saving…"}
-            </span>
-          ) : chrome.saved === "saved" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-foreground-muted">
-              <Check size={11} />
-              <span className="hidden @min-[480px]:inline">{isZh ? "已保存" : "Saved"}</span>
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {canAskAgent && session ? (
-            <Popover open={askOpen} onOpenChange={setAskOpen}>
-              <PopoverTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    aria-label={isZh ? "发给 Agent 修改" : "Ask Agent"}
-                  >
-                    <Sparkles size={12} />
-                    <span className="hidden @min-[480px]:inline">
-                      {isZh ? "发给 Agent 修改" : "Ask Agent"}
-                    </span>
-                    <span className="@min-[480px]:hidden">{isZh ? "修改" : "Ask"}</span>
-                  </Button>
-                }
-              />
-              <PopoverPopup align="end" className="w-80 p-3">
-                <div className="flex flex-col gap-2">
-                  <div className="text-xs font-medium text-foreground">
-                    {isZh
-                      ? "告诉 Agent 如何修改这个 Artifact"
-                      : "Tell the agent how to update this artifact"}
+                <PopoverPopup align="end" className="w-80">
+                  <div className="flex flex-col gap-2">
+                    <div className="text-xs font-medium text-foreground">
+                      {isZh ? "想怎么改？" : "What should change?"}
+                    </div>
+                    <Input
+                      size="sm"
+                      value={askText}
+                      onChange={(e) => setAskText(e.target.value)}
+                      placeholder={
+                        isZh
+                          ? "例如：把第 2 页改成对比图表"
+                          : "e.g. Turn slide 2 into a comparison chart"
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposingEvent(e)) void handleAskAgent();
+                      }}
+                    />
+                    <div className="flex justify-end">
+                      <Button
+                        variant="default"
+                        size="sm"
+                        disabled={askBusy || !askText.trim()}
+                        onClick={() => void handleAskAgent()}
+                      >
+                        {askSent ? <Check /> : <Send />}
+                        <span>
+                          {askSent ? (isZh ? "已发送" : "Sent") : isZh ? "发送" : "Send"}
+                        </span>
+                      </Button>
+                    </div>
                   </div>
-                  <Input
-                    size="sm"
-                    value={askText}
-                    onChange={(e) => setAskText(e.target.value)}
-                    placeholder={
-                      isZh
-                        ? "例如：把第 2 页改成对比图表…"
-                        : "e.g. Turn slide 2 into a comparison chart…"
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void handleAskAgent();
-                    }}
-                  />
-                  <div className="flex justify-end">
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      disabled={askBusy || !askText.trim()}
-                      onClick={() => void handleAskAgent()}
+                </PopoverPopup>
+              </Popover>
+            ) : null}
+            {isDeck ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <DetailBarButton
+                      busy={exporting}
+                      disabled={exporting || !deck.slides?.length}
+                      data-testid="slide-deck-export"
                     >
-                      {askSent ? (
-                        <>
-                          <Check size={12} />
-                          <span>{isZh ? "已发送" : "Sent"}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Send size={12} />
-                          <span>{isZh ? "发送" : "Send"}</span>
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              </PopoverPopup>
-            </Popover>
-          ) : null}
+                      {exporting ? null : <Download />}
+                      <span>
+                        {exporting ? (isZh ? "导出中…" : "Exporting…") : isZh ? "导出" : "Export"}
+                      </span>
+                    </DetailBarButton>
+                  }
+                />
+                <MenuPopup align="end">
+                  <MenuItem onClick={() => void handleExport("pdf")}>
+                    <FileText />
+                    <span>PDF</span>
+                  </MenuItem>
+                  <MenuItem onClick={() => void handleExport("pptx")}>
+                    <Presentation />
+                    <span>{isZh ? "PPTX（每页一张图）" : "PPTX (one picture per slide)"}</span>
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            ) : null}
+          </>
+        }
+        menu={
+          onArtifactDeleted && session ? (
+            <DetailBarMenu testId="open-artifact-stage-more">
+              <MenuItem variant="destructive" onClick={() => setDeleting(true)}>
+                <Trash2 />
+                <span>{isZh ? "删除" : "Delete"}</span>
+              </MenuItem>
+            </DetailBarMenu>
+          ) : null
+        }
+      >
+        {session ? (
+          <DetailTitle
+            value={session.artifact.title}
+            onRename={(title) => void handleRename(title)}
+          />
+        ) : null}
+        <DetailSaveState state={chrome.saved === "dirty" ? "saving" : chrome.saved} />
+      </DetailBar>
 
-          {isDeck ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    disabled={exporting || !deck.slides?.length}
-                    data-testid="slide-deck-export"
-                  >
-                    {exporting ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                    <span>{exporting ? (isZh ? "导出中…" : "Exporting…") : isZh ? "导出" : "Export"}</span>
-                  </Button>
-                }
-              />
-              <MenuPopup align="end">
-                <MenuItem onClick={() => void handleExport("pdf")}>
-                  <FileText size={14} />
-                  <span>PDF</span>
-                </MenuItem>
-                <MenuItem onClick={() => void handleExport("pptx")}>
-                  <Presentation size={14} />
-                  <span>{isZh ? "PPTX（每页一张图）" : "PPTX (one picture per slide)"}</span>
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          ) : null}
-
-          {onArtifactDeleted && session ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <IconButton
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={isZh ? "更多操作" : "More actions"}
-                    title={isZh ? "更多操作" : "More actions"}
-                    data-testid="open-artifact-stage-more"
-                  />
-                }
-              >
-                <MoreHorizontal size={15} />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem variant="destructive" onClick={() => void handleDelete()}>
-                  <Trash2 size={14} />
-                  <span>{isZh ? "删除产物" : "Delete artifact"}</span>
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          ) : null}
-
-          {onToggleExpanded ? (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              onClick={onToggleExpanded}
-              aria-label={
-                expanded
-                  ? isZh
-                    ? "退出全屏"
-                    : "Exit fullscreen"
-                  : isZh
-                    ? "放大编辑"
-                    : "Expand"
-              }
-            >
-              {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </IconButton>
-          ) : null}
-
-          {onClose ? (
-            <IconButton
-              variant="ghost"
-              size="icon-sm"
-              onClick={onClose}
-              aria-label={isZh ? "关闭" : "Close"}
-            >
-              <X size={14} />
-            </IconButton>
-          ) : null}
-        </div>
-      </div>
+      <ConfirmDeleteDialog
+        open={deleting}
+        name={session?.artifact.title ?? ""}
+        onClose={() => setDeleting(false)}
+        onDelete={handleDelete}
+      />
 
       {/* Editor Canvas */}
       <div className="relative flex min-h-0 flex-1 flex-col bg-background">
