@@ -18,11 +18,18 @@ import {
 import { FullscreenOverlay, UnstyledAction } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
 import { blobToBase64 } from "@/lib/fileManager";
+import { useMobileBackHandler } from "@/lib/mobileBackNavigation";
 import { inferMimeFromFilename, saveDownloadedFile } from "@/lib/saveDownload";
 
 export const MIN_LIGHTBOX_ZOOM = 0.25;
 export const MAX_LIGHTBOX_ZOOM = 5;
 export const LIGHTBOX_ZOOM_STEP = 0.25;
+export const LIGHTBOX_DOUBLE_TAP_ZOOM = 2.5;
+
+export interface LightboxPoint {
+  x: number;
+  y: number;
+}
 
 export function clampLightboxZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return 1;
@@ -41,6 +48,81 @@ export function nextLightboxRotation(current: number): 0 | 90 | 180 | 270 {
   if (!Number.isFinite(current)) return 90;
   const normalized = (((Math.round(current / 90) * 90) % 360) + 360) % 360;
   return ((normalized + 90) % 360) as 0 | 90 | 180 | 270;
+}
+
+export function computePinchDistance(a: LightboxPoint, b: LightboxPoint): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+export function computePinchMidpoint(a: LightboxPoint, b: LightboxPoint): LightboxPoint {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+/**
+ * Pure pinch-zoom + pan solver anchored around the two-finger midpoint relative to the
+ * stage center, matching native WeChat / Photos pinch physics.
+ */
+export function computePinchTransform(params: {
+  startZoom: number;
+  startPan: LightboxPoint;
+  startDistance: number;
+  currentDistance: number;
+  startMidpoint: LightboxPoint;
+  currentMidpoint: LightboxPoint;
+  stageCenter: LightboxPoint;
+}): { zoom: number; pan: LightboxPoint } {
+  const safeStartZoom = clampLightboxZoom(params.startZoom);
+  if (
+    !Number.isFinite(params.startDistance) ||
+    params.startDistance <= 0 ||
+    !Number.isFinite(params.currentDistance) ||
+    params.currentDistance <= 0
+  ) {
+    return { zoom: safeStartZoom, pan: params.startPan };
+  }
+  const nextZoom = clampLightboxZoom(
+    safeStartZoom * (params.currentDistance / params.startDistance),
+  );
+  if (nextZoom <= 1) {
+    return { zoom: nextZoom, pan: { x: 0, y: 0 } };
+  }
+  const scaleRatio = nextZoom / safeStartZoom;
+  const startRelX = params.startMidpoint.x - params.stageCenter.x;
+  const startRelY = params.startMidpoint.y - params.stageCenter.y;
+  const curRelX = params.currentMidpoint.x - params.stageCenter.x;
+  const curRelY = params.currentMidpoint.y - params.stageCenter.y;
+  return {
+    zoom: nextZoom,
+    pan: {
+      x: Math.round((curRelX - (startRelX - params.startPan.x) * scaleRatio) * 100) / 100 || 0,
+      y: Math.round((curRelY - (startRelY - params.startPan.y) * scaleRatio) * 100) / 100 || 0,
+    },
+  };
+}
+
+/**
+ * Toggle between 1x and zoomed-in view on double-tap / double-click, anchoring the zoom
+ * toward the tapped point relative to stage center.
+ */
+export function computeDoubleTapTransform(params: {
+  currentZoom: number;
+  tapPoint: LightboxPoint;
+  stageCenter: LightboxPoint;
+  targetZoom?: number;
+}): { zoom: number; pan: LightboxPoint } {
+  if (params.currentZoom > 1.05) {
+    return { zoom: 1, pan: { x: 0, y: 0 } };
+  }
+  const nextZoom = clampLightboxZoom(params.targetZoom ?? LIGHTBOX_DOUBLE_TAP_ZOOM);
+  const relX = params.tapPoint.x - params.stageCenter.x;
+  const relY = params.tapPoint.y - params.stageCenter.y;
+  return {
+    zoom: nextZoom,
+    pan: {
+      x: Math.round(-relX * (nextZoom - 1) * 100) / 100 || 0,
+      y: Math.round(-relY * (nextZoom - 1) * 100) / 100 || 0,
+    },
+  };
 }
 
 export interface MediaLightboxItem {
@@ -123,11 +205,24 @@ export function MediaLightbox({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
 
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
+
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
   const [downloading, setDownloading] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: "info" | "error" } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const activePointersRef = useRef<Map<number, LightboxPoint>>(new Map());
+  const pinchRef = useRef<{
+    startZoom: number;
+    startPan: LightboxPoint;
+    startDistance: number;
+    startMidpoint: LightboxPoint;
+    stageCenter: LightboxPoint;
+  } | null>(null);
   const panDragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -136,9 +231,12 @@ export function MediaLightbox({
     originY: number;
     moved: boolean;
   } | null>(null);
+  const lastTouchTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const suppressBackdropClickRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  useMobileBackHandler(open && Boolean(activeItem), onClose);
 
   const showNotice = useCallback((text: string, tone: "info" | "error" = "info") => {
     if (typeof window === "undefined") return;
@@ -189,7 +287,10 @@ export function MediaLightbox({
     setRotation(0);
     setPan({ x: 0, y: 0 });
     setIsPanning(false);
+    activePointersRef.current.clear();
+    pinchRef.current = null;
     panDragRef.current = null;
+    lastTouchTapRef.current = null;
     suppressBackdropClickRef.current = false;
     setCopyState("idle");
     setNotice(null);
@@ -272,7 +373,8 @@ export function MediaLightbox({
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Non-passive wheel zoom on image stage
+  // Non-passive wheel zoom + touch pinch prevention on image stage (stops mobile
+  // WebView/browser from hijacking 2-finger pinch gestures on the outer viewport).
   useEffect(() => {
     if (!open || activeItem?.kind !== "image") return;
     const el = stageRef.current;
@@ -287,9 +389,16 @@ export function MediaLightbox({
           : Math.min(0.3, Math.max(0.06, Math.abs(e.deltaY) * 0.005));
       applyZoom((z) => z + direction * delta);
     };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2 || zoomRef.current > 1) {
+        e.preventDefault();
+      }
+    };
     el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
     return () => {
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchmove", onTouchMove);
     };
   }, [open, activeItem?.kind, applyZoom]);
 
@@ -442,11 +551,81 @@ export function MediaLightbox({
     window.open(effectiveUrl, "_blank", "noopener,noreferrer");
   }, [effectiveUrl]);
 
-  const handleImagePointerDown = useCallback(
-    (e: React.PointerEvent<HTMLImageElement>) => {
-      if (zoom <= 1 || e.button !== 0) return;
+  const getStageCenter = useCallback((): LightboxPoint => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect) {
+      return {
+        x: typeof window !== "undefined" ? window.innerWidth / 2 : 0,
+        y: typeof window !== "undefined" ? window.innerHeight / 2 : 0,
+      };
+    }
+    return {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  }, []);
+
+  const suppressBackdropTemporarily = useCallback(() => {
+    suppressBackdropClickRef.current = true;
+    if (typeof window !== "undefined") {
+      window.setTimeout(() => {
+        suppressBackdropClickRef.current = false;
+      }, 120);
+    }
+  }, []);
+
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (activeItem?.kind !== "image") return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      // Ignore taps on prev/next navigation buttons inside the stage
+      if ((e.target as HTMLElement | null)?.closest("button")) return;
+
+      const point = { x: e.clientX, y: e.clientY };
+      if (e.pointerType !== "mouse") {
+        activePointersRef.current.set(e.pointerId, point);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unavailable
+        }
+
+        if (activePointersRef.current.size === 2) {
+          const [p1, p2] = Array.from(activePointersRef.current.values());
+          const startDistance = computePinchDistance(p1, p2);
+          if (startDistance > 0) {
+            panDragRef.current = null;
+            lastTouchTapRef.current = null;
+            pinchRef.current = {
+              startZoom: zoomRef.current,
+              startPan: panRef.current,
+              startDistance,
+              startMidpoint: computePinchMidpoint(p1, p2),
+              stageCenter: getStageCenter(),
+            };
+            setIsPanning(true);
+            suppressBackdropTemporarily();
+          }
+          return;
+        }
+
+        if (activePointersRef.current.size === 1 && zoomRef.current > 1) {
+          panDragRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            originX: panRef.current.x,
+            originY: panRef.current.y,
+            moved: false,
+          };
+          setIsPanning(true);
+        }
+        return;
+      }
+
+      // Desktop mouse pan (only when zoomed in)
+      if (zoomRef.current <= 1) return;
       e.preventDefault();
-      e.stopPropagation();
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -456,22 +635,43 @@ export function MediaLightbox({
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
-        originX: pan.x,
-        originY: pan.y,
+        originX: panRef.current.x,
+        originY: panRef.current.y,
         moved: false,
       };
       setIsPanning(true);
     },
-    [zoom, pan.x, pan.y],
+    [activeItem?.kind, getStageCenter, suppressBackdropTemporarily],
   );
 
-  const handleImagePointerMove = useCallback(
-    (e: React.PointerEvent<HTMLImageElement>) => {
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (activePointersRef.current.has(e.pointerId)) {
+        activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      const pinch = pinchRef.current;
+      if (pinch && activePointersRef.current.size >= 2) {
+        const [p1, p2] = Array.from(activePointersRef.current.values());
+        const next = computePinchTransform({
+          startZoom: pinch.startZoom,
+          startPan: pinch.startPan,
+          startDistance: pinch.startDistance,
+          currentDistance: computePinchDistance(p1, p2),
+          startMidpoint: pinch.startMidpoint,
+          currentMidpoint: computePinchMidpoint(p1, p2),
+          stageCenter: pinch.stageCenter,
+        });
+        setZoom(next.zoom);
+        setPan(next.pan);
+        return;
+      }
+
       const drag = panDragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      if (!drag.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
+      if (!drag.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
         drag.moved = true;
       }
       setPan({ x: drag.originX + dx, y: drag.originY + dy });
@@ -479,27 +679,86 @@ export function MediaLightbox({
     [],
   );
 
-  const finishPanDrag = useCallback(
-    (e: React.PointerEvent<HTMLImageElement>) => {
-      const drag = panDragRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      if (drag.moved) {
-        suppressBackdropClickRef.current = true;
-        if (typeof window !== "undefined") {
-          window.setTimeout(() => {
-            suppressBackdropClickRef.current = false;
-          }, 80);
+  const finishStagePointer = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const wasTrackedTouch = activePointersRef.current.delete(e.pointerId);
+      const wasPinching = Boolean(pinchRef.current);
+
+      if (wasPinching) {
+        suppressBackdropTemporarily();
+        if (activePointersRef.current.size < 2) {
+          pinchRef.current = null;
+          if (zoomRef.current <= 1) {
+            setPan({ x: 0, y: 0 });
+          }
+          // Seamlessly transition remaining finger into 1-finger pan if still zoomed in
+          if (activePointersRef.current.size === 1 && zoomRef.current > 1) {
+            const [[remainingId, remainingPt]] = Array.from(
+              activePointersRef.current.entries(),
+            );
+            panDragRef.current = {
+              pointerId: remainingId,
+              startX: remainingPt.x,
+              startY: remainingPt.y,
+              originX: panRef.current.x,
+              originY: panRef.current.y,
+              moved: true,
+            };
+          } else {
+            panDragRef.current = null;
+            setIsPanning(false);
+          }
+        }
+      } else {
+        const drag = panDragRef.current;
+        const moved = Boolean(drag && drag.pointerId === e.pointerId && drag.moved);
+        if (drag && drag.pointerId === e.pointerId) {
+          if (moved) {
+            suppressBackdropTemporarily();
+          }
+          panDragRef.current = null;
+          setIsPanning(false);
+        }
+
+        // Native-feeling touch double-tap to zoom in/out on the image
+        if (
+          wasTrackedTouch &&
+          e.type === "pointerup" &&
+          !moved &&
+          activePointersRef.current.size === 0 &&
+          (e.target as HTMLElement | null)?.closest(`[data-testid="${testId}-image"]`)
+        ) {
+          const now = Date.now();
+          const prevTap = lastTouchTapRef.current;
+          if (
+            prevTap &&
+            now - prevTap.at <= 300 &&
+            Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) <= 32
+          ) {
+            lastTouchTapRef.current = null;
+            const next = computeDoubleTapTransform({
+              currentZoom: zoomRef.current,
+              tapPoint: { x: e.clientX, y: e.clientY },
+              stageCenter: getStageCenter(),
+            });
+            setZoom(next.zoom);
+            setPan(next.pan);
+            suppressBackdropTemporarily();
+          } else {
+            lastTouchTapRef.current = { at: now, x: e.clientX, y: e.clientY };
+          }
         }
       }
-      panDragRef.current = null;
-      setIsPanning(false);
+
       try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
       } catch {
         // Ignore
       }
     },
-    [],
+    [getStageCenter, suppressBackdropTemporarily, testId],
   );
 
   const handleStageClick = useCallback(
@@ -593,7 +852,14 @@ export function MediaLightbox({
       <div
         ref={stageRef}
         onClick={handleStageClick}
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-8"
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={finishStagePointer}
+        onPointerCancel={finishStagePointer}
+        className={cn(
+          "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 sm:p-8",
+          activeItem.kind === "image" && "touch-none",
+        )}
         data-testid={`${testId}-stage`}
       >
         {/* Floating prev / next arrows */}
@@ -637,22 +903,20 @@ export function MediaLightbox({
                 onClick={(e) => e.stopPropagation()}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  if (zoom > 1) {
-                    setZoom(1);
-                    setPan({ x: 0, y: 0 });
-                  } else {
-                    setZoom(2);
-                  }
+                  const next = computeDoubleTapTransform({
+                    currentZoom: zoomRef.current,
+                    tapPoint: { x: e.clientX, y: e.clientY },
+                    stageCenter: getStageCenter(),
+                    targetZoom: 2,
+                  });
+                  setZoom(next.zoom);
+                  setPan(next.pan);
                 }}
-                onPointerDown={handleImagePointerDown}
-                onPointerMove={handleImagePointerMove}
-                onPointerUp={finishPanDrag}
-                onPointerCancel={finishPanDrag}
                 style={{
                   transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg)`,
                 }}
                 className={cn(
-                  "pointer-events-auto max-h-[82vh] max-w-[90vw] rounded-md object-contain shadow-2xl",
+                  "pointer-events-auto max-h-[82vh] max-w-[90vw] rounded-md object-contain shadow-2xl touch-none",
                   !isPanning && "transition-transform duration-150 ease-out",
                   zoom > 1
                     ? isPanning

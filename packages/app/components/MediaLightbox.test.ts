@@ -2,11 +2,16 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  LIGHTBOX_DOUBLE_TAP_ZOOM,
   LIGHTBOX_ZOOM_STEP,
   MAX_LIGHTBOX_ZOOM,
   MIN_LIGHTBOX_ZOOM,
   MediaLightbox,
   clampLightboxZoom,
+  computeDoubleTapTransform,
+  computePinchDistance,
+  computePinchMidpoint,
+  computePinchTransform,
   nextLightboxRotation,
   stepLightboxZoom,
   type MediaLightboxItem,
@@ -41,6 +46,87 @@ describe("MediaLightbox pure helpers", () => {
     expect(nextLightboxRotation(360)).toBe(90);
     expect(nextLightboxRotation(-90)).toBe(0);
     expect(nextLightboxRotation(Number.NaN)).toBe(90);
+  });
+
+  it("computes pinch distance, midpoint, and focal-anchored zoom + pan", () => {
+    expect(computePinchDistance({ x: 0, y: 0 }, { x: 30, y: 40 })).toBe(50);
+    expect(computePinchMidpoint({ x: 10, y: 20 }, { x: 50, y: 80 })).toEqual({
+      x: 30,
+      y: 50,
+    });
+
+    // Centered pinch 2x doubles zoom with zero pan drift
+    expect(
+      computePinchTransform({
+        startZoom: 1,
+        startPan: { x: 0, y: 0 },
+        startDistance: 100,
+        currentDistance: 200,
+        startMidpoint: { x: 200, y: 300 },
+        currentMidpoint: { x: 200, y: 300 },
+        stageCenter: { x: 200, y: 300 },
+      }),
+    ).toEqual({ zoom: 2, pan: { x: 0, y: 0 } });
+
+    // Off-center pinch keeps the focal point anchored under the fingers
+    expect(
+      computePinchTransform({
+        startZoom: 1,
+        startPan: { x: 0, y: 0 },
+        startDistance: 100,
+        currentDistance: 200,
+        startMidpoint: { x: 250, y: 300 },
+        currentMidpoint: { x: 250, y: 300 },
+        stageCenter: { x: 200, y: 300 },
+      }),
+    ).toEqual({ zoom: 2, pan: { x: -50, y: 0 } });
+
+    // Pinching below 1x clamps zoom and resets pan to center
+    expect(
+      computePinchTransform({
+        startZoom: 2,
+        startPan: { x: 40, y: -30 },
+        startDistance: 200,
+        currentDistance: 80,
+        startMidpoint: { x: 200, y: 300 },
+        currentMidpoint: { x: 200, y: 300 },
+        stageCenter: { x: 200, y: 300 },
+      }),
+    ).toEqual({ zoom: 0.8, pan: { x: 0, y: 0 } });
+
+    // Pinching past MAX_LIGHTBOX_ZOOM clamps cleanly
+    expect(
+      computePinchTransform({
+        startZoom: 3,
+        startPan: { x: 0, y: 0 },
+        startDistance: 100,
+        currentDistance: 500,
+        startMidpoint: { x: 200, y: 300 },
+        currentMidpoint: { x: 200, y: 300 },
+        stageCenter: { x: 200, y: 300 },
+      }).zoom,
+    ).toBe(MAX_LIGHTBOX_ZOOM);
+  });
+
+  it("toggles double-tap zoom anchored at tap point and resets when already zoomed", () => {
+    expect(
+      computeDoubleTapTransform({
+        currentZoom: 1,
+        tapPoint: { x: 240, y: 300 },
+        stageCenter: { x: 200, y: 300 },
+      }),
+    ).toEqual({
+      zoom: LIGHTBOX_DOUBLE_TAP_ZOOM,
+      pan: { x: -60, y: 0 },
+    });
+
+    expect(
+      computeDoubleTapTransform({
+        currentZoom: 2.5,
+        tapPoint: { x: 240, y: 300 },
+        stageCenter: { x: 200, y: 300 },
+      }),
+    ).toEqual({ zoom: 1, pan: { x: 0, y: 0 } });
   });
 });
 
@@ -127,6 +213,7 @@ describe("MediaLightbox SSR & closed-state rendering", () => {
     expect(html).toContain("detail.png");
     expect(html).toContain("2 / 3");
     expect(html).toContain('data-testid="media-lightbox-image"');
+    expect(html).toContain("touch-none");
     expect(html).toContain('src="blob:detail"');
     expect(html).toContain('data-testid="media-lightbox-prev"');
     expect(html).toContain('data-testid="media-lightbox-next"');
