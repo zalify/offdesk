@@ -914,7 +914,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     // Visit primary bottom tabs
     for (const [nav, labelRe] of [
-      ["bots", /^(Agents|智能体)$/i],
+      ["bots", /^(Agents|Team|智能体|团队)$/i],
       ["tasks", /^(Tasks|任务)$/i],
       ["files", /^(Computer|电脑)$/i],
     ] as const) {
@@ -1008,6 +1008,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
 
+    // Phone lands on the WeChat/Feishu IM Inbox first; open the non-agent conversation (`term-11`)
+    const inboxNonAgentRow = page.locator('[data-testid="mobile-im-row-term-11"]');
+    if (await inboxNonAgentRow.isVisible().catch(() => false)) {
+      await inboxNonAgentRow.click();
+    }
+
     const sheet = page.locator('[data-testid="precision-mobile-stage-sheet"]');
     const selectedTab = sheet.locator('[role="tab"][aria-selected="true"]');
     const moreBtn = page.locator('[data-testid="precision-mobile-header-more-menu"]');
@@ -1033,8 +1039,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await sheet.getByRole("button", { name: "关闭" }).click();
     await expect(sheet).toBeHidden();
 
-    // A chat with an agent also has Profile in the menu (tapping the Agent opens its live chat directly)
-    await page.getByRole("button", { name: /^智能体$/ }).first().click();
+    // A chat with an agent also has Profile in the menu (return to inbox/dock, tap Team/Agents -> ODK开发)
+    const backBtn = page.locator('[data-testid="precision-mobile-inbox-back-btn"]');
+    if (await backBtn.isVisible().catch(() => false)) {
+      await backBtn.click();
+    }
+    await page.locator('[data-testid="precision-nav-bots"]').first().click();
     await page.getByText("ODK开发", { exact: true }).first().click();
     await expect(headerButtons).toHaveCount(2);
     await moreBtn.click();
@@ -1081,7 +1091,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const originBar = page.locator('[data-testid="precision-thread-origin-bar"]');
 
       // The Agent's own chat: four came from it, and it came from nowhere, so no second row
-      await page.getByRole("button", { name: /^智能体$/ }).first().click();
+      await page.locator('[data-testid="precision-nav-bots"]').first().click();
       await page.getByText("ODK开发", { exact: true }).first().click();
       await expect(title).toContainText("派生 4");
       await expect(originBar).toHaveCount(0);
@@ -1272,6 +1282,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     // The saved size applies, so the saved preferences have arrived
     await expect.poll(() => page.evaluate(() => document.documentElement.style.fontSize)).toMatch(/^107\./);
 
+    const firstRow = page.locator('[data-testid^="mobile-im-row-"]').first();
+    if (await firstRow.isVisible().catch(() => false)) {
+      await firstRow.click();
+    }
+
     await page.locator('[data-testid="precision-mobile-header-more-menu"]').click();
     const item = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
     await expect(item).toBeVisible();
@@ -1299,6 +1314,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await setupApiMocks(page);
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
+
+    // Classic chat mode keeps dock + composer visible together until the iOS keyboard opens
+    const imModeToggle = page.locator('[data-testid="mobile-im-mode-toggle"]');
+    if (await imModeToggle.isVisible().catch(() => false)) {
+      await imModeToggle.click();
+    }
 
     const dock = page.locator('[data-testid="precision-mobile-dock"]');
     const composer = page.locator('[data-testid="precision-chat-composer"]').first();
@@ -1373,6 +1394,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       ]);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
+      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      if (await term11Row.isVisible().catch(() => false)) {
+        await term11Row.click();
+      }
 
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       const openFromChat = async (title: string) => {
@@ -1503,6 +1528,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
+      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      if (await term11Row.isVisible().catch(() => false)) {
+        await term11Row.click();
+      }
       const shot = async (label: string) => {
         if (process.env.LAYOUT_SHOTS) {
           await page.screenshot({
@@ -1603,6 +1632,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
+      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      if (await term11Row.isVisible().catch(() => false)) {
+        await term11Row.click();
+      }
 
       const body = page.locator(`[data-testid="${list}"]`);
       if (!(await body.isVisible())) {
