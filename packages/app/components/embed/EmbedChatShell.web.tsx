@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   CornerDownRight,
   Download,
@@ -26,7 +27,6 @@ import {
   Square,
   Trash2,
   Upload,
-  Wrench,
   X,
   ZoomIn,
 } from "lucide-react";
@@ -111,6 +111,7 @@ import {
   type EmbedChatItem,
   type EmbedToolStep,
 } from "@/lib/embedTranscript";
+import { summarizeEmbedToolSteps } from "@/lib/embedToolProgress";
 import {
   EmbedOutputBlobCache,
   extractEmbedOutputImageNamesFromHtml,
@@ -876,6 +877,9 @@ export const AssistantMarkdownContent = React.memo(
   },
 );
 
+export const EMBED_TOPBAR_ACTION_BTN_CLASS =
+  "shrink-0 gap-0.5 px-1.5 text-[11px] whitespace-nowrap min-[420px]:gap-1 min-[420px]:px-2 min-[420px]:text-xs";
+
 export function EmbedFilesButton({
   count,
   open,
@@ -893,7 +897,7 @@ export function EmbedFilesButton({
       onClick={onToggle}
       aria-expanded={open}
       data-testid="embed-files-btn"
-      className="gap-1 whitespace-nowrap"
+      className={EMBED_TOPBAR_ACTION_BTN_CLASS}
     >
       <FolderOpen className="size-3" />
       <span>文件</span>
@@ -906,6 +910,126 @@ export function EmbedFilesButton({
         </span>
       ) : null}
     </Button>
+  );
+}
+
+export interface EmbedTopBarProps {
+  statusIndicator: { tone: StatusDotTone; label: string };
+  customerLabel: string;
+  channel?: string | null;
+  showConsult: boolean;
+  showFiles: boolean;
+  filesCount: number;
+  filesOpen: boolean;
+  showMemory: boolean;
+  newChatDisabled: boolean;
+  onOpenConsult: () => void;
+  onToggleFiles: () => void;
+  onOpenMemory: () => void;
+  onNewChat: () => void;
+}
+
+export function EmbedTopBar({
+  statusIndicator,
+  customerLabel,
+  channel,
+  showConsult,
+  showFiles,
+  filesCount,
+  filesOpen,
+  showMemory,
+  newChatDisabled,
+  onOpenConsult,
+  onToggleFiles,
+  onOpenMemory,
+  onNewChat,
+}: EmbedTopBarProps): React.ReactElement {
+  return (
+    <header
+      data-testid="embed-top-bar"
+      className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border-outline bg-background-secondary/80 px-2 py-1.5 min-[420px]:gap-2 min-[420px]:px-3 min-[420px]:py-2"
+    >
+      <div className="flex min-w-0 items-center gap-1.5 min-[420px]:gap-2">
+        <span
+          data-testid="embed-header-status-pill"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+        >
+          <StatusDot tone={statusIndicator.tone} size="sm" />
+          <span
+            data-testid="embed-header-status"
+            className="shrink-0 whitespace-nowrap text-[11px] font-medium text-foreground-secondary min-[420px]:text-xs min-[480px]:font-normal min-[480px]:text-foreground-muted"
+          >
+            {statusIndicator.label}
+          </span>
+        </span>
+        <span
+          data-testid="embed-header-customer"
+          className="hidden min-w-0 truncate text-sm font-semibold text-foreground min-[480px]:inline"
+        >
+          {customerLabel}
+        </span>
+        {channel ? (
+          <Badge
+            variant="neutral"
+            size="sm"
+            data-testid="embed-header-channel"
+            className="hidden shrink-0 min-[520px]:inline-flex"
+          >
+            {channel}
+          </Badge>
+        ) : null}
+      </div>
+      <div
+        data-testid="embed-top-bar-actions"
+        className="flex shrink-0 items-center gap-1 min-[480px]:gap-1.5"
+      >
+        {showConsult ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={onOpenConsult}
+            data-testid="embed-consult-btn"
+            className={EMBED_TOPBAR_ACTION_BTN_CLASS}
+          >
+            <MessageSquareMore className="size-3" />
+            <span>协查</span>
+          </Button>
+        ) : null}
+        {showFiles ? (
+          <EmbedFilesButton
+            count={filesCount}
+            open={filesOpen}
+            onToggle={onToggleFiles}
+          />
+        ) : null}
+        {showMemory ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={onOpenMemory}
+            data-testid="embed-memory-btn"
+            className={EMBED_TOPBAR_ACTION_BTN_CLASS}
+          >
+            <BookMarked className="size-3" />
+            <span>记忆</span>
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={newChatDisabled}
+          onClick={onNewChat}
+          data-testid="embed-new-chat-btn"
+          className={EMBED_TOPBAR_ACTION_BTN_CLASS}
+        >
+          <RefreshCw className="size-3" />
+          <span>新对话</span>
+        </Button>
+      </div>
+    </header>
   );
 }
 
@@ -1128,75 +1252,179 @@ const CollapsibleThoughtCard = React.memo(function CollapsibleThoughtCard({
   );
 });
 
-const CollapsibleToolStepsCard = React.memo(function CollapsibleToolStepsCard({
-  steps,
-}: {
+export interface CollapsibleToolStepsCardProps {
   steps: readonly EmbedToolStep[];
-}) {
-  const [open, setOpen] = React.useState(false);
-  const runningCount = steps.filter(
-    (s) => s.status === "running" || s.status === "pending" || s.status === "in_progress",
-  ).length;
-  const label =
-    runningCount > 0
-      ? `正在执行 ${steps.length} 个步骤…`
-      : `已执行 ${steps.length} 个工具步骤`;
+  /** Default collapsed (Level 0) for both running and completed groups. */
+  defaultOpen?: boolean;
+  /** Default hidden (Level 2) until the user explicitly toggles technical details. */
+  defaultShowTechnicalDetails?: boolean;
+}
 
-  return (
-    <div className="rounded-lg border border-border-outline bg-background-secondary/70">
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground-muted hover:text-foreground"
+export const CollapsibleToolStepsCard = React.memo(
+  function CollapsibleToolStepsCard({
+    steps,
+    defaultOpen = false,
+    defaultShowTechnicalDetails = false,
+  }: CollapsibleToolStepsCardProps) {
+    const [open, setOpen] = React.useState(defaultOpen);
+    const [showTechDetails, setShowTechDetails] = React.useState(
+      defaultShowTechnicalDetails,
+    );
+
+    const summary = React.useMemo(
+      () => summarizeEmbedToolSteps(steps),
+      [steps],
+    );
+
+    const handleToggleOpen = React.useCallback(() => {
+      setOpen((prev) => {
+        const next = !prev;
+        if (!next) {
+          setShowTechDetails(false);
+        }
+        return next;
+      });
+    }, []);
+
+    return (
+      <div
+        data-testid="embed-tool-progress"
+        data-state={summary.state}
+        className="rounded-lg border border-border-outline bg-background-secondary/60"
       >
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={handleToggleOpen}
+          aria-expanded={open}
+          data-testid="embed-tool-progress-trigger"
+          className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground-muted hover:text-foreground"
+        >
+          {summary.state === "running" ? (
+            <Spinner
+              data-testid="embed-tool-progress-spinner"
+              className="size-3 shrink-0 text-brand"
+            />
+          ) : summary.state === "failed" ? (
+            <AlertCircle
+              data-testid="embed-tool-progress-error-icon"
+              className="size-3.5 shrink-0 text-danger"
+            />
+          ) : (
+            <Check
+              data-testid="embed-tool-progress-check-icon"
+              className="size-3.5 shrink-0 text-success"
+            />
+          )}
+          <span
+            data-testid="embed-tool-progress-summary"
+            className="min-w-0 flex-1 truncate text-left"
+          >
+            {summary.headline}
+          </span>
+          {open ? (
+            <ChevronDown className="size-3.5 shrink-0 text-foreground-muted" />
+          ) : (
+            <ChevronRight className="size-3.5 shrink-0 text-foreground-muted" />
+          )}
+        </Button>
+
         {open ? (
-          <ChevronDown className="size-3.5 shrink-0" />
-        ) : (
-          <ChevronRight className="size-3.5 shrink-0" />
-        )}
-        <Wrench className="size-3.5 shrink-0" />
-        <span className="truncate">{label}</span>
-        {runningCount > 0 ? <Spinner className="ml-auto size-3" /> : null}
-      </Button>
-      {open ? (
-        <div className="flex flex-col gap-2 border-t border-border-outline px-3 py-2">
-          {steps.map((step) => {
-            const tone: StatusDotTone =
-              step.status === "failed" || step.status === "error"
-                ? "err"
-                : step.status === "running" || step.status === "in_progress"
-                  ? "run"
-                  : "ok";
-            return (
-              <div
-                key={step.toolCallId}
-                className="flex flex-col gap-1 rounded-md border border-border-outline bg-surface px-2.5 py-2"
-              >
-                <div className="flex items-center gap-2 text-xs">
-                  <StatusDot tone={tone} size="xs" />
-                  <span className="min-w-0 flex-1 truncate font-mono font-medium text-foreground">
-                    {step.title}
-                  </span>
-                  <Badge variant="neutral" size="sm">
-                    {step.status}
-                  </Badge>
+          <div
+            data-testid="embed-tool-progress-steps"
+            className="flex flex-col gap-1.5 border-t border-border-outline px-3 py-2"
+          >
+            <div className="flex flex-col gap-1">
+              {summary.steps.map((semanticStep) => (
+                <div
+                  key={semanticStep.toolCallId}
+                  data-testid="embed-tool-semantic-step"
+                  data-step-state={semanticStep.state}
+                  className="flex items-center gap-2 text-xs text-foreground-secondary"
+                >
+                  {semanticStep.state === "running" ? (
+                    <Spinner className="size-3 shrink-0 text-brand" />
+                  ) : semanticStep.state === "failed" ? (
+                    <AlertCircle className="size-3 shrink-0 text-danger" />
+                  ) : (
+                    <Check className="size-3 shrink-0 text-success" />
+                  )}
+                  <span className="min-w-0 truncate">{semanticStep.label}</span>
+                  {semanticStep.detail ? (
+                    <span
+                      data-testid="embed-tool-semantic-detail"
+                      className="min-w-0 max-w-[140px] truncate text-[11px] text-foreground-muted"
+                    >
+                      · {semanticStep.detail}
+                    </span>
+                  ) : null}
                 </div>
-                {step.content ? (
-                  <pre className="m-0 max-h-40 overflow-auto rounded bg-background-secondary p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground-muted">
-                    {step.content}
-                  </pre>
-                ) : null}
+              ))}
+            </div>
+
+            <div className="flex items-center pt-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => setShowTechDetails((v) => !v)}
+                aria-expanded={showTechDetails}
+                data-testid="embed-tool-tech-toggle"
+                className="h-6 gap-1 px-1.5 text-[11px] text-foreground-muted hover:text-foreground"
+              >
+                <Code2 className="size-3 shrink-0" />
+                <span>
+                  {showTechDetails ? "收起技术详情" : "查看技术详情"}
+                </span>
+              </Button>
+            </div>
+
+            {showTechDetails ? (
+              <div
+                data-testid="embed-tool-tech-details"
+                className="flex flex-col gap-2 border-t border-border-outline/70 pt-2"
+              >
+                {steps.map((step) => {
+                  const tone: StatusDotTone =
+                    step.status === "failed" || step.status === "error"
+                      ? "err"
+                      : step.status === "running" ||
+                          step.status === "pending" ||
+                          step.status === "in_progress"
+                        ? "run"
+                        : "ok";
+                  return (
+                    <div
+                      key={`tech-${step.toolCallId}`}
+                      data-testid="embed-tool-tech-step"
+                      className="flex flex-col gap-1 rounded-md border border-border-outline bg-surface px-2.5 py-2"
+                    >
+                      <div className="flex items-center gap-2 text-xs">
+                        <StatusDot tone={tone} size="xs" />
+                        <span className="min-w-0 flex-1 truncate font-mono font-medium text-foreground">
+                          {step.title}
+                        </span>
+                        <Badge variant="neutral" size="sm">
+                          {step.status}
+                        </Badge>
+                      </div>
+                      {step.content ? (
+                        <pre className="m-0 max-h-40 overflow-auto rounded bg-background-secondary p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-foreground-muted">
+                          {step.content}
+                        </pre>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
-  );
-});
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+);
 
 export function EmbedChatShell(): React.ReactElement {
   const { setTheme } = useTheme();
@@ -1214,9 +1442,6 @@ export function EmbedChatShell(): React.ReactElement {
   const [authReady, setAuthReady] = React.useState(false);
   const [authExpired, setAuthExpired] = React.useState(false);
   const [authError, setAuthError] = React.useState<string | null>(null);
-  const [botHandle, setBotHandle] = React.useState<string | null>(
-    initialParams.bot,
-  );
 
   const [context, setContext] = React.useState<EmbedCustomerContext | null>(() =>
     initialParams.customer
@@ -1476,9 +1701,6 @@ export function EmbedChatShell(): React.ReactElement {
             parentOriginRef.current = resolveInitialParentOrigin(
               allowedOriginsRef.current,
             );
-          }
-          if (redeemed.botHandle) {
-            setBotHandle(redeemed.botHandle);
           }
           setAuthExpired(false);
           setAuthError(null);
@@ -2715,90 +2937,27 @@ export function EmbedChatShell(): React.ReactElement {
         handleDrop(e);
       }}
     >
-      {/* Minimal embed top bar */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary/80 px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <StatusDot tone={statusIndicator.tone} size="sm" />
-          <span
-            data-testid="embed-header-customer"
-            className="hidden truncate text-sm font-semibold text-foreground min-[480px]:inline"
-          >
-            {customerLabel}
-          </span>
-          {context?.channel ? (
-            <Badge
-              variant="neutral"
-              size="sm"
-              data-testid="embed-header-channel"
-              className="hidden min-[480px]:inline-flex"
-            >
-              {context.channel}
-            </Badge>
-          ) : null}
-          {botHandle ? (
-            <Badge variant="mono" size="sm" className="hidden sm:inline-flex">
-              @{botHandle}
-            </Badge>
-          ) : null}
-          <span
-            data-testid="embed-header-status"
-            className="shrink-0 text-xs font-medium text-foreground-secondary min-[480px]:font-normal min-[480px]:text-foreground-muted"
-          >
-            {statusIndicator.label}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1 min-[480px]:gap-1.5">
-          {sessionId && !authExpired && consultTargets.length > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => setConsultOpen(true)}
-              data-testid="embed-consult-btn"
-              className="gap-1 whitespace-nowrap"
-            >
-              <MessageSquareMore className="size-3" />
-              <span>协查</span>
-            </Button>
-          ) : null}
-          {viewedSessionId && !authExpired ? (
-            <EmbedFilesButton
-              count={viewedOutputs.length}
-              open={filesOpen}
-              onToggle={() => setFilesOpen((v) => !v)}
-            />
-          ) : null}
-          {sessionId && !authExpired ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => setMemoryOpen(true)}
-              data-testid="embed-memory-btn"
-              className="gap-1 whitespace-nowrap"
-            >
-              <BookMarked className="size-3" />
-              <span>记忆</span>
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={!authReady || authExpired || !customerId || loadingSession}
-            onClick={() => {
-              userManuallySelectedViewRef.current = true;
-              setActivePeerSessionId(null);
-              setPendingContinueFrom(null);
-              setForceNewCounter((n) => n + 1);
-            }}
-            className="gap-1 whitespace-nowrap"
-          >
-            <RefreshCw className="size-3" />
-            <span>新对话</span>
-          </Button>
-        </div>
-      </header>
+      {/* Minimal embed top bar (320px–520px narrow-pane safe, no @botHandle placeholder) */}
+      <EmbedTopBar
+        statusIndicator={statusIndicator}
+        customerLabel={customerLabel}
+        channel={context?.channel}
+        showConsult={Boolean(sessionId && !authExpired && consultTargets.length > 0)}
+        showFiles={Boolean(viewedSessionId && !authExpired)}
+        filesCount={viewedOutputs.length}
+        filesOpen={filesOpen}
+        showMemory={Boolean(sessionId && !authExpired)}
+        newChatDisabled={!authReady || authExpired || !customerId || loadingSession}
+        onOpenConsult={() => setConsultOpen(true)}
+        onToggleFiles={() => setFilesOpen((v) => !v)}
+        onOpenMemory={() => setMemoryOpen(true)}
+        onNewChat={() => {
+          userManuallySelectedViewRef.current = true;
+          setActivePeerSessionId(null);
+          setPendingContinueFrom(null);
+          setForceNewCounter((n) => n + 1);
+        }}
+      />
 
       {/* Compact single-row colleague session switcher (320px-safe) */}
       {!authExpired ? (

@@ -19,13 +19,16 @@ import type {
 } from "@/lib/embedChatApi";
 import {
   AssistantMarkdownContent,
+  CollapsibleToolStepsCard,
   computeHighestLoadedSeq,
   computeOwnTurnCount,
   ContinueContextChip,
   detectInterruptedTurn,
   EMBED_ASSISTANT_MESSAGE_CLASS,
+  EMBED_TOPBAR_ACTION_BTN_CLASS,
   EmbedFilesButton,
   EmbedFilesDrawerContent,
+  EmbedTopBar,
   isPeerSessionNewer,
   isPeerSessionWorking,
   PeerReadOnlyBanner,
@@ -574,5 +577,194 @@ describe("EmbedChatShell ODK-457 inline output images & top-bar Files drawer", (
     expect(src).toContain('data-testid="embed-files-btn"');
     expect(src).toContain('data-testid="embed-files-dialog"');
     expect(src).toContain("embedOutputsResolver={embedOutputsResolver}");
+  });
+});
+
+describe("EmbedChatShell ODK-461 collapsed business tool progress & narrow top bar", () => {
+  const runningSteps = [
+    {
+      toolCallId: "tc-1",
+      title:
+        "run_command: /home/chareice/.local/bin/offdesk memory search --query acme",
+      kind: "command",
+      status: "completed",
+      content: "RAW_STDOUT_MEMORY_SECRET /home/chareice/.offdesk/memory.db",
+    },
+    {
+      toolCallId: "tc-2",
+      title:
+        "read_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/uploads/acme-spec.pdf",
+      kind: "tool",
+      status: "completed",
+      content: "RAW_PDF_EXTRACTED_BYTES",
+    },
+    {
+      toolCallId: "tc-3",
+      title: "Bash: curl -s https://api.apify.com/v2/acts/douyin/runs",
+      kind: "command",
+      status: "running",
+      content: "RAW_CURL_TRACE_LINE",
+    },
+  ];
+
+  const completedSteps = [
+    {
+      toolCallId: "tc-1",
+      title:
+        "run_command: /home/chareice/.local/bin/offdesk memory search --query acme",
+      kind: "command",
+      status: "completed",
+      content: "RAW_STDOUT_MEMORY_SECRET /home/chareice/.offdesk/memory.db",
+    },
+    {
+      toolCallId: "tc-2",
+      title:
+        "read_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/uploads/acme-spec.pdf",
+      kind: "tool",
+      status: "completed",
+      content: "RAW_PDF_EXTRACTED_BYTES",
+    },
+    {
+      toolCallId: "tc-3",
+      title: "search_web: cotton 380gsm wholesale",
+      kind: "tool",
+      status: "completed",
+      content: "RAW_WEB_RESULT_JSON",
+    },
+    {
+      toolCallId: "tc-4",
+      title:
+        "write_file: /home/chareice/.offdesk/embed/t1/u1/customers/c1/outputs/acme-quote.png",
+      kind: "tool",
+      status: "completed",
+      content: "RAW_WRITE_OK /home/chareice/outputs/acme-quote.png",
+    },
+  ];
+
+  it("defaults BOTH running and completed tool groups to a collapsed 1-line Chinese business progress bar without leaking raw logs or paths", () => {
+    const runningHtml = renderToStaticMarkup(
+      createElement(CollapsibleToolStepsCard, { steps: runningSteps }),
+    );
+    expect(runningHtml).toContain('data-testid="embed-tool-progress"');
+    expect(runningHtml).toContain('data-state="running"');
+    expect(runningHtml).toContain('aria-expanded="false"');
+    expect(runningHtml).toContain('data-testid="embed-tool-progress-spinner"');
+    expect(runningHtml).toContain("正在检索外部资料与行情（第 3 步）");
+    expect(runningHtml).not.toContain('data-testid="embed-tool-progress-steps"');
+    expect(runningHtml).not.toContain('data-testid="embed-tool-tech-details"');
+    expect(runningHtml).not.toContain("run_command");
+    expect(runningHtml).not.toContain("/home/chareice");
+    expect(runningHtml).not.toContain("RAW_STDOUT_MEMORY_SECRET");
+    expect(runningHtml).not.toContain("RAW_CURL_TRACE_LINE");
+
+    const completedHtml = renderToStaticMarkup(
+      createElement(CollapsibleToolStepsCard, { steps: completedSteps }),
+    );
+    expect(completedHtml).toContain('data-state="completed"');
+    expect(completedHtml).toContain('aria-expanded="false"');
+    expect(completedHtml).toContain('data-testid="embed-tool-progress-check-icon"');
+    expect(completedHtml).toContain("已完成 4 个处理步骤");
+    expect(completedHtml).not.toContain('data-testid="embed-tool-progress-steps"');
+    expect(completedHtml).not.toContain("run_command");
+    expect(completedHtml).not.toContain("/home/chareice");
+    expect(completedHtml).not.toContain("RAW_STDOUT_MEMORY_SECRET");
+    expect(completedHtml).not.toContain("RAW_WRITE_OK");
+
+    const singleCompletedHtml = renderToStaticMarkup(
+      createElement(CollapsibleToolStepsCard, { steps: [completedSteps[0]] }),
+    );
+    expect(singleCompletedHtml).toContain("已查阅客户档案与历史记录");
+    expect(singleCompletedHtml).not.toContain("/home/chareice");
+  });
+
+  it("renders Level-1 semantic Chinese step list without raw logs, and Level-2 reveals raw technical logs on demand", () => {
+    const level1Html = renderToStaticMarkup(
+      createElement(CollapsibleToolStepsCard, {
+        steps: completedSteps,
+        defaultOpen: true,
+        defaultShowTechnicalDetails: false,
+      }),
+    );
+    expect(level1Html).toContain('aria-expanded="true"');
+    expect(level1Html).toContain('data-testid="embed-tool-progress-steps"');
+    expect(level1Html).toContain("已查阅客户档案与历史记录");
+    expect(level1Html).toContain("已查阅相关资料");
+    expect(level1Html).toContain("acme-spec.pdf");
+    expect(level1Html).toContain("已完成外部资料检索");
+    expect(level1Html).toContain("已生成文件产出");
+    expect(level1Html).toContain("acme-quote.png");
+    expect(level1Html).toContain('data-testid="embed-tool-tech-toggle"');
+    expect(level1Html).toContain("查看技术详情");
+    // Level 1 must NEVER leak raw tool names, local paths, or raw stdout
+    expect(level1Html).not.toContain('data-testid="embed-tool-tech-details"');
+    expect(level1Html).not.toContain("run_command");
+    expect(level1Html).not.toContain("/home/chareice");
+    expect(level1Html).not.toContain("RAW_STDOUT_MEMORY_SECRET");
+    expect(level1Html).not.toContain("RAW_PDF_EXTRACTED_BYTES");
+    expect(level1Html).not.toContain("RAW_WRITE_OK");
+
+    const level2Html = renderToStaticMarkup(
+      createElement(CollapsibleToolStepsCard, {
+        steps: completedSteps,
+        defaultOpen: true,
+        defaultShowTechnicalDetails: true,
+      }),
+    );
+    expect(level2Html).toContain("收起技术详情");
+    expect(level2Html).toContain('data-testid="embed-tool-tech-details"');
+    expect(level2Html).toContain("run_command:");
+    expect(level2Html).toContain("RAW_STDOUT_MEMORY_SECRET");
+    expect(level2Html).toContain("RAW_WRITE_OK");
+  });
+
+  it("removes @botHandle placeholder from top bar and renders all 4 compact narrow-width action buttons cleanly", () => {
+    const html = renderToStaticMarkup(
+      createElement(EmbedTopBar, {
+        statusIndicator: { tone: "ok", label: "就绪" },
+        customerLabel: "Acme Apparel",
+        channel: "WhatsApp",
+        showConsult: true,
+        showFiles: true,
+        filesCount: 3,
+        filesOpen: false,
+        showMemory: true,
+        newChatDisabled: false,
+        onOpenConsult: () => {},
+        onToggleFiles: () => {},
+        onOpenMemory: () => {},
+        onNewChat: () => {},
+      }),
+    );
+
+    // Compact left status pill (shrink-0 + whitespace-nowrap)
+    expect(html).toContain('data-testid="embed-top-bar"');
+    expect(html).toContain('data-testid="embed-header-status-pill"');
+    expect(html).toContain("就绪");
+    expect(html).toContain("shrink-0");
+    expect(html).toContain("whitespace-nowrap");
+
+    // All 4 right-side action buttons present & compact for 320px–520px widths
+    expect(html).toContain('data-testid="embed-consult-btn"');
+    expect(html).toContain("协查");
+    expect(html).toContain('data-testid="embed-files-btn"');
+    expect(html).toContain("文件");
+    expect(html).toContain("(3)");
+    expect(html).toContain('data-testid="embed-memory-btn"');
+    expect(html).toContain("记忆");
+    expect(html).toContain('data-testid="embed-new-chat-btn"');
+    expect(html).toContain("新对话");
+    expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("shrink-0");
+    expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("whitespace-nowrap");
+    expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("px-1.5");
+    expect(EMBED_TOPBAR_ACTION_BTN_CLASS).toContain("text-[11px]");
+
+    // No @bot handle badge in top bar source or rendered markup
+    expect(html).not.toContain("@bot");
+    const shellPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "EmbedChatShell.web.tsx",
+    );
+    const src: string = fs.readFileSync(shellPath, "utf8");
+    expect(src).not.toContain("@{botHandle}");
   });
 });
