@@ -107,7 +107,8 @@ interface PickerFieldProps {
   picker: PickerPopover;
   field: FieldDraft;
   text: string;
-  icon: React.ReactNode;
+  /** The button at its end; none for a field whose calendar is always in sight. */
+  icon?: React.ReactNode;
   iconLabel: string;
   inputRef: React.Ref<HTMLInputElement>;
   onOpen?: () => void;
@@ -186,7 +187,7 @@ function PickerField({
         }}
         className="min-w-0 tabular-nums"
       />
-      <InputGroupAddon align="inline-end">
+      {icon ? <InputGroupAddon align="inline-end">
         <IconButton
           size="icon-xs"
           tabIndex={-1}
@@ -205,7 +206,7 @@ function PickerField({
         >
           {icon}
         </IconButton>
-      </InputGroupAddon>
+      </InputGroupAddon> : null}
     </InputGroup>
   );
 }
@@ -403,6 +404,10 @@ export interface DateRangePickerProps
   /** Names of the two fields; also shown beside them when they stack in a narrow place. */
   startLabel?: string;
   endLabel?: string;
+  /** Shows the calendar under the fields instead of in a popover, for a picker that is in one. */
+  inline?: boolean;
+  /** `inline` only: the end was picked, so the popover around it can close. */
+  onDone?: () => void;
 }
 
 const EMPTY_RANGE: DateRange = { start: null, end: null };
@@ -429,6 +434,8 @@ export function DateRangePicker({
   clearable = true,
   placeholder = "YYYY-MM-DD",
   className,
+  inline = false,
+  onDone,
   "data-testid": testId,
 }: DateRangePickerProps): React.ReactElement {
   const { t } = useI18n();
@@ -436,12 +443,31 @@ export function DateRangePicker({
   const range: DateRange = { start: asDate(raw.start), end: asDate(raw.end) };
   const limits = { min, max, disabled };
   const today = localTodayKey();
-  const [active, setActive] = React.useState<RangeEnd>("start");
-  const picker = usePickerPopover(disabled === true);
+  // Beside an open calendar the first press is a pick, and most are of the end
+  const [active, setActive] = React.useState<RangeEnd>(inline ? "end" : "start");
+  const popover = usePickerPopover(disabled === true);
   const inputs = {
     start: React.useRef<HTMLInputElement>(null),
     end: React.useRef<HTMLInputElement>(null),
   };
+  const picker: PickerPopover = inline
+    ? {
+        ...popover,
+        open: true,
+        show: (intoPopup) => {
+          if (intoPopup) popover.focusFirst()?.focus({ preventScroll: true });
+        },
+        // The start goes on to the end; after the end there is nothing left to pick
+        close: () => {
+          if (active === "end") {
+            onDone?.();
+            return;
+          }
+          setActive("end");
+          inputs.end.current?.focus();
+        },
+      }
+    : popover;
   const labels = {
     start: startLabel ?? t("dateTime.start"),
     end: endLabel ?? t("dateTime.end"),
@@ -485,7 +511,7 @@ export function DateRangePicker({
         onOpen={() => setActive(which)}
         active={picker.open && which === active}
         text={range[which] ?? ""}
-        icon={<CalendarIcon />}
+        icon={inline ? undefined : <CalendarIcon />}
         iconLabel={t("dateTime.openCalendar")}
         size={size}
         disabled={disabled === true}
@@ -496,12 +522,38 @@ export function DateRangePicker({
     </div>
   );
 
+  const footer = (
+    <>
+      {clearable && range[active] ? (
+        <FooterButton onClick={() => pick(null)}>
+          {t("dateTime.clearNamed", { name: labels[active] })}
+        </FooterButton>
+      ) : null}
+      <FooterButton
+        className="ms-auto"
+        disabled={isDateDisabled(today, limits)}
+        onClick={() => pick(today)}
+      >
+        {t("dateTime.today")}
+      </FooterButton>
+    </>
+  );
+  const calendar = (
+    <RangeCalendar
+      {...limits}
+      weekStart={weekStart}
+      value={range}
+      activeEnd={active}
+      onValueChange={(next) => pick(next[active])}
+    />
+  );
+
   return (
     <div
       ref={picker.anchorRef}
       className={cn("@container/range w-full min-w-0", className)}
       data-testid={testId}
-      onBlur={closeOnLeave(picker)}
+      onBlur={inline ? undefined : closeOnLeave(picker)}
     >
       <div className="grid grid-cols-1 gap-1.5 @[260px]/range:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @[260px]/range:items-center">
         {renderField("start")}
@@ -510,34 +562,22 @@ export function DateRangePicker({
         </span>
         {renderField("end")}
       </div>
-      <PickerPopup
-        picker={picker}
-        label={labels[active]}
-        footer={
-          <>
-            {clearable && range[active] ? (
-              <FooterButton onClick={() => pick(null)}>
-                {t("dateTime.clearNamed", { name: labels[active] })}
-              </FooterButton>
-            ) : null}
-            <FooterButton
-              className="ms-auto"
-              disabled={isDateDisabled(today, limits)}
-              onClick={() => pick(today)}
-            >
-              {t("dateTime.today")}
-            </FooterButton>
-          </>
-        }
-      >
-        <RangeCalendar
-          {...limits}
-          weekStart={weekStart}
-          value={range}
-          activeEnd={active}
-          onValueChange={(next) => pick(next[active])}
-        />
-      </PickerPopup>
+      {inline ? (
+        // Pressing a day keeps the focus where it was: in the field, or on the day the keyboard is at
+        <div
+          ref={picker.popupRef}
+          data-slot="calendar"
+          className="mt-3"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="mx-auto w-max">{calendar}</div>
+          <div className="mt-2 flex items-center gap-1.5">{footer}</div>
+        </div>
+      ) : (
+        <PickerPopup picker={picker} label={labels[active]} footer={footer}>
+          {calendar}
+        </PickerPopup>
+      )}
     </div>
   );
 }

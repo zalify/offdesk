@@ -492,6 +492,12 @@ async function framesAfterSwitch(page: Page, act: () => Promise<void>, marker: s
 /** Offdesk Cloud with four Spaces, each with its own tasks; creating a task adds it. */
 const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
+/** Picks a list from the title over the tasks. */
+async function pickTaskList(page: Page, key: string) {
+  await page.getByTestId("tasks-list-menu").click();
+  await page.getByTestId(`tasks-list-${key}`).click();
+}
+
 async function setupCloudMocks(page: Page, delayMs: (teamId: string | null) => number = () => 0) {
   const org = { id: "org-1", name: "Zalify", slug: "zalify", logo: null };
   const teams = [
@@ -2388,19 +2394,21 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "任务", exact: true }).filter({ visible: true }).first().click();
 
-    const header = page.locator('[data-testid="tasks-mobile-header"]');
-    const tab = (name: RegExp) => header.getByRole("button", { name });
-    const expectCounts = async () => {
-      await expect(tab(/全部/)).toHaveText(/11$/);
-      await expect(tab(/个人/)).toHaveText(/2$/);
-      await expect(tab(/Mogiu/)).toHaveText(/3$/);
+    const lists = { ALL: "11", RYA: "2", MOG: "3" };
+    const expectCounts = async (picked: string) => {
+      await page.getByTestId("tasks-list-menu").click();
+      for (const [key, count] of Object.entries(lists)) {
+        await expect(page.getByTestId(`tasks-list-${key}`)).toHaveText(new RegExp(`${count}$`));
+      }
+      await expect(page.getByTestId(`tasks-list-${picked}`)).toHaveAttribute("aria-checked", "true");
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("tasks-list-ALL")).toBeHidden();
     };
-    await expectCounts();
-    for (const name of [/个人/, /Mogiu/, /个人/, /全部/]) {
-      await tab(name).click();
-      await expect(tab(name)).toHaveAttribute("aria-pressed", "true");
-      await expectCounts();
-      if (name.source === "个人") await expect(page.getByText("智能体接的任务", { exact: true }).first()).toBeVisible();
+    await expectCounts("ALL");
+    for (const key of ["RYA", "MOG", "RYA", "ALL"]) {
+      await pickTaskList(page, key);
+      await expectCounts(key);
+      if (key === "RYA") await expect(page.getByText("智能体接的任务", { exact: true }).first()).toBeVisible();
     }
     await context.close();
   });
@@ -2421,16 +2429,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
 
-    const sidebar = page.locator('[data-testid="precision-tasks-sidebar"]');
-    const row = (name: string) => sidebar.getByRole("button", { name: new RegExp(name) });
-    const space = page.locator('[data-testid="precision-feishu-tasks-column"] [data-testid="precision-org-space-trigger"]');
+    const space = page.locator('[data-testid="precision-feishu-rail"] [data-testid="precision-org-space-trigger"]');
+    const title = page.getByTestId("tasks-list-menu");
     const spaces: Record<string, string> = { Mogiu: "MOG", Offdesk: "OFF", Videos: "VID" };
+    const row = (name: string) => ({ click: () => pickTaskList(page, spaces[name] ?? name) });
     const refs = async () => [
       ...new Set((await page.locator('[data-testid="cloud-multi-list-view"]').innerText()).match(/\b(MOG|OFF|VID|RYA)-\d+\b/g)),
     ];
     /** The switcher, the list and the open task all belong to `name`. */
     const expectSpace = async (name: string) => {
-      await expect(space).toContainText(name);
+      await expect(space).toHaveAttribute("aria-label", new RegExp(name));
+      await expect(title).toHaveText(name);
       await expect(page.getByText(`${name} 任务 1`, { exact: true }).first()).toBeVisible();
       await expect
         .poll(async () => (await refs()).filter((ref) => !ref.startsWith(`${spaces[name]}-`)))
@@ -2441,9 +2450,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await row("Offdesk").click();
     await expectSpace("Offdesk");
     // A task just created, opened from the toast
-    const quickAdd = page.locator('[data-testid="tasks-quick-add-input"]');
-    await quickAdd.fill("新建的任务");
-    await quickAdd.press("Enter");
+    await page.getByTestId("tasks-new").click();
+    await page.getByTestId("precision-new-task-title").fill("新建的任务");
+    await page.getByTestId("precision-new-task-title").press("Enter");
     await page.getByTestId("offdesk-notice").locator("button", { hasText: "查看任务" }).click();
     const detail = page.locator('[data-testid="task-detail-panel"]');
     await expect(detail).toContainText("新建的任务");
@@ -2519,15 +2528,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const detail = name === "phone"
         ? page.locator('[data-slot="sheet-popup"]')
         : page.locator('[data-testid="task-detail-panel"]');
-      const chip = detail.getByTestId("task-assign-agent-bot-2");
+      const person = detail.getByTestId("task-detail-person");
+      const chip = page.getByTestId("task-assign-agent-bot-2");
       const notice = page.getByTestId("offdesk-notice");
 
       // It can't start: an error, and the task is as it was
+      await person.click();
       await chip.click();
       await expect(notice).toContainText("没能将 OFF-1 指派给 ODK PM：这台机器当前不在线");
       await expect(detail).toBeVisible();
       await expect(detail).toContainText("未开始");
-      await expect(chip).toHaveAttribute("aria-pressed", "false");
+      await expect(person).toContainText("未指派");
       expect(patches).toEqual([]);
       await shot("failed");
       // Dismissing the toast leaves the task open
@@ -2539,11 +2550,15 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       // It starts: once, however often it is tapped, and the task goes in progress
       hub.online = true;
       hub.starts.length = 0;
+      await person.click();
       await chip.dblclick();
       await expect(notice).toContainText("已将 OFF-1 指派给 ODK PM");
       await expect(detail).toBeVisible();
       await expect(detail).toContainText("进行中");
-      await expect(chip).toHaveAttribute("aria-pressed", "true");
+      await expect(person).toContainText("ODK PM");
+      // The notice stands above the comment box, not over it
+      const [toast, comment] = [(await notice.boundingBox())!, (await detail.getByTestId("task-comment-input").boundingBox())!];
+      expect(toast.y + toast.height).toBeLessThanOrEqual(comment.y);
       expect(hub.starts.map((s) => s.external_ref)).toEqual(["OFF-1"]);
       await expect.poll(() => patches).toEqual([{ id: "task-OFF-1", status: "in-progress" }]);
       await page.waitForTimeout(600);
@@ -2592,11 +2607,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.locator('[data-testid="precision-nav-tasks"]').click();
       await expect(page.getByText("Offdesk 任务 1", { exact: true }).first()).toBeVisible();
 
-      // The Tasks page adds from a line above the list; on a phone, from a form
-      const input = page.getByTestId(name === "phone" ? "tasks-create-title" : "tasks-quick-add-input");
-      const openForm = async () => {
-        if (name === "phone") await page.getByTitle("新建任务 (⌘T)").filter({ visible: true }).first().click();
-      };
+      const input = page.getByTestId("precision-new-task-title");
+      const openForm = () => page.getByTestId("tasks-new").click();
 
       // The list shows the new task, and nothing opens
       await openForm();
@@ -2607,8 +2619,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(notice).toContainText("整理发布清单");
       await expect(notice).toContainText("已创建");
       await expect(page.getByText("整理发布清单", { exact: true }).first()).toBeVisible();
-      if (name === "phone") await expect(input).toBeHidden();
-      else await expect(input).toHaveValue("");
+      await expect(input).toBeHidden();
       await page.waitForTimeout(400);
       await expect(detail).toBeHidden();
       await shot("created");
@@ -2619,6 +2630,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await input.fill("会失败的任务");
       await input.press("Enter");
       await expect(notice).toContainText("没能创建「会失败的任务」");
+      await notice.locator("button", { hasText: "重新打开" }).click();
       await expect(input).toHaveValue("会失败的任务");
       await shot("failed");
 
@@ -2649,7 +2661,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-chat"]').click();
-    const tasksPage = page.locator('[data-testid="precision-tasks-sidebar"]');
+    const tasksPage = page.getByTestId("cloud-multi-list-view");
     const dialog = page.getByTestId("precision-new-task-dialog");
     const notice = page.getByTestId("offdesk-notice");
 
@@ -2698,15 +2710,91 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await page.getByText("本机任务", { exact: true }).first().click();
     const detail = page.locator('[data-testid="task-detail-panel"]');
-    const chip = detail.getByTestId("task-assign-agent-bot-2");
+    const person = detail.getByTestId("task-detail-person");
     await expect(detail).toContainText("未开始");
-    await chip.click();
+    await person.click();
+    await page.getByTestId("task-assign-agent-bot-2").click();
     await expect(page.getByTestId("offdesk-notice")).toContainText("指派给 ODK PM");
     await expect(detail).toContainText("进行中");
-    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    await expect(person).toContainText("ODK PM");
     expect(hub.starts.map((s) => s.external_ref)).toEqual(["todo:todo-9"]);
     await context.close();
   });
+
+  for (const screen of [
+    { name: "desktop", viewport: { width: 1280, height: 800 } },
+    { name: "foldable", viewport: { width: 820, height: 900 }, isMobile: true, hasTouch: true },
+    { name: "phone", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+  ]) {
+    test(`A task in review is approved from its own page, on ${screen.name} (ODK-272)`, async ({ browser }) => {
+      const { name, ...device } = screen;
+      const context = await browser.newContext({ ...device, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      const patches: unknown[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "PUT" && req.url() === "https://cloud.test/api/tasks") patches.push(req.postDataJSON());
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-testid="precision-nav-tasks"]').click();
+      const list = page.getByTestId("tasks-list-header");
+      await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+      const detail = page.locator(name === "phone" ? '[data-slot="sheet-popup"]' : '[data-testid="task-detail-panel"]');
+      const approve = detail.getByTestId("task-detail-approve");
+      await expect(detail).toContainText("OFF-1");
+      await expect(approve).toHaveCount(0);
+
+      await detail.getByTestId("task-detail-status-menu").click();
+      await page.getByRole("menuitem", { name: "待审核" }).click();
+      await expect(detail.getByTestId("task-detail-status-menu")).toHaveText("等你审核");
+      await expect(approve).toBeVisible();
+
+      // The comment box is at the bottom, inside the screen, and nothing reaches past its side
+      const box = (await detail.getByTestId("task-comment-input").boundingBox())!;
+      expect(box.y).toBeGreaterThan(device.viewport.height - 90);
+      expect(box.y + box.height).toBeLessThanOrEqual(device.viewport.height);
+      expect(await detail.evaluate((el) => [...el.querySelectorAll("*")].filter((n) => n.getBoundingClientRect().right > innerWidth + 1).length)).toBe(0);
+
+      // Everything else is in the menu, which fits the screen
+      await detail.getByTestId("task-detail-more").click();
+      const item = page.getByTestId("task-detail-delete");
+      await expect(item).toBeVisible();
+      const menu = (await item.boundingBox())!;
+      expect(menu.x + menu.width).toBeLessThanOrEqual(device.viewport.width);
+      await page.keyboard.press("Escape");
+      await expect(item).toBeHidden();
+
+      // A foldable can give the task the whole width, and take it back
+      if (name === "foldable") {
+        await expect(page.getByTestId("tasks-list-header")).toBeVisible();
+        await detail.getByTestId("task-detail-expand").click();
+        await expect(list).toBeHidden();
+        expect((await detail.boundingBox())!.width).toBe(device.viewport.width);
+        await detail.getByTestId("task-detail-expand").click();
+        await expect(list).toBeVisible();
+      } else {
+        await expect(detail.getByTestId("task-detail-expand")).toHaveCount(0);
+      }
+
+      await approve.click();
+      await expect(detail.getByTestId("task-detail-status-menu")).toHaveText("已完成");
+      await expect(approve).toHaveCount(0);
+      expect(patches).toEqual([
+        { id: "task-OFF-1", status: "in-review" },
+        { id: "task-OFF-1", status: "done" },
+      ]);
+
+      // On a phone it is a page of its own, with a way back
+      if (name === "phone") {
+        expect((await detail.boundingBox())!).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+        await detail.getByRole("button", { name: "返回任务列表" }).click();
+        await expect(detail).toHaveCount(0);
+        await expect(list).toBeVisible();
+      }
+      await context.close();
+    });
+  }
 
   test("Task dates are picked in one calendar, by mouse and by keyboard (OFF-207)", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
@@ -2720,10 +2808,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
-    await page
-      .locator('[data-testid="precision-tasks-sidebar"]')
-      .getByRole("button", { name: /Offdesk/ })
-      .click();
+    await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
 
     const start = page.getByTestId("task-detail-dates-start");
@@ -2731,19 +2816,24 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const calendar = page.getByRole("dialog").locator('[data-slot="calendar"]').first();
     const day = (date: string) => calendar.locator(`[data-date="${date}"]`);
 
-    // The start goes on to the end, on the same calendar
+    const dates = page.getByTestId("task-detail-dates-chip");
+
+    // Opened, it is about the due date; the start goes on to the end, on the same calendar
+    await dates.click();
+    await expect(end).toBeFocused();
     await start.click();
     await expect(day("2026-12-22")).toHaveAttribute("aria-current", "date");
     if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: `${process.env.LAYOUT_SHOTS}/task-dates.png` });
     await day("2026-12-24").click();
     await expect(end).toBeFocused();
+    await expect(start).toHaveValue("2026-12-24");
     await day("2026-12-28").click();
     await expect(calendar).toBeHidden();
-    await expect(start).toHaveValue("2026-12-24");
-    await expect(end).toHaveValue("2026-12-28");
+    await expect(dates).toHaveText("12月28日");
 
     // A start after the end takes the end along; Esc closes and keeps the task open
-    await start.focus();
+    await dates.click();
+    await start.click();
     await page.keyboard.press("ArrowDown");
     await expect(day("2026-12-24")).toBeFocused();
     await page.keyboard.press("ArrowDown");
@@ -2751,14 +2841,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(end).toHaveValue("2026-12-31");
     await page.keyboard.press("Escape");
     await expect(calendar).toBeHidden();
-    await expect(end).toBeFocused();
+    await expect(dates).toBeFocused();
     await expect(page.locator('[data-testid="task-detail-panel"]')).toContainText("Offdesk 任务 1");
 
     // Clearing one end leaves the other
+    await dates.click();
+    await start.click();
     await start.fill("");
     await start.press("Enter");
     await expect(start).toHaveValue("");
     await expect(end).toHaveValue("2026-12-31");
+    await expect(end).toBeFocused();
 
     // Each save carries only the end that changed
     expect(patches).toEqual([
@@ -2798,7 +2891,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
-    await page.locator('[data-testid="precision-tasks-sidebar"]').getByRole("button", { name: /Offdesk/ }).click();
+    await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
     const detail = page.locator('[data-testid="task-detail-panel"]');
 
@@ -2906,7 +2999,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
-    await page.locator('[data-testid="precision-tasks-sidebar"]').getByRole("button", { name: /Offdesk/ }).click();
+    await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
     const tiles = page.locator('[data-testid="task-detail-panel"]').getByRole("button", { name: /^预览附件/ });
     await expect(tiles.locator("img")).toHaveCount(2);
@@ -3163,7 +3256,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
     await page.locator('[data-testid="precision-nav-tasks"]').click();
-    await page.locator('[data-testid="precision-tasks-sidebar"]').getByRole("button", { name: /Offdesk/ }).click();
+    await pickTaskList(page, "OFF");
     await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
     const detail = page.locator('[data-testid="task-detail-panel"]');
     const shown = detail.locator('img[data-cloud-image="wire-1"]');

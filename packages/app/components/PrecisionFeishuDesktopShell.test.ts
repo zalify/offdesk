@@ -243,7 +243,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).not.toContain('data-testid="agent-thread-breadcrumb"');
   });
 
-  it("shows Tasks sidebar in Column 2 for tasks, full Team roster for bots, and collapses Column 2 for docs/files/settings", () => {
+  it("leaves Column 2 to the tasks page itself, shows the full Team roster for bots, and collapses Column 2 for docs/files/settings", () => {
     const tasksHtml = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
@@ -251,16 +251,16 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
           defaultDesktopShellMode: "feishu",
           activeNav: "tasks",
           threads: [],
-          renderTasksSidebar: () =>
-            createElement("div", { "data-slot": "tasks-nav" }, "lists"),
-          renderMultiList: () =>
-            createElement("div", { "data-slot": "tasks-main" }, "board"),
+          renderMultiList: ({ layout }) =>
+            createElement(
+              "div",
+              { "data-slot": "tasks-main", "data-split": String(layout?.split) },
+              "tasks",
+            ),
         }),
       }),
     );
-    expect(tasksHtml).toContain('data-testid="precision-feishu-tasks-column"');
-    expect(tasksHtml).toContain('data-slot="tasks-nav"');
-    expect(tasksHtml).toContain('data-slot="tasks-main"');
+    expect(tasksHtml).toContain('data-slot="tasks-main" data-split="true"');
     expect(tasksHtml).not.toContain(
       'data-testid="precision-feishu-stream-column"',
     );
@@ -300,9 +300,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       expect(fullWidthHtml).toContain('data-testid="precision-feishu-rail"');
       expect(fullWidthHtml).not.toContain(
         'data-testid="precision-feishu-stream-column"',
-      );
-      expect(fullWidthHtml).not.toContain(
-        'data-testid="precision-feishu-tasks-column"',
       );
       expect(fullWidthHtml).toContain(`data-testid="precision-view-${nav}"`);
     }

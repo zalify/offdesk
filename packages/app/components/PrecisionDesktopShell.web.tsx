@@ -20,7 +20,6 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   Pin,
-  Plus,
   Search,
   Sparkles,
   Square,
@@ -47,6 +46,7 @@ import {
   readStoredDrawerWidth,
   writeStoredDrawerWidth,
 } from "@/lib/drawerResize";
+import type { TasksPageLayout } from "./PrecisionTaskListParts.web";
 import { cn } from "@/lib/cn";
 import {
   closeStackPane,
@@ -708,6 +708,7 @@ export interface PrecisionDesktopShellProps {
   renderMultiList?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
+    layout?: TasksPageLayout;
   }) => ReactNode;
   renderTasksSidebar?: () => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
@@ -1847,9 +1848,9 @@ export function PrecisionDesktopShell({
     : undefined;
 
   const connection = { machineName: relay.machineName, online: relay.mode !== "offline" };
-  const renderAccountMenu = (variant: "rail" | "named") => (
+  const accountMenu = (
     <PrecisionAccountMenu
-      variant={variant}
+      variant="rail"
       orgName={orgName}
       orgLogo={orgLogo}
       unifiedSpaces={unifiedSpaces}
@@ -1858,13 +1859,9 @@ export function PrecisionDesktopShell({
       onCreateSpace={onCreateSpace}
       onOpenSpaceMembers={onOpenSpaceMembers}
       allAgents={agents}
-      {...(variant === "rail"
-        ? {
-            connection,
-            onOpenConnection: onRelayClick,
-            onOpenSettings: () => handleSelectNav("settings"),
-          }
-        : {})}
+      connection={connection}
+      onOpenConnection={onRelayClick}
+      onOpenSettings={() => handleSelectNav("settings")}
     />
   );
 
@@ -1917,7 +1914,7 @@ export function PrecisionDesktopShell({
               }
             }}
             unreadAttentionCount={feishuChatBadgeCount}
-            accountMenu={renderAccountMenu("rail")}
+            accountMenu={accountMenu}
           />
           {activeNav === "chat" || activeNav === "bots" ? (
             <PrecisionFeishuStreamColumn
@@ -1978,43 +1975,6 @@ export function PrecisionDesktopShell({
               footerNotice={sidebarNotice}
               noDragRegionStyle={noDragRegionStyle}
             />
-          ) : activeNav === "tasks" && renderTasksSidebar ? (
-            <aside
-              className="box-border flex h-full w-[248px] shrink-0 flex-col border-r border-border-outline/80 bg-sidebar/95"
-              data-testid="precision-feishu-tasks-column"
-              aria-label={t("nav.tasks")}
-            >
-              <div
-                className="flex h-[50px] shrink-0 items-center justify-between gap-1.5 px-3"
-                style={noDragRegionStyle}
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <h2 className="shrink-0 text-[14px] font-semibold tracking-tight text-foreground">
-                    {t("nav.tasks")}
-                  </h2>
-                  {renderAccountMenu("named")}
-                </div>
-                {onNewTask ? (
-                  <IconButton
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={onNewTask}
-                    aria-label={isZh ? "新建任务" : "New Task"}
-                    title={isZh ? "新建任务 (⌘T)" : "New Task (⌘T)"}
-                    data-testid="precision-feishu-new-task"
-                    className="size-7 rounded-lg text-foreground-muted hover:bg-surface-hover hover:text-foreground"
-                  >
-                    <Plus size={15} strokeWidth={2} />
-                  </IconButton>
-                ) : null}
-              </div>
-              <div
-                className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
-                data-testid="precision-tasks-sidebar"
-              >
-                {renderTasksSidebar()}
-              </div>
-            </aside>
           ) : null}
         </>
       ) : (
@@ -3119,6 +3079,7 @@ export function PrecisionDesktopShell({
                 renderMultiList({
                   activeThread,
                   onOpenThread: handleOpenThreadById,
+                  layout: { split: true, density: "dense", onNewTask },
                 })
               ) : (
                 <div className={SLOT_EMPTY_CLASS}>{t("nav.tasks")}</div>

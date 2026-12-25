@@ -71,6 +71,7 @@ import {
   setBotGroupCollapsedInJson,
 } from "@/lib/botSidebarGrouping";
 import { spaceSwitcherCopy, spaceTriggerCaption } from "@/lib/orgLayer";
+import type { TasksPageLayout } from "./PrecisionTaskListParts.web";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import {
@@ -108,9 +109,8 @@ import { useI18n } from "@/lib/i18n";
 import { useUiUpdateAction } from "@/lib/useUiUpdateAction";
 import { useDockInset } from "@/lib/useDockInset";
 import { useLongPress } from "@/lib/useLongPress";
-import { usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
+import { nativePadsSafeArea, usePhoneKeyboardOpen } from "@/lib/usePhoneKeyboardOpen";
 import { isIosWebKit } from "@/lib/iosFocusZoom";
-import { isTauriMobile } from "@/lib/platform";
 import {
   calculateHingeSafeSplit,
   resolveMobileFormFactor,
@@ -308,6 +308,7 @@ export interface PrecisionMobileShellProps {
   renderMultiList?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
+    layout?: TasksPageLayout;
   }) => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
   /** Imperative one-shot request to switch the active mobile primary view (e.g., jumping to Tasks after creating a task). */
@@ -568,12 +569,7 @@ export function PrecisionMobileShell({
     }));
   }, []);
 
-  // Android Tauri MainActivity already pads the content View by systemBars/cutout/IME.
-  // Adding CSS env(safe-area-inset-*) on top would double-pad the top & bottom bars.
-  const nativeSafeAreaHandled =
-    isTauriMobile() &&
-    typeof navigator !== "undefined" &&
-    /Android/i.test(navigator.userAgent);
+  const nativeSafeAreaHandled = nativePadsSafeArea();
 
   const [agentWorkspaceOpen, setAgentWorkspaceOpen] = useState(false);
   const [threadScopeFilter, setThreadScopeFilter] = useState<
@@ -3367,14 +3363,51 @@ export function PrecisionMobileShell({
         ) : null}
       </>
     );
+    // The list and the pages it switches to stand on the left; the chat has the rest,
+    // down to the bottom edge
+    const leftWidth = "w-[clamp(300px,46%,420px)]";
+    const navBar = (
+      <nav
+        aria-label={isZh ? "主导航" : "Main navigation"}
+        data-testid="precision-foldable-dock"
+        className={cn(
+          "flex shrink-0 items-center px-1.5",
+          !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
+        )}
+      >
+        {mainNavButtons("bar")}
+      </nav>
+    );
+    // Tasks and messages have a list of their own on the left, with the navigation under it
+    const pageHasNav = mobileImMode === "inbox" && activeNav === "tasks";
     const foldablePage = (
       <div
+        // Pages share a Suspense boundary: without a key, the one just left stays in the
+        // document, navigation included, while the next one loads
+        key={activeNav}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-testid={`precision-view-${activeNav}`}
       >
         {activeNav === "tasks"
           ? renderMultiList?.({
               activeThread,
+              layout: {
+                split: true,
+                density: "touch",
+                headerLeading: accountMenu,
+                listClassName: leftWidth,
+                listFooter: pageHasNav ? (
+                  <>
+                    {dockAccessory ? (
+                      <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
+                    ) : null}
+                    <div data-notice-avoid="" className="shrink-0 border-t border-border">
+                      {navBar}
+                    </div>
+                  </>
+                ) : undefined,
+                onNewTask,
+              },
               onOpenThread: (id) => {
                 const matched = sortedThreads.find(
                   (r) => r.id === id || r.ref === id,
@@ -3396,21 +3429,6 @@ export function PrecisionMobileShell({
     );
 
     if (mobileImMode === "inbox") {
-      // The list and the pages it switches to stand on the left; the chat has the rest,
-      // down to the bottom edge
-      const leftWidth = "w-[clamp(300px,46%,420px)]";
-      const navBar = (
-        <nav
-          aria-label={isZh ? "主导航" : "Main navigation"}
-          data-testid="precision-foldable-dock"
-          className={cn(
-            "flex shrink-0 items-center px-1.5",
-            !nativeSafeAreaHandled && "pb-[env(safe-area-inset-bottom)]",
-          )}
-        >
-          {mainNavButtons("bar")}
-        </nav>
-      );
       return (
         <div
           data-testid="precision-mobile-foldable"
@@ -3439,7 +3457,9 @@ export function PrecisionMobileShell({
                     {dockAccessory ? (
                       <div className="flex shrink-0 justify-end px-3 pb-2">{dockAccessory}</div>
                     ) : null}
-                    <div className="shrink-0 border-t border-border">{navBar}</div>
+                    <div data-notice-avoid="" className="shrink-0 border-t border-border">
+                      {navBar}
+                    </div>
                   </aside>
                 ) : null}
                 {foldableDetailPanes}
@@ -3447,8 +3467,8 @@ export function PrecisionMobileShell({
             ) : (
               <>
                 {foldablePage}
-                {!phoneDockHidden ? (
-                  <div className="flex shrink-0 items-center border-t border-border bg-sidebar">
+                {!phoneDockHidden && !pageHasNav ? (
+                  <div data-notice-avoid="" className="flex shrink-0 items-center border-t border-border bg-sidebar">
                     <div className={cn("shrink-0", leftWidth)}>{navBar}</div>
                     <div className="flex min-w-0 flex-1 justify-end px-3">{dockAccessory}</div>
                   </div>
@@ -4528,10 +4548,12 @@ export function PrecisionMobileShell({
             !keyboardOpen &&
             !nativeSafeAreaHandled &&
             "pb-[env(safe-area-inset-bottom)]",
-          hidePhoneTopBar && "bg-background-secondary",
+          hidePhoneTopBar && activeNav !== "tasks" && "bg-background-secondary",
           hidePhoneTopBar &&
             !nativeSafeAreaHandled &&
-            "pt-[max(8px,env(safe-area-inset-top))]",
+            (activeNav === "tasks"
+              ? "pt-[env(safe-area-inset-top)]"
+              : "pt-[max(8px,env(safe-area-inset-top))]"),
         )}
       >
         {showingBotsWorkspace && workspaceAgent && renderAgentWorkspace ? (
@@ -4633,6 +4655,12 @@ export function PrecisionMobileShell({
           : activeNav === "tasks"
             ? renderMultiList?.({
                 activeThread,
+                layout: {
+                  split: false,
+                  density: "touch",
+                  headerLeading: accountMenu,
+                  onNewTask,
+                },
                 onOpenThread: (id) => {
                   const matched = sortedThreads.find((r) => r.id === id || r.ref === id);
                   if (matched) onSelectThread(matched);
@@ -4657,6 +4685,7 @@ export function PrecisionMobileShell({
           ref={dockRef}
           aria-label="Mobile navigation"
           data-testid="precision-mobile-dock"
+          data-notice-avoid=""
           data-floating={dockFloats ? "" : undefined}
           className={cn(
             "shrink-0 px-3 pt-1.5",

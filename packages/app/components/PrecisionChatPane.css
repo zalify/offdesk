@@ -331,8 +331,8 @@
 
 /* Task / comment detail density (smaller than chat bubbles) */
 .coss-task-prose {
-  font-size: 0.8125rem;
-  line-height: 1.6;
+  font-size: 0.875rem;
+  line-height: 1.65;
 }
 
 /* Images uploaded to Offdesk Cloud (CloudHtmlContent) */
@@ -372,7 +372,7 @@
 
 .coss-task-prose h3,
 .coss-task-prose h4 {
-  font-size: 0.875rem;
+  font-size: 0.90625rem;
   margin: 12px 0 4px;
 }
 
@@ -427,7 +427,7 @@
 
 /* Comment bodies: compact, secondary tone */
 .coss-comment-prose {
-  font-size: 0.78125rem;
+  font-size: 0.875rem;
   line-height: 1.6;
   color: rgb(var(--color-fg-1, var(--color-fg-0)));
 }

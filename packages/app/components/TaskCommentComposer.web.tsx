@@ -5,12 +5,15 @@
  * `@handle`) and hands the task to every mentioned Bot.
  */
 import React, { useMemo, useRef, useState } from "react";
-import { Loader2, Paperclip, Send } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   Badge,
-  Button,
+  ComposerActions,
+  ComposerCard,
+  ComposerSendButton,
+  ComposerTextarea,
   FileInput,
-  Input,
+  IconButton,
   StatusDot,
   UnstyledAction,
 } from "@/components/odk-ui";
@@ -242,7 +245,7 @@ export function TaskCommentComposer({
   const fileCount = files?.items.length ?? 0;
   const mentions = useCommentMentions({ value, onChange, agents, members });
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (isImeComposingEvent(e) || mentions.onKeyDown(e)) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -251,24 +254,23 @@ export function TaskCommentComposer({
   };
 
   const hint =
-    agents.length > 0 && members.length > 0
+    agents.length > 0
       ? isZh
-        ? "写一条评论，@ 成员或智能体，回车发送…"
-        : "Add a comment, @ a teammate or agent…"
-      : agents.length > 0
+        ? "写评论，或 @ 智能体去做…"
+        : "Comment, or @ an agent to do it…"
+      : members.length > 0
         ? isZh
-          ? "写一条评论，@ 智能体交给它处理，回车发送…"
-          : "Add a comment, @ an agent to hand it over…"
+          ? "写评论，@ 成员会通知对方…"
+          : "Comment, or @ a teammate…"
         : isZh
-          ? "写一条评论，回车发送…"
+          ? "写评论…"
           : "Add a comment…";
+  const attachLabel = isZh ? "添加图片、视频或文件" : "Attach images, videos or files";
 
   return (
     <div
-      className={cn(
-        "flex flex-col gap-2 rounded-lg pt-1 transition-colors",
-        dragging && "bg-brand/5 ring-1 ring-brand/40",
-      )}
+      data-task-comment-box
+      className="relative"
       onDragOver={
         files
           ? (e) => {
@@ -289,80 +291,79 @@ export function TaskCommentComposer({
           : undefined
       }
     >
-      {files ? (
-        <>
-          <FileInput
-            inputRef={fileInputRef}
-            multiple
-            data-testid="task-comment-file-input"
-            onChange={(e) => {
-              const picked = Array.from(e.currentTarget.files ?? []);
-              e.currentTarget.value = "";
-              if (picked.length > 0) void files.add(picked);
-            }}
-          />
-          <StagedTaskFileList staged={files} isZh={isZh} disabled={busy} />
-        </>
-      ) : null}
-    <div className="relative flex items-center gap-2">
       <CommentMentionMenu mentions={mentions} isZh={isZh} />
       {files ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="shrink-0 px-2.5"
-          disabled={busy || fileCount >= MAX_COMMENT_FILES}
-          onClick={() => fileInputRef.current?.click()}
-          aria-label={isZh ? "添加图片、视频或文件" : "Attach images, videos or files"}
-          title={
-            isZh
-              ? "添加图片、视频或文件（单个最大 25 MB，也可以粘贴或拖入）"
-              : "Attach images, videos or files (up to 25 MB each; paste or drop works too)"
-          }
-          data-testid="task-comment-attach"
-        >
-          <Paperclip size={13} />
-        </Button>
-      ) : null}
-      <div className="min-w-0 flex-1">
-        <Input
-          size="sm"
-          value={value}
-          data-testid="task-comment-input"
-          role="combobox"
-          aria-expanded={mentions.open}
-          aria-autocomplete="list"
-          onChange={(e) => mentions.onInput(e.currentTarget)}
-          onSelect={(e) => mentions.onSelect(e.currentTarget)}
-          onKeyDown={onKeyDown}
-          onBlur={mentions.onBlur}
-          onPaste={
-            files
-              ? (e) => {
-                  const pasted = extractTransferFiles(e.clipboardData);
-                  if (pasted.length > 0) {
-                    e.preventDefault();
-                    void files.add(pasted);
-                  }
-                }
-              : undefined
-          }
-          placeholder={hint}
+        <FileInput
+          inputRef={fileInputRef}
+          multiple
+          data-testid="task-comment-file-input"
+          onChange={(e) => {
+            const picked = Array.from(e.currentTarget.files ?? []);
+            e.currentTarget.value = "";
+            if (picked.length > 0) void files.add(picked);
+          }}
         />
-      </div>
-      <Button
-        type="button"
-        variant="default"
-        size="sm"
-        className="shrink-0 px-2.5"
-        disabled={busy || (!value.trim() && fileCount === 0)}
-        onClick={onSubmit}
-        aria-label={isZh ? "发送评论" : "Send comment"}
-      >
-        {busy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-      </Button>
-    </div>
+      ) : null}
+      <ComposerCard compact dragging={dragging}>
+        {files && (fileCount > 0 || files.problem) ? (
+          <div className="px-3 pt-2.5">
+            <StagedTaskFileList staged={files} isZh={isZh} disabled={busy} />
+          </div>
+        ) : null}
+        <div className={cn("relative", !files && "[&_textarea]:pl-4")}>
+          <ComposerTextarea
+            compact
+            value={value}
+            data-testid="task-comment-input"
+            role="combobox"
+            aria-label={isZh ? "写评论" : "Add a comment"}
+            aria-expanded={mentions.open}
+            aria-autocomplete="list"
+            onChange={(e) => mentions.onInput(e.currentTarget)}
+            onSelect={(e) => mentions.onSelect(e.currentTarget)}
+            onKeyDown={onKeyDown}
+            onBlur={mentions.onBlur}
+            onPaste={
+              files
+                ? (e) => {
+                    const pasted = extractTransferFiles(e.clipboardData);
+                    if (pasted.length > 0) {
+                      e.preventDefault();
+                      void files.add(pasted);
+                    }
+                  }
+                : undefined
+            }
+            placeholder={hint}
+          />
+          {/* The buttons stay on the last line as the text grows */}
+          <ComposerActions compact className="items-end pb-1.5">
+            {files ? (
+              <IconButton
+                variant="ghost"
+                size="icon-sm"
+                className="rounded-full text-foreground-secondary"
+                disabled={busy || fileCount >= MAX_COMMENT_FILES}
+                onClick={() => fileInputRef.current?.click()}
+                aria-label={attachLabel}
+                title={`${attachLabel}${isZh ? "（单个最大 25 MB）" : " (up to 25 MB each)"}`}
+                data-testid="task-comment-attach"
+              >
+                <Plus size={18} strokeWidth={1.8} />
+              </IconButton>
+            ) : (
+              <span />
+            )}
+            <ComposerSendButton
+              isZh={isZh}
+              sending={busy}
+              disabled={busy || (!value.trim() && fileCount === 0)}
+              onClick={onSubmit}
+              data-testid="task-comment-send"
+            />
+          </ComposerActions>
+        </div>
+      </ComposerCard>
     </div>
   );
 }

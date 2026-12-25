@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import {
@@ -21,6 +21,20 @@ function isProgressNotice(msg: WorkspaceMessage): boolean {
   return /downloading|verifying|reloading|updating|正在下载|正在校验|正在更新|正在重新加载/i.test(
     msg.text,
   );
+}
+
+/**
+ * How far from the bottom a notice stands to leave the bars there usable: the navigation
+ * of a phone, a message box. They mark themselves with `data-notice-avoid`.
+ */
+function bottomBarsHeight(): number {
+  let top = window.innerHeight;
+  for (const bar of document.querySelectorAll<HTMLElement>("[data-notice-avoid]")) {
+    const box = bar.getBoundingClientRect();
+    const atBottom = box.height > 0 && box.bottom > window.innerHeight - 24;
+    if (atBottom && box.height < window.innerHeight * 0.4) top = Math.min(top, box.top);
+  }
+  return window.innerHeight - top;
 }
 
 /**
@@ -69,6 +83,15 @@ export function WorkspaceNoticeHost(): React.ReactElement | null {
     };
   }, []);
 
+  const [barsHeight, setBarsHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!notice) return;
+    const measure = () => setBarsHeight(bottomBarsHeight());
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [notice]);
+
   if (!notice) return null;
 
   const isError = notice.tone === "error";
@@ -90,7 +113,9 @@ export function WorkspaceNoticeHost(): React.ReactElement | null {
       role="status"
       aria-live="polite"
       className="pointer-events-none fixed inset-x-3 z-[10001] mx-auto flex max-w-[460px] justify-center font-sans"
-      style={{ bottom: "max(16px, env(safe-area-inset-bottom))" }}
+      style={{
+        bottom: barsHeight > 0 ? barsHeight + 4 : "max(16px, env(safe-area-inset-bottom))",
+      }}
     >
       <CardFrame
         className={cn(
