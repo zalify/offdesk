@@ -2224,6 +2224,43 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(allFindings).toEqual([]);
   });
 
+  test("A list's count stays the same whichever list is picked (ODK-269)", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 720, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupCloudMocks(page);
+    // The personal list also has what agents took on, under ODK-* refs
+    await page.route(/cloud\.test\/api\/tasks(\?|$)/, async (route) => {
+      const req = route.request();
+      if (req.method() !== "GET" || req.headers()["x-offdesk-team"] || req.url().includes("kind=doc")) return route.fallback();
+      const task = (ref: string, name: string) => ({ id: ref, ref, kind: "task", name, status: "not-started", tags: [], team: null });
+      await route.fulfill({
+        status: 200,
+        headers: { "access-control-allow-origin": "*" },
+        contentType: "application/json",
+        body: JSON.stringify({ tasks: [task("RYA-1", "个人任务 1"), task("ODK-7", "智能体接的任务")] }),
+      });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "任务", exact: true }).filter({ visible: true }).first().click();
+
+    const header = page.locator('[data-testid="tasks-mobile-header"]');
+    const tab = (name: RegExp) => header.getByRole("button", { name });
+    const expectCounts = async () => {
+      await expect(tab(/全部/)).toHaveText(/11$/);
+      await expect(tab(/个人/)).toHaveText(/2$/);
+      await expect(tab(/Mogiu/)).toHaveText(/3$/);
+    };
+    await expectCounts();
+    for (const name of [/个人/, /Mogiu/, /个人/, /全部/]) {
+      await tab(name).click();
+      await expect(tab(name)).toHaveAttribute("aria-pressed", "true");
+      await expectCounts();
+      if (name.source === "个人") await expect(page.getByText("智能体接的任务", { exact: true }).first()).toBeVisible();
+    }
+    await context.close();
+  });
+
   test("Tasks list follows the Space after a task was created or opened (OFF-208)", async ({ browser }) => {
     test.setTimeout(90_000);
     const context = await browser.newContext({
