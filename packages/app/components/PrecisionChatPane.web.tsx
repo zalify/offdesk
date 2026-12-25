@@ -1313,6 +1313,8 @@ export interface PrecisionChatPaneProps {
   activeBotName?: string | null;
   /** Optional Bot hibernation lifecycle state when chatting with a pinned Bot. */
   botSleepState?: BotSleepState | null;
+  /** Hide the always-visible right-side steps/artifacts rail (e.g. Feishu IM shell mode). */
+  hideStepsRail?: boolean;
   transcriptMessages: readonly TerminalTranscriptMessage[];
   fallbackMessages: readonly HubChatMessage[];
   isLoadingTranscript: boolean;
@@ -1483,6 +1485,7 @@ export function PrecisionChatPane({
   spaceNameById,
   onDispatchToAgent,
   onOpenAgent,
+  hideStepsRail = false,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -3063,7 +3066,12 @@ export function PrecisionChatPane({
         </div>
       ) : null}
 
-      {showStepsOrRecap && !anySplitArtifactOpen ? (
+      {showStepsOrRecap &&
+      !anySplitArtifactOpen &&
+      (!hideStepsRail ||
+        latestPlanSteps.length > 0 ||
+        unifiedArtifacts.length > 0 ||
+        Boolean(threadRecap)) ? (
         <PrecisionChatStepsPanel
           steps={latestPlanSteps}
           recap={threadRecap}

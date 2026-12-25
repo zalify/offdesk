@@ -12,6 +12,7 @@ import type {
 import {
   ConversationAgentLogo,
   cleanConversationTitle,
+  isRawCliOrPathTitle,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
@@ -144,8 +145,14 @@ export function PrecisionLiveChatHeader({
     }
   };
 
+  const rawCleanTitle = activeThread
+    ? cleanConversationTitle(activeThread.title, "")
+    : "";
+  const isUnusableTitle = !rawCleanTitle || isRawCliOrPathTitle(rawCleanTitle);
   const cleanTitle = activeThread
-    ? cleanConversationTitle(activeThread.title, isZh ? "新对话" : "New chat")
+    ? isUnusableTitle
+      ? activeAgent?.name || (isZh ? "新对话" : "New chat")
+      : rawCleanTitle
     : "";
   const showDisplayRef = Boolean(
     displayRef &&
@@ -155,7 +162,7 @@ export function PrecisionLiveChatHeader({
   const hasDistinctThreadTitle = Boolean(
     activeAgent &&
       activeThread &&
-      cleanTitle &&
+      !isUnusableTitle &&
       cleanTitle.trim().toLowerCase() !== activeAgent.name.trim().toLowerCase(),
   );
 

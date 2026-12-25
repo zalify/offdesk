@@ -1128,6 +1128,15 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await setupApiMocks(page);
       await hideFeedbackHint(page, setting === null ? {} : { "pref.offdesk:sidebar-hover-switch": setting });
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      // Hovering test checks the Classic top Space strip & top pinned tab bar
+      const shellModeBtn = page.locator('[data-testid="desktop-shell-mode-toggle"]');
+      if (
+        (await page.locator('[data-testid="precision-feishu-rail"]').isVisible().catch(() => false)) &&
+        (await shellModeBtn.isVisible().catch(() => false))
+      ) {
+        await shellModeBtn.click();
+        await page.waitForTimeout(200);
+      }
       const strip = page.locator('[data-testid="precision-top-space-strip"]');
       await expect(strip).toHaveAttribute("data-hover-switch", String(on));
       const tiles = strip.locator('[data-testid^="precision-top-space-item-"]');
@@ -1909,8 +1918,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await expect(palette).toHaveCount(0);
 
-    // Audit the default Feishu IM inbox mode first, then switch to Classic list to check subtask grouping
-    allFindings.push(...(await auditLayout(page, "desktop/im-inbox")));
+    // Audit the default Feishu 3-column shell first, then switch to Classic list to check subtask grouping
+    allFindings.push(...(await auditLayout(page, "desktop/feishu-im-inbox")));
+    const shellToggleBtn = page.locator('[data-testid="desktop-shell-mode-toggle"]');
+    if (
+      (await page.locator('[data-testid="precision-feishu-rail"]').isVisible().catch(() => false)) &&
+      (await shellToggleBtn.isVisible().catch(() => false))
+    ) {
+      await shellToggleBtn.click();
+      await page.waitForTimeout(200);
+    }
     const treeModeBtn = page.locator('[data-testid="precision-sidebar-mode-tree"]');
     if (await treeModeBtn.isVisible().catch(() => false)) {
       await treeModeBtn.click();
@@ -2075,7 +2092,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expectSpace("Videos");
 
     // Leaving Tasks and coming back doesn't reopen the task opened earlier
-    await page.locator('[data-testid="precision-nav-bots"]').click();
+    const botsNav = page.locator('[data-testid="precision-nav-bots"]');
+    if (await botsNav.isVisible().catch(() => false)) {
+      await botsNav.click();
+    } else {
+      await page.locator('[data-testid="precision-nav-chat"]').click();
+    }
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await expectSpace("Videos");
 

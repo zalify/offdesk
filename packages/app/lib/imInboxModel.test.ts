@@ -1,13 +1,27 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
+import { I18nProvider } from "@/lib/i18n";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
+import { PrecisionLiveChatHeader } from "@/components/PrecisionLiveChatHeader.web";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
+import {
+  cleanConversationTitle,
+  isRawCliOrPathTitle,
+} from "@/components/PrecisionAgentIcon.web";
+import {
+  deriveAgentMembers,
+  stabilizeAgentMembers,
+} from "@/lib/precisionLiveDerivations";
+import type { TerminalBot } from "@/lib/terminalBotsApi";
 import {
   buildImInboxRows,
   computeImInboxCounts,
   filterImInboxRows,
+  formatLastMessagePreview,
   humanizeImStatus,
   resolveNextAttentionRow,
 } from "./imInboxModel";
@@ -608,5 +622,307 @@ describe("resolveNextAttentionRow", () => {
     // When only one attention row exists and it is active, returns null
     const single = rows.filter((r) => r.id === "t-approval" || r.id === "t-idle");
     expect(resolveNextAttentionRow(single, "t-approval")).toBeNull();
+  });
+});
+
+describe("IM data hygiene (raw CLI/path titles & real latest message previews)", () => {
+  it("detects raw CLI launches, session flags, and filesystem paths via isRawCliOrPathTitle", () => {
+    expect(isRawCliOrPathTitle("agy --conversation 4 ~/p/webmux")).toBe(true);
+    expect(isRawCliOrPathTitle("agy --conversation 9 ~/...")).toBe(true);
+    expect(isRawCliOrPathTitle("claude --resume sess-1")).toBe(true);
+    expect(isRawCliOrPathTitle("codex --dangerously-skip-permissions")).toBe(
+      true,
+    );
+    expect(isRawCliOrPathTitle("zsh")).toBe(true);
+    expect(isRawCliOrPathTitle("python3 script.py")).toBe(true);
+    expect(isRawCliOrPathTitle("~/p/webmux")).toBe(true);
+    expect(isRawCliOrPathTitle("/Users/me/projects/webmux")).toBe(true);
+    expect(isRawCliOrPathTitle("./packages/app")).toBe(true);
+    expect(isRawCliOrPathTitle("C:\\Users\\me\\webmux")).toBe(true);
+
+    expect(isRawCliOrPathTitle("催款跟进")).toBe(false);
+    expect(isRawCliOrPathTitle("业务回复 · 接入KIT")).toBe(false);
+    expect(isRawCliOrPathTitle("市场调研与问卷")).toBe(false);
+    expect(isRawCliOrPathTitle("")).toBe(false);
+    expect(isRawCliOrPathTitle(null)).toBe(false);
+
+    // cleanConversationTitle returns fallback when fallback is non-empty, keeps compatibility when empty
+    expect(
+      cleanConversationTitle("agy --conversation 4 ~/p/webmux", "webmux 开发"),
+    ).toBe("webmux 开发");
+    expect(cleanConversationTitle("~/p/webmux", "webmux 开发")).toBe(
+      "webmux 开发",
+    );
+    expect(cleanConversationTitle("agy --conversation 4 ~/p/webmux")).toBe(
+      "agy --conversation 4 ~/p/webmux",
+    );
+  });
+
+  it("replaces raw CLI commands and paths with agent.name (or agentName · taskRef for sub-sessions) and keeps meaningful titles", () => {
+    const primaryCli = makeThread("t-cli", {
+      title: "agy --conversation 4 ~/p/webmux",
+      updatedAt: 5_000,
+    });
+    const primaryPath = makeThread("t-path", {
+      title: "~/p/webmux",
+      updatedAt: 4_000,
+    });
+    const subWithRef = makeThread("t-sub-ref", {
+      title: "agy --conversation 9 ~/p/webmux",
+      updatedAt: 3_000,
+    });
+    const subNoRef = makeThread("t-sub-noref", {
+      title: "/home/me/webmux",
+      updatedAt: 2_500,
+    });
+    const meaningful = makeThread("t-real", {
+      title: "催款跟进",
+      updatedAt: 2_000,
+    });
+
+    const agents: PrecisionAgentMember[] = [
+      makeAgent("bot-1", "webmux 开发", {
+        terminalId: "t-cli",
+        sessionIds: ["t-cli", "t-sub-ref", "t-sub-noref"],
+        sessionTaskRefs: { "t-sub-ref": "ODK-350" },
+        role: "全栈开发工程师",
+      }),
+      makeAgent("bot-2", "webmux 开发", {
+        terminalId: "t-path",
+        role: "全栈开发工程师",
+      }),
+      makeAgent("bot-3", "外贸助理", {
+        terminalId: "t-real",
+        role: "专职伽顺服饰与 YogaSew 外贸跟单",
+      }),
+    ];
+
+    const rows = buildImInboxRows({
+      threads: [primaryCli, primaryPath, subWithRef, subNoRef, meaningful],
+      agents,
+      pinnedThreadIds: [],
+      isZh: true,
+    });
+
+    const cliRow = rows.find((r) => r.id === "t-cli")!;
+    expect(cliRow.title).toBe("webmux 开发");
+    expect(cliRow.title).not.toContain("agy --conversation");
+
+    const pathRow = rows.find((r) => r.id === "t-path")!;
+    expect(pathRow.title).toBe("webmux 开发");
+    expect(pathRow.title).not.toContain("~/p/webmux");
+
+    const subRefRow = rows.find((r) => r.id === "t-sub-ref")!;
+    expect(subRefRow.title).toBe("webmux 开发 · ODK-350");
+
+    const subNoRefRow = rows.find((r) => r.id === "t-sub-noref")!;
+    expect(subNoRefRow.title).toBe("webmux 开发 · 支线会话");
+
+    const realRow = rows.find((r) => r.id === "t-real")!;
+    expect(realRow.title).toBe("催款跟进");
+    expect(realRow.subtitle).toBe("外贸助理");
+  });
+
+  it("renders agent.lastText as Line 2 preview (with 你：/You: prefix for user role) instead of agent.role and obeys priority order", () => {
+    expect(
+      formatLastMessagePreview(
+        "[Offdesk] 用户：请把最新报价单发给客户",
+        "user",
+        true,
+      ),
+    ).toBe("你：请把最新报价单发给客户");
+    expect(
+      formatLastMessagePreview("Send latest quote", "user", false),
+    ).toBe("You: Send latest quote");
+    expect(
+      formatLastMessagePreview(
+        "**报价单已发出** [查看](https://example.com)\n后续继续跟进",
+        "assistant",
+        true,
+      ),
+    ).toBe("报价单已发出 查看");
+    expect(
+      formatLastMessagePreview(
+        "[Offdesk] 你是 Bot「调研助手」。运行 offdesk dossier 读取你的档案（v7）",
+        "user",
+        true,
+      ),
+    ).toBe("");
+
+    const tAssistant = makeThread("t-asst", {
+      title: "agy --conversation 4 ~/p/webmux",
+      updatedAt: 1_000,
+    });
+    const tUser = makeThread("t-user", {
+      title: "催款跟进",
+      updatedAt: 1_000,
+    });
+    const tLiveWins = makeThread("t-live", {
+      title: "发版任务",
+      updatedAt: 1_000,
+    });
+    const tFallbackRole = makeThread("t-norole", {
+      title: "~/p/webmux",
+      updatedAt: 1_000,
+    });
+
+    const agents: PrecisionAgentMember[] = [
+      makeAgent("b-asst", "webmux 开发", {
+        terminalId: "t-asst",
+        role: "专职伽顺服饰与 YogaSew...",
+        lastText: "已完成 Feishu 壳体数据清洗并跑通测试",
+        lastRole: "assistant",
+        lastAt: 9_000,
+        statusText: "旧状态",
+      }),
+      makeAgent("b-user", "外贸助理", {
+        terminalId: "t-user",
+        role: "专职伽顺服饰与 YogaSew...",
+        lastText: "催一下 JJ 的尾款什么时候打",
+        lastRole: "user",
+        lastAt: 10_000,
+      }),
+      makeAgent("b-live", "发布官", {
+        terminalId: "t-live",
+        role: "自动化发布",
+        status: "working",
+        lastText: "上一条历史消息",
+        lastRole: "assistant",
+        lastAt: 8_000,
+      }),
+      makeAgent("b-empty", "新入职助手", {
+        terminalId: "t-norole",
+        role: "负责资料归档",
+        lastText: null,
+        lastRole: null,
+        lastAt: null,
+      }),
+      makeAgent("b-hibernated", "休眠助手", {
+        terminalId: "t-hibernated-only",
+        status: "offline",
+        sleepState: "hibernated",
+        role: "老的岗位描述",
+        lastText: "昨天已经同步完毕",
+        lastRole: "assistant",
+        lastAt: 9_500,
+      }),
+    ];
+
+    const live = new Map<string, ThreadLiveActivity>([
+      [
+        "t-live",
+        {
+          state: "working",
+          summary: "正在执行 vitest 单元测试",
+        },
+      ],
+    ]);
+
+    const rows = buildImInboxRows({
+      threads: [tAssistant, tUser, tLiveWins, tFallbackRole],
+      agents,
+      pinnedThreadIds: [],
+      threadLiveActivityById: live,
+      isZh: true,
+    });
+
+    // lastActivityMs incorporates agent.lastAt and sorts newest first:
+    // t-user (10_000) > t-hibernated-only (9_500) > t-asst (9_000) > t-live (8_000) > t-norole (1_000)
+    expect(rows.map((r) => r.id)).toEqual([
+      "t-user",
+      "t-hibernated-only",
+      "t-asst",
+      "t-live",
+      "t-norole",
+    ]);
+
+    const asstRow = rows.find((r) => r.id === "t-asst")!;
+    expect(asstRow.preview).toBe("已完成 Feishu 壳体数据清洗并跑通测试");
+    expect(asstRow.preview).not.toContain("专职伽顺服饰");
+    expect(asstRow.lastActivityMs).toBe(9_000);
+
+    const userRow = rows.find((r) => r.id === "t-user")!;
+    expect(userRow.preview).toBe("你：催一下 JJ 的尾款什么时候打");
+    expect(userRow.lastActivityMs).toBe(10_000);
+
+    const liveRow = rows.find((r) => r.id === "t-live")!;
+    expect(liveRow.preview).toBe("正在执行 vitest 单元测试");
+
+    const fallbackRow = rows.find((r) => r.id === "t-norole")!;
+    expect(fallbackRow.preview).toBe("负责资料归档");
+
+    const hibernatedRow = rows.find((r) => r.id === "t-hibernated-only")!;
+    expect(hibernatedRow.preview).toBe("昨天已经同步完毕");
+    expect(hibernatedRow.lastActivityMs).toBe(9_500);
+  });
+
+  it("propagates lastText/lastRole/lastAt through deriveAgentMembers and detects changes in stabilizeAgentMembers", () => {
+    const baseBot: TerminalBot = {
+      id: "bot-1",
+      space_id: null,
+      terminal_id: "term-1",
+      machine_id: "m1",
+      name: "webmux 开发",
+      handle: "webmux",
+      role: "工程师",
+      created_at: 1_000,
+      updated_at: 2_000,
+      last_text: "第一条消息",
+      last_role: "assistant",
+      last_at: 5_000,
+    };
+
+    const derived1 = deriveAgentMembers([baseBot]);
+    expect(derived1[0]).toMatchObject({
+      lastText: "第一条消息",
+      lastRole: "assistant",
+      lastAt: 5_000,
+    });
+
+    const sameRef = stabilizeAgentMembers(derived1, deriveAgentMembers([baseBot]));
+    expect(sameRef).toBe(derived1);
+
+    const updatedBot: TerminalBot = {
+      ...baseBot,
+      last_text: "第二条最新消息",
+      last_role: "user",
+      last_at: 6_000,
+    };
+    const updated = stabilizeAgentMembers(
+      derived1,
+      deriveAgentMembers([updatedBot]),
+    );
+    expect(updated).not.toBe(derived1);
+    expect(updated[0]).toMatchObject({
+      lastText: "第二条最新消息",
+      lastRole: "user",
+      lastAt: 6_000,
+    });
+  });
+
+  it("renders activeAgent.name instead of raw CLI command in PrecisionLiveChatHeader", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionLiveChatHeader, {
+          activeThread: makeThread("t-header-cli", {
+            title: "agy --conversation 4 ~/p/webmux",
+          }),
+          activeAgent: makeAgent("a-header-cli", "webmux 开发", {
+            terminalId: "t-header-cli",
+            role: "全栈开发",
+          }),
+          displayRef: "ODK-42",
+          dotVariant: "idle",
+          stageOpen: false,
+          hideHeader: false,
+          onSelectStageTab: () => {},
+          onToggleStage: () => {},
+        }),
+      }),
+    );
+
+    expect(html).toContain(">webmux 开发<");
+    expect(html).not.toContain("agy --conversation");
   });
 });

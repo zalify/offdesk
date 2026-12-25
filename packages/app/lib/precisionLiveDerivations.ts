@@ -460,6 +460,9 @@ export function deriveAgentMembers(
         dueAt: bot.due_at ?? null,
         dueLabel: bot.due_label ?? null,
         statusText: bot.status_text ?? null,
+        lastText: bot.last_text ?? null,
+        lastRole: bot.last_role ?? null,
+        lastAt: bot.last_at ?? null,
         sleepState,
         machineOnline: bot.machine_online,
         status,
@@ -546,6 +549,9 @@ function agentMemberEqual(
     a.dueAt === b.dueAt &&
     a.dueLabel === b.dueLabel &&
     a.statusText === b.statusText &&
+    a.lastText === b.lastText &&
+    a.lastRole === b.lastRole &&
+    a.lastAt === b.lastAt &&
     a.sleepState === b.sleepState &&
     a.machineOnline === b.machineOnline &&
     a.status === b.status &&
