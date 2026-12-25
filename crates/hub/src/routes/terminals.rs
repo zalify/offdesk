@@ -1012,6 +1012,7 @@ async fn destroy_terminal(
             return Err((StatusCode::NOT_FOUND, "Terminal not found".to_string()));
         }
 
+        let mut detached_bot_id = None;
         if let Ok(conn) = state.db.get() {
             if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
                 &conn,
@@ -1025,7 +1026,19 @@ async fn destroy_terminal(
                 );
             }
             let _ = crate::db::terminal_sessions::mark_destroyed(&conn, &terminal_id);
-            let _ = crate::db::terminal_bots::detach_session(&conn, &terminal_id);
+            if let Ok(Some(bot_id)) = crate::db::terminal_bots::detach_session(&conn, &terminal_id) {
+                detached_bot_id = Some(bot_id);
+            }
+        }
+        if let Some(bot_id) = detached_bot_id {
+            crate::db::hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+            state.manager.send_event(
+                Some(auth_user.user_id.clone()),
+                offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+                    bot_id,
+                    action: "updated".to_string(),
+                },
+            );
         }
         state
             .manager
@@ -1047,6 +1060,7 @@ async fn destroy_terminal(
         .manager
         .destroy_terminal(&machine_id, &terminal_id)
         .await;
+    let mut detached_bot_id = None;
     if let Ok(conn) = state.db.get() {
         if let Ok(Some(bot)) = crate::db::terminal_bots::find_bot_for_terminal(
             &conn,
@@ -1060,7 +1074,19 @@ async fn destroy_terminal(
             );
         }
         let _ = crate::db::terminal_sessions::mark_destroyed(&conn, &terminal_id);
-        let _ = crate::db::terminal_bots::detach_session(&conn, &terminal_id);
+        if let Ok(Some(bot_id)) = crate::db::terminal_bots::detach_session(&conn, &terminal_id) {
+            detached_bot_id = Some(bot_id);
+        }
+    }
+    if let Some(bot_id) = detached_bot_id {
+        crate::db::hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+        state.manager.send_event(
+            Some(auth_user.user_id.clone()),
+            offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+                bot_id,
+                action: "updated".to_string(),
+            },
+        );
     }
     res.map(|_| StatusCode::NO_CONTENT)
         .map_err(|e| (StatusCode::NOT_FOUND, e))

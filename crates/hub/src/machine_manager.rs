@@ -3587,17 +3587,28 @@ impl MachineManager {
                     })
                 };
                 if let Some((target_user_id, group_id)) = closed {
+                    let mut detached_bot_id = None;
                     if let Ok(db_conn) = self.db.get() {
                         if let Err(e) =
                             crate::db::terminal_sessions::mark_destroyed(&db_conn, &terminal_id)
                         {
                             tracing::warn!("Failed to mark terminal session as destroyed: {}", e);
                         }
-                        if let Err(e) =
-                            crate::db::terminal_bots::detach_session(&db_conn, &terminal_id)
-                        {
-                            tracing::warn!("Failed to detach bot session on destroy: {}", e);
+                        match crate::db::terminal_bots::detach_session(&db_conn, &terminal_id) {
+                            Ok(bot_id) => detached_bot_id = bot_id,
+                            Err(e) => {
+                                tracing::warn!("Failed to detach bot session on destroy: {}", e);
+                            }
                         }
+                    }
+                    if let Some(bot_id) = detached_bot_id {
+                        self.send_event(
+                            target_user_id.clone(),
+                            BrowserEvent::TerminalBotsChanged {
+                                bot_id,
+                                action: "updated".to_string(),
+                            },
+                        );
                     }
                     if let Some(group_id) = group_id {
                         self.prune_auto_tab_if_empty(

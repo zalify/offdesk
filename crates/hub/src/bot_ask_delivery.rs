@@ -197,6 +197,18 @@ impl MachineManager {
     /// What the hub knows about a terminal right now: the machine to type to (if it can)
     /// and the checks `decide_delivery` needs.
     pub(crate) async fn delivery_context(&self, user_id: &str, terminal_id: &str) -> (DeliveryContext, Option<String>) {
+        if terminal_id.trim().is_empty() {
+            return (
+                DeliveryContext {
+                    reachable: false,
+                    agent_running: false,
+                    human_typing: false,
+                    confirmation_on_screen: false,
+                    sleep_state: BotSleepState::Active,
+                },
+                None,
+            );
+        }
         let terminal = self.find_user_terminal(user_id, terminal_id).await;
         let machine_id = terminal.as_ref().map(|t| t.machine_id.clone());
         let can_type = match &machine_id {
@@ -527,12 +539,12 @@ impl MachineManager {
                     // terminal was permanently destroyed and the Bot's machine can spawn a
                     // fresh chat, promote this message to `needs_new_chat` instead of stranding.
                     let primary_destroyed_bot = self.db.get().ok().and_then(|conn| {
-                        let primary_destroyed =
-                            crate::db::terminal_sessions::find_by_id(&conn, &msg.to_terminal_id)
+                        let primary_missing_or_destroyed = msg.to_terminal_id.trim().is_empty()
+                            || crate::db::terminal_sessions::find_by_id(&conn, &msg.to_terminal_id)
                                 .ok()
                                 .flatten()
                                 .is_some_and(|r| r.destroyed_at.is_some());
-                        if !primary_destroyed {
+                        if !primary_missing_or_destroyed {
                             return None;
                         }
                         terminal_bots::get_bot(&conn, &msg.user_id, &msg.to_bot_id)

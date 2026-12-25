@@ -244,7 +244,7 @@ async fn adopt_bot(
 fn overlay_session_sleep_states(state: &AppState, views: &mut [TerminalBotView]) {
     for view in views {
         for session in &mut view.sessions {
-            session.sleep_state = Some(if session.terminal_id == view.bot.terminal_id {
+            session.sleep_state = Some(if !view.bot.terminal_id.is_empty() && session.terminal_id == view.bot.terminal_id {
                 view.bot.sleep_state
             } else if let Some(transient) = state
                 .manager
@@ -844,20 +844,82 @@ async fn patch_bot(
     Ok(Json(view_one(&state, &auth_user.user_id, bot).await?))
 }
 
+#[derive(Deserialize)]
+struct ArchiveBotQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+fn extract_audit_context(headers: &HeaderMap) -> (Option<String>, Option<String>) {
+    let client_ip = header_str(headers, "x-forwarded-for")
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            header_str(headers, "x-real-ip")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+    let user_agent = header_str(headers, "user-agent")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (client_ip, user_agent)
+}
+
 /// Archive: sets `archived_at`. Never touches the terminal.
+/// Refuses with `409 Conflict` (`code: "bot_has_embed_bindings"`) when external embed
+/// sessions are bound and `force` is false. Emits a structured audit log on every archive.
 async fn archive_bot(
     State(state): State<AppState>,
     auth_user: AuthUser,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(query): Query<ArchiveBotQuery>,
 ) -> Result<Json<TerminalBotRow>, ApiErr> {
     let user_id = auth_user.user_id.clone();
-    let bot = db_blocking(&state, move |conn| {
+    let (client_ip, user_agent) = extract_audit_context(&headers);
+    let force = query.force;
+    let (bot, actor, embed_count, routine_count) = db_blocking(&state, move |conn| {
         let actor = actor_from_headers(conn, &user_id, &headers)?;
         require_self_or_owner(&actor, &id)?;
-        terminal_bots::archive_bot(conn, &user_id, &id).map_err(bot_err)
+        let existing = terminal_bots::get_bot(conn, &user_id, &id)
+            .map_err(db_err)?
+            .filter(|b| b.archived_at.is_none())
+            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "bot not found"))?;
+        let (embed_count, routine_count) =
+            terminal_bots::bot_binding_counts(conn, &existing.id).map_err(db_err)?;
+        if embed_count > 0 && !force {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "此智能体绑定了 {embed_count} 个外部嵌入助手会话，归档会导致外部助手连接失败 (404)。请确认后强制归档。"
+                    ),
+                    "code": "bot_has_embed_bindings",
+                    "embed_session_count": embed_count,
+                    "active_routine_count": routine_count,
+                })),
+            ));
+        }
+        let archived = terminal_bots::archive_bot(conn, &user_id, &id).map_err(bot_err)?;
+        Ok((archived, actor, embed_count, routine_count))
     })
     .await?;
+    tracing::info!(
+        event = "bot_archived",
+        user_id = %auth_user.user_id,
+        bot_id = %bot.id,
+        handle = %bot.handle,
+        actor = ?actor,
+        client_ip = ?client_ip,
+        user_agent = ?user_agent,
+        force = force,
+        embed_sessions = embed_count,
+        active_routines = routine_count,
+        "Terminal bot archived"
+    );
     hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
     state.manager.send_event(
         Some(auth_user.user_id.clone()),
@@ -867,6 +929,178 @@ async fn archive_bot(
         },
     );
     Ok(Json(bot))
+}
+
+/// Owner-only recycle bin: list archived Bots ordered by `archived_at DESC`.
+async fn list_archived_bots(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Query(query): Query<SpaceQuery>,
+) -> Result<Json<Vec<TerminalBotView>>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let q_space = query.space_id.clone();
+    let q_unscoped = query.unscoped;
+    let bots = db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人查看已归档智能体")?;
+        let scope = SpaceScope::from_query(q_space.as_deref(), q_unscoped).map_err(bot_err)?;
+        terminal_bots::list_archived_bots(conn, &user_id, scope).map_err(bot_err)
+    })
+    .await?;
+    if bots.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let live = live_terminals(&state, &auth_user.user_id).await;
+    let online = online_machines(&state, &auth_user.user_id).await;
+    let user_id = auth_user.user_id.clone();
+    let mut views = db_blocking(&state, move |conn| {
+        terminal_bots::bot_views(conn, &user_id, bots, &live, &online).map_err(db_err)
+    })
+    .await?;
+    overlay_session_sleep_states(&state, &mut views);
+    Ok(Json(views))
+}
+
+/// Owner-only one-click restore from recycle bin (`POST /api/terminal-bots/{id}/restore`).
+async fn restore_bot(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<TerminalBotView>, ApiErr> {
+    let user_id = auth_user.user_id.clone();
+    let (client_ip, user_agent) = extract_audit_context(&headers);
+    let bot = db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人恢复已归档智能体")?;
+        terminal_bots::restore_bot(conn, &user_id, &id).map_err(bot_err)
+    })
+    .await?;
+    tracing::info!(
+        event = "bot_restored",
+        user_id = %auth_user.user_id,
+        bot_id = %bot.id,
+        handle = %bot.handle,
+        client_ip = ?client_ip,
+        user_agent = ?user_agent,
+        "Terminal bot restored"
+    );
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    state.manager.send_event(
+        Some(auth_user.user_id.clone()),
+        offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+            bot_id: bot.id.clone(),
+            action: "restored".to_string(),
+        },
+    );
+    let view = view_one(&state, &auth_user.user_id, bot).await?;
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+struct ForkFromSessionBody {
+    terminal_id: String,
+    name: String,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    space_id: Option<String>,
+    #[serde(default = "default_true")]
+    inherit_soul: bool,
+    #[serde(default = "default_true")]
+    inherit_rules: bool,
+}
+
+#[derive(Serialize)]
+struct ForkBotResponse {
+    bot: TerminalBotView,
+    source_bot: Option<TerminalBotView>,
+    copied_soul: bool,
+    copied_rules: usize,
+}
+
+/// Owner-only unified fork: detach an existing terminal session (from a Bot or standalone)
+/// and promote it into a new independent Bot, optionally inheriting SOUL & active rules.
+async fn fork_from_session(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    Json(body): Json<ForkFromSessionBody>,
+) -> Result<(StatusCode, Json<ForkBotResponse>), ApiErr> {
+    let live_machine_id = state
+        .manager
+        .find_user_terminal(&auth_user.user_id, body.terminal_id.trim())
+        .await
+        .map(|t| t.machine_id);
+    let user_id = auth_user.user_id.clone();
+    let (client_ip, user_agent) = extract_audit_context(&headers);
+    let outcome = db_blocking(&state, move |conn| {
+        check_owner(conn, &user_id, &headers, "仅限用户本人从会话独立创建智能体")?;
+        terminal_bots::fork_bot_from_session(
+            conn,
+            &user_id,
+            &terminal_bots::ForkFromSessionRequest {
+                terminal_id: &body.terminal_id,
+                name: &body.name,
+                handle: body.handle.as_deref(),
+                role: body.role.as_deref(),
+                group: body.group.as_deref(),
+                space_id: body.space_id.as_deref(),
+                inherit_soul: body.inherit_soul,
+                inherit_rules: body.inherit_rules,
+                live_machine_id: live_machine_id.as_deref(),
+            },
+        )
+        .map_err(bot_err)
+    })
+    .await?;
+    tracing::info!(
+        event = "bot_forked_from_session",
+        user_id = %auth_user.user_id,
+        bot_id = %outcome.bot.id,
+        handle = %outcome.bot.handle,
+        terminal_id = %outcome.bot.terminal_id,
+        source_bot_id = ?outcome.source_bot.as_ref().map(|b| b.id.as_str()),
+        copied_soul = outcome.copied_soul,
+        copied_rules = outcome.copied_rules,
+        client_ip = ?client_ip,
+        user_agent = ?user_agent,
+        "Terminal bot forked from session"
+    );
+    hot_cache::invalidate_terminal_bots(&state, &auth_user.user_id);
+    if let Some(ref src) = outcome.source_bot {
+        state.manager.send_event(
+            Some(auth_user.user_id.clone()),
+            offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+                bot_id: src.id.clone(),
+                action: "updated".to_string(),
+            },
+        );
+    }
+    state.manager.send_event(
+        Some(auth_user.user_id.clone()),
+        offdesk_protocol::BrowserEvent::TerminalBotsChanged {
+            bot_id: outcome.bot.id.clone(),
+            action: "created".to_string(),
+        },
+    );
+    let bot_view = view_one(&state, &auth_user.user_id, outcome.bot).await?;
+    let source_bot_view = match outcome.source_bot {
+        Some(src) => Some(view_one(&state, &auth_user.user_id, src).await?),
+        None => None,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(ForkBotResponse {
+            bot: bot_view,
+            source_bot: source_bot_view,
+            copied_soul: outcome.copied_soul,
+            copied_rules: outcome.copied_rules,
+        }),
+    ))
 }
 
 #[derive(Serialize)]
@@ -1482,9 +1716,12 @@ async fn attach_bot_session(
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/terminal-bots", post(adopt_bot).get(list_bots))
-        .route("/api/terminal-bots/{id}", patch(patch_bot).delete(archive_bot))
-        .route("/api/terminal-bots/{id}/sessions", post(attach_bot_session))
+        .route("/api/terminal-bots/archived", get(list_archived_bots))
+        .route("/api/terminal-bots/fork-from-session", post(fork_from_session))
         .route("/api/terminal-bots/by-terminal/{terminal_id}", get(bot_by_terminal))
+        .route("/api/terminal-bots/{id}", patch(patch_bot).delete(archive_bot))
+        .route("/api/terminal-bots/{id}/restore", post(restore_bot))
+        .route("/api/terminal-bots/{id}/sessions", post(attach_bot_session))
         .route("/api/terminal-bots/{id}/messages", post(say_to_bot))
         .route("/api/terminal-bots/{id}/seen", put(mark_bot_seen))
         .route("/api/terminal-bots/{id}/hibernate", post(hibernate_bot))
@@ -3339,5 +3576,455 @@ mod tests {
             .find(|s| s["terminal_id"] == "t-sub")
             .unwrap();
         assert_eq!(sub["sleep_state"], "active");
+    }
+
+    fn insert_embed_session_for_bot(conn: &rusqlite::Connection, session_id: &str, bot_id: &str) {
+        let now = crate::db::now_ms();
+        conn.execute(
+            "INSERT INTO agent_sessions (id, user_id, machine_id, agent_kind, cwd, title, status, auto_run, created_at, updated_at)
+             VALUES (?1, 'user-a', 'm-a', 'claude', '/tmp', 'Embed', 'idle', 0, ?2, ?2)",
+            rusqlite::params![session_id, now],
+        )
+        .unwrap();
+        crate::db::embed_sessions::insert_embed_session(
+            conn,
+            &crate::db::embed_sessions::NewEmbedSession {
+                id: session_id,
+                owner_user_id: "user-a",
+                embed_user_id: "user-a",
+                tenant_id: "tenant-1",
+                external_user_id: "ext-1",
+                customer_id: "cust-1",
+                customer_name: "Customer 1",
+                thread_id: None,
+                channel: None,
+                bot_id,
+                machine_id: "m-a",
+                member_root: "/tmp",
+            },
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn safe_archive_blocks_embed_bindings_unless_forced_and_exposes_counts() {
+        let state = test_state();
+        let bot_id = adopt(&state, "t1", "Support").await;
+        {
+            let conn = state.db.get().unwrap();
+            insert_embed_session_for_bot(&conn, "es-1", &bot_id);
+            insert_embed_session_for_bot(&conn, "es-2", &bot_id);
+            crate::db::bot_routines::create_routine(
+                &conn,
+                "user-a",
+                &crate::db::terminal_bots::Actor::Owner,
+                &bot_id,
+                &crate::db::bot_routines::RoutineInput {
+                    name: "Morning check".to_string(),
+                    schedule_kind: "daily".to_string(),
+                    at: Some("09:00".to_string()),
+                    weekdays: None,
+                    every_hours: None,
+                    utc_offset_minutes: 0,
+                    kind: "remind".to_string(),
+                    prompt: "check queue".to_string(),
+                    grace_minutes: None,
+                },
+            )
+            .unwrap();
+        }
+
+        // TerminalBotView exposes embed_session_count and active_routine_count.
+        let (st, list) = call(&state, Method::GET, "/api/terminal-bots", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list[0]["embed_session_count"], 2);
+        assert_eq!(list[0]["active_routine_count"], 1);
+
+        // DELETE without force returns 409 Conflict with code = bot_has_embed_bindings.
+        let (st, err) = call_with(
+            &state,
+            Method::DELETE,
+            &format!("/api/terminal-bots/{bot_id}"),
+            None,
+            &[("x-forwarded-for", "10.0.0.1"), ("user-agent", "test-agent")],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{err}");
+        assert_eq!(err["code"], "bot_has_embed_bindings");
+        assert_eq!(err["embed_session_count"], 2);
+        assert_eq!(err["active_routine_count"], 1);
+        assert!(err["error"].as_str().unwrap().contains("2 个外部嵌入助手会话"));
+
+        // DELETE with ?force=true succeeds.
+        let (st, archived) = call_with(
+            &state,
+            Method::DELETE,
+            &format!("/api/terminal-bots/{bot_id}?force=true"),
+            None,
+            &[("x-real-ip", "10.0.0.2"), ("user-agent", "test-agent")],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{archived}");
+        assert!(archived["archived_at"].is_number());
+    }
+
+    #[tokio::test]
+    async fn archived_recycle_bin_and_restore_handle_conflicts_and_taken_terminals() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "s-1", "user-a", "S1", None, None, None, 0)
+                .unwrap();
+        }
+        let (st, b1) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t1", "name": "Alpha", "handle": "alpha", "space_id": "s-1"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let b1_id = b1["id"].as_str().unwrap().to_string();
+        let b2_id = adopt(&state, "t2", "Beta").await;
+
+        // Bot terminal cannot list archived bots or restore.
+        assert_eq!(
+            call(&state, Method::GET, "/api/terminal-bots/archived", Some("t2"), None).await.0,
+            StatusCode::FORBIDDEN
+        );
+
+        // Archive b1 (after adding an embed session + force).
+        {
+            let conn = state.db.get().unwrap();
+            insert_embed_session_for_bot(&conn, "es-rec-1", &b1_id);
+        }
+        let (st, _) = call(
+            &state,
+            Method::DELETE,
+            &format!("/api/terminal-bots/{b1_id}?force=true"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // GET /api/terminal-bots/archived returns b1 with counts & archived_at; respects space scope.
+        let (st, archived_all) =
+            call(&state, Method::GET, "/api/terminal-bots/archived", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(archived_all.as_array().unwrap().len(), 1);
+        assert_eq!(archived_all[0]["id"], b1_id);
+        assert_eq!(archived_all[0]["embed_session_count"], 1);
+        assert!(archived_all[0]["archived_at"].is_number());
+
+        let (st, archived_unscoped) = call(
+            &state,
+            Method::GET,
+            "/api/terminal-bots/archived?unscoped=true",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(archived_unscoped.as_array().unwrap().is_empty());
+
+        // Adopt t1 as a new Bot using handle "alpha" -> blocks restore with 409 Conflict!
+        let (st, b3) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t1", "name": "New Alpha", "handle": "alpha"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let b3_id = b3["id"].as_str().unwrap().to_string();
+
+        let (st, conflict) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{b1_id}/restore"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{conflict}");
+        assert!(conflict["error"].as_str().unwrap().contains("@alpha"));
+
+        // Bot actor cannot restore.
+        assert_eq!(
+            call(
+                &state,
+                Method::POST,
+                &format!("/api/terminal-bots/{b1_id}/restore"),
+                Some("t2"),
+                None,
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let _ = b2_id;
+
+        // Rename b3's handle so handle is free, while b3 STILL owns t1!
+        let (st, _) = call(
+            &state,
+            Method::PATCH,
+            &format!("/api/terminal-bots/{b3_id}"),
+            None,
+            Some(json!({"handle": "new-alpha"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Now restore succeeds cleanly and clears b1's taken terminal_id to "".
+        let (st, restored) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{b1_id}/restore"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{restored}");
+        assert!(restored["archived_at"].is_null());
+        assert_eq!(restored["terminal_id"], "");
+        assert_eq!(restored["handle"], "alpha");
+
+        // Idempotent second restore returns 200 OK.
+        let (st, again) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{b1_id}/restore"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{again}");
+        assert_eq!(again["id"], b1_id);
+    }
+
+    #[tokio::test]
+    async fn fork_from_session_covers_primary_sub_session_and_standalone_with_selective_inheritance() {
+        let state = test_state();
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::spaces::create_space(&conn, "s-eng", "user-a", "Eng", None, None, None, 0)
+                .unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-sub1", "m-a", "sub1", "/tmp", 80, 24)
+                .unwrap();
+            crate::db::terminal_sessions::insert(&conn, "t-sub2", "m-a", "sub2", "/tmp", 80, 24)
+                .unwrap();
+        }
+        // Create source Bot on t1 in Space s-eng with SOUL, rules, memory, work item, routine, and embed session.
+        let (st, src) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots",
+            None,
+            Some(json!({"terminal_id": "t1", "name": "Source", "handle": "source", "space_id": "s-eng"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let src_id = src["id"].as_str().unwrap().to_string();
+
+        // Attach sub-session t-sub1 to source Bot.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{src_id}/sessions"),
+            None,
+            Some(json!({"terminal_id": "t-sub1"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        {
+            let conn = state.db.get().unwrap();
+            let owner = crate::db::terminal_bots::Actor::Owner;
+            crate::db::bot_dossier::set_soul(&conn, "user-a", &owner, &src_id, "Be crisp and accurate.")
+                .unwrap();
+            crate::db::bot_dossier::create_rule(&conn, "user-a", &owner, &src_id, "Always run tests")
+                .unwrap();
+            crate::db::bot_dossier::create_rule(&conn, "user-a", &owner, &src_id, "No force push")
+                .unwrap();
+            crate::db::bot_dossier::add_memory(&conn, "user-a", &owner, &src_id, "ops", "Private memory")
+                .unwrap();
+            crate::db::bot_work_items::create_item(
+                &conn,
+                "user-a",
+                &owner,
+                Some(&src_id),
+                &crate::db::bot_work_items::NewItem {
+                    title: "Source task",
+                    body: "",
+                    done_means: "",
+                    status: None,
+                },
+            )
+            .unwrap();
+            crate::db::bot_routines::create_routine(
+                &conn,
+                "user-a",
+                &owner,
+                &src_id,
+                &crate::db::bot_routines::RoutineInput {
+                    name: "Daily".to_string(),
+                    schedule_kind: "daily".to_string(),
+                    at: Some("09:00".to_string()),
+                    weekdays: None,
+                    every_hours: None,
+                    utc_offset_minutes: 0,
+                    kind: "remind".to_string(),
+                    prompt: "hi".to_string(),
+                    grace_minutes: None,
+                },
+            )
+            .unwrap();
+            insert_embed_session_for_bot(&conn, "es-src-1", &src_id);
+        }
+
+        // Bot actor cannot call fork-from-session (403).
+        assert_eq!(
+            call(
+                &state,
+                Method::POST,
+                "/api/terminal-bots/fork-from-session",
+                Some("t1"),
+                Some(json!({"terminal_id": "t1", "name": "Nope"})),
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+
+        // (a) Fork source Bot's PRIMARY session t1 -> source survives and promotes t-sub1!
+        let (st, res_a) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/fork-from-session",
+            None,
+            Some(json!({
+                "terminal_id": "t1",
+                "name": "Forked Primary",
+                "handle": "forked-primary",
+                "role": "Specialist",
+                "group": "Core"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{res_a}");
+        assert_eq!(res_a["copied_soul"], true);
+        assert_eq!(res_a["copied_rules"], 2);
+        assert_eq!(res_a["bot"]["terminal_id"], "t1");
+        assert_eq!(res_a["bot"]["space_id"], "s-eng");
+        assert_eq!(res_a["bot"]["group"], "Core");
+        assert_eq!(res_a["bot"]["embed_session_count"], 0);
+        assert_eq!(res_a["bot"]["active_routine_count"], 0);
+        assert_eq!(res_a["bot"]["open_items"], 0);
+        assert!(res_a["source_bot"]["archived_at"].is_null());
+        assert_eq!(res_a["source_bot"]["id"], src_id);
+        assert_eq!(res_a["source_bot"]["terminal_id"], "t-sub1");
+        assert_eq!(res_a["source_bot"]["embed_session_count"], 1);
+        assert_eq!(res_a["source_bot"]["active_routine_count"], 1);
+
+        // Verify SOUL & rules were copied, while memories were NOT copied!
+        let forked_a_id = res_a["bot"]["id"].as_str().unwrap().to_string();
+        {
+            let conn = state.db.get().unwrap();
+            let owner = crate::db::terminal_bots::Actor::Owner;
+            let soul = crate::db::bot_dossier::get_soul(&conn, "user-a", &owner, &forked_a_id).unwrap();
+            assert_eq!(soul.text, "Be crisp and accurate.");
+            let rules = crate::db::bot_dossier::list_rules(&conn, "user-a", &owner, &forked_a_id, Some("active")).unwrap();
+            assert_eq!(rules.len(), 2);
+            let mems = crate::db::bot_dossier::list_memories(&conn, "user-a", &owner, &forked_a_id, false, None).unwrap();
+            assert!(mems.is_empty(), "memories must NEVER be copied on fork");
+        }
+
+        // Now attach t-sub2 to source Bot and fork the SUB-SESSION t-sub2 with inherit_soul=false, inherit_rules=false.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            &format!("/api/terminal-bots/{src_id}/sessions"),
+            None,
+            Some(json!({"terminal_id": "t-sub2"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // (b) Fork sub-session t-sub2 -> source keeps t-sub1 untouched!
+        let (st, res_b) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/fork-from-session",
+            None,
+            Some(json!({
+                "terminal_id": "t-sub2",
+                "name": "Forked Sub",
+                "inherit_soul": false,
+                "inherit_rules": false
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{res_b}");
+        assert_eq!(res_b["copied_soul"], false);
+        assert_eq!(res_b["copied_rules"], 0);
+        assert_eq!(res_b["bot"]["terminal_id"], "t-sub2");
+        assert_eq!(res_b["source_bot"]["terminal_id"], "t-sub1");
+        assert!(res_b["source_bot"]["archived_at"].is_null());
+
+        // Fork source Bot's last remaining session t-sub1 -> source survives with terminal_id = ""!
+        let (st, res_last) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/fork-from-session",
+            None,
+            Some(json!({
+                "terminal_id": "t-sub1",
+                "name": "Forked Last"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{res_last}");
+        assert!(res_last["source_bot"]["archived_at"].is_null());
+        assert_eq!(res_last["source_bot"]["terminal_id"], "");
+
+        // (c) Fork standalone unattached terminal t-plain -> source_bot is null!
+        let (st, res_c) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/fork-from-session",
+            None,
+            Some(json!({
+                "terminal_id": "t-plain",
+                "name": "Standalone Bot",
+                "handle": "standalone"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{res_c}");
+        assert!(res_c["source_bot"].is_null());
+        assert_eq!(res_c["copied_soul"], false);
+        assert_eq!(res_c["copied_rules"], 0);
+        assert_eq!(res_c["bot"]["terminal_id"], "t-plain");
+        assert_eq!(res_c["bot"]["handle"], "standalone");
+
+        // Handle conflict returns 409.
+        let (st, _) = call(
+            &state,
+            Method::POST,
+            "/api/terminal-bots/fork-from-session",
+            None,
+            Some(json!({
+                "terminal_id": "t2",
+                "name": "Dup",
+                "handle": "standalone"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
     }
 }

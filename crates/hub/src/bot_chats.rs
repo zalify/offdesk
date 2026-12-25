@@ -72,14 +72,37 @@ pub fn engine_of(bot: &TerminalBotRow) -> RunAgent {
     }
 }
 
-/// The folder a Bot's conversations start in: its main one's.
+/// The folder a Bot's conversations start in: its main one's, falling back to its
+/// saved hibernation snapshot, its Space's default folder, or `~`.
 pub fn folder_of(conn: &rusqlite::Connection, bot: &TerminalBotRow) -> String {
-    terminal_sessions::find_by_id(conn, &bot.terminal_id)
-        .ok()
-        .flatten()
-        .map(|t| t.cwd)
+    if !bot.terminal_id.trim().is_empty() {
+        if let Some(cwd) = terminal_sessions::find_by_id(conn, &bot.terminal_id)
+            .ok()
+            .flatten()
+            .map(|t| t.cwd)
+            .filter(|c| !c.trim().is_empty())
+        {
+            return cwd;
+        }
+    }
+    if let Some(cwd) = bot
+        .parsed_resume()
+        .map(|s| s.cwd)
         .filter(|c| !c.trim().is_empty())
-        .unwrap_or_else(|| "~".to_string())
+    {
+        return cwd;
+    }
+    if let Some(ref sid) = bot.space_id {
+        if let Some(cwd) = crate::db::spaces::get_space(conn, &bot.user_id, sid)
+            .ok()
+            .flatten()
+            .and_then(|s| s.default_cwd)
+            .filter(|c| !c.trim().is_empty())
+        {
+            return cwd;
+        }
+    }
+    "~".to_string()
 }
 
 async fn open(state: &AppState, msg: &MessageRow) {
