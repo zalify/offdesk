@@ -885,6 +885,26 @@ mod tests {
             )
             .await;
 
+        // Simulate `agy`'s early `SessionStart` hook emitting `AgentSignal::Idle` while the
+        // terminal is still `waking` (before `TerminalPromptReady`). Hub MUST NOT pop or
+        // dispatch the queued prompt prematurely into the booting TUI!
+        state
+            .manager
+            .handle_machine_message(
+                "machine-a",
+                MachineToHub::AgentSignal {
+                    terminal_id: "term-hib".into(),
+                    agent: Some(offdesk_protocol::RunAgent::Antigravity),
+                    source: "hooks".into(),
+                    signal: AgentSignal::Idle,
+                },
+            )
+            .await;
+        assert!(
+            rx.try_recv().is_err(),
+            "SessionStart AgentSignal::Idle while waking must NOT send SendAgentKeys before TerminalPromptReady"
+        );
+
         // A second steer while still `waking` MUST queue instead of typing into the booting shell!
         let (status, body) = call(
             &state,
