@@ -2805,9 +2805,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     test(`A draft gets a public Cloud link, which can be changed and turned off, on ${name}`, async ({ browser }) => {
       const context = await browser.newContext({
         viewport: { width, height }, hasTouch: touch, isMobile: touch, locale: "zh-CN",
-        permissions: ["clipboard-read", "clipboard-write"],
       });
       const page = await context.newPage();
+      // The browser has no clipboard on the plain http address CI's container opens
+      await page.addInitScript(() => {
+        const copied: string[] = [];
+        Object.assign(window, { __copied: copied });
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async (text: string) => void copied.push(text) },
+        });
+      });
       const nowSec = Math.floor(Date.now() / 1000);
       const draft = {
         id: "7f31aa20-report", title: "Acme 独立站增长方案", status: "active", user_id: "u1", project_group: "ODK",
@@ -2887,7 +2895,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       expect(puts[0].content).toContain(`src="data:image/png;base64,${TINY_PNG}"`);
       expect(puts[0].content).not.toContain("/Users/dev");
       await expect(panel.getByTestId("draft-public-share-missing")).toContainText("gone.png");
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("https://cloud.test/s/p/tok-public");
+      await expect.poll(() => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)).toEqual(["https://cloud.test/s/p/tok-public"]);
       if (process.env.LAYOUT_SHOTS) fs.writeFileSync(path.join(process.env.LAYOUT_SHOTS, "shared-page.html"), puts[0].content!);
       await look("shared");
 
