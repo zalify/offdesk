@@ -51,13 +51,13 @@ describe("hubPrefs", () => {
     const writer = vi.fn(async () => ({}));
     setHubPrefsWriter(writer);
     hubPrefsStorage.setItem("odk:composer-engine-prefs:v1", '{"t1":{"model":"opus"}}');
-    hubPrefsStorage.setItem("offdesk:sidebar-thread-view", "project");
-    expect(hubPrefsStorage.getItem("offdesk:sidebar-thread-view")).toBe("project");
+    hubPrefsStorage.setItem("offdesk:sidebar-hover-switch", "project");
+    expect(hubPrefsStorage.getItem("offdesk:sidebar-hover-switch")).toBe("project");
     await vi.advanceTimersByTimeAsync(200);
     expect(writer).toHaveBeenCalledTimes(1);
     expect(writer).toHaveBeenCalledWith({
       "pref.odk:composer-engine-prefs:v1": '{"t1":{"model":"opus"}}',
-      "pref.offdesk:sidebar-thread-view": "project",
+      "pref.offdesk:sidebar-hover-switch": "project",
     });
     expect(local.size).toBe(0);
   });
@@ -74,13 +74,13 @@ describe("hubPrefs", () => {
     const heard: string[] = [];
     const stop = subscribeHubPrefs((key) => heard.push(key));
     hydrateHubPrefs({
-      "pref.offdesk:sidebar-thread-sort": "ref",
+      "pref.offdesk:bot-group-order": "ref",
       "cloud.config": "{}",
     });
     stop();
-    expect(hubPrefsStorage.getItem("offdesk:sidebar-thread-sort")).toBe("ref");
+    expect(hubPrefsStorage.getItem("offdesk:bot-group-order")).toBe("ref");
     expect(hubPrefsStorage.getItem("cloud.config")).toBeNull();
-    expect(heard).toContain("offdesk:sidebar-thread-sort");
+    expect(heard).toContain("offdesk:bot-group-order");
   });
 
   it("hands an old browser-kept value to a Hub that has none, then removes it", async () => {
@@ -99,10 +99,10 @@ describe("hubPrefs", () => {
   });
 
   it("the Hub's value wins over an old browser-kept one", () => {
-    local.set("offdesk:sidebar-thread-view", "recent");
-    hydrateHubPrefs({ "pref.offdesk:sidebar-thread-view": "project" });
-    expect(hubPrefsStorage.getItem("offdesk:sidebar-thread-view")).toBe("project");
-    expect(local.has("offdesk:sidebar-thread-view")).toBe(false);
+    local.set("offdesk:sidebar-hover-switch", "recent");
+    hydrateHubPrefs({ "pref.offdesk:sidebar-hover-switch": "project" });
+    expect(hubPrefsStorage.getItem("offdesk:sidebar-hover-switch")).toBe("project");
+    expect(local.has("offdesk:sidebar-hover-switch")).toBe(false);
   });
 
   it("a device's own message groups join the Hub's instead of being dropped", async () => {
@@ -133,9 +133,9 @@ describe("hubPrefs", () => {
   });
 
   it("a write made here before the Hub answered is kept", () => {
-    hubPrefsStorage.setItem("offdesk:sidebar-thread-view", "project");
-    hydrateHubPrefs({ "pref.offdesk:sidebar-thread-view": "recent" });
-    expect(hubPrefsStorage.getItem("offdesk:sidebar-thread-view")).toBe("project");
+    hubPrefsStorage.setItem("offdesk:sidebar-hover-switch", "project");
+    hydrateHubPrefs({ "pref.offdesk:sidebar-hover-switch": "recent" });
+    expect(hubPrefsStorage.getItem("offdesk:sidebar-hover-switch")).toBe("project");
   });
 
   it("theme, language and fonts keep a first-paint copy that follows the Hub", () => {
@@ -162,11 +162,11 @@ describe("hubPrefs", () => {
     setHubPrefsWriter(writer);
     hubPrefsStorage.setItem("offdesk:sidebar-hover-switch", "1");
     await vi.advanceTimersByTimeAsync(200);
-    hubPrefsStorage.setItem("offdesk:sidebar-thread-sort", "ref");
+    hubPrefsStorage.setItem("offdesk:bot-group-order", "ref");
     await vi.advanceTimersByTimeAsync(200);
     expect(writer).toHaveBeenLastCalledWith({
       "pref.offdesk:sidebar-hover-switch": "1",
-      "pref.offdesk:sidebar-thread-sort": "ref",
+      "pref.offdesk:bot-group-order": "ref",
     });
   });
 });

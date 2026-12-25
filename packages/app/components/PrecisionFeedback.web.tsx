@@ -19,15 +19,9 @@ import {
   FileInput,
   IconButton,
   NoticeBanner,
-  Popover,
-  PopoverDescription,
-  PopoverPopup,
-  PopoverTitle,
-  PopoverTrigger,
   SectionCard,
   Textarea,
 } from "@/components/odk-ui";
-import { cn } from "@/lib/cn";
 import { getServerUrl } from "@/lib/serverUrl";
 import { isTauri } from "@/lib/platform";
 import { loadCloudConfig } from "@/lib/cloudClient";
@@ -49,11 +43,7 @@ import {
 import { prepareScreenshot } from "@/lib/feedbackImages";
 import {
   closeFeedback,
-  markFeedbackHintSeen,
-  openFeedback,
-  useFeedbackHintVisible,
 } from "@/lib/feedbackOpen";
-import { useConnectPhone } from "@/lib/useConnectPhone";
 import { openExternalUrl } from "@/lib/openExternalUrl";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
@@ -650,89 +640,3 @@ export function PrecisionFeedbackSettingsPage({
 }
 
 // ── The entry button, with its one-time hint ─────────────────────────────
-
-/**
- * 问题反馈 in the sidebar / rail / drawer, next to Settings. The first time a
- * person sees it (kept in the Hub's settings), a hint says what it's for.
- */
-export function FeedbackEntryButton({
-  isZh,
-  size = "icon-xs",
-  iconSize = 14,
-  className,
-  hintSide = "right",
-  showHint = true,
-  onOpened,
-}: {
-  isZh: boolean;
-  size?: "icon-xs" | "icon-sm" | "icon-lg";
-  iconSize?: number;
-  className?: string;
-  hintSide?: "right" | "top" | "bottom" | "left";
-  /** Only one entry on screen shows the hint. */
-  showHint?: boolean;
-  /** E.g. closing the drawer the button sits in. */
-  onOpened?: () => void;
-}) {
-  // One thing at a time: not while the first run is asking for the phone
-  const phoneStepOpen = useConnectPhone().open;
-  const hintWanted = useFeedbackHintVisible(showHint) && !phoneStepOpen;
-  // Wait for the app to settle before pointing at the button
-  const [settled, setSettled] = useState(false);
-  useEffect(() => {
-    if (!hintWanted) return;
-    const timer = window.setTimeout(() => setSettled(true), 2500);
-    return () => window.clearTimeout(timer);
-  }, [hintWanted]);
-  const hintOpen = hintWanted && settled;
-  const label = isZh ? "问题反馈" : "Report a problem";
-  const open = () => {
-    onOpened?.();
-    openFeedback(hintOpen ? "hint" : "sidebar");
-  };
-
-  return (
-    <Popover
-      open={hintOpen}
-      onOpenChange={(next) => {
-        if (!next) void markFeedbackHintSeen();
-      }}
-    >
-      <PopoverTrigger
-        render={
-          <IconButton
-            variant="ghost"
-            size={size}
-            className={className}
-            aria-label={label}
-            title={label}
-            data-testid="precision-nav-feedback"
-            onClick={open}
-          >
-            <MessageSquareWarning size={iconSize} strokeWidth={1.8} />
-          </IconButton>
-        }
-      />
-      <PopoverPopup side={hintSide} className="w-64" data-testid="precision-feedback-hint">
-        <div className="flex flex-col gap-2">
-          <PopoverTitle className="text-[13px]">
-            {isZh ? "遇到问题可以在这里反馈" : "Something wrong? Tell us here"}
-          </PopoverTitle>
-          <PopoverDescription className="text-xs">
-            {isZh
-              ? "写一句发生了什么，附张截图就行，设备和版本信息会自动带上。"
-              : "Say what happened and add a screenshot; device and versions are added for you."}
-          </PopoverDescription>
-          <div className="flex gap-2 pt-1">
-            <Button size="xs" onClick={open}>
-              {isZh ? "去反馈" : "Report"}
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => void markFeedbackHintSeen()}>
-              {isZh ? "知道了" : "Got it"}
-            </Button>
-          </div>
-        </div>
-      </PopoverPopup>
-    </Popover>
-  );
-}

@@ -4,7 +4,6 @@ import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.we
 import {
   filterAgentsForFocusMode,
   partitionCompactAgentThreads,
-  pickNextAttentionThread,
   resolvePinnedThreadEntries,
   summarizeAttentionTargets,
 } from "./pinnedUnreadFocus";
@@ -37,7 +36,7 @@ const mkAgent = (
 });
 
 describe("pinnedUnreadFocus", () => {
-  it("resolves pinned entries with unread & waiting states and prioritizes pinned unread in next-attention jump", () => {
+  it("resolves pinned entries with unread & waiting states and counts who is waiting", () => {
     const tMain = mkThread("t1", "主线", 5000);
     const tPinUnread = mkThread("t2", "催款跟进", 6000);
     const tOtherWait = mkThread("t3", "客服", 9000);
@@ -55,24 +54,6 @@ describe("pinnedUnreadFocus", () => {
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({ label: "webmux · 主线", working: true, unread: false, dotTone: "run" });
     expect(entries[1]).toMatchObject({ label: "催款跟进", unread: true, dotTone: "idle" });
-
-    // Pinned unread beats non-pinned waiting so main lines stay top-of-mind
-    const next = pickNextAttentionThread({
-      pinnedEntries: entries,
-      agents,
-      threads: [tMain, tPinUnread, tOtherWait],
-      activeThreadId: "t1",
-    });
-    expect(next).toMatchObject({ thread: tPinUnread, kind: "unread", isPinned: true });
-
-    // When already viewing t2, jumps to non-pinned waiting t3
-    const next2 = pickNextAttentionThread({
-      pinnedEntries: entries,
-      agents,
-      threads: [tMain, tPinUnread, tOtherWait],
-      activeThreadId: "t2",
-    });
-    expect(next2).toMatchObject({ thread: tOtherWait, kind: "waiting", isPinned: false });
 
     const summary = summarizeAttentionTargets({
       pinnedEntries: entries,

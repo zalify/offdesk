@@ -295,7 +295,6 @@ describe("PrecisionMobileInbox", () => {
         children: createElement(PrecisionMobileShell, {
           viewportWidth: 390,
           viewportHeight: 844,
-          defaultImMode: "inbox",
           threads: [pinnedThread, approvalThread],
           agents: [pinnedAgent, approvalAgent],
           botGroups: [group],
@@ -330,7 +329,6 @@ describe("PrecisionMobileInbox", () => {
         children: createElement(PrecisionMobileShell, {
           viewportWidth: 840,
           viewportHeight: 900,
-          defaultImMode: "inbox",
           threads: [pinnedThread, approvalThread],
           agents: [pinnedAgent, approvalAgent],
           botGroups: [group],

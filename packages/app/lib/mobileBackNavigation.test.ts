@@ -16,7 +16,6 @@ function baseSnapshot(
     openShellModal: null,
     hasOpenChildOverlay: false,
     hasSubViewHandler: false,
-    drawerOpen: false,
     stageOpen: false,
     activeNav: "chat",
     botChatOpen: false,
@@ -37,7 +36,6 @@ describe("decideMobileBackAction", () => {
           openShellModal: "delete_confirm",
           hasOpenChildOverlay: true,
           hasSubViewHandler: true,
-          drawerOpen: true,
           stageOpen: true,
           activeNav: "bots",
           botChatOpen: true,
@@ -50,7 +48,6 @@ describe("decideMobileBackAction", () => {
         baseSnapshot({
           hasOpenChildOverlay: true,
           hasSubViewHandler: true,
-          drawerOpen: true,
           stageOpen: true,
         }),
       ),
@@ -60,22 +57,10 @@ describe("decideMobileBackAction", () => {
       decideMobileBackAction(
         baseSnapshot({
           hasSubViewHandler: true,
-          drawerOpen: true,
           stageOpen: true,
         }),
       ),
     ).toEqual({ type: "run_subview_handler" });
-
-    expect(
-      decideMobileBackAction(
-        baseSnapshot({
-          drawerOpen: true,
-          stageOpen: true,
-          activeNav: "bots",
-          botChatOpen: true,
-        }),
-      ),
-    ).toEqual({ type: "close_drawer" });
 
     expect(
       decideMobileBackAction(

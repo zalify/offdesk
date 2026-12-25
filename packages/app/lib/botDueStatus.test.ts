@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildBotSidebarTooltip,
   diffLocalCalendarDays,
   formatBotDueCountdown,
   getBotDueSeverity,
@@ -62,42 +61,6 @@ describe("botDueStatus", () => {
     expect(overdueEn?.pillText).toBe("Due 2d overdue");
     const todayEn = formatBotDueCountdown("2026-12-24", "Ship", false, localNow);
     expect(todayEn?.pillText).toBe("Ship due today");
-  });
-
-  it("preserves legacy tooltip when unset and builds complete Layout A tooltip when set", () => {
-    expect(
-      buildBotSidebarTooltip(
-        { name: "研发助手", role: "负责核心服务开发" },
-        true,
-        localNow,
-      ),
-    ).toBe("研发助手 · 负责核心服务开发");
-
-    expect(
-      buildBotSidebarTooltip(
-        {
-          name: "欧卓斯",
-          role: "负责官网建站与调研",
-          dueAt: "2026-12-27",
-          dueLabel: "交期",
-          statusText: "等客户补素材",
-        },
-        true,
-        localNow,
-      ),
-    ).toBe("交期：2026-12-27（剩 3 天） · 状态：等客户补素材 · 职责：负责官网建站与调研");
-
-    expect(
-      buildBotSidebarTooltip(
-        {
-          name: "测试",
-          role: "自动化回归",
-          statusText: "等待确认方案",
-        },
-        true,
-        localNow,
-      ),
-    ).toBe("状态：等待确认方案 · 职责：自动化回归");
   });
 
   it("summarizes overdue and soon counts for collapsed Bot groups", () => {

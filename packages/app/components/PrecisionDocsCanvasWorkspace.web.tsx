@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
 import {
   AtSign,
-  Check,
   CheckSquare,
   Copy,
   Eye,
@@ -15,7 +14,6 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
-  MoreHorizontal,
   Pencil,
   Plus,
   Share2,
@@ -58,7 +56,6 @@ import {
   buildPromotedDocPatch,
   buildTagTree,
   draftDisplayTitle,
-  excerptFromMarkdown,
   flattenTagPaths,
   hubSupportsTags,
   isMemoDraft,
@@ -123,7 +120,6 @@ import {
   DetailBarButton,
   DetailBarMenu,
   DetailBody,
-  DetailMessage,
   DetailPanel,
   DetailSaveState,
   DetailTitle,
@@ -186,8 +182,6 @@ export interface PrecisionDocsCanvasWorkspaceProps {
   onSendCanvasInstruction?: (instruction: string, artboardLabel: string) => void;
   /** Optional live Offdesk Cloud workspace for seamless Cloud Docs & Comments sync. */
   cloudWorkspace?: CloudWorkspaceState;
-  /** Imperative one-shot create request from the global sidebar Split Create button. */
-  createRequest?: { kind: "memo" | "doc" | "table"; seq: number } | null;
   /** Imperative one-shot doc focus target (e.g. clicking an in-app Cloud doc link). */
   focusedDocId?: string | null;
   focusedDocSeq?: number;
@@ -202,13 +196,6 @@ export interface PrecisionDocsCanvasWorkspaceProps {
 
 type DocViewMode = "edit" | "preview" | "canvas";
 
-function formatShortDate(ms: number): string {
-  if (!ms) return "";
-  return new Date(ms).toLocaleDateString([], {
-    month: "2-digit",
-    day: "2-digit",
-  });
-}
 
 /**
  * Extract real HTML / SVG / Claude-Artifact wireframe artboards from a doc's
@@ -386,7 +373,6 @@ export function PrecisionDocsCanvasWorkspace({
   onReferenceDocInChat,
   onSendCanvasInstruction,
   cloudWorkspace,
-  createRequest,
   focusedDocId,
   focusedDocSeq = 0,
   onSpawnTaskFromDoc,
@@ -411,7 +397,6 @@ export function PrecisionDocsCanvasWorkspace({
   const copyTimerRef = useRef<number | null>(null);
   const [openOther, setOpenOther] = useState<OpenOutput | null>(null);
   const [creating, setCreating] = useState(false);
-  const lastCreateSeqRef = useRef<number>(0);
   const lastFocusedDocSeqRef = useRef<number>(0);
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
 
@@ -1106,19 +1091,6 @@ export function PrecisionDocsCanvasWorkspace({
     }
   };
 
-  // 新建 asked for from outside the page
-  const handleCreateDocRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  handleCreateDocRef.current = handleCreateDoc;
-  const startMemoRef = useRef(() => {});
-  const handleCreateTableRef = useRef<() => Promise<void>>(() => Promise.resolve());
-  useEffect(() => {
-    if (!createRequest?.seq || createRequest.seq === lastCreateSeqRef.current) return;
-    lastCreateSeqRef.current = createRequest.seq;
-    if (createRequest.kind === "memo") startMemoRef.current();
-    else if (createRequest.kind === "doc") void handleCreateDocRef.current();
-    else if (createRequest.kind === "table") void handleCreateTableRef.current();
-  }, [createRequest?.kind, createRequest?.seq]);
-
   const handleDeleteDoc = async (docId: string) => {
     setError(null);
     try {
@@ -1141,18 +1113,6 @@ export function PrecisionDocsCanvasWorkspace({
     }
   };
 
-  const filteredDrafts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return scopedDrafts;
-    return scopedDrafts.filter((d) => {
-      const bodyText = d.summary_only ? (d.content_preview ?? d.content) : d.content;
-      return (
-        d.title.toLowerCase().includes(q) ||
-        bodyText.toLowerCase().includes(q) ||
-        (d.project_group || "").toLowerCase().includes(q)
-      );
-    });
-  }, [scopedDrafts, search]);
 
   // A pushed HTML / SVG page is a canvas file: it only shows as a canvas, with no 预览 / 编辑
   const isCanvasFile = isCanvasDocument(
@@ -1349,7 +1309,6 @@ export function PrecisionDocsCanvasWorkspace({
     setFilter("memo");
     setComposerFocusNonce((n) => n + 1);
   };
-  startMemoRef.current = startMemo;
   const create = async (make: () => Promise<OpenOutput>) => {
     if (creating) return;
     setCreating(true);
@@ -1372,7 +1331,6 @@ export function PrecisionDocsCanvasWorkspace({
       void dbState.refresh();
       return { source: "table", id: table.id };
     });
-  handleCreateTableRef.current = handleCreateTable;
   const handleCreateArtifact = (type: OpenArtifactType) =>
     create(async () => {
       const meta = getOpenArtifactTypeMeta(type);

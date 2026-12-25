@@ -80,21 +80,3 @@ export function spaceSwitcherCopy(orgLayer: boolean, isZh: boolean): SpaceSwitch
     spacesHeading: isZh ? "空间（Spaces）" : "Spaces",
   };
 }
-
-/** Caption over a Space's name in the trigger: "<org> · 云端空间" only with the org layer. */
-export function spaceTriggerCaption(params: {
-  orgLayer: boolean;
-  topName: string;
-  kind: "local" | "cloud";
-  isZh: boolean;
-}): string {
-  const kind =
-    params.kind === "local"
-      ? params.isZh
-        ? "本地空间"
-        : "Local Space"
-      : params.isZh
-        ? "云端空间"
-        : "Cloud Space";
-  return params.orgLayer ? `${params.topName} · ${kind}` : kind;
-}

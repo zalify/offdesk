@@ -149,7 +149,6 @@ describe("UnifiedContentViewerBar", () => {
       createElement(I18nProvider, {
         initialPreference: "en-US",
         children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "feishu",
           activeNav: "chat",
           threads: [
             {

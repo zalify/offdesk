@@ -32,10 +32,8 @@ import type {
 import type { PrecisionMobileShellProps } from "./PrecisionMobileShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
-import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 import type { TaskDocData } from "./TaskDocStage.web";
-import { countTasksByList } from "@/lib/taskListCounts";
-import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
+import { MOCK_CLOUD_TASK_LISTS } from "@/lib/cloudMockData";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
@@ -61,7 +59,6 @@ import {
   Badge,
   Button,
   MachineModelUsagePanel,
-  NavRow,
   PaneLoading,
   SectionCard,
   Select,
@@ -208,8 +205,6 @@ export interface PrecisionWorkbenchProps {
   onNewChat?: () => void;
   /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
   onNewTerminal?: () => void;
-  /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
-  onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
   onNewTask?: () => void;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
@@ -241,7 +236,6 @@ export interface PrecisionWorkbenchProps {
   /** Create a new Hub Space. */
   onCreateSpace?: (input: { name: string; color?: string }) => Promise<SpaceInfo | void>;
   onOpenSpaceMembers?: (space: { id: string; name: string }) => void;
-  hideStageTerminal?: boolean;
   /** Move an AI Member to another Hub Space. */
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   /** Assign or clear a Bot's 1-level sidebar group within its Space. */
@@ -478,7 +472,6 @@ export function PrecisionWorkbench({
   onRenameThread,
   onNewChat,
   onNewTerminal,
-  onNewChatInCwd,
   onNewTask,
   onNewAgent,
   agents,
@@ -499,10 +492,8 @@ export function PrecisionWorkbench({
   onSelectSpace,
   onCreateSpace,
   onOpenSpaceMembers,
-  hideStageTerminal = false,
   onMoveAgentToSpace,
   onSetAgentGroup,
-  onUpdateBotGroupOrder,
   onPromoteSpaceToCloud,
   onUpdateSpace,
   onDeleteSpace,
@@ -566,8 +557,8 @@ export function PrecisionWorkbench({
 }: PrecisionWorkbenchProps) {
   const { width, height } = useViewportSize();
   const formFactor = resolveMobileFormFactor(width, height);
-  const { theme, resolvedTheme, setTheme, accent, setAccent } = useTheme();
-  const { locale, t } = useI18n();
+  const { theme, setTheme, accent, setAccent } = useTheme();
+  const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const modelUsage = useMachineModelUsage(Boolean(hubConnected));
   const taskAi = useTaskAiSettings(Boolean(hubConnected));
@@ -629,7 +620,6 @@ export function PrecisionWorkbench({
   const [pmBotError, setPmBotError] = useState<string | null>(null);
   const [confirmHubUpgrade, setConfirmHubUpgrade] = useState(false);
   const { logout } = useAuth();
-  const isDesktopApp = isTauri() && !isTauriMobile();
   const isNativeApp = isTauri();
   const [switchingHub, setSwitchingHub] = useState(false);
   const [copyingSignInLink, setCopyingSignInLink] = useState(false);
@@ -685,20 +675,8 @@ export function PrecisionWorkbench({
   const [savedTerminalDark, saveTerminalDark] = useHubPref(TERMINAL_DARK_KEY);
   const terminalDark = savedTerminalDark !== "0";
   const effectiveTaskLists = cloudLists ?? MOCK_CLOUD_TASK_LISTS;
-  const effectiveMergedTasks = cloudTasks ?? MOCK_CLOUD_TASKS;
-  const taskListCounts = countTasksByList(
-    effectiveMergedTasks,
-    effectiveTaskLists,
-    false,
-  );
-  const cloudTeamTaskLists = effectiveTaskLists.filter(
-    (l) => l.kind === "team",
-  );
   const personalTaskList = findPersonalTaskList(effectiveTaskLists);
   const personalTaskListKey = personalTaskList?.key ?? "ODK";
-  const isCloudPersonalTaskList = Boolean(
-    personalTaskList && personalTaskList.id !== "local-odk",
-  );
 
   const {
     listKey: selectedTaskListKey,
@@ -715,16 +693,10 @@ export function PrecisionWorkbench({
   });
 
   const navFocusSeqRef = useRef(0);
-  const artifactCreateSeqRef = useRef(0);
   const lastFocusedTaskSeqRef = useRef(0);
   const lastFocusedDocSeqRef = useRef(0);
   const [focusNavRequest, setFocusNavRequest] = useState<{
     nav: "chat" | "bots" | "tasks" | "docs" | "files" | "settings";
-    seq: number;
-  } | null>(null);
-  const artifactsMode = useOdkUiStore((s) => s.outputsFilter);
-  const [artifactsCreateRequest, setArtifactsCreateRequest] = useState<{
-    kind: "memo" | "doc" | "table";
     seq: number;
   } | null>(null);
   const [editingDossierAgent, setEditingDossierAgent] =
@@ -766,12 +738,6 @@ export function PrecisionWorkbench({
           (a.terminalId === terminalId || a.sessionIds?.includes(terminalId))),
     )?.name ?? null;
 
-  const dispatchArtifactCreate = (kind: "memo" | "doc" | "table") => {
-    navFocusSeqRef.current += 1;
-    artifactCreateSeqRef.current += 1;
-    setFocusNavRequest({ nav: "docs", seq: navFocusSeqRef.current });
-    setArtifactsCreateRequest({ kind, seq: artifactCreateSeqRef.current });
-  };
 
   const cloudMigrationAuth = useMemo(() => {
     if (cloudWorkspace?.status !== "connected") return null;
@@ -988,9 +954,6 @@ export function PrecisionWorkbench({
               onReferenceDocInChat={onReferenceFileInChat}
               onSendCanvasInstruction={onSendCanvasInstruction}
               cloudWorkspace={cloudWorkspace}
-              createRequest={
-                (surface ?? "stage") === "nav" ? artifactsCreateRequest : null
-              }
               focusedDocId={
                 (surface ?? "stage") === "nav"
                   ? (focusedDocTarget?.docId ?? null)
@@ -1169,118 +1132,6 @@ export function PrecisionWorkbench({
         </div>
       </div>
     )),
-    renderTasksSidebar: () => (
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-0.5">
-          <div className="px-2.5 pb-1 font-sans text-xs font-medium text-foreground-muted">
-            {isZh ? "空间（Spaces）" : "Spaces"}
-          </div>
-          <NavRow
-            active={selectedTaskListKey === "ALL"}
-            onClick={() => handleSelectTaskListKey("ALL")}
-            className="text-[13px]"
-            trailing={
-              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                {taskListCounts.ALL ?? 0}
-              </span>
-            }
-          >
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              {orgLayer && orgLogo ? (
-                <WorkspaceSquareLogo
-                  kind="org"
-                  name={orgName || t("tasks.all")}
-                  logo={orgLogo}
-                  size="xs"
-                  className="size-4 rounded-[4px]"
-                />
-              ) : null}
-              <span className="truncate">{(orgLayer && orgName) || t("tasks.all")}</span>
-            </span>
-          </NavRow>
-          <NavRow
-            active={selectedTaskListKey === personalTaskListKey}
-            onClick={() => handleSelectTaskListKey(personalTaskListKey)}
-            className="text-[13px]"
-            trailing={
-              <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                {taskListCounts[personalTaskListKey] ?? 0}
-              </span>
-            }
-          >
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <span
-                className={cn(
-                  "shrink-0 font-mono text-[11px]",
-                  selectedTaskListKey === personalTaskListKey
-                    ? "text-brand"
-                    : "text-foreground-muted",
-                )}
-              >
-                {personalTaskListKey}
-              </span>
-              <span className="truncate">
-                {isCloudPersonalTaskList
-                  ? isZh
-                    ? "个人"
-                    : "Personal"
-                  : t("tasks.personalLocal")}
-              </span>
-            </span>
-          </NavRow>
-        </div>
-
-        {cloudTeamTaskLists.length > 0 ? (
-          <div className="flex flex-col gap-0.5">
-            <div className="px-2.5 pb-1 font-sans text-[11px] font-medium text-foreground-muted">
-              {isZh ? "云端空间" : "Cloud Spaces"}
-            </div>
-            {cloudTeamTaskLists.map((list) => {
-              const active = selectedTaskListKey === list.key;
-              const matchedSpace = unifiedSpaces.find(
-                (sp) => sp.cloudListId === list.id || sp.cloudListKey === list.key,
-              );
-              return (
-                <NavRow
-                  key={list.id}
-                  active={active}
-                  onClick={() => handleSelectTaskListKey(list.key)}
-                  className="text-[13px]"
-                  trailing={
-                    <span className="shrink-0 font-mono text-[11px] text-foreground-muted">
-                      {taskListCounts[list.key] ?? 0}
-                    </span>
-                  }
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    {matchedSpace?.logo ? (
-                      <WorkspaceSquareLogo
-                        kind="space"
-                        name={list.name}
-                        logo={matchedSpace.logo}
-                        color={matchedSpace.color}
-                        size="xs"
-                        className="size-4 rounded-[4px]"
-                      />
-                    ) : (
-                      <span
-                        className={cn(
-                          "shrink-0 font-mono text-[11px]",
-                          active ? "text-brand" : "text-foreground-muted",
-                        )}
-                      >
-                        {list.key}
-                      </span>
-                    )}
-                    <span className="truncate">{list.name}</span>
-                  </span>
-                </NavRow>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
-    ),
     renderSettings: () => (
       <PrecisionSettingsView
         isZh={isZh}
@@ -1709,14 +1560,12 @@ export function PrecisionWorkbench({
           activeThreadId={activeThreadId ?? null}
           onSelectThread={(record) => onSelectThread?.(record)}
           onNewChat={onNewChat}
-          onNewChatInCwd={onNewChatInCwd}
           onNewTask={onNewTask}
           onNewAgent={onNewAgent}
           onStartAgentThread={onStartAgentSession}
           agents={agents}
           threadLiveActivityById={threadLiveActivityById}
           threadForks={threadForks}
-          spaces={spaces}
           unifiedSpaces={unifiedSpaces}
           orgName={orgName}
           orgLayer={orgLayer}
@@ -1729,12 +1578,7 @@ export function PrecisionWorkbench({
           activeSpaceId={activeSpaceId}
           onSelectSpace={onSelectSpace ? handleSelectSpace : undefined}
           onCreateSpace={onCreateSpace}
-          onMoveAgentToSpace={onMoveAgentToSpace}
-          onSetAgentGroup={onSetAgentGroup}
-          onUpdateBotGroupOrder={onUpdateBotGroupOrder}
           cloudSignedIn={cloudSignedIn}
-          onPromoteSpaceToCloud={onPromoteSpaceToCloud}
-          cloudTeamMembers={cloudTeamMembers}
           onSelectAgent={onSelectAgent}
           onAdoptThread={onAdoptThread}
           onForkThreadToBot={onForkThreadToBot}
@@ -1770,12 +1614,7 @@ export function PrecisionWorkbench({
         onRenameThread={onRenameThread}
         onNewChat={onNewChat}
         onNewTerminal={onNewTerminal}
-        onNewChatInCwd={onNewChatInCwd}
         onNewTask={onNewTask}
-        onNewMemo={() => dispatchArtifactCreate("memo")}
-        onNewDoc={() => dispatchArtifactCreate("doc")}
-        onNewTable={() => dispatchArtifactCreate("table")}
-        artifactsMode={artifactsMode}
         onNewAgent={onNewAgent}
         onStartAgentThread={onStartAgentSession}
         agents={agents}
@@ -1800,15 +1639,12 @@ export function PrecisionWorkbench({
         getStageTabCounts={getStageTabCounts}
         onMoveAgentToSpace={onMoveAgentToSpace}
         onSetAgentGroup={onSetAgentGroup}
-        onUpdateBotGroupOrder={onUpdateBotGroupOrder}
         cloudSignedIn={cloudSignedIn}
         onPromoteSpaceToCloud={onPromoteSpaceToCloud}
         cloudTeamMembers={cloudTeamMembers}
         onSelectAgent={onSelectAgent}
         onMarkAllAgentsRead={onMarkAllAgentsRead}
         onAdoptThread={onAdoptThread}
-        onBranchThread={onBranchThread}
-        onUnnestThread={onUnnestThread}
         onHandoffThread={onHandoffThread}
         onArchiveAgent={onArchiveAgent}
         onForkThreadToBot={onForkThreadToBot}
@@ -1818,12 +1654,6 @@ export function PrecisionWorkbench({
         onRestoreAgent={onRestoreAgent}
         relay={resolvedRelay}
         onRelayClick={onRelayClick}
-        resolvedTheme={resolvedTheme}
-        onToggleTheme={() =>
-          setTheme(resolvedTheme === "dark" ? "paper" : "graphite")
-        }
-        accent={accent}
-        onSelectAccent={setAccent}
         chatAside={chatAside}
         sidebarNotice={sidebarNotice}
         onOpenCommandPalette={onOpenCommandPalette}

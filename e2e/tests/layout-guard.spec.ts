@@ -863,6 +863,9 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await setupApiMocks(page);
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    // The page is up: a script of its own still on the way would be cut off below
+    await expect(page.locator('[data-testid^="mobile-im-row-"]').first()).toBeVisible();
+    await page.waitForTimeout(800);
     // Nothing may load before the dialog shows
     let scripts = 0;
     await page.route("**/*.js", (route) => {
@@ -1338,6 +1341,73 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(box.x + box.width / 2).toBeCloseTo(600, 0);
     await search.click();
     await expect(page.locator('[data-testid="precision-command-palette"]')).toBeVisible();
+    await context.close();
+  });
+
+  for (const [device, viewport] of [
+    ["phone", { width: 390, height: 844 }],
+    ["foldable", { width: 840, height: 900 }],
+    ["desktop", { width: 1440, height: 900 }],
+  ] as const) {
+    test(`The account menu's pencil opens the space's logo on ${device}`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport, locale: "zh-CN", hasTouch: device !== "desktop" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      const trigger = page.locator('[data-testid="precision-org-space-trigger"]').first();
+      await trigger.click();
+      await page.locator('[data-testid="precision-space-option-sp-odk"]').click();
+      await expect(page.locator('[data-testid="precision-space-option-sp-odk"]')).toBeHidden();
+      await trigger.click();
+      await page.locator('[data-testid="precision-space-edit-sp-odk"]').click();
+      const dialog = page.locator('[data-testid="precision-edit-space-dialog"]');
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("空间 Logo · ODK");
+      await expect(page.locator('[data-testid="precision-space-option-sp-odk"]')).toBeHidden();
+      await page.waitForTimeout(300);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `space-logo-${device}.png`) });
+      }
+      const box = (await dialog.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      await dialog.getByRole("button", { name: "完成" }).click();
+      await expect(dialog).toBeHidden();
+      await context.close();
+    });
+  }
+
+  test("A side chat moves to the main list from the chat's ⋯ menu on desktop", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    const removed: string[] = [];
+    await page.route("**/api/side-chats/*", (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      removed.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 204, body: "" });
+    });
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const more = page.locator('[data-testid="precision-header-more-menu"]');
+    const move = page.locator('[data-testid="precision-chat-menu-unnest"]');
+    // A conversation of its own has nothing to move out of
+    await page.locator('[data-testid="desktop-im-row-term-3"] button').first().click();
+    await more.click();
+    await expect(page.locator('[data-testid="precision-chat-menu-toggle-pin"]')).toBeVisible();
+    await expect(move).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await page.locator('[data-testid="desktop-im-row-term-14"] button').first().click();
+    await more.click();
+    await expect(move).toBeVisible();
+    if (process.env.LAYOUT_SHOTS) {
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "side-chat-menu.png") });
+    }
+    await move.click();
+    await expect.poll(() => removed).toEqual(["/api/side-chats/term-14"]);
     await context.close();
   });
 

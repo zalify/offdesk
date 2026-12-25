@@ -69,6 +69,8 @@ export interface PrecisionLiveChatHeaderProps {
   reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   /** 支线对话: branch this conversation into a side chat nested under it. */
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
+  /** Only for a side chat: put it back in the main list. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   /** Number of live agent browser tabs currently open (adds it to ⋯). */
   browserCount?: number;
   /** Opens the floating live Agent Browser window. */
@@ -116,6 +118,7 @@ export function PrecisionLiveChatHeader({
   onReloadThread,
   reloadAvailabilityFor,
   onBranchThread,
+  onUnnestThread,
   browserCount = 0,
   onOpenBrowser,
   onToggleBotSettings,
@@ -324,6 +327,7 @@ export function PrecisionLiveChatHeader({
                         ? () => onStartAgentThread(activeAgent)
                         : undefined
                     }
+                    onUnnestThread={onUnnestThread}
                   />
                   {canAdopt ? (
                     <MenuItem
