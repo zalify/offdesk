@@ -347,4 +347,49 @@ describe("PrecisionMobileInbox", () => {
     expect(html).toContain('data-testid="foldable-detail-pane"');
     expect(html).toContain("foldable-live-chat");
   });
+
+  it("supports QQ collapsible drawers, grouping toggle, custom folders, and collapsed alert pills on mobile", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionMobileInbox, {
+          threads: [approvalThread, plainThread, pinnedThread],
+          agents: [
+            { ...pinnedAgent, group: "核心中台" },
+            { ...approvalAgent, group: "核心中台" },
+          ],
+          botGroups: [group],
+          pinnedThreadIds: ["t-pin"],
+          threadLiveActivityById: liveActivity,
+          defaultViewMode: "grouped",
+          defaultCustomFolders: {
+            folders: [{ id: "vip", name: "重点客户" }],
+            assignments: { "t-plain": "vip" },
+          },
+          defaultCollapsedMap: {
+            "botgroup:核心中台": true,
+          },
+          nowMs: NOW_MS,
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="mobile-im-grouping-toggle"');
+    expect(html).toContain('data-testid="mobile-im-new-folder"');
+    expect(html).toContain('data-testid="mobile-im-section-toggle-__pinned__"');
+    expect(html).toContain('data-testid="mobile-im-section-toggle-custom:vip"');
+    expect(html).toContain(
+      'data-testid="mobile-im-section-toggle-botgroup:核心中台"',
+    );
+    expect(html).toContain("重点客户");
+    expect(html).not.toContain('data-testid="mobile-im-row-t-approval"');
+    expect(html).toContain(
+      'data-testid="mobile-im-section-unread-botgroup:核心中台"',
+    );
+    expect(html).toContain(
+      'data-testid="mobile-im-section-approval-botgroup:核心中台"',
+    );
+    expect(html).toContain('data-testid="mobile-im-row-t-plain"');
+    expect(html).toContain('data-testid="mobile-im-folder-menu-t-plain"');
+  });
 });

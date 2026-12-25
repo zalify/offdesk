@@ -3402,6 +3402,8 @@ export function PrecisionMobileShell({
                       threads={regularThreads}
                       agents={scopedAgents}
                       botGroups={scopedBotGroups}
+                      unifiedSpaces={unifiedSpaces}
+                      activeSpaceId={activeOfficeSpaceId}
                       pinnedThreadIds={pinnedThreadIds}
                       threadLiveActivityById={threadLiveActivityById}
                       activeThreadId={activeThread?.id ?? null}
@@ -4575,6 +4577,8 @@ export function PrecisionMobileShell({
             threads={regularThreads}
             agents={scopedAgents}
             botGroups={scopedBotGroups}
+            unifiedSpaces={unifiedSpaces}
+            activeSpaceId={activeOfficeSpaceId}
             pinnedThreadIds={pinnedThreadIds}
             threadLiveActivityById={threadLiveActivityById}
             activeThreadId={activeThread?.id ?? null}

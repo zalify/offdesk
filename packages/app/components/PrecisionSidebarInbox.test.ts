@@ -5,6 +5,8 @@ import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { I18nProvider } from "@/lib/i18n";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import type { UnifiedSpace } from "@/lib/unifiedSpaces";
+import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionSidebarInbox } from "./PrecisionSidebarInbox.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
@@ -362,5 +364,127 @@ describe("PrecisionSidebarInbox", () => {
     );
     expect(inboxSidebarHtml.toLowerCase()).not.toContain("hibernated");
     expect(inboxSidebarHtml.toLowerCase()).not.toContain("waking");
+  });
+
+  it("renders QQ collapsible drawers, grouping/new-folder controls, custom folders, collapsed alert badges, and search auto-expand", () => {
+    const spaces: UnifiedSpace[] = [
+      {
+        id: "sp-alpha",
+        name: "增长空间",
+        kind: "local",
+        color: "#2563eb",
+        localSpaceId: "sp-alpha",
+        cloudListId: null,
+        cloudListKey: null,
+        orgId: null,
+        orgName: null,
+        orgSlug: null,
+        openTaskCount: 1,
+      },
+    ];
+    const spaceThread = makeThread({
+      id: "term-beta",
+      ref: "ODK-2",
+      title: "Beta 审批发布",
+      spaceId: "sp-alpha",
+      updatedAt: NOW - 60_000,
+    });
+    const spaceAgent = makeAgent({
+      id: "bot-beta",
+      terminalId: "term-beta",
+      name: "Beta 审批官",
+      spaceId: "sp-alpha",
+      status: "waiting",
+      waitingCount: 1,
+      unread: true,
+      dueAt: "2020-01-01",
+      dueLabel: "交期",
+    });
+
+    const groupedCollapsedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionSidebarInbox, {
+          ...baseProps,
+          threads: [threadA, spaceThread, threadC],
+          agents: [agentAlpha, spaceAgent, agentGamma],
+          unifiedSpaces: spaces,
+          activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
+          defaultViewMode: "grouped",
+          defaultCustomFolders: {
+            folders: [{ id: "vip", name: "重点客户" }],
+            assignments: { "term-gamma": "vip" },
+          },
+          defaultCollapsedMap: {
+            "space:sp-alpha": true,
+            __pinned__: true,
+          },
+        }),
+      }),
+    );
+
+    // Grouping toggle + new folder button + drawer toggles
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-grouping-toggle"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-new-folder"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-section-toggle-__pinned__"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-section-toggle-custom:vip"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-section-toggle-space:sp-alpha"',
+    );
+    expect(groupedCollapsedHtml).toContain("重点客户");
+    expect(groupedCollapsedHtml).toContain("增长空间");
+
+    // Collapsed space drawer hides its rows but surfaces unread, approval, and overdue badges
+    expect(groupedCollapsedHtml).not.toContain(
+      'data-testid="desktop-im-row-term-beta"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-section-unread-space:sp-alpha"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-section-approval-space:sp-alpha"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-section-due-space:sp-alpha"',
+    );
+
+    // Custom folder exposes rename & delete controls
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-folder-rename-vip"',
+    );
+    expect(groupedCollapsedHtml).toContain(
+      'data-testid="desktop-im-folder-delete-vip"',
+    );
+
+    // Search auto-expands collapsed sections so matching rows are immediately visible
+    const searchExpandedHtml = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionSidebarInbox, {
+          ...baseProps,
+          threads: [threadA, spaceThread, threadC],
+          agents: [agentAlpha, spaceAgent, agentGamma],
+          unifiedSpaces: spaces,
+          activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
+          defaultViewMode: "grouped",
+          defaultCollapsedMap: { "space:sp-alpha": true },
+          defaultQuery: "Beta",
+        }),
+      }),
+    );
+    expect(searchExpandedHtml).toContain(
+      'data-testid="desktop-im-row-term-beta"',
+    );
+    expect(searchExpandedHtml).toContain(
+      'data-testid="desktop-im-folder-menu-term-beta"',
+    );
   });
 });

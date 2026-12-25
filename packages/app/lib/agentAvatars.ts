@@ -219,7 +219,51 @@ export const AGENT_AVATARS: readonly AgentAvatarDef[] = [
 
 const BY_ID = new Map(AGENT_AVATARS.map((avatar) => [avatar.id, avatar]));
 const BG_CACHE = new Map<string, string>();
+const ANIMATED_PARTS_CACHE = new Map<string, AnimatedAgentAvatarParts>();
 const VALID_HEX_RE = /^#[0-9A-Fa-f]{6}$/;
+
+const DESK_RECT_RE =
+  /<rect\s+x="12"\s+y="52"\s+width="40"\s+height="6"\s+rx="3"\s+fill="#111113"\s*\/>/;
+const EYE_SCLERA_RE =
+  /<circle(\s+cx="[^"]+"\s+cy="3[5-7](?:\.\d+)?"\s+r="[4-6](?:\.\d+)?"\s+fill="#FFFFFF")\s*\/>/g;
+const EYE_PUPIL_RE =
+  /<circle(\s+cx="[^"]+"\s+cy="3[3-9](?:\.\d+)?"\s+r="[2-3](?:\.\d+)?"\s+fill="#111113")\s*\/>/g;
+
+export interface AnimatedAgentAvatarParts {
+  /** Head, prop, and facial features with eye sclera/pupils tagged for CSS animation. */
+  headAndProp: string;
+  /** Bottom desk bar kept stationary so the figure animates behind its desk. */
+  desk: string;
+  /** Referentially stable React innerHTML object for `headAndProp` (prevents React 19 DOM resets). */
+  headHtml: { readonly __html: string };
+  /** Referentially stable React innerHTML object for `desk`. */
+  deskHtml: { readonly __html: string };
+}
+
+/**
+ * Split a built-in Agent avatar SVG `body` into an animated head/prop layer
+ * (with circular eye sclera and pupils tagged) and a stationary bottom desk bar.
+ */
+export function buildAnimatedAgentAvatarParts(body: string): AnimatedAgentAvatarParts {
+  const cached = ANIMATED_PARTS_CACHE.get(body);
+  if (cached) return cached;
+
+  const deskMatch = body.match(DESK_RECT_RE);
+  const desk = deskMatch ? deskMatch[0] : "";
+  const withoutDesk = desk ? body.replace(DESK_RECT_RE, "") : body;
+  const headAndProp = withoutDesk
+    .replace(EYE_SCLERA_RE, '<circle class="odk-avatar-eye"$1/>')
+    .replace(EYE_PUPIL_RE, '<circle class="odk-avatar-pupil"$1/>');
+
+  const parts: AnimatedAgentAvatarParts = {
+    headAndProp,
+    desk,
+    headHtml: { __html: headAndProp },
+    deskHtml: { __html: desk },
+  };
+  ANIMATED_PARTS_CACHE.set(body, parts);
+  return parts;
+}
 
 export function agentAvatarById(id: string | null | undefined): AgentAvatarDef | null {
   return id ? (BY_ID.get(id) ?? null) : null;

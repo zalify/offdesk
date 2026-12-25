@@ -1,5 +1,38 @@
+import { buildAnimatedAgentAvatarParts } from "@/lib/agentAvatars";
 import { resolveAgentAvatar, useAgentAvatarChoices } from "@/lib/agentAvatarChoice";
 import { cn } from "@/lib/cn";
+
+export type AgentPortraitMood = "idle" | "thinking" | "approval" | "static";
+
+export interface AgentPortraitAgent {
+  id?: string | null;
+  name: string;
+  role?: string | null;
+  status?: string | null;
+  sleepState?: string | null;
+  waitingCount?: number | null;
+}
+
+/**
+ * Derive the portrait animation mood for an Agent.
+ * - Explicit `mood` override always wins.
+ * - Preview mode (avatar pickers) stays `"static"`.
+ * - Approval/waiting takes precedence over thinking/working.
+ */
+export function resolveAgentPortraitMood(
+  agent: Pick<AgentPortraitAgent, "status" | "sleepState" | "waitingCount">,
+  options?: { isPreview?: boolean; mood?: AgentPortraitMood },
+): AgentPortraitMood {
+  if (options?.mood) return options.mood;
+  if (options?.isPreview) return "static";
+  if (agent.status === "waiting" || (agent.waitingCount ?? 0) > 0) {
+    return "approval";
+  }
+  if (agent.status === "working" || agent.sleepState === "waking") {
+    return "thinking";
+  }
+  return "idle";
+}
 
 /**
  * An Agent's portrait: the one picked for it, else one chosen from its name and role,
@@ -8,12 +41,15 @@ import { cn } from "@/lib/cn";
  */
 export function AgentPortrait({
   agent,
+  mood,
   preview,
   previewBg,
   previewImageUrl,
   className,
 }: {
-  agent: { id?: string | null; name: string; role?: string | null };
+  agent: AgentPortraitAgent;
+  /** Optional explicit animation mood override; otherwise derived from Agent status. */
+  mood?: AgentPortraitMood;
   /** A portrait choice not saved yet: an avatar id, or `null` for the automatic one. */
   preview?: string | null;
   /** A background color choice not saved yet: a `#RRGGBB` hex, or `null` for automatic. */
@@ -28,15 +64,96 @@ export function AgentPortrait({
     ...(previewBg !== undefined ? { bg: previewBg } : {}),
     ...(previewImageUrl !== undefined ? { imageUrl: previewImageUrl } : {}),
   });
+  const isPreview =
+    preview !== undefined || previewBg !== undefined || previewImageUrl !== undefined;
+  const effectiveMood = resolveAgentPortraitMood(agent, { isPreview, mood });
+
+  if (effectiveMood === "idle" || effectiveMood === "static") {
+    return (
+      <img
+        src={resolved.src}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        data-avatar={resolved.id}
+        data-avatar-bg={resolved.bg}
+        data-mood={effectiveMood}
+        className={cn("block size-full select-none object-cover", className)}
+      />
+    );
+  }
+
+  const isThinking = effectiveMood === "thinking";
+
+  if (resolved.isCustomImage) {
+    return (
+      <span
+        data-avatar={resolved.id}
+        data-avatar-bg={resolved.bg}
+        data-mood={effectiveMood}
+        className={cn("relative block size-full overflow-hidden select-none", className)}
+      >
+        <img
+          src={resolved.src}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          className={cn(
+            "block size-full select-none object-cover",
+            isThinking ? "odk-avatar-img-thinking" : "odk-avatar-img-approval",
+          )}
+        />
+        <svg
+          viewBox="0 0 64 64"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 block size-full"
+        >
+          <circle
+            cx="32"
+            cy="32"
+            r="29.5"
+            pathLength={100}
+            fill="none"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            className={
+              isThinking ? "odk-avatar-ring-thinking" : "odk-avatar-ring-approval"
+            }
+          />
+        </svg>
+      </span>
+    );
+  }
+
+  const parts = buildAnimatedAgentAvatarParts(resolved.avatar.body);
   return (
-    <img
-      src={resolved.src}
-      alt=""
+    <svg
+      viewBox="0 0 64 64"
       aria-hidden="true"
-      draggable={false}
       data-avatar={resolved.id}
       data-avatar-bg={resolved.bg}
-      className={cn("block size-full select-none object-cover", className)}
-    />
+      data-mood={effectiveMood}
+      className={cn(
+        "odk-avatar-svg block size-full select-none",
+        isThinking ? "odk-avatar-thinking" : "odk-avatar-approval",
+        className,
+      )}
+    >
+      <rect width="64" height="64" fill={resolved.bg} />
+      <g className="odk-avatar-head" dangerouslySetInnerHTML={parts.headHtml} />
+      {parts.desk ? (
+        <g className="odk-avatar-desk" dangerouslySetInnerHTML={parts.deskHtml} />
+      ) : null}
+      <circle
+        cx="32"
+        cy="32"
+        r="29.5"
+        pathLength={100}
+        fill="none"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        className={isThinking ? "odk-avatar-ring-thinking" : "odk-avatar-ring-approval"}
+      />
+    </svg>
   );
 }
