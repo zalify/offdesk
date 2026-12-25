@@ -242,8 +242,6 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             updated_at INTEGER NOT NULL,
             archived_at INTEGER
         );
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_terminal
-            ON terminal_bots(terminal_id) WHERE archived_at IS NULL;
         CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_handle
             ON terminal_bots(user_id, handle) WHERE archived_at IS NULL;
         CREATE INDEX IF NOT EXISTS idx_terminal_bots_user_space
@@ -298,6 +296,25 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_terminal_bot_sessions_bot
             ON terminal_bot_sessions(bot_id, created_at DESC);
         ",
+    )?;
+    // Decouple Bot entity from terminal_id lifecycle: allow multiple active 0-session Bots
+    // with terminal_id = '' while keeping non-empty terminal_id unique among active Bots.
+    let existing_terminal_idx_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_terminal_bots_terminal'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(sql) = existing_terminal_idx_sql {
+        if !sql.contains("terminal_id != ''") {
+            conn.execute("DROP INDEX IF EXISTS idx_terminal_bots_terminal", [])?;
+        }
+    }
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_terminal_bots_terminal
+            ON terminal_bots(terminal_id) WHERE archived_at IS NULL AND terminal_id != ''",
+        [],
     )?;
     // Additive: a hub from before this column keeps working on the same database (its
     // inserts fall back to the default 0).
@@ -737,9 +754,38 @@ pub fn adopt_terminal(
 }
 
 fn terminal_has_active_bot(conn: &Connection, terminal_id: &str) -> rusqlite::Result<bool> {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Ok(false);
+    }
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM terminal_bots WHERE terminal_id = ?1 AND archived_at IS NULL",
-        params![terminal_id],
+        params![tid],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+fn terminal_owned_by_other_active_bot(
+    conn: &Connection,
+    terminal_id: &str,
+    except_bot_id: &str,
+) -> rusqlite::Result<bool> {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Ok(false);
+    }
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM terminal_bots
+         WHERE archived_at IS NULL AND id != ?2
+           AND (
+             terminal_id = ?1
+             OR EXISTS (
+               SELECT 1 FROM terminal_bot_sessions s
+               WHERE s.bot_id = terminal_bots.id AND s.terminal_id = ?1
+             )
+           )",
+        params![tid, except_bot_id],
         |r| r.get(0),
     )?;
     Ok(n > 0)
@@ -761,6 +807,10 @@ pub fn find_active_bot_by_terminal(
     conn: &Connection,
     terminal_id: &str,
 ) -> rusqlite::Result<Option<TerminalBotRow>> {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Ok(None);
+    }
     conn.query_row(
         &format!(
             "SELECT {BOT_COLUMNS} FROM terminal_bots
@@ -774,7 +824,7 @@ pub fn find_active_bot_by_terminal(
                )
              LIMIT 1"
         ),
-        params![terminal_id],
+        params![tid],
         bot_row,
     )
     .optional()
@@ -1116,6 +1166,10 @@ pub fn find_bot_for_terminal(
     user_id: &str,
     terminal_id: &str,
 ) -> rusqlite::Result<Option<TerminalBotRow>> {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Ok(None);
+    }
     conn.query_row(
         &format!(
             "SELECT {BOT_COLUMNS} FROM terminal_bots
@@ -1129,7 +1183,7 @@ pub fn find_bot_for_terminal(
                )
              LIMIT 1"
         ),
-        params![user_id, terminal_id],
+        params![user_id, tid],
         bot_row,
     )
     .optional()
@@ -1177,19 +1231,25 @@ pub fn terminal_belongs_to_bot(
     bot: &TerminalBotRow,
     terminal_id: &str,
 ) -> rusqlite::Result<bool> {
-    if bot.terminal_id == terminal_id {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Ok(false);
+    }
+    if !bot.terminal_id.is_empty() && bot.terminal_id == tid {
         return Ok(true);
     }
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM terminal_bot_sessions WHERE bot_id = ?1 AND terminal_id = ?2)",
-        params![bot.id, terminal_id],
+        params![bot.id, tid],
         |r| r.get(0),
     )?;
     Ok(exists)
 }
 
 /// Attach a terminal session to a non-archived Bot so a single AI Member can own
-/// multiple parallel or historical conversations (1:N).
+/// multiple parallel or historical conversations (0..N equal clone sessions).
+/// If the Bot currently has `terminal_id == ""`, promotes the attached session to
+/// `terminal_bots.terminal_id` seamlessly.
 pub fn attach_session(
     conn: &Connection,
     user_id: &str,
@@ -1216,6 +1276,31 @@ pub fn attach_session(
            task_ref = COALESCE(excluded.task_ref, terminal_bot_sessions.task_ref)",
         params![bot.id, tid, clean_task_ref, now],
     )?;
+    if bot.terminal_id.trim().is_empty() {
+        let hibernated_at: Option<i64> = conn
+            .query_row(
+                "SELECT hibernated_at FROM terminal_sessions WHERE id = ?1",
+                params![tid],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let sleep_state = if hibernated_at.is_some() { "hibernated" } else { "active" };
+        conn.execute(
+            "UPDATE terminal_bots
+             SET terminal_id = ?1, sleep_state = ?2, hibernated_at = ?3, updated_at = ?4
+             WHERE id = ?5 AND archived_at IS NULL AND terminal_id = ''",
+            params![tid, sleep_state, hibernated_at, now, bot.id],
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(f, _)
+                if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                BotError::Conflict("terminal is already attached to another bot".into())
+            }
+            other => BotError::Db(other),
+        })?;
+    }
     let (scope_key, scope_label): (Option<String>, Option<String>) = conn
         .query_row(
             "SELECT s.scope_key, ms.label
@@ -1240,13 +1325,79 @@ pub fn attach_session(
     })
 }
 
-/// Detach a secondary session row from `terminal_bot_sessions` when that session
-/// is explicitly deleted/destroyed so hibernated or deleted sessions never reappear.
-pub fn detach_session(conn: &Connection, terminal_id: &str) -> rusqlite::Result<usize> {
+/// Detach a session from `terminal_bot_sessions` AND decouple `terminal_bots.terminal_id`
+/// if it was a Bot's primary session: promotes the most recent remaining non-destroyed
+/// session in `terminal_bot_sessions` (ordered by `created_at DESC`) or sets `terminal_id = ''`
+/// when 0 sessions remain. NEVER sets `archived_at`.
+/// Returns the affected `bot_id` (if any) so callers can invalidate cache & broadcast updates.
+pub fn detach_session(conn: &Connection, terminal_id: &str) -> rusqlite::Result<Option<String>> {
+    let tid = terminal_id.trim();
+    if tid.is_empty() {
+        return Ok(None);
+    }
+    let session_bot_id: Option<String> = conn
+        .query_row(
+            "SELECT bot_id FROM terminal_bot_sessions WHERE terminal_id = ?1",
+            params![tid],
+            |r| r.get(0),
+        )
+        .optional()?;
     conn.execute(
         "DELETE FROM terminal_bot_sessions WHERE terminal_id = ?1",
-        params![terminal_id],
-    )
+        params![tid],
+    )?;
+
+    let primary_bot_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM terminal_bots WHERE terminal_id = ?1 AND archived_at IS NULL LIMIT 1",
+            params![tid],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    if let Some(bot_id) = primary_bot_id {
+        let next_session: Option<(String, Option<i64>)> = conn
+            .query_row(
+                "SELECT s.terminal_id, ts.hibernated_at
+                 FROM terminal_bot_sessions s
+                 LEFT JOIN terminal_sessions ts ON ts.id = s.terminal_id
+                 WHERE s.bot_id = ?1
+                   AND s.terminal_id != ''
+                   AND (ts.id IS NULL OR ts.destroyed_at IS NULL)
+                 ORDER BY s.created_at DESC, s.rowid DESC
+                 LIMIT 1",
+                params![bot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let now = now_ms();
+        match next_session {
+            Some((next_tid, next_hibernated_at)) => {
+                let next_sleep = if next_hibernated_at.is_some() {
+                    "hibernated"
+                } else {
+                    "active"
+                };
+                conn.execute(
+                    "UPDATE terminal_bots
+                     SET terminal_id = ?1, sleep_state = ?2, hibernated_at = ?3, updated_at = ?4
+                     WHERE id = ?5",
+                    params![next_tid, next_sleep, next_hibernated_at, now, bot_id],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "UPDATE terminal_bots
+                     SET terminal_id = '', sleep_state = 'active', hibernated_at = NULL, updated_at = ?1
+                     WHERE id = ?2",
+                    params![now, bot_id],
+                )?;
+            }
+        }
+        return Ok(Some(bot_id));
+    }
+
+    Ok(session_bot_id)
 }
 
 pub(crate) fn list_sessions_by_bot(
@@ -1642,6 +1793,364 @@ pub fn archive_bot(conn: &Connection, user_id: &str, id: &str) -> Result<Termina
     get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
 }
 
+/// Count `(embed_session_count, active_routine_count)` bound to a Bot.
+pub fn bot_binding_counts(conn: &Connection, bot_id: &str) -> rusqlite::Result<(i64, i64)> {
+    let embed_session_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM embed_sessions WHERE bot_id = ?1",
+        params![bot_id],
+        |r| r.get(0),
+    )?;
+    let active_routine_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM bot_routines WHERE bot_id = ?1 AND enabled = 1",
+        params![bot_id],
+        |r| r.get(0),
+    )?;
+    Ok((embed_session_count, active_routine_count))
+}
+
+/// List archived Bots (recycle bin) owned by `user_id`, ordered by `archived_at DESC`.
+pub fn list_archived_bots(
+    conn: &Connection,
+    user_id: &str,
+    scope: SpaceScope<'_>,
+) -> Result<Vec<TerminalBotRow>, BotError> {
+    scope.verify(conn, user_id)?;
+    let (space_id, unscoped) = scope.sql_params();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {BOT_COLUMNS} FROM terminal_bots
+         WHERE user_id = ?1 AND archived_at IS NOT NULL AND (?2 IS NULL OR space_id = ?2) AND (?3 = 0 OR space_id IS NULL)
+         ORDER BY archived_at DESC, rowid DESC"
+    ))?;
+    let rows = stmt.query_map(params![user_id, space_id, unscoped], bot_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Restore an archived Bot from the recycle bin.
+/// - Idempotent when already active.
+/// - Returns `409 Conflict` if another active Bot of the user owns the same handle.
+/// - Resets `terminal_id = ""` if its previous `terminal_id` is now owned by another active Bot.
+/// - Clears `is_manager` if another active manager already exists in its Space.
+pub fn restore_bot(conn: &Connection, user_id: &str, id: &str) -> Result<TerminalBotRow, BotError> {
+    let bot = get_bot(conn, user_id, id)?
+        .ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    if bot.archived_at.is_none() {
+        return Ok(bot);
+    }
+    if handle_taken(conn, user_id, &bot.handle, Some(&bot.id))? {
+        return Err(BotError::Conflict(format!(
+            "Handle @{} 已被其他活跃智能体占用",
+            bot.handle
+        )));
+    }
+    let (restored_terminal_id, restored_sleep_state, restored_hibernated_at) =
+        if !bot.terminal_id.trim().is_empty()
+            && terminal_owned_by_other_active_bot(conn, &bot.terminal_id, &bot.id)?
+        {
+            (String::new(), "active", None)
+        } else {
+            (
+                bot.terminal_id.clone(),
+                bot.sleep_state.as_str(),
+                bot.hibernated_at,
+            )
+        };
+    let restored_is_manager = if bot.is_manager
+        && space_has_manager(conn, user_id, bot.space_id.as_deref(), &bot.id)?
+    {
+        false
+    } else {
+        bot.is_manager
+    };
+    let now = now_ms();
+    conn.execute(
+        "UPDATE terminal_bots
+         SET archived_at = NULL,
+             terminal_id = ?1,
+             is_manager = ?2,
+             sleep_state = ?3,
+             hibernated_at = ?4,
+             updated_at = ?5
+         WHERE id = ?6 AND user_id = ?7",
+        params![
+            restored_terminal_id,
+            restored_is_manager,
+            restored_sleep_state,
+            restored_hibernated_at,
+            now,
+            bot.id,
+            user_id,
+        ],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            BotError::Conflict(format!(
+                "Handle @{} 已被其他活跃智能体占用",
+                bot.handle
+            ))
+        }
+        other => BotError::Db(other),
+    })?;
+    get_bot(conn, user_id, id)?.ok_or_else(|| BotError::NotFound("bot not found".into()))
+}
+
+pub struct ForkFromSessionRequest<'a> {
+    pub terminal_id: &'a str,
+    pub name: &'a str,
+    pub handle: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub group: Option<&'a str>,
+    pub space_id: Option<&'a str>,
+    pub inherit_soul: bool,
+    pub inherit_rules: bool,
+    /// Live machine_id from in-memory MachineManager if the terminal is live.
+    pub live_machine_id: Option<&'a str>,
+}
+
+pub struct ForkBotOutcome {
+    pub bot: TerminalBotRow,
+    pub source_bot: Option<TerminalBotRow>,
+    pub copied_soul: bool,
+    pub copied_rules: usize,
+}
+
+/// Atomically fork an existing terminal session (either a Bot's primary session, a Bot's
+/// sub-session, or a standalone unattached terminal) into a new independent Bot.
+/// - When the session belonged to a source Bot, detaches it from the source Bot (promoting
+///   the next remaining session or setting `terminal_id = ""`, keeping source Bot 100% alive).
+/// - Optionally copies active SOUL and active rules from the source Bot.
+/// - NEVER copies `bot_memories`, `bot_lessons`, `bot_work_items`, `bot_routines`, or `embed_sessions`.
+pub fn fork_bot_from_session(
+    conn: &Connection,
+    user_id: &str,
+    req: &ForkFromSessionRequest<'_>,
+) -> Result<ForkBotOutcome, BotError> {
+    let terminal_id = req.terminal_id.trim();
+    if terminal_id.is_empty() {
+        return Err(BotError::Invalid("terminal_id is required".into()));
+    }
+    let name = clean_name(req.name)?;
+    let role = clean_role(req.role.unwrap_or(""))?;
+    let group_name = match req.group {
+        Some(raw) => clean_group(raw)?,
+        None => None,
+    };
+
+    let tx = conn.unchecked_transaction()?;
+
+    // Ensure the terminal doesn't belong to another user's active Bot.
+    if let Some(other) = find_active_bot_by_terminal(&tx, terminal_id)? {
+        if other.user_id != user_id {
+            return Err(BotError::NotFound("terminal not found".into()));
+        }
+    }
+
+    let source_bot = find_bot_for_terminal(&tx, user_id, terminal_id)?;
+    let term_session = super::terminal_sessions::find_by_id(&tx, terminal_id)?;
+    if term_session.as_ref().is_some_and(|ts| ts.destroyed_at.is_some()) {
+        return Err(BotError::Invalid("terminal is destroyed".into()));
+    }
+
+    let machine_id = if let Some(ref src) = source_bot {
+        term_session
+            .as_ref()
+            .map(|ts| ts.machine_id.clone())
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| req.live_machine_id.map(str::to_string).filter(|m| !m.trim().is_empty()))
+            .unwrap_or_else(|| src.machine_id.clone())
+    } else {
+        // Standalone session: must belong to the user (via terminal_sessions/machines or live terminal).
+        let owned_machine = terminal_for_user(&tx, user_id, terminal_id)?.map(|(m, _, _)| m);
+        match owned_machine.or_else(|| req.live_machine_id.map(str::to_string).filter(|m| !m.trim().is_empty())) {
+            Some(mid) => mid,
+            None => return Err(BotError::NotFound("terminal not found".into())),
+        }
+    };
+
+    let space_id = match req.space_id {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                require_space(&tx, user_id, trimmed)?;
+                Some(trimmed.to_string())
+            }
+        }
+        None => match &source_bot {
+            Some(src) => src.space_id.clone(),
+            None => resolve_bot_space(&tx, user_id, terminal_id, None)?,
+        },
+    };
+
+    let handle = match req.handle.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => {
+            let h = normalize_explicit_handle(h)?;
+            if handle_taken(&tx, user_id, &h, None)? {
+                return Err(BotError::Conflict(format!("handle @{h} is already in use")));
+            }
+            h
+        }
+        None => free_derived_handle(&tx, user_id, &name)?,
+    };
+
+    let engine = agent_runs::latest_for_terminal(&tx, terminal_id)?
+        .map(|r| r.agent.as_str().to_string())
+        .or_else(|| source_bot.as_ref().and_then(|s| s.engine.clone()));
+
+    let source_was_primary = source_bot
+        .as_ref()
+        .is_some_and(|s| s.terminal_id == terminal_id);
+
+    let agent_session_ref = term_session
+        .as_ref()
+        .and_then(|ts| ts.agent_session_ref.clone())
+        .or_else(|| {
+            if source_was_primary {
+                source_bot.as_ref().and_then(|s| s.agent_session_ref.clone())
+            } else {
+                None
+            }
+        });
+
+    let (sleep_state, hibernated_at, resume_json) = if let Some(ref ts) = term_session {
+        if ts.hibernated_at.is_some() {
+            (
+                "hibernated",
+                ts.hibernated_at,
+                ts.resume_json.clone().or_else(|| {
+                    if source_was_primary {
+                        source_bot.as_ref().and_then(|s| s.resume_json.clone())
+                    } else {
+                        None
+                    }
+                }),
+            )
+        } else if source_was_primary {
+            let src = source_bot.as_ref().unwrap();
+            (src.sleep_state.as_str(), src.hibernated_at, src.resume_json.clone())
+        } else {
+            ("active", None, None)
+        }
+    } else if source_was_primary {
+        let src = source_bot.as_ref().unwrap();
+        (src.sleep_state.as_str(), src.hibernated_at, src.resume_json.clone())
+    } else {
+        ("active", None, None)
+    };
+
+    // Detach session from source Bot first (frees unique terminal_id constraint, promotes
+    // next remaining session or sets terminal_id = '', keeping source Bot 100% alive).
+    let updated_source_bot = if let Some(ref src) = source_bot {
+        detach_session(&tx, terminal_id)?;
+        get_bot(&tx, user_id, &src.id)?
+    } else {
+        None
+    };
+
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let now = now_ms();
+    let dossier_notices = !agent_runs::latest_is_hooked_claude_bot(&tx, terminal_id)?;
+
+    tx.execute(
+        "INSERT INTO terminal_bots
+            (id, user_id, space_id, terminal_id, machine_id, name, handle, role, engine,
+             agent_session_ref, created_at, updated_at, is_manager, dossier_notices,
+             sleep_state, hibernated_at, resume_json, group_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 0, ?12, ?13, ?14, ?15, ?16)",
+        params![
+            new_id,
+            user_id,
+            space_id,
+            terminal_id,
+            machine_id,
+            name,
+            handle,
+            role,
+            engine,
+            agent_session_ref,
+            now,
+            dossier_notices,
+            sleep_state,
+            hibernated_at,
+            resume_json,
+            group_name,
+        ],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(f, _)
+            if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            BotError::Conflict("terminal or handle is already in use".into())
+        }
+        other => BotError::Db(other),
+    })?;
+
+    tx.execute(
+        "INSERT INTO terminal_bot_sessions (bot_id, terminal_id, task_ref, created_at)
+         VALUES (?1, ?2, NULL, ?3)
+         ON CONFLICT(terminal_id) DO UPDATE SET bot_id = excluded.bot_id",
+        params![new_id, terminal_id, now],
+    )?;
+
+    let mut copied_soul = false;
+    let mut copied_rules: usize = 0;
+
+    if let Some(ref src) = source_bot {
+        if req.inherit_soul {
+            let soul_text: Option<String> = tx
+                .query_row(
+                    "SELECT text FROM bot_souls WHERE bot_id = ?1",
+                    params![src.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(text) = soul_text.filter(|t| !t.trim().is_empty()) {
+                tx.execute(
+                    "INSERT INTO bot_souls (bot_id, text, version, updated_at)
+                     VALUES (?1, ?2, 1, ?3)",
+                    params![new_id, text, now],
+                )?;
+                copied_soul = true;
+            }
+        }
+        if req.inherit_rules {
+            let rules: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT text, source FROM bot_rules
+                     WHERE bot_id = ?1 AND status = 'active'
+                     ORDER BY created_at ASC, rowid ASC",
+                )?;
+                let rows = stmt.query_map(params![src.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for (rule_text, rule_source) in rules {
+                let rule_id = uuid::Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO bot_rules (id, user_id, bot_id, text, status, source, created_at, decided_at)
+                     VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?6)",
+                    params![rule_id, user_id, new_id, rule_text, rule_source, now],
+                )?;
+                copied_rules += 1;
+            }
+        }
+    }
+
+    tx.commit()?;
+
+    let bot = get_bot(conn, user_id, &new_id)?
+        .ok_or_else(|| BotError::NotFound("bot not found".into()))?;
+    super::bot_dossier::ensure_notice(conn, &bot)?;
+
+    Ok(ForkBotOutcome {
+        bot,
+        source_bot: updated_source_bot,
+        copied_soul,
+        copied_rules,
+    })
+}
+
 // --- list state --------------------------------------------------------------------------
 
 /// What the hub's live terminal list says about a Bot's terminal.
@@ -1690,12 +2199,18 @@ pub struct TerminalBotView {
     pub last_at: Option<i64>,
     /// The Bot spoke last, after this user last looked (`bot_seen`).
     pub unread: bool,
-    /// All terminal sessions belonging to this Bot (1:N, primary + attached sessions).
+    /// All terminal sessions belonging to this Bot (0..N equal clone sessions).
     #[serde(default)]
     pub sessions: Vec<BotSessionLink>,
     /// Populated with `"member"` when viewed by an invited Space Member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_role: Option<String>,
+    /// Number of external embed sessions bound to this Bot.
+    #[serde(default)]
+    pub embed_session_count: i64,
+    /// Number of enabled scheduled routines belonging to this Bot.
+    #[serde(default)]
+    pub active_routine_count: i64,
 }
 
 /// An item in working/waiting with no update for this long marks its Bot as stuck.
@@ -1739,6 +2254,20 @@ pub fn bot_views(
          GROUP BY requested_by_bot_id",
         user_id,
     )?;
+    let embed_sessions = count_by_bot(
+        conn,
+        "SELECT bot_id, COUNT(*) FROM embed_sessions
+         WHERE bot_id IN (SELECT id FROM terminal_bots WHERE user_id = ?1)
+         GROUP BY bot_id",
+        user_id,
+    )?;
+    let active_routines = count_by_bot(
+        conn,
+        "SELECT bot_id, COUNT(*) FROM bot_routines
+         WHERE user_id = ?1 AND enabled = 1
+         GROUP BY bot_id",
+        user_id,
+    )?;
     let stale_cutoff = now_ms() - STALE_ITEM_MS;
     let stale: HashSet<String> = {
         let mut stmt = conn.prepare(
@@ -1757,29 +2286,39 @@ pub fn bot_views(
         let unread = preview
             .map(|p| super::bot_previews::is_unread(&p.role, p.at_ms, seen.get(&bot.id).copied()))
             .unwrap_or(false);
-        let (title, cwd, reachable, machine_id, primary_destroyed) = match live.get(&bot.terminal_id) {
-            Some(t) => (
-                Some(t.title.clone()),
-                Some(t.cwd.clone()),
-                t.reachable,
-                t.machine_id.clone(),
-                false,
-            ),
-            None => {
-                let row = super::terminal_sessions::find_by_id(conn, &bot.terminal_id)?;
-                let destroyed = row.as_ref().is_some_and(|r| r.destroyed_at.is_some())
-                    && bot.sleep_state == BotSleepState::Active;
-                (
-                    row.as_ref().map(|r| r.custom_title.clone().unwrap_or_else(|| r.title.clone())),
-                    row.as_ref().map(|r| r.cwd.clone()),
+        let (title, cwd, reachable, machine_id, primary_destroyed) = if bot.terminal_id.trim().is_empty() {
+            (None, None, false, bot.machine_id.clone(), false)
+        } else {
+            match live.get(&bot.terminal_id) {
+                Some(t) => (
+                    Some(t.title.clone()),
+                    Some(t.cwd.clone()),
+                    t.reachable,
+                    t.machine_id.clone(),
                     false,
-                    row.as_ref().map(|r| r.machine_id.clone()).unwrap_or_default(),
-                    destroyed,
-                )
+                ),
+                None => {
+                    let row = super::terminal_sessions::find_by_id(conn, &bot.terminal_id)?;
+                    let destroyed = row.as_ref().is_some_and(|r| r.destroyed_at.is_some())
+                        && bot.sleep_state == BotSleepState::Active;
+                    (
+                        row.as_ref().map(|r| r.custom_title.clone().unwrap_or_else(|| r.title.clone())),
+                        row.as_ref().map(|r| r.cwd.clone()),
+                        false,
+                        row.as_ref()
+                            .map(|r| r.machine_id.clone())
+                            .unwrap_or_else(|| bot.machine_id.clone()),
+                        destroyed,
+                    )
+                }
             }
         };
         let machine_online = online_machines.contains(&machine_id);
-        let run = agent_runs::latest_for_terminal(conn, &bot.terminal_id)?;
+        let run = if bot.terminal_id.trim().is_empty() {
+            None
+        } else {
+            agent_runs::latest_for_terminal(conn, &bot.terminal_id)?
+        };
         // Keep `engine` accurate across runtime switches (waking/hibernated) and live runs.
         if matches!(
             bot.sleep_state,
@@ -1845,6 +2384,8 @@ pub fn bot_views(
             unread,
             sessions,
             shared_role: None,
+            embed_session_count: embed_sessions.get(&bot.id).copied().unwrap_or(0),
+            active_routine_count: active_routines.get(&bot.id).copied().unwrap_or(0),
             bot,
         });
     }
@@ -2732,5 +3273,101 @@ pub(crate) mod tests {
         assert_eq!(json["notify_on_permission"], true);
         assert_eq!(json["notify_on_done"], false);
         assert_eq!(json["notify_on_error"], true);
+    }
+
+    #[test]
+    fn detach_primary_promotes_next_session_or_leaves_bot_alive_with_empty_terminal_id() {
+        let conn = test_conn();
+        for t in ["t1", "t2", "t3", "t4"] {
+            add_terminal(&conn, t, "m1");
+        }
+        let bot = adopt(&conn, "t1", "Alpha").unwrap();
+        attach_session(&conn, "u1", &bot.id, "t2", None).unwrap();
+        // Ensure t3 has a strictly newer created_at so ordering is deterministic.
+        conn.execute(
+            "INSERT INTO terminal_bot_sessions (bot_id, terminal_id, task_ref, created_at)
+             VALUES (?1, 't3', NULL, ?2)",
+            params![bot.id, now_ms() + 10_000],
+        )
+        .unwrap();
+
+        // Detaching primary t1 promotes most-recent remaining session t3; Bot stays unarchived.
+        let affected = detach_session(&conn, "t1").unwrap();
+        assert_eq!(affected.as_deref(), Some(bot.id.as_str()));
+        let after_first = get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        assert!(after_first.archived_at.is_none());
+        assert_eq!(after_first.terminal_id, "t3");
+
+        // Detaching t3 promotes t2.
+        let affected = detach_session(&conn, "t3").unwrap();
+        assert_eq!(affected.as_deref(), Some(bot.id.as_str()));
+        let after_second = get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        assert!(after_second.archived_at.is_none());
+        assert_eq!(after_second.terminal_id, "t2");
+
+        // Detaching last remaining session t2 sets terminal_id = "" and NEVER archives Bot.
+        let affected = detach_session(&conn, "t2").unwrap();
+        assert_eq!(affected.as_deref(), Some(bot.id.as_str()));
+        let zero_sessions = get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        assert!(zero_sessions.archived_at.is_none());
+        assert_eq!(zero_sessions.terminal_id, "");
+
+        // Empty terminal_id never matches any Bot.
+        assert!(find_bot_for_terminal(&conn, "u1", "").unwrap().is_none());
+        assert!(find_bot_for_terminal(&conn, "u1", "   ").unwrap().is_none());
+        assert!(find_active_bot_by_terminal(&conn, "").unwrap().is_none());
+        assert!(!terminal_belongs_to_bot(&conn, &zero_sessions, "").unwrap());
+
+        // A second active Bot can ALSO have terminal_id = "" (partial unique index allows it!).
+        let bot2 = adopt(&conn, "t4", "Beta").unwrap();
+        detach_session(&conn, "t4").unwrap();
+        let zero2 = get_bot(&conn, "u1", &bot2.id).unwrap().unwrap();
+        assert!(zero2.archived_at.is_none());
+        assert_eq!(zero2.terminal_id, "");
+
+        // bot_views handles 0-session Bots cleanly and still reports machine_online.
+        let view = view_of(&conn, &bot.id, &HashMap::new(), &["m1"]);
+        assert!(view.machine_online);
+        assert!(!view.reachable);
+        assert!(view.sessions.is_empty());
+
+        // Re-attaching a session seamlessly populates terminal_bots.terminal_id.
+        attach_session(&conn, "u1", &bot.id, "t1", None).unwrap();
+        let reattached = get_bot(&conn, "u1", &bot.id).unwrap().unwrap();
+        assert_eq!(reattached.terminal_id, "t1");
+    }
+
+    #[test]
+    fn legacy_unique_terminal_index_is_upgraded_idempotently() {
+        let conn = test_conn();
+        // Simulate an older DB whose idx_terminal_bots_terminal lacks `terminal_id != ''`.
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_terminal_bots_terminal;
+             CREATE UNIQUE INDEX idx_terminal_bots_terminal
+                 ON terminal_bots(terminal_id) WHERE archived_at IS NULL;",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let idx_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_terminal_bots_terminal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(idx_sql.contains("terminal_id != ''"), "unexpected index sql: {idx_sql}");
+
+        // Multiple active Bots with empty terminal_id are now allowed.
+        for (id, handle) in [("b-empty-1", "e1"), ("b-empty-2", "e2")] {
+            conn.execute(
+                "INSERT INTO terminal_bots (id, user_id, space_id, terminal_id, machine_id, name, handle, created_at, updated_at)
+                 VALUES (?1, 'u1', NULL, '', 'm1', ?2, ?2, 1, 1)",
+                params![id, handle],
+            )
+            .unwrap();
+        }
     }
 }

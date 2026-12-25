@@ -4217,7 +4217,40 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["bot", "archive"]).unwrap().command,
-            Commands::Bot { action: BotAction::Archive { bot: None } }
+            Commands::Bot { action: BotAction::Archive { bot: None, force: false } }
+        ));
+        assert!(matches!(
+            parse(&["bot", "archive", "@atlas", "--force"]).unwrap().command,
+            Commands::Bot { action: BotAction::Archive { ref bot, force: true } } if bot.as_deref() == Some("@atlas")
+        ));
+        assert!(matches!(
+            parse(&["bot", "ls", "--archived"]).unwrap().command,
+            Commands::Bot { action: BotAction::Ls { archived: true, .. } }
+        ));
+        assert!(matches!(
+            parse(&["bot", "restore", "@atlas"]).unwrap().command,
+            Commands::Bot { action: BotAction::Restore { ref bot, json: false } } if bot == "@atlas"
+        ));
+        assert!(matches!(
+            parse(&["bot", "fork", "term-1", "--name", "Clone", "--handle", "clone-1", "--role", "QA", "--group", "核心", "--space", "default", "--no-soul", "--no-rules"]).unwrap().command,
+            Commands::Bot {
+                action: BotAction::Fork {
+                    ref terminal_id,
+                    ref name,
+                    ref handle,
+                    ref role,
+                    ref group,
+                    ref space,
+                    no_soul: true,
+                    no_rules: true,
+                    json: false,
+                }
+            } if terminal_id == "term-1"
+                && name == "Clone"
+                && handle.as_deref() == Some("clone-1")
+                && role.as_deref() == Some("QA")
+                && group.as_deref() == Some("核心")
+                && space.as_deref() == Some("default")
         ));
         assert!(matches!(
             parse(&["bot", "set", "@atlas", "--name", "Atlas 2", "--group", "核心中台", "--handle", "atlas-2"]).unwrap().command,
@@ -4710,7 +4743,7 @@ mod tests {
         assert!(matches!(
             cli.command,
             Commands::Bot {
-                action: commands::bots::BotAction::Ls { space: None, terminal: false, json: true }
+                action: commands::bots::BotAction::Ls { space: None, terminal: false, archived: false, json: true }
             }
         ));
         let cli = parse(&["bot", "soul", "@atlas", "--set", "Be concise"]).unwrap();

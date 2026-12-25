@@ -17,6 +17,9 @@ pub enum BotAction {
         /// List only Terminal Bots (Space by name, id or prefix; `default` = Default Space)
         #[arg(long)]
         terminal: bool,
+        /// List archived Terminal Bots (recycle bin)
+        #[arg(long)]
+        archived: bool,
         /// Machine-readable JSON on stdout
         #[arg(long)]
         json: bool,
@@ -96,6 +99,46 @@ pub enum BotAction {
     Archive {
         /// Bot @handle or id
         bot: Option<String>,
+        /// Force archive even when external embed sessions are bound to this Bot
+        #[arg(long)]
+        force: bool,
+    },
+    /// Restore an archived Terminal Bot from the recycle bin
+    Restore {
+        /// Archived Bot @handle or id
+        bot: String,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fork an existing terminal session into a new independent Terminal Bot
+    Fork {
+        /// Terminal session id or unique prefix
+        terminal_id: String,
+        /// New Bot name
+        #[arg(long)]
+        name: String,
+        /// Unique @handle (default: derived from the name)
+        #[arg(long)]
+        handle: Option<String>,
+        /// What this Bot is for, one line
+        #[arg(long)]
+        role: Option<String>,
+        /// Optional sidebar group within the Space
+        #[arg(long)]
+        group: Option<String>,
+        /// Space name, id or prefix (`default` = the Default Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Do not copy SOUL from the source Bot
+        #[arg(long)]
+        no_soul: bool,
+        /// Do not copy active rules from the source Bot
+        #[arg(long)]
+        no_rules: bool,
+        /// Machine-readable JSON on stdout
+        #[arg(long)]
+        json: bool,
     },
     /// Rename a Terminal Bot or change its handle, role, group, avatar, color, Space or manager status; default: this terminal's Bot
     Set {
@@ -430,7 +473,35 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
         }
         BotAction::Whoami { json } => super::terminal_bots::whoami(client, json).await,
         BotAction::Show { bot, json } => super::terminal_bots::show(client, bot, json).await,
-        BotAction::Archive { bot } => super::terminal_bots::archive(client, bot).await,
+        BotAction::Archive { bot, force } => super::terminal_bots::archive(client, bot, force).await,
+        BotAction::Restore { bot, json } => super::terminal_bots::restore(client, bot, json).await,
+        BotAction::Fork {
+            terminal_id,
+            name,
+            handle,
+            role,
+            group,
+            space,
+            no_soul,
+            no_rules,
+            json,
+        } => {
+            super::terminal_bots::fork(
+                client,
+                super::terminal_bots::ForkBotArgs {
+                    terminal_id,
+                    name,
+                    handle,
+                    role,
+                    group,
+                    space,
+                    inherit_soul: !no_soul,
+                    inherit_rules: !no_rules,
+                    json,
+                },
+            )
+            .await
+        }
         BotAction::Set {
             bot,
             name,
@@ -480,7 +551,18 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
             super::terminal_bots::list_avatars(json);
             Ok(())
         }
-        BotAction::Ls { space, terminal: true, json } => {
+        BotAction::Ls { space, archived: true, json, .. } => {
+            let bots = super::terminal_bots::list_archived_bots_raw(client, space.as_deref()).await?;
+            if json {
+                super::out_line(&super::json_pretty(&bots)?);
+            } else if bots.is_empty() {
+                super::out_line("(no archived terminal bots)");
+            } else {
+                super::terminal_bots::print_terminal_bots(client, &bots).await;
+            }
+            Ok(())
+        }
+        BotAction::Ls { space, terminal: true, archived: false, json } => {
             let bots = super::terminal_bots::list_bots_raw(client, space.as_deref()).await?;
             if json {
                 super::out_line(&super::json_pretty(&bots)?);
@@ -491,7 +573,7 @@ pub async fn run(client: &HubClient, action: BotAction) -> Result<(), CliError> 
             }
             Ok(())
         }
-        BotAction::Ls { space, terminal: false, json } => {
+        BotAction::Ls { space, terminal: false, archived: false, json } => {
             let mut sessions = list_sessions(client).await?;
             if let Some(ref sp) = space {
                 sessions.retain(|s| s.space_id.as_deref() == Some(sp.as_str()));

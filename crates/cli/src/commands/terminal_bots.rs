@@ -489,6 +489,24 @@ pub async fn list_bots_raw(client: &HubClient, space: Option<&str>) -> Result<Ve
         .await
 }
 
+pub async fn list_archived_bots_raw(client: &HubClient, space: Option<&str>) -> Result<Vec<Value>, CliError> {
+    let query = match space {
+        None => String::new(),
+        Some(arg) => match resolve_space_arg(client, arg).await? {
+            None => query_string(&[("unscoped", "true".to_string())]),
+            Some(id) => query_string(&[("space_id", id)]),
+        },
+    };
+    client
+        .call_bot(
+            Method::GET,
+            &format!("/terminal-bots/archived{query}"),
+            None,
+            terminal_id_from_env().as_deref(),
+        )
+        .await
+}
+
 fn bot_due_status_summary(bot: &TerminalBot) -> String {
     let mut parts = Vec::new();
     if let Some(due) = bot.due_at.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -767,15 +785,137 @@ async fn target_bot(client: &HubClient, query: Option<&str>) -> Result<TerminalB
     }
 }
 
-pub async fn archive(client: &HubClient, bot: Option<String>) -> Result<(), CliError> {
+pub async fn archive(client: &HubClient, bot: Option<String>, force: bool) -> Result<(), CliError> {
     let target = target_bot(client, bot.as_deref()).await?;
-    let path = format!("/terminal-bots/{}", target.id);
+    let path = if force {
+        format!("/terminal-bots/{}?force=true", target.id)
+    } else {
+        format!("/terminal-bots/{}", target.id)
+    };
     let _: Value = client
         .call_bot(Method::DELETE, &path, None, terminal_id_from_env().as_deref())
         .await?;
     super::out_line(&format!(
         "Archived Bot {} (@{}). The terminal itself is untouched.",
         target.name, target.handle
+    ));
+    Ok(())
+}
+
+pub async fn restore(client: &HubClient, bot: String, json_out: bool) -> Result<(), CliError> {
+    let raw_archived = list_archived_bots_raw(client, None).await?;
+    let archived: Vec<TerminalBot> = raw_archived
+        .into_iter()
+        .filter_map(|v| from_value(v).ok())
+        .collect();
+    let target = resolve_terminal_bot(&bot, &archived)?;
+    let path = format!("/terminal-bots/{}/restore", target.id);
+    let raw: Value = client
+        .call_bot(Method::POST, &path, None, terminal_id_from_env().as_deref())
+        .await?;
+    if json_out {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let restored: TerminalBot = from_value(raw)?;
+    let spaces = client.spaces().await.unwrap_or_default();
+    super::out_line(&format!(
+        "Restored Bot {} (@{}) in {}.",
+        restored.name,
+        restored.handle,
+        space_label(&restored.space_id, &spaces)
+    ));
+    Ok(())
+}
+
+pub struct ForkBotArgs {
+    pub terminal_id: String,
+    pub name: String,
+    pub handle: Option<String>,
+    pub role: Option<String>,
+    pub group: Option<String>,
+    pub space: Option<String>,
+    pub inherit_soul: bool,
+    pub inherit_rules: bool,
+    pub json: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForkBotResult {
+    bot: TerminalBot,
+    #[serde(default)]
+    source_bot: Option<TerminalBot>,
+    #[serde(default)]
+    copied_soul: bool,
+    #[serde(default)]
+    copied_rules: usize,
+}
+
+pub async fn fork(client: &HubClient, args: ForkBotArgs) -> Result<(), CliError> {
+    let terminal_id = resolve_terminal_arg(client, &args.terminal_id).await?;
+    let mut body = json!({
+        "terminal_id": terminal_id,
+        "name": args.name,
+        "inherit_soul": args.inherit_soul,
+        "inherit_rules": args.inherit_rules,
+    });
+    if let Some(handle) = args.handle {
+        let trimmed = handle.trim().trim_start_matches('@');
+        if !trimmed.is_empty() {
+            body["handle"] = json!(trimmed);
+        }
+    }
+    if let Some(role) = args.role {
+        body["role"] = json!(role);
+    }
+    if let Some(group) = args.group {
+        let trimmed = group.trim();
+        if !trimmed.is_empty() {
+            body["group"] = json!(trimmed);
+        }
+    }
+    if let Some(space) = args.space {
+        match resolve_space_arg(client, &space).await? {
+            Some(id) => body["space_id"] = json!(id),
+            None => body["space_id"] = json!(""),
+        }
+    }
+    let raw: Value = client
+        .call_bot(
+            Method::POST,
+            "/terminal-bots/fork-from-session",
+            Some(&body),
+            terminal_id_from_env().as_deref(),
+        )
+        .await?;
+    if args.json {
+        super::out_line(&super::json_pretty(&raw)?);
+        return Ok(());
+    }
+    let res: ForkBotResult = from_value(raw)?;
+    let spaces = client.spaces().await.unwrap_or_default();
+    let mut extras = Vec::new();
+    if let Some(src) = res.source_bot {
+        extras.push(format!("detached from @{}", src.handle));
+    }
+    if res.copied_soul {
+        extras.push("copied SOUL".to_string());
+    }
+    if res.copied_rules > 0 {
+        extras.push(format!("copied {} rules", res.copied_rules));
+    }
+    let suffix = if extras.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", extras.join(", "))
+    };
+    super::out_line(&format!(
+        "Forked session {} into Bot {} (@{}) in {}{}.",
+        short_id(&res.bot.terminal_id),
+        res.bot.name,
+        res.bot.handle,
+        space_label(&res.bot.space_id, &spaces),
+        suffix
     ));
     Ok(())
 }

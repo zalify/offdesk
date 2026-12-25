@@ -609,8 +609,11 @@ impl MachineManager {
         conn: &rusqlite::Connection,
         terminal_id: &str,
     ) -> BotSleepState {
+        if terminal_id.trim().is_empty() {
+            return BotSleepState::Active;
+        }
         if let Ok(Some(bot)) = terminal_bots::find_active_bot_by_terminal(conn, terminal_id) {
-            if bot.terminal_id == terminal_id {
+            if !bot.terminal_id.is_empty() && bot.terminal_id == terminal_id {
                 return bot.sleep_state;
             }
         }
@@ -867,13 +870,15 @@ impl MachineManager {
 
             let mut bot_owned_terminal_ids = std::collections::HashSet::<String>::new();
             for bot in &bots {
-                bot_owned_terminal_ids.insert(bot.terminal_id.clone());
+                if !bot.terminal_id.is_empty() {
+                    bot_owned_terminal_ids.insert(bot.terminal_id.clone());
+                }
             }
 
             let mut candidates = Vec::new();
             let mut bloat_recycle_candidates: Vec<TerminalBotRow> = Vec::new();
             for bot in bots {
-                if bot.sleep_state != BotSleepState::Active {
+                if bot.terminal_id.is_empty() || bot.sleep_state != BotSleepState::Active {
                     continue;
                 }
                 let Some(term) = terminals.get(&bot.terminal_id).filter(|t| t.reachable) else {
@@ -2138,6 +2143,12 @@ impl MachineManager {
             BotSleepState::Active => {}
         }
 
+        if bot.terminal_id.trim().is_empty() {
+            return Err(HibernateError::Conflict(
+                "Bot has no active terminal session to hibernate".into(),
+            ));
+        }
+
         // Check machine online, capability, and terminal reachability.
         let (online, supported, reachable) = {
             let machines = self.machines.lock().await;
@@ -2283,6 +2294,9 @@ impl MachineManager {
         &self,
         terminal_id: &str,
     ) -> Result<BotSleepState, WakeError> {
+        if terminal_id.trim().is_empty() {
+            return Err(WakeError::NotFound);
+        }
         let maybe_bot = {
             let conn = self
                 .db
@@ -2456,6 +2470,16 @@ impl MachineManager {
                 .filter(|b| b.archived_at.is_none())
                 .ok_or(WakeError::NotFound)?
         };
+
+        if initial.terminal_id.trim().is_empty() {
+            return if initial.sleep_state == BotSleepState::Active {
+                Ok(BotSleepState::Active)
+            } else {
+                Err(WakeError::Conflict(
+                    "Bot has no terminal session to wake".into(),
+                ))
+            };
+        }
 
         let lock = self.wake_lock_for(&initial.terminal_id);
         let _guard = lock.lock().await;

@@ -76,17 +76,19 @@ pub(crate) async fn kick_delivery(state: &AppState, user_id: &str, bot_id: &str)
     terminals.sort_unstable();
     terminals.dedup();
     for terminal_id in terminals {
-        let sleep_state = state
-            .db
-            .get()
-            .ok()
-            .map(|conn| state.manager.terminal_sleep_state(&conn, terminal_id))
-            .unwrap_or(offdesk_protocol::BotSleepState::Active);
-        if matches!(
-            sleep_state,
-            offdesk_protocol::BotSleepState::Hibernated | offdesk_protocol::BotSleepState::WakeFailed
-        ) {
-            let _ = state.manager.ensure_terminal_awake(terminal_id).await;
+        if !terminal_id.trim().is_empty() {
+            let sleep_state = state
+                .db
+                .get()
+                .ok()
+                .map(|conn| state.manager.terminal_sleep_state(&conn, terminal_id))
+                .unwrap_or(offdesk_protocol::BotSleepState::Active);
+            if matches!(
+                sleep_state,
+                offdesk_protocol::BotSleepState::Hibernated | offdesk_protocol::BotSleepState::WakeFailed
+            ) {
+                let _ = state.manager.ensure_terminal_awake(terminal_id).await;
+            }
         }
         state.manager.deliver_bot_messages_for_terminal(terminal_id).await;
     }
