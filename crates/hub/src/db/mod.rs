@@ -24,6 +24,7 @@ pub mod bot_previews;
 pub mod bot_routines;
 pub mod bot_shares;
 pub mod bot_skills;
+pub mod bot_study;
 pub mod bot_task_chats;
 pub mod bot_text;
 pub mod bot_tidy;

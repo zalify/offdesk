@@ -21,12 +21,14 @@ export const KIND_LABELS: Record<RoutineKind, string> = {
   remind: "提醒",
   patrol: "巡查",
   tidy: "整理记忆",
+  study: "自主学习",
 };
 
 export const KIND_HINTS: Record<RoutineKind, string> = {
   remind: "到点把这段话发进 Bot 的终端（你正在输入时会等一等）。",
   patrol: "到点让 Bot 在后台只读地巡查一遍，结果保存在运行记录里。",
   tidy: "到点让 Bot 在后台整理自己的记忆（合并、改写、忘掉），改动都可以撤销。",
+  study: "到点让 Bot 在后台自主联网调研并沉淀经验到「学习」经验库，全程只读不改文件或规矩。",
 };
 
 export const WEEKDAY_CHIPS = ["一", "二", "三", "四", "五", "六", "日"];
@@ -95,7 +97,15 @@ export function buildRoutineInput(form: RoutineForm): FormResult {
 
   if (form.kind !== "tidy") {
     const prompt = form.prompt.trim();
-    if (!prompt) return { ok: false, error: form.kind === "remind" ? "请填写提醒内容。" : "请填写巡查要做什么。" };
+    if (!prompt) {
+      const error =
+        form.kind === "remind"
+          ? "请填写提醒内容。"
+          : form.kind === "study"
+            ? "请填写想让它自主研究的内容。"
+            : "请填写巡查要做什么。";
+      return { ok: false, error };
+    }
     const max = form.kind === "remind" ? MAX_REMIND_PROMPT : MAX_PROMPT;
     if ([...prompt].length > max) return { ok: false, error: `内容最多 ${max} 个字。` };
     input.prompt = prompt;

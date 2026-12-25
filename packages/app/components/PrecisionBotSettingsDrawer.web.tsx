@@ -190,6 +190,8 @@ function routineKindLabel(kind: RoutineKind, isZh: boolean): string {
       return isZh ? "整理" : "Tidy";
     case "remind":
       return isZh ? "提醒" : "Remind";
+    case "study":
+      return isZh ? "自主学习" : "Study";
   }
 }
 
@@ -503,6 +505,15 @@ export function PrecisionBotSettingsDrawer({
     if (!agent || routineBusy) return;
     const trimmedName = routineName.trim();
     if (!trimmedName) return;
+    const trimmedPrompt = routinePrompt.trim();
+    if (routineKind === "study" && !trimmedPrompt) {
+      showNotice(
+        isZh
+          ? "请填写想让它自主研究的内容。"
+          : "Please enter what this Bot should research.",
+      );
+      return;
+    }
     setRoutineBusy(true);
     try {
       const payload = {
@@ -517,7 +528,7 @@ export function PrecisionBotSettingsDrawer({
                 Math.min(24, Number.parseInt(routineEveryHours, 10) || 4),
               ),
             }),
-        prompt: routinePrompt.trim(),
+        prompt: trimmedPrompt,
       };
       if (editingRoutine) {
         await updateRoutine(editingRoutine.id, payload);
@@ -620,6 +631,7 @@ export function PrecisionBotSettingsDrawer({
     patrol: isZh ? "巡检 (patrol)" : "Patrol",
     tidy: isZh ? "记忆整理 (tidy)" : "Memory tidy",
     remind: isZh ? "定时提醒 (remind)" : "Reminder",
+    study: isZh ? "自主学习 (study)" : "Autonomous study",
   };
   const scheduleKindOptions: Record<RoutineScheduleKind, string> = {
     daily: isZh ? "每天定时" : "Daily",
@@ -780,8 +792,8 @@ export function PrecisionBotSettingsDrawer({
                     title={isZh ? "暂无定时任务" : "No schedules yet"}
                     subtitle={
                       isZh
-                        ? "可配置巡检、记忆整理或定时提醒"
-                        : "Set up patrols, memory upkeep, or reminders"
+                        ? "可配置巡检、记忆整理、定时提醒或自主学习"
+                        : "Set up patrols, memory upkeep, reminders, or study"
                     }
                     onClick={openCreateRoutineDialog}
                   />
@@ -1048,7 +1060,7 @@ export function PrecisionBotSettingsDrawer({
           </DialogTitle>
           <DialogDescription>
             {isZh
-              ? "按计划自动触发智能体执行巡检、记忆整理或提醒。"
+              ? "按计划自动触发智能体执行巡检、记忆整理、定时提醒或自主学习。"
               : "Automatically trigger this Bot on a recurring schedule."}
           </DialogDescription>
         </DialogHeader>
@@ -1074,7 +1086,12 @@ export function PrecisionBotSettingsDrawer({
               <Select
                 value={routineKind}
                 onValueChange={(val) => {
-                  if (val === "patrol" || val === "tidy" || val === "remind") {
+                  if (
+                    val === "patrol" ||
+                    val === "tidy" ||
+                    val === "remind" ||
+                    val === "study"
+                  ) {
                     setRoutineKind(val);
                   }
                 }}
@@ -1083,7 +1100,7 @@ export function PrecisionBotSettingsDrawer({
                   <SelectValue>{routineKindOptions[routineKind]}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  {(["patrol", "tidy", "remind"] as const).map((k) => (
+                  {(["patrol", "tidy", "remind", "study"] as const).map((k) => (
                     <SelectItem key={k} value={k}>
                       {routineKindOptions[k]}
                     </SelectItem>
@@ -1148,7 +1165,13 @@ export function PrecisionBotSettingsDrawer({
 
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-medium text-foreground">
-              {isZh ? "执行提示词（可选）" : "Prompt (optional)"}
+              {routineKind === "study"
+                ? isZh
+                  ? "研究主题（必填）"
+                  : "Research topic (required)"
+                : isZh
+                  ? "执行提示词（可选）"
+                  : "Prompt (optional)"}
             </label>
             <Textarea
               size="sm"
@@ -1156,11 +1179,22 @@ export function PrecisionBotSettingsDrawer({
               value={routinePrompt}
               onChange={(e) => setRoutinePrompt(e.target.value)}
               placeholder={
-                isZh
-                  ? "告诉智能体每次触发时要检查或整理什么…"
-                  : "Tell the Bot what to check or summarize on each run…"
+                routineKind === "study"
+                  ? isZh
+                    ? "例如：每天调研 B2B 外贸独立站 SEO 案例与高转化落地页写法，沉淀实操经验"
+                    : "e.g. Research B2B SEO case studies and high-converting landing page patterns, then distill practical lessons"
+                  : isZh
+                    ? "告诉智能体每次触发时要检查或整理什么…"
+                    : "Tell the Bot what to check or summarize on each run…"
               }
             />
+            {routineKind === "study" ? (
+              <p className="text-[11px] leading-relaxed text-foreground-muted">
+                {isZh
+                  ? "到点让 Bot 在后台自主联网调研并沉淀经验到「学习」经验库，全程只读不改文件或规矩。"
+                  : "Runs read-only background research on schedule and distills reusable lessons into the Learning knowledge base without editing files or rules."}
+              </p>
+            ) : null}
           </div>
         </DialogBody>
         <DialogFooter>
@@ -1185,7 +1219,11 @@ export function PrecisionBotSettingsDrawer({
           <Button
             variant="primary"
             size="sm"
-            disabled={routineBusy || !routineName.trim()}
+            disabled={
+              routineBusy ||
+              !routineName.trim() ||
+              (routineKind === "study" && !routinePrompt.trim())
+            }
             onClick={() => void handleSaveRoutine()}
           >
             {routineBusy ? <Spinner className="size-3.5" /> : null}

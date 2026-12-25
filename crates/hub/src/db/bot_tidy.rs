@@ -4,10 +4,13 @@
 //! The model replies with one JSON object, `{"ops": [...]}`, of `merge`, `rewrite` and
 //! `forget` operations on memory ids. The hub never trusts it: the first parsable object with
 //! an `ops` array is taken, every id is checked against this Bot's non-forgotten memories,
-//! and an op that names an unknown id, reuses an id an earlier op already changed, or fails
-//! the usual memory validation (length, redaction) is rejected and recorded, the rest is
-//! applied in one transaction. Nothing is deleted: merge creates a new memory and forgets its
-//! sources, forget is the same soft forget the owner can undo, rewrite replaces the text.
+//! owner-authored (`source == "owner"`) and pinned (`pinned == true`) memories are strictly
+//! protected (never offered in the prompt and rejected in `apply_op`), and an op that names an
+//! unknown id, reuses an id an earlier op already changed, or fails the usual memory validation
+//! (length, redaction) is rejected and recorded, the rest is applied in one transaction.
+//! Nothing is deleted or overwritten in place: merge and rewrite both insert a new `source =
+//! 'tidy'` memory and soft-forget the original(s) with `superseded_by = new_id` so the owner
+//! can undo any change verbatim; forget is the same soft forget the owner can undo.
 //! The dossier version is bumped once when anything changed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,9 +32,13 @@ pub const TIDY_MARKER: &str = "OFFDESK-TIDY-OPS";
 pub const MAX_TIDY_MEMORIES: usize = 200;
 
 /// The prompt for a tidy run, partitioned by scope so memories from different customers
-/// are never mixed, or `None` when the Bot has no memory to tidy.
+/// are never mixed, or `None` when the Bot has no eligible memory to tidy.
+/// Pinned and owner-authored memories are strictly protected and never offered.
 pub fn tidy_prompt(conn: &Connection, bot: &TerminalBotRow) -> rusqlite::Result<Option<String>> {
-    let memories = memories_of(conn, &bot.id, false, None)?;
+    let memories: Vec<MemoryRow> = memories_of(conn, &bot.id, false, None)?
+        .into_iter()
+        .filter(|m| !m.pinned && m.source != "owner")
+        .collect();
     if memories.is_empty() {
         return Ok(None);
     }
@@ -184,11 +191,17 @@ fn apply_op(
     op: &Value,
     now: i64,
 ) -> Result<(Applied, Option<String>), String> {
-    // An id must be one of this Bot's live memories that no earlier op already changed.
+    // An id must be one of this Bot's live, unprotected memories that no earlier op already changed.
     let check = |id: &str, touched: &HashSet<String>| -> Result<(), String> {
-        if !known.contains_key(id) {
-            Err(format!("未知的记忆 id {id}"))
-        } else if touched.contains(id) {
+        let Some(m) = known.get(id) else {
+            return Err(format!("未知的记忆 id {id}"));
+        };
+        if m.pinned || m.source == "owner" {
+            return Err(format!(
+                "记忆 {id} 为主人记忆或已置顶记忆，受保护禁止自动整理"
+            ));
+        }
+        if touched.contains(id) {
             Err(format!("记忆 {id} 已被前面的操作改动"))
         } else {
             Ok(())
@@ -243,9 +256,32 @@ fn apply_op(
             check(id, touched)?;
             let text = text_of(op)?;
             let orig = &known[id];
-            tx.execute("UPDATE bot_memories SET text = ?1, updated_at = ?2 WHERE id = ?3", params![text, now, id])
-                .map_err(|e| e.to_string())?;
-            bot_memory_search::index_memory(tx, id, &orig.topic, &text).map_err(|e| e.to_string())?;
+            let new_id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO bot_memories
+                    (id, user_id, bot_id, topic, text, created_at, updated_at,
+                     scope_key, kind, valid_until, source, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, 'tidy', 0)",
+                params![
+                    new_id,
+                    bot.user_id,
+                    bot.id,
+                    orig.topic,
+                    text,
+                    now,
+                    orig.scope_key,
+                    orig.kind,
+                    orig.valid_until,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            bot_memory_search::index_memory(tx, &new_id, &orig.topic, &text).map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE bot_memories SET forgotten_at = ?1, superseded_by = ?2 WHERE id = ?3",
+                params![now, new_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+            bot_memory_search::remove_memory_index(tx, id).map_err(|e| e.to_string())?;
             touched.insert(id.to_string());
             Ok((Applied::Rewrite(orig.topic.clone()), orig.scope_key.clone()))
         }
@@ -284,7 +320,7 @@ mod tests {
     }
 
     fn mem(conn: &Connection, bot: &TerminalBotRow, topic: &str, text: &str) -> String {
-        add_memory(conn, "u1", &Actor::Owner, &bot.id, topic, text).unwrap().id
+        add_memory(conn, "u1", &Actor::Bot(bot.id.clone()), &bot.id, topic, text).unwrap().id
     }
 
     fn live(conn: &Connection, bot: &TerminalBotRow) -> Vec<MemoryRow> {
@@ -342,7 +378,21 @@ mod tests {
         assert!(summary.contains("合并 0 · 改写 1 · 遗忘 1 · 拒绝 0") && summary.contains("✓ 改写「deploy」") && summary.contains("✓ 遗忘「style」"), "{summary}");
         let now = live(&conn, &bot);
         assert_eq!(now.len(), 1);
-        assert_eq!((now[0].id.as_str(), now[0].text.as_str()), (a.as_str(), "new wording"));
+        assert_ne!(now[0].id, a, "rewrite creates a new memory row instead of mutating in place");
+        assert_eq!((now[0].topic.as_str(), now[0].text.as_str(), now[0].source.as_str()), ("deploy", "new wording", "tidy"));
+        assert!(!now[0].pinned);
+
+        // Original rewritten row is soft-forgotten with superseded_by pointing to the new row,
+        // and restoring it recovers the original text verbatim.
+        let all = list_memories(&conn, "u1", &Actor::Owner, &bot.id, true, None).unwrap();
+        let orig = all.iter().find(|m| m.id == a).unwrap();
+        assert!(orig.forgotten_at.is_some());
+        assert_eq!(orig.superseded_by.as_deref(), Some(now[0].id.as_str()));
+        assert_eq!(orig.text, "old wording");
+
+        let restored_a = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &a).unwrap();
+        assert!(restored_a.forgotten_at.is_none());
+        assert_eq!(restored_a.text, "old wording");
         assert!(restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &b).unwrap().forgotten_at.is_none());
     }
 
@@ -371,7 +421,8 @@ mod tests {
         assert!(summary.contains("未知的记忆 id nope") && summary.contains("已被前面的操作改动") && summary.contains("未知的操作 explode"), "{summary}");
         let now = live(&conn, &bot);
         assert_eq!(now.len(), 1);
-        assert_eq!((now[0].id.as_str(), now[0].text.as_str()), (c.as_str(), "gamma two"));
+        assert_ne!(now[0].id, c);
+        assert_eq!((now[0].topic.as_str(), now[0].text.as_str(), now[0].source.as_str()), ("c", "gamma two", "tidy"));
     }
 
     #[test]
@@ -438,7 +489,9 @@ mod tests {
         );
         let summary = apply_answer(&conn, &bot, &answer).unwrap();
         assert!(summary.contains("改写 1") && summary.contains("拒绝 1"), "{summary}");
-        let rewritten = live(&conn, &bot).into_iter().find(|m| m.id == a).unwrap();
+        let rewritten = live(&conn, &bot).into_iter().find(|m| m.topic == "a").unwrap();
+        assert_ne!(rewritten.id, a);
+        assert_eq!(rewritten.source, "tidy");
         assert!(!rewritten.text.contains("abcdefghijklmnopqrstuvwxyz0123456789"), "{}", rewritten.text);
         assert_eq!(live(&conn, &bot).into_iter().find(|m| m.id == b).unwrap().text, "beta");
     }
@@ -461,11 +514,12 @@ mod tests {
         bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-alex", Some("c:alex"), None).unwrap();
         bind_session_scope(&conn, "u1", &Actor::Owner, &bot.id, None, "t-danny", Some("c:danny"), None).unwrap();
 
+        let bot_actor = Actor::Bot(bot.id.clone());
         let g1 = mem(&conn, &bot, "policy", "standard FOB terms");
         let a1 = add_memory_v2(
             &conn,
             "u1",
-            &Actor::Owner,
+            &bot_actor,
             &bot.id,
             None,
             "quote",
@@ -477,7 +531,7 @@ mod tests {
         let a2 = add_memory_v2(
             &conn,
             "u1",
-            &Actor::Owner,
+            &bot_actor,
             &bot.id,
             None,
             "quote",
@@ -489,7 +543,7 @@ mod tests {
         let d1 = add_memory_v2(
             &conn,
             "u1",
-            &Actor::Owner,
+            &bot_actor,
             &bot.id,
             None,
             "quote",
@@ -552,7 +606,7 @@ mod tests {
         let a1 = add_memory_v2(
             &conn,
             "u1",
-            &Actor::Owner,
+            &Actor::Bot(bot.id.clone()),
             &bot.id,
             None,
             "quote",
@@ -580,5 +634,113 @@ mod tests {
             notice_status(&conn, &bot.id).unwrap().is_empty(),
             "background tidy must NEVER queue terminal dossier notices"
         );
+    }
+
+    #[test]
+    fn owner_and_pinned_memories_are_skipped_by_prompt_and_rejected_by_apply_op() {
+        use crate::db::bot_dossier::{add_memory_v2, AddMemoryOptions};
+
+        let (conn, bot) = setup();
+        let owner_id = add_memory(&conn, "u1", &Actor::Owner, &bot.id, "rule", "never delete prod").unwrap().id;
+        let pinned_bot_id = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "pinned",
+            "important SLA",
+            &AddMemoryOptions { pinned: true, ..Default::default() },
+        )
+        .unwrap()
+        .id;
+
+        // When only owner/pinned memories exist, tidy_prompt returns None.
+        assert_eq!(tidy_prompt(&conn, &bot).unwrap(), None);
+
+        // Once an unprotected bot memory is added, ONLY that memory appears in tidy_prompt.
+        let normal_id = mem(&conn, &bot, "notes", "can be tidied");
+        let prompt = tidy_prompt(&conn, &bot).unwrap().unwrap();
+        assert!(prompt.contains(&normal_id), "{prompt}");
+        assert!(!prompt.contains(&owner_id), "owner memory must not be offered: {prompt}");
+        assert!(!prompt.contains(&pinned_bot_id), "pinned memory must not be offered: {prompt}");
+
+        // Even if the model hallucinates or guesses protected ids, merge/rewrite/forget are all rejected.
+        let answer = format!(
+            "{{\"ops\":[\
+              {{\"op\":\"rewrite\",\"id\":\"{owner_id}\",\"text\":\"tampered\"}},\
+              {{\"op\":\"forget\",\"id\":\"{owner_id}\"}},\
+              {{\"op\":\"merge\",\"ids\":[\"{owner_id}\",\"{normal_id}\"],\"topic\":\"x\",\"text\":\"merged\"}},\
+              {{\"op\":\"rewrite\",\"id\":\"{pinned_bot_id}\",\"text\":\"tampered pinned\"}},\
+              {{\"op\":\"forget\",\"id\":\"{pinned_bot_id}\"}},\
+              {{\"op\":\"merge\",\"ids\":[\"{pinned_bot_id}\",\"{normal_id}\"],\"topic\":\"x\",\"text\":\"merged2\"}}\
+            ]}}"
+        );
+        let summary = apply_answer(&conn, &bot, &answer).unwrap();
+        assert!(summary.contains("合并 0 · 改写 0 · 遗忘 0 · 拒绝 6"), "{summary}");
+        assert!(summary.contains("受保护禁止自动整理"), "{summary}");
+
+        // All three memories remain untouched and live.
+        let now = live(&conn, &bot);
+        assert_eq!(now.len(), 3);
+        assert_eq!(now.iter().find(|m| m.id == owner_id).unwrap().text, "never delete prod");
+        assert_eq!(now.iter().find(|m| m.id == owner_id).unwrap().source, "owner");
+        assert_eq!(now.iter().find(|m| m.id == pinned_bot_id).unwrap().text, "important SLA");
+        assert!(now.iter().find(|m| m.id == pinned_bot_id).unwrap().pinned);
+        assert_eq!(now.iter().find(|m| m.id == normal_id).unwrap().text, "can be tidied");
+    }
+
+    #[test]
+    fn rewrite_preserves_metadata_creates_tidy_source_and_allows_verbatim_restore() {
+        use crate::db::bot_dossier::{add_memory_v2, create_scope, AddMemoryOptions};
+
+        let (conn, bot) = setup();
+        create_scope(&conn, "u1", &Actor::Owner, &bot.id, "Acme", &[]).unwrap();
+        let orig_id = add_memory_v2(
+            &conn,
+            "u1",
+            &Actor::Bot(bot.id.clone()),
+            &bot.id,
+            None,
+            "pricing",
+            "original verbatim wording",
+            &AddMemoryOptions {
+                scope_key: Some("c:acme"),
+                kind: Some("decision"),
+                valid_until: Some(1_900_000_000_000),
+                pinned: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+
+        let answer = format!(
+            "{{\"ops\":[{{\"op\":\"rewrite\",\"id\":\"{orig_id}\",\"text\":\"concise wording\"}}]}}"
+        );
+        let summary = apply_answer(&conn, &bot, &answer).unwrap();
+        assert!(summary.contains("改写 1 · 遗忘 0 · 拒绝 0"), "{summary}");
+
+        let live_rows = live(&conn, &bot);
+        assert_eq!(live_rows.len(), 1);
+        let new_row = &live_rows[0];
+        assert_ne!(new_row.id, orig_id);
+        assert_eq!(new_row.source, "tidy");
+        assert_eq!(new_row.scope_key.as_deref(), Some("c:acme"));
+        assert_eq!(new_row.topic, "pricing");
+        assert_eq!(new_row.kind, "decision");
+        assert_eq!(new_row.valid_until, Some(1_900_000_000_000));
+        assert!(!new_row.pinned);
+        assert_eq!(new_row.text, "concise wording");
+
+        let all = list_memories(&conn, "u1", &Actor::Owner, &bot.id, true, None).unwrap();
+        let old_row = all.iter().find(|m| m.id == orig_id).unwrap();
+        assert!(old_row.forgotten_at.is_some());
+        assert_eq!(old_row.superseded_by.as_deref(), Some(new_row.id.as_str()));
+        assert_eq!(old_row.text, "original verbatim wording");
+
+        let restored = restore_memory(&conn, "u1", &Actor::Owner, &bot.id, &orig_id).unwrap();
+        assert!(restored.forgotten_at.is_none());
+        assert_eq!(restored.text, "original verbatim wording");
     }
 }

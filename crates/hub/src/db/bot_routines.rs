@@ -1,4 +1,4 @@
-//! Bot routines: scheduled work for a Bot (`remind`, `patrol`, `tidy`).
+//! Bot routines: scheduled work for a Bot (`remind`, `patrol`, `tidy`, `study`).
 //!
 //! Schedules are `daily` at HH:MM local (optionally only on some weekdays) or `every_hours` N
 //! (anchored at local midnight, restarting every local day). "Local" is a fixed UTC offset
@@ -15,18 +15,20 @@
 //!
 //! Only the owner writes routines; a Bot may read its own. Weekday bit 0 is Monday.
 
+use offdesk_protocol::RoutineMode;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::bot_dossier::build_dossier_about;
 use super::bot_messages;
+use super::bot_study;
 use super::bot_tidy;
 use super::bot_text::{check_len, clean_text};
 use super::now_ms;
 use super::terminal_bots::{get_bot, Actor, BotError, TerminalBotRow};
 use super::terminal_sessions;
 
-pub const KINDS: &[&str] = &["remind", "patrol", "tidy"];
+pub const KINDS: &[&str] = &["remind", "patrol", "tidy", "study"];
 pub const MAX_NAME: usize = 60;
 pub const MAX_PROMPT: usize = 4_000;
 /// A reminder is typed as one line (the node takes about 2000 characters per line).
@@ -602,8 +604,8 @@ pub struct TickReport {
     pub jobs: Vec<RoutineJob>,
 }
 
-/// A patrol or tidy run to send to the Bot's machine. The run row is already `running`; the
-/// caller sends this, and fails the run (`complete_run`) when it cannot.
+/// A patrol, tidy, or study run to send to the Bot's machine. The run row is already
+/// `running`; the caller sends this, and fails the run (`complete_run`) when it cannot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutineJob {
     pub run_id: String,
@@ -611,7 +613,7 @@ pub struct RoutineJob {
     pub terminal_id: String,
     pub cwd: String,
     pub prompt: String,
-    pub tidy: bool,
+    pub mode: RoutineMode,
 }
 
 /// What `execute` did with a claimed slot.
@@ -622,9 +624,10 @@ enum Outcome {
     Dispatched(RoutineJob),
 }
 
-/// Run one claimed slot. `remind` queues a line and is done; `patrol` and `tidy` are handed to
-/// the node (`Outcome::Dispatched`) and finish in `complete_run` when its answer comes back.
-fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str) -> rusqlite::Result<Outcome> {
+/// Run one claimed slot. `remind` queues a line and is done; `patrol`, `tidy`, and `study`
+/// are handed to the node (`Outcome::Dispatched`) and finish in `complete_run` when its
+/// answer comes back.
+fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str, now: i64) -> rusqlite::Result<Outcome> {
     match routine.kind.as_str() {
         "remind" => {
             let line = format!("[Offdesk] 定时提醒「{}」：{}", routine.name, routine.prompt);
@@ -640,19 +643,42 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str) -> rusqlite::R
                 return failed("the Bot is archived or gone, nothing was run");
             };
             let cwd = match terminal_sessions::find_by_id(conn, &bot.terminal_id)? {
-                // Headless patrol/tidy runs on the node using cwd; accept hibernated
+                // Headless patrol/tidy/study runs on the node using cwd; accept hibernated
                 // terminals (`hibernated_at IS NOT NULL`) without waking their PTY.
                 Some(t) if t.destroyed_at.is_none() || t.hibernated_at.is_some() => t.cwd,
                 _ => return failed("the Bot's terminal is gone, so there is no directory to run in"),
             };
-            let tidy = kind == "tidy";
-            let prompt = if tidy {
-                match bot_tidy::tidy_prompt(conn, &bot)? {
-                    Some(prompt) => prompt,
-                    None => return Ok(Outcome::Finished("done", "没有记忆，无需整理".into(), false)),
+            if kind == "study" {
+                let since = now - 86_400_000;
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM bot_routine_runs rr
+                     JOIN bot_routines r ON r.id = rr.routine_id
+                     WHERE r.bot_id = ?1
+                       AND r.kind = 'study'
+                       AND rr.status IN ('running', 'done', 'failed')
+                       AND rr.started_at >= ?2
+                       AND rr.id != ?3",
+                    params![routine.bot_id, since, run_id],
+                    |r| r.get(0),
+                )?;
+                if count >= bot_study::MAX_STUDY_RUNS_PER_DAY {
+                    return Ok(Outcome::Finished(
+                        "skipped",
+                        format!(
+                            "今日自主学习次数已达上限（{} 次/24h）",
+                            bot_study::MAX_STUDY_RUNS_PER_DAY
+                        ),
+                        false,
+                    ));
                 }
-            } else {
-                patrol_prompt(conn, &bot, routine)?
+            }
+            let (mode, prompt) = match kind {
+                "tidy" => match bot_tidy::tidy_prompt(conn, &bot)? {
+                    Some(prompt) => (RoutineMode::Tidy, prompt),
+                    None => return Ok(Outcome::Finished("done", "没有记忆，无需整理".into(), false)),
+                },
+                "study" => (RoutineMode::Study, bot_study::study_prompt(conn, &bot, routine)?),
+                _ => (RoutineMode::Patrol, patrol_prompt(conn, &bot, routine)?),
             };
             Ok(Outcome::Dispatched(RoutineJob {
                 run_id: run_id.to_string(),
@@ -660,7 +686,7 @@ fn execute(conn: &Connection, routine: &RoutineRow, run_id: &str) -> rusqlite::R
                 terminal_id: bot.terminal_id,
                 cwd,
                 prompt,
-                tidy,
+                mode,
             }))
         }
     }
@@ -697,7 +723,7 @@ fn claim_and_run(
     if claimed == 0 {
         return Ok(None);
     }
-    let (queued, job) = match execute(&tx, routine, &run_id)? {
+    let (queued, job) = match execute(&tx, routine, &run_id, now)? {
         Outcome::Finished(status, result, queued) => {
             finish_run_row(&tx, &run_id, &routine.id, status, &result, now)?;
             (queued, None)
@@ -780,6 +806,14 @@ pub fn complete_run(
     } else if routine.kind == "tidy" {
         match &bot {
             Some(bot) => match bot_tidy::apply_answer(conn, bot, output) {
+                Ok(summary) => ("done", summary),
+                Err(error) => ("failed", error),
+            },
+            None => ("failed", "the Bot is gone, nothing was changed".to_string()),
+        }
+    } else if routine.kind == "study" {
+        match &bot {
+            Some(bot) => match bot_study::apply_answer(conn, bot, output) {
                 Ok(summary) => ("done", summary),
                 Err(error) => ("failed", error),
             },
@@ -1308,7 +1342,7 @@ mod tests {
         let report = tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap();
         assert_eq!((report.done, report.failed, report.queued_notices), (0, 0, 0));
         let job = only_job(&report);
-        assert!(!job.tidy);
+        assert_eq!(job.mode, RoutineMode::Patrol);
         assert_eq!((job.machine_id.as_str(), job.terminal_id.as_str(), job.cwd.as_str()), ("m1", "t1", "/tmp"));
         assert!(job.prompt.contains("定时巡查「patrol routine」：\ncheck the build"), "{}", job.prompt);
         assert!(job.prompt.contains("Probe"), "the dossier comes first: {}", job.prompt);
@@ -1410,11 +1444,12 @@ mod tests {
         use crate::db::bot_dossier::{add_memory, list_memories};
         let conn = test_conn();
         let bot = adopt(&conn, "t1", "Probe");
-        let a = add_memory(&conn, "u1", &Actor::Owner, &bot, "deploy", "use the NAS").unwrap().id;
-        let b = add_memory(&conn, "u1", &Actor::Owner, &bot, "deploy", "NAS host is nas").unwrap().id;
+        let bot_actor = Actor::Bot(bot.clone());
+        let a = add_memory(&conn, "u1", &bot_actor, &bot, "deploy", "use the NAS").unwrap().id;
+        let b = add_memory(&conn, "u1", &bot_actor, &bot, "deploy", "NAS host is nas").unwrap().id;
         let r = kind_routine(&conn, &bot, "tidy", "");
         let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
-        assert!(job.tidy);
+        assert_eq!(job.mode, RoutineMode::Tidy);
         assert!(job.prompt.contains(&a) && job.prompt.contains(&b), "{}", job.prompt);
         let answer = format!("{{\"ops\":[{{\"op\":\"merge\",\"ids\":[\"{a}\",\"{b}\"],\"topic\":\"deploy\",\"text\":\"deploy to the NAS\"}},{{\"op\":\"forget\",\"id\":\"ghost\"}}]}}");
         let run = complete_run(&conn, &job.run_id, Some("m1"), true, &answer, ms(9)).unwrap().unwrap();
@@ -1433,13 +1468,83 @@ mod tests {
         use crate::db::bot_dossier::{add_memory, list_memories};
         let conn = test_conn();
         let bot = adopt(&conn, "t1", "Probe");
-        add_memory(&conn, "u1", &Actor::Owner, &bot, "deploy", "use the NAS").unwrap();
+        add_memory(&conn, "u1", &Actor::Bot(bot.clone()), &bot, "deploy", "use the NAS").unwrap();
         kind_routine(&conn, &bot, "tidy", "");
         let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
         let run = complete_run(&conn, &job.run_id, None, true, "I merged everything, trust me", ms(9)).unwrap().unwrap();
         assert_eq!(run.status, "failed");
         assert!(run.result.unwrap().contains("ops"));
         assert_eq!(list_memories(&conn, "u1", &Actor::Owner, &bot, false, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn study_routine_dispatches_in_study_mode_and_persists_lessons_on_completion() {
+        use crate::db::bot_learning::{list_lessons, LessonFilter};
+
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Scholar");
+        let r = kind_routine(&conn, &bot, "study", "调研 Rust 异步取消安全");
+        let job = only_job(&tick(&conn, ms(utc(2026, 12, 5, 9, 0))).unwrap());
+        assert_eq!(job.mode, RoutineMode::Study);
+        assert!(job.prompt.contains(bot_study::STUDY_MARKER), "{}", job.prompt);
+        assert!(job.prompt.contains("调研 Rust 异步取消安全"), "{}", job.prompt);
+
+        let answer = r#"{"brief":"整理了 tokio::select! 取消安全要点。","lessons":[{"topic":"rust","title":"select 分支需保证取消安全","summary":"避免在 select! 中直接 await 非取消安全的有状态 future","source_kind":"web","source_url":"https://tokio.rs/tokio/tutorial/select","source_title":"Tokio Select","confidence":0.7}]}"#;
+        let run = complete_run(&conn, &job.run_id, Some("m1"), true, answer, ms(utc(2026, 12, 5, 9, 3)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.status, "done", "{:?}", run.result);
+        assert!(run.result.as_deref().unwrap().contains("新增 1 条经验"), "{:?}", run.result);
+
+        let lessons = list_lessons(&conn, "u1", &Actor::Owner, &bot, &LessonFilter::default()).unwrap();
+        assert_eq!(lessons.lessons.len(), 1);
+        assert_eq!(lessons.lessons[0].topic, "rust");
+        assert_eq!(lessons.lessons[0].title, "select 分支需保证取消安全");
+        assert_eq!(lessons.lessons[0].status, "active");
+        let last = find_routine(&conn, "u1", &r.id).unwrap().unwrap().last_result.unwrap();
+        assert!(last.starts_with("done: 自主学习完成"), "{last}");
+    }
+
+    #[test]
+    fn study_daily_budget_enforces_five_runs_per_24h_including_failed_runs() {
+        let conn = test_conn();
+        let bot = adopt(&conn, "t1", "Scholar");
+        let r1 = kind_routine(&conn, &bot, "study", "topic 1");
+        let r2 = kind_routine(&conn, &bot, "study", "topic 2");
+        let base = ms(utc(2026, 12, 5, 10, 0));
+
+        // Run 5 study executions across both routines of the same Bot:
+        // 2 done, 2 failed, 1 still running -> total 5 counted towards the 24h budget.
+        for i in 0..bot_study::MAX_STUDY_RUNS_PER_DAY {
+            let target = if i % 2 == 0 { &r1.id } else { &r2.id };
+            let (run, _, job) = run_now(&conn, "u1", &Actor::Owner, target, base + i * 60_000).unwrap();
+            assert_eq!(run.status, "running");
+            let job = job.expect("within budget should dispatch");
+            assert_eq!(job.mode, RoutineMode::Study);
+            if i < 2 {
+                complete_run(&conn, &job.run_id, Some("m1"), true, r#"{"brief":"ok","lessons":[]}"#, base + i * 60_000 + 5_000).unwrap();
+            } else if i < 4 {
+                complete_run(&conn, &job.run_id, Some("m1"), false, "network error", base + i * 60_000 + 5_000).unwrap();
+            }
+            // i == 4 stays `running`
+        }
+
+        // 6th attempt within 24h must be skipped cleanly with no job dispatched.
+        let (skipped, queued, job) = run_now(&conn, "u1", &Actor::Owner, &r1.id, base + 10 * 60_000).unwrap();
+        assert!(!queued);
+        assert!(job.is_none());
+        assert_eq!(skipped.status, "skipped");
+        assert!(
+            skipped.result.as_deref().unwrap().contains("今日自主学习次数已达上限（5 次/24h）"),
+            "{:?}",
+            skipped.result
+        );
+
+        // After 24h has elapsed past the first run, budget frees up again.
+        let (next_day, _, next_job) =
+            run_now(&conn, "u1", &Actor::Owner, &r1.id, base + 86_400_000 + 60_000).unwrap();
+        assert_eq!(next_day.status, "running");
+        assert!(next_job.is_some());
     }
 
     #[test]
