@@ -54,6 +54,7 @@ import { managedUpdateLine } from "@/lib/managedUpdate";
 import { PrecisionSettingsView } from "./PrecisionSettingsView.web";
 import { PrecisionDesktopUpdateCard } from "./PrecisionDesktopUpdateCard.web";
 import { PrecisionUiUpdateCard } from "./PrecisionUiUpdateCard.web";
+import { SecondBrainSettingsCard } from "./SecondBrainSettingsCard.web";
 import {
   Badge,
   Button,
@@ -1506,6 +1507,7 @@ export function PrecisionWorkbench({
                 onTerminalDarkChange={handleTerminalDarkChange}
               />
             </Suspense>
+            <SecondBrainSettingsCard isZh={isZh} />
             <PrecisionDesktopUpdateCard hubManaged={modelUsage.hubVersion?.managed ?? null} />
             <PrecisionUiUpdateCard />
           </>

@@ -15,6 +15,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Tells the hub which terminal (and so which Bot) a request comes from.
 pub const TERMINAL_ID_HEADER: &str = "X-Offdesk-Terminal-Id";
+/// Tells the hub which Bot session a request comes from.
+pub const BOT_SESSION_ID_HEADER: &str = "X-Offdesk-Bot-Session-Id";
+/// Anti-recursion marker forwarded when running inside a Second Brain consultation.
+pub const IN_CONSULT_HEADER: &str = "X-Offdesk-In-Consult";
 
 /// Request body for POST /api/machines/{id}/terminals.
 #[derive(Serialize)]
@@ -1579,6 +1583,47 @@ impl HubClient {
             return Err(bot_status_error(status, &text));
         }
         // A 204 has no body: read it as JSON null, so `()` and `Value` callers both work
+        let text = if text.trim().is_empty() { "null" } else { text.as_str() };
+        serde_json::from_str(text)
+            .map_err(|error| CliError::Protocol(format!("unexpected hub response: {error}")))
+    }
+
+    /// `call` for Second Brain (`offdesk consult`) routes: attaches optional Offdesk context
+    /// headers and allows a custom per-request timeout (e.g. 320s for `high`/`xhigh` reasoning).
+    pub async fn call_consult<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        headers: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<T, CliError> {
+        let mut request = self.http.request(method, self.url(path));
+        for (name, raw_val) in headers {
+            let trimmed = raw_val.trim();
+            if !trimmed.is_empty() {
+                if let Ok(value) = HeaderValue::from_str(trimmed) {
+                    request = request.header(*name, value);
+                }
+            }
+        }
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(network_error)?;
+        let status = response.status();
+        let text = response.text().await.map_err(network_error)?;
+        if !status.is_success() {
+            if status == StatusCode::NOT_FOUND && error_message(&text).is_none() {
+                return Err(CliError::Protocol(
+                    "this hub does not support `offdesk consult` yet — update the hub".to_string(),
+                ));
+            }
+            return Err(bot_status_error(status, &text));
+        }
         let text = if text.trim().is_empty() { "null" } else { text.as_str() };
         serde_json::from_str(text)
             .map_err(|error| CliError::Protocol(format!("unexpected hub response: {error}")))

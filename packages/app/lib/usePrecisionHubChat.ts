@@ -21,6 +21,7 @@ import {
   emitMachineUpgradeProgress,
   type MachineUpgradeProgressEvent,
 } from "./upgradeProgressEvents";
+import { dispatchConsultProgressFrame } from "./consultProgressStore";
 
 /**
  * Returns true when a `/ws/events` frame represents a Hub roster/state change.
@@ -1070,6 +1071,8 @@ export function usePrecisionHubChat(
               emitMachineUpgradeProgress(
                 unwrapped.payload as unknown as MachineUpgradeProgressEvent,
               );
+            } else if (unwrapped.eventType === "consult_progress") {
+              dispatchConsultProgressFrame(record);
             }
           }
         } catch {

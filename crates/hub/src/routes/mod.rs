@@ -9,6 +9,7 @@ mod bot_skills;
 mod bookmarks;
 mod bootstrap;
 mod bots;
+mod consult;
 mod dispatcher;
 mod draft_databases;
 mod draft_shares;
@@ -69,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .merge(mcp_servers::router())
         .merge(bootstrap::router())
         .merge(bots::router())
+        .merge(consult::router())
         .merge(terminal_bots::router())
         .merge(dispatcher::router())
         .merge(bot_asks::router())

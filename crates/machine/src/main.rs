@@ -14,6 +14,7 @@ mod attach;
 mod bot_skills;
 mod cli_sync;
 mod config;
+mod consult;
 mod fs_ops;
 mod fs_transfer;
 mod fs_upload;

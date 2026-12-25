@@ -340,6 +340,7 @@ impl HubConnection {
                 offdesk_protocol::MCP_EDIT_CAPABILITY.to_string(),
                 offdesk_protocol::BOT_SKILLS_CAPABILITY.to_string(),
                 offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY.to_string(),
+                offdesk_protocol::CONSULT_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -1418,6 +1419,28 @@ async fn handle_hub_message(
                         result: outcome.result,
                         error: outcome.error,
                         engine: outcome.engine,
+                        duration_ms: outcome.duration_ms,
+                    }))
+                    .await;
+            });
+        }
+        HubToMachine::RunConsult {
+            request_id,
+            payload,
+        } => {
+            let send_tx = send_tx.clone();
+            tokio::spawn(async move {
+                let outcome = crate::consult::run(&payload).await;
+                let _ = send_tx
+                    .send(OutboundHubMessage::Json(MachineToHub::ConsultResult {
+                        request_id,
+                        status: outcome.status,
+                        result: outcome.result,
+                        skip_reason: outcome.skip_reason,
+                        error: outcome.error,
+                        engine: outcome.engine,
+                        model: outcome.model,
+                        effort: outcome.effort,
                         duration_ms: outcome.duration_ms,
                     }))
                     .await;

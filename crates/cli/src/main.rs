@@ -1708,6 +1708,8 @@ enum Commands {
     },
     /// Capture and triage Bot/platform improvement leads (`offdesk improve "<observation>"`, `list`, `show`, `link`, `verify`, `resolve`, `dismiss`, `maintainer`)
     Improve(commands::improve::ImproveArgs),
+    /// Consult the built-in Second Brain heterogeneous model (`offdesk consult "<question>"`, `config`, `logs`)
+    Consult(commands::consult::ConsultArgs),
     /// Inside a side chat (支线对话): `title` names it in a few words, `done` hands it back for
     /// the user to confirm, `reopen` goes back to work. Only the user closes it
     Chat {
@@ -2840,6 +2842,12 @@ async fn run(cli: Cli) -> Result<(), CliError> {
     if let Commands::Fetch { paths, plain } = &cli.command {
         return commands::fetch::run(paths, *plain);
     }
+    // Anti-recursion guard: never make any network call when already inside a consultation.
+    if let Commands::Consult(args) = &cli.command {
+        if args.action.is_none() && commands::consult::is_nested_consult_env() {
+            return commands::consult::emit_nested_consult_skip(args.json);
+        }
+    }
     let file = config::load_config_file()?;
     // Offdesk Cloud is another service: the hub's --url/--token don't apply to it
     if let Commands::Cloud { action } = cli.command {
@@ -3048,6 +3056,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Memory { action } => commands::dossier::run_memory(&hub_client, action).await,
         Commands::Learn { action } => commands::learning::run(&hub_client, action).await,
         Commands::Improve(args) => commands::improve::run(&hub_client, args).await,
+        Commands::Consult(args) => commands::consult::run(&hub_client, args).await,
         Commands::Rule { action } => commands::dossier::run_rule(&hub_client, action).await,
         Commands::Chat { action } => commands::side_chat::run(&hub_client, action).await,
         Commands::Soul { action } => commands::dossier::run_soul(&hub_client, action).await,

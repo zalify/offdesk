@@ -91,6 +91,22 @@ describe("unwrapHubWsFrame & routeHubWsEvent", () => {
     expect(routeHubWsEvent({ type: "pong", t: 123 }).kind).toBe("ignore");
     expect(routeHubWsEvent({ type: "machine_stats" }).kind).toBe("ignore");
     expect(routeHubWsEvent({ type: "terminal_output" }).kind).toBe("ignore");
+    expect(
+      routeHubWsEvent({
+        seq: 44,
+        event: {
+          type: "consult_progress",
+          request_id: "r1",
+          phase: "started",
+          duration_ms: 0,
+          blind_spots_count: 0,
+        },
+      }),
+    ).toEqual({
+      kind: "ignore",
+      seq: 44,
+      eventType: "consult_progress",
+    });
   });
 
   it("scopes Hub sync requests by event domain so heavy drafts never refetch on terminal/agent chatter", () => {
