@@ -634,6 +634,18 @@ pub struct AgentSessionInfo {
     pub is_coordinator: bool,
 }
 
+/// Summary of one live agent session still running on a reconnecting node,
+/// reported in `MachineToHub::ExistingAgentSessions`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveAgentSessionSummary {
+    pub session_id: String,
+    pub status: AgentSessionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub last_seq: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentQuestionOption {
     pub id: String,
@@ -1965,6 +1977,11 @@ pub const MCP_EDIT_CAPABILITY: &str = "mcp-edit-v1";
 /// The node discovers installed skills on the machine and syncs per-Bot enabled
 /// skills into a Bot's workspace (`HubToMachine::ListMachineSkills` / `SyncBotSkills`).
 pub const BOT_SKILLS_CAPABILITY: &str = "bot-skills-v1";
+
+/// The node keeps live `AcpManager` agent sessions running across brief Hub WS
+/// disconnects, buffers their outbound events in memory, replays them on
+/// reconnect, and reports still-live sessions via `MachineToHub::ExistingAgentSessions`.
+pub const AGENT_SESSION_KEEPALIVE_CAPABILITY: &str = "agent-session-keepalive-v1";
 
 /// Longest Bot skill folder name accepted for workspace sync.
 pub const BOT_SKILL_NAME_MAX: usize = 128;
@@ -3934,6 +3951,12 @@ pub enum MachineToHub {
     /// Sent on every (re)connect, like `ExistingTerminals`.
     #[serde(rename = "existing_agent_browsers")]
     ExistingAgentBrowsers { browsers: Vec<AgentBrowserInfo> },
+    /// Sent on every (re)connect by nodes declaring `AGENT_SESSION_KEEPALIVE_CAPABILITY`,
+    /// right after replaying any buffered events from the disconnect window.
+    #[serde(rename = "existing_agent_sessions")]
+    ExistingAgentSessions {
+        sessions: Vec<LiveAgentSessionSummary>,
+    },
     #[serde(rename = "attach_died")]
     AttachDied { attach_id: String, reason: String },
     #[serde(rename = "terminal_died")]
@@ -6574,6 +6597,35 @@ mod login_command_tests {
             synced_back,
             MachineToHub::BotSkillsSynced { request_id, synced_count: 1 }
             if request_id == "req-2"
+        ));
+    }
+
+    #[test]
+    fn existing_agent_sessions_wire_round_trip() {
+        use super::{
+            AgentSessionStatus, LiveAgentSessionSummary, MachineToHub,
+            AGENT_SESSION_KEEPALIVE_CAPABILITY,
+        };
+        assert_eq!(AGENT_SESSION_KEEPALIVE_CAPABILITY, "agent-session-keepalive-v1");
+        let msg = MachineToHub::ExistingAgentSessions {
+            sessions: vec![LiveAgentSessionSummary {
+                session_id: "sess-1".to_string(),
+                status: AgentSessionStatus::Working,
+                acp_session_id: Some("acp-42".to_string()),
+                last_seq: 37,
+            }],
+        };
+        let wire = serde_json::to_value(&msg).unwrap();
+        assert_eq!(wire["type"], "existing_agent_sessions");
+        let back: MachineToHub = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            back,
+            MachineToHub::ExistingAgentSessions { sessions }
+            if sessions.len() == 1
+                && sessions[0].session_id == "sess-1"
+                && sessions[0].status == AgentSessionStatus::Working
+                && sessions[0].acp_session_id.as_deref() == Some("acp-42")
+                && sessions[0].last_seq == 37
         ));
     }
 

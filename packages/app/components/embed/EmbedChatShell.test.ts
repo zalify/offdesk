@@ -10,6 +10,7 @@ import {
   computeHighestLoadedSeq,
   computeOwnTurnCount,
   ContinueContextChip,
+  detectInterruptedTurn,
   EMBED_ASSISTANT_MESSAGE_CLASS,
   isPeerSessionNewer,
   isPeerSessionWorking,
@@ -17,6 +18,7 @@ import {
   PeerReadOnlyFooter,
   PeerSessionSwitcherBar,
   resolveDefaultActiveView,
+  resolveEmbedCustomerLabel,
   resolveStatusIndicator,
 } from "./EmbedChatShell.web";
 
@@ -52,6 +54,85 @@ describe("EmbedChatShell resolveStatusIndicator", () => {
       tone: "err",
       label: "异常",
     });
+    expect(resolveStatusIndicator("disconnected", false, false, true)).toEqual({
+      tone: "err",
+      label: "生成中断",
+    });
+    expect(resolveStatusIndicator("idle", false, false, true)).toEqual({
+      tone: "err",
+      label: "生成中断",
+    });
+  });
+});
+
+describe("EmbedChatShell ODK-402 interrupted-turn detection & customerName header", () => {
+  it("detects an interrupted turn when tool steps ran and session disconnected without turn_ended or reply", () => {
+    const events: EmbedSequencedEvent[] = [
+      { seq: 1, event: { type: "user_message", text: "这个客户是什么情况" } },
+      {
+        seq: 2,
+        event: {
+          type: "tool_call",
+          tool_call_id: "tc-1",
+          title: "run_command",
+          status: "completed",
+        },
+      },
+      {
+        seq: 3,
+        event: {
+          type: "tool_call_update",
+          tool_call_id: "tc-1",
+          status: "completed",
+        },
+      },
+    ];
+
+    expect(detectInterruptedTurn(events, "disconnected")).toEqual({
+      lastUserText: "这个客户是什么情况",
+      reason: null,
+      hasToolSteps: true,
+    });
+    // Still active: NOT interrupted
+    expect(detectInterruptedTurn(events, "working")).toBeNull();
+    expect(detectInterruptedTurn(events, "starting")).toBeNull();
+  });
+
+  it("captures backend error reason and does not flag completed turns or empty sessions", () => {
+    expect(detectInterruptedTurn([], "disconnected")).toBeNull();
+
+    const completed: EmbedSequencedEvent[] = [
+      { seq: 1, event: { type: "user_message", text: "hi" } },
+      { seq: 2, event: { type: "agent_message_chunk", text: "hello" } },
+      { seq: 3, event: { type: "turn_ended", stop_reason: "end_turn" } },
+    ];
+    expect(detectInterruptedTurn(completed, "disconnected")).toBeNull();
+    expect(detectInterruptedTurn(completed, "idle")).toBeNull();
+
+    const errored: EmbedSequencedEvent[] = [
+      { seq: 1, event: { type: "user_message", text: "查一下订单" } },
+      { seq: 2, event: { type: "error", message: "本轮生成被中断（服务重启或连接断开）" } },
+    ];
+    expect(detectInterruptedTurn(errored, "disconnected")).toEqual({
+      lastUserText: "查一下订单",
+      reason: "本轮生成被中断（服务重启或连接断开）",
+      hasToolSteps: false,
+    });
+  });
+
+  it("prefers context customerName, then DB-resolved customerName, before raw customerId", () => {
+    expect(
+      resolveEmbedCustomerLabel("Shaw", "Shaw DB", "01M7HMW1SD7R00E7NXZ8J2F141"),
+    ).toBe("Shaw");
+    expect(
+      resolveEmbedCustomerLabel("", "Shaw", "01M7HMW1SD7R00E7NXZ8J2F141"),
+    ).toBe("Shaw");
+    expect(
+      resolveEmbedCustomerLabel(undefined, null, "01M7HMW1SD7R00E7NXZ8J2F141"),
+    ).toBe("01M7HMW1SD7R00E7NXZ8J2F141");
+    expect(resolveEmbedCustomerLabel(undefined, undefined, undefined)).toBe(
+      "未选择客户",
+    );
   });
 });
 

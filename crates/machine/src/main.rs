@@ -513,6 +513,13 @@ async fn run_start(hub_url: Option<String>, name: Option<String>, id: Option<Str
     let (agent_signals, _) = tokio::sync::broadcast::channel(256);
     agent_socket::spawn(pty_manager.clone(), agent_signals.clone());
 
+    let acp_manager = acp::AcpManager::new_persistent(
+        loaded_config
+            .as_ref()
+            .map(|cfg| cfg.acp_agents.clone())
+            .unwrap_or_default(),
+    );
+
     let conn = hub_conn::HubConnection {
         machine_id,
         machine_name,
@@ -521,10 +528,7 @@ async fn run_start(hub_url: Option<String>, name: Option<String>, id: Option<Str
         pty_manager,
         agent_browser: agent_browser.clone(),
         agent_signals,
-        acp_agents: loaded_config
-            .as_ref()
-            .map(|cfg| cfg.acp_agents.clone())
-            .unwrap_or_default(),
+        acp_manager: acp_manager.clone(),
     };
 
     // Hold this guard across the reconnect loop. On macOS, caffeinate also
@@ -551,6 +555,7 @@ async fn run_start(hub_url: Option<String>, name: Option<String>, id: Option<Str
         }
     }
     agent_browser.shutdown().await;
+    acp_manager.kill_all().await;
 }
 
 async fn shutdown_signal() {
