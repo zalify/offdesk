@@ -61,6 +61,7 @@ services:
     environment:
       CI: "true"
       PLAYWRIGHT_BASE_URL: "http://hub:4317"
+      E2E_TEST_IGNORE: "${E2E_TEST_IGNORE:-}"
     # E2E_SHARD (e.g. 2/4) runs one slice of the suite; CI runs the slices
     # on separate runners, each with its own hub and node.
     command: ["pnpm", "exec", "playwright", "test", "--grep", "${E2E_TEST_GREP:-.*}", "--shard", "${E2E_SHARD:-1/1}"]
