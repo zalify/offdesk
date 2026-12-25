@@ -182,6 +182,7 @@ import {
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
 import { PrecisionMcpErrorCard } from "./PrecisionMcpErrorCard.web";
+import { ConsultStatusPill } from "./ConsultStatusPill.web";
 import { BotAskCard } from "./BotAskCard.web";
 import { BotImproveDialog } from "./BotImproveDialog.web";
 import {
@@ -3420,6 +3421,12 @@ export function PrecisionChatPane({
           </div>
         ) : null}
       </div>
+
+      <ConsultStatusPill
+        terminalId={activeThread?.id ?? null}
+        botId={activeAgentId}
+        isZh={isZh}
+      />
 
       <PrecisionChatComposer
         threadKey={threadKey}

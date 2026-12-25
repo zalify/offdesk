@@ -208,6 +208,8 @@ pub enum PendingResult {
     AgentBrowser(Result<serde_json::Value, String>),
     /// Node's reply to `HubToMachine::DraftTask`.
     TaskDraft(TaskDraftReply),
+    /// Node's reply to `HubToMachine::RunConsult`.
+    Consult(ConsultReply),
     /// Node's reply to `HubToMachine::RewindAgent`.
     AgentRewound(RewindOutcome),
 }
@@ -218,6 +220,18 @@ pub struct TaskDraftReply {
     pub result: Option<offdesk_protocol::TaskDraftOutput>,
     pub error: Option<String>,
     pub engine: Option<offdesk_protocol::RunAgent>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConsultReply {
+    pub status: offdesk_protocol::ConsultStatus,
+    pub result: Option<offdesk_protocol::ConsultOutput>,
+    pub skip_reason: Option<String>,
+    pub error: Option<String>,
+    pub engine: Option<offdesk_protocol::RunAgent>,
+    pub model: Option<String>,
+    pub effort: Option<offdesk_protocol::ConsultEffort>,
     pub duration_ms: u64,
 }
 
@@ -4093,6 +4107,30 @@ impl MachineManager {
                     })));
                 }
             }
+            MachineToHub::ConsultResult {
+                request_id,
+                status,
+                result,
+                skip_reason,
+                error,
+                engine,
+                model,
+                effort,
+                duration_ms,
+            } => {
+                if let Some(tx) = self.pending.lock().await.remove(&request_id) {
+                    let _ = tx.send(Ok(PendingResult::Consult(ConsultReply {
+                        status,
+                        result,
+                        skip_reason,
+                        error,
+                        engine,
+                        model,
+                        effort,
+                        duration_ms,
+                    })));
+                }
+            }
             MachineToHub::AgentTranscriptDelta {
                 terminal_id,
                 messages,
@@ -5700,6 +5738,92 @@ impl MachineManager {
             Err(_) => {
                 self.remove_pending(&request_id).await;
                 Err("Local AI task analysis timed out".into())
+            }
+        }
+    }
+
+    /// Find an online machine visible to `user_id` capable of running Second Brain
+    /// consultations (`CONSULT_CAPABILITY`), preferring `preferred_machine_id`.
+    /// Returns `(machine_id, home_dir)`.
+    pub async fn find_consult_machine(
+        &self,
+        user_id: &str,
+        preferred_machine_id: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let machines = self.machines.lock().await;
+        let visible: Vec<&MachineConnection> = machines
+            .values()
+            .filter(|conn| connection_visible_to(conn, user_id))
+            .collect();
+        if visible.is_empty() {
+            return Err("No online machine available for Second Brain consultation".into());
+        }
+
+        let supports = |conn: &MachineConnection| {
+            conn.capabilities
+                .iter()
+                .any(|c| c == offdesk_protocol::CONSULT_CAPABILITY)
+        };
+
+        if let Some(pref) = preferred_machine_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(conn) = visible.iter().find(|c| c.info.id == pref && supports(c)) {
+                return Ok((conn.info.id.clone(), conn.info.home_dir.clone()));
+            }
+        }
+
+        let mut capable: Vec<&MachineConnection> =
+            visible.into_iter().filter(|c| supports(c)).collect();
+        capable.sort_by(|a, b| a.info.id.cmp(&b.info.id));
+        if let Some(conn) = capable.first() {
+            return Ok((conn.info.id.clone(), conn.info.home_dir.clone()));
+        }
+
+        Err(format!(
+            "No online machine supports Second Brain ({}); please upgrade the node",
+            offdesk_protocol::CONSULT_CAPABILITY
+        ))
+    }
+
+    pub async fn run_consult(
+        &self,
+        user_id: &str,
+        machine_id: &str,
+        request_id: String,
+        payload: offdesk_protocol::ConsultRequestPayload,
+    ) -> Result<ConsultReply, String> {
+        let rx = self.register_pending(&request_id).await;
+        let cmd_tx = {
+            let machines = self.machines.lock().await;
+            machines
+                .get(machine_id)
+                .filter(|conn| connection_visible_to(conn, user_id))
+                .map(|conn| conn.cmd_tx.clone())
+        };
+        let sent = match cmd_tx {
+            Some(tx) => tx
+                .send(HubToMachine::RunConsult {
+                    request_id: request_id.clone(),
+                    payload,
+                })
+                .await
+                .is_ok(),
+            None => false,
+        };
+        if !sent {
+            self.remove_pending(&request_id).await;
+            return Err("Target machine is offline or unavailable".into());
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(310), rx).await {
+            Ok(Ok(Ok(PendingResult::Consult(reply)))) => Ok(reply),
+            Ok(Ok(Err(err))) => Err(err),
+            Ok(Ok(_)) => Err("Unexpected reply type for run_consult".into()),
+            Ok(Err(_)) => Err("Machine disconnected during Second Brain consultation".into()),
+            Err(_) => {
+                self.remove_pending(&request_id).await;
+                Err("Second Brain consultation timed out (310s)".into())
             }
         }
     }

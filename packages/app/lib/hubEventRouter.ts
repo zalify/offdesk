@@ -96,6 +96,8 @@ const IGNORED_EVENT_TYPES = new Set([
   "terminal_output",
   "terminal_preview",
   "terminal_resized",
+  // Handled directly in `consultProgressStore` without triggering Hub REST reloads.
+  "consult_progress",
 ]);
 
 const TRANSCRIPT_RELEVANT_PREFIXES = [

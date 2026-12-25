@@ -744,6 +744,8 @@ pub const AGENT_TUI_KEYS_CAPABILITY: &str = "agent-tui-keys-v1";
 /// Nodes that type `AgentKey::Paste`: a whole message pasted as is (bracketed paste),
 /// line breaks and all, up to `MAX_PASTE_CHARS`.
 pub const AGENT_PASTE_CAPABILITY: &str = "agent-paste-v1";
+/// Nodes that can execute one-shot read-only Second Brain consultations (`HubToMachine::RunConsult`).
+pub const CONSULT_CAPABILITY: &str = "consult-v1";
 /// The longest message a node pastes in one go. Longer ones go as a file attachment.
 pub const MAX_PASTE_CHARS: usize = 20_000;
 
@@ -770,6 +772,154 @@ pub struct TaskDraftBotHint {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+}
+
+/// Operating mode for the built-in Second Brain (`offdesk consult`) mechanism.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsultMode {
+    /// Bots automatically consult a heterogeneous strong model on high-leverage decisions.
+    #[default]
+    Auto,
+    /// Only run when explicitly requested by the user (`--explicit`).
+    Manual,
+    /// Disabled completely (auto consults are silently skipped).
+    Off,
+}
+
+/// Minimum reasoning effort for Second Brain consultations. Defaults to `High` and is never
+/// silently downgraded when selecting a fallback engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsultEffort {
+    Medium,
+    #[default]
+    High,
+    Xhigh,
+}
+
+impl ConsultEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "medium" | "med" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "max" | "very_high" => Some(Self::Xhigh),
+            _ => None,
+        }
+    }
+}
+
+/// One preferred `(engine, optional model)` entry in the user's Second Brain order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultPreferredEntry {
+    pub engine: RunAgent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+fn default_consult_allow_fallback() -> bool {
+    true
+}
+
+fn default_consult_max_per_task() -> u32 {
+    1
+}
+
+fn default_consult_daily_limit() -> u32 {
+    20
+}
+
+/// User-level (and optional per-Bot override) configuration for the built-in Second Brain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecondBrainConfig {
+    #[serde(default)]
+    pub mode: ConsultMode,
+    /// Ordered preferred engines/models. Empty means pure automatic heterogeneous selection.
+    #[serde(default)]
+    pub preferred: Vec<ConsultPreferredEntry>,
+    #[serde(default)]
+    pub effort: ConsultEffort,
+    /// When true, falls back to another installed heterogeneous engine at the SAME effort
+    /// level if the preferred one is unavailable; never silently downgrades effort.
+    #[serde(default = "default_consult_allow_fallback")]
+    pub allow_fallback: bool,
+    #[serde(default = "default_consult_max_per_task")]
+    pub max_per_task: u32,
+    #[serde(default = "default_consult_daily_limit")]
+    pub daily_limit: u32,
+}
+
+impl Default for SecondBrainConfig {
+    fn default() -> Self {
+        Self {
+            mode: ConsultMode::Auto,
+            preferred: Vec::new(),
+            effort: ConsultEffort::High,
+            allow_fallback: true,
+            max_per_task: default_consult_max_per_task(),
+            daily_limit: default_consult_daily_limit(),
+        }
+    }
+}
+
+/// Request payload sent to a node (`HubToMachine::RunConsult`) for one-shot independent
+/// heterogeneous-model reasoning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultRequestPayload {
+    pub cwd: String,
+    #[serde(default)]
+    pub reason: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertainty: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_engine: Option<RunAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred: Vec<ConsultPreferredEntry>,
+    #[serde(default)]
+    pub effort: ConsultEffort,
+    #[serde(default = "default_consult_allow_fallback")]
+    pub allow_fallback: bool,
+}
+
+/// Structured independent decision critique returned by the Second Brain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsultOutput {
+    pub recommendation: String,
+    pub reason: String,
+    #[serde(default)]
+    pub blind_spots: Vec<String>,
+    #[serde(default)]
+    pub counterargument: String,
+    #[serde(default)]
+    pub verification: String,
+}
+
+/// Outcome of a `RunConsult` execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsultStatus {
+    Completed,
+    Skipped,
+    Failed,
 }
 
 /// Request payload sent to a node (`HubToMachine::DraftTask`) to analyze
@@ -3529,6 +3679,12 @@ pub enum HubToMachine {
         request_id: String,
         payload: TaskDraftPayload,
     },
+    /// Run a one-shot read-only heterogeneous Second Brain consultation (`offdesk consult`).
+    #[serde(rename = "run_consult")]
+    RunConsult {
+        request_id: String,
+        payload: ConsultRequestPayload,
+    },
     #[serde(rename = "attach_resize")]
     AttachResize {
         attach_id: String,
@@ -3795,6 +3951,26 @@ pub enum MachineToHub {
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         engine: Option<RunAgent>,
+        #[serde(default)]
+        duration_ms: u64,
+    },
+    /// Reply to `HubToMachine::RunConsult`.
+    #[serde(rename = "consult_result")]
+    ConsultResult {
+        request_id: String,
+        status: ConsultStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<ConsultOutput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<RunAgent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<ConsultEffort>,
         #[serde(default)]
         duration_ms: u64,
     },
@@ -4301,6 +4477,35 @@ pub enum BrowserEvent {
         reset: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<SessionUsageSummary>,
+    },
+    /// Live Second Brain (`offdesk consult`) status capsule update for an active conversation.
+    #[serde(rename = "consult_progress")]
+    ConsultProgress {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_id: Option<String>,
+        /// `"started" | "completed" | "skipped" | "failed"`
+        phase: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default)]
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recommendation: Option<String>,
+        #[serde(default)]
+        blind_spots_count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
 }
 

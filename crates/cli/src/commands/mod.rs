@@ -3,6 +3,7 @@ pub mod bot_groups;
 pub mod bots;
 pub mod bridges;
 pub mod browser;
+pub mod consult;
 pub mod db;
 pub mod delegation;
 pub mod dossier;

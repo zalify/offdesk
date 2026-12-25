@@ -133,7 +133,7 @@ pub fn study_prompt(
          {routine_prompt}\n\
          \n\
          要求：\n\
-         1. 这是一次无人值守的只读调研与经验沉淀：仅使用只读联网/文件工具（WebSearch、WebFetch、Read、Grep、Glob）查证资料，不得修改任何文件。\n\
+         1. 这是一次无人值守的只读调研与经验沉淀：仅使用只读联网/文件工具（WebSearch、WebFetch、Read、Grep、Glob）查证资料，不得修改任何文件；后台巡查/整理任务中不要调用 offdesk consult。\n\
          2. 审慎评估来源质量：优先官方文档、一手变更日志、权威技术资料或本地代码事实；剔除营销软文、无依据传闻、与已有经验重复的内容，以及上述已被驳回的方向。\n\
          3. 提炼真正对后续工作有长期复利价值的经验，最多输出 {MAX_LESSONS_PER_RUN} 条；如果本次没有值得沉淀的新收获，请返回空数组 `\"lessons\": []`。\n\
          4. 若某条新经验直接修正或替代上方某条已有生效经验，可在 `supersedes_id` 填写其短 ID（如 `a1b2c3d4`），否则填 `null`。\n\

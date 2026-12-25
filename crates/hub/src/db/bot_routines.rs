@@ -699,6 +699,7 @@ fn patrol_prompt(conn: &Connection, bot: &TerminalBotRow, routine: &RoutineRow) 
     Ok(format!(
         "{}\n\n定时巡查「{}」：\n{}\n\n这是一次无人值守的只读巡查：只读文件、不改任何东西。\
          需要人决定的事用 `offdesk ask` 提问，值得登记的事项用 `offdesk item` 记录；\
+         后台巡查/整理任务中不要调用 offdesk consult。\
          最后的回答保持简短（几句话，说明查了什么、发现了什么）。",
         dossier.text, routine.name, routine.prompt
     ))
