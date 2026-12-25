@@ -3526,6 +3526,14 @@ export function PrecisionLiveBridge({
                     )
                 : undefined
             }
+            onCreateAgentSession={
+              activeAgent
+                ? () => void handleCreateBotSubSession(activeAgent)
+                : undefined
+            }
+            creatingAgentSession={
+              Boolean(activeAgent) && creatingBotSessionId === activeAgent?.id
+            }
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
                 ? activeThread && terminalThreadIds.has(activeThread.id)

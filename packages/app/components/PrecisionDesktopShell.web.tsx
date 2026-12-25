@@ -1900,6 +1900,17 @@ export function PrecisionDesktopShell({
               onSelectThread={handleSelectThread}
               onSelectAgent={handleFeishuSelectAgent}
               onSelectAgentThread={handleFeishuSelectAgentThread}
+              onStartAgentThread={
+                onStartAgentThread
+                  ? async (agent) => {
+                      setSelectedAgentId(agent.id);
+                      const created = await onStartAgentThread(agent);
+                      if (created) {
+                        handleSelectThread(created);
+                      }
+                    }
+                  : undefined
+              }
               onSelectBotGroup={handleFeishuSelectBotGroup}
               onHoverRow={handleFeishuHoverRow}
               onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
