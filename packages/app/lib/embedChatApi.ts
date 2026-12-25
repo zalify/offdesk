@@ -611,6 +611,13 @@ export async function listEmbedOutputs(
 
 export const fetchEmbedOutputs = listEmbedOutputs;
 
+function encodeEmbedOutputPath(filename: string): string {
+  return filename
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
 export function buildEmbedOutputFileUrl(
   sessionId: string,
   filename: string,
@@ -624,7 +631,7 @@ export function buildEmbedOutputFileUrl(
   const qs = normalizedToken
     ? `?customerAccessToken=${encodeURIComponent(normalizedToken)}`
     : "";
-  return `${normalizeApiBase(apiBase)}/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs/${encodeURIComponent(filename)}${qs}`;
+  return `${normalizeApiBase(apiBase)}/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs/${encodeEmbedOutputPath(filename)}${qs}`;
 }
 
 export interface EmbedOutputBlobResult {
@@ -644,7 +651,7 @@ export async function fetchEmbedOutputBlob(
     customerAccessToken,
   );
   const response = await embedFetchRaw(
-    `/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs/${encodeURIComponent(filename)}`,
+    `/api/embed/sessions/${encodeURIComponent(sessionId)}/outputs/${encodeEmbedOutputPath(filename)}`,
     {
       method: "GET",
       auth: true,

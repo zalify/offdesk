@@ -1,17 +1,31 @@
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import fs from "node:fs";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import path from "node:path";
+// @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { buildEmbedChatItems } from "@/lib/embedTranscript";
+import {
+  resolveEmbedOutputName,
+  type EmbedOutputsImageResolver,
+} from "@/lib/embedOutputImages";
 import type {
+  EmbedOutputFile,
   EmbedSequencedEvent,
   PeerSessionSummary,
 } from "@/lib/embedChatApi";
 import {
+  AssistantMarkdownContent,
   computeHighestLoadedSeq,
   computeOwnTurnCount,
   ContinueContextChip,
   detectInterruptedTurn,
   EMBED_ASSISTANT_MESSAGE_CLASS,
+  EmbedFilesButton,
+  EmbedFilesDrawerContent,
   isPeerSessionNewer,
   isPeerSessionWorking,
   PeerReadOnlyBanner,
@@ -352,5 +366,213 @@ describe("EmbedChatShell ODK-366 colleague peer sessions", () => {
     );
     expect(chipHtml).toContain('data-testid="embed-continue-context-chip"');
     expect(chipHtml).toContain("将附带 Mia 的最近 3 轮对话作为参考");
+  });
+});
+
+describe("EmbedChatShell ODK-457 inline output images & top-bar Files drawer", () => {
+  const sampleFiles: EmbedOutputFile[] = [
+    {
+      name: "quote-sheet.png",
+      size: 51_200,
+      modifiedAt: 1000,
+      mime: "image/png",
+    },
+    {
+      name: "spec.pdf",
+      size: 120_000,
+      modifiedAt: 2000,
+      mime: "application/pdf",
+    },
+  ];
+
+  const makeResolver = (
+    states: Record<
+      string,
+      { status: "loading" | "ready" | "error"; url?: string; error?: string }
+    >,
+  ): EmbedOutputsImageResolver => ({
+    matchOutputName: (src) =>
+      resolveEmbedOutputName(src, sampleFiles, { sessionId: "sess_1" }),
+    getState: (outputName) => ({
+      outputName,
+      ...(states[outputName] ?? { status: "loading" as const }),
+    }),
+    ensureLoaded: () => {},
+    onPreview: () => {},
+    onDownload: () => {},
+  });
+
+  it("keeps AssistantMarkdownContent backward-compatible when embedOutputsResolver is omitted", () => {
+    const html = renderToStaticMarkup(
+      createElement(AssistantMarkdownContent, {
+        text: "普通回复\n\n![Logo](https://example.com/logo.png)\n\n```ts\nconst x = 1;\n```",
+      }),
+    );
+    expect(html).toContain("普通回复");
+    expect(html).toContain('src="https://example.com/logo.png"');
+    expect(html).toContain("const x = 1;");
+    expect(html).not.toContain('data-testid="embed-inline-output-image"');
+  });
+
+  it("renders inline authenticated blob image card with preview and download actions, eliminating broken image src", () => {
+    const md = [
+      "报价图已生成：",
+      "",
+      "![报价单预览](/home/node/.offdesk/embed/t1/u1/customers/c1/outputs/quote-sheet.png)",
+      "",
+      "![加载中图片](outputs/pending.png)",
+      "",
+      "![失败图片](file:///home/node/outputs/broken.png)",
+      "",
+      "```md",
+      "![代码块里的图片](outputs/quote-sheet.png)",
+      "```",
+    ].join("\n");
+
+    const resolver = makeResolver({
+      "quote-sheet.png": { status: "ready", url: "blob:auth-quote-sheet" },
+      "pending.png": { status: "loading" },
+      "broken.png": { status: "error", error: "404 Not Found" },
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantMarkdownContent, {
+        text: md,
+        embedOutputsResolver: resolver,
+      }),
+    );
+
+    // Ready image renders authenticated blob: URL + preview & download buttons
+    expect(html).toContain('data-testid="embed-inline-output-image"');
+    expect(html).toContain('src="blob:auth-quote-sheet"');
+    expect(html).toContain('data-testid="embed-inline-output-preview-btn"');
+    expect(html).toContain('data-testid="embed-inline-output-download-btn"');
+    // Raw local path must NOT appear as an <img src>
+    expect(html).not.toContain(
+      'src="/home/node/.offdesk/embed/t1/u1/customers/c1/outputs/quote-sheet.png"',
+    );
+    expect(html).not.toContain('src="outputs/pending.png"');
+    expect(html).not.toContain('src="file:///home/node/outputs/broken.png"');
+    // Loading & error states render cleanly with Retry button
+    expect(html).toContain('data-testid="embed-inline-output-loading"');
+    expect(html).toContain("正在加载图片…");
+    expect(html).toContain('data-testid="embed-inline-output-error"');
+    expect(html).toContain('data-testid="embed-inline-output-retry-btn"');
+    // Fenced code block stays raw code
+    expect(html).toContain("![代码块里的图片](outputs/quote-sheet.png)");
+  });
+
+  it("renders inline table output images via authenticated blob URL without breaking table layout", () => {
+    const md = [
+      "| 名称 | 预览 |",
+      "| --- | --- |",
+      "| 报价单 | ![报价单](quote-sheet.png) |",
+    ].join("\n");
+
+    const html = renderToStaticMarkup(
+      createElement(AssistantMarkdownContent, {
+        text: md,
+        embedOutputsResolver: makeResolver({
+          "quote-sheet.png": { status: "ready", url: "blob:table-img" },
+        }),
+      }),
+    );
+    expect(html).toContain("<table");
+    expect(html).toContain('src="blob:table-img"');
+    expect(html).toContain('data-embed-output="quote-sheet.png"');
+    expect(html).not.toContain('src="quote-sheet.png"');
+  });
+
+  it("renders compact top-bar Files button matching Memory style with optional count", () => {
+    const emptyBtn = renderToStaticMarkup(
+      createElement(EmbedFilesButton, {
+        count: 0,
+        open: false,
+        onToggle: () => {},
+      }),
+    );
+    expect(emptyBtn).toContain('data-testid="embed-files-btn"');
+    expect(emptyBtn).toContain('aria-expanded="false"');
+    expect(emptyBtn).toContain("文件");
+    expect(emptyBtn).not.toContain('data-testid="embed-files-count"');
+
+    const countedBtn = renderToStaticMarkup(
+      createElement(EmbedFilesButton, {
+        count: 3,
+        open: true,
+        onToggle: () => {},
+      }),
+    );
+    expect(countedBtn).toContain('aria-expanded="true"');
+    expect(countedBtn).toContain('data-testid="embed-files-count"');
+    expect(countedBtn).toContain("(3)");
+  });
+
+  it("renders Files drawer content for both own session and peer read-only session with preview, download, and refresh", () => {
+    const ownHtml = renderToStaticMarkup(
+      createElement(EmbedFilesDrawerContent, {
+        files: sampleFiles,
+        refreshing: false,
+        downloadingName: null,
+        peerDisplayName: null,
+        getImageState: (name) =>
+          name === "quote-sheet.png"
+            ? { outputName: name, status: "ready", url: "blob:drawer-quote" }
+            : { outputName: name, status: "loading" },
+        onRefresh: () => {},
+        onRetryImage: () => {},
+        onPreviewImage: () => {},
+        onDownload: () => {},
+      }),
+    );
+    expect(ownHtml).toContain("当前会话输出文件（outputs · 2）");
+    expect(ownHtml).toContain('data-testid="embed-files-refresh-btn"');
+    expect(ownHtml).toContain('src="blob:drawer-quote"');
+    expect(ownHtml).toContain('data-testid="embed-files-preview-quote-sheet.png"');
+    expect(ownHtml).toContain('data-testid="embed-files-download-quote-sheet.png"');
+    expect(ownHtml).toContain('data-testid="embed-files-download-spec.pdf"');
+
+    const peerHtml = renderToStaticMarkup(
+      createElement(EmbedFilesDrawerContent, {
+        files: sampleFiles,
+        refreshing: false,
+        downloadingName: null,
+        peerDisplayName: "Mia",
+        getImageState: (name) => ({ outputName: name, status: "loading" }),
+        onRefresh: () => {},
+        onRetryImage: () => {},
+        onPreviewImage: () => {},
+        onDownload: () => {},
+      }),
+    );
+    expect(peerHtml).toContain("Mia 的输出文件（outputs · 2）");
+
+    const emptyHtml = renderToStaticMarkup(
+      createElement(EmbedFilesDrawerContent, {
+        files: [],
+        refreshing: false,
+        downloadingName: null,
+        peerDisplayName: null,
+        getImageState: (name) => ({ outputName: name, status: "loading" }),
+        onRefresh: () => {},
+        onRetryImage: () => {},
+        onPreviewImage: () => {},
+        onDownload: () => {},
+      }),
+    );
+    expect(emptyHtml).toContain('data-testid="embed-files-empty"');
+    expect(emptyHtml).toContain("当前会话暂无生成的文件。");
+  });
+
+  it("removes the persistent bottom outputs card from the chat stream in favor of the top-bar Files drawer", () => {
+    const shellPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "EmbedChatShell.web.tsx",
+    );
+    const src: string = fs.readFileSync(shellPath, "utf8");
+    expect(src).not.toContain("生成的文件（outputs ·");
+    expect(src).toContain('data-testid="embed-files-btn"');
+    expect(src).toContain('data-testid="embed-files-dialog"');
+    expect(src).toContain("embedOutputsResolver={embedOutputsResolver}");
   });
 });
