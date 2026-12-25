@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowUp, Loader2 } from "lucide-react";
+import { ArrowUp, Loader2, Square } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Button, Textarea, type TextareaProps } from "./controls";
 
@@ -29,20 +29,26 @@ export const ComposerDock = React.forwardRef<
 ComposerDock.displayName = "ComposerDock";
 
 export interface ComposerCardProps extends React.HTMLAttributes<HTMLDivElement> {
+  ref?: React.Ref<HTMLDivElement>;
   /** Files are being dragged over the card. */
   dragging?: boolean;
+  /** One row: text area and actions side by side (an empty box on a phone). */
+  compact?: boolean;
 }
 
 export function ComposerCard({
   dragging = false,
+  compact = false,
   className,
   ...props
 }: ComposerCardProps): React.ReactElement {
   return (
     <div
       data-slot="composer-card"
+      data-compact={compact ? "" : undefined}
       className={cn(
-        "flex min-w-0 flex-col rounded-2xl border bg-clip-padding shadow-lg/5 transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
+        "relative flex min-w-0 flex-col border bg-clip-padding shadow-lg/5 transition-all duration-150 focus-within:border-foreground/30 focus-within:ring-[3px] focus-within:ring-foreground/[0.08]",
+        compact ? "rounded-[26px] py-[3px]" : "rounded-2xl",
         dragging ? "border-brand bg-brand-soft" : "border-border bg-surface",
         className,
       )}
@@ -54,6 +60,8 @@ export function ComposerCard({
 export interface ComposerTextareaProps
   extends Omit<TextareaProps, "size" | "unstyled" | "rows" | "className" | "value"> {
   value: string;
+  /** One row, between the buttons that `ComposerActions` puts on both sides. */
+  compact?: boolean;
   /** Called when the text makes the box grow or shrink. */
   onHeightChange?: () => void;
 }
@@ -62,6 +70,7 @@ export interface ComposerTextareaProps
 export function ComposerTextarea({
   ref,
   value,
+  compact = false,
   onHeightChange,
   ...props
 }: ComposerTextareaProps): React.ReactElement {
@@ -81,7 +90,7 @@ export function ComposerTextarea({
     )}px`;
     el.style.height = nextHeight;
     if (nextHeight !== prevHeight) onHeightChangeRef.current?.();
-  }, [value]);
+  }, [value, compact]);
 
   return (
     <Textarea
@@ -89,21 +98,31 @@ export function ComposerTextarea({
       unstyled
       rows={1}
       value={value}
-      className="w-full [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted"
+      className={cn(
+        "block w-full [&_textarea]:block [&_textarea]:box-border [&_textarea]:max-h-[180px] [&_textarea]:min-h-[44px] [&_textarea]:max-sm:min-h-[44px] [&_textarea]:w-full [&_textarea]:resize-none [&_textarea]:border-0 [&_textarea]:bg-transparent [&_textarea]:px-3.5 [&_textarea]:pt-3 [&_textarea]:pb-1.5 [&_textarea]:font-sans [&_textarea]:text-sm [&_textarea]:leading-normal [&_textarea]:text-foreground [&_textarea]:outline-none [&_textarea]:placeholder:text-foreground-muted [&_textarea]:placeholder:overflow-hidden [&_textarea]:placeholder:text-ellipsis [&_textarea]:placeholder:whitespace-nowrap",
+        compact && "[&_textarea]:pr-14 [&_textarea]:pl-12",
+      )}
       {...props}
     />
   );
 }
 
-/** The row under the text: controls on the left, the send button on the right. */
+/**
+ * The row under the text: controls on the left, the send button on the right. `compact`
+ * puts both sides over the one-row text area; the space between them stays the text's.
+ */
 export function ComposerActions({
+  compact = false,
   className,
   ...props
-}: React.HTMLAttributes<HTMLDivElement>): React.ReactElement {
+}: React.HTMLAttributes<HTMLDivElement> & { compact?: boolean }): React.ReactElement {
   return (
     <div
       className={cn(
-        "flex items-center justify-between gap-1.5 px-2 pt-1 pb-2",
+        "flex items-center justify-between gap-1.5 px-2",
+        compact
+          ? "pointer-events-none absolute inset-0 *:flex-none *:pointer-events-auto"
+          : "pt-1 pb-2",
         className,
       )}
       {...props}
@@ -142,6 +161,42 @@ export function ComposerSendButton({
         <Loader2 size={15} className="animate-spin" />
       ) : (
         <ArrowUp size={16} strokeWidth={2.2} />
+      )}
+    </Button>
+  );
+}
+
+/** Stops the running turn; it stands where the send button is, and looks like it. */
+export function ComposerStopButton({
+  isZh,
+  stopping = false,
+  secondary = false,
+  onClick,
+  "data-testid": testId,
+}: {
+  isZh: boolean;
+  stopping?: boolean;
+  /** Beside a send button that is ready to be pressed. */
+  secondary?: boolean;
+  onClick: () => void;
+  "data-testid"?: string;
+}): React.ReactElement {
+  const label = stopping ? (isZh ? "停止中…" : "Stopping…") : isZh ? "停止" : "Stop";
+  return (
+    <Button
+      variant={secondary ? "outline" : "default"}
+      size="icon-sm"
+      className="shrink-0 rounded-full"
+      data-testid={testId}
+      disabled={stopping}
+      onClick={onClick}
+      aria-label={label}
+      title={stopping ? label : `${label} (Esc)`}
+    >
+      {stopping ? (
+        <Loader2 size={14} className="animate-spin" />
+      ) : (
+        <Square className="size-3 fill-current opacity-100" />
       )}
     </Button>
   );

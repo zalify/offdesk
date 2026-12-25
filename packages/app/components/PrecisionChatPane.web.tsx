@@ -22,6 +22,11 @@ import {
   Reply,
   RotateCcw,
   Send,
+  SquareTerminal,
+  Wrench,
+  Globe,
+  FilePenLine,
+  FileSearch,
   Sparkles,
   Table2,
 } from "lucide-react";
@@ -175,11 +180,22 @@ import {
   resolveApprovalPromptPreview,
 } from "@/lib/chatApprovalAndMcp";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import { AiWaveLoader } from "./PrecisionThreadActivity.web";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
 import { PrecisionQuestionCard } from "./PrecisionQuestionCard.web";
 import { chatBubbleFullTime, chatBubbleTimeLabel } from "@/lib/chatTimeLabel";
-import { formatToolGroupSummaryLabel } from "@/lib/toolDurationSummary";
+import { computeToolGroupDurationMs, formatToolGroupDuration } from "@/lib/toolDurationSummary";
+import { summarizeTools, toolKind } from "@/lib/toolSummary";
+import { extractLatestPlanSteps } from "@/lib/planSteps";
+import { chatTimeBreaks } from "@/lib/chatTimeBreaks";
+import { mentionedArtifactsByMessage } from "@/lib/mentionedArtifacts";
+import { plainLiveSummary } from "@/lib/imInboxModel";
+import {
+  ChatArtifactCards,
+  ChatBusyLine,
+  ChatMessage,
+  ChatStoppedLine,
+  ChatTimeBreak,
+} from "./PrecisionChatMessageParts.web";
 import "./PrecisionChatPane.css";
 
 // ── Pure helpers (exported & unit-tested) ──────────────────────────────────
@@ -245,15 +261,11 @@ export function groupTranscriptBlocks(
 
   const flushTools = () => {
     if (pendingTools.length === 0) return;
-    if (pendingTools.length === 1) {
-      blocks.push({ kind: "message", message: pendingTools[0] });
-    } else {
-      blocks.push({
-        kind: "tool-group",
-        id: `tg-${pendingTools[0].id}`,
-        tools: pendingTools,
-      });
-    }
+    blocks.push({
+      kind: "tool-group",
+      id: `tg-${pendingTools[0].id}`,
+      tools: pendingTools,
+    });
     pendingTools = [];
   };
 
@@ -445,40 +457,11 @@ class ChatScrollAnchor extends React.Component<ChatScrollAnchorProps> {
 
   render() {
     return (
-      <div ref={this.listRef} className="flex w-full min-w-0 flex-col gap-4">
+      <div ref={this.listRef} className="flex w-full min-w-0 flex-col gap-5">
         {this.props.children}
       </div>
     );
   }
-}
-
-const WorkingElapsedBadge = React.memo(function WorkingElapsedBadge({
-  startedAtMs,
-}: {
-  startedAtMs: number;
-}) {
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [startedAtMs]);
-
-  const elapsedSec = Math.max(1, Math.floor((nowMs - startedAtMs) / 1000));
-  return (
-    <span className="shrink-0 font-mono text-[11.5px] text-foreground-muted">
-      {elapsedSec}s
-    </span>
-  );
-});
-
-function formatClock(ms?: number): string {
-  if (!ms) return "";
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 const MarkdownBubble = React.memo(function MarkdownBubble({
@@ -561,50 +544,68 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   isZh,
   onToggle,
 }: ToolGroupRowProps) {
-  const uniqueNames = useMemo(
-    () => Array.from(new Set(tools.map((tItem) => tItem.tool_name).filter(Boolean))),
-    [tools],
+  const summary = useMemo(() => summarizeTools(tools, isZh), [tools, isZh]);
+  // A short run says enough without its duration
+  const durationMs = useMemo(
+    () => computeToolGroupDurationMs(tools, nextAssistantAtMs),
+    [tools, nextAssistantAtMs],
   );
-  const summaryLabel = useMemo(
-    () => formatToolGroupSummaryLabel(tools, isZh, nextAssistantAtMs),
-    [tools, isZh, nextAssistantAtMs],
-  );
+  const duration =
+    durationMs !== null && durationMs >= 60_000 ? formatToolGroupDuration(durationMs, isZh) : null;
   const handleToggle = useCallback(() => onToggle(id), [id, onToggle]);
+  const only = tools.length === 1 ? tools[0] : null;
+  const onlyText = only ? cleanToolDisplayText(only.tool_name, only.text) : "";
+  const kinds = new Set(tools.map((tool) => toolKind(tool.tool_name)));
+  const Icon = kinds.has("command")
+    ? SquareTerminal
+    : kinds.has("edit")
+      ? FilePenLine
+      : kinds.has("read")
+        ? FileSearch
+        : kinds.has("web")
+          ? Globe
+          : Wrench;
   return (
-    <div>
-      <ChatEventDisclosure
-        open={open}
-        onToggle={handleToggle}
-        label={summaryLabel}
-        detail={
-          uniqueNames.length > 0 ? (
-            <span className="font-mono text-[11.5px]">
-              {uniqueNames.slice(0, 3).join(", ")}
-            </span>
-          ) : null
-        }
-      >
-        <div className="flex flex-col border-t border-border-outline bg-surface">
+    <ChatEventDisclosure
+      data-testid="precision-tool-line"
+      open={open}
+      onToggle={handleToggle}
+      icon={<Icon size={15} strokeWidth={1.7} />}
+      label={duration ? `${summary} · ${duration}` : summary}
+    >
+      {only ? (
+        <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs leading-[1.6] text-foreground-secondary [overflow-wrap:anywhere]">
+          {only.tool_name ? (
+            <span className="font-semibold text-foreground">{only.tool_name} </span>
+          ) : null}
+          {onlyText}
+        </div>
+      ) : (
+        <div className="flex max-h-[320px] flex-col overflow-y-auto">
           {tools.map((toolMsg) => {
             const arg = cleanToolDisplayText(toolMsg.tool_name, toolMsg.text);
             return (
               <ChatEventRow
                 key={toolMsg.id}
                 mono
-                className="border-b border-border-outline last:border-b-0"
+                className="shrink-0 border-b border-border-outline last:border-b-0"
                 label={toolMsg.tool_name || undefined}
                 detail={arg}
+                detailTitle={arg}
               />
             );
           })}
         </div>
-      </ChatEventDisclosure>
-    </div>
+      )}
+    </ChatEventDisclosure>
   );
 }, areToolGroupRowPropsEqual);
 
 interface TranscriptMessageRowProps {
   msg: TerminalTranscriptMessage;
+  /** Outputs this message names, shown as cards under it. */
+  artifacts?: readonly ChatArtifactItem[];
+  onOpenArtifact: (item: ChatArtifactItem) => void;
   isZh: boolean;
   machineId: string;
   activeThreadCwd?: string;
@@ -632,12 +633,33 @@ interface TranscriptMessageRowProps {
   onNudgeQuestionConfirm: () => Promise<void> | void;
 }
 
+/** The list is rebuilt on every poll: what matters is whether its cards look the same. */
+function sameArtifacts(
+  a: readonly ChatArtifactItem[] = [],
+  b: readonly ChatArtifactItem[] = [],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((item, i) => {
+      const other = b[i];
+      return (
+        item.kind === other.kind &&
+        item.id === other.id &&
+        item.title === other.title &&
+        item.updatedAt === other.updatedAt
+      );
+    })
+  );
+}
+
 function areTranscriptMessageRowPropsEqual(
   prev: TranscriptMessageRowProps,
   next: TranscriptMessageRowProps,
 ): boolean {
   if (
     prev.isZh !== next.isZh ||
+    !sameArtifacts(prev.artifacts, next.artifacts) ||
+    prev.onOpenArtifact !== next.onOpenArtifact ||
     prev.machineId !== next.machineId ||
     prev.activeThreadCwd !== next.activeThreadCwd ||
     prev.knownDraftRefs !== next.knownDraftRefs ||
@@ -935,6 +957,8 @@ const OffdeskSystemNoticeCard = React.memo(function OffdeskSystemNoticeCard({
 
 const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   msg,
+  artifacts,
+  onOpenArtifact,
   isZh,
   machineId,
   activeThreadCwd,
@@ -968,12 +992,11 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             data-testid="precision-compaction-card"
             open={compactionOpen}
             onToggle={() => onToggleCompaction(msg.id)}
-            label={isZh ? "上下文已压缩" : "Context compacted"}
-            detail={isZh ? "已续接前序对话" : "Continued from earlier session"}
-            time={timeStr || undefined}
-            timeTitle={timeTitle}
+            icon={<Layers size={15} strokeWidth={1.7} />}
+            title={timeTitle}
+            label={isZh ? "上下文已压缩，接着之前的对话" : "Context compacted, continued from before"}
           >
-            <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words border-t border-border-outline bg-surface px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
+            <div className="max-h-[280px] overflow-y-auto whitespace-pre-wrap break-words px-3 py-2.5 text-[12.5px] leading-[1.55] text-foreground-muted">
               {msg.text}
             </div>
           </ChatEventDisclosure>
@@ -1024,7 +1047,38 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       Boolean(cleanText || paths.length > 0);
 
     return (
-      <div className="flex flex-col items-end gap-1">
+      <ChatMessage
+        align="end"
+        time={timeStr || undefined}
+        timeTitle={timeTitle}
+        pinned={isRecalling}
+        actions={
+          canRecall ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="precision-recall-message"
+              disabled={recallDisabled}
+              className="h-5 gap-1 px-1.5 text-[11.5px] font-normal text-foreground-muted pointer-coarse:h-9 pointer-coarse:px-2.5 pointer-coarse:text-xs"
+              title={
+                isZh
+                  ? "撤回这条消息和之后的对话，文字放回输入框"
+                  : "Rewind to this message and place its text back in the composer"
+              }
+              onClick={() => onRecallMessage(msg)}
+            >
+              <RotateCcw size={11} strokeWidth={1.8} />
+              {isRecalling
+                ? isZh
+                  ? "撤回中…"
+                  : "Rewinding…"
+                : isZh
+                  ? "撤回"
+                  : "Rewind"}
+            </Button>
+          ) : null
+        }
+      >
         {senderName ? (
           <div
             className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
@@ -1078,7 +1132,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
         ) : null}
         {parsedAskDelivery ? (
           <div
-            className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground"
+            className="flex max-w-[min(82%,600px)] flex-col gap-1.5 rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground"
             data-testid="precision-bot-ask-reply-bubble"
           >
             <div className="border-l-2 border-brand/50 pl-2 text-xs text-foreground-muted">
@@ -1101,7 +1155,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             ) : null}
           </div>
         ) : cleanText ? (
-          <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+          <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
             <MarkdownBubble
               text={cleanText}
               knownDrafts={knownDraftRefs}
@@ -1111,60 +1165,13 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
             />
           </div>
         ) : null}
-        {timeStr || canRecall ? (
-          <div className="flex items-center gap-2">
-            {canRecall ? (
-              <Button
-                variant="outline"
-                size="xs"
-                data-testid="precision-recall-message"
-                disabled={recallDisabled}
-                className="gap-1"
-                title={
-                  isZh
-                    ? "撤回这条消息和之后的对话，文字放回输入框"
-                    : "Rewind to this message and place its text back in the composer"
-                }
-                onClick={() => onRecallMessage(msg)}
-              >
-                <RotateCcw size={11} strokeWidth={1.8} />
-                {isRecalling
-                  ? isZh
-                    ? "撤回中…"
-                    : "Rewinding…"
-                  : isZh
-                    ? "撤回"
-                    : "Rewind"}
-              </Button>
-            ) : null}
-            {timeStr ? (
-              <span
-                className="px-0.5 font-mono text-[11px] text-foreground-muted"
-                title={timeTitle}
-              >
-                {timeStr}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      </ChatMessage>
     );
   }
 
   if (msg.role === "tool") {
-    const arg = cleanToolDisplayText(msg.tool_name, msg.text);
     return (
       <div className="flex flex-col gap-2">
-        {arg || msg.tool_name ? (
-          <ChatEventCard>
-            <ChatEventRow
-              mono
-              label={msg.tool_name || undefined}
-              detail={arg}
-            />
-          </ChatEventCard>
-        ) : null}
-
         {msg.questions && msg.questions.length > 0 ? (
           <PrecisionQuestionCard
             messageId={msg.id}
@@ -1185,22 +1192,17 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
 
   // Agent Markdown prose
   return (
-    <div className="flex w-full flex-col items-start gap-1">
+    <ChatMessage align="start" time={timeStr || undefined} timeTitle={timeTitle}>
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
         knownAgents={knownAgentRefs}
         onClick={onProseClick}
       />
-      {timeStr ? (
-        <span
-          className="px-0.5 font-mono text-[11px] text-foreground-muted"
-          title={timeTitle}
-        >
-          {timeStr}
-        </span>
+      {artifacts && artifacts.length > 0 ? (
+        <ChatArtifactCards items={artifacts} onOpen={onOpenArtifact} isZh={isZh} />
       ) : null}
-    </div>
+    </ChatMessage>
   );
 }, areTranscriptMessageRowPropsEqual);
 
@@ -1260,7 +1262,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
       );
     }
     return (
-      <div className="flex flex-col items-end gap-1">
+      <ChatMessage align="end" time={msg.timestamp || undefined}>
         {senderName ? (
           <div
             className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-foreground-muted"
@@ -1272,7 +1274,7 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
             <span>{senderName}</span>
           </div>
         ) : null}
-        <div className="max-w-[min(82%,600px)] rounded-[16px_6px_16px_16px] bg-surface-hover/65 px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
+        <div className="max-w-[min(82%,600px)] rounded-[16px_16px_5px_16px] bg-surface-hover px-3.5 py-2.5 text-sm leading-[1.55] text-foreground">
           <MarkdownBubble
             text={cleanBody}
             knownDrafts={knownDraftRefs}
@@ -1281,24 +1283,18 @@ const FallbackMessageRow = React.memo(function FallbackMessageRow({
             className="!w-auto !leading-[1.55]"
           />
         </div>
-        <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
-          {msg.timestamp}
-        </span>
-      </div>
+      </ChatMessage>
     );
   }
   return (
-    <div className="flex w-full flex-col items-start gap-1">
+    <ChatMessage align="start" time={msg.timestamp || undefined}>
       <MarkdownBubble
         text={msg.text}
         knownDrafts={knownDraftRefs}
         knownAgents={knownAgentRefs}
         onClick={onProseClick}
       />
-      <span className="px-0.5 font-mono text-[11px] text-foreground-muted">
-        {msg.timestamp}
-      </span>
-    </div>
+    </ChatMessage>
   );
 }, areFallbackMessageRowPropsEqual);
 
@@ -2357,6 +2353,7 @@ export function PrecisionChatPane({
     },
     [],
   );
+  useEffect(() => setExpandedToolGroups({}), [threadKey]);
   const handleToggleExpandedGroup = useCallback((id: string) => {
     setExpandedToolGroups((prev) => ({
       ...prev,
@@ -2398,6 +2395,36 @@ export function PrecisionChatPane({
   const recallDisabled = Boolean(recallingMessageId);
   const hasNudgeQuestionConfirm = Boolean(onNudgeQuestionConfirm);
 
+  const timeBreaks = useMemo(
+    () =>
+      chatTimeBreaks(
+        blocks.map((block) =>
+          block.kind === "tool-group"
+            ? {
+                id: block.id,
+                atMs: block.tools[0]?.at_ms,
+                endMs: block.tools[block.tools.length - 1]?.at_ms,
+              }
+            : { id: block.message.id, atMs: block.message.at_ms },
+        ),
+      ),
+    [blocks],
+  );
+  const cardsByMessage = useMemo(
+    () =>
+      mentionedArtifactsByMessage(
+        visibleBlocks.flatMap((block) => (block.kind === "message" ? [block.message] : [])),
+        unifiedArtifacts,
+      ),
+    [unifiedArtifacts, visibleBlocks],
+  );
+  const openChatArtifactRef = useRef(openChatArtifact);
+  openChatArtifactRef.current = openChatArtifact;
+  const handleOpenMentioned = useCallback(
+    (item: ChatArtifactItem) => openChatArtifactRef.current(item),
+    [],
+  );
+
   const renderedMessages = useMemo(
     () =>
       isLoadingTranscript && blocks.length === 0 ? (
@@ -2407,6 +2434,10 @@ export function PrecisionChatPane({
       ) : visibleBlocks.length > 0 ? (
         visibleBlocks.map((block, localIdx) => {
           const globalIdx = blockWindow.startIndex + localIdx;
+          const breakAt = timeBreaks.get(
+            block.kind === "tool-group" ? block.id : block.message.id,
+          );
+          const timeBreak = breakAt ? <ChatTimeBreak atMs={breakAt} isZh={isZh} /> : null;
           if (block.kind === "tool-group") {
             const nextBlock = blocks[globalIdx + 1];
             const nextAssistantAtMs =
@@ -2416,8 +2447,9 @@ export function PrecisionChatPane({
                 ? nextBlock.message.at_ms
                 : undefined;
             return (
+              <React.Fragment key={block.id}>
+              {timeBreak}
               <ToolGroupRow
-                key={block.id}
                 id={block.id}
                 tools={block.tools}
                 nextAssistantAtMs={nextAssistantAtMs}
@@ -2425,6 +2457,7 @@ export function PrecisionChatPane({
                 isZh={isZh}
                 onToggle={handleToggleExpandedGroup}
               />
+              </React.Fragment>
             );
           }
 
@@ -2432,9 +2465,12 @@ export function PrecisionChatPane({
           const hasQuestions =
             msg.role === "tool" && Boolean(msg.questions && msg.questions.length > 0);
           return (
+            <React.Fragment key={msg.id}>
+            {timeBreak}
             <TranscriptMessageRow
-              key={msg.id}
               msg={msg}
+              artifacts={cardsByMessage.get(msg.id)}
+              onOpenArtifact={handleOpenMentioned}
               isZh={isZh}
               machineId={machineId}
               activeThreadCwd={activeThread?.cwd}
@@ -2461,6 +2497,7 @@ export function PrecisionChatPane({
               hasNudgeQuestionConfirm={hasNudgeQuestionConfirm}
               onNudgeQuestionConfirm={handleNudgeQuestionConfirmStable}
             />
+            </React.Fragment>
           );
         })
       ) : visibleFallbackMessages.length > 0 ? (
@@ -2562,11 +2599,13 @@ export function PrecisionChatPane({
       answeredQuestionAt,
       blockWindow.startIndex,
       blocks,
+      cardsByMessage,
       displayRef,
       expandedToolGroups,
       handleComposerSend,
       handleNudgeQuestionConfirmStable,
       handleOpenMedia,
+      handleOpenMentioned,
       handleOpenSentPreview,
       handleProseClick,
       handleRecallMessageStable,
@@ -2582,10 +2621,26 @@ export function PrecisionChatPane({
       questionErrorByMsgId,
       recallDisabled,
       recallingMessageId,
+      timeBreaks,
       visibleBlocks,
       visibleFallbackMessages,
     ],
   );
+
+  const busyText = useMemo(() => {
+    const doing =
+      plainLiveSummary(agentActivity?.detail?.replace(/\s+/g, " ").trim() ?? "", isZh) ||
+      (agentActivity?.phase === "tooling"
+        ? isZh
+          ? "正在执行工具…"
+          : "Running tools…"
+        : isZh
+          ? "正在思考…"
+          : "Thinking…");
+    const steps = extractLatestPlanSteps(transcriptMessages);
+    const done = steps.filter((step) => step.status === "completed").length;
+    return steps.length > done ? `${done}/${steps.length} · ${doing}` : doing;
+  }, [agentActivity?.detail, agentActivity?.phase, isZh, transcriptMessages]);
 
   const activeWaitingRequest = useMemo(
     () => bottomWaitingRequest(waitingRun?.request, blocks),
@@ -2630,7 +2685,7 @@ export function PrecisionChatPane({
           style={{ overflowAnchor: "none" }}
           onScroll={handleScroll}
         >
-          <div className="odk-selectable mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-4">
+          <div className="odk-selectable mx-auto flex w-full min-w-0 max-w-[780px] flex-col gap-5">
             {hiddenTurnCount > 0 || earlierMessages !== "none" ? (
               <div className="flex justify-center py-1">
                 <Button
@@ -2645,7 +2700,10 @@ export function PrecisionChatPane({
                 </Button>
               </div>
             ) : null}
+            {/* Message ids repeat between chats (they are offsets in a file): rows must not
+                carry what was opened in one chat into the next */}
             <ChatScrollAnchor
+              key={threadKey}
               scrollRef={scrollRef}
               rows={blocks.length > 0 ? visibleBlocks : visibleFallbackMessages}
             >
@@ -2653,63 +2711,15 @@ export function PrecisionChatPane({
             </ChatScrollAnchor>
 
             {agentActivity?.busy ? (
-              <div
-                className={cn(
-                  "inline-flex max-w-full w-fit items-center gap-2.5 rounded-xl border border-border-outline bg-background px-3 py-2 text-[13px] font-medium text-foreground-muted",
-                  agentActivity.sending &&
-                    "self-end rounded-[16px_6px_16px_16px] border-transparent bg-surface-hover/65 text-foreground-secondary",
-                )}
-                data-testid="coss-agent-thinking"
-              >
-                <AiWaveLoader
-                  className={cn(
-                    "h-3",
-                    agentActivity.stopping ? "text-danger" : "text-brand",
-                  )}
-                />
-                <span className="min-w-0 truncate">
-                  {agentActivity.sending
-                    ? isZh
-                      ? "正在发送消息…"
-                      : "Sending…"
-                    : agentActivity.stopping
-                      ? isZh
-                        ? "正在发送停止信号…"
-                        : "Stopping…"
-                      : agentActivity.detail
-                        ? agentActivity.detail
-                        : agentActivity.phase === "tooling"
-                          ? isZh
-                            ? `${activeBotName ? `${activeBotName} ` : ""}正在执行工具…`
-                            : `${activeBotName ? `${activeBotName} is running` : "Running"} tools…`
-                          : isZh
-                            ? `${activeBotName ? `${activeBotName} ` : ""}正在思考…`
-                            : `${activeBotName ? `${activeBotName} is thinking…` : "Thinking…"}`}
-                </span>
-                {!agentActivity.sending &&
-                !agentActivity.stopping &&
-                agentActivity.startedAtMs ? (
-                  <WorkingElapsedBadge
-                    startedAtMs={agentActivity.startedAtMs}
-                  />
-                ) : null}
-              </div>
+              agentActivity.sending ? (
+                <ChatBusyLine tone="sending" text={isZh ? "正在发送…" : "Sending…"} isZh={isZh} />
+              ) : agentActivity.stopping ? (
+                <ChatBusyLine tone="stopping" text={isZh ? "正在停止…" : "Stopping…"} isZh={isZh} />
+              ) : (
+                <ChatBusyLine text={busyText} startedAtMs={agentActivity.startedAtMs ?? undefined} isZh={isZh} />
+              )
             ) : agentActivity?.interruptedAtMs ? (
-              <div
-                className="inline-flex w-fit items-center gap-2 rounded-xl border border-border-outline bg-background px-3 py-1.5 text-xs font-medium text-foreground-muted"
-                data-testid="coss-agent-stopped"
-              >
-                <span
-                  className="inline-block h-2 w-2 shrink-0 rounded-[2px] bg-foreground-muted/70"
-                  aria-hidden="true"
-                />
-                <span>
-                  {isZh ? "已发送停止信号，回复已中断" : "Stopped generating"}
-                </span>
-                <span className="font-mono text-[11px] text-foreground-muted/80">
-                  {formatClock(agentActivity.interruptedAtMs)}
-                </span>
-              </div>
+              <ChatStoppedLine atMs={agentActivity.interruptedAtMs} isZh={isZh} />
             ) : null}
 
             {waitingRun && activeWaitingRequest ? (

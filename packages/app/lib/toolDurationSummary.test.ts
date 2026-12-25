@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   computeToolGroupDurationMs,
   formatToolGroupDuration,
-  formatToolGroupSummaryLabel,
 } from "./toolDurationSummary";
 
 describe("toolDurationSummary", () => {
@@ -60,31 +59,5 @@ describe("toolDurationSummary", () => {
 
     expect(formatToolGroupDuration(7_200_000, true)).toBe("2 小时");
     expect(formatToolGroupDuration(7_200_000, false)).toBe("2h");
-  });
-
-  it("builds full summary labels and falls back gracefully when duration is unavailable", () => {
-    const tools = [
-      { at_ms: 1_000 },
-      { at_ms: 10_000 },
-      { at_ms: 30_000 },
-      { at_ms: 60_000 },
-      { at_ms: 88_000 },
-    ];
-    expect(formatToolGroupSummaryLabel(tools, true)).toBe(
-      "工作了 1 分 27 秒 · 5 次调用",
-    );
-    expect(formatToolGroupSummaryLabel(tools, false)).toBe(
-      "Worked for 1m 27s · 5 calls",
-    );
-
-    // Uses nextAssistantAtMs when tools lack spread
-    expect(
-      formatToolGroupSummaryLabel([{ at_ms: 1_000 }, { at_ms: 1_000 }], false, 46_000),
-    ).toBe("Worked for 45s · 2 calls");
-
-    // Fallback when timestamps are missing
-    expect(formatToolGroupSummaryLabel([{}, {}, {}], true)).toBe("3 次工具调用");
-    expect(formatToolGroupSummaryLabel([{}, {}, {}], false)).toBe("3 tool calls");
-    expect(formatToolGroupSummaryLabel([{}], false)).toBe("1 tool call");
   });
 });

@@ -77,30 +77,3 @@ export function formatToolGroupDuration(
   }
   return isZh ? `${hours} 小时 ${mins} 分` : `${hours}h ${mins}m`;
 }
-
-/**
- * Build the single-line summary label for a collapsible `ToolGroupRow`, e.g.:
- * - zh: `"工作了 1 分 27 秒 · 5 次调用"` (fallback: `"5 次工具调用"`)
- * - en: `"Worked for 1m 27s · 5 calls"` (fallback: `"5 tool calls"`)
- */
-export function formatToolGroupSummaryLabel(
-  tools: readonly ToolDurationSample[],
-  isZh: boolean,
-  nextAssistantAtMs?: number | null,
-): string {
-  const count = tools.length;
-  const durationMs = computeToolGroupDurationMs(tools, nextAssistantAtMs);
-  const formatted = formatToolGroupDuration(durationMs, isZh);
-
-  if (formatted) {
-    if (isZh) {
-      return `工作了 ${formatted} · ${count} 次调用`;
-    }
-    return `Worked for ${formatted} · ${count} ${count === 1 ? "call" : "calls"}`;
-  }
-
-  if (isZh) {
-    return `${count} 次工具调用`;
-  }
-  return `${count} ${count === 1 ? "tool call" : "tool calls"}`;
-}

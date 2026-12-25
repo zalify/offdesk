@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useOdkUiStore, type OdkActionState } from "@/lib/odkUiStore";
 import { Button, type ButtonProps } from "./controls";
@@ -331,55 +331,64 @@ export function ChatEventRow({
   );
 }
 
-export interface ChatEventDisclosureProps
-  extends Pick<
-    ChatEventRowProps,
-    "label" | "detail" | "detailTitle" | "time" | "timeTitle"
-  > {
+export interface ChatEventDisclosureProps {
+  /** 15px icon in front of the line. */
+  icon?: React.ReactNode;
+  /** What happened, in a few words. */
+  label: React.ReactNode;
+  /** Secondary text after the label; it ends in an ellipsis when space runs out. */
+  detail?: React.ReactNode;
+  /** Tooltip of the whole line. */
+  title?: string;
   open: boolean;
   onToggle: () => void;
-  /** Body shown under the header while open. */
+  /** Framed body shown under the line while open. */
   children?: React.ReactNode;
   className?: string;
   "data-testid"?: string;
 }
 
 /**
- * ODK ChatEventDisclosure — a ChatEventCard whose header row expands a body.
- * The whole header is the hit target, at least 44px tall on touch screens.
+ * ODK ChatEventDisclosure — a quiet grey line in a conversation (tool calls,
+ * context compaction) that opens its details in a frame below it. On touch
+ * screens the hit target is 44px tall and reaches into the gaps around the
+ * line, so the line itself doesn't push the messages apart.
  */
 export function ChatEventDisclosure({
+  icon,
   label,
   detail,
-  detailTitle,
-  time,
-  timeTitle,
+  title,
   open,
   onToggle,
   children,
   className,
   "data-testid": testId,
 }: ChatEventDisclosureProps) {
-  const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <ChatEventCard className={className} data-testid={testId}>
+    <div className={cn("flex min-w-0 flex-col items-start", className)} data-testid={testId}>
       <UnstyledAction
-        className="block w-full transition-colors duration-150 hover:bg-surface-hover/45 hover:text-foreground focus-visible:ring-inset"
+        className="-mx-1.5 -my-1 flex min-h-7 min-w-0 max-w-[calc(100%+12px)] items-center gap-2 rounded-md px-1.5 text-left text-[13px] text-foreground-muted transition-colors hover:text-foreground pointer-coarse:-my-3 pointer-coarse:min-h-11"
         aria-expanded={open}
+        title={title}
         onClick={onToggle}
       >
-        <ChatEventRow
-          className="pointer-coarse:min-h-11"
-          label={label}
-          detail={detail}
-          detailTitle={detailTitle}
-          time={time}
-          timeTitle={timeTitle}
-          trailing={<Chevron size={14} strokeWidth={1.75} aria-hidden="true" />}
+        {icon ? <span className="inline-flex shrink-0">{icon}</span> : null}
+        <span className="min-w-0 truncate">{label}</span>
+        {detail ? <span className="min-w-0 flex-1 truncate opacity-80">{detail}</span> : null}
+        <ChevronRight
+          size={14}
+          strokeWidth={1.8}
+          aria-hidden="true"
+          className={cn("shrink-0 transition-transform duration-150", open && "rotate-90")}
         />
       </UnstyledAction>
-      {open ? children : null}
-    </ChatEventCard>
+      {open ? (
+        <div className="mt-2.5 w-full min-w-0 overflow-hidden rounded-[10px] border border-border-outline bg-background pointer-coarse:mt-5">
+          {children}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
