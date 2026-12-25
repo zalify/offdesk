@@ -1,4 +1,4 @@
-import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import type { LocalAgentTaskRecord, TerminalInfo } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import { formatBotDueCountdown } from "@/lib/botDueStatus";
 import { buildAgentByTerminalMap } from "@/lib/pinnedUnreadFocus";
@@ -18,6 +18,7 @@ import {
 } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
+export type LastSaid = NonNullable<TerminalInfo["last_said"]>;
 export type ImInboxFilter = "all" | "unread";
 export type ImInboxRowKind = "thread" | "group";
 export type ImInboxStatusTone =
@@ -251,6 +252,8 @@ export function buildImInboxRows(params: {
   botGroups?: readonly BotGroupSummary[];
   pinnedThreadIds: readonly string[];
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
+  /** What was last said per conversation (`TerminalInfo.last_said`). */
+  lastSaidById?: ReadonlyMap<string, LastSaid>;
   isZh: boolean;
   now?: Date;
 }): ImInboxRow[] {
@@ -260,6 +263,7 @@ export function buildImInboxRows(params: {
     botGroups = [],
     pinnedThreadIds,
     threadLiveActivityById,
+    lastSaidById,
     isZh,
     now,
   } = params;
@@ -354,9 +358,11 @@ export function buildImInboxRows(params: {
     }
 
     const liveSummary = plainLiveSummary(cleanSingleLine(live?.summary), isZh);
-    const formattedLastMessage = isPrimaryForAgent
-      ? formatLastMessagePreview(agent?.lastText, agent?.lastRole, isZh)
-      : "";
+    const lastSaid = lastSaidById?.get(id);
+    const formattedLastMessage =
+      (isPrimaryForAgent
+        ? formatLastMessagePreview(agent?.lastText, agent?.lastRole, isZh)
+        : "") || formatLastMessagePreview(lastSaid?.text, lastSaid?.role, isZh);
     const statusText = isPrimaryForAgent ? cleanSingleLine(agent?.statusText) : "";
     const isActiveTone =
       status.tone === "approval" ||

@@ -302,7 +302,7 @@ pub(crate) struct CachedTranscriptMeta {
     pub(crate) file_len: u64,
     pub(crate) file_mtime_ns: Option<u128>,
     pub(crate) transcript_mtime_ms: Option<i64>,
-    pub(crate) last_message_ms: Option<i64>,
+    pub(crate) last_message: Option<crate::agent_transcript::LastMessage>,
     pub(crate) resolved_at: std::time::Instant,
 }
 
@@ -323,7 +323,7 @@ struct CachedCodexTitles {
 type AgentTranscriptPoll = (
     HashMap<String, Option<offdesk_protocol::RunAgent>>,
     HashMap<String, i64>,
-    HashMap<String, i64>,
+    HashMap<String, crate::agent_transcript::LastMessage>,
 );
 
 #[derive(Debug, Clone)]
@@ -359,7 +359,7 @@ fn file_stat_fingerprint(path: &std::path::Path) -> Option<(u64, Option<u128>, O
 /// their metadata to disk, and answers metadata queries.
 pub struct PtyManager {
     codex_titles: crate::codex_title::SessionTitles,
-    /// Per-terminal cached agent + transcript path/stat/last_message metadata
+    /// Per-terminal cached agent + transcript path/stat/last message metadata
     /// so steady 5s polls only run `stat()` instead of `/proc` + `open_files` +
     /// JSONL tail reads.
     transcript_cache: Mutex<HashMap<String, CachedTranscriptMeta>>,
@@ -832,7 +832,7 @@ impl PtyManager {
             crate::agent_detect::agent_for_pane,
             crate::agent_transcript::locate_with_hint,
             |format, path| {
-                crate::agent_transcript::last_message_ms(format, path).unwrap_or_default()
+                crate::agent_transcript::last_message(format, path).unwrap_or_default()
             },
         )
     }
@@ -855,7 +855,7 @@ impl PtyManager {
         mut read_last_message: impl FnMut(
             crate::agent_transcript::Format,
             &std::path::Path,
-        ) -> Option<i64>,
+        ) -> Option<crate::agent_transcript::LastMessage>,
     ) -> AgentTranscriptPoll {
         let terminal_ids = self.list_terminal_ids();
         let live_set: std::collections::HashSet<&str> =
@@ -895,19 +895,19 @@ impl PtyManager {
                                 if let Some(ms) = cached.transcript_mtime_ms {
                                     transcript_mtimes.insert(id.clone(), ms);
                                 }
-                                if let Some(ms) = cached.last_message_ms {
-                                    last_messages.insert(id.clone(), ms);
+                                if let Some(last) = &cached.last_message {
+                                    last_messages.insert(id.clone(), last.clone());
                                 }
                                 continue;
                             }
-                            // File `(len, mtime_ns)` changed: re-read ONLY `last_message_ms`
+                            // File `(len, mtime_ns)` changed: re-read ONLY its last message
                             // on this single file (still skipping `/proc` and `open_files`).
                             let new_last = mtime_ms.and_then(|_| read_last_message(format, path));
                             if let Some(ms) = mtime_ms {
                                 transcript_mtimes.insert(id.clone(), ms);
                             }
-                            if let Some(at_ms) = new_last {
-                                last_messages.insert(id.clone(), at_ms);
+                            if let Some(last) = &new_last {
+                                last_messages.insert(id.clone(), last.clone());
                             }
                             agents.insert(id.clone(), cached.agent);
                             let mut next = cached.clone();
@@ -916,7 +916,7 @@ impl PtyManager {
                             next.file_len = len;
                             next.file_mtime_ns = mtime_ns;
                             next.transcript_mtime_ms = mtime_ms;
-                            next.last_message_ms = new_last;
+                            next.last_message = new_last;
                             updated_entries.insert(id.clone(), next);
                             continue;
                         }
@@ -967,7 +967,7 @@ impl PtyManager {
                     file_len: 0,
                     file_mtime_ns: None,
                     transcript_mtime_ms: None,
-                    last_message_ms: None,
+                    last_message: None,
                     resolved_at: now,
                 };
 
@@ -992,22 +992,22 @@ impl PtyManager {
                                         && prev.format == Some(format)
                                         && prev.file_len == len
                                         && prev.file_mtime_ns == mtime_ns)
-                                        .then_some(prev.last_message_ms)
+                                        .then(|| prev.last_message.clone())
                                 });
                                 let last_message = match reused_last {
                                     Some(cached_last) => cached_last,
                                     None => read_last_message(format, &path),
                                 };
                                 transcript_mtimes.insert(id.clone(), mtime_ms);
-                                if let Some(at_ms) = last_message {
-                                    last_messages.insert(id.clone(), at_ms);
+                                if let Some(last) = &last_message {
+                                    last_messages.insert(id.clone(), last.clone());
                                 }
                                 entry.format = Some(format);
                                 entry.path = Some(path);
                                 entry.file_len = len;
                                 entry.file_mtime_ns = mtime_ns;
                                 entry.transcript_mtime_ms = Some(mtime_ms);
-                                entry.last_message_ms = last_message;
+                                entry.last_message = last_message;
                             }
                         }
                     }
@@ -5941,12 +5941,12 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
         assert_eq!(a1.get("t1"), Some(&Some(RunAgent::Claude)));
         assert!(m1.contains_key("t1"));
-        assert_eq!(l1.get("t1"), Some(&expected_ms));
+        assert_eq!(l1.get("t1").map(|last| &last.at_ms), Some(&expected_ms));
         assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
         assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
         assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
@@ -5968,7 +5968,7 @@ mod tests {
                 },
                 |fmt, path| {
                     parse_calls.fetch_add(1, Ordering::SeqCst);
-                    crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                    crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
                 },
             );
             assert_eq!(a2, a1);
@@ -6029,16 +6029,16 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
-        assert_eq!(l1.get("t1"), Some(&first_ms));
+        assert_eq!(l1.get("t1").map(|last| &last.at_ms), Some(&first_ms));
         assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
         assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
         assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
 
         // Append a new message -> file len changes -> fast path re-parses ONLY
-        // `last_message_ms` WITHOUT calling `snapshot_procs` or `locate`.
+        // its last message WITHOUT calling `snapshot_procs` or `locate`.
         write_claude_line(&file, "2026-05-01T10:05:00Z", "second message", true);
         let (_, _, l2) = pty.terminal_agents_and_transcript_mtimes_with(
             &panes,
@@ -6054,10 +6054,10 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
-        assert_eq!(l2.get("t1"), Some(&second_ms));
+        assert_eq!(l2.get("t1").map(|last| &last.at_ms), Some(&second_ms));
         assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
         assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
         assert_eq!(parse_calls.load(Ordering::SeqCst), 2);
@@ -6077,10 +6077,10 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
-        assert_eq!(l3.get("t1"), Some(&second_ms));
+        assert_eq!(l3.get("t1").map(|last| &last.at_ms), Some(&second_ms));
         assert_eq!(parse_calls.load(Ordering::SeqCst), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -6138,9 +6138,9 @@ mod tests {
                     _ => None,
                 }
             },
-            |fmt, path| crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default(),
+            |fmt, path| crate::agent_transcript::last_message(fmt, path).unwrap_or_default(),
         );
-        assert_eq!(l1.get("t1"), Some(&ms1));
+        assert_eq!(l1.get("t1").map(|last| &last.at_ms), Some(&ms1));
         assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
         assert_eq!(locate_calls.load(Ordering::SeqCst), 1);
 
@@ -6168,9 +6168,9 @@ mod tests {
                     _ => None,
                 }
             },
-            |fmt, path| crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default(),
+            |fmt, path| crate::agent_transcript::last_message(fmt, path).unwrap_or_default(),
         );
-        assert_eq!(l2.get("t1"), Some(&ms2));
+        assert_eq!(l2.get("t1").map(|last| &last.at_ms), Some(&ms2));
         assert_eq!(snapshot_calls.load(Ordering::SeqCst), 2);
         assert_eq!(locate_calls.load(Ordering::SeqCst), 2);
 
@@ -6188,7 +6188,7 @@ mod tests {
                 locate_calls.fetch_add(1, Ordering::SeqCst);
                 None
             },
-            |fmt, path| crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default(),
+            |fmt, path| crate::agent_transcript::last_message(fmt, path).unwrap_or_default(),
         );
         assert!(!m3.contains_key("t1"));
         assert!(!l3.contains_key("t1"));
@@ -6238,7 +6238,7 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
         assert_eq!(*located_pids.lock().unwrap(), vec![101]);
@@ -6279,7 +6279,7 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
         assert_eq!(*located_pids.lock().unwrap(), vec![202]);
@@ -6304,7 +6304,7 @@ mod tests {
             },
             |fmt, path| {
                 parse_calls.fetch_add(1, Ordering::SeqCst);
-                crate::agent_transcript::last_message_ms(fmt, path).unwrap_or_default()
+                crate::agent_transcript::last_message(fmt, path).unwrap_or_default()
             },
         );
         assert_eq!(*located_pids.lock().unwrap(), vec![101]);

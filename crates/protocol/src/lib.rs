@@ -82,11 +82,27 @@ pub struct TerminalInfo {
     /// (`MachineToHub::TerminalLastMessage`) has seen the terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message_ms: Option<i64>,
+    /// What was last said in the terminal's agent conversation, for conversation lists.
+    /// Like `last_message_ms` it is kept by the hub in SQLite. Tool calls don't count, so
+    /// it can be older than `last_message_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_said: Option<LastSaid>,
     /// User-defined manual display title; hub-authoritative and synced across
     /// all devices. Never overwritten by OSC or process title updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
 }
+
+/// The last thing the person or the agent said in a conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LastSaid {
+    pub role: AgentMessageRole,
+    /// One line, cut to `LAST_SAID_MAX_CHARS`.
+    pub text: String,
+}
+
+/// Longest `LastSaid::text`, in characters: more than any list row shows.
+pub const LAST_SAID_MAX_CHARS: usize = 200;
 
 /// How far a terminal's activity time must move before the node reports it
 /// again: often enough to sort sessions by "recent", rare enough that a
@@ -3993,7 +4009,13 @@ pub enum MachineToHub {
     /// own time, not when it was seen). Sent for every such terminal after a reconnect,
     /// then as it moves. Older hubs ignore it.
     #[serde(rename = "terminal_last_message")]
-    TerminalLastMessage { terminal_id: String, at_ms: i64 },
+    TerminalLastMessage {
+        terminal_id: String,
+        at_ms: i64,
+        /// Absent from older nodes, and while only tool calls are in reach.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<LastSaid>,
+    },
     #[serde(rename = "terminal_attention")]
     TerminalAttention {
         terminal_id: String,

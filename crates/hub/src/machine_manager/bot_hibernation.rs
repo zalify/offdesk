@@ -3181,6 +3181,7 @@ impl MachineManager {
                     opened_by: terminal_sessions::opener_from_row(&row),
                     last_activity_ms: Some(now_ms()),
                     last_message_ms: row.last_message_at,
+                    last_said: terminal_sessions::last_said_from_row(&row),
                     custom_title: row.custom_title.clone(),
                 },
                 Ok(None) => TerminalInfo {
@@ -3197,6 +3198,7 @@ impl MachineManager {
                     opened_by: None,
                     last_activity_ms: Some(now_ms()),
                     last_message_ms: None,
+                    last_said: None,
                     custom_title: None,
                 },
                 Err(e) => {
@@ -3746,6 +3748,7 @@ mod tests {
             opened_by: None,
             last_activity_ms,
             last_message_ms: None,
+            last_said: None,
             custom_title: None,
             reachable: true,
         }

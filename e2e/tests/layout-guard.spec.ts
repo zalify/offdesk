@@ -76,6 +76,13 @@ function buildMockFixture() {
   // The Hub gives each conversation the time of its last message, in milliseconds
   for (const t of terminals) Object.assign(t, { last_message_ms: t.last_active_at, created_at: t.created_at * 1000 });
 
+  const said: Record<string, { role: "agent" | "user"; text: string }> = {
+    "term-1": { role: "agent", text: "旧组件都清理完了，**一共删了 42 个文件**，检查全部通过。要我现在提 PR 吗？" },
+    "term-4": { role: "user", text: "分镜再紧凑一点，前三秒要先看到产品" },
+    "term-5": { role: "agent", text: "原因找到了：升级时旧的资源文件先被删掉，页面还在请求它们。" },
+  };
+  for (const t of terminals) if (said[t.id]) Object.assign(t, { last_said: said[t.id] });
+
   const localTaskRefs = terminals.map((t, i) => ({
     local_ref: `ODK-${100 + i}`,
     seq: 100 + i,

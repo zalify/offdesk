@@ -144,6 +144,9 @@ pub struct TerminalSessionRow {
     /// When the agent conversation's last message was written (ms); see
     /// `terminal_sessions::record_last_message`.
     pub last_message_at: Option<i64>,
+    /// `user` or `agent`, with what they said last (one line).
+    pub last_said_role: Option<String>,
+    pub last_said_text: Option<String>,
     /// Serialized `BotResumeSnapshot` persisted when this session hibernates.
     pub resume_json: Option<String>,
     /// Coding agent session ID (e.g. Claude/Codex/Antigravity conversation ID)

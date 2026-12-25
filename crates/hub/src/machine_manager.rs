@@ -616,6 +616,7 @@ impl MachineManager {
                     continue;
                 }
                 let opened_by = crate::db::terminal_sessions::opener_from_row(&row);
+                let last_said = crate::db::terminal_sessions::last_said_from_row(&row);
                 by_machine
                     .entry(row.machine_id.clone())
                     .or_default()
@@ -635,6 +636,7 @@ impl MachineManager {
                         opened_by,
                         last_activity_ms: None,
                         last_message_ms: row.last_message_at,
+                        last_said,
                         custom_title: row.custom_title,
                     });
             }
@@ -2235,6 +2237,7 @@ impl MachineManager {
                     opened_by,
                     last_activity_ms: None,
                     last_message_ms: None,
+                    last_said: None,
                     custom_title: None,
                 };
                 Ok(terminal)
@@ -3524,6 +3527,7 @@ impl MachineManager {
                             opened_by: opened_by.clone(),
                             last_activity_ms: None,
                             last_message_ms: None,
+                            last_said: None,
                             custom_title: None,
                         };
                         conn.terminals.insert(terminal_id.clone(), terminal.clone());
@@ -3731,15 +3735,37 @@ impl MachineManager {
                     }
                 }
             }
-            MachineToHub::TerminalLastMessage { terminal_id, at_ms } => {
+            MachineToHub::TerminalLastMessage {
+                terminal_id,
+                at_ms,
+                said,
+            } => {
                 // A machine whose clock runs ahead must not pin a conversation to the top
                 let at_ms = at_ms.min(crate::db::now_ms());
+                // It is stored and shown in lists: no control characters, no secrets
+                let said = said
+                    .filter(|said| said.role != offdesk_protocol::AgentMessageRole::Tool)
+                    .map(|said| offdesk_protocol::LastSaid {
+                        role: said.role,
+                        text: crate::db::bot_text::clean_text(&said.text, false)
+                            .chars()
+                            .take(offdesk_protocol::LAST_SAID_MAX_CHARS)
+                            .collect(),
+                    })
+                    .filter(|said| !said.text.is_empty());
                 let mut machines = self.machines.lock().await;
                 if let Some(conn) = machines.get_mut(machine_id) {
                     let user_id = conn.user_id.clone();
                     if let Some(terminal) = conn.terminals.get_mut(&terminal_id) {
-                        if at_ms > terminal.last_message_ms.unwrap_or(0) {
+                        let known = terminal.last_message_ms.unwrap_or(0);
+                        // The same message again, now with its text: the node was updated
+                        let adds_text =
+                            at_ms == known && said.is_some() && terminal.last_said != said;
+                        if at_ms > known || adds_text {
                             terminal.last_message_ms = Some(at_ms);
+                            if said.is_some() {
+                                terminal.last_said = said.clone();
+                            }
                             let terminal = terminal.clone();
                             drop(machines);
                             if let Ok(db) = self.db.get() {
@@ -3748,6 +3774,7 @@ impl MachineManager {
                                     machine_id,
                                     &terminal_id,
                                     at_ms,
+                                    said.as_ref(),
                                 ) {
                                     tracing::warn!(
                                         terminal_id = %terminal_id,
@@ -4213,6 +4240,7 @@ impl MachineManager {
                             terminal.opened_by = persisted_terminal.opened_by.clone();
                             terminal.custom_title = persisted_terminal.custom_title.clone();
                             terminal.last_message_ms = persisted_terminal.last_message_ms;
+                            terminal.last_said = persisted_terminal.last_said.clone();
                             // Older nodes report stale startup dimensions on reconnect
                             // instead of live PTY sizes; keep the hub's last known size
                             // so subsequent OpenAttach calls don't poison pty-daemon.
@@ -4247,6 +4275,8 @@ impl MachineManager {
                                         crate::db::terminal_sessions::opener_from_row(&row);
                                     terminal.custom_title = row.custom_title.clone();
                                     terminal.last_message_ms = row.last_message_at;
+                                    terminal.last_said =
+                                        crate::db::terminal_sessions::last_said_from_row(&row);
                                 }
                                 Ok(None) => {}
                                 Err(e) => tracing::warn!(
@@ -5951,6 +5981,7 @@ mod tests {
             opened_by: None,
             last_activity_ms: None,
             last_message_ms: None,
+            last_said: None,
             custom_title: None,
             reachable: true,
         }
@@ -6387,7 +6418,7 @@ mod tests {
             terminals: ids.iter().map(|id| terminal("machine-a", id)).collect(),
         };
         let agent = |id: &str, agent| MachineToHub::TerminalAgent { terminal_id: id.into(), agent };
-        let said = |id: &str, at_ms| MachineToHub::TerminalLastMessage { terminal_id: id.into(), at_ms };
+        let said = |id: &str, at_ms| MachineToHub::TerminalLastMessage { terminal_id: id.into(), at_ms, said: None };
         async fn times(manager: &MachineManager) -> Vec<(String, Option<i64>)> {
             let mut times: Vec<_> = manager
                 .snapshot_for_user("user-a")
@@ -6444,6 +6475,52 @@ mod tests {
         // A clock running ahead counts as now
         manager.handle_machine_message("machine-a", said("t3", i64::MAX)).await;
         assert!(times(&manager).await[0].1.unwrap() <= crate::db::now_ms());
+    }
+
+    #[tokio::test]
+    async fn what_was_last_said_is_stored_without_secrets_and_survives_a_restart() {
+        use offdesk_protocol::{AgentMessageRole, LastSaid};
+        let pool = test_db();
+        {
+            let conn = pool.get().unwrap();
+            conn.execute("INSERT INTO users (id, provider, provider_id, display_name, role, created_at) VALUES ('user-a', 'test', 'test', 'Test', 'user', 0)", []).unwrap();
+            conn.execute("INSERT INTO machines (id, user_id, name, machine_secret_hash, status, created_at) VALUES ('machine-a', 'user-a', 'machine-a', 'hash', 'offline', 0)", []).unwrap();
+        }
+        let existing = || MachineToHub::ExistingTerminals { terminals: vec![terminal("machine-a", "t1")] };
+        let last = |at_ms, said: Option<(AgentMessageRole, &str)>| MachineToHub::TerminalLastMessage {
+            terminal_id: "t1".into(),
+            at_ms,
+            said: said.map(|(role, text)| LastSaid { role, text: text.into() }),
+        };
+        async fn shown(manager: &MachineManager) -> (Option<i64>, Option<String>) {
+            let terminal = manager.snapshot_for_user("user-a").await.terminals.remove(0);
+            (terminal.last_message_ms, terminal.last_said.map(|said| said.text))
+        }
+        let manager = MachineManager::new(pool.clone());
+        manager.register_machine(machine("machine-a"), Some("user-a".into())).await;
+        manager.handle_machine_message("machine-a", existing()).await;
+        // An older node sends the time alone; once updated it adds the text of the same message
+        manager.handle_machine_message("machine-a", last(1_000, None)).await;
+        assert_eq!(shown(&manager).await, (Some(1_000), None));
+        manager.handle_machine_message("machine-a", last(1_000, Some((AgentMessageRole::Agent, "Merged.")))).await;
+        assert_eq!(shown(&manager).await, (Some(1_000), Some("Merged.".into())));
+        // Tool calls move the time and leave the text
+        manager.handle_machine_message("machine-a", last(2_000, None)).await;
+        assert_eq!(shown(&manager).await, (Some(2_000), Some("Merged.".into())));
+        // An older message changes nothing
+        manager.handle_machine_message("machine-a", last(1_500, Some((AgentMessageRole::User, "Old")))).await;
+        assert_eq!(shown(&manager).await, (Some(2_000), Some("Merged.".into())));
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        manager.handle_machine_message("machine-a", last(3_000, Some((AgentMessageRole::User, &format!("use {token}\u{1b}[0m"))))).await;
+        let (_, text) = shown(&manager).await;
+        assert!(!text.as_ref().unwrap().contains(&token), "{text:?}");
+        assert!(!text.as_ref().unwrap().contains('\u{1b}'), "{text:?}");
+
+        let restarted = MachineManager::new(pool);
+        assert_eq!(shown(&restarted).await, (Some(3_000), text.clone()));
+        restarted.register_machine(machine("machine-a"), Some("user-a".into())).await;
+        restarted.handle_machine_message("machine-a", existing()).await;
+        assert_eq!(shown(&restarted).await, (Some(3_000), text));
     }
 
     #[tokio::test]

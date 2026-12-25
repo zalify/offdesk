@@ -1,5 +1,5 @@
 use rusqlite::{params, Connection, OptionalExtension};
-use offdesk_protocol::{TerminalOpener, TerminalOpenerKind, TerminalTitleSource};
+use offdesk_protocol::{AgentMessageRole, LastSaid, TerminalOpener, TerminalOpenerKind, TerminalTitleSource};
 
 use super::now_ms;
 use super::types::TerminalSessionRow;
@@ -254,7 +254,7 @@ pub fn count_active_in_workspace_group(
 
 const SESSION_COLUMNS: &str = "id, machine_id, title, title_source, cwd, workspace_group_id, \
      cols, rows, created_at, destroyed_at, hibernated_at, opened_by_kind, opened_by_label, custom_title, \
-     last_message_at, resume_json, agent_session_ref";
+     last_message_at, resume_json, agent_session_ref, last_said_role, last_said_text";
 
 fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> {
     Ok(TerminalSessionRow {
@@ -275,6 +275,8 @@ fn session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalSessionRow> 
         last_message_at: row.get(14)?,
         resume_json: row.get(15)?,
         agent_session_ref: row.get(16)?,
+        last_said_role: row.get(17)?,
+        last_said_text: row.get(18)?,
     })
 }
 
@@ -339,21 +341,51 @@ pub fn set_custom_title(
     )
 }
 
-/// Record when the terminal's agent conversation got its last message. Only moves forward,
-/// and only a message's own time is ever written here: connecting, restarting or resuming
+/// Record when the terminal's agent conversation got its last message, and what was said
+/// last (`None` keeps what is stored). Only moves forward, and only a message's own time is ever written here: connecting, restarting or resuming
 /// must not touch it (OFF-206). Returns whether the row changed.
 pub fn record_last_message(
     conn: &Connection,
     machine_id: &str,
     id: &str,
     at_ms: i64,
+    said: Option<&LastSaid>,
 ) -> rusqlite::Result<bool> {
     let updated = conn.execute(
-        "UPDATE terminal_sessions SET last_message_at = ?1
-         WHERE id = ?2 AND machine_id = ?3 AND coalesce(last_message_at, 0) < ?1",
-        params![at_ms, id, machine_id],
+        "UPDATE terminal_sessions SET last_message_at = ?1,
+             last_said_role = coalesce(?4, last_said_role),
+             last_said_text = coalesce(?5, last_said_text)
+         WHERE id = ?2 AND machine_id = ?3 AND coalesce(last_message_at, 0) <= ?1",
+        params![
+            at_ms,
+            id,
+            machine_id,
+            said.map(|said| said_role_name(said.role)),
+            said.map(|said| said.text.as_str()),
+        ],
     )?;
     Ok(updated > 0)
+}
+
+fn said_role_name(role: AgentMessageRole) -> &'static str {
+    match role {
+        AgentMessageRole::User => "user",
+        AgentMessageRole::Agent => "agent",
+        AgentMessageRole::Tool => "tool",
+    }
+}
+
+/// What was last said in a row's conversation, if known.
+pub fn last_said_from_row(row: &TerminalSessionRow) -> Option<LastSaid> {
+    let role = match row.last_said_role.as_deref()? {
+        "user" => AgentMessageRole::User,
+        "agent" => AgentMessageRole::Agent,
+        _ => return None,
+    };
+    Some(LastSaid {
+        role,
+        text: row.last_said_text.clone()?,
+    })
 }
 
 /// The opener stored on a row, if any. Unknown kinds (written by a later
