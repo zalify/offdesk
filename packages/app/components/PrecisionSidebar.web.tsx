@@ -2316,6 +2316,13 @@ export function PrecisionSidebar({
                   onSelectAgent={onSelectAgent}
                   onSelectAgentThread={onSelectAgentThread}
                   onSelectBotGroup={onSelectBotGroup}
+                  onStartAgentThread={onStartAgentThread}
+                  onOpenAgentProfile={onOpenAgentProfile}
+                  onArchiveAgent={onArchiveAgent}
+                  onRenameThread={onRenameThread}
+                  onHandoffThread={onHandoffThread}
+                  onAdoptThread={onAdoptThread}
+                  onDeleteThread={onDeleteThread}
                   onHoverRow={(row, buttons) => {
                     if (row.kind === "group" && row.group && onSelectBotGroup) {
                       const targetGroup = row.group;
@@ -2926,6 +2933,13 @@ export function PrecisionSidebar({
                   onSelectAgent={onSelectAgent}
                   onSelectAgentThread={onSelectAgentThread}
                   onSelectBotGroup={onSelectBotGroup}
+                  onStartAgentThread={onStartAgentThread}
+                  onOpenAgentProfile={onOpenAgentProfile}
+                  onArchiveAgent={onArchiveAgent}
+                  onRenameThread={onRenameThread}
+                  onHandoffThread={onHandoffThread}
+                  onAdoptThread={onAdoptThread}
+                  onDeleteThread={onDeleteThread}
                   onHoverRow={(row, buttons) => {
                     if (row.kind === "group" && row.group && onSelectBotGroup) {
                       const targetGroup = row.group;

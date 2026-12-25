@@ -12,12 +12,16 @@ import {
   FolderTree,
   Inbox,
   List,
+  MessageSquarePlus,
+  MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  UserCheck,
   Users,
   X,
 } from "lucide-react";
@@ -64,9 +68,12 @@ import {
   Button,
   Dialog,
   DialogBody,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FloatingMenuItem,
+  FloatingMenuSurface,
   IconButton,
   Input,
   Menu,
@@ -80,6 +87,7 @@ import {
 } from "@/components/odk-ui";
 import { AgentPortrait } from "./AgentPortrait.web";
 import {
+  cleanConversationTitle,
   ConversationAgentLogo,
   resolveConversationAgent,
 } from "./PrecisionAgentIcon.web";
@@ -104,8 +112,20 @@ export interface PrecisionSidebarInboxProps {
     record: LocalAgentTaskRecord,
   ) => void;
   onSelectBotGroup?: (group: BotGroupSummary) => void;
+  /** Start a new conversation with an Agent (Bot). */
+  onStartAgentThread?: (agent: PrecisionAgentMember) => void;
+  /** Open an Agent's profile & memory workspace. */
+  onOpenAgentProfile?: (agent: PrecisionAgentMember) => void;
+  /** Archive / remove an Agent (always confirmed via dialog first). */
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  /** Rename a plain conversation thread. */
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  /** Hand off a plain conversation to an Agent. */
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Promote a plain (non-Agent) conversation into a named Agent (Bot). */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  /** Delete / close a conversation thread (always confirmed via dialog first). */
+  onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
   /** Optional initial filter tab (primarily for deterministic SSR tests). */
@@ -126,6 +146,28 @@ type FolderDialogState =
   | { type: "create"; assignRowId: string | null }
   | { type: "rename"; folderId: string; currentName: string }
   | null;
+
+type InboxContextMenuState = {
+  x: number;
+  y: number;
+  row: ImInboxRow;
+} | null;
+
+function clampFloatingMenuPos(
+  x: number,
+  y: number,
+  width = 216,
+  height = 320,
+): { left: number; top: number } {
+  if (typeof window === "undefined") return { left: x, top: y };
+  const margin = 8;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  const maxTop = Math.max(margin, window.innerHeight - height - margin);
+  return {
+    left: Math.min(Math.max(margin, x), maxLeft),
+    top: Math.min(Math.max(margin, y), maxTop),
+  };
+}
 
 function mapInboxStatusDotTone(tone: ImInboxStatusTone): StatusDotTone {
   switch (tone) {
@@ -197,7 +239,13 @@ export function PrecisionSidebarInbox({
   onSelectAgent,
   onSelectAgentThread,
   onSelectBotGroup,
+  onStartAgentThread,
+  onOpenAgentProfile,
+  onArchiveAgent,
+  onRenameThread,
+  onHandoffThread,
   onAdoptThread,
+  onDeleteThread,
   onHoverRow,
   onHoverLeave,
   defaultFilter = "all",
@@ -223,6 +271,30 @@ export function PrecisionSidebarInbox({
   const [openFolderMenuRowId, setOpenFolderMenuRowId] = useState<string | null>(
     null,
   );
+  const [contextMenu, setContextMenu] = useState<InboxContextMenuState>(null);
+  const [renameTarget, setRenameTarget] =
+    useState<LocalAgentTaskRecord | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deleteThreadTarget, setDeleteThreadTarget] =
+    useState<LocalAgentTaskRecord | null>(null);
+  const [archiveAgentTarget, setArchiveAgentTarget] =
+    useState<PrecisionAgentMember | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [contextMenu]);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState>(null);
   const [folderNameDraft, setFolderNameDraft] = useState("");
   const effectiveNowMs = nowMs ?? Date.now();
@@ -562,8 +634,10 @@ export function PrecisionSidebarInbox({
         onMouseLeave={onHoverLeave}
         onContextMenu={(e) => {
           e.preventDefault();
+          e.stopPropagation();
           onHoverLeave?.();
-          setOpenFolderMenuRowId(row.id);
+          setOpenFolderMenuRowId(null);
+          setContextMenu({ x: e.clientX, y: e.clientY, row });
         }}
       >
         <UnstyledAction
@@ -688,8 +762,8 @@ export function PrecisionSidebarInbox({
                   variant="ghost"
                   size="icon-xs"
                   data-testid={`desktop-im-folder-menu-${row.id}`}
-                  aria-label={isZh ? "移入分组" : "Move to folder"}
-                  title={isZh ? "移入分组" : "Move to folder"}
+                  aria-label={isZh ? "更多操作" : "More actions"}
+                  title={isZh ? "更多操作（支持右键）" : "More actions (or right-click)"}
                   onClick={(e) => e.stopPropagation()}
                   className={cn(
                     "h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground",
@@ -698,15 +772,49 @@ export function PrecisionSidebarInbox({
                 />
               }
             >
-              <FolderInput size={11} strokeWidth={2} />
+              <MoreHorizontal size={12} strokeWidth={2} />
             </MenuTrigger>
             <MenuPopup
               side="bottom"
               align="end"
               sideOffset={4}
-              className="w-44"
+              className="w-48"
               data-testid={`desktop-im-folder-menu-popup-${row.id}`}
             >
+              {row.agent && onStartAgentThread ? (
+                <MenuItem
+                  data-testid={`desktop-im-agent-new-chat-${row.id}`}
+                  onClick={() => onStartAgentThread(row.agent!)}
+                >
+                  <MessageSquarePlus size={12} />
+                  <span>{isZh ? "新建会话" : "New chat"}</span>
+                </MenuItem>
+              ) : null}
+              {row.agent && onOpenAgentProfile ? (
+                <MenuItem
+                  data-testid={`desktop-im-agent-profile-${row.id}`}
+                  onClick={() => onOpenAgentProfile(row.agent!)}
+                >
+                  <SlidersHorizontal size={12} />
+                  <span>{isZh ? "档案与记忆" : "Profile & Memory"}</span>
+                </MenuItem>
+              ) : null}
+              {row.thread && !row.agent && onRenameThread ? (
+                <MenuItem
+                  data-testid={`desktop-im-rename-thread-${row.id}`}
+                  onClick={() => {
+                    setRenameTarget(row.thread!);
+                    setRenameDraft(row.thread!.title);
+                  }}
+                >
+                  <Pencil size={12} />
+                  <span>{isZh ? "修改标题" : "Rename"}</span>
+                </MenuItem>
+              ) : null}
+              {(row.agent && (onStartAgentThread || onOpenAgentProfile)) ||
+              (row.thread && !row.agent && onRenameThread) ? (
+                <MenuSeparator />
+              ) : null}
               {customFolders.folders.map((folder) => {
                 const isAssigned = assignedFolderId === folder.id;
                 return (
@@ -755,6 +863,41 @@ export function PrecisionSidebarInbox({
                   >
                     <Sparkles size={12} className="text-brand" />
                     <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                  </MenuItem>
+                </>
+              ) : null}
+              {row.thread && !row.agent && onHandoffThread ? (
+                <MenuItem
+                  data-testid={`desktop-im-handoff-thread-${row.id}`}
+                  onClick={() => onHandoffThread(row.thread!)}
+                >
+                  <UserCheck size={12} />
+                  <span>{isZh ? "交给 Agent 接管…" : "Hand off to Agent…"}</span>
+                </MenuItem>
+              ) : null}
+              {row.agent && onArchiveAgent ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    variant="destructive"
+                    data-testid={`desktop-im-archive-agent-${row.id}`}
+                    onClick={() => setArchiveAgentTarget(row.agent!)}
+                  >
+                    <Trash2 size={12} />
+                    <span>{isZh ? "移除智能体" : "Remove Agent"}</span>
+                  </MenuItem>
+                </>
+              ) : null}
+              {row.thread && !row.agent && onDeleteThread ? (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    variant="destructive"
+                    data-testid={`desktop-im-delete-thread-${row.id}`}
+                    onClick={() => setDeleteThreadTarget(row.thread!)}
+                  >
+                    <Trash2 size={12} />
+                    <span>{isZh ? "删除会话" : "Delete chat"}</span>
                   </MenuItem>
                 </>
               ) : null}
@@ -1241,6 +1384,357 @@ export function PrecisionSidebarInbox({
             </Button>
           </DialogFooter>
         </form>
+      </Dialog>
+
+      {/* Right-click context menu for Bots and Conversations */}
+      {contextMenu ? (() => {
+        const ctxRow = contextMenu.row;
+        const ctxPinTargetId =
+          ctxRow.thread?.id ?? ctxRow.agent?.terminalId ?? null;
+        const ctxCanPin = Boolean(ctxPinTargetId && onTogglePinThread);
+        const ctxAssignedFolderId =
+          customFolders.assignments[ctxRow.id] ?? null;
+        const menuPos = clampFloatingMenuPos(contextMenu.x, contextMenu.y);
+
+        return (
+          <FloatingMenuSurface
+            data-testid="desktop-im-context-menu"
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-[1000] max-h-[calc(100vh-16px)] min-w-[196px] overflow-y-auto"
+            style={menuPos}
+          >
+            {ctxRow.agent && onStartAgentThread ? (
+              <FloatingMenuItem
+                data-testid="desktop-im-ctx-agent-new-chat"
+                onClick={() => {
+                  const target = ctxRow.agent!;
+                  setContextMenu(null);
+                  onStartAgentThread(target);
+                }}
+              >
+                <MessageSquarePlus strokeWidth={1.75} />
+                <span>{isZh ? "新建会话" : "New chat"}</span>
+              </FloatingMenuItem>
+            ) : null}
+
+            {ctxRow.agent && onOpenAgentProfile ? (
+              <FloatingMenuItem
+                data-testid="desktop-im-ctx-agent-profile"
+                onClick={() => {
+                  const target = ctxRow.agent!;
+                  setContextMenu(null);
+                  onOpenAgentProfile(target);
+                }}
+              >
+                <SlidersHorizontal strokeWidth={1.75} />
+                <span>{isZh ? "档案与记忆" : "Profile & Memory"}</span>
+              </FloatingMenuItem>
+            ) : null}
+
+            {ctxCanPin && ctxPinTargetId ? (
+              <FloatingMenuItem
+                data-testid="desktop-im-ctx-pin"
+                onClick={() => {
+                  setContextMenu(null);
+                  onTogglePinThread?.(ctxPinTargetId);
+                }}
+              >
+                {ctxRow.pinned ? (
+                  <PinOff strokeWidth={1.75} />
+                ) : (
+                  <Pin strokeWidth={1.75} />
+                )}
+                <span>
+                  {ctxRow.pinned
+                    ? isZh
+                      ? "取消置顶"
+                      : "Unpin"
+                    : isZh
+                      ? "置顶主线"
+                      : "Pin main line"}
+                </span>
+              </FloatingMenuItem>
+            ) : null}
+
+            {ctxRow.thread && !ctxRow.agent && onRenameThread ? (
+              <FloatingMenuItem
+                data-testid="desktop-im-ctx-rename"
+                onClick={() => {
+                  const target = ctxRow.thread!;
+                  setContextMenu(null);
+                  setRenameTarget(target);
+                  setRenameDraft(target.title);
+                }}
+              >
+                <Pencil strokeWidth={1.75} />
+                <span>{isZh ? "修改标题" : "Rename"}</span>
+              </FloatingMenuItem>
+            ) : null}
+
+            <MenuSeparator />
+            <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
+              {isZh ? "移入分组" : "Move to folder"}
+            </div>
+            {customFolders.folders.map((folder) => {
+              const isAssigned = ctxAssignedFolderId === folder.id;
+              return (
+                <FloatingMenuItem
+                  key={folder.id}
+                  onClick={() => {
+                    setContextMenu(null);
+                    handleAssignRowToFolder(ctxRow.id, folder.id);
+                  }}
+                >
+                  <Check
+                    size={13}
+                    strokeWidth={2}
+                    className={cn(
+                      "shrink-0",
+                      isAssigned ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                  <span className="truncate">{folder.name}</span>
+                </FloatingMenuItem>
+              );
+            })}
+            <FloatingMenuItem
+              onClick={() => {
+                setContextMenu(null);
+                openCreateFolderDialog(ctxRow.id);
+              }}
+            >
+              <FolderPlus strokeWidth={1.75} />
+              <span>{isZh ? "新建分组并移入…" : "New folder & move…"}</span>
+            </FloatingMenuItem>
+            {ctxAssignedFolderId ? (
+              <FloatingMenuItem
+                onClick={() => {
+                  setContextMenu(null);
+                  handleAssignRowToFolder(ctxRow.id, null);
+                }}
+              >
+                <FolderMinus strokeWidth={1.75} />
+                <span>{isZh ? "移出当前分组" : "Remove from folder"}</span>
+              </FloatingMenuItem>
+            ) : null}
+
+            {ctxRow.thread && !ctxRow.agent && (onAdoptThread || onHandoffThread) ? (
+              <>
+                <MenuSeparator />
+                {onAdoptThread ? (
+                  <FloatingMenuItem
+                    data-testid="desktop-im-ctx-adopt"
+                    onClick={() => {
+                      const target = ctxRow.thread!;
+                      setContextMenu(null);
+                      onAdoptThread(target);
+                    }}
+                  >
+                    <Sparkles strokeWidth={1.75} />
+                    <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                  </FloatingMenuItem>
+                ) : null}
+                {onHandoffThread ? (
+                  <FloatingMenuItem
+                    data-testid="desktop-im-ctx-handoff"
+                    onClick={() => {
+                      const target = ctxRow.thread!;
+                      setContextMenu(null);
+                      onHandoffThread(target);
+                    }}
+                  >
+                    <UserCheck strokeWidth={1.75} />
+                    <span>{isZh ? "交给 Agent 接管…" : "Hand off to Agent…"}</span>
+                  </FloatingMenuItem>
+                ) : null}
+              </>
+            ) : null}
+
+            {ctxRow.agent && onArchiveAgent ? (
+              <>
+                <MenuSeparator />
+                <FloatingMenuItem
+                  variant="destructive"
+                  data-testid="desktop-im-ctx-archive-agent"
+                  onClick={() => {
+                    const target = ctxRow.agent!;
+                    setContextMenu(null);
+                    setArchiveAgentTarget(target);
+                  }}
+                >
+                  <Trash2 strokeWidth={1.75} />
+                  <span>{isZh ? "移除智能体" : "Remove Agent"}</span>
+                </FloatingMenuItem>
+              </>
+            ) : null}
+
+            {ctxRow.thread && !ctxRow.agent && onDeleteThread ? (
+              <>
+                <MenuSeparator />
+                <FloatingMenuItem
+                  variant="destructive"
+                  data-testid="desktop-im-ctx-delete-thread"
+                  onClick={() => {
+                    const target = ctxRow.thread!;
+                    setContextMenu(null);
+                    setDeleteThreadTarget(target);
+                  }}
+                >
+                  <Trash2 strokeWidth={1.75} />
+                  <span>{isZh ? "删除会话" : "Delete chat"}</span>
+                </FloatingMenuItem>
+              </>
+            ) : null}
+          </FloatingMenuSurface>
+        );
+      })() : null}
+
+      {/* Rename Conversation Dialog */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+        maxWidth="sm"
+        data-testid="desktop-im-rename-thread-dialog"
+      >
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const next = renameDraft.trim();
+            if (renameTarget && next && onRenameThread) {
+              onRenameThread(renameTarget, next);
+            }
+            setRenameTarget(null);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{isZh ? "修改会话标题" : "Rename chat"}</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <Input
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
+              autoFocus
+              data-testid="desktop-im-rename-thread-input"
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setRenameTarget(null)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={!renameDraft.trim()}
+            >
+              {isZh ? "保存" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      {/* Confirm Delete Conversation Dialog */}
+      <Dialog
+        open={Boolean(deleteThreadTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteThreadTarget(null);
+        }}
+        maxWidth="sm"
+        data-testid="desktop-im-delete-thread-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{isZh ? "删除会话" : "Delete conversation"}</DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `确定要删除「${cleanConversationTitle(deleteThreadTarget?.title ?? "") || deleteThreadTarget?.ref || ""}」吗？删除后将结束并移除此会话，无法撤销。`
+              : `Delete "${cleanConversationTitle(deleteThreadTarget?.title ?? "") || deleteThreadTarget?.ref || ""}"? This ends and removes the conversation and cannot be undone.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDeleteThreadTarget(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            autoFocus
+            data-testid="desktop-im-delete-thread-confirm"
+            onClick={() => {
+              if (!deleteThreadTarget) return;
+              const target = deleteThreadTarget;
+              setDeleteThreadTarget(null);
+              onDeleteThread?.(target);
+            }}
+          >
+            {isZh ? "确认删除" : "Delete"}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
+      {/* Confirm Archive / Remove Agent Dialog */}
+      <Dialog
+        open={Boolean(archiveAgentTarget)}
+        onOpenChange={(open) => {
+          if (!open) setArchiveAgentTarget(null);
+        }}
+        maxWidth="sm"
+        data-testid="desktop-im-archive-agent-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {isZh ? "移除智能体" : "Remove Agent"}
+          </DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `确定要将智能体「${archiveAgentTarget?.name ?? ""}」从当前团队移除（归档）吗？`
+              : `Remove (archive) agent "${archiveAgentTarget?.name ?? ""}" from your team?`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setArchiveAgentTarget(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            autoFocus
+            data-testid="desktop-im-archive-agent-confirm"
+            onClick={() => {
+              if (!archiveAgentTarget) return;
+              const target = archiveAgentTarget;
+              setArchiveAgentTarget(null);
+              void onArchiveAgent?.(target);
+            }}
+          >
+            {isZh ? "确认移除" : "Remove"}
+          </Button>
+        </DialogFooter>
       </Dialog>
     </>
   );

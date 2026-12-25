@@ -3537,6 +3537,8 @@ export function PrecisionLiveBridge({
             creatingAgentSession={
               Boolean(activeAgent) && creatingBotSessionId === activeAgent?.id
             }
+            onDeleteThread={handleDeleteThread}
+            onArchiveAgent={archiveAgent}
             mainView={
               !hideHeader && isDesktopFormFactor && threadHasTerminal(activeThread)
                 ? activeThread && terminalThreadIds.has(activeThread.id)
@@ -3580,6 +3582,12 @@ export function PrecisionLiveBridge({
                   setActiveThreadId(terminalId);
                 }}
                 onCreateSession={() => void handleCreateBotSubSession(activeAgent)}
+                onDeleteSession={(terminalId) => {
+                  const rec = records.find((r) => r.id === terminalId);
+                  if (rec) {
+                    void handleDeleteThread(rec);
+                  }
+                }}
               />
             ) : null}
             {activeThread && activeOrigin ? (

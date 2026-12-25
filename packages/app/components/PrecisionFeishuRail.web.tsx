@@ -6,19 +6,24 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  FolderInput,
   FolderPlus,
   LayoutTemplate,
   MessageSquare,
   MessageSquarePlus,
   Monitor,
+  MoreHorizontal,
   Plus,
   Search,
   Settings,
   Settings2,
   Shapes,
+  SlidersHorizontal,
   Sparkles,
   SquareTerminal,
+  Trash2,
   Users,
+  X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
@@ -47,9 +52,12 @@ import {
   Button,
   Dialog,
   DialogBody,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FloatingMenuItem,
+  FloatingMenuSurface,
   IconButton,
   Input,
   Logo,
@@ -304,7 +312,13 @@ export interface PrecisionFeishuStreamColumnProps {
     record: LocalAgentTaskRecord,
   ) => void;
   onStartAgentThread?: (agent: PrecisionAgentMember) => void;
+  onOpenAgentProfile?: (agent: PrecisionAgentMember) => void;
+  onArchiveAgent?: (agent: PrecisionAgentMember) => Promise<void> | void;
+  onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void> | void;
+  onRenameThread?: (record: LocalAgentTaskRecord, nextTitle: string) => void;
+  onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
+  onDeleteThread?: (record: LocalAgentTaskRecord) => void;
   onSelectBotGroup: (group: BotGroupSummary) => void;
   onHoverRow?: (row: ImInboxRow, buttons: number) => void;
   onHoverLeave?: () => void;
@@ -727,7 +741,13 @@ export function PrecisionFeishuStreamColumn({
   onSelectAgent,
   onSelectAgentThread,
   onStartAgentThread,
+  onOpenAgentProfile,
+  onArchiveAgent,
+  onSetAgentGroup,
+  onRenameThread,
+  onHandoffThread,
   onAdoptThread,
+  onDeleteThread,
   onSelectBotGroup,
   onHoverRow,
   onHoverLeave,
@@ -787,6 +807,51 @@ export function PrecisionFeishuStreamColumn({
   const [newSpaceColor, setNewSpaceColor] = useState<string>("#2563eb");
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [newSpaceError, setNewSpaceError] = useState<string | null>(null);
+  const [teamContextMenu, setTeamContextMenu] = useState<{
+    x: number;
+    y: number;
+    agent: PrecisionAgentMember;
+  } | null>(null);
+  const [assignGroupTarget, setAssignGroupTarget] =
+    useState<PrecisionAgentMember | null>(null);
+  const [assignGroupDraft, setAssignGroupDraft] = useState("");
+  const [archiveAgentTarget, setArchiveAgentTarget] =
+    useState<PrecisionAgentMember | null>(null);
+
+  useEffect(() => {
+    if (!teamContextMenu) return;
+    const close = () => setTeamContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTeamContextMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [teamContextMenu]);
+
+  const namedBotGroups = useMemo(() => {
+    const names = new Set<string>();
+    const activeSpace = unifiedSpaces.find(
+      (sp) =>
+        sp.id === activeSpaceId ||
+        sp.localSpaceId === activeSpaceId ||
+        sp.cloudListId === activeSpaceId,
+    );
+    for (const g of activeSpace?.botGroupOrder ?? []) {
+      const trimmed = g.trim();
+      if (trimmed) names.add(trimmed);
+    }
+    for (const a of scopedAgents) {
+      const trimmed = a.group?.trim();
+      if (trimmed) names.add(trimmed);
+    }
+    return Array.from(names);
+  }, [activeSpaceId, scopedAgents, unifiedSpaces]);
 
   const openNewSpaceDialog = () => {
     setCreateMenuOpen(false);
@@ -985,7 +1050,13 @@ export function PrecisionFeishuStreamColumn({
               onSelectAgent={onSelectAgent}
               onSelectAgentThread={onSelectAgentThread}
               onSelectBotGroup={onSelectBotGroup}
+              onStartAgentThread={onStartAgentThread}
+              onOpenAgentProfile={onOpenAgentProfile}
+              onArchiveAgent={onArchiveAgent}
+              onRenameThread={onRenameThread}
+              onHandoffThread={onHandoffThread}
               onAdoptThread={onAdoptThread}
+              onDeleteThread={onDeleteThread}
               onHoverRow={onHoverRow}
               onHoverLeave={onHoverLeave}
             />
@@ -1179,6 +1250,15 @@ export function PrecisionFeishuStreamColumn({
                               <div
                                 key={agent.id}
                                 role="listitem"
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setTeamContextMenu({
+                                    x: e.clientX,
+                                    y: e.clientY,
+                                    agent,
+                                  });
+                                }}
                                 className={cn(
                                   "group/teamagent relative flex items-center rounded-lg border transition-colors",
                                   isCurrent
@@ -1225,30 +1305,60 @@ export function PrecisionFeishuStreamColumn({
                                     <span className="size-2 shrink-0 rounded-full bg-red-500 group-hover/teamagent:hidden" />
                                   ) : null}
                                 </UnstyledAction>
-                                {onStartAgentThread ? (
+                                <div className="mr-1 hidden shrink-0 items-center gap-0.5 group-hover/teamagent:inline-flex group-focus-within/teamagent:inline-flex">
+                                  {onStartAgentThread ? (
+                                    <IconButton
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      data-testid={`precision-feishu-team-new-chat-${agent.id}`}
+                                      aria-label={
+                                        isZh
+                                          ? `给 ${agent.name} 新建会话`
+                                          : `New chat with ${agent.name}`
+                                      }
+                                      title={
+                                        isZh
+                                          ? `给 ${agent.name} 新建会话`
+                                          : `New chat with ${agent.name}`
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onStartAgentThread(agent);
+                                      }}
+                                      className="size-6 rounded-md text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+                                    >
+                                      <Plus size={13} strokeWidth={2} />
+                                    </IconButton>
+                                  ) : null}
                                   <IconButton
                                     variant="ghost"
                                     size="icon-xs"
-                                    data-testid={`precision-feishu-team-new-chat-${agent.id}`}
+                                    data-testid={`precision-feishu-team-more-${agent.id}`}
                                     aria-label={
                                       isZh
-                                        ? `给 ${agent.name} 新建会话`
-                                        : `New chat with ${agent.name}`
+                                        ? `${agent.name} 更多操作`
+                                        : `More actions for ${agent.name}`
                                     }
                                     title={
                                       isZh
-                                        ? `给 ${agent.name} 新建会话`
-                                        : `New chat with ${agent.name}`
+                                        ? "更多操作（支持右键）"
+                                        : "More actions (or right-click)"
                                     }
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onStartAgentThread(agent);
+                                      const rect =
+                                        e.currentTarget.getBoundingClientRect();
+                                      setTeamContextMenu({
+                                        x: rect.right,
+                                        y: rect.bottom + 4,
+                                        agent,
+                                      });
                                     }}
-                                    className="mr-1 hidden size-6 shrink-0 rounded-md text-foreground-muted hover:bg-surface-hover hover:text-foreground group-hover/teamagent:inline-flex group-focus-within/teamagent:inline-flex"
+                                    className="size-6 rounded-md text-foreground-muted hover:bg-surface-hover hover:text-foreground"
                                   >
-                                    <Plus size={13} strokeWidth={2} />
+                                    <MoreHorizontal size={13} strokeWidth={2} />
                                   </IconButton>
-                                ) : null}
+                                </div>
                               </div>
                             );
                           })
@@ -1392,6 +1502,234 @@ export function PrecisionFeishuStreamColumn({
             </Button>
           </DialogFooter>
         </form>
+      </Dialog>
+
+      {/* Bot Right-Click / More Context Menu in Team Roster */}
+      {teamContextMenu ? (() => {
+        const target = teamContextMenu.agent;
+        const margin = 8;
+        const left =
+          typeof window !== "undefined"
+            ? Math.min(
+                Math.max(margin, teamContextMenu.x),
+                Math.max(margin, window.innerWidth - 216 - margin),
+              )
+            : teamContextMenu.x;
+        const top =
+          typeof window !== "undefined"
+            ? Math.min(
+                Math.max(margin, teamContextMenu.y),
+                Math.max(margin, window.innerHeight - 300 - margin),
+              )
+            : teamContextMenu.y;
+
+        return (
+          <FloatingMenuSurface
+            data-testid="precision-feishu-team-context-menu"
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-[1000] max-h-[calc(100vh-16px)] min-w-[196px] overflow-y-auto"
+            style={{ left, top }}
+          >
+            {onStartAgentThread ? (
+              <FloatingMenuItem
+                data-testid="precision-feishu-team-ctx-new-chat"
+                onClick={() => {
+                  setTeamContextMenu(null);
+                  onStartAgentThread(target);
+                }}
+              >
+                <MessageSquarePlus strokeWidth={1.75} />
+                <span>{isZh ? "新建会话" : "New chat"}</span>
+              </FloatingMenuItem>
+            ) : null}
+
+            {onOpenAgentProfile ? (
+              <FloatingMenuItem
+                data-testid="precision-feishu-team-ctx-profile"
+                onClick={() => {
+                  setTeamContextMenu(null);
+                  onOpenAgentProfile(target);
+                }}
+              >
+                <SlidersHorizontal strokeWidth={1.75} />
+                <span>{isZh ? "档案与记忆" : "Profile & Memory"}</span>
+              </FloatingMenuItem>
+            ) : null}
+
+            {onSetAgentGroup ? (
+              <>
+                <MenuSeparator />
+                <div className="px-2 py-1 text-[11px] font-medium text-foreground-muted">
+                  {isZh ? "移动到分组" : "Move to group"}
+                </div>
+                {namedBotGroups.map((groupName) => {
+                  const isCurrentGroup =
+                    (target.group?.trim() ?? "") === groupName;
+                  return (
+                    <FloatingMenuItem
+                      key={groupName}
+                      data-testid={`precision-feishu-team-ctx-group-${groupName}`}
+                      onClick={() => {
+                        setTeamContextMenu(null);
+                        if (!isCurrentGroup) {
+                          void onSetAgentGroup(target.id, groupName);
+                        }
+                      }}
+                    >
+                      <Check
+                        size={13}
+                        strokeWidth={2}
+                        className={cn(
+                          "shrink-0",
+                          isCurrentGroup ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                      <span className="truncate">{groupName}</span>
+                    </FloatingMenuItem>
+                  );
+                })}
+                <FloatingMenuItem
+                  data-testid="precision-feishu-team-ctx-new-group"
+                  onClick={() => {
+                    setTeamContextMenu(null);
+                    setAssignGroupTarget(target);
+                    setAssignGroupDraft(target.group?.trim() ?? "");
+                  }}
+                >
+                  <FolderInput strokeWidth={1.75} />
+                  <span>{isZh ? "新建分组…" : "New group…"}</span>
+                </FloatingMenuItem>
+                {target.group?.trim() ? (
+                  <FloatingMenuItem
+                    data-testid="precision-feishu-team-ctx-clear-group"
+                    onClick={() => {
+                      setTeamContextMenu(null);
+                      void onSetAgentGroup(target.id, null);
+                    }}
+                  >
+                    <X strokeWidth={1.75} />
+                    <span>{isZh ? "移出分组" : "Remove from group"}</span>
+                  </FloatingMenuItem>
+                ) : null}
+              </>
+            ) : null}
+
+            {onArchiveAgent ? (
+              <>
+                <MenuSeparator />
+                <FloatingMenuItem
+                  variant="destructive"
+                  data-testid="precision-feishu-team-ctx-archive"
+                  onClick={() => {
+                    setTeamContextMenu(null);
+                    setArchiveAgentTarget(target);
+                  }}
+                >
+                  <Trash2 strokeWidth={1.75} />
+                  <span>{isZh ? "移除智能体" : "Remove Agent"}</span>
+                </FloatingMenuItem>
+              </>
+            ) : null}
+          </FloatingMenuSurface>
+        );
+      })() : null}
+
+      {/* Assign Bot Group Dialog */}
+      <Dialog
+        open={Boolean(assignGroupTarget)}
+        onOpenChange={(open) => {
+          if (!open) setAssignGroupTarget(null);
+        }}
+        className="max-w-[380px]"
+        data-testid="precision-feishu-assign-group-dialog"
+      >
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!assignGroupTarget || !onSetAgentGroup) return;
+            const next = assignGroupDraft.trim();
+            void onSetAgentGroup(assignGroupTarget.id, next || null);
+            setAssignGroupTarget(null);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {isZh ? "设置智能体分组" : "Assign Agent Group"}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <Input
+              value={assignGroupDraft}
+              onChange={(e) => setAssignGroupDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
+              placeholder={isZh ? "例如：核心研发 / 增长团队" : "e.g. Core / Growth"}
+              autoFocus
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAssignGroupTarget(null)}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button type="submit" variant="default" size="sm">
+              {isZh ? "保存" : "Save"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      {/* Confirm Archive / Remove Agent Dialog */}
+      <Dialog
+        open={Boolean(archiveAgentTarget)}
+        onOpenChange={(open) => {
+          if (!open) setArchiveAgentTarget(null);
+        }}
+        className="max-w-[400px]"
+        data-testid="precision-feishu-archive-agent-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{isZh ? "移除智能体" : "Remove Agent"}</DialogTitle>
+          <DialogDescription>
+            {isZh
+              ? `确定要将智能体「${archiveAgentTarget?.name ?? ""}」从当前团队移除（归档）吗？`
+              : `Remove (archive) agent "${archiveAgentTarget?.name ?? ""}" from your team?`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setArchiveAgentTarget(null)}
+          >
+            {isZh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            autoFocus
+            data-testid="precision-feishu-archive-agent-confirm"
+            onClick={() => {
+              if (!archiveAgentTarget) return;
+              const target = archiveAgentTarget;
+              setArchiveAgentTarget(null);
+              void onArchiveAgent?.(target);
+            }}
+          >
+            {isZh ? "确认移除" : "Remove"}
+          </Button>
+        </DialogFooter>
       </Dialog>
     </>
   );
