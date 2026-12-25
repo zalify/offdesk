@@ -130,7 +130,7 @@ import {
   MenuTrigger,
   NavRow,
   Popover,
-  PopoverPopup,
+  MenuPopoverPopup,
   PopoverTrigger,
   Separator,
   StatusDot,
@@ -708,7 +708,7 @@ export function CloudWebShell() {
         </div>
         <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
       </PopoverTrigger>
-      <PopoverPopup side="bottom" align="start" sideOffset={6} className="w-60 p-1.5">
+      <MenuPopoverPopup side="bottom" align="start" sideOffset={6} className="w-60">
         <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
           {isZh ? "切换工作空间" : "Switch Space"}
         </div>
@@ -758,7 +758,7 @@ export function CloudWebShell() {
             ))}
           </>
         )}
-      </PopoverPopup>
+      </MenuPopoverPopup>
     </Popover>
   );
 

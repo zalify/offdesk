@@ -60,7 +60,7 @@ import {
   MenuShortcut,
   MenuTrigger,
   Popover,
-  PopoverPopup,
+  MenuPopoverPopup,
   PopoverTrigger,
   Separator,
   StatusDot,
@@ -448,11 +448,11 @@ export function PrecisionFeishuSpaceDropdown({
           </span>
           <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-70" />
         </PopoverTrigger>
-        <PopoverPopup
+        <MenuPopoverPopup
           side="bottom"
           align="start"
           sideOffset={6}
-          className="w-[236px] p-1.5"
+          className="w-[236px]"
           data-testid="precision-org-space-popover"
         >
           <UnstyledAction
@@ -462,7 +462,7 @@ export function PrecisionFeishuSpaceDropdown({
             }}
             data-testid="precision-org-overview-option"
             className={cn(
-              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] transition-colors",
+              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors",
               isAllSpaces
                 ? "bg-brand/10 font-semibold text-brand"
                 : "text-foreground hover:bg-surface-hover",
@@ -492,17 +492,23 @@ export function PrecisionFeishuSpaceDropdown({
           {unifiedSpaces.length > 0 ? (
             <>
               <Separator className="my-1" />
-              <div className="px-2 py-0.5 text-[10.5px] font-medium text-foreground-muted">
+              <div className="px-2 py-1 text-[10.5px] font-medium text-foreground-muted">
                 {isZh ? "空间" : "Spaces"}
               </div>
-              <div className="flex max-h-[240px] flex-col gap-0.5 overflow-y-auto">
+              {/* Eight rows fit; with more, half of the ninth shows that the list scrolls */}
+              <div className="flex max-h-[254px] flex-col gap-0.5 overflow-y-auto">
                 {unifiedSpaces.map((sp) => {
                   const selected = activeSpaceId === sp.id;
                   const unreadCount = unreadCountForSpace(sp);
                   return (
                     <div
                       key={sp.id}
-                      className="group/space flex w-full items-center gap-1"
+                      className={cn(
+                        "group/space flex w-full shrink-0 items-center rounded-lg transition-colors",
+                        selected
+                          ? "bg-brand/10 font-medium text-brand"
+                          : "text-foreground hover:bg-surface-hover",
+                      )}
                     >
                       <UnstyledAction
                         onClick={() => {
@@ -510,12 +516,7 @@ export function PrecisionFeishuSpaceDropdown({
                           setSpacePopoverOpen(false);
                         }}
                         data-testid={`precision-space-option-${sp.id}`}
-                        className={cn(
-                          "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] transition-colors",
-                          selected
-                            ? "bg-brand/10 font-medium text-brand"
-                            : "text-foreground hover:bg-surface-hover",
-                        )}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-[12.5px]"
                       >
                         <span className="flex min-w-0 items-center gap-2">
                           <WorkspaceSquareLogo
@@ -560,7 +561,7 @@ export function PrecisionFeishuSpaceDropdown({
                               name: sp.name,
                             });
                           }}
-                          className="size-6 shrink-0 text-foreground-muted opacity-70 hover:text-foreground group-hover/space:opacity-100"
+                          className="mr-0.5 size-6 shrink-0 text-foreground-muted opacity-70 hover:text-foreground group-hover/space:opacity-100"
                         >
                           <Users size={11.5} />
                         </IconButton>
@@ -578,14 +579,16 @@ export function PrecisionFeishuSpaceDropdown({
               <UnstyledAction
                 onClick={handleOpenCreateSpace}
                 data-testid="precision-switcher-new-space"
-                className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[12px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground"
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] font-medium text-foreground-secondary transition-colors hover:bg-surface-hover hover:text-foreground"
               >
-                <Plus size={13} strokeWidth={2} />
+                <span className="flex size-5 shrink-0 items-center justify-center">
+                  <Plus size={13} strokeWidth={2} />
+                </span>
                 <span>{isZh ? "新建空间" : "New Space"}</span>
               </UnstyledAction>
             </>
           ) : null}
-        </PopoverPopup>
+        </MenuPopoverPopup>
       </Popover>
 
       {!onRequestCreateSpace && onCreateSpace ? (
