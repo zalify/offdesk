@@ -17,7 +17,7 @@ import {
 } from "@/components/PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "@/components/PrecisionDesktopShell.web";
 
-export type ImInboxFilter = "all" | "unread" | "approval" | "pinned";
+export type ImInboxFilter = "all" | "unread";
 export type ImInboxRowKind = "thread" | "group";
 export type ImInboxStatusTone =
   | "approval"
@@ -36,6 +36,8 @@ export interface ImInboxRow {
   title: string;
   subtitle?: string; // e.g. agent name when distinct from title, or group member count
   preview: string; // clean 1-line preview text (never empty if fallback status available)
+  /** `preview` says what the agent is doing now (or its status), not the last message. */
+  previewIsLive: boolean;
   statusTone: ImInboxStatusTone;
   statusLabel: string; // human-friendly IM copy (NEVER raw "hibernated"/"waking")
   pinned: boolean;
@@ -199,6 +201,14 @@ export function humanizeImStatus(input: {
   };
 }
 
+/** What an agent is doing, without the command it typed: that belongs in the chat. */
+function plainLiveSummary(raw: string, isZh: boolean): string {
+  if (raw.startsWith("正在执行 ") || raw.startsWith("Running ")) {
+    return isZh ? "正在运行命令" : "Running a command";
+  }
+  return raw;
+}
+
 function compareRows(
   a: { row: ImInboxRow; pinIndex: number },
   b: { row: ImInboxRow; pinIndex: number },
@@ -207,23 +217,11 @@ function compareRows(
   if (a.pinIndex !== b.pinIndex) {
     return a.pinIndex - b.pinIndex;
   }
-  // 2. Needs approval next
-  const aApproval = a.row.needsApproval ? 1 : 0;
-  const bApproval = b.row.needsApproval ? 1 : 0;
-  if (aApproval !== bApproval) {
-    return bApproval - aApproval;
-  }
-  // 3. Unread next
-  const aUnread = a.row.unread ? 1 : 0;
-  const bUnread = b.row.unread ? 1 : 0;
-  if (aUnread !== bUnread) {
-    return bUnread - aUnread;
-  }
-  // 4. Most recent activity descending
+  // 2. Most recent activity first
   if (a.row.lastActivityMs !== b.row.lastActivityMs) {
     return b.row.lastActivityMs - a.row.lastActivityMs;
   }
-  // 5. Deterministic tie-break by id
+  // 3. Deterministic tie-break by id
   if (a.row.id < b.row.id) return -1;
   if (a.row.id > b.row.id) return 1;
   return 0;
@@ -337,7 +335,7 @@ export function buildImInboxRows(params: {
       subtitle = agentRole;
     }
 
-    const liveSummary = cleanSingleLine(live?.summary);
+    const liveSummary = plainLiveSummary(cleanSingleLine(live?.summary), isZh);
     const formattedLastMessage = isPrimaryForAgent
       ? formatLastMessagePreview(agent?.lastText, agent?.lastRole, isZh)
       : "";
@@ -348,8 +346,10 @@ export function buildImInboxRows(params: {
       status.tone === "waking" ||
       status.tone === "error";
 
+    const isBusy = status.tone === "working" || status.tone === "waking";
     const preview =
       liveSummary ||
+      (isBusy ? statusText || status.label : "") ||
       formattedLastMessage ||
       statusText ||
       (isActiveTone
@@ -374,6 +374,7 @@ export function buildImInboxRows(params: {
         title,
         ...(subtitle ? { subtitle } : {}),
         preview,
+        previewIsLive: isBusy,
         statusTone: status.tone,
         statusLabel: status.label,
         pinned: Number.isFinite(pinIndex),
@@ -433,7 +434,7 @@ export function buildImInboxRows(params: {
     const role = cleanSingleLine(agent.role);
     const subtitle = role && !sameText(role, title) ? role : undefined;
 
-    const liveSummary = cleanSingleLine(live?.summary);
+    const liveSummary = plainLiveSummary(cleanSingleLine(live?.summary), isZh);
     const formattedLastMessage = formatLastMessagePreview(
       agent.lastText,
       agent.lastRole,
@@ -446,8 +447,10 @@ export function buildImInboxRows(params: {
       status.tone === "waking" ||
       status.tone === "error";
 
+    const isBusy = status.tone === "working" || status.tone === "waking";
     const preview =
       liveSummary ||
+      (isBusy ? statusText || status.label : "") ||
       formattedLastMessage ||
       statusText ||
       (isActiveTone ? status.label : role || status.label);
@@ -466,6 +469,7 @@ export function buildImInboxRows(params: {
         title,
         ...(subtitle ? { subtitle } : {}),
         preview,
+        previewIsLive: isBusy,
         statusTone: status.tone,
         statusLabel: status.label,
         pinned: Number.isFinite(pinIndex),
@@ -542,6 +546,7 @@ export function buildImInboxRows(params: {
           (isZh ? "未命名群聊" : "Untitled group"),
         subtitle,
         preview,
+        previewIsLive: false,
         statusTone: status.tone,
         statusLabel: status.label,
         pinned: Number.isFinite(pinIndex),
@@ -578,13 +583,7 @@ export function filterImInboxRows(params: {
     if (scopeSpace && row.spaceId !== scopeSpace) {
       return false;
     }
-    if (filter === "unread" && !(row.unread || row.unreadCount > 0)) {
-      return false;
-    }
-    if (filter === "approval" && !row.needsApproval) {
-      return false;
-    }
-    if (filter === "pinned" && !row.pinned) {
+    if (filter === "unread" && !(row.unread || row.unreadCount > 0 || row.needsApproval)) {
       return false;
     }
     if (normalizedQuery) {
@@ -629,28 +628,43 @@ export function computeImInboxCounts(
   };
 }
 
-export function resolveNextAttentionRow(
+/**
+ * The next row that waits for the user, in list order after `afterRowId` and back to the
+ * top at the end: tapping 消息 again and again visits each of them.
+ */
+export function nextAttentionRowAfter(
   rows: readonly ImInboxRow[],
-  activeRowId: string | null | undefined,
+  afterRowId: string | null,
 ): ImInboxRow | null {
-  const active = activeRowId?.trim() || null;
-  const isSameAsActive = (row: ImInboxRow): boolean => {
-    if (!active) return false;
-    if (row.id === active) return true;
-    if (row.thread?.id === active) return true;
-    if (row.kind === "group" && row.group?.id === active) return true;
-    return false;
-  };
+  const waiting = rows.filter((r) => r.needsApproval || r.unread || r.unreadCount > 0);
+  if (waiting.length === 0) return null;
+  const at = waiting.findIndex((r) => r.id === afterRowId);
+  return waiting[(at + 1) % waiting.length];
+}
 
-  for (const row of rows) {
-    if (row.needsApproval && !isSameAsActive(row)) {
-      return row;
-    }
+const WEEKDAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** When a row last moved: 刚刚, 3 分钟, 2 小时, 昨天, 周三, 12/3. */
+export function formatInboxTime(atMs: number, nowMs: number, isZh: boolean): string {
+  if (!Number.isFinite(atMs) || atMs <= 0) return "";
+  const minutes = Math.floor(Math.max(0, nowMs - atMs) / 60_000);
+  if (minutes < 1) return isZh ? "刚刚" : "now";
+  if (minutes < 60) return isZh ? `${minutes} 分钟` : `${minutes}m`;
+  const at = new Date(atMs);
+  const now = new Date(nowMs);
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(at)) / 86_400_000);
+  const hours = Math.floor(minutes / 60);
+  if (days <= 0 || hours < 6) return isZh ? `${hours} 小时` : `${hours}h`;
+  if (days === 1) return isZh ? "昨天" : "Yesterday";
+  if (days < 7) return (isZh ? WEEKDAYS_ZH : WEEKDAYS_EN)[at.getDay()];
+  const sameYear = at.getFullYear() === now.getFullYear();
+  if (isZh) {
+    const day = `${at.getMonth() + 1}/${at.getDate()}`;
+    return sameYear ? day : `${at.getFullYear()}/${day}`;
   }
-  for (const row of rows) {
-    if ((row.unread || row.unreadCount > 0) && !isSameAsActive(row)) {
-      return row;
-    }
-  }
-  return null;
+  const day = `${MONTHS_EN[at.getMonth()]} ${at.getDate()}`;
+  return sameYear ? day : `${day}, ${at.getFullYear()}`;
 }

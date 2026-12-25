@@ -205,8 +205,8 @@ describe("PrecisionMobileInbox", () => {
     ],
   ]);
 
-  it("renders pinned rows before non-pinned rows, accurate filter pill counts, group badge, and never leaks raw hibernated/waking strings", () => {
-    const html = renderToStaticMarkup(
+  const render = (props: Partial<Parameters<typeof PrecisionMobileInbox>[0]> = {}) =>
+    renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionMobileInbox, {
@@ -217,67 +217,73 @@ describe("PrecisionMobileInbox", () => {
           threadLiveActivityById: liveActivity,
           onOpenRowActions: () => {},
           nowMs: NOW_MS,
+          ...props,
         }),
       }),
     );
+  const at = (html: string, id: string) => {
+    const index = html.indexOf(`data-testid="${id}"`);
+    expect(index, id).toBeGreaterThan(-1);
+    return index;
+  };
 
-    // Search & filter pills with accurate counts
-    expect(html).toContain('data-testid="mobile-im-inbox-search"');
-    expect(html).toContain('data-testid="mobile-im-filter-all"');
-    expect(html).toContain('data-testid="mobile-im-filter-unread"');
-    expect(html).toContain('data-testid="mobile-im-filter-approval"');
-    expect(html).toContain('data-testid="mobile-im-filter-pinned"');
-    expect(html).toContain("全部");
-    expect(html).toContain("未读 (2)");
-    expect(html).toContain("等你拍板 (1)");
-    expect(html).toContain("置顶 (1)");
+  it("lists what waits for the user first, then pinned, then the rest, and never leaks sleep states", () => {
+    const html = render();
+    const order = [
+      "mobile-im-section-approval",
+      "mobile-im-row-t-approval",
+      "mobile-im-section-pinned",
+      "mobile-im-row-t-pin",
+      "mobile-im-section-recent",
+      "mobile-im-row-t-plain",
+    ].map((id) => at(html, id));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    at(html, "mobile-im-row-group:grp-release");
+    expect(html).toContain("请确认是否执行生产迁移");
+    at(html, "mobile-im-unread-t-approval");
 
-    // Grouped sections: 「置顶主线」 before 「最近对话」
-    expect(html).toContain("置顶主线");
-    expect(html).toContain("最近对话");
-    const pinnedIdx = html.indexOf('data-testid="mobile-im-row-t-pin"');
-    const approvalIdx = html.indexOf('data-testid="mobile-im-row-t-approval"');
-    const plainIdx = html.indexOf('data-testid="mobile-im-row-t-plain"');
-    expect(pinnedIdx).toBeGreaterThan(-1);
-    expect(approvalIdx).toBeGreaterThan(pinnedIdx);
-    expect(plainIdx).toBeGreaterThan(approvalIdx);
+    // Search only shows once asked for
+    expect(html).not.toContain('data-testid="mobile-im-inbox-search"');
+    at(render({ searchOpen: true }), "mobile-im-inbox-search");
 
-    // Group row shows mini 「群」 badge
-    expect(html).toContain('data-testid="mobile-im-row-group:grp-release"');
-    expect(html).toContain('data-testid="mobile-im-group-badge-group:grp-release"');
-    expect(html).toContain(">群<");
-    expect(html).toContain("发版作战群");
-
-    // Status prefix & unread pill
-    expect(html).toContain("[等你拍板]");
-    expect(html).toContain('data-testid="mobile-im-unread-t-approval"');
-
-    // Never leak raw sleep states anywhere into rendered HTML
-    expect(html.toLowerCase()).not.toContain("hibernated");
-    expect(html.toLowerCase()).not.toContain("hibernating");
-    expect(html.toLowerCase()).not.toContain("waking");
+    for (const raw of ["hibernated", "hibernating", "waking"]) {
+      expect(html.toLowerCase()).not.toContain(raw);
+    }
   });
 
-  it("renders the 全部清空 empty state when filtered list has no rows", () => {
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionMobileInbox, {
-          threads: [plainThread],
-          agents: [],
-          botGroups: [],
-          pinnedThreadIds: [],
-          initialFilter: "approval",
-          nowMs: NOW_MS,
-        }),
-      }),
-    );
-
-    expect(html).toContain('data-testid="mobile-im-inbox-empty"');
-    expect(html).toContain("全部清空");
+  it("only shows unread conversations when asked, and says so when there are none", () => {
+    const html = render({ searchOpen: true, initialUnreadOnly: true });
+    at(html, "mobile-im-row-t-approval");
+    expect(html).not.toContain('data-testid="mobile-im-row-t-plain"');
+    const empty = render({
+      threads: [plainThread],
+      agents: [],
+      botGroups: [],
+      searchOpen: true,
+      initialUnreadOnly: true,
+    });
+    at(empty, "mobile-im-inbox-empty");
   });
 
-  it("integrates into PrecisionMobileShell Phone inbox mode with dock labels, attention badge, and mode toggle", () => {
+  it("shows the user's groups; a folded one keeps its count, and searching opens it", () => {
+    const props = {
+      defaultCustomFolders: {
+        folders: [{ id: "vip", name: "重点客户" }],
+        assignments: { "t-boot": "vip" },
+      },
+      defaultCollapsedMap: { "custom:vip": true },
+    };
+    const html = render(props);
+    at(html, "mobile-im-section-toggle-custom:vip");
+    expect(html).toContain("重点客户");
+    expect(html).not.toContain('data-testid="mobile-im-row-t-boot"');
+    at(html, "mobile-im-section-unread-custom:vip");
+    at(render({ ...props, searchOpen: true, initialQuery: "构建日志" }), "mobile-im-row-t-boot");
+    // Pinning and groups are in the long-press sheet, not on the row
+    expect(html).not.toContain("移入分组");
+  });
+
+  it("integrates into PrecisionMobileShell Phone inbox mode with four pages, a count on 消息, and the account menu", () => {
     useOdkUiStore.setState({
       activeNav: "chat",
       pinnedThreadIds: ["t-pin"],
@@ -302,18 +308,13 @@ describe("PrecisionMobileInbox", () => {
     );
 
     expect(html).toContain('data-testid="precision-mobile-inbox"');
-    expect(html).toContain('data-testid="mobile-im-mode-toggle"');
-    expect(html).toContain('data-testid="phone-inbox-space-switcher-trigger"');
+    expect(html).toContain('data-testid="precision-org-space-trigger"');
     expect(html).toContain('data-testid="phone-inbox-new-chat-btn"');
-    // All existing nav testids preserved + updated labels
-    expect(html).toContain('data-testid="precision-nav-chat"');
-    expect(html).toContain('data-testid="precision-nav-bots"');
-    expect(html).toContain('data-testid="precision-nav-tasks"');
-    expect(html).toContain('data-testid="precision-nav-docs"');
-    expect(html).toContain('data-testid="precision-nav-files"');
-    expect(html).toContain('data-testid="precision-nav-chat-attention"');
-    expect(html).toContain(">消息<");
-    expect(html).toContain(">团队<");
+    for (const id of ["chat", "tasks", "docs", "files"]) at(html, `precision-nav-${id}`);
+    expect(html).not.toContain('data-testid="precision-nav-bots"');
+    expect(html).not.toContain('data-testid="mobile-im-mode-toggle"');
+    at(html, "precision-nav-chat-badge");
+    at(html, "precision-seg-bots");
   });
 
   it("integrates into PrecisionMobileShell Foldable split-pane inbox mode", () => {
@@ -343,54 +344,7 @@ describe("PrecisionMobileInbox", () => {
 
     expect(html).toContain('data-testid="foldable-master-pane"');
     expect(html).toContain('data-testid="precision-mobile-inbox"');
-    expect(html).toContain('data-testid="mobile-im-mode-toggle"');
     expect(html).toContain('data-testid="foldable-detail-pane"');
     expect(html).toContain("foldable-live-chat");
-  });
-
-  it("supports QQ collapsible drawers, grouping toggle, custom folders, and collapsed alert pills on mobile", () => {
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionMobileInbox, {
-          threads: [approvalThread, plainThread, pinnedThread],
-          agents: [
-            { ...pinnedAgent, group: "核心中台" },
-            { ...approvalAgent, group: "核心中台" },
-          ],
-          botGroups: [group],
-          pinnedThreadIds: ["t-pin"],
-          threadLiveActivityById: liveActivity,
-          defaultViewMode: "grouped",
-          defaultCustomFolders: {
-            folders: [{ id: "vip", name: "重点客户" }],
-            assignments: { "t-plain": "vip" },
-          },
-          defaultCollapsedMap: {
-            "botgroup:核心中台": true,
-          },
-          nowMs: NOW_MS,
-        }),
-      }),
-    );
-
-    expect(html).toContain('data-testid="mobile-im-grouping-toggle"');
-    expect(html).toContain('data-testid="mobile-im-new-folder"');
-    expect(html).toContain('data-testid="mobile-im-section-toggle-__pinned__"');
-    expect(html).toContain('data-testid="mobile-im-section-toggle-custom:vip"');
-    expect(html).toContain(
-      'data-testid="mobile-im-section-toggle-botgroup:核心中台"',
-    );
-    expect(html).toContain("重点客户");
-    expect(html).not.toContain('data-testid="mobile-im-row-t-approval"');
-    expect(html).toContain(
-      'data-testid="mobile-im-section-unread-botgroup:核心中台"',
-    );
-    expect(html).toContain(
-      'data-testid="mobile-im-section-approval-botgroup:核心中台"',
-    );
-    expect(html).toContain('data-testid="mobile-im-row-t-plain"');
-    // Pinning and folders are in the long-press sheet, not on the row
-    expect(html).not.toContain("移入分组");
   });
 });

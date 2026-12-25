@@ -73,6 +73,9 @@ function buildMockFixture() {
     { id: "term-14", machine_id: "m1", title: "路由器单测补充：IPv6、Tailscale、双网卡这几种边界情况", cwd: "/Users/dev/workspaces/ODK", cols: 120, rows: 36, reachable: true, last_active_at: nowMs - 100_000, created_at: nowSec - 400 },
   ];
 
+  // The Hub gives each conversation the time of its last message, in milliseconds
+  for (const t of terminals) Object.assign(t, { last_message_ms: t.last_active_at, created_at: t.created_at * 1000 });
+
   const localTaskRefs = terminals.map((t, i) => ({
     local_ref: `ODK-${100 + i}`,
     seq: 100 + i,
@@ -794,6 +797,9 @@ async function auditLayout(page: Page, stateLabel: string): Promise<LayoutFindin
         const aDock = a.el.closest(dockSel);
         const bDock = b.el.closest(dockSel);
         if (aDock !== bDock && (aDock ? b.el : a.el).closest("[data-dock-pad]")) continue;
+        // A message row's own ⋯ shows over the end of the row
+        const aRow = a.el.closest("[data-inbox-row]");
+        if (aRow && aRow === b.el.closest("[data-inbox-row]")) continue;
         const ox = Math.min(a.vr.right, b.vr.right) - Math.max(a.vr.left, b.vr.left);
         const oy = Math.min(a.vr.bottom, b.vr.bottom) - Math.max(a.vr.top, b.vr.top);
         if (ox > 6 && oy > 6) {
@@ -841,8 +847,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       scripts += 1;
       return route.abort();
     });
-    await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
-    await page.locator('[data-testid="precision-nav-feedback"]:visible').first().click();
+    await page.locator('[data-testid="precision-org-space-trigger"]').click();
+    await page.locator('[data-testid="precision-nav-feedback"]').click();
     await expect(page.getByTestId("precision-feedback-dialog")).toBeVisible();
     await page.getByTestId("precision-feedback-description").fill("something broke");
     await expect(page.getByTestId("precision-feedback-submit")).toBeEnabled();
@@ -878,52 +884,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const allFindings: LayoutFinding[] = [];
     allFindings.push(...(await auditLayout(page, "phone/chat-initial")));
 
-    // Open mobile Chats drawer (flat & project-grouped)
-    await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
-    await page.waitForTimeout(350);
-    allFindings.push(...(await auditLayout(page, "phone/drawer-flat")));
-    if (process.env.LAYOUT_SHOTS) {
-      await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-drawer.png") });
-    }
-
-    const groupBtn = page
-      .locator('[aria-label*="分组"], [aria-label*="Group by project"]')
-      .first();
-    if (await groupBtn.isVisible().catch(() => false)) {
-      await groupBtn.click();
-      await page.waitForTimeout(250);
-      allFindings.push(...(await auditLayout(page, "phone/drawer-grouped")));
-    }
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(250);
-
-    // Space switcher inside the drawer (opened with a space selected)
-    await page.locator('[data-testid="precision-mobile-menu-btn"]').click();
-    await page.waitForTimeout(350);
-    const drawerSwitcher = page
-      .locator('[data-testid="precision-mobile-drawer-space-switcher"] button')
-      .first();
-    await expect(drawerSwitcher).toBeVisible();
-    await drawerSwitcher.click();
-    await page.waitForTimeout(300);
-    allFindings.push(...(await auditLayout(page, "phone/space-switcher")));
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(200);
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(250);
-
     // Visit primary bottom tabs
-    for (const [nav, labelRe] of [
-      ["bots", /^(Agents|Team|智能体|团队)$/i],
-      ["tasks", /^(Tasks|任务)$/i],
-      ["files", /^(Computer|电脑)$/i],
-    ] as const) {
-      const btn = page.getByRole("button", { name: labelRe }).first();
-      if (await btn.isVisible().catch(() => false)) {
-        await btn.click();
-        await page.waitForTimeout(400);
-        allFindings.push(...(await auditLayout(page, `phone/nav-${nav}`)));
-      }
+    for (const id of ["seg-bots", "nav-tasks", "nav-files"]) {
+      await page.locator(`[data-testid="precision-${id}"]`).click();
+      await page.waitForTimeout(400);
+      allFindings.push(...(await auditLayout(page, `phone/${id}`)));
     }
 
     // 电脑 › MCP: five sections in one row, server rows with long commands
@@ -1024,7 +989,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       '[data-testid="precision-mobile-phone"] > header button:not([data-testid="precision-derived-threads-chip"])',
     );
 
-    // Only ☰ on the left and ⋯ on the right
+    // Only back on the left and ⋯ on the right
     await expect(headerButtons).toHaveCount(2);
     await expect(moreBtn).toHaveAttribute("aria-label", "更多对话操作");
     await moreBtn.click();
@@ -1039,12 +1004,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await sheet.getByRole("button", { name: "关闭" }).click();
     await expect(sheet).toBeHidden();
 
-    // A chat with an agent also has Profile in the menu (return to inbox/dock, tap Team/Agents -> ODK开发)
+    // A chat with an agent also has Profile in the menu (return to inbox/dock, tap 智能体 -> ODK开发)
     const backBtn = page.locator('[data-testid="precision-mobile-inbox-back-btn"]');
     if (await backBtn.isVisible().catch(() => false)) {
       await backBtn.click();
     }
-    await page.locator('[data-testid="precision-nav-bots"]').first().click();
+    await page.locator('[data-testid="precision-seg-bots"]').click();
     await page.getByText("ODK开发", { exact: true }).first().click();
     await expect(headerButtons).toHaveCount(2);
     await moreBtn.click();
@@ -1091,7 +1056,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       const originBar = page.locator('[data-testid="precision-thread-origin-bar"]');
 
       // The Agent's own chat: four came from it, and it came from nowhere, so no second row
-      await page.locator('[data-testid="precision-nav-bots"]').first().click();
+      await page.locator('[data-testid="precision-seg-bots"]').click();
       await page.getByText("ODK开发", { exact: true }).first().click();
       await expect(title).toContainText("派生 4");
       await expect(originBar).toHaveCount(0);
@@ -1179,15 +1144,18 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
     }
 
-    // Classic mode's sidebar has room for the buttons
-    await page.locator('[data-testid="desktop-shell-mode-toggle"]').click();
-    await expect(page.locator('[data-testid="precision-sidebar"]')).toBeVisible();
-    await expect(strip).toHaveCount(0);
+    // Search is in the middle of the strip, and nowhere else
+    const search = strip.locator('[data-testid="precision-cmdk-trigger"]');
+    await expect(page.locator('[data-testid="precision-cmdk-trigger"]')).toHaveCount(1);
+    const box = (await search.boundingBox())!;
+    expect(box.x + box.width / 2).toBeCloseTo(600, 0);
+    await search.click();
+    await expect(page.locator('[data-testid="precision-command-palette"]')).toBeVisible();
     await context.close();
   });
 
   for (const count of [2, 8, 20]) {
-    test(`The message column's Space menu keeps one inset and one column of icons with ${count} Spaces`, async ({ browser }) => {
+    test(`The account menu keeps one inset and one column of icons with ${count} Spaces`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", deviceScaleFactor: 2 });
       const page = await context.newPage();
       await setupApiMocks(page);
@@ -1199,7 +1167,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       );
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      await page.locator('[data-testid="precision-feishu-stream-column"] [data-testid="precision-org-space-trigger"]').click();
+      await page.locator('[data-testid="precision-feishu-rail"] [data-testid="precision-org-space-trigger"]').click();
       const menu = page.locator('[data-testid="precision-org-space-popover"]');
       await expect(menu).toBeVisible();
       await expect(menu.locator('[data-testid^="precision-space-option-"]')).toHaveCount(count);
@@ -1214,20 +1182,23 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
           const r = node.getBoundingClientRect();
           return { left: r.left - box.left, right: box.right - r.right, top: r.top - box.top, bottom: box.bottom - r.bottom, height: r.height };
         };
+        const status = el.querySelector('[data-testid="precision-relay-pill"]')!;
         const all = el.querySelector('[data-testid="precision-org-overview-option"]')!;
         const create = el.querySelector('[data-testid="precision-switcher-new-space"]')!;
         const options = [...el.querySelectorAll('[data-testid^="precision-space-option-"]')];
         const list = options[0].parentElement!.parentElement!;
-        const rows = [all, ...options.map((o) => o.parentElement!), create].map(rect);
-        const icon = (row: Element) => rect(row.querySelector("span.size-5")!).left;
+        const settings = el.querySelector('[data-testid="precision-nav-settings"]')!;
+        const feedback = el.querySelector('[data-testid="precision-nav-feedback"]')!;
+        const rows = [status, all, ...options.map((o) => o.parentElement!), create, settings, feedback].map(rect);
+        const icon = (row: Element) => rect(row.querySelector("span")!).left;
         const label = (row: Element, text: string) => {
           const node = [...row.querySelectorAll("span")].find((s) => s.childElementCount === 0 && s.textContent === text)!;
           return rect(node).left;
         };
         return {
           rows,
-          icons: [icon(all), ...options.map(icon), icon(create)],
-          labels: [label(all, "全部空间"), ...options.map((o, i) => label(o, `Space ${i + 1}`)), label(create, "新建空间")],
+          icons: [status, all, ...options, create, settings, feedback].map(icon),
+          labels: [label(all, "全部空间"), ...options.map((o, i) => label(o, `Space ${i + 1}`)), label(create, "新建空间"), label(settings, "设置"), label(feedback, "问题反馈")],
           separators: [...el.querySelectorAll('[data-slot="separator"]')].map((sep) => {
             const s = sep.getBoundingClientRect();
             return [
@@ -1248,7 +1219,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       expect(same(m.rows.map((r) => r.height))).toBeLessThan(0.5);
       expect(same(m.icons)).toBeLessThan(0.5);
       expect(same(m.labels)).toBeLessThan(0.5);
-      expect(m.separators).toHaveLength(2);
+      expect(m.separators).toHaveLength(1);
       expect(same(m.separators.flat())).toBeLessThan(0.5);
       expect(m.list.overflowX).toBe(0);
       expect(m.list.scrolls).toBe(count > 8);
@@ -1264,88 +1235,38 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await setupApiMocks(page);
       await hideFeedbackHint(page, setting === null ? {} : { "pref.offdesk:sidebar-hover-switch": setting });
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-      // Hovering test checks the Classic top Space strip & top pinned tab bar
-      const shellModeBtn = page.locator('[data-testid="desktop-shell-mode-toggle"]');
-      if (
-        (await page.locator('[data-testid="precision-feishu-rail"]').isVisible().catch(() => false)) &&
-        (await shellModeBtn.isVisible().catch(() => false))
-      ) {
-        await shellModeBtn.click();
-        await page.waitForTimeout(200);
-      }
-      const strip = page.locator('[data-testid="precision-top-space-strip"]');
-      await expect(strip).toHaveAttribute("data-hover-switch", String(on));
-      const tiles = strip.locator('[data-testid^="precision-top-space-item-"]');
-      const trigger = page.locator('[data-testid="precision-org-space-trigger"]');
-      const popover = page.locator('[data-testid="precision-org-space-popover"]');
       const title = page.locator('[data-testid="precision-header-thread-title"]').first();
-      const away = () => page.mouse.move(1000, 500);
+      const openTitle = (await title.innerText()).trim();
       /** Longer than every hover delay (180 ms at most) */
       const dwell = () => page.waitForTimeout(400);
+      const row = page.locator('[data-testid^="desktop-im-row-"][data-active="false"]').nth(1);
+      const rowTitle = (await row.locator("button").first().getAttribute("title"))!.split(" · ")[0];
 
-      // A conversation pinned to the top bar, with another one open
-      await page.locator('[data-testid="precision-header-more-menu"]').click();
-      await page.locator('[data-testid="precision-header-pin-item"]').click();
-      const pinnedTitle = (await title.innerText()).trim();
-      const other = page.locator('[data-testid^="precision-thread-ODK-"][data-active="false"]').first();
-      await other.click();
-      await expect(title).not.toHaveText(pinnedTitle);
-      const openTitle = (await title.innerText()).trim();
-      await away();
+      await row.hover();
       await dwell();
-      await page.locator('[data-testid^="pinned-thread-tab-"]').first().hover();
-      await dwell();
-      await expect(title).toHaveText(on ? pinnedTitle : openTitle);
+      await expect(title).toHaveText(on ? rowTitle : openTitle);
+      if (!on) {
+        await row.locator("button").first().click();
+        await expect(title).toHaveText(rowTitle);
+      }
 
-      // The Space buttons at the top
-      await expect(tiles.nth(1)).not.toHaveAttribute("aria-current", "page");
-      await tiles.nth(1).hover();
-      await dwell();
-      if (on) await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
-      else await expect(tiles.nth(1)).not.toHaveAttribute("aria-current", "page");
-      await tiles.nth(1).click();
-      await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
-
-      // The wheel over them, and over the button that opens the Space list
-      const current = strip.locator('[aria-current="page"]');
-      const chosen = await current.getAttribute("data-testid");
-      await page.mouse.wheel(0, 40);
-      await dwell();
-      expect((await current.getAttribute("data-testid")) !== chosen).toBe(on);
-      await tiles.nth(1).click();
-      await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
-      await trigger.hover();
-      await page.mouse.wheel(0, 40);
-      await dwell();
-      expect((await current.getAttribute("data-testid")) !== chosen).toBe(on);
-      await away();
-      await dwell();
-      await tiles.nth(1).click();
-      await expect(tiles.nth(1)).toHaveAttribute("aria-current", "page");
-      await away();
-      await dwell();
-
-      // The Space list: opening it, then resting on another Space
+      // The avatar's menu opens and closes with a click, whatever the setting
+      const trigger = page.locator('[data-testid="precision-org-space-trigger"]');
+      const popover = page.locator('[data-testid="precision-org-space-popover"]');
       await trigger.hover();
       await dwell();
-      await expect(popover).toHaveCount(on ? 1 : 0);
-      if (!on) await trigger.click();
+      await expect(popover).toHaveCount(0);
+      await trigger.click();
       await expect(popover).toBeVisible();
       await popover.getByText("Videos", { exact: true }).hover();
       await dwell();
-      await expect(trigger).toContainText(on ? "Videos" : "Zalify");
+      await expect(popover.locator('[data-testid="precision-org-overview-option"]')).toHaveAttribute("aria-pressed", "true");
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `hover-setting-${setting ?? "unset"}.png`) });
       }
-      // Opened by a click, it stays until a click; opened by hovering, it closes with the pointer gone
-      await away();
-      await dwell();
-      await expect(popover).toHaveCount(on ? 0 : 1);
-      if (!on) {
-        await popover.getByText("Videos", { exact: true }).click();
-        await expect(trigger).toContainText("Videos");
-        await expect(popover).toHaveCount(0);
-      }
+      await popover.getByText("Videos", { exact: true }).click();
+      await expect(popover).toHaveCount(0);
+      await expect(trigger).toHaveAttribute("title", /Videos/);
       await context.close();
     });
   }
@@ -1368,11 +1289,6 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await hideFeedbackHint(page);
         await setupLongChat(page);
         await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
-        // Switch to classic thread list mode so this spec can test both in-chat selection and classic row long-press
-        const modeToggle = page.locator('[data-testid="mobile-im-mode-toggle"]');
-        if (await modeToggle.isVisible().catch(() => false)) {
-          await modeToggle.click();
-        }
         /** `text` or `none`, as the browser resolves it for the element's own text */
         const selects = (target: Locator) =>
           target.first().evaluate((el) => {
@@ -1383,6 +1299,22 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
             }
             return "auto";
           });
+
+        // Rows, and the sheet a long press on one opens
+        const row = page.locator('[data-testid="mobile-im-row-term-3"] button');
+        await expect(row).toBeVisible();
+        expect(await selects(row.locator("span"))).toBe("none");
+        const box = (await row.boundingBox())!;
+        const at = { clientX: box.x + 80, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
+        await row.dispatchEvent("pointerdown", at);
+        await page.waitForTimeout(600);
+        await row.dispatchEvent("pointerup", at);
+        const sheet = page.locator('[data-testid="precision-mobile-thread-actions-sheet"]');
+        await expect(sheet).toBeVisible();
+        for (const text of await sheet.locator("h2, span, button").all()) expect(await selects(text)).toBe("none");
+        await page.keyboard.press("Escape");
+        await expect(sheet).toHaveCount(0);
+        await row.tap();
 
         // Reading and writing: a chat's messages, and what is typed
         const message = page.locator(".coss-chat-prose p");
@@ -1395,21 +1327,6 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await page.keyboard.type("hello");
         await expect(composer).toHaveValue("hello");
         await composer.fill("");
-
-        // Rows, and the sheet a long press on one opens
-        if (screen.name === "phone") await page.locator('[data-testid="precision-mobile-menu-btn"]').tap();
-        const row = page.locator('[data-testid^="precision-mobile-thread-"]:visible').first();
-        await expect(row).toBeVisible();
-        await page.waitForTimeout(350);
-        expect(await selects(row.locator("span"))).toBe("none");
-        const box = (await row.boundingBox())!;
-        const at = { clientX: box.x + 80, clientY: box.y + box.height / 2, pointerId: 7, pointerType: "touch", isPrimary: true, bubbles: true };
-        await row.dispatchEvent("pointerdown", at);
-        await page.waitForTimeout(600);
-        await row.dispatchEvent("pointerup", at);
-        const sheet = page.getByRole("dialog").filter({ hasText: "取消" });
-        await expect(sheet).toBeVisible();
-        for (const text of await sheet.locator("h2, span, button").all()) expect(await selects(text)).toBe("none");
         await browser.close();
       });
     }
@@ -1431,7 +1348,6 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       const inbox = page.locator('[data-testid="precision-mobile-inbox"]');
-      if (!(await inbox.isVisible())) await page.locator('[data-testid="mobile-im-mode-toggle"]').click();
       await expect(inbox).toBeVisible();
       const row = page.locator('[data-testid="mobile-im-row-term-3"]');
       const sheet = page.locator('[data-testid="precision-mobile-thread-actions-sheet"]');
@@ -1469,7 +1385,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await press(600);
       await expect(sheet.locator('[data-testid="precision-mobile-sheet-pin-thread-btn"]')).toHaveText("取消置顶");
       await sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]').click();
-      await sheet.getByRole("button", { name: "新建分组并移入…" }).click();
+      await sheet.getByRole("button", { name: /^新建分组/ }).click();
       const dialog = page.locator('[data-testid="mobile-im-folder-dialog"]');
       await dialog.locator("input").fill("重点客户");
       await dialog.locator('button[type="submit"]').click();
@@ -1479,7 +1395,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await sheet.locator('[data-testid="precision-mobile-sheet-folder-btn"]').click();
       await expect(sheet.getByRole("button", { name: "重点客户" })).toHaveAttribute("aria-pressed", "true");
       await shot("folders");
-      await sheet.getByRole("button", { name: "移出当前分组" }).click();
+      await sheet.getByRole("button", { name: /^移出.*分组$/ }).click();
       await expect(sheet).toHaveCount(0);
 
       // A tap still opens the chat
@@ -1541,23 +1457,26 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
 
-    // Classic chat mode keeps dock + composer visible together until the iOS keyboard opens
-    const imModeToggle = page.locator('[data-testid="mobile-im-mode-toggle"]');
-    if (await imModeToggle.isVisible().catch(() => false)) {
-      await imModeToggle.click();
-    }
-
     const dock = page.locator('[data-testid="precision-mobile-dock"]');
     const composer = page.locator('[data-testid="precision-chat-composer"]').first();
     await expect(dock).toBeVisible();
-    await expect(composer).toBeVisible();
     const keyboard = (visible: boolean) =>
       page.evaluate((v) => {
         window.dispatchEvent(new CustomEvent("offdesk:keyboard-visibility", { detail: v }));
       }, visible);
 
+    // Searching the list
+    await page.locator('[data-testid="precision-list-search-toggle"]').click();
     await keyboard(true);
     await expect(dock).toHaveCount(0);
+    await keyboard(false);
+    await expect(dock).toBeVisible();
+
+    // A chat has the whole screen
+    await page.locator('[data-testid="mobile-im-row-term-11"]').click();
+    await expect(composer).toBeVisible();
+    await expect(dock).toHaveCount(0);
+    await keyboard(true);
     await page.waitForTimeout(150);
     // From the composer card's bottom edge to the keyboard (the phone shell's bottom)
     const gap = await page.evaluate(() => {
@@ -1575,6 +1494,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     }
 
     await keyboard(false);
+    await page.locator('[data-testid="precision-mobile-inbox-back-btn"]').click();
     await expect(dock).toBeVisible();
     await context.close();
   });
@@ -1620,11 +1540,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       ]);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      // Classic chat mode keeps the bottom dock visible so OFF-204 can assert dock hide/restore on full-screen canvas
-      const modeToggle = page.locator('[data-testid="mobile-im-mode-toggle"]');
-      if (await modeToggle.isVisible().catch(() => false)) {
-        await modeToggle.click();
-      }
+      await page.locator('[data-testid="mobile-im-row-term-11"]').click();
 
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       const openFromChat = async (title: string) => {
@@ -1667,8 +1583,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeHidden();
       await shot("artifact-doc");
 
-      // 全屏 takes the app's top bar and dock too, and gives them back
-      const dock = page.locator('[data-testid="precision-mobile-dock"]');
+      // 全屏 takes the app's top bar too, and gives it back
+      const topBar = page.locator('[data-testid="precision-mobile-phone"] > header');
       const more = page.locator('[data-testid="draft-artifact-stage-more"]');
       const expandItem = page.locator('[data-testid="draft-artifact-stage-expand-item"]');
       // The header keeps one row: the title, 预览 / 编辑 / 源码, ⋯ and close
@@ -1688,12 +1604,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(historySheet).toHaveCount(0);
       await more.click();
       await expandItem.click();
-      await expect(dock).toHaveCount(0);
+      await expect(topBar).toHaveCount(0);
       expect((await stage.boundingBox())!.height).toBeGreaterThan(780);
       await shot("artifact-doc-full");
       await more.click();
       await expandItem.click();
-      await expect(dock).toBeVisible();
+      await expect(topBar).toBeVisible();
       await page.locator('[data-testid="draft-artifact-stage-close"]').click();
       await expect(stage).toHaveCount(0);
       await expect(page.locator('[data-testid="precision-chat-composer"]').first()).toBeVisible();
@@ -1755,7 +1671,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"], [data-testid="desktop-im-row-term-11"]');
       if (await term11Row.isVisible().catch(() => false)) {
         await term11Row.click();
       }
@@ -1859,15 +1775,16 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await hideFeedbackHint(page);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"], [data-testid="desktop-im-row-term-11"]');
       if (await term11Row.isVisible().catch(() => false)) {
         await term11Row.click();
       }
 
       const body = page.locator(`[data-testid="${list}"]`);
-      if (!(await body.isVisible())) {
-        await page.locator('[data-testid="precision-chat-steps-bar"]').getByRole("button").first().click();
-      }
+      // Beside the chat where there is room, else behind a bar above the composer
+      const bar = page.locator('[data-testid="precision-chat-steps-bar"]').getByRole("button").first();
+      await expect(body.or(bar).first()).toBeVisible();
+      if (!(await body.isVisible())) await bar.click();
       await expect(body).toBeVisible();
       // The first few show with a button for the rest
       await body.getByRole("button", { name: /展开全部|查看全部|显示全部|更多|Show|more/i }).last().click();
@@ -1968,14 +1885,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.waitForTimeout(200);
     }
 
-    for (const nav of ["bots", "tasks", "files", "settings"] as const) {
-      const btn = page.locator(`[data-testid="precision-nav-${nav}"]`).first();
-      if (await btn.isVisible().catch(() => false)) {
-        await btn.click();
-        await page.waitForTimeout(400);
-        allFindings.push(...(await auditLayout(page, `foldable/nav-${nav}`)));
-      }
-    }
+    await page.locator('[data-testid="precision-org-space-trigger"]').click();
+    await page.locator('[data-testid="precision-nav-settings"]').click();
+    await page.waitForTimeout(400);
+    allFindings.push(...(await auditLayout(page, "foldable/settings")));
     // A page inside Settings (the list → page step on narrow screens)
     const settingsDevice = page.locator('[data-testid="precision-settings-nav-device"]').first();
     if (await settingsDevice.isVisible().catch(() => false)) {
@@ -2066,8 +1979,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await shot("foldable-redesign-chats");
 
     // 2. Switch left master pane to Agents — stays 2-pane with live Chat on the right
-    await page.locator('[data-testid="foldable-master-tab-bots"]').click();
-    await expect(page.locator('[data-testid="foldable-agents-list"]')).toBeVisible();
+    await page.locator('[data-testid="precision-seg-bots"]').click();
+    await expect(page.locator('[data-testid="precision-agent-list"]')).toBeVisible();
     await expect(detailPane).toBeVisible();
     expect(await auditLayout(page, "foldable-redesign/agents-master-detail")).toEqual([]);
     await shot("foldable-redesign-agents");
@@ -2093,6 +2006,82 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     await context.close();
   });
+
+  // ODK-272: the same four pages, one row over the list, and the account behind the avatar
+  for (const screen of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 914, height: 1000, touch: true },
+    { name: "desktop", width: 1280, height: 820, touch: false },
+  ]) {
+    for (const scheme of ["light", "dark"] as const) {
+      test(`Messages, agents, the account menu and four pages, on ${screen.name} (${scheme})`, async ({ browser }) => {
+        const context = await browser.newContext({
+          viewport: { width: screen.width, height: screen.height },
+          hasTouch: screen.touch,
+          isMobile: screen.touch,
+          locale: "zh-CN",
+          colorScheme: scheme,
+        });
+        const page = await context.newPage();
+        await setupApiMocks(page);
+        await hideFeedbackHint(page, {
+          "pref.odk:im-inbox-custom-folders:v1": JSON.stringify({
+            folders: [{ id: "f1", name: "Acme", createdAt: 1 }],
+            assignments: { "term-3": "f1", "term-6": "f1" },
+          }),
+        });
+        await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+        const list = page.locator('[data-testid="precision-mobile-inbox"], [data-testid="desktop-im-inbox"]');
+        const audit = async (label: string) => {
+          await page.waitForTimeout(350);
+          if (process.env.LAYOUT_SHOTS) {
+            await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `nav-${screen.name}-${scheme}-${label}.png`) });
+          }
+          expect(await auditLayout(page, `${screen.name}/${label}`)).toEqual([]);
+        };
+        await expect(list).toBeVisible();
+        // A group kept in the Hub shows on every end
+        const group = page.locator('[data-testid$="-im-section-custom:f1"]');
+        await expect(group).toContainText("Acme");
+        await expect(group.locator("[data-inbox-row]")).toHaveCount(2);
+        await audit("messages");
+        await group.locator("button").first().click();
+        await expect(group.locator("[data-inbox-row]")).toHaveCount(0);
+
+        // Four pages, the same everywhere; the left column alone holds them on a foldable
+        const nav = page.locator('[data-testid^="precision-nav-"][aria-current], [data-testid="precision-nav-chat"], [data-testid="precision-nav-tasks"], [data-testid="precision-nav-docs"], [data-testid="precision-nav-files"]');
+        await expect(nav).toHaveCount(4);
+        if (screen.name === "foldable") {
+          const dock = (await page.locator('[data-testid="precision-foldable-dock"]').boundingBox())!;
+          const pane = (await page.locator('[data-testid="foldable-master-pane"]').boundingBox())!;
+          const chat = (await page.locator('[data-testid="foldable-detail-pane"]').boundingBox())!;
+          expect(dock.x + dock.width).toBeLessThanOrEqual(pane.x + pane.width);
+          expect(chat.y + chat.height).toBe(screen.height);
+        }
+
+        await page.locator('[data-testid="precision-org-space-trigger"]').first().click();
+        await expect(page.locator('[data-testid="precision-org-space-popover"]')).toBeVisible();
+        await expect(page.locator('[data-testid="precision-nav-settings"]')).toBeVisible();
+        await expect(page.locator('[data-testid="precision-nav-feedback"]')).toBeVisible();
+        await audit("account");
+        await page.keyboard.press("Escape");
+        await expect(page.locator('[data-testid="precision-org-space-popover"]')).toHaveCount(0);
+
+        await page.locator('[data-testid="precision-seg-bots"]').click();
+        await expect(page.locator('[data-testid="precision-agent-list"]')).toContainText("ODK开发");
+        await audit("agents");
+
+        for (const id of ["tasks", "docs", "files"]) {
+          await page.locator(`[data-testid="precision-nav-${id}"]`).click();
+          await expect(page.locator(`[data-testid="precision-nav-${id}"]`)).toHaveAttribute("aria-current", "page");
+          await audit(id);
+        }
+        await page.locator('[data-testid="precision-nav-chat"]').click();
+        await expect(list).toBeVisible();
+        await context.close();
+      });
+    }
+  }
 
   test("Desktop (1440x900) has zero overflow or overlap bugs", async ({ browser }) => {
     const context = await browser.newContext({
@@ -2130,35 +2119,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.keyboard.press("Escape");
     await expect(palette).toHaveCount(0);
 
-    // Audit the default Feishu 3-column shell first, then switch to Classic list to check subtask grouping
-    allFindings.push(...(await auditLayout(page, "desktop/feishu-im-inbox")));
-    const shellToggleBtn = page.locator('[data-testid="desktop-shell-mode-toggle"]');
-    if (
-      (await page.locator('[data-testid="precision-feishu-rail"]').isVisible().catch(() => false)) &&
-      (await shellToggleBtn.isVisible().catch(() => false))
-    ) {
-      await shellToggleBtn.click();
-      await page.waitForTimeout(200);
-    }
-    const treeModeBtn = page.locator('[data-testid="precision-sidebar-mode-tree"]');
-    if (await treeModeBtn.isVisible().catch(() => false)) {
-      await treeModeBtn.click();
-      await page.waitForTimeout(200);
-    }
-
-    // Three subtasks fold into one row; open it, then open one of them (its origin bar shows)
-    const subtaskGroup = page.locator('[data-testid="precision-subtask-group-term-2"]').first();
-    await expect(subtaskGroup).toBeVisible();
-    // Open by default when the open conversation is one of them
-    for (let i = 0; i < 2 && (await subtaskGroup.getAttribute("aria-expanded")) !== "true"; i += 1) {
-      await subtaskGroup.click();
-      await page.waitForTimeout(200);
-    }
-    allFindings.push(...(await auditLayout(page, "desktop/subtasks-expanded")));
-    await page
-      .locator('[data-testid="precision-subtask-group-items-term-2"] [data-slot="odk-nav-row"][data-active="false"]')
-      .first()
-      .click();
+    // A subtask: the bar over its chat says where it came from
+    await page.locator('[data-testid="desktop-im-row-term-12"] button').first().click();
     await page.waitForTimeout(300);
     await expect(page.locator('[data-testid="precision-thread-origin-bar"]').first()).toBeVisible();
     allFindings.push(...(await auditLayout(page, "desktop/derived-chat")));
@@ -2196,29 +2158,24 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.locator('[data-testid="precision-stage-collapse"]').first().click();
     await page.waitForTimeout(200);
 
-    const groupBtn = page
-      .locator('[aria-label*="分组"], [aria-label*="Group by project"]')
-      .first();
-    if (await groupBtn.isVisible().catch(() => false)) {
-      await groupBtn.click();
-      await page.waitForTimeout(250);
-      allFindings.push(...(await auditLayout(page, "desktop/sidebar-grouped")));
-    }
-
-    await page.locator('[data-testid="precision-org-space-switcher"]').first().click();
-    await page.waitForTimeout(300);
-    allFindings.push(...(await auditLayout(page, "desktop/space-switcher")));
+    // What a row's ⋯ offers
+    const chatRow = page.locator('[data-testid="desktop-im-row-term-3"]');
+    await chatRow.hover();
+    await page.locator('[data-testid="desktop-im-more-term-3"]').click();
+    await expect(page.locator('[data-testid="desktop-im-context-menu"]')).toBeVisible();
+    allFindings.push(...(await auditLayout(page, "desktop/row-menu")));
+    await shot("desktop-row-menu");
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(200);
 
-    for (const nav of ["bots", "tasks", "files", "settings"] as const) {
-      const btn = page.locator(`[data-testid="precision-nav-${nav}"]`).first();
-      if (await btn.isVisible().catch(() => false)) {
-        await btn.click();
-        await page.waitForTimeout(400);
-        allFindings.push(...(await auditLayout(page, `desktop/nav-${nav}`)));
-      }
-    }
+    await page.locator('[data-testid="precision-seg-bots"]').click();
+    await page.locator('[data-testid="precision-nav-bots"]').click();
+    await page.waitForTimeout(400);
+    allFindings.push(...(await auditLayout(page, "desktop/nav-bots")));
+    await shot("desktop-manage-agents");
+    await page.locator('[data-testid="precision-org-space-trigger"]').click();
+    await page.locator('[data-testid="precision-nav-settings"]').click();
+    await page.waitForTimeout(400);
+    allFindings.push(...(await auditLayout(page, "desktop/nav-settings")));
 
     await context.close();
     expect(allFindings).toEqual([]);
@@ -2279,7 +2236,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     const sidebar = page.locator('[data-testid="precision-tasks-sidebar"]');
     const row = (name: string) => sidebar.getByRole("button", { name: new RegExp(name) });
-    const space = page.locator('[data-testid="precision-org-space-trigger"]');
+    const space = page.locator('[data-testid="precision-feishu-tasks-column"] [data-testid="precision-org-space-trigger"]');
     const spaces: Record<string, string> = { Mogiu: "MOG", Offdesk: "OFF", Videos: "VID" };
     const refs = async () => [
       ...new Set((await page.locator('[data-testid="cloud-multi-list-view"]').innerText()).match(/\b(MOG|OFF|VID|RYA)-\d+\b/g)),
@@ -2341,12 +2298,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expectSpace("Videos");
 
     // Leaving Tasks and coming back doesn't reopen the task opened earlier
-    const botsNav = page.locator('[data-testid="precision-nav-bots"]');
-    if (await botsNav.isVisible().catch(() => false)) {
-      await botsNav.click();
-    } else {
-      await page.locator('[data-testid="precision-nav-chat"]').click();
-    }
+    await page.locator('[data-testid="precision-nav-chat"]').click();
     await page.locator('[data-testid="precision-nav-tasks"]').click();
     await expectSpace("Videos");
 
@@ -2855,7 +2807,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
       await page.waitForTimeout(1200);
 
-      const row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      const row = page.locator('[data-testid="mobile-im-row-term-11"], [data-testid="desktop-im-row-term-11"]');
       if (await row.isVisible().catch(() => false)) await row.click();
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
       await expect(async () => {

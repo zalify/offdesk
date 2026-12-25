@@ -10,6 +10,8 @@ export interface WorkspaceSquareLogoProps {
   logo?: string | null;
   color?: string | null;
   size?: "xs" | "sm" | "md" | "lg";
+  /** A space without a logo shows its initial on its color, instead of a color dot. */
+  initial?: boolean;
   className?: string;
 }
 
@@ -38,6 +40,7 @@ export function WorkspaceSquareLogo({
   logo,
   color,
   size = "md",
+  initial = false,
   className,
 }: WorkspaceSquareLogoProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -69,17 +72,19 @@ export function WorkspaceSquareLogo({
     );
   }
 
-  if (kind === "org") {
-    const initial = Array.from(name.trim())[0]?.toUpperCase() || "O";
+  if (kind === "org" || initial) {
+    const letter = Array.from(name.trim())[0]?.toUpperCase() || "O";
     return (
       <span
         className={cn(
-          "inline-flex aspect-square shrink-0 items-center justify-center bg-foreground font-bold text-background",
+          "inline-flex aspect-square shrink-0 items-center justify-center font-bold",
+          kind === "org" ? "bg-foreground text-background" : "text-white",
           SIZE_CLASSES[size],
           className,
         )}
+        style={kind === "space" ? { backgroundColor: color || "#2563eb" } : undefined}
       >
-        {initial}
+        {letter}
       </span>
     );
   }

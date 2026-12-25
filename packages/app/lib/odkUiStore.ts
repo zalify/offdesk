@@ -217,6 +217,9 @@ export interface OdkUiState {
   phoneDockHiders: number;
   /** Number of active chat artifact split views requesting foldable master-pane yield. */
   foldableArtifactSplitCount: number;
+  /** Bumped by tapping 消息 while its list shows: the list scrolls to the next unread row. */
+  inboxJumpSeq: number;
+  jumpToNextUnread: () => void;
   /** The live browser viewport picked on this device; null follows the screen (phone page on a phone). */
   agentBrowserView: AgentBrowserView | null;
   setAgentBrowserView: (view: AgentBrowserView) => void;
@@ -345,6 +348,7 @@ function createInitialDataState() {
     activeSpaceId: ORG_OVERVIEW_SCOPE_ID,
     phoneDockHiders: 0,
     foldableArtifactSplitCount: 0,
+    inboxJumpSeq: 0,
     agentBrowserView: null as AgentBrowserView | null,
     // The Hub's `org.name`, loaded once it is connected
     customOrgName: null,
@@ -410,6 +414,8 @@ export const useOdkUiStore = create<OdkUiState>((set, get) => ({
       delete next[key];
       return { actionStates: next };
     }),
+
+  jumpToNextUnread: () => set((state) => ({ inboxJumpSeq: state.inboxJumpSeq + 1 })),
 
   setActiveNav: (nav) =>
     set((state) => (state.activeNav === nav ? state : { activeNav: nav })),

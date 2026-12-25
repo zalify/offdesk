@@ -439,7 +439,7 @@ export function PrecisionLiveChatHeader({
               </IconButton>
             ) : null}
 
-            {activeAgent && onCreateAgentSession ? (
+            {activeAgent && onCreateAgentSession && !leadingControl ? (
               <IconButton
                 variant="outline"
                 size="icon-sm"
@@ -539,6 +539,28 @@ export function PrecisionLiveChatHeader({
                   <MoreHorizontal size={15} strokeWidth={1.85} />
                 </MenuTrigger>
                 <MenuPopup align="end">
+                  {/* Beside the list on a foldable, the title needs the room more than these */}
+                  {leadingControl && activeAgent && onCreateAgentSession ? (
+                    <MenuItem
+                      data-testid="precision-header-new-session-item"
+                      disabled={creatingAgentSession}
+                      onClick={onCreateAgentSession}
+                    >
+                      <MessageSquarePlus size={14} />
+                      <span>
+                        {isZh ? `和 ${activeAgent.name} 开新对话` : `New chat with ${activeAgent.name}`}
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                  {leadingControl && activeAgent && onToggleBotSettings ? (
+                    <MenuItem
+                      data-testid="precision-header-agent-settings-item"
+                      onClick={onToggleBotSettings}
+                    >
+                      <Settings size={14} />
+                      <span>{isZh ? "智能体快捷设置" : "Agent quick settings"}</span>
+                    </MenuItem>
+                  ) : null}
                   <ChatMenuItems
                     thread={activeThread}
                     isZh={isZh}
@@ -621,7 +643,7 @@ export function PrecisionLiveChatHeader({
               </DropdownMenu>
             ) : null}
 
-            {activeAgent && onToggleBotSettings ? (
+            {activeAgent && onToggleBotSettings && !leadingControl ? (
               <IconButton
                 variant="outline"
                 size="icon-sm"

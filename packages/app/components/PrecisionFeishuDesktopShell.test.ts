@@ -8,7 +8,6 @@ import {
   createMemoryStorage,
 } from "@/lib/localTaskRefs";
 import {
-  DESKTOP_SHELL_MODE_STORAGE_KEY,
   PrecisionDesktopShell,
   type PrecisionAgentMember,
 } from "./PrecisionDesktopShell.web";
@@ -84,11 +83,7 @@ const sampleSpaces = [
 ];
 
 describe("PrecisionDesktopShell Feishu 3-column mode", () => {
-  it("exports the localStorage persistence key for desktop shell mode", () => {
-    expect(DESKTOP_SHELL_MODE_STORAGE_KEY).toBe("odk:desktop-shell-mode:v1");
-  });
-
-  it("renders 56px PrecisionFeishuRail with all nav testids, unread badge, utilities, and Classic toggle", () => {
+  it("has the account and four pages in the rail, a count on 消息, and nothing to go back to the classic view", () => {
     const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
     store.allocate({
       sessionId: "term-ops-main",
@@ -120,17 +115,16 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).toContain('data-desktop-shell-mode="feishu"');
     expect(html).toContain('data-testid="precision-feishu-rail"');
     expect(html).toContain('data-testid="precision-nav-chat"');
-    expect(html).toContain('data-testid="precision-feishu-tab-stream"');
-    expect(html).toContain('data-testid="precision-feishu-tab-team"');
-    expect(html).toContain('data-testid="precision-nav-bots"');
+    expect(html).toContain('data-testid="precision-seg-chat"');
+    expect(html).toContain('data-testid="precision-seg-bots"');
     expect(html).toContain('data-testid="precision-nav-tasks"');
     expect(html).toContain('data-testid="precision-nav-docs"');
     expect(html).toContain('data-testid="precision-nav-files"');
-    expect(html).toContain('data-testid="precision-nav-chat-unread-count"');
-    expect(html).toContain('data-testid="precision-relay-pill"');
-    expect(html).toContain('data-testid="precision-nav-feedback"');
-    expect(html).toContain('data-testid="desktop-shell-mode-toggle"');
-    expect(html).toContain('data-testid="precision-nav-settings"');
+    expect(html).toContain('data-testid="precision-nav-chat-badge"');
+    // Settings and feedback open from the avatar
+    expect(html).toContain('data-testid="precision-org-space-trigger"');
+    expect(html).not.toContain('data-testid="precision-nav-settings"');
+    expect(html).not.toContain('data-testid="desktop-shell-mode-toggle"');
     // Classic inset sidebar is NOT mounted in Feishu mode
     expect(html).not.toContain('data-testid="precision-sidebar"');
     expect(html).not.toContain('data-testid="precision-global-create-split"');
@@ -240,8 +234,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).not.toContain('data-testid="pinned-thread-tab-term-ops-main"');
     expect(html).not.toContain('data-testid="pinned-thread-tab-term-deploy"');
     expect(html).not.toContain('data-testid="precision-top-space-strip"');
-    // Attention jump button still available for quick unread navigation
-    expect(html).toContain('data-testid="precision-next-attention-btn"');
+    // Tapping 消息 again goes to the next unread
+    expect(html).not.toContain('data-testid="precision-next-attention-btn"');
     // Right stage panel is collapsed by default in Feishu mode
     expect(receivedStageOpen).toBe(false);
     expect(html).not.toContain('data-testid="precision-live-stage"');
@@ -317,24 +311,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     }
   });
 
-  it("exposes the 1-click shell mode toggle in Classic mode as well", () => {
-    const classicHtml = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "classic",
-          activeNav: "chat",
-          threads: [],
-        }),
-      }),
-    );
-    expect(classicHtml).toContain('data-desktop-shell-mode="classic"');
-    expect(classicHtml).toContain('data-testid="precision-sidebar"');
-    expect(classicHtml).toContain('data-testid="desktop-shell-mode-toggle"');
-    expect(classicHtml).not.toContain('data-testid="precision-feishu-rail"');
-  });
-
-  it("renders QQ collapsible Team group drawers with online/total counters and collapsed alert/due rollups", () => {
+  it("lists agents in their groups, each with what it is doing", () => {
     const coreAgentOnline: PrecisionAgentMember = {
       ...sampleAgent,
       id: "bot-core-1",
@@ -362,6 +339,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       status: "offline",
       sleepState: "hibernated",
       unread: false,
+      dueAt: "2020-01-01",
+      dueLabel: "交期",
     };
 
     const html = renderToStaticMarkup(
@@ -370,7 +349,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
         children: createElement(PrecisionFeishuStreamColumn, {
           unifiedSpaces: sampleSpaces,
           activeSpaceId: "__all__",
-          allAgents: [coreAgentOnline, coreAgentWaiting, ungroupedOffline],
           scopedAgents: [coreAgentOnline, coreAgentWaiting, ungroupedOffline],
           threads: [],
           botGroups: [],
@@ -385,39 +363,21 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
           onSelectBotGroup: () => {},
           onTriggerCommandPalette: () => {},
           onNewBotGroup: () => {},
-          defaultColumnTab: "team",
-          defaultTeamCollapsedMap: {
+          defaultColumnTab: "bots",
+          defaultCollapsedMap: {
             "team:核心中台": true,
           },
         }),
       }),
     );
 
-    expect(html).toContain('data-testid="precision-feishu-team-roster"');
-    expect(html).toContain(
-      'data-testid="precision-feishu-team-group-toggle-核心中台"',
-    );
-    expect(html).toContain(
-      'data-testid="precision-feishu-team-group-toggle-__ungrouped"',
-    );
-    // Collapsed group hides member rows and shows unread + approval + due rollup
-    expect(html).not.toContain(
-      'data-testid="precision-feishu-team-agent-bot-core-1"',
-    );
-    expect(html).toContain(
-      'data-testid="precision-feishu-team-group-unread-核心中台"',
-    );
-    expect(html).toContain(
-      'data-testid="precision-feishu-team-group-approval-核心中台"',
-    );
-    expect(html).toContain(
-      'data-testid="precision-feishu-team-group-due-核心中台"',
-    );
-    // Expanded group shows member row & 0/1 counter
-    expect(html).toContain(
-      'data-testid="precision-feishu-team-agent-bot-default-1"',
-    );
-    expect(html).toContain("0/1");
-    expect(html).toContain("2/2");
+    expect(html).toContain('data-testid="precision-agent-list"');
+    expect(html).toContain('data-testid="desktop-im-section-toggle-team:核心中台"');
+    expect(html).not.toContain('data-testid="precision-agent-list-agent-bot-core-1"');
+    expect(html).toContain('data-testid="precision-agent-list-agent-bot-default-1"');
+    expect(html).toContain("空闲");
+    // An agent's deadline shows once it is near or past
+    expect(html).toContain('data-testid="precision-agent-list-due-bot-default-1"');
+    expect(html).not.toContain("hibernated");
   });
 });

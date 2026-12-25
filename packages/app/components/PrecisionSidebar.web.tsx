@@ -2304,8 +2304,6 @@ export function PrecisionSidebar({
                   threads={regularThreads}
                   agents={agents}
                   botGroups={botGroups}
-                  unifiedSpaces={unifiedSpaces}
-                  activeSpaceId={activeSpaceId}
                   pinnedThreadIds={effectivePinnedThreadIds}
                   onTogglePinThread={effectiveTogglePinThread}
                   threadLiveActivityById={threadLiveActivityById}
@@ -2921,8 +2919,6 @@ export function PrecisionSidebar({
                   threads={regularThreads}
                   agents={agents}
                   botGroups={botGroups}
-                  unifiedSpaces={unifiedSpaces}
-                  activeSpaceId={activeSpaceId}
                   pinnedThreadIds={effectivePinnedThreadIds}
                   onTogglePinThread={effectiveTogglePinThread}
                   threadLiveActivityById={threadLiveActivityById}
