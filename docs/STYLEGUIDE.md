@@ -86,6 +86,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailPane` | Around the `DetailBar` of what the shell itself holds (a chat, its side panel, Settings): `onBack` (with how many others are `waiting`), `onToggleExpanded`, `onClose` |
 | `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
 | `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |
+| `useConfirmDelete` | The same dialog for a screen's delete buttons: `confirmDelete({ title, onDelete })` on press, `confirmDeleteDialog` rendered once. Everything that deletes saved data asks; `odk-ui-architecture.test.ts` checks |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
 - Pass icons bare (`<Plus />`): the part gives them their size.

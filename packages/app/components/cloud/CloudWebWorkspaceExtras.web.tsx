@@ -44,6 +44,7 @@ import {
   SegmentedControlItem,
   Skeleton,
   HtmlContent,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 const PROSE_CLASS =
@@ -336,6 +337,8 @@ export function CloudWebTagsView({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleDelete = async (name: string) => {
     setBusy(true);
     setError(null);
@@ -435,7 +438,15 @@ export function CloudWebTagsView({
                           <Edit3 className="size-3" />
                           {isZh ? "重命名" : "Rename"}
                         </Button>
-                        <Button variant="ghost" size="xs" disabled={busy} onClick={() => void handleDelete(tag.name)}>
+                        <Button variant="ghost" size="xs" disabled={busy} onClick={() =>
+                            confirmDelete({
+                              title: isZh ? `删除标签「${tag.name}」？` : `Delete the tag “${tag.name}”?`,
+                              description: isZh
+                                ? "所有任务上的这个标签都会去掉，无法恢复。任务本身不受影响。"
+                                : "It is taken off every task. This can't be undone. The tasks stay.",
+                              onDelete: () => handleDelete(tag.name),
+                            })
+                          }>
                           <Trash2 className="size-3" />
                           {isZh ? "删除" : "Delete"}
                         </Button>
@@ -448,6 +459,7 @@ export function CloudWebTagsView({
           )}
         </CardPanel>
       </CardFrame>
+      {confirmDeleteDialog}
     </div>
   );
 }

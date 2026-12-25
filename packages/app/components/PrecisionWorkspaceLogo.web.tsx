@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { ImagePlus, Loader2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { Button, FileInput } from "@/components/odk-ui";
+import { Button, FileInput, useConfirmDelete } from "@/components/odk-ui";
 
 export interface WorkspaceSquareLogoProps {
   kind: "org" | "space";
@@ -154,6 +154,8 @@ export function WorkspaceLogoPicker({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleRemove = async () => {
     if (!onRemove || busy) return;
     setBusy(true);
@@ -225,7 +227,16 @@ export function WorkspaceLogoPicker({
                 size="xs"
                 disabled={busy}
                 data-testid={`workspace-logo-remove-btn-${kind}`}
-                onClick={() => void handleRemove()}
+                onClick={() =>
+                  confirmDelete({
+                    title: isZh ? "移除 Logo？" : "Remove the logo?",
+                    description: isZh
+                      ? "会换回默认图标，要再用这张图需要重新上传。"
+                      : "The default icon comes back. To use this image again, upload it again.",
+                    action: isZh ? "移除" : "Remove",
+                    onDelete: handleRemove,
+                  })
+                }
                 className="gap-1 text-foreground-muted hover:text-destructive-foreground"
               >
                 <Trash2 size={12} />
@@ -249,6 +260,7 @@ export function WorkspaceLogoPicker({
           {error}
         </div>
       ) : null}
+      {confirmDeleteDialog}
     </div>
   );
 }

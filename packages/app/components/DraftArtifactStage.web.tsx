@@ -51,11 +51,7 @@ import { hydrateDraft } from "@/lib/usePrecisionHubState";
 import { showNotice } from "@/lib/workspaceToast";
 import {
   Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ConfirmDeleteDialog,
   IconButton,
   Input,
   Menu,
@@ -68,6 +64,7 @@ import {
   SegmentedControlItem,
   Textarea,
   UnstyledAction,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
@@ -210,7 +207,7 @@ export function DraftArtifactStage({
   const [contentDraft, setContentDraft] = useState(effectiveDraft.content || "");
   const [saving, setSaving] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
 
   // Version history state
   const [viewingVersion, setViewingVersion] = useState<DraftVersion | null>(null);
@@ -366,20 +363,15 @@ export function DraftArtifactStage({
   );
 
   const handleDelete = useCallback(async () => {
-    if (deleting) return;
-    setDeleting(true);
     try {
       await deleteDraft(draft.id);
-      setDeleteOpen(false);
       onDraftDeleted?.(draft.id);
       onClose?.();
       showNotice(isZh ? "已删除产物" : "Artifact deleted");
     } catch {
       showNotice(isZh ? "删除失败" : "Failed to delete");
-    } finally {
-      setDeleting(false);
     }
-  }, [deleting, draft.id, isZh, onClose, onDraftDeleted]);
+  }, [draft.id, isZh, onClose, onDraftDeleted]);
 
   const handleAddComment = useCallback(
     async (alsoSendToAgent: boolean) => {
@@ -1007,7 +999,12 @@ export function DraftArtifactStage({
                         variant="ghost"
                         size="icon-xs"
                         aria-label={isZh ? "删除评论" : "Delete comment"}
-                        onClick={() => void handleDeleteComment(c.id)}
+                        onClick={() =>
+                          confirmDelete({
+                            title: isZh ? "删除这条评论？" : "Delete this comment?",
+                            onDelete: () => handleDeleteComment(c.id),
+                          })
+                        }
                       >
                         <Trash2 size={11} />
                       </IconButton>
@@ -1058,33 +1055,13 @@ export function DraftArtifactStage({
         </div>
       ) : null}
 
-      {/* Delete confirmation dialog */}
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen} className="max-w-sm">
-        <DialogHeader>
-          <DialogTitle>{isZh ? "确认删除产物？" : "Delete artifact?"}</DialogTitle>
-        </DialogHeader>
-        <DialogBody>
-          <p className="m-0 text-xs leading-relaxed text-foreground-secondary">
-            {isZh
-              ? `将永久删除「${title}」，此操作无法撤销。`
-              : `This will permanently delete "${title}". This action cannot be undone.`}
-          </p>
-        </DialogBody>
-        <DialogFooter>
-          <Button variant="outline" size="sm" onClick={() => setDeleteOpen(false)}>
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            variant="destructive"
-            size="sm"
-            disabled={deleting}
-            onClick={() => void handleDelete()}
-          >
-            {deleting ? <Loader2 size={13} className="animate-spin" /> : null}
-            <span>{isZh ? "删除" : "Delete"}</span>
-          </Button>
-        </DialogFooter>
-      </Dialog>
+      <ConfirmDeleteDialog
+        open={deleteOpen}
+        name={title}
+        onClose={() => setDeleteOpen(false)}
+        onDelete={handleDelete}
+      />
+      {confirmDeleteDialog}
     </div>
   );
 }

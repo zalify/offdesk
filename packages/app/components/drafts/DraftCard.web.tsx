@@ -20,6 +20,7 @@ import {
 import {
   Badge,
   Button,
+  ConfirmDeleteDialog,
   IconButton,
   Input,
   Sheet,
@@ -179,7 +180,6 @@ export function DraftCard({
   const [appendErr, setAppendErr] = useState<string | null>(null);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const editAreaRef = useRef<HTMLTextAreaElement>(null);
@@ -257,18 +257,6 @@ export function DraftCard({
       setAppendErr(err instanceof Error ? err.message : String(err));
     } finally {
       setAppendBusy(false);
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    if (deleting) return;
-    setDeleting(true);
-    try {
-      await onDelete();
-      setConfirmDelete(false);
-      setMenuOpen(false);
-    } finally {
-      setDeleting(false);
     }
   };
 
@@ -598,10 +586,7 @@ export function DraftCard({
       {compact ? (
         <Sheet
           open={menuOpen}
-          onOpenChange={(next) => {
-            setMenuOpen(next);
-            if (!next) setConfirmDelete(false);
-          }}
+          onOpenChange={setMenuOpen}
         >
           <SheetPopup
             side="bottom"
@@ -709,38 +694,28 @@ export function DraftCard({
 
               <div className="my-1 h-px bg-border-outline" />
 
-              {confirmDelete ? (
-                <div className="flex gap-2 px-1">
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    disabled={deleting}
-                    onClick={() => void handleConfirmDelete()}
-                    className="h-10 flex-1"
-                  >
-                    {deleting ? t("删除中…", "Deleting…") : t("确认删除", "Confirm delete")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setConfirmDelete(false)}
-                    className="h-10 flex-1"
-                  >
-                    {t("取消", "Cancel")}
-                  </Button>
-                </div>
-              ) : (
-                <SheetActionRow
-                  destructive
-                  icon={<Trash2 className="size-4" />}
-                  label={t("删除", "Delete")}
-                  onClick={() => setConfirmDelete(true)}
-                />
-              )}
+              <SheetActionRow
+                destructive
+                icon={<Trash2 className="size-4" />}
+                label={t("删除", "Delete")}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setConfirmDelete(true);
+                }}
+              />
             </div>
           </SheetPopup>
         </Sheet>
       ) : null}
+      {/* What is pressed in the dialog must not open the card it belongs to */}
+      <div className="contents" onClick={(e) => e.stopPropagation()}>
+        <ConfirmDeleteDialog
+          open={confirmDelete}
+          name={displayTitle}
+          onClose={() => setConfirmDelete(false)}
+          onDelete={onDelete}
+        />
+      </div>
     </div>
   );
 }

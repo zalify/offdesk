@@ -76,6 +76,7 @@ import {
   Switch,
   Textarea,
   UnstyledAction,
+  useConfirmDelete,
   type StatusDotTone,
 } from "@/components/odk-ui";
 import {
@@ -565,6 +566,8 @@ export function PrecisionBotSettingsDrawer({
     routinePrompt,
     routineScheduleKind,
   ]);
+
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
 
   const handleDeleteRoutine = useCallback(async () => {
     if (!agent || !editingRoutine || routineBusy) return;
@@ -1206,7 +1209,14 @@ export function PrecisionBotSettingsDrawer({
               variant="destructive-outline"
               size="sm"
               disabled={routineBusy}
-              onClick={() => void handleDeleteRoutine()}
+              onClick={() =>
+                confirmDelete({
+                  title: isZh
+                    ? `删除定时任务「${editingRoutine.name}」？`
+                    : `Delete the schedule “${editingRoutine.name}”?`,
+                  onDelete: handleDeleteRoutine,
+                })
+              }
               className="mr-auto"
             >
               {isZh ? "删除" : "Delete"}
@@ -1232,6 +1242,7 @@ export function PrecisionBotSettingsDrawer({
             {routineBusy ? <Spinner className="size-3.5" /> : null}
             <span>{isZh ? "保存" : "Save"}</span>
           </Button>
+          {confirmDeleteDialog}
         </DialogFooter>
       </Dialog>
 

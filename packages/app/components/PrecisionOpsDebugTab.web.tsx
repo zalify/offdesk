@@ -55,6 +55,7 @@ import {
   StatusDot,
   Textarea,
   UnstyledAction,
+  useConfirmDelete,
   type StatusDotTone,
 } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
@@ -950,6 +951,8 @@ export function PrecisionOpsDebugTab({
     [executeQuestion, isStreaming],
   );
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleDeleteSavedPrompt = useCallback(
     (promptId: string) => {
       const next = deleteDebugSavedPrompt(promptScope, promptId);
@@ -1217,7 +1220,10 @@ export function PrecisionOpsDebugTab({
                             data-testid={`ops-debug-delete-prompt-${prompt.id}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleDeleteSavedPrompt(prompt.id);
+                              confirmDelete({
+                                title: isZh ? `删除「${prompt.label}」？` : `Delete “${prompt.label}”?`,
+                                onDelete: () => handleDeleteSavedPrompt(prompt.id),
+                              });
                             }}
                             className="shrink-0 text-foreground-muted hover:text-danger"
                           >
@@ -1850,6 +1856,7 @@ export function PrecisionOpsDebugTab({
           </Button>
         </DialogFooter>
       </Dialog>
+      {confirmDeleteDialog}
     </div>
   );
 }

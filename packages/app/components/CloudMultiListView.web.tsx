@@ -145,6 +145,7 @@ import {
   ListRowMenu,
   ListSectionHeading,
   ListTitleMenu,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 // ── Pure Types & Filtering / Grouping Helpers (tested in CloudMultiListView.test.ts) ──
@@ -1309,6 +1310,8 @@ export function CloudMultiListView({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleDeleteTaskAttachment = async (
     task: CloudTaskItem,
     attachmentId: string,
@@ -1835,6 +1838,7 @@ export function CloudMultiListView({
         data-task-detail
         className="flex h-full min-h-0 flex-col bg-surface text-foreground"
       >
+        {confirmDeleteDialog}
         <TaskDetailHeader
           taskRef={task.ref}
           onApprove={
@@ -1895,7 +1899,14 @@ export function CloudMultiListView({
                   onDeleteLocalTask &&
                   (localTodo || onCloud) &&
                   deletingId !== (localTodo?.id ?? task.id)
-                    ? () => void deleteTask()
+                    ? () =>
+                        confirmDelete({
+                          title: isZh ? `删除任务「${task.title}」？` : `Delete “${task.title}”?`,
+                          description: isZh
+                            ? "任务会连同评论和附件一起删除，无法恢复。"
+                            : "Its comments and attachments are deleted with it. This can't be undone.",
+                          onDelete: deleteTask,
+                        })
                     : undefined
                 }
               />
@@ -1956,7 +1967,7 @@ export function CloudMultiListView({
                     </h3>
                     <Pencil
                       size={13}
-                      className="mt-1.5 shrink-0 text-foreground-muted opacity-0 transition-opacity group-hover:opacity-70"
+                      className="mt-1.5 shrink-0 text-foreground-muted opacity-0 transition-opacity group-hover:opacity-70 pointer-coarse:hidden"
                     />
                   </UnstyledAction>
                 ) : (
@@ -2296,28 +2307,33 @@ export function CloudMultiListView({
                 </div>
               </div>
             ) : editNotes.trim() ? (
-              <div className="group/desc relative" data-testid="task-detail-description">
+              <TaskSection
+                title={isZh ? "描述" : "Description"}
+                data-testid="task-detail-description"
+                action={
+                  canEdit ? (
+                    <IconButton
+                      variant="ghost"
+                      size="icon-sm"
+                      className="-my-1 -mr-1.5 text-muted-foreground"
+                      onClick={() => setDescMode("edit")}
+                      aria-label={isZh ? "编辑描述" : "Edit description"}
+                      title={isZh ? "编辑描述" : "Edit description"}
+                      data-testid="task-detail-description-edit"
+                    >
+                      <Pencil className="size-4" strokeWidth={1.8} />
+                    </IconButton>
+                  ) : null
+                }
+              >
                 <CloudMarkdownWithCanvases
                   markdown={editNotes}
                   cloudWorkspace={cloudWorkspace}
                   isZh={isZh}
-                  className={cn("coss-task-prose", canEdit && "pr-9")}
+                  className="coss-task-prose"
                   onOpenImage={openTaskTextImage}
                 />
-                {canEdit ? (
-                  <IconButton
-                    variant="ghost"
-                    size="icon-sm"
-                    className="absolute -top-1 -right-1.5 text-muted-foreground transition-opacity focus-visible:opacity-100 group-hover/desc:opacity-100 pointer-fine:opacity-0"
-                    onClick={() => setDescMode("edit")}
-                    aria-label={isZh ? "编辑描述" : "Edit description"}
-                    title={isZh ? "编辑描述" : "Edit description"}
-                    data-testid="task-detail-description-edit"
-                  >
-                    <Pencil className="size-4" strokeWidth={1.8} />
-                  </IconButton>
-                ) : null}
-              </div>
+              </TaskSection>
             ) : canEdit ? (
               <UnstyledAction
                 onClick={() => setDescMode("edit")}
@@ -2424,7 +2440,16 @@ export function CloudMultiListView({
                             variant="ghost"
                             size="icon-xs"
                             onClick={() =>
-                              void handleDeleteTaskAttachment(task, att.id)
+                              confirmDelete({
+                                title: att.name
+                                  ? isZh
+                                    ? `删除附件「${att.name}」？`
+                                    : `Delete “${att.name}”?`
+                                  : isZh
+                                    ? "删除这个附件？"
+                                    : "Delete this attachment?",
+                                onDelete: () => void handleDeleteTaskAttachment(task, att.id),
+                              })
                             }
                             aria-label={isZh ? "删除附件" : "Delete attachment"}
                             className="h-5 w-5 shrink-0 text-foreground-muted hover:text-danger"
@@ -2517,7 +2542,12 @@ export function CloudMultiListView({
                                 ) : null}
                               </div>
                               <UnstyledAction
-                                onClick={() => void handleDeleteTaskComment(task, c.id)}
+                                onClick={() =>
+                                  confirmDelete({
+                                    title: isZh ? "删除这条评论？" : "Delete this comment?",
+                                    onDelete: () => void handleDeleteTaskComment(task, c.id),
+                                  })
+                                }
                                 aria-label={isZh ? "删除评论" : "Delete comment"}
                                 title={isZh ? "删除评论" : "Delete comment"}
                                 className="shrink-0 rounded p-1 text-foreground-muted transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60 pointer-fine:opacity-0"

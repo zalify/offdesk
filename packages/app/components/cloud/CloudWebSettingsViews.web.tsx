@@ -52,6 +52,7 @@ import {
   Skeleton,
   Switch,
   Textarea,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 function initials(name?: string | null, email?: string | null): string {
@@ -424,6 +425,8 @@ export function CloudWebInvitesView({ client }: { client: CloudWebClient }) {
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleRevoke = async (slot: CloudInviteSlot) => {
     if (!slot.id) return;
     setError(null);
@@ -570,7 +573,16 @@ export function CloudWebInvitesView({ client }: { client: CloudWebClient }) {
                   </div>
                 </div>
                 {slot.state === "pending" ? (
-                  <Button variant="ghost" size="xs" disabled={isBusy} onClick={() => void handleRevoke(slot)}>
+                  <Button variant="ghost" size="xs" disabled={isBusy} onClick={() =>
+                      confirmDelete({
+                        title: isZh ? "撤销这个邀请码？" : "Revoke this invite code?",
+                        description: isZh
+                          ? "邀请码会马上失效，无法恢复。名额会还给你，可以重新生成。"
+                          : "The code stops working and can't be restored. You get the slot back.",
+                        action: isZh ? "撤销" : "Revoke",
+                        onDelete: () => handleRevoke(slot),
+                      })
+                    }>
                     {isZh ? "撤销" : "Revoke"}
                   </Button>
                 ) : slot.state === "available" || slot.state === "expired" ? (
@@ -586,6 +598,7 @@ export function CloudWebInvitesView({ client }: { client: CloudWebClient }) {
           })
         )}
       </SectionCard>
+      {confirmDeleteDialog}
     </div>
   );
 }
@@ -925,6 +938,8 @@ export function CloudWebApiKeysView({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleRevoke = async (row: CloudApiKey) => {
     setError(null);
     try {
@@ -1016,7 +1031,16 @@ export function CloudWebApiKeysView({
                   </div>
                 </div>
                 {!item.revokedAt && (
-                  <Button variant="outline" size="xs" onClick={() => void handleRevoke(item)}>
+                  <Button variant="outline" size="xs" onClick={() =>
+                      confirmDelete({
+                        title: isZh ? `撤销密钥「${item.name}」？` : `Revoke the key “${item.name}”?`,
+                        description: isZh
+                          ? "用它的脚本和集成会马上失效，无法恢复。"
+                          : "Scripts and integrations that use it stop working. This can't be undone.",
+                        action: isZh ? "撤销" : "Revoke",
+                        onDelete: () => handleRevoke(item),
+                      })
+                    }>
                     {isZh ? "撤销" : "Revoke"}
                   </Button>
                 )}
@@ -1025,6 +1049,7 @@ export function CloudWebApiKeysView({
           </div>
         )}
       </SectionCard>
+      {confirmDeleteDialog}
     </div>
   );
 }

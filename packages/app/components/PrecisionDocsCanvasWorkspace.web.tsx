@@ -144,6 +144,7 @@ import {
   Textarea,
   UnstyledAction,
   usePageFrame,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 /** What is open besides a doc, which `selectedId` has. */
@@ -960,6 +961,8 @@ export function PrecisionDocsCanvasWorkspace({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleDeleteDocComment = async (commentId: string) => {
     if (!selectedDoc) return;
     setDocComments((prev) => prev.filter((c) => c.id !== commentId));
@@ -1619,6 +1622,7 @@ export function PrecisionDocsCanvasWorkspace({
           onDelete={() => handleDeleteDoc(selectedDoc.id)}
         />
       ) : null}
+      {confirmDeleteDialog}
 
       {/* Compact doc switcher strip ONLY in desktop `stage` mode (never on phone `nav` mode) */}
       {surface === "stage" && scopedDrafts.length > 0 ? (
@@ -1867,7 +1871,12 @@ export function PrecisionDocsCanvasWorkspace({
                             {formatInboxTime(c.created_at, Date.now(), isZh)}
                           </span>
                           <UnstyledAction
-                            onClick={() => void handleDeleteDocComment(c.id)}
+                            onClick={() =>
+                              confirmDelete({
+                                title: isZh ? "删除这条评论？" : "Delete this comment?",
+                                onDelete: () => void handleDeleteDocComment(c.id),
+                              })
+                            }
                             aria-label={isZh ? "删除评论" : "Delete comment"}
                             title={isZh ? "删除评论" : "Delete comment"}
                             className="ml-auto shrink-0 rounded p-1 text-muted-foreground transition-opacity hover:bg-danger/10 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-60 pointer-fine:opacity-0"

@@ -21,6 +21,7 @@ import {
   DialogTitle,
   IconButton,
   Separator,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import {
   createSpaceInvite,
@@ -179,6 +180,8 @@ export function PrecisionSpaceMembersDialog({
       // ignore
     }
   };
+
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
 
   const handleRevokeInvite = async (inviteId: string) => {
     if (!spaceId || busyId) return;
@@ -360,7 +363,16 @@ export function PrecisionSpaceMembersDialog({
                         variant="ghost"
                         size="xs"
                         disabled={busyId === inv.id}
-                        onClick={() => void handleRevokeInvite(inv.id)}
+                        onClick={() =>
+                          confirmDelete({
+                            title: isZh ? "撤销这个邀请链接？" : "Revoke this invite link?",
+                            description: isZh
+                              ? "链接会马上失效，无法恢复。需要时可以重新生成。"
+                              : "The link stops working and can't be restored. You can create a new one.",
+                            action: isZh ? "撤销" : "Revoke",
+                            onDelete: () => handleRevokeInvite(inv.id),
+                          })
+                        }
                         data-testid={`space-revoke-invite-${inv.id}`}
                       >
                         <Trash2 size={11.5} />
@@ -448,7 +460,24 @@ export function PrecisionSpaceMembersDialog({
                               size="xs"
                               disabled={busyId === member.user_id}
                               onClick={() =>
-                                void handleRemoveMember(member.user_id)
+                                confirmDelete({
+                                  title: isSelf
+                                    ? isZh
+                                      ? "退出这个 Space？"
+                                      : "Leave this Space?"
+                                    : isZh
+                                      ? `移除「${member.display_name}」？`
+                                      : `Remove “${member.display_name}”?`,
+                                  description: isSelf
+                                    ? isZh
+                                      ? "之后看不到这个 Space 的内容，重新加入需要新的邀请。"
+                                      : "You lose access to this Space, and need a new invite to come back."
+                                    : isZh
+                                      ? "对方会失去这个 Space 的访问权限，重新加入需要新的邀请。"
+                                      : "They lose access to this Space, and need a new invite to come back.",
+                                  action: isSelf ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove",
+                                  onDelete: () => handleRemoveMember(member.user_id),
+                                })
                               }
                               data-testid={`space-remove-member-${member.user_id}`}
                             >
@@ -472,6 +501,7 @@ export function PrecisionSpaceMembersDialog({
               </div>
             ) : null}
           </div>
+          {confirmDeleteDialog}
         </DialogBody>
     </Dialog>
   );
