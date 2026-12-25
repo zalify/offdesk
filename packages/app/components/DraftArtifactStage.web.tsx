@@ -73,7 +73,7 @@ import { ArtifactFrame } from "./ArtifactFrame.web";
 import { DraftArtifactPreview } from "./DraftArtifactPreview.web";
 import { ArtifactExportMenuItems, useArtifactExport } from "./ArtifactExportMenu.web";
 import { LiveCanvasStage } from "./LiveCanvasStage.web";
-import { ShareOverlay, useDraftShares } from "./draftdb/ShareControl.web";
+import { ShareOverlay, useDraftShareActive, useDraftShares } from "./draftdb/ShareControl.web";
 import { HistoryOverlay, VersionBanner, useDraftVersions } from "./draftdb/VersionHistory.web";
 
 export interface DraftArtifactStageProps {
@@ -219,7 +219,7 @@ export function DraftArtifactStage({
   const [morePanel, setMorePanel] = useState<"history" | "share" | null>(null);
   const versionsState = useDraftVersions(draft.id, draft.updated_at);
   const sharesState = useDraftShares(draft.id);
-  const shareActive = (sharesState.shares?.length ?? 0) > 0;
+  const shareActive = useDraftShareActive(draft.id, sharesState);
   useEffect(() => setMorePanel(null), [draft.id]);
 
   // Inline comments state

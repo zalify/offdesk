@@ -1,5 +1,8 @@
 // "share" action: create / list / revoke public links for a draft, a database
 // row (a row is a draft) or the open database view.
+//
+// A draft's link is made on Offdesk Cloud (share/DraftPublicShare), where anyone can open it.
+// The Hub's own links are used for databases, and for a Hub at a public address without Cloud.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
@@ -18,6 +21,13 @@ import {
 } from "@/components/odk-ui";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
+import { useI18n } from "@/lib/i18n";
+import {
+  DraftPublicSharePanel,
+  isLive,
+  useDraftShareCloud,
+  useSharedPage,
+} from "../share/DraftPublicShare.web";
 import { MONO, Popover, Sheet, openExternalLink } from "./ui.web";
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -59,6 +69,34 @@ export function useDraftShares(targetId: string): DraftSharesState {
   return { available, shares, load };
 }
 
+/** Whether a draft has a link that works now, on Cloud or on the Hub. */
+export function useDraftShareActive(targetId: string, hub: DraftSharesState): boolean {
+  const page = useSharedPage(useDraftShareCloud(), targetId).data;
+  return isLive(page) || (hub.shares?.length ?? 0) > 0;
+}
+
+/** The draft's share panel, with the links the Hub still has for it below. */
+function DraftSharePanel(props: React.ComponentProps<typeof SharePanel> & { onClose: () => void }) {
+  const { onClose, ...hub } = props;
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const cloud = useDraftShareCloud();
+  if (!cloud) return <SharePanel {...hub} />;
+  return (
+    <div className={`flex flex-col gap-3 font-sans ${hub.compact ? "" : "p-1.5"}`}>
+      <DraftPublicSharePanel cloud={cloud} draftId={hub.targetId} isZh={isZh} onClose={onClose} />
+      {hub.shares.length > 0 ? (
+        <div className="flex flex-col gap-2 border-t border-border-outline pt-3">
+          <span className="text-xs text-foreground-muted">
+            {isZh ? "以前的本机链接，别的地方打不开" : "Older links from this computer; they don't open elsewhere"}
+          </span>
+          <SharePanel {...hub} listOnly />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** The share panel: a bottom sheet on a phone, a popover under `anchor` elsewhere. */
 export function ShareOverlay({
   kind,
@@ -79,8 +117,10 @@ export function ShareOverlay({
   onClose: () => void;
   onCreated?: () => void;
 }) {
+  const { locale } = useI18n();
+  const Panel = kind === "draft" ? DraftSharePanel : SharePanel;
   const panel = (
-    <SharePanel
+    <Panel
       kind={kind}
       targetId={targetId}
       viewId={viewId}
@@ -88,10 +128,11 @@ export function ShareOverlay({
       shares={state.shares ?? []}
       reload={state.load}
       onCreated={onCreated}
+      onClose={onClose}
     />
   );
   return compact ? (
-    <Sheet title="Share" onClose={onClose} testId="draft-share-panel">
+    <Sheet title={locale === "zh-CN" ? "分享链接" : "Share"} onClose={onClose} testId="draft-share-panel">
       {panel}
     </Sheet>
   ) : (
@@ -125,8 +166,9 @@ export function ShareControl({
     setOpen(false);
   }, [targetId]);
 
+  const draftActive = useDraftShareActive(targetId, state);
+  const active = kind === "draft" ? draftActive : (state.shares?.length ?? 0) > 0;
   if (state.available === false) return null;
-  const active = (state.shares?.length ?? 0) > 0;
 
   return (
     <>
@@ -207,14 +249,16 @@ export function LazyShareButton({
     if (next) void load();
   };
 
+  const { locale } = useI18n();
   const panel = (
-    <SharePanel
+    <DraftSharePanel
       kind="draft"
       targetId={targetId}
       compact={compact}
       shares={shares}
       reload={load}
       onCreated={onCreated}
+      onClose={() => setOpen(false)}
     />
   );
 
@@ -232,7 +276,7 @@ export function LazyShareButton({
       </UnstyledAction>
       {open &&
         (compact ? (
-          <Sheet title="Share" onClose={() => setOpen(false)} testId="draft-share-panel">
+          <Sheet title={locale === "zh-CN" ? "分享链接" : "Share"} onClose={() => setOpen(false)} testId="draft-share-panel">
             {panel}
           </Sheet>
         ) : (
@@ -252,6 +296,7 @@ function SharePanel({
   shares,
   reload,
   onCreated,
+  listOnly = false,
 }: {
   kind: "draft" | "database";
   targetId: string;
@@ -260,6 +305,9 @@ function SharePanel({
   shares: DraftShare[];
   reload: () => Promise<void>;
   onCreated?: () => void;
+  onClose?: () => void;
+  /** Only the links there are, to copy or revoke. */
+  listOnly?: boolean;
 }) {
   const [mode, setMode] = useState<"snapshot" | "live">(kind === "database" ? "live" : "snapshot");
   const [expiryIdx, setExpiryIdx] = useState(0);
@@ -443,7 +491,7 @@ function SharePanel({
         </div>
       )}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: rows.length > 0 ? 8 : 0, borderTop: rows.length > 0 ? `1px solid ${colors.lineSoft}` : "none" }}>
+      {listOnly ? null : <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: rows.length > 0 ? 8 : 0, borderTop: rows.length > 0 ? `1px solid ${colors.lineSoft}` : "none" }}>
         {kind === "draft" ? (
           <>
             <div style={{ display: "flex", gap: 6 }}>
@@ -517,7 +565,7 @@ function SharePanel({
         >
           {busy ? "working…" : "create link"}
         </Button>
-      </div>
+      </div>}
     </div>
   );
 }

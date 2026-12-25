@@ -7,6 +7,7 @@ export type CloudWebRoute =
   | { kind: "team-invite"; id: string }
   | { kind: "shared-doc"; token: string }
   | { kind: "shared-canvas"; token: string }
+  | { kind: "shared-page"; token: string }
   | { kind: "download" }
   | { kind: "download-android" }
   | { kind: "account" }
@@ -118,6 +119,11 @@ export function matchCloudWebRoute(pathname: string, search = ""): CloudWebRoute
   const canvasMatch = /^\/s\/c\/([^/]+)$/.exec(cleanPath);
   if (canvasMatch?.[1]) {
     return { kind: "shared-canvas", token: decodeURIComponent(canvasMatch[1]) };
+  }
+
+  const pageMatch = /^\/s\/p\/([^/]+)$/.exec(cleanPath);
+  if (pageMatch?.[1]) {
+    return { kind: "shared-page", token: decodeURIComponent(pageMatch[1]) };
   }
 
   const docMatch = /^\/s\/([^/]+)$/.exec(cleanPath);
@@ -300,6 +306,7 @@ export function isPublicCloudWebRoute(route: CloudWebRoute): boolean {
   return (
     route.kind === "shared-doc" ||
     route.kind === "shared-canvas" ||
+    route.kind === "shared-page" ||
     route.kind === "download" ||
     route.kind === "download-android" ||
     route.kind === "forgot-password" ||

@@ -170,6 +170,7 @@ import {
   useCloudWorkspace,
   type CloudTeamMember,
 } from "@/lib/cloudClient";
+import { CloudWorkspaceContext } from "@/lib/cloudWorkspaceContext";
 import { listUnmigratedLocalItems } from "@/lib/cloudDataSource";
 import { clearCloudInvitations, useCloudInvitationsSync } from "@/lib/cloudInvitations";
 import {
@@ -4164,7 +4165,7 @@ export function PrecisionLiveBridge({
 
 
   return (
-    <>
+    <CloudWorkspaceContext.Provider value={cloudWorkspace}>
       <PrecisionWorkbench
         phoneDockAccessory={browserPill}
         cloudSignedIn={cloudSignedIn}
@@ -4604,7 +4605,7 @@ export function PrecisionLiveBridge({
           />
         </React.Suspense>
       ) : null}
-    </>
+    </CloudWorkspaceContext.Provider>
   );
 }
 
