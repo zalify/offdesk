@@ -9,6 +9,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   Sparkles,
+  SquareTerminal,
   Upload,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -48,6 +49,7 @@ export interface PrecisionFileToolbarProps {
   isRootLoading: boolean;
   onNavigateDir: (nextPath: string, nextMachineId?: string) => void;
   onStartAgentHere?: (dirPath: string, machineId: string) => void;
+  onOpenTerminalHere?: (dirPath: string, machineId: string) => void;
   onToggleCreateFolder: () => void;
   onTriggerUpload: () => void;
   onToggleHidden: () => void;
@@ -69,6 +71,7 @@ export function PrecisionFileToolbar({
   isRootLoading,
   onNavigateDir,
   onStartAgentHere,
+  onOpenTerminalHere,
   onToggleCreateFolder,
   onTriggerUpload,
   onToggleHidden,
@@ -196,6 +199,22 @@ export function PrecisionFileToolbar({
 
       {/* Streamlined right actions: primary CTA + quick upload + clean overflow menu */}
       <div className="flex shrink-0 items-center gap-1.5">
+        {onOpenTerminalHere && activeMachine ? (
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => onOpenTerminalHere(currentPath, activeMachine.id)}
+            title={isZh ? "在此目录直接打开终端" : "Open a terminal in this folder"}
+            data-testid="files-terminal-here-btn"
+            className="h-8 shrink-0 gap-1 px-2.5"
+          >
+            <SquareTerminal size={12.5} strokeWidth={1.85} />
+            {!isInline ? (
+              <span>{isZh ? "在此开终端" : "Terminal"}</span>
+            ) : null}
+          </Button>
+        ) : null}
+
         {onStartAgentHere && activeMachine ? (
           <Button
             variant="outline"

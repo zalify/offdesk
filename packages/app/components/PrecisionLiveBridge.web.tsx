@@ -3345,7 +3345,7 @@ export function PrecisionLiveBridge({
   const terminalThreadIds = useTerminalThreadIds(hubConnected);
   const mainShowsTerminal = useCallback(
     (thread: LocalAgentTaskRecord | null) =>
-      isDesktopFormFactor &&
+      (isDesktopFormFactor || Boolean(thread && terminalThreadIds.has(thread.id))) &&
       threadHasTerminal(thread) &&
       resolveThreadMainView(
         threadMainViews,

@@ -1917,7 +1917,14 @@ export function PrecisionDesktopShell({
               onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
               onTriggerCommandPalette={handleTriggerCommandPalette}
               onNewChat={onNewChat}
-              onNewTerminal={onNewTerminal}
+              onNewTerminal={
+                onNewTerminal
+                  ? () => {
+                      if (activeNav !== "chat") handleSelectNav("chat");
+                      onNewTerminal();
+                    }
+                  : undefined
+              }
               onNewBotGroup={() => setCreateBotGroupOpen(true)}
               onNewAgent={onNewAgent}
               onNewTask={onNewTask}
@@ -2064,7 +2071,14 @@ export function PrecisionDesktopShell({
           onSetAgentGroup={onSetAgentGroup}
           onUpdateBotGroupOrder={onUpdateBotGroupOrder}
           onNewChat={onNewChat}
-          onNewTerminal={onNewTerminal}
+          onNewTerminal={
+            onNewTerminal
+              ? () => {
+                  if (activeNav !== "chat") handleSelectNav("chat");
+                  onNewTerminal();
+                }
+              : undefined
+          }
           onNewChatInCwd={onNewChatInCwd}
           onNewTask={onNewTask}
           onNewMemo={onNewMemo}

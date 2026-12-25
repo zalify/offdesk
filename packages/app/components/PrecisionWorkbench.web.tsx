@@ -999,7 +999,7 @@ export function PrecisionWorkbench({
           isZh={isZh}
           phone={formFactor === "phone"}
           onOpenThread={opts.onOpenThread}
-          renderFiles={(machineId) => (
+          renderFiles={(machineId, computerOpts) => (
             <PrecisionFilesView
               key={`computer-files:${machineId}`}
               mode={formFactor === "phone" ? "mobile" : "full"}
@@ -1014,6 +1014,11 @@ export function PrecisionWorkbench({
               hideMachinePicker
               onReferenceInChat={onReferenceFileInChat}
               onStartAgentHere={(dirPath, mId) => onStartAgentInFolder?.(mId, dirPath)}
+              onOpenTerminalHere={
+                computerOpts?.onOpenTerminalHere
+                  ? (dirPath) => computerOpts.onOpenTerminalHere?.(dirPath)
+                  : undefined
+              }
             />
           )}
         />

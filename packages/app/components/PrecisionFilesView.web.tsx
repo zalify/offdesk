@@ -71,6 +71,7 @@ export interface PrecisionFilesViewProps {
   onSelectFile?: (file: PrecisionFileNode) => void;
   onReferenceInChat?: (filePath: string, machineId: string) => void;
   onOpenInTerminal?: (dirPath: string, machineId: string) => void;
+  onOpenTerminalHere?: (dirPath: string, machineId: string) => void;
   onStartAgentHere?: (dirPath: string, machineId: string) => void;
   onUpload?: (dirPath: string, machineId: string) => void;
   /** The 电脑 page has its own computer switcher above this view. */
@@ -89,6 +90,8 @@ export function PrecisionFilesView({
   initialSelectedPath,
   onSelectFile,
   onReferenceInChat,
+  onOpenInTerminal,
+  onOpenTerminalHere,
   onStartAgentHere,
   onUpload,
   hideMachinePicker = false,
@@ -617,6 +620,7 @@ export function PrecisionFilesView({
         isRootLoading={isRootLoading}
         onNavigateDir={handleNavigateDir}
         onStartAgentHere={onStartAgentHere}
+        onOpenTerminalHere={onOpenTerminalHere ?? onOpenInTerminal}
         onToggleCreateFolder={() => setCreatingFolder((v) => !v)}
         onTriggerUpload={() => fileInputRef.current?.click()}
         onToggleHidden={() => setShowHidden((v) => !v)}

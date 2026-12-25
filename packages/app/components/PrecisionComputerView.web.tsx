@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState, type ReactNode } from "react";
+import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
   FolderOpen,
   Globe,
   Laptop,
+  List,
   Lock,
   MessageSquare,
   Plug,
@@ -34,13 +35,27 @@ import {
   browserLabel,
   browserNeedsPerson,
 } from "@/lib/agentBrowserOverlay";
-import { destroyTerminal, getDeviceId } from "@/lib/api";
+import {
+  createTerminal,
+  destroyTerminal,
+  getDeviceId,
+  requestControl,
+  terminalWsUrl,
+} from "@/lib/api";
+import { useOdkUiStore } from "@/lib/odkUiStore";
+import { markTerminalThread } from "@/lib/terminalThreads";
 import { useAgentBrowserTabs } from "@/lib/useAgentBrowserTabs";
 import { AgentBrowserPane } from "./AgentBrowserPane.web";
 import {
+  closeComputerTerminalTab,
+  EMPTY_COMPUTER_TERMINAL_TABS,
   formatBytes,
   groupComputerTerminals,
+  insertTerminalIntoHubSnapshotCache,
   machineBrowsers,
+  normalizeTerminalLaunchCwd,
+  openComputerTerminalTab,
+  reconcileComputerTerminalTabs,
   saveComputerSection,
   summarizeResources,
   useComputerSections,
@@ -48,11 +63,18 @@ import {
   useHubSnapshotCache,
   type ComputerSection,
   type ComputerTerminalRow,
+  type ComputerTerminalTabState,
 } from "@/lib/computerView";
 import { useLiveMachineStats } from "@/lib/liveMetricsStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
 import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { PrecisionMcpServersView } from "./PrecisionMcpServersView.web";
+
+const LazyPrecisionTerminalSlot = React.lazy(() =>
+  import("./PrecisionTerminalSlot.web").then((m) => ({
+    default: m.PrecisionTerminalSlot,
+  })),
+);
 
 export interface PrecisionComputerViewProps {
   machines: readonly FilesMachineOption[];
@@ -63,7 +85,10 @@ export interface PrecisionComputerViewProps {
   /** Phone layout: the switcher and the sections take a row each. */
   phone?: boolean;
   /** The existing Files view, scoped to one machine (its own machine picker hidden). */
-  renderFiles: (machineId: string) => ReactNode;
+  renderFiles: (
+    machineId: string,
+    opts?: { onOpenTerminalHere?: (dirPath: string) => void },
+  ) => ReactNode;
   onOpenThread: (threadId: string) => void;
 }
 
@@ -118,10 +143,92 @@ export function PrecisionComputerView({
   const [localSection, setLocalSection] = useState<ComputerSection | null>(null);
   useEffect(() => setLocalSection(null), [machineId]);
   const section: ComputerSection = localSection ?? savedSections[machineId] ?? "files";
-  const selectSection = (next: ComputerSection) => {
-    setLocalSection(next);
-    if (machineId) void saveComputerSection(machineId, next).catch(() => undefined);
-  };
+  const selectSection = useCallback(
+    (next: ComputerSection) => {
+      setLocalSection(next);
+      if (machineId) void saveComputerSection(machineId, next).catch(() => undefined);
+    },
+    [machineId],
+  );
+
+  const [tabsByMachine, setTabsByMachine] = useState<
+    Record<string, ComputerTerminalTabState>
+  >({});
+  const [creatingTerminal, setCreatingTerminal] = useState(false);
+  const [createTerminalError, setCreateTerminalError] = useState<string | null>(null);
+
+  const updateMachineTabs = useCallback(
+    (
+      targetMachineId: string,
+      updater: (prev: ComputerTerminalTabState) => ComputerTerminalTabState,
+    ) => {
+      setTabsByMachine((prev) => ({
+        ...prev,
+        [targetMachineId]: updater(
+          prev[targetMachineId] ?? EMPTY_COMPUTER_TERMINAL_TABS,
+        ),
+      }));
+    },
+    [],
+  );
+
+  const handleOpenTerminalTab = useCallback(
+    (targetMachineId: string, terminalId: string) => {
+      setCreateTerminalError(null);
+      updateMachineTabs(targetMachineId, (prev) =>
+        openComputerTerminalTab(prev, terminalId),
+      );
+    },
+    [updateMachineTabs],
+  );
+
+  const handleCloseTerminalTab = useCallback(
+    (targetMachineId: string, terminalId: string) => {
+      updateMachineTabs(targetMachineId, (prev) =>
+        closeComputerTerminalTab(prev, terminalId),
+      );
+    },
+    [updateMachineTabs],
+  );
+
+  const handleShowTerminalList = useCallback(
+    (targetMachineId: string) => {
+      updateMachineTabs(targetMachineId, (prev) => ({ ...prev, activeId: null }));
+    },
+    [updateMachineTabs],
+  );
+
+  const handleSpawnTerminal = useCallback(
+    async (targetMachineId: string, rawCwd?: string) => {
+      if (!targetMachineId || creatingTerminal) return;
+      setCreateTerminalError(null);
+      setCreatingTerminal(true);
+      try {
+        const deviceId = getDeviceId();
+        try {
+          if (deviceId) await requestControl(targetMachineId, deviceId);
+        } catch {
+          // Best-effort: Hub may already grant control lease to this device
+        }
+        const cwd = normalizeTerminalLaunchCwd(rawCwd);
+        const term = await createTerminal(targetMachineId, cwd, deviceId || undefined);
+        insertTerminalIntoHubSnapshotCache(term);
+        useOdkUiStore.getState().requestFitOnOpen(term.id);
+        void markTerminalThread(term.id).catch(() => undefined);
+        updateMachineTabs(targetMachineId, (prev) =>
+          openComputerTerminalTab(prev, term.id),
+        );
+        setLocalSection("terminals");
+        void saveComputerSection(targetMachineId, "terminals").catch(() => undefined);
+      } catch (err) {
+        setCreateTerminalError(err instanceof Error ? err.message : String(err));
+        setLocalSection("terminals");
+      } finally {
+        setCreatingTerminal(false);
+      }
+    },
+    [creatingTerminal, updateMachineTabs],
+  );
 
   const snapshot = useHubSnapshotCache();
   const bots = useHubBotsCache();
@@ -245,14 +352,33 @@ export function PrecisionComputerView({
       />
     );
   } else if (section === "files") {
-    body = <div className="flex min-h-0 flex-1 flex-col">{renderFiles(machine.id)}</div>;
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {renderFiles(machine.id, {
+          onOpenTerminalHere: machine.online
+            ? (dirPath) => {
+                void handleSpawnTerminal(machine.id, dirPath);
+              }
+            : undefined,
+        })}
+      </div>
+    );
   } else if (section === "terminals") {
     body = (
       <ComputerTerminals
         machineId={machine.id}
+        machineOnline={machine.online}
         groups={groups}
+        tabs={tabsByMachine[machine.id] ?? EMPTY_COMPUTER_TERMINAL_TABS}
+        creating={creatingTerminal}
+        createError={createTerminalError}
+        onClearCreateError={() => setCreateTerminalError(null)}
         isZh={isZh}
         onOpenThread={onOpenThread}
+        onOpenTerminal={(terminalId) => handleOpenTerminalTab(machine.id, terminalId)}
+        onCloseTab={(terminalId) => handleCloseTerminalTab(machine.id, terminalId)}
+        onShowList={() => handleShowTerminalList(machine.id)}
+        onCreateTerminal={(cwd) => void handleSpawnTerminal(machine.id, cwd)}
       />
     );
   } else if (section === "mcp") {
@@ -313,32 +439,70 @@ function GroupLabel({ children }: { children: ReactNode }) {
 
 function ComputerTerminals({
   machineId,
+  machineOnline,
   groups,
+  tabs,
+  creating,
+  createError,
+  onClearCreateError,
   isZh,
   onOpenThread,
+  onOpenTerminal,
+  onCloseTab,
+  onShowList,
+  onCreateTerminal,
 }: {
   machineId: string;
+  machineOnline: boolean;
   groups: ReturnType<typeof groupComputerTerminals>;
+  tabs: ComputerTerminalTabState;
+  creating: boolean;
+  createError: string | null;
+  onClearCreateError: () => void;
   isZh: boolean;
   onOpenThread: (threadId: string) => void;
+  onOpenTerminal: (terminalId: string) => void;
+  onCloseTab: (terminalId: string) => void;
+  onShowList: () => void;
+  onCreateTerminal: (cwd?: string) => void;
 }) {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [endingIds, setEndingIds] = useState<ReadonlySet<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
+  const [endError, setEndError] = useState<string | null>(null);
+  const [launchCwd, setLaunchCwd] = useState("~");
+
   useEffect(() => {
     if (!confirmingId) return;
     const timer = setTimeout(() => setConfirmingId(null), 5000);
     return () => clearTimeout(timer);
   }, [confirmingId]);
 
+  const allRows = useMemo(
+    () => [...groups.agents, ...groups.chats, ...groups.background],
+    [groups.agents, groups.background, groups.chats],
+  );
+  const rowById = useMemo(
+    () => new Map(allRows.map((row) => [row.terminal.id, row])),
+    [allRows],
+  );
+  const validIds = useMemo(() => new Set(rowById.keys()), [rowById]);
+  const reconciledTabs = useMemo(
+    () => reconcileComputerTerminalTabs(tabs, validIds),
+    [tabs, validIds],
+  );
+  const activeRow = reconciledTabs.activeId
+    ? (rowById.get(reconciledTabs.activeId) ?? null)
+    : null;
+
   const end = async (terminalId: string) => {
     setConfirmingId(null);
-    setError(null);
+    setEndError(null);
     setEndingIds((prev) => new Set(prev).add(terminalId));
     try {
       await destroyTerminal(machineId, terminalId, getDeviceId() || undefined);
+      onCloseTab(terminalId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setEndError(err instanceof Error ? err.message : String(err));
     } finally {
       setEndingIds((prev) => {
         const next = new Set(prev);
@@ -348,12 +512,185 @@ function ComputerTerminals({
     }
   };
 
-  if (groups.total === 0) {
+  const handleLaunchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!machineOnline || creating) return;
+    onClearCreateError();
+    onCreateTerminal(launchCwd);
+  };
+
+  const tabBar =
+    reconciledTabs.openIds.length > 0 ? (
+      <div
+        data-testid="computer-terminal-tabs"
+        className="flex shrink-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden border-b border-border-outline bg-background-secondary px-3 py-1.5"
+      >
+        <Button
+          variant={activeRow === null ? "secondary" : "ghost"}
+          size="xs"
+          data-testid="computer-terminal-back-list"
+          onClick={onShowList}
+          className="shrink-0 gap-1"
+        >
+          <List size={12} />
+          <span>{isZh ? `全部终端 (${groups.total})` : `All (${groups.total})`}</span>
+        </Button>
+
+        {reconciledTabs.openIds.map((id) => {
+          const row = rowById.get(id);
+          if (!row) return null;
+          const active = activeRow?.terminal.id === id;
+          return (
+            <div
+              key={id}
+              data-testid={`computer-terminal-tab-${id}`}
+              className={cn(
+                "flex max-w-[220px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
+                active
+                  ? "border-border-outline bg-surface text-foreground shadow-xs"
+                  : "border-transparent bg-transparent text-foreground-muted hover:bg-surface/60 hover:text-foreground",
+              )}
+            >
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => onOpenTerminal(id)}
+                className="h-5 min-w-0 flex-1 justify-start gap-1.5 px-1 text-xs font-medium"
+              >
+                {row.waiting ? (
+                  <StatusDot tone="err" size="xs" />
+                ) : (
+                  <SquareTerminal size={11} className="shrink-0 opacity-75" />
+                )}
+                <span className="truncate">{row.name}</span>
+              </Button>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                aria-label={isZh ? "关闭标签页" : "Close tab"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(id);
+                }}
+                className="h-4 w-4 shrink-0 text-foreground-muted hover:text-foreground"
+              >
+                <X size={11} />
+              </IconButton>
+            </div>
+          );
+        })}
+
+        <Button
+          variant="ghost"
+          size="xs"
+          disabled={!machineOnline || creating}
+          data-testid="computer-terminal-tab-new"
+          onClick={() =>
+            onCreateTerminal(activeRow?.terminal.cwd || launchCwd)
+          }
+          className="shrink-0 gap-1"
+        >
+          <Plus size={12} />
+          <span>
+            {creating
+              ? isZh
+                ? "创建中…"
+                : "Opening…"
+              : isZh
+                ? "新建终端"
+                : "New terminal"}
+          </span>
+        </Button>
+
+        {activeRow ? (
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {activeRow.threadId ? (
+              <Button
+                variant="outline"
+                size="xs"
+                data-testid="computer-terminal-active-open-chat"
+                onClick={() => onOpenThread(activeRow.threadId!)}
+                className="shrink-0 gap-1"
+              >
+                <MessageSquare size={12} />
+                <span>{isZh ? "打开对话" : "Open chat"}</span>
+              </Button>
+            ) : null}
+            <Button
+              variant={confirmingId === activeRow.terminal.id ? "destructive" : "outline"}
+              size="xs"
+              disabled={endingIds.has(activeRow.terminal.id)}
+              data-testid="computer-terminal-active-end"
+              onClick={() =>
+                confirmingId === activeRow.terminal.id
+                  ? void end(activeRow.terminal.id)
+                  : setConfirmingId(activeRow.terminal.id)
+              }
+            >
+              {endingIds.has(activeRow.terminal.id)
+                ? isZh
+                  ? "结束中…"
+                  : "Ending…"
+                : confirmingId === activeRow.terminal.id
+                  ? isZh
+                    ? "确认结束"
+                    : "Confirm end"
+                  : isZh
+                    ? "结束"
+                    : "End"}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+
+  if (activeRow) {
     return (
-      <EmptyState
-        text={isZh ? "这台电脑上没有终端" : "No terminals on this computer"}
-        hint={isZh ? "智能体、对话和后台进程开的终端都会出现在这里" : "Terminals opened by agents, chats and background jobs show up here"}
-      />
+      <div
+        data-testid="computer-terminal-workspace"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
+      >
+        {tabBar}
+        {createError || endError ? (
+          <div className="shrink-0 px-3 pt-2">
+            <NoticeBanner
+              tone="danger"
+              data-testid="computer-terminal-error-banner"
+              title={
+                createError
+                  ? isZh
+                    ? "新建终端失败"
+                    : "Couldn't open a new terminal"
+                  : isZh
+                    ? "结束终端失败"
+                    : "Couldn't end the terminal"
+              }
+              description={createError ?? endError ?? undefined}
+            />
+          </div>
+        ) : null}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <React.Suspense
+            fallback={
+              <div className="flex h-full min-h-0 w-full items-center justify-center bg-[#111214] p-6 font-mono text-xs text-white/50">
+                {isZh ? "正在连接终端…" : "Connecting to terminal…"}
+              </div>
+            }
+          >
+            <LazyPrecisionTerminalSlot
+              key={`${machineId}:${activeRow.terminal.id}`}
+              machineId={machineId}
+              terminalId={activeRow.terminal.id}
+              wsUrl={terminalWsUrl(machineId, activeRow.terminal.id, getDeviceId())}
+              cols={activeRow.terminal.cols || 120}
+              rows={activeRow.terminal.rows || 32}
+              cwd={activeRow.terminal.cwd || undefined}
+              isZh={isZh}
+              autoFocus
+            />
+          </React.Suspense>
+        </div>
+      </div>
     );
   }
 
@@ -385,7 +722,17 @@ function ComputerTerminals({
             {ago ? <span className="shrink-0">{ago}</span> : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="xs"
+            data-testid={`computer-terminal-open-${row.terminal.id}`}
+            onClick={() => onOpenTerminal(row.terminal.id)}
+            className="gap-1"
+          >
+            <SquareTerminal size={12} />
+            <span>{isZh ? "打开终端" : "Open terminal"}</span>
+          </Button>
           {row.threadId ? (
             <Button variant="outline" size="xs" onClick={() => onOpenThread(row.threadId!)}>
               {isZh ? "打开对话" : "Open chat"}
@@ -418,34 +765,108 @@ function ComputerTerminals({
   };
 
   return (
-    <div className="@container min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
-      <div className="mx-auto flex max-w-[860px] flex-col gap-2">
-        {error ? (
-          <NoticeBanner
-            tone="danger"
-            data-testid="computer-terminal-error-banner"
-            title={isZh ? "结束终端失败" : "Couldn't end the terminal"}
-            description={error}
-          />
-        ) : null}
-        {groups.agents.length > 0 ? (
-          <>
-            <GroupLabel>{isZh ? `智能体 · ${groups.agents.length}` : `Agents · ${groups.agents.length}`}</GroupLabel>
-            {groups.agents.map(renderRow)}
-          </>
-        ) : null}
-        {groups.chats.length > 0 ? (
-          <>
-            <GroupLabel>{isZh ? `对话 · ${groups.chats.length}` : `Chats · ${groups.chats.length}`}</GroupLabel>
-            {groups.chats.map(renderRow)}
-          </>
-        ) : null}
-        {groups.background.length > 0 ? (
-          <>
-            <GroupLabel>{isZh ? `后台 · ${groups.background.length}` : `Background · ${groups.background.length}`}</GroupLabel>
-            {groups.background.map(renderRow)}
-          </>
-        ) : null}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {tabBar}
+      <div className="@container min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
+        <div className="mx-auto flex max-w-[860px] flex-col gap-2">
+          <form
+            onSubmit={handleLaunchSubmit}
+            data-testid="computer-terminal-launch-bar"
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-border-outline bg-surface px-3 py-2.5"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
+              <SquareTerminal size={14} className="shrink-0 text-brand" />
+              <span>{isZh ? "直接开终端" : "Launch terminal"}</span>
+            </div>
+            <Input
+              value={launchCwd}
+              onChange={(e) => {
+                setLaunchCwd(e.target.value);
+                if (createError) onClearCreateError();
+              }}
+              placeholder="~"
+              aria-label={isZh ? "工作目录" : "Working directory"}
+              data-testid="computer-terminal-cwd-input"
+              className="h-8 min-w-[140px] flex-1 font-mono text-xs"
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={!machineOnline || creating}
+              data-testid="computer-terminal-new-btn"
+              className="shrink-0 gap-1"
+            >
+              <Plus size={13} />
+              <span>
+                {creating
+                  ? isZh
+                    ? "打开中…"
+                    : "Opening…"
+                  : isZh
+                    ? "新建终端"
+                    : "New terminal"}
+              </span>
+            </Button>
+          </form>
+
+          {createError || endError ? (
+            <NoticeBanner
+              tone="danger"
+              data-testid="computer-terminal-error-banner"
+              title={
+                createError
+                  ? isZh
+                    ? "新建终端失败"
+                    : "Couldn't open a new terminal"
+                  : isZh
+                    ? "结束终端失败"
+                    : "Couldn't end the terminal"
+              }
+              description={createError ?? endError ?? undefined}
+            />
+          ) : null}
+
+          {groups.total === 0 ? (
+            <EmptyState
+              text={isZh ? "这台电脑上还没有运行中的终端" : "No running terminals on this computer"}
+              hint={
+                isZh
+                  ? "点上方「新建终端」可以直接打开纯 Shell 终端；智能体和对话的终端也会出现在这里"
+                  : "Click New terminal above to open a standalone shell; agent and chat terminals also appear here"
+              }
+            />
+          ) : (
+            <>
+              {groups.agents.length > 0 ? (
+                <>
+                  <GroupLabel>
+                    {isZh ? `智能体 · ${groups.agents.length}` : `Agents · ${groups.agents.length}`}
+                  </GroupLabel>
+                  {groups.agents.map(renderRow)}
+                </>
+              ) : null}
+              {groups.chats.length > 0 ? (
+                <>
+                  <GroupLabel>
+                    {isZh ? `对话 · ${groups.chats.length}` : `Chats · ${groups.chats.length}`}
+                  </GroupLabel>
+                  {groups.chats.map(renderRow)}
+                </>
+              ) : null}
+              {groups.background.length > 0 ? (
+                <>
+                  <GroupLabel>
+                    {isZh
+                      ? `独立终端 / 后台 · ${groups.background.length}`
+                      : `Shells & Background · ${groups.background.length}`}
+                  </GroupLabel>
+                  {groups.background.map(renderRow)}
+                </>
+              ) : null}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
