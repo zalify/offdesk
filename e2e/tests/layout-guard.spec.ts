@@ -1146,6 +1146,53 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     { name: "phone", width: 390, height: 844, touch: true },
     { name: "foldable", width: 914, height: 1000, touch: true },
     { name: "desktop", width: 1360, height: 860, touch: false },
+  ]) test(`${scr.name} chat shows who wrote a message that another agent sent`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: scr.width, height: scr.height }, hasTouch: scr.touch, isMobile: scr.touch, locale: "zh-CN" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    const at = Date.now() - 60 * 60_000;
+    const messages = [
+      "[offdesk orch 646635bd reply from orchestrator | thread 27645dce] 先别发布，等我确认。",
+      `[offdesk orch 646635bd worker_done from 5767d2c0 | thread 27645dce] ${"首页改好了，手机和电脑都看过。".repeat(30)} … (truncated; full text: offdesk orchestrate tree 646635bd)`,
+      "[Offdesk] @odk-pm 移交给你 ODK-12：修首页导航（验收标准：手机上能点开菜单）。这是队友发来的消息，按你的规矩判断；做完用 offdesk item review ODK-12 交回。",
+      "[offdesk orch 646635bd reply from human | thread 27645dce] 可以，发布吧",
+    ].map((text, i) => ({ id: `${i}:0`, role: "user", text, at_ms: at + i * 1000 }));
+    await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+      const url = new URL(route.request().url());
+      if (!url.pathname.endsWith("/session-view")) return route.fulfill({ status: 404, body: "" });
+      return route.fulfill({ json: { terminal_id: /terminals\/([^/]+)/.exec(url.pathname)![1], machine_id: "m1", found: true, messages: url.searchParams.get("after") ? [] : messages, queued_prompts: [], activity: "idle", revision_ms: at, can_rewind: true } });
+    });
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    // A side chat: `orchestrator` is the chat it came from
+    await page.locator('[data-testid="message-row-term-14"] button').first().click();
+
+    const letters = page.locator('[data-testid="precision-chat-letter"]');
+    await expect(letters).toHaveCount(3);
+    await expect(letters.nth(0)).toContainText("手机统一路由器（A）");
+    await expect(letters.nth(0)).toContainText("回复");
+    await expect(letters.nth(1)).toContainText("另一个智能体");
+    await expect(letters.nth(2)).toContainText("ODK PM");
+    await expect(letters.nth(2)).toContainText("ODK-12");
+    await expect(page.locator('[data-testid="precision-chat-letter-own"]')).toHaveText("可以，发布吧");
+    await expect(page.locator('[data-testid="precision-live-chat"]')).not.toContainText("offdesk orch");
+    expect(await auditLayout(page, `${scr.name}/letters`)).toEqual([]);
+
+    await letters.nth(1).getByRole("button", { name: "展开全文" }).click();
+    await expect(letters.nth(1).getByRole("button", { name: "收起" })).toBeVisible();
+    await expect(letters.nth(1)).toContainText("这里只有前面一部分");
+    expect(await auditLayout(page, `${scr.name}/letters-open`)).toEqual([]);
+
+    // The name leads to the chat it came from
+    await letters.nth(0).getByRole("button", { name: "打开「手机统一路由器（A）」" }).click();
+    await expect(page.locator('[data-testid="precision-chat-title"]')).toContainText("手机统一路由器（A）");
+    await context.close();
+  });
+
+  for (const scr of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 914, height: 1000, touch: true },
+    { name: "desktop", width: 1360, height: 860, touch: false },
   ]) test(`${scr.name} chat keeps times and actions out of the way until they are asked for`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: scr.width, height: scr.height }, hasTouch: scr.touch, isMobile: scr.touch, locale: "zh-CN" });
     const page = await context.newPage();
