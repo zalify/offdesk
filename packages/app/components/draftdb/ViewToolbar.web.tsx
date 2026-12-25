@@ -25,6 +25,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import { colors } from "@/lib/colors";
 import { rem } from "@/lib/rem";
@@ -57,7 +58,7 @@ interface ViewToolbarProps {
 export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selectedCount, onBulkDelete, bulkBusy, extra }: ViewToolbarProps) {
   const [text, setText] = useState("");
   const [open, setOpen] = useState(false);
-  const [confirmBulk, setConfirmBulk] = useState(false);
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const onSearchRef = useRef(onSearch);
@@ -67,10 +68,6 @@ export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selecte
     const t = window.setTimeout(() => onSearchRef.current(text), 250);
     return () => window.clearTimeout(t);
   }, [text]);
-
-  useEffect(() => {
-    if (selectedCount === 0) setConfirmBulk(false);
-  }, [selectedCount]);
 
   const active = view.filters.length + view.sorts.length;
   const panel = <FilterSortPanel db={db} view={view} compact={compact} onChangeView={onChangeView} />;
@@ -98,33 +95,26 @@ export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selecte
           {active > 0 ? ` (${active})` : ""}
         </Button>
         {!compact && extra}
-        {selectedCount > 0 &&
-          (confirmBulk ? (
-            <Button
-              type="button"
-              size={compact ? "sm" : "xs"}
-              variant="destructive"
-              data-testid="draftdb-bulk-delete-confirm"
-              disabled={bulkBusy}
-              onClick={() => {
-                setConfirmBulk(false);
-                onBulkDelete();
-              }}
-            >
-              confirm delete {selectedCount}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size={compact ? "sm" : "xs"}
-              variant="destructive-outline"
-              data-testid="draftdb-bulk-delete"
-              onClick={() => setConfirmBulk(true)}
-            >
-              <Trash2 size={13} />
-              delete {selectedCount}
-            </Button>
-          ))}
+        {selectedCount > 0 && (
+          <Button
+            type="button"
+            size={compact ? "sm" : "xs"}
+            variant="destructive-outline"
+            data-testid="draftdb-bulk-delete"
+            disabled={bulkBusy}
+            onClick={() =>
+              confirmDelete({
+                title: isZh
+                  ? `删除选中的 ${selectedCount} 行？`
+                  : `Delete ${selectedCount} selected ${selectedCount === 1 ? "row" : "rows"}?`,
+                onDelete: onBulkDelete,
+              })
+            }
+          >
+            <Trash2 size={13} />
+            delete {selectedCount}
+          </Button>
+        )}
       </div>
       {compact && extra && <div style={{ padding: "0 12px 8px", display: "flex" }}>{extra}</div>}
       {open &&
@@ -137,6 +127,7 @@ export function ViewToolbar({ db, view, compact, onSearch, onChangeView, selecte
             {panel}
           </div>
         ))}
+      {confirmDeleteDialog}
     </div>
   );
 }

@@ -29,6 +29,7 @@ import {
   Button,
   SectionCard,
   StatusDot,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 interface PairingPayload {
@@ -103,7 +104,7 @@ export function PrecisionPairMobileCard() {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [devices, setDevices] = useState<SecureDevice[]>([]);
-  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
   const [newlyPairedDevice, setNewlyPairedDevice] = useState<string | null>(null);
   const reqIdRef = useRef(0);
   const baselineDeviceIdsRef = useRef<Set<string> | null>(null);
@@ -229,7 +230,6 @@ export function PrecisionPairMobileCard() {
     try {
       await revokeSecureDevice(deviceId);
       setDevices((prev) => prev.filter((d) => d.id !== deviceId));
-      setConfirmRevokeId(null);
     } catch {
       setError(isZh ? "撤销设备配对失败" : "Failed to revoke device");
     }
@@ -443,37 +443,30 @@ export function PrecisionPairMobileCard() {
                   {dev.name || dev.id}
                 </div>
               </div>
-              {confirmRevokeId === dev.id ? (
-                <div className="flex items-center gap-1">
-                  <Button
-                    variant="destructive"
-                    size="xs"
-                    onClick={() => void handleRevoke(dev.id)}
-                  >
-                    {isZh ? "确认撤销" : "Confirm"}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setConfirmRevokeId(null)}
-                  >
-                    {isZh ? "取消" : "Cancel"}
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setConfirmRevokeId(dev.id)}
-                  title={isZh ? "撤销配对" : "Revoke device"}
-                >
-                  <Trash2 size={12} />
-                </Button>
-              )}
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() =>
+                  confirmDelete({
+                    title: isZh
+                      ? `撤销「${dev.name || dev.id}」的配对？`
+                      : `Revoke “${dev.name || dev.id}”?`,
+                    description: isZh
+                      ? "这台设备会马上断开，要再用需要重新配对。"
+                      : "The device is disconnected and has to be paired again.",
+                    action: isZh ? "撤销" : "Revoke",
+                    onDelete: () => handleRevoke(dev.id),
+                  })
+                }
+                title={isZh ? "撤销配对" : "Revoke device"}
+              >
+                <Trash2 size={12} />
+              </Button>
             </div>
           ))}
         </div>
       ) : null}
+      {confirmDeleteDialog}
     </SectionCard>
   );
 }

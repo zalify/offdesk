@@ -315,6 +315,27 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
     expect(byHand).toEqual([]);
   });
 
+  it("asks through useConfirmDelete / ConfirmDialog before deleting, never on the first press", () => {
+    // onClick={() => void deleteX(id)} and onClick={() => remove.mutate(x)}
+    const deletesOnPress =
+      /onClick=\{(?:async )?\(\w*\) =>\s*(?:\{\s*)?(?:void |await )?(?:\w+\.)*(?:handle)?(?:[dD]elete|[dD]estroy|[fF]orget|[rR]evoke|[rR]emove(?!Shot|File|Attachment|Tag\b))\w*(?:\.mutate)?\(/g;
+    const allowed = new Set([
+      // A tag taken off a draft, added back the same way
+      "components/drafts/TagEditor.web.tsx",
+      // Asks in place: its popover closes on a press outside, a dialog would go with it
+      "components/draftdb/ShareControl.web.tsx",
+    ]);
+    const violations: string[] = [];
+    for (const file of ALL_GUARDED_FILES) {
+      if (allowed.has(file.label)) continue;
+      const src: string = fs.readFileSync(file.fullPath, "utf8");
+      for (const match of src.matchAll(deletesOnPress)) {
+        violations.push(`${file.label}: ${match[0].replace(/\s+/g, " ")}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("enforces TanStack Query for core server hooks and Zustand for unified client stores", () => {
     const queryBackedFiles = [
       path.join(APP_ROOT, "lib/usePrecisionHubState.ts"),

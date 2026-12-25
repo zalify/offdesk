@@ -1816,6 +1816,7 @@ export function ConfirmDialog({
   open,
   onClose,
   onConfirm,
+  typeToConfirm,
   testId = "confirm-action",
 }: {
   /** The question, with the name of what it is about: 结束「构建」？ */
@@ -1827,38 +1828,61 @@ export function ConfirmDialog({
   open: boolean;
   onClose: () => void;
   onConfirm: () => Promise<unknown> | unknown;
+  /** For what takes everything in it along: the button waits until this name is typed. */
+  typeToConfirm?: string;
   /** On the button that does it. */
   testId?: string;
 }) {
   const { locale } = useI18n();
   const [busy, setBusy] = React.useState(false);
+  const [typed, setTyped] = React.useState("");
   // The words stay while the dialog closes
   const shown = React.useRef({ title, description, action });
   if (open) shown.current = { title, description, action };
+  const blocked = busy || (typeToConfirm !== undefined && typed.trim() !== typeToConfirm.trim());
+  const close = () => {
+    setTyped("");
+    onClose();
+  };
+  const confirm = () => {
+    if (blocked) return;
+    setBusy(true);
+    void Promise.resolve(onConfirm()).finally(() => {
+      setBusy(false);
+      close();
+    });
+  };
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} className="max-w-sm">
+    <Dialog open={open} onOpenChange={(next) => !next && close()} className="max-w-sm">
       <DialogHeader>
         <DialogTitle>{shown.current.title}</DialogTitle>
       </DialogHeader>
       <DialogBody>
         <p className="m-0 text-sm text-muted-foreground">{shown.current.description}</p>
+        {typeToConfirm !== undefined ? (
+          <Input
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !isImeComposingEvent(e)) confirm();
+            }}
+            placeholder={typeToConfirm}
+            aria-label={shown.current.title}
+            autoFocus
+            data-testid={`${testId}-name`}
+          />
+        ) : null}
       </DialogBody>
       <DialogFooter>
-        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+        <Button type="button" variant="outline" disabled={busy} onClick={close}>
           {locale === "zh-CN" ? "取消" : "Cancel"}
         </Button>
         <Button
           type="button"
           variant="destructive"
-          disabled={busy}
+          disabled={blocked}
           data-testid={testId}
-          onClick={() => {
-            setBusy(true);
-            void Promise.resolve(onConfirm()).finally(() => {
-              setBusy(false);
-              onClose();
-            });
-          }}
+          onClick={confirm}
         >
           {shown.current.action}
         </Button>
@@ -1893,4 +1917,42 @@ export function ConfirmDeleteDialog({
       testId="confirm-delete"
     />
   );
+}
+
+export interface ConfirmDeleteRequest {
+  /** The question, with the name of what it is about: 删除「构建」？ */
+  title: string;
+  /** What will happen; that it can't be undone, unless said otherwise. */
+  description?: string;
+  /** The verb on the button; 删除 unless said otherwise. */
+  action?: string;
+  onDelete: () => Promise<unknown> | unknown;
+}
+
+/**
+ * `ConfirmDialog` for the delete buttons of a screen: a button calls `confirmDelete(…)`, nothing
+ * is deleted until the person says yes. Render `confirmDeleteDialog` once, outside menus and
+ * popovers (they close, and would take it along) but inside the `Dialog` the buttons are in.
+ */
+export function useConfirmDelete(): {
+  confirmDelete: (request: ConfirmDeleteRequest) => void;
+  confirmDeleteDialog: React.ReactElement;
+} {
+  const { locale } = useI18n();
+  const isZh = locale === "zh-CN";
+  const [request, setRequest] = React.useState<ConfirmDeleteRequest | null>(null);
+  return {
+    confirmDelete: setRequest,
+    confirmDeleteDialog: (
+      <ConfirmDialog
+        title={request?.title ?? ""}
+        description={request?.description ?? (isZh ? "删除后无法恢复。" : "This can't be undone.")}
+        action={request?.action ?? (isZh ? "删除" : "Delete")}
+        open={request !== null}
+        onClose={() => setRequest(null)}
+        onConfirm={() => request?.onDelete()}
+        testId="confirm-delete"
+      />
+    ),
+  };
 }

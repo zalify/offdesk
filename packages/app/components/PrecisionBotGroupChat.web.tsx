@@ -53,6 +53,7 @@ import {
   SelectableCard,
   Spinner,
   Textarea,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
@@ -372,6 +373,8 @@ function ManageBotGroupDialog({
     odkQueryClient,
   );
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const deleteMutation = useMutation(
     {
       mutationFn: () => deleteBotGroup(group.id),
@@ -396,6 +399,7 @@ function ManageBotGroupDialog({
       maxWidth="md"
       data-testid="manage-bot-group-dialog"
     >
+      {confirmDeleteDialog}
       <DialogHeader>
         <DialogTitle>{isZh ? "群聊设置与成员" : "Group Settings & Members"}</DialogTitle>
         <DialogDescription>
@@ -454,7 +458,16 @@ function ManageBotGroupDialog({
           variant="destructive-outline"
           size="sm"
           disabled={deleteMutation.isPending || saveMutation.isPending}
-          onClick={() => deleteMutation.mutate()}
+          onClick={() =>
+            confirmDelete({
+              title: isZh ? `归档「${group.name}」？` : `Archive “${group.name}”?`,
+              description: isZh
+                ? "群聊会从列表里移除，目前没有恢复入口。里面的智能体不受影响。"
+                : "The group leaves the list and can't be brought back from the app. Its Bots stay.",
+              action: isZh ? "归档" : "Archive",
+              onDelete: () => deleteMutation.mutateAsync().catch(() => {}),
+            })
+          }
           data-testid="manage-bot-group-delete-btn"
         >
           <Trash2 size={13} />

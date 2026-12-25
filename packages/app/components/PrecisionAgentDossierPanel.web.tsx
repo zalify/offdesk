@@ -65,6 +65,7 @@ import {
   SegmentedControl,
   SegmentedControlItem,
   Switch,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import { AgentAvatarBadge } from "./PrecisionAgentDialogs.web";
 import {
@@ -511,6 +512,8 @@ export function PrecisionAgentDossierPanel({
     [agent.id, bindingScope, flashNotice, isZh, scopeLabelByKey, targetTerminalId],
   );
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleForgetMemory = useCallback(
     async (memId: string) => {
       const updated = await forgetMemory(agent.id, memId);
@@ -541,6 +544,7 @@ export function PrecisionAgentDossierPanel({
       data-testid="precision-agent-dossier"
       className="flex h-full min-h-0 flex-col bg-surface font-sans text-foreground"
     >
+      {confirmDeleteDialog}
       {/* 40px flush sub-header */}
       <div className="box-border flex h-10 shrink-0 items-center justify-between gap-2.5 border-b border-border-outline bg-surface px-3.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -836,12 +840,15 @@ export function PrecisionAgentDossierPanel({
                         <Button
                           variant="ghost"
                           size="xs"
-                          onClick={async () => {
-                            await removeRule(agent.id, rule.id);
-                            setRules((prev) =>
-                              prev.filter((r) => r.id !== rule.id),
-                            );
-                          }}
+                          onClick={() =>
+                            confirmDelete({
+                              title: isZh ? "删除这条规则？" : "Delete this rule?",
+                              onDelete: async () => {
+                                await removeRule(agent.id, rule.id);
+                                setRules((prev) => prev.filter((r) => r.id !== rule.id));
+                              },
+                            })
+                          }
                           title={isZh ? "删除规则" : "Remove"}
                         >
                           <Trash2 size={12} />
@@ -1238,7 +1245,16 @@ export function PrecisionAgentDossierPanel({
                         <Button
                           variant="ghost"
                           size="xs"
-                          onClick={() => void handleForgetMemory(mem.id)}
+                          onClick={() =>
+                            confirmDelete({
+                              title: isZh ? "忘记这条记忆？" : "Forget this memory?",
+                              description: isZh
+                                ? "之后可以在「已忘记」里恢复。"
+                                : "You can bring it back from the forgotten ones.",
+                              action: isZh ? "忘记" : "Forget",
+                              onDelete: () => handleForgetMemory(mem.id),
+                            })
+                          }
                           title={isZh ? "忘记此记忆" : "Forget memory"}
                         >
                           <Trash2 size={12} />

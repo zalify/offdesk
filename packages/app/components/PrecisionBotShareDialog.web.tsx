@@ -41,6 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
   Textarea,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
@@ -354,6 +355,7 @@ export function PrecisionBotSharesSection({ agent }: { agent: PrecisionAgentMemb
     },
     odkQueryClient,
   );
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
   const remove = useMutation({ mutationFn: (share: BotShare) => deleteBotShare(share.id), onSuccess: refresh }, odkQueryClient);
 
   // An older Hub has no shares API: say nothing rather than an error
@@ -430,7 +432,16 @@ export function PrecisionBotSharesSection({ agent }: { agent: PrecisionAgentMemb
                 size="xs"
                 aria-label={isZh ? "停止共享" : "Stop sharing"}
                 disabled={remove.isPending}
-                onClick={() => remove.mutate(share)}
+                onClick={() =>
+                  confirmDelete({
+                    title: isZh ? `停止共享给「${share.member_name}」？` : `Stop sharing with “${share.member_name}”?`,
+                    description: isZh
+                      ? "对方会马上不能再用这个 Bot。要恢复需要重新共享。"
+                      : "They can't use this Bot any more, unless you share it again.",
+                    action: isZh ? "停止共享" : "Stop sharing",
+                    onDelete: () => remove.mutateAsync(share).catch(() => {}),
+                  })
+                }
               >
                 <Trash2 size={11} />
               </Button>
@@ -446,6 +457,7 @@ export function PrecisionBotSharesSection({ agent }: { agent: PrecisionAgentMemb
         share={editing}
         takenMemberIds={shares.map((s) => s.member_id)}
       />
+      {confirmDeleteDialog}
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { PrecisionMcpLoginDialog } from "@/components/PrecisionMcpLoginDialog.we
 import {
   Badge,
   Button,
+  ConfirmDialog,
   DetailBar,
   DetailBarAction,
   DetailBarButton,
@@ -444,49 +445,25 @@ export function PrecisionMcpServersView({
         }}
       />
 
-      <Dialog
+      <ConfirmDialog
+        testId="precision-mcp-remove-confirm"
         open={confirmRemove !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfirmRemove(null);
+        onClose={() => setConfirmRemove(null)}
+        onConfirm={() => {
+          if (confirmRemove) remove.mutate(confirmRemove);
         }}
-        maxWidth="sm"
-        data-testid="precision-mcp-remove-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {isZh
-              ? `移除「${confirmRemove?.name ?? ""}」？`
-              : `Remove ${confirmRemove?.name ?? ""}?`}
-          </DialogTitle>
-          <DialogDescription>
-            {confirmRemove
-              ? isZh
-                ? `${AGENT_LABEL[confirmRemove.agent]} 之后新开的对话不再加载它，配置里的密钥也会一起删掉。`
-                : `New ${AGENT_LABEL[confirmRemove.agent]} sessions won't load it; its keys are deleted with it.`
-              : null}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setConfirmRemove(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive"
-            data-testid="precision-mcp-remove-confirm"
-            onClick={() => {
-              if (confirmRemove) remove.mutate(confirmRemove);
-              setConfirmRemove(null);
-            }}
-          >
-            {isZh ? "移除" : "Remove"}
-          </Button>
-        </DialogFooter>
-      </Dialog>
+        title={
+          isZh ? `移除「${confirmRemove?.name ?? ""}」？` : `Remove “${confirmRemove?.name ?? ""}”?`
+        }
+        description={
+          confirmRemove
+            ? isZh
+              ? `${AGENT_LABEL[confirmRemove.agent]} 之后新开的对话不再加载它。配置里的密钥会一起删掉，无法恢复。`
+              : `New ${AGENT_LABEL[confirmRemove.agent]} sessions won't load it. Its keys are deleted with it and can't be recovered.`
+            : ""
+        }
+        action={isZh ? "移除" : "Remove"}
+      />
     </div>
   );
 

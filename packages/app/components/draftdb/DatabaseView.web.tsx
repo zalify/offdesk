@@ -34,6 +34,7 @@ import {
   MenuSeparator,
   NavRow,
   UnstyledAction,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 import { useI18n } from "@/lib/i18n";
 import { colors, colorAlpha } from "@/lib/colors";
@@ -216,6 +217,8 @@ export function DatabaseView({
       const local = dbRef.current;
       if (local) await saveDb({ views: viewsWithUpdated(local.views, id, { name }) });
     });
+
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
 
   const deleteView = (id: string) =>
     guarded(async () => {
@@ -420,9 +423,18 @@ export function DatabaseView({
           compact={compact}
           onClose={() => setTabMenu(null)}
           onRename={(n) => void renameView(tabMenuView.id, n)}
-          onDelete={() => void deleteView(tabMenuView.id)}
+          onDelete={() =>
+            confirmDelete({
+              title: isZh ? `删除视图「${tabMenuView.name}」？` : `Delete the view “${tabMenuView.name}”?`,
+              description: isZh
+                ? "表里的内容不受影响，视图删除后无法恢复。"
+                : "The rows stay. The view can't be brought back.",
+              onDelete: () => deleteView(tabMenuView.id),
+            })
+          }
         />
       )}
+      {confirmDeleteDialog}
     </div>
   );
 }
@@ -445,7 +457,6 @@ function ViewTabMenu({
   onDelete: () => void;
 }) {
   const [draft, setDraft] = useState(name);
-  const [confirm, setConfirm] = useState(false);
   const rename = () => {
     const n = draft.trim();
     if (n && n !== name) onRename(n);
@@ -470,30 +481,18 @@ function ViewTabMenu({
         </Button>
       </div>
       {canDelete ? (
-        confirm ? (
-          <Button
-            type="button"
-            size={compact ? "sm" : "xs"}
-            variant="destructive"
-            data-testid="draftdb-view-delete-confirm"
-            onClick={() => {
-              onDelete();
-              onClose();
-            }}
-          >
-            confirm delete view
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            size={compact ? "sm" : "xs"}
-            variant="destructive-outline"
-            data-testid="draftdb-view-delete"
-            onClick={() => setConfirm(true)}
-          >
-            delete view
-          </Button>
-        )
+        <Button
+          type="button"
+          size={compact ? "sm" : "xs"}
+          variant="destructive-outline"
+          data-testid="draftdb-view-delete"
+          onClick={() => {
+            onDelete();
+            onClose();
+          }}
+        >
+          delete view
+        </Button>
       ) : (
         <div style={{ color: colors.fg2, fontSize: rem(11.5), padding: 2 }}>The last view cannot be deleted.</div>
       )}

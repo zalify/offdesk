@@ -25,12 +25,7 @@ import {
   Button,
   CardFrame,
   CardPanel,
-  Dialog,
-  DialogBody,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ConfirmDialog,
   EmptyDescription,
   EmptyHeader,
   EmptyState,
@@ -43,6 +38,7 @@ import {
   SelectTrigger,
   SelectValue,
   Skeleton,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 function initials(name?: string | null, email?: string | null): string {
@@ -180,6 +176,8 @@ export function CloudWebOrgPeopleView({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleRemove = async (member: CloudOrgMember) => {
     setError(null);
     setInfo(null);
@@ -295,7 +293,26 @@ export function CloudWebOrgPeopleView({
                     <Badge variant="outline" size="sm">{labels[member.role]}</Badge>
                   )}
                   {allowRemove && (
-                    <Button variant="outline" size="xs" onClick={() => void handleRemove(member)}>
+                    <Button variant="outline" size="xs" onClick={() =>
+                        confirmDelete({
+                          title: isMe
+                            ? isZh
+                              ? "退出这个组织？"
+                              : "Leave this organization?"
+                            : isZh
+                              ? `移除「${member.name}」？`
+                              : `Remove “${member.name}”?`,
+                          description: isMe
+                            ? isZh
+                              ? "你会同时退出组织里的所有 Space，重新加入需要新的邀请。"
+                              : "You leave all of its Spaces too, and need a new invite to come back."
+                            : isZh
+                              ? "对方会同时移出组织里的所有 Space，重新加入需要新的邀请。"
+                              : "They leave all of its Spaces too, and need a new invite to come back.",
+                          action: isMe ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove",
+                          onDelete: () => handleRemove(member),
+                        })
+                      }>
                       {isMe ? (isZh ? "退出" : "Leave") : isZh ? "移除" : "Remove"}
                     </Button>
                   )}
@@ -305,6 +322,7 @@ export function CloudWebOrgPeopleView({
           })
         )}
       </SectionCard>
+      {confirmDeleteDialog}
     </div>
   );
 }
@@ -526,6 +544,7 @@ export function CloudWebTeamMembersView({
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
   const labels = useMemo(() => roleLabelMap(isZh), [isZh]);
 
   const team = useMemo(
@@ -744,7 +763,16 @@ export function CloudWebTeamMembersView({
                 <Button
                   variant="ghost"
                   size="xs"
-                  onClick={() => void client.cancelTeamInvitation(team.id, inv.id).then(load)}
+                  onClick={() =>
+                    confirmDelete({
+                      title: isZh ? `撤销给「${inv.email}」的邀请？` : `Revoke the invitation to “${inv.email}”?`,
+                      description: isZh
+                        ? "邀请链接会马上失效，无法恢复。需要时可以重新邀请。"
+                        : "The link stops working and can't be restored. You can invite them again.",
+                      action: isZh ? "撤销" : "Revoke",
+                      onDelete: () => client.cancelTeamInvitation(team.id, inv.id).then(load),
+                    })
+                  }
                 >
                   {isZh ? "撤销" : "Revoke"}
                 </Button>
@@ -803,11 +831,20 @@ export function CloudWebTeamMembersView({
                     <Button
                       variant="outline"
                       size="xs"
-                      onClick={async () => {
-                        await client.leaveTeam(team.id);
-                        await onWorkspaceChanged();
-                        onNavigate("/");
-                      }}
+                      onClick={() =>
+                        confirmDelete({
+                          title: isZh ? `退出「${team.name}」？` : `Leave “${team.name}”?`,
+                          description: isZh
+                            ? "之后看不到这个 Space 的任务和文档，重新加入需要新的邀请。"
+                            : "You lose access to its tasks and docs, and need a new invite to come back.",
+                          action: isZh ? "退出" : "Leave",
+                          onDelete: async () => {
+                            await client.leaveTeam(team.id);
+                            await onWorkspaceChanged();
+                            onNavigate("/");
+                          },
+                        })
+                      }
                     >
                       {isZh ? "退出" : "Leave"}
                     </Button>
@@ -815,7 +852,16 @@ export function CloudWebTeamMembersView({
                     <Button
                       variant="outline"
                       size="xs"
-                      onClick={() => void client.removeTeamMember(team.id, member.userId).then(load)}
+                      onClick={() =>
+                        confirmDelete({
+                          title: isZh ? `移除「${member.name}」？` : `Remove “${member.name}”?`,
+                          description: isZh
+                            ? "对方会失去这个 Space 的访问权限，重新加入需要新的邀请。"
+                            : "They lose access to this Space, and need a new invite to come back.",
+                          action: isZh ? "移除" : "Remove",
+                          onDelete: () => client.removeTeamMember(team.id, member.userId).then(load),
+                        })
+                      }
                     >
                       {isZh ? "移除" : "Remove"}
                     </Button>
@@ -826,6 +872,7 @@ export function CloudWebTeamMembersView({
           })
         )}
       </SectionCard>
+      {confirmDeleteDialog}
     </div>
   );
 }
@@ -851,6 +898,7 @@ export function CloudWebTeamSettingsView({
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
 
   const team = useMemo(
     () =>
@@ -873,8 +921,6 @@ export function CloudWebTeamSettingsView({
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [confirmName, setConfirmName] = useState("");
-  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (!team) return;
@@ -935,20 +981,14 @@ export function CloudWebTeamSettingsView({
     }
   };
 
-  const handleDelete = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (confirmName.trim() !== team.name.trim() || deleting) return;
-    setDeleting(true);
+  const handleDelete = async () => {
     setError(null);
     try {
-      await client.deleteTeam(team.id, confirmName.trim());
-      setDeleteOpen(false);
+      await client.deleteTeam(team.id, team.name.trim());
       await onWorkspaceChanged();
       onNavigate("/");
     } catch (err) {
       setError(err instanceof CloudWebApiError ? err.message : isZh ? "删除 Space 失败。" : "Could not delete space.");
-    } finally {
-      setDeleting(false);
     }
   };
 
@@ -1034,7 +1074,16 @@ export function CloudWebTeamSettingsView({
               {isZh ? "退出后你将无法再查看该 Space 的任务与文档。" : "You will lose access to this space's tasks and docs."}
             </div>
           </div>
-          <Button variant="outline" size="xs" onClick={() => void handleLeave()}>
+          <Button variant="outline" size="xs" onClick={() =>
+              confirmDelete({
+                title: isZh ? `退出「${team.name}」？` : `Leave “${team.name}”?`,
+                description: isZh
+                  ? "之后看不到这个 Space 的任务和文档，重新加入需要新的邀请。"
+                  : "You lose access to its tasks and docs, and need a new invite to come back.",
+                action: isZh ? "退出" : "Leave",
+                onDelete: handleLeave,
+              })
+            }>
             {isZh ? "退出 Space" : "Leave"}
           </Button>
         </div>
@@ -1054,39 +1103,21 @@ export function CloudWebTeamSettingsView({
         )}
       </SectionCard>
 
-      <Dialog open={deleteOpen} onOpenChange={(open) => { setDeleteOpen(open); if (!open) setConfirmName(""); }}>
-        <DialogHeader>
-          <DialogTitle>{isZh ? `确认删除「${team.name}」？` : `Delete "${team.name}"?`}</DialogTitle>
-          <DialogDescription>
-            {isZh
-              ? "此操作不可撤销。请输入 Space 完整名称以确认删除。"
-              : "This action cannot be undone. Type the exact space name to confirm."}
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleDelete}>
-          <DialogBody>
-            <Input
-              value={confirmName}
-              onChange={(e) => setConfirmName(e.target.value)}
-              placeholder={team.name}
-              autoFocus
-            />
-          </DialogBody>
-          <DialogFooter>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteOpen(false)}>
-              {isZh ? "取消" : "Cancel"}
-            </Button>
-            <Button
-              type="submit"
-              variant="destructive"
-              size="sm"
-              disabled={deleting || confirmName.trim() !== team.name.trim()}
-            >
-              {deleting ? (isZh ? "删除中…" : "Deleting…") : isZh ? "确认删除" : "Delete space"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </Dialog>
+      <ConfirmDialog
+        testId="cloud-team-delete-confirm"
+        title={isZh ? `删除「${team.name}」？` : `Delete “${team.name}”?`}
+        description={
+          isZh
+            ? "里面的任务、文档和记录会一起删除，无法恢复。输入 Space 的完整名称来确认。"
+            : "Its tasks, docs and records are deleted with it. This can't be undone. Type the exact space name to confirm."
+        }
+        action={isZh ? "删除" : "Delete"}
+        typeToConfirm={team.name}
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={handleDelete}
+      />
+      {confirmDeleteDialog}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { BookOpen, HardDrive, Loader2, Trash2, UserPlus } from "lucide-react";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   Input,
   NoticeBanner,
   SectionCard,
@@ -221,50 +222,36 @@ export function PrecisionLocalSpaceSettings({
         title={isZh ? "删除 Space" : "Delete Space"}
         icon={<Trash2 className="size-4 text-muted-foreground" />}
       >
-        {confirmingDelete ? (
-          <NoticeBanner
-            tone="danger"
-            title={isZh ? `确认删除「${space.name}」？` : `Delete ${space.name}?`}
-            actions={
-              <>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={busy}
-                  onClick={() => void run(onDelete)}
-                  data-testid="precision-local-space-delete-confirm"
-                >
-                  {isZh ? "删除" : "Delete"}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => setConfirmingDelete(false)}
-                >
-                  {isZh ? "取消" : "Cancel"}
-                </Button>
-              </>
-            }
-          />
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            <span className="min-w-0 flex-[1_1_12rem] text-xs leading-relaxed text-muted-foreground">
-              {isZh
-                ? "对话、Bot、产出和待办不会删除，会移出这个 Space。"
-                : "Conversations, Bots, outputs and to-dos are kept and moved out of this Space."}
-            </span>
-            <Button
-              variant="destructive-outline"
-              size="sm"
-              onClick={() => setConfirmingDelete(true)}
-              data-testid="precision-local-space-delete"
-            >
-              {isZh ? "删除 Space" : "Delete Space"}
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <span className="min-w-0 flex-[1_1_12rem] text-xs leading-relaxed text-muted-foreground">
+            {isZh
+              ? "对话、Bot、产出和待办不会删除，会移出这个 Space。"
+              : "Conversations, Bots, outputs and to-dos are kept and moved out of this Space."}
+          </span>
+          <Button
+            variant="destructive-outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => setConfirmingDelete(true)}
+            data-testid="precision-local-space-delete"
+          >
+            {isZh ? "删除 Space" : "Delete Space"}
+          </Button>
+        </div>
       </SectionCard>
+      <ConfirmDialog
+        testId="precision-local-space-delete-confirm"
+        title={isZh ? `删除「${space.name}」？` : `Delete “${space.name}”?`}
+        description={
+          isZh
+            ? "Space 删除后无法恢复。里面的对话、Bot、产出和待办会保留，移出这个 Space。"
+            : "This can't be undone. Its conversations, Bots, outputs and to-dos are kept and moved out."
+        }
+        action={isZh ? "删除" : "Delete"}
+        open={confirmingDelete}
+        onClose={() => setConfirmingDelete(false)}
+        onConfirm={() => run(onDelete)}
+      />
     </div>
   );
 }

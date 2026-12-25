@@ -44,6 +44,7 @@ import {
   TabsTab,
   Textarea,
   HtmlContent,
+  useConfirmDelete,
 } from "@/components/odk-ui";
 
 const PROSE_CLASS =
@@ -296,6 +297,8 @@ export function CloudWebDesignSystemDetailView({
     }
   };
 
+  const { confirmDelete, confirmDeleteDialog } = useConfirmDelete();
+
   const handleDelete = async () => {
     if (!system || busy) return;
     setBusy(true);
@@ -322,7 +325,12 @@ export function CloudWebDesignSystemDetailView({
                 {isZh ? "设为空间默认" : "Set default"}
               </Button>
             )}
-            <Button variant="outline" size="xs" disabled={busy} onClick={() => void handleDelete()}>
+            <Button variant="outline" size="xs" disabled={busy} onClick={() =>
+                confirmDelete({
+                  title: isZh ? `删除设计系统「${system.name}」？` : `Delete the design system “${system.name}”?`,
+                  onDelete: handleDelete,
+                })
+              }>
               <Trash2 className="size-3" />
               {isZh ? "删除" : "Delete"}
             </Button>
@@ -423,6 +431,7 @@ export function CloudWebDesignSystemDetailView({
           </CardPanel>
         </CardFrame>
       )}
+      {confirmDeleteDialog}
     </div>
   );
 }

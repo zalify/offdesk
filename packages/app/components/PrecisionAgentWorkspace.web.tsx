@@ -56,11 +56,7 @@ import {
   Button,
   CardFrame,
   CardPanel,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ConfirmDialog,
   IconButton,
   Input,
   StatusDot,
@@ -1225,46 +1221,25 @@ export function PrecisionAgentWorkspace({
 
       {/* Delete individual conversation confirmation */}
       {onDeleteThread ? (
-        <Dialog
-          open={Boolean(deleteTargetThread)}
-          onOpenChange={(open) => {
-            if (!open) setDeleteTargetThread(null);
+        <ConfirmDialog
+          testId="agent-session-delete-confirm"
+          open={deleteTargetThread !== null}
+          onClose={() => setDeleteTargetThread(null)}
+          onConfirm={() => {
+            if (deleteTargetThread) onDeleteThread(deleteTargetThread);
           }}
-          maxWidth="sm"
-          aria-label={isZh ? "删除对话确认" : "Delete chat confirmation"}
-          data-testid="agent-session-delete-dialog"
-        >
-          <DialogHeader>
-            <DialogTitle>{isZh ? "删除这个对话？" : "Delete this chat?"}</DialogTitle>
-            <DialogDescription>
-              {isZh
-                ? `将关闭并移除「${cleanConversationTitle(deleteTargetThread?.title ?? "", agent.name)}」及其关联终端，智能体本身和其他话题不受影响。`
-                : `This closes and removes "${cleanConversationTitle(deleteTargetThread?.title ?? "", agent.name)}" and its terminal. The Agent and its other threads stay intact.`}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDeleteTargetThread(null)}
-            >
-              {isZh ? "取消" : "Cancel"}
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              data-testid="agent-session-delete-confirm"
-              onClick={() => {
-                if (deleteTargetThread) {
-                  onDeleteThread(deleteTargetThread);
-                }
-                setDeleteTargetThread(null);
-              }}
-            >
-              {isZh ? "确认删除" : "Delete"}
-            </Button>
-          </DialogFooter>
-        </Dialog>
+          title={
+            isZh
+              ? `删除「${cleanConversationTitle(deleteTargetThread?.title ?? "", agent.name)}」？`
+              : `Delete “${cleanConversationTitle(deleteTargetThread?.title ?? "", agent.name)}”?`
+          }
+          description={
+            isZh
+              ? "对话和它的终端会关闭，无法恢复。智能体和其他对话不受影响。"
+              : "The chat and its terminal are closed. This can't be undone. The Agent and its other chats stay."
+          }
+          action={isZh ? "删除" : "Delete"}
+        />
       ) : null}
     </div>
   );
