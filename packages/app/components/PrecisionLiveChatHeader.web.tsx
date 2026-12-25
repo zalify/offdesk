@@ -575,7 +575,7 @@ export function PrecisionLiveChatHeader({
                       onClick={() => onAdoptThread?.(activeThread)}
                     >
                       <Sparkles size={14} />
-                      <span>{isZh ? "提升为智能体" : "Promote to Agent"}</span>
+                      <span>{isZh ? "升格为智能体" : "Promote to Agent"}</span>
                     </MenuItem>
                   ) : null}
                   {canHandoff ? (
@@ -584,7 +584,7 @@ export function PrecisionLiveChatHeader({
                       onClick={() => onHandoffThread?.(activeThread)}
                     >
                       <UserCheck size={14} />
-                      <span>{isZh ? "交给 Agent 接管" : "Hand off to Agent"}</span>
+                      <span>{isZh ? "交给智能体接管" : "Hand off to Agent"}</span>
                     </MenuItem>
                   ) : null}
                   {onTogglePinThread ? (

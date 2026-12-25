@@ -54,6 +54,8 @@ export interface PrecisionMobileInboxProps {
   onSelectBotGroup?: (group: BotGroupSummary) => void;
   /** A row was long-pressed (or right-clicked): show what can be done with it. */
   onOpenRowActions?: (actions: MobileInboxRowActions) => void;
+  /** Off when the native app keeps the page clear of the home indicator. */
+  safeArea?: boolean;
   /** The search field and 只看未读, opened from the header; closing it shows everything. */
   searchOpen?: boolean;
   connection?: { machineName: string; online: boolean } | null;
@@ -88,6 +90,7 @@ export function PrecisionMobileInbox({
   onSelectAgent,
   onSelectBotGroup,
   onOpenRowActions,
+  safeArea = true,
   searchOpen = false,
   connection,
   onOpenConnection,
@@ -123,7 +126,7 @@ export function PrecisionMobileInbox({
     initialCollapsed: defaultCollapsedMap,
   });
   const { listRef, highlightedRowId } = useInboxJump(sections);
-  const folderUi = useInboxFolderUi(folders, "touch");
+  const folderUi = useInboxFolderUi(folders, "touch", safeArea);
 
   const bindRowPress = useLongPress<ImInboxRow>((row) =>
     onOpenRowActions?.({
@@ -231,7 +234,7 @@ export function PrecisionMobileInbox({
             aria-pressed={unreadOnly}
             data-testid="mobile-im-unread-only"
             onClick={() => setUnreadOnly((v) => !v)}
-            className="shrink-0"
+            className="h-9 shrink-0 px-3 text-[13px]"
           >
             {isZh ? "只看未读" : "Unread"}
           </ActionChip>
