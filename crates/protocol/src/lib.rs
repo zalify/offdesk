@@ -817,6 +817,8 @@ pub enum RoutineMode {
     Patrol,
     /// No tools: answer from the prompt alone.
     Tidy,
+    /// Read-only autonomous research & lesson distillation.
+    Study,
 }
 
 /// The source of a run's request when the screen showed Claude Code's folder trust
@@ -5178,6 +5180,21 @@ mod tests {
         );
         let back: HubToMachine = serde_json::from_value(serde_json::to_value(&run).unwrap()).unwrap();
         assert!(matches!(back, HubToMachine::RunRoutine { mode: RoutineMode::Tidy, .. }));
+
+        let study = HubToMachine::RunRoutine {
+            run_id: "r2".into(),
+            terminal_id: "t".into(),
+            cwd: "~/p".into(),
+            prompt: "research".into(),
+            mode: RoutineMode::Study,
+        };
+        assert_eq!(
+            serde_json::to_value(&study).unwrap(),
+            serde_json::json!({"type": "run_routine", "run_id": "r2", "terminal_id": "t", "cwd": "~/p", "prompt": "research", "mode": "study"})
+        );
+        let study_back: HubToMachine = serde_json::from_value(serde_json::to_value(&study).unwrap()).unwrap();
+        assert!(matches!(study_back, HubToMachine::RunRoutine { mode: RoutineMode::Study, .. }));
+
         let result = MachineToHub::RoutineResult { run_id: "r".into(), ok: true, output: "done".into() };
         assert_eq!(
             serde_json::to_value(&result).unwrap(),

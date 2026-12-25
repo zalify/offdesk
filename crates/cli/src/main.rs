@@ -1717,7 +1717,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::dossier::RuleAction,
     },
-    /// Scheduled routines for a Bot (`list`, `add`, `rm`, `run`, `runs`): reminders typed into its terminal on a schedule
+    /// Scheduled routines for a Bot (`list`, `add`, `rm`, `run`, `runs`): remind, patrol, tidy, or study on a schedule
     Routine {
         #[command(subcommand)]
         action: commands::routine::RoutineAction,
@@ -4372,10 +4372,27 @@ mod tests {
             parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "patrol", "--every-hours", "4", "--prompt", "-"]).unwrap().command,
             Commands::Routine { action: RoutineAction::Add(ref a) } if a.every_hours == Some(4) && a.daily.is_none()
         ));
+        assert!(matches!(
+            parse(&["routine", "add", "--bot", "@gefei", "--name", "SEO 研究", "--kind", "study", "--daily", "08:00", "--prompt", "每天调研 B2B 外贸独立站 SEO 案例"]).unwrap().command,
+            Commands::Routine { action: RoutineAction::Add(ref a) }
+                if a.bot == "@gefei"
+                    && a.name == "SEO 研究"
+                    && a.kind == "study"
+                    && a.daily.as_deref() == Some("08:00")
+                    && a.prompt.as_deref() == Some("每天调研 B2B 外贸独立站 SEO 案例")
+        ));
+        // `tidy` needs no prompt, while `remind`, `patrol`, and `study` require `--prompt`.
+        assert!(matches!(
+            parse(&["routine", "add", "--bot", "@gefei", "--name", "记忆整理", "--kind", "tidy", "--daily", "03:00"]).unwrap().command,
+            Commands::Routine { action: RoutineAction::Add(ref a) } if a.kind == "tidy" && a.prompt.is_none()
+        ));
+        assert!(parse(&["routine", "add", "--bot", "@gefei", "--name", "SEO 研究", "--kind", "study", "--daily", "08:00"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "patrol", "--every-hours", "4"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind", "--daily", "09:00"]).is_err());
         // A schedule is required, the two forms exclude each other, kind is checked.
-        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind"]).is_err());
-        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind", "--daily", "09:00", "--every-hours", "2"]).is_err());
-        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "spy", "--daily", "09:00"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind", "--prompt", "hi"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "remind", "--daily", "09:00", "--every-hours", "2", "--prompt", "hi"]).is_err());
+        assert!(parse(&["routine", "add", "--bot", "dev", "--name", "P", "--kind", "spy", "--daily", "09:00", "--prompt", "hi"]).is_err());
         assert!(matches!(parse(&["routine", "rm", "ab12"]).unwrap().command, Commands::Routine { action: RoutineAction::Rm { ref id } } if id == "ab12"));
         assert!(matches!(parse(&["routine", "run", "ab12"]).unwrap().command, Commands::Routine { action: RoutineAction::Run { .. } }));
         assert!(matches!(parse(&["routine", "runs", "ab12", "--json"]).unwrap().command, Commands::Routine { action: RoutineAction::Runs { json: true, .. } }));

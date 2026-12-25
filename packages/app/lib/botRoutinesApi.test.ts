@@ -55,6 +55,22 @@ describe("requests", () => {
     });
     await createRoutine("b", { name: "N", kind: "tidy", schedule_kind: "every_hours", every_hours: 6, utc_offset_minutes: -300 });
     expect(request.mock.lastCall?.[2]).toMatchObject({ utc_offset_minutes: -300, every_hours: 6 });
+    await createRoutine("gefei", {
+      name: "SEO 研究",
+      kind: "study",
+      schedule_kind: "daily",
+      at: "08:00",
+      prompt: "调研 B2B SEO 案例",
+      utc_offset_minutes: 480,
+    });
+    expect(request).toHaveBeenLastCalledWith("POST", "/api/terminal-bots/gefei/routines", {
+      name: "SEO 研究",
+      kind: "study",
+      schedule_kind: "daily",
+      at: "08:00",
+      prompt: "调研 B2B SEO 案例",
+      utc_offset_minutes: 480,
+    });
   });
 
   it("patches, deletes, runs and lists runs on the routine routes", async () => {

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use offdesk_protocol::{
-    AgentKey, BotSleepState, HubToMachine, RoutineMode, TerminalAttention, AGENT_KEYS_CAPABILITY,
+    AgentKey, BotSleepState, HubToMachine, TerminalAttention, AGENT_KEYS_CAPABILITY,
     ROUTINE_RUN_CAPABILITY,
 };
 
@@ -678,19 +678,19 @@ impl MachineManager {
         report
     }
 
-    /// Send a claimed patrol or tidy run to its Bot's machine. When that is not possible
-    /// (machine offline, or a node too old to know `RunRoutine`) the run fails at once; when
-    /// it is, the run waits for `finish_routine_run` or for the hub's timeout.
+    /// Send a claimed patrol, tidy, or study run to its Bot's machine. When that is not
+    /// possible (machine offline, or a node too old to know `RunRoutine`) the run fails at
+    /// once; when it is, the run waits for `finish_routine_run` or for the hub's timeout.
     pub async fn dispatch_routine_job(&self, job: &bot_routines::RoutineJob) {
         let why = if !self.machine_supports(&job.machine_id, ROUTINE_RUN_CAPABILITY).await {
-            Some("the Bot's machine is offline or its node is too old to run patrol/tidy routines".to_string())
+            Some("the Bot's machine is offline or its node is too old to run patrol/tidy/study routines".to_string())
         } else {
             let message = HubToMachine::RunRoutine {
                 run_id: job.run_id.clone(),
                 terminal_id: job.terminal_id.clone(),
                 cwd: job.cwd.clone(),
                 prompt: job.prompt.clone(),
-                mode: if job.tidy { RoutineMode::Tidy } else { RoutineMode::Patrol },
+                mode: job.mode,
             };
             self.send_to_machine(&job.machine_id, message).await.err().map(|e| format!("could not reach the Bot's machine: {e}"))
         };
@@ -765,7 +765,7 @@ mod tests {
     use super::*;
     use crate::db::bot_asks::{answer_ask, create_ask, find_ask, skip_ask, AnswerInput, NewAsk};
     use crate::db::terminal_bots::{adopt_terminal, Actor, AdoptRequest};
-    use offdesk_protocol::{MachineInfo, MachineToHub, RunAgent, TerminalInfo};
+    use offdesk_protocol::{MachineInfo, MachineToHub, RoutineMode, RunAgent, TerminalInfo};
 
     fn ctx() -> DeliveryContext {
         DeliveryContext {
@@ -1422,7 +1422,7 @@ mod tests {
         let (mut f, bot_id, _) = routine_fixture(true).await;
         let memory = {
             let conn = f.manager.db.get().unwrap();
-            crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Owner, &bot_id, "deploy", "use the NAS").unwrap().id
+            crate::db::bot_dossier::add_memory(&conn, "u1", &Actor::Bot(bot_id.clone()), &bot_id, "deploy", "use the NAS").unwrap().id
         };
         let routine = add_routine(&f, &bot_id, "tidy");
         f.manager.tick_bot_routines(NOW).await;
@@ -1438,6 +1438,48 @@ mod tests {
         let conn = f.manager.db.get().unwrap();
         let live = crate::db::bot_dossier::list_memories(&conn, "u1", &Actor::Owner, &bot_id, false, None).unwrap();
         assert_eq!(live[0].text, "deploy to the NAS");
+    }
+
+    #[tokio::test]
+    async fn a_study_routine_dispatches_study_mode_and_persists_lessons() {
+        let (mut f, bot_id, _) = routine_fixture(true).await;
+        let routine = add_routine(&f, &bot_id, "study");
+        f.manager.tick_bot_routines(NOW).await;
+        let HubToMachine::RunRoutine { run_id, prompt, mode, .. } = f.rx.try_recv().expect("sent to the node") else {
+            panic!("expected RunRoutine");
+        };
+        assert_eq!(mode, RoutineMode::Study);
+        assert!(prompt.contains(crate::db::bot_study::STUDY_MARKER), "{prompt}");
+
+        let answer = r#"{"brief":"学习了 Axum 提取器顺序规则。","lessons":[{"topic":"axum","title":"消费 body 的提取器必须放最后","summary":"Json/String 等 FromRequest 提取器应位于参数列表末尾","source_kind":"web","source_url":"https://docs.rs/axum","source_title":"Axum Docs","confidence":0.75}]}"#;
+        f.manager
+            .handle_machine_message(
+                "m1",
+                MachineToHub::RoutineResult {
+                    run_id,
+                    ok: true,
+                    output: answer.into(),
+                },
+            )
+            .await;
+
+        let run = run_of(&f, &routine);
+        assert_eq!(run.status, "done", "{:?}", run.result);
+        assert!(run.result.as_deref().unwrap().contains("新增 1 条经验"), "{:?}", run.result);
+
+        let conn = f.manager.db.get().unwrap();
+        let list = crate::db::bot_learning::list_lessons(
+            &conn,
+            "u1",
+            &Actor::Owner,
+            &bot_id,
+            &crate::db::bot_learning::LessonFilter::default(),
+        )
+        .unwrap();
+        assert_eq!(list.lessons.len(), 1);
+        assert_eq!(list.lessons[0].topic, "axum");
+        assert_eq!(list.lessons[0].title, "消费 body 的提取器必须放最后");
+        assert_eq!(list.lessons[0].status, "active");
     }
 
     #[tokio::test]

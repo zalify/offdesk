@@ -6,6 +6,8 @@ import {
   emptyRoutineForm,
   firstLine,
   hasRunningRun,
+  KIND_HINTS,
+  KIND_LABELS,
   routineToForm,
   runStatusLabel,
   sortRuns,
@@ -44,6 +46,32 @@ describe("buildRoutineInput", () => {
     expect(r.ok && r.input.prompt).toBe("");
   });
 
+  it("builds a daily study routine with labels, hints, and prompt validation", () => {
+    expect(KIND_LABELS.study).toBe("自主学习");
+    expect(KIND_HINTS.study).toContain("经验库");
+
+    const r = buildRoutineInput(
+      form({
+        name: "SEO 研究",
+        kind: "study",
+        scheduleKind: "daily",
+        at: "08:00",
+        prompt: "  调研 B2B 外贸独立站 SEO 案例  ",
+      }),
+    );
+    expect(r).toEqual({
+      ok: true,
+      input: {
+        name: "SEO 研究",
+        kind: "study",
+        schedule_kind: "daily",
+        at: "08:00",
+        prompt: "调研 B2B 外贸独立站 SEO 案例",
+        grace_minutes: 120,
+      },
+    });
+  });
+
   it("explains what is wrong in Chinese", () => {
     expect(error(form({ name: "  " }))).toContain("名称");
     expect(error(form({ name: "x".repeat(61) }))).toContain("名称");
@@ -55,8 +83,11 @@ describe("buildRoutineInput", () => {
     expect(error(form({ scheduleKind: "every_hours", everyHours: "2.5" }))).toContain("1 到 24");
     expect(error(form({ prompt: " " }))).toContain("提醒内容");
     expect(error(form({ kind: "patrol", prompt: "" }))).toContain("巡查");
+    expect(error(form({ kind: "study", prompt: "   " }))).toBe("请填写想让它自主研究的内容。");
     expect(error(form({ prompt: "x".repeat(1001) }))).toContain("1000");
     expect(error(form({ kind: "patrol", prompt: "x".repeat(1001) }))).toBeNull();
+    expect(error(form({ kind: "study", prompt: "x".repeat(1001) }))).toBeNull();
+    expect(error(form({ kind: "study", prompt: "x".repeat(4001) }))).toContain("4000");
     expect(error(form({ graceMinutes: "0" }))).toContain("宽限");
     expect(error(form({ graceMinutes: "1441" }))).toContain("宽限");
   });

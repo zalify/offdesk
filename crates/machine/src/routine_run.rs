@@ -1,4 +1,4 @@
-//! Headless runs of a Bot's routines (`patrol` and `tidy`).
+//! Headless runs of a Bot's routines (`patrol`, `tidy`, and `study`).
 //!
 //! The node starts `claude -p` in the Bot's directory with the prompt on stdin, waits for
 //! its final answer and returns it (`MachineToHub::RoutineResult`). Nothing here touches the
@@ -9,6 +9,9 @@
 //!   with `--permission-mode dontAsk`, so anything else is denied without asking. Model
 //!   `PATROL_MODEL`.
 //! - tidy: `--tools ""`, no tools at all. Model `TIDY_MODEL`.
+//! - study: `--tools WebSearch,WebFetch,Read,Grep,Glob` and
+//!   `--allowedTools WebSearch WebFetch Read Grep Glob` (strictly read-only research, zero
+//!   `Bash`, zero file writes). Model `STUDY_MODEL`.
 //!
 //! Both run with `--strict-mcp-config` and `--disable-slash-commands`: with `--tools` set,
 //! the person's MCP tools are no longer deferred, so every schema of every server they
@@ -33,6 +36,8 @@ const MAX_STDERR_TAIL: usize = 2_000;
 pub const PATROL_MODEL: &str = "sonnet";
 /// Tidy only merges a list of notes into structured output: the fast model.
 pub const TIDY_MODEL: &str = "haiku";
+/// Study researches topics read-only and distills structured lessons: the mid-tier model.
+pub const STUDY_MODEL: &str = "sonnet";
 
 /// What a run needs; `binary` is the resolved `claude` (None when it isn't installed).
 pub struct Run<'a> {
@@ -69,6 +74,22 @@ pub fn build_args(mode: RoutineMode, settings_file: &Path) -> Vec<String> {
         RoutineMode::Tidy => {
             args.push(TIDY_MODEL.into());
             args.extend(["--tools", ""].map(String::from));
+        }
+        RoutineMode::Study => {
+            args.push(STUDY_MODEL.into());
+            args.extend(
+                [
+                    "--tools",
+                    "WebSearch,WebFetch,Read,Grep,Glob",
+                    "--allowedTools",
+                    "WebSearch",
+                    "WebFetch",
+                    "Read",
+                    "Grep",
+                    "Glob",
+                ]
+                .map(String::from),
+            );
         }
     }
     args
@@ -284,6 +305,40 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--model", "haiku"]));
         assert!(!args.iter().any(|a| a == "--allowedTools"));
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+    }
+
+    #[test]
+    fn study_argv_allows_only_readonly_research_tools_without_bash() {
+        let args = build_args(RoutineMode::Study, Path::new("/tmp/s.json"));
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--output-format",
+                "text",
+                "--no-session-persistence",
+                "--permission-mode",
+                "dontAsk",
+                "--settings",
+                "/tmp/s.json",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--model",
+                "sonnet",
+                "--tools",
+                "WebSearch,WebFetch,Read,Grep,Glob",
+                "--allowedTools",
+                "WebSearch",
+                "WebFetch",
+                "Read",
+                "Grep",
+                "Glob",
+            ]
+        );
+        assert!(
+            !args.iter().any(|a| a.contains("Bash") || a.contains("Write") || a.contains("Edit") || a.contains("offdesk")),
+            "study mode must never allow Bash or write tools: {args:?}"
+        );
     }
 
     #[test]

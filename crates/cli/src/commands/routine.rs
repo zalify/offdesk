@@ -31,7 +31,7 @@ pub enum RoutineAction {
         #[arg(long)]
         json: bool,
     },
-    /// Add a routine for a Bot (owner only): remind types a line into its terminal on schedule
+    /// Add a routine for a Bot (owner only): remind, patrol, tidy, or study on a schedule
     Add(AddArgs),
     /// Delete a routine (owner only; a unique id prefix is enough)
     #[command(visible_alias = "remove")]
@@ -67,8 +67,8 @@ pub struct AddArgs {
     /// A short name, shown in the reminder line
     #[arg(long)]
     pub name: String,
-    /// remind (type a line into the Bot's terminal), patrol (read-only headless run) or tidy (memory tidy)
-    #[arg(long, value_parser = ["remind", "patrol", "tidy"])]
+    /// remind (type a line into the Bot's terminal), patrol (read-only headless run), tidy (memory tidy), or study (autonomous read-only research & lesson distillation)
+    #[arg(long, value_parser = ["remind", "patrol", "tidy", "study"])]
     pub kind: String,
     /// Every day at this local time, HH:MM
     #[arg(long, value_name = "HH:MM")]
@@ -79,8 +79,8 @@ pub struct AddArgs {
     /// Every N hours (1 to 24), counted from local midnight
     #[arg(long, value_name = "N")]
     pub every_hours: Option<i64>,
-    /// The text to remind with, or what the patrol should do (`-` reads stdin)
-    #[arg(long)]
+    /// The text to remind with, what the patrol should check, or what study should research (`-` reads stdin; required for remind/patrol/study)
+    #[arg(long, required_if_eq_any = [("kind", "remind"), ("kind", "patrol"), ("kind", "study")])]
     pub prompt: Option<String>,
     /// How late a run may still happen after a hub or machine outage, in minutes (default 120)
     #[arg(long, value_name = "MIN")]
@@ -180,6 +180,9 @@ fn format_schedule(r: &Routine) -> String {
 
 /// The request body of `routine add`. `offset_minutes` is this machine's UTC offset.
 pub fn add_payload(args: &AddArgs, prompt: &str, offset_minutes: i64) -> Result<Value, CliError> {
+    if args.kind != "tidy" && prompt.trim().is_empty() {
+        return Err(CliError::Usage(format!("--prompt is required for `{}` routines", args.kind)));
+    }
     let mut body = json!({
         "name": args.name,
         "kind": args.kind,
@@ -512,6 +515,17 @@ mod tests {
         assert!(add_payload(&args(Some("09:00"), Some(2), None), "x", 0).is_err());
         assert!(add_payload(&args(Some("09:00"), None, Some("someday")), "x", 0).is_err());
         assert!(add_payload(&args(None, Some(2), Some("mon")), "x", 0).is_err());
+
+        let mut study = args(Some("08:00"), None, None);
+        study.kind = "study".into();
+        let study_body = add_payload(&study, "调研 B2B SEO 案例", 480).unwrap();
+        assert_eq!(study_body["kind"], "study");
+        assert_eq!(study_body["prompt"], "调研 B2B SEO 案例");
+        assert!(add_payload(&study, "   ", 480).is_err());
+
+        let mut tidy = args(Some("03:00"), None, None);
+        tidy.kind = "tidy".into();
+        assert_eq!(add_payload(&tidy, "", 480).unwrap()["kind"], "tidy");
     }
 
     #[test]

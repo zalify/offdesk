@@ -1,9 +1,9 @@
-// Client for Bot routines: scheduled reminders, patrols and memory tidies
+// Client for Bot routines: scheduled reminders, patrols, memory tidies and autonomous studies
 // (hub routes in crates/hub/src/routes/bot_routines.rs).
 
 import { orchRequest } from "./orchestrationApi";
 
-export type RoutineKind = "remind" | "patrol" | "tidy";
+export type RoutineKind = "remind" | "patrol" | "tidy" | "study";
 export type RoutineScheduleKind = "daily" | "every_hours";
 export type RoutineRunStatus = "running" | "done" | "failed" | "missed" | "skipped";
 
