@@ -18,15 +18,12 @@ import {
   Image as ImageIcon,
   Layers,
   Mail,
-  Maximize2,
-  Minimize2,
   Paperclip,
   Reply,
   RotateCcw,
   Send,
   Sparkles,
   Table2,
-  X,
 } from "lucide-react";
 import type {
   AgentRunInfo,
@@ -36,7 +33,6 @@ import type {
 } from "@offdesk/shared";
 import { pathBasename } from "@/lib/assistantAttach";
 import { parseMessageSenderPrefix } from "@/lib/chatSenderAttribution";
-import { fetchRemoteFile } from "@/lib/fetchRemoteFile";
 import {
   createDraftDatabase,
   listDraftDatabases,
@@ -58,11 +54,29 @@ import {
   collectChatArtifacts,
   type ChatArtifactItem,
 } from "@/lib/chatArtifacts";
+import {
+  EMPTY_UNIFIED_VIEWER_STATE,
+  closeUnifiedViewerTab,
+  makeDatabaseTabKey,
+  makeDraftTabKey,
+  makeFileTabKey,
+  makeOpenArtifactTabKey,
+  openUnifiedViewerTab,
+  selectUnifiedViewerTab,
+  type UnifiedViewerTab,
+  type UnifiedViewerTabsState,
+} from "@/lib/unifiedContentTabs";
 import { ORG_OVERVIEW_SCOPE_ID } from "@/lib/unifiedSpaces";
 import { showNotice } from "@/lib/workspaceToast";
 import type { CloudAttachmentItem } from "@/lib/cloudClient";
 import { OpenArtifactTypeIcon } from "./OpenArtifactTypeIcon.web";
 import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
+import { UnifiedContentViewerBar } from "./UnifiedContentViewerBar.web";
+const PrecisionRemoteFilePreview = React.lazy(() =>
+  import("./PrecisionRemoteFilePreview.web").then((m) => ({
+    default: m.PrecisionRemoteFilePreview,
+  })),
+);
 const OpenArtifactStage = React.lazy(() =>
   import("./OpenArtifactStage.web").then((m) => ({
     default: m.OpenArtifactStage,
@@ -92,6 +106,7 @@ import {
   renderSafeMarkdownHtml,
   type KnownAgentRef,
   type KnownDraftRef,
+  type LocalMediaRef,
 } from "@/lib/precisionChatMarkdown";
 
 import { hasStageableArtifact } from "@/lib/artifactStage";
@@ -624,6 +639,7 @@ interface TranscriptMessageRowProps {
   isRecalling: boolean;
   onRecallMessage: (msg: TerminalTranscriptMessage) => void;
   onOpenSentPreview: (paths: string[], index: number) => void;
+  onOpenMedia: (item: LocalMediaRef, gallery: readonly LocalMediaRef[]) => void;
   answeredQuestions?: Record<string, string>;
   answeredAt?: number;
   deliveryError?: string | null;
@@ -655,6 +671,7 @@ function areTranscriptMessageRowPropsEqual(
     prev.isRecalling !== next.isRecalling ||
     prev.onRecallMessage !== next.onRecallMessage ||
     prev.onOpenSentPreview !== next.onOpenSentPreview ||
+    prev.onOpenMedia !== next.onOpenMedia ||
     prev.answeredQuestions !== next.answeredQuestions ||
     prev.answeredAt !== next.answeredAt ||
     prev.deliveryError !== next.deliveryError ||
@@ -952,6 +969,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
   isRecalling,
   onRecallMessage,
   onOpenSentPreview,
+  onOpenMedia,
   answeredQuestions,
   answeredAt,
   deliveryError,
@@ -1047,6 +1065,7 @@ const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
               cwd={activeThreadCwd}
               isZh={isZh}
               align="end"
+              onOpenMedia={onOpenMedia}
             />
           </div>
         ) : null}
@@ -1422,6 +1441,10 @@ export interface PrecisionChatPaneProps {
     agent: PrecisionAgentMember,
     opts?: { openBeside?: boolean },
   ) => void;
+  /** Notifies the parent shell when the inline Unified Content Viewer opens or closes. */
+  onUnifiedViewerOpenChange?: (open: boolean) => void;
+  /** Incremented by the parent shell when the external Stage opens so the inline viewer closes cleanly. */
+  closeUnifiedViewerNonce?: number;
 }
 
 /** From this pane width the artifact preview sits beside the chat; below it (phones) it covers it. */
@@ -1486,6 +1509,8 @@ export function PrecisionChatPane({
   onDispatchToAgent,
   onOpenAgent,
   hideStepsRail = false,
+  onUnifiedViewerOpenChange,
+  closeUnifiedViewerNonce,
 }: PrecisionChatPaneProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -1699,37 +1724,85 @@ export function PrecisionChatPane({
     unifiedArtifacts.length > 0 ||
     Boolean(activeThread?.id);
 
-  const [activeOpenArtifactId, setActiveOpenArtifactId] = useState<string | null>(null);
-  const [activeDraftStageId, setActiveDraftStageId] = useState<string | null>(null);
-  const [activeDatabaseStageId, setActiveDatabaseStageId] = useState<string | null>(null);
-  const [draftInitialView, setDraftInitialView] = useState<"preview" | "edit" | "source">("preview");
+  const [viewerState, setViewerState] = useState<UnifiedViewerTabsState>(
+    EMPTY_UNIFIED_VIEWER_STATE,
+  );
   const [openArtifactExpanded, setOpenArtifactExpanded] = useState(false);
   const [creatingArtifact, setCreatingArtifact] = useState(false);
 
+  const openArtifactsDataRef = useRef(openArtifactsQuery.data);
+  openArtifactsDataRef.current = openArtifactsQuery.data;
+
+  const resolvedViewerTabs = useMemo<readonly UnifiedViewerTab[]>(
+    () =>
+      viewerState.tabs.map((tab) => {
+        if (tab.kind === "draft" && tab.entityId) {
+          const d = hubDrafts.find((item) => item.id === tab.entityId);
+          if (d?.title && d.title !== tab.title) {
+            return { ...tab, title: d.title };
+          }
+        } else if (tab.kind === "open-artifact" && tab.entityId) {
+          const oa = (openArtifactsQuery.data ?? []).find(
+            (item) => item.id === tab.entityId,
+          );
+          if (oa?.title && oa.title !== tab.title) {
+            return { ...tab, title: oa.title };
+          }
+        } else if (tab.kind === "database" && tab.entityId) {
+          const db = (databasesQuery.data ?? []).find(
+            (item) => item.id === tab.entityId,
+          );
+          if (db?.name && db.name !== tab.title) {
+            return { ...tab, title: db.name };
+          }
+        }
+        return tab;
+      }),
+    [databasesQuery.data, hubDrafts, openArtifactsQuery.data, viewerState.tabs],
+  );
+
+  const activeViewerTab = useMemo<UnifiedViewerTab | null>(
+    () =>
+      viewerState.activeKey
+        ? (resolvedViewerTabs.find((t) => t.key === viewerState.activeKey) ??
+            resolvedViewerTabs[0] ??
+            null)
+        : null,
+    [resolvedViewerTabs, viewerState.activeKey],
+  );
+
   const activeDraftStage = useMemo(
     () =>
-      activeDraftStageId
-        ? (hubDrafts.find((d) => d.id === activeDraftStageId) ?? null)
+      activeViewerTab?.kind === "draft" && activeViewerTab.entityId
+        ? (hubDrafts.find((d) => d.id === activeViewerTab.entityId) ?? null)
         : null,
-    [activeDraftStageId, hubDrafts],
+    [activeViewerTab, hubDrafts],
   );
-  const activeDatabaseStage = useMemo(
-    () =>
-      activeDatabaseStageId
-        ? ((databasesQuery.data ?? []).find((db) => db.id === activeDatabaseStageId) ?? null)
-        : null,
-    [activeDatabaseStageId, databasesQuery.data],
-  );
-  const activeArtifactKey = activeOpenArtifactId
-    ? `open-artifact:${activeOpenArtifactId}`
-    : activeDraftStage
-      ? `draft:${activeDraftStage.id}`
-      : activeDatabaseStageId
-        ? `database:${activeDatabaseStageId}`
-        : null;
-  const anySplitArtifactOpen = Boolean(
-    activeOpenArtifactId || activeDraftStage || activeDatabaseStageId,
-  );
+  const activeArtifactKey =
+    activeViewerTab && activeViewerTab.kind !== "file"
+      ? activeViewerTab.key
+      : null;
+  const anySplitArtifactOpen =
+    viewerState.tabs.length > 0 && Boolean(activeViewerTab);
+
+  const onUnifiedViewerOpenChangeRef = useRef(onUnifiedViewerOpenChange);
+  onUnifiedViewerOpenChangeRef.current = onUnifiedViewerOpenChange;
+  const prevUnifiedViewerOpenRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (prevUnifiedViewerOpenRef.current === anySplitArtifactOpen) return;
+    prevUnifiedViewerOpenRef.current = anySplitArtifactOpen;
+    onUnifiedViewerOpenChangeRef.current?.(anySplitArtifactOpen);
+  }, [anySplitArtifactOpen]);
+
+  const lastCloseNonceRef = useRef<number>(closeUnifiedViewerNonce ?? 0);
+  useEffect(() => {
+    const next = closeUnifiedViewerNonce ?? 0;
+    if (next === lastCloseNonceRef.current) return;
+    lastCloseNonceRef.current = next;
+    setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
+    setOpenArtifactExpanded(false);
+  }, [closeUnifiedViewerNonce]);
+
   const paneRef = useRef<HTMLDivElement>(null);
   const [previewCoversChat, setPreviewCoversChat] = useState(false);
   useLayoutEffect(() => {
@@ -1755,19 +1828,103 @@ export function PrecisionChatPane({
       setOpenArtifactExpanded(false);
       return;
     }
-    setActiveDraftStageId(null);
-    setActiveOpenArtifactId(null);
-    setActiveDatabaseStageId(null);
+    setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
   });
 
-  // Reset split preview when switching conversations so another chat's prototype doesn't linger.
+  // Reset split preview when switching conversations so another chat's tabs don't linger.
   useEffect(() => {
-    setActiveDraftStageId(null);
-    setActiveOpenArtifactId(null);
-    setActiveDatabaseStageId(null);
-    setDraftInitialView("preview");
+    setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
     setOpenArtifactExpanded(false);
   }, [threadKey]);
+
+  const handleSelectViewerTab = useCallback((key: string) => {
+    setViewerState((prev) => selectUnifiedViewerTab(prev, key));
+  }, []);
+
+  const handleCloseViewerTab = useCallback((key: string) => {
+    setViewerState((prev) => {
+      const next = closeUnifiedViewerTab(prev, key);
+      if (next.tabs.length === 0) {
+        setOpenArtifactExpanded(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseAllViewerTabs = useCallback(() => {
+    setViewerState(EMPTY_UNIFIED_VIEWER_STATE);
+    setOpenArtifactExpanded(false);
+  }, []);
+
+  const openFileInUnifiedViewer = useCallback(
+    (params: {
+      machineId: string;
+      filePath: string;
+      cwd?: string;
+      galleryPaths?: readonly string[];
+    }) => {
+      const key = makeFileTabKey(params.machineId, params.filePath);
+      const title = pathBasename(params.filePath) || params.filePath;
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key,
+          kind: "file",
+          title,
+          filePath: params.filePath,
+          machineId: params.machineId,
+          cwd: params.cwd,
+          galleryPaths:
+            params.galleryPaths && params.galleryPaths.length > 0
+              ? params.galleryPaths
+              : undefined,
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleSelectGalleryPath = useCallback(
+    (tab: UnifiedViewerTab, nextPath: string) => {
+      const tabMachineId = tab.machineId || machineId;
+      if (!tabMachineId || !nextPath) return;
+      const nextKey = makeFileTabKey(tabMachineId, nextPath);
+      const nextTitle = pathBasename(nextPath) || nextPath;
+      setViewerState((prev) => {
+        const existing = prev.tabs.find((t) => t.key === nextKey);
+        if (existing) {
+          return openUnifiedViewerTab(prev, {
+            ...existing,
+            galleryPaths: tab.galleryPaths,
+          });
+        }
+        return {
+          tabs: prev.tabs.map((t) =>
+            t.key === tab.key
+              ? {
+                  ...t,
+                  key: nextKey,
+                  title: nextTitle,
+                  filePath: nextPath,
+                }
+              : t,
+          ),
+          activeKey: nextKey,
+        };
+      });
+    },
+    [machineId],
+  );
+
+  const composerValueRef = useRef(composerValue);
+  composerValueRef.current = composerValue;
+  const handleReferenceFileInChat = useCallback(
+    (filePath: string) => {
+      const prev = composerValueRef.current;
+      const prefix = prev.trim().length > 0 ? `${prev.trim()} ` : "";
+      onComposerChange(`${prefix}@${filePath} `);
+    },
+    [onComposerChange],
+  );
 
   const scopedSpaceIdForCreate =
     currentSpaceId &&
@@ -1779,18 +1936,33 @@ export function PrecisionChatPane({
 
   const openChatArtifact = useCallback((item: ChatArtifactItem) => {
     if (item.kind === "open-artifact") {
-      setActiveDraftStageId(null);
-      setActiveDatabaseStageId(null);
-      setActiveOpenArtifactId(item.id);
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key: makeOpenArtifactTabKey(item.id),
+          kind: "open-artifact",
+          title: item.title,
+          entityId: item.id,
+        }),
+      );
     } else if (item.kind === "database") {
-      setActiveOpenArtifactId(null);
-      setActiveDraftStageId(null);
-      setActiveDatabaseStageId(item.id);
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key: makeDatabaseTabKey(item.id),
+          kind: "database",
+          title: item.title,
+          entityId: item.id,
+        }),
+      );
     } else {
-      setActiveOpenArtifactId(null);
-      setActiveDatabaseStageId(null);
-      setDraftInitialView("preview");
-      setActiveDraftStageId(item.id);
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key: makeDraftTabKey(item.id),
+          kind: "draft",
+          title: item.title,
+          entityId: item.id,
+          initialView: "preview",
+        }),
+      );
     }
   }, []);
 
@@ -1807,10 +1979,15 @@ export function PrecisionChatPane({
         force_new: true,
       });
       onDraftCreated?.(created);
-      setActiveOpenArtifactId(null);
-      setActiveDatabaseStageId(null);
-      setDraftInitialView("edit");
-      setActiveDraftStageId(created.id);
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key: makeDraftTabKey(created.id),
+          kind: "draft",
+          title: created.title || (isZh ? "未命名文档" : "Untitled Doc"),
+          entityId: created.id,
+          initialView: "edit",
+        }),
+      );
     } catch {
       showNotice(isZh ? "新建文档失败" : "Failed to create document");
     } finally {
@@ -1843,9 +2020,14 @@ export function PrecisionChatPane({
           ["odk", "open-artifacts"],
           (prev) => [created, ...(prev ?? []).filter((a) => a.id !== created.id)],
         );
-        setActiveDraftStageId(null);
-        setActiveDatabaseStageId(null);
-        setActiveOpenArtifactId(created.id);
+        setViewerState((prev) =>
+          openUnifiedViewerTab(prev, {
+            key: makeOpenArtifactTabKey(created.id),
+            kind: "open-artifact",
+            title: created.title || title,
+            entityId: created.id,
+          }),
+        );
       } catch {
         showNotice(isZh ? "新建产物失败" : "Failed to create artifact");
       } finally {
@@ -1874,9 +2056,14 @@ export function PrecisionChatPane({
         ["odk", "draft-databases"],
         (prev) => [created, ...(prev ?? []).filter((db) => db.id !== created.id)],
       );
-      setActiveOpenArtifactId(null);
-      setActiveDraftStageId(null);
-      setActiveDatabaseStageId(created.id);
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key: makeDatabaseTabKey(created.id),
+          kind: "database",
+          title: created.name || (isZh ? "未命名数据表" : "Untitled Table"),
+          entityId: created.id,
+        }),
+      );
     } catch {
       showNotice(isZh ? "新建数据表失败" : "Failed to create table");
     } finally {
@@ -1967,10 +2154,15 @@ export function PrecisionChatPane({
     // Where the preview would cover the chat (phones), don't open it over someone reading or typing
     const hasRoomBeside = (paneRef.current?.clientWidth ?? 0) >= ARTIFACT_SPLIT_MIN_WIDTH;
     if (freshlyPushed && hasRoomBeside) {
-      setActiveOpenArtifactId(null);
-      setActiveDatabaseStageId(null);
-      setDraftInitialView("preview");
-      setActiveDraftStageId(freshlyPushed.id);
+      setViewerState((prev) =>
+        openUnifiedViewerTab(prev, {
+          key: makeDraftTabKey(freshlyPushed.id),
+          kind: "draft",
+          title: freshlyPushed.title || freshlyPushed.id.slice(0, 8),
+          entityId: freshlyPushed.id,
+          initialView: "preview",
+        }),
+      );
     }
   }, [activeThread?.id, hubDrafts]);
 
@@ -2159,9 +2351,17 @@ export function PrecisionChatPane({
 
       const oaId = parseOpenArtifactHref(href);
       if (oaId) {
-        setActiveDraftStageId(null);
-        setActiveDatabaseStageId(null);
-        setActiveOpenArtifactId(oaId);
+        const existingOa = (openArtifactsDataRef.current ?? []).find(
+          (a) => a.id === oaId,
+        );
+        setViewerState((prev) =>
+          openUnifiedViewerTab(prev, {
+            key: makeOpenArtifactTabKey(oaId),
+            kind: "open-artifact",
+            title: existingOa?.title || (isZh ? "产物" : "Artifact"),
+            entityId: oaId,
+          }),
+        );
         return;
       }
 
@@ -2173,10 +2373,15 @@ export function PrecisionChatPane({
             d.id.toLowerCase() === lower || d.id.toLowerCase().startsWith(lower),
         );
         if (found) {
-          setActiveOpenArtifactId(null);
-          setActiveDatabaseStageId(null);
-          setDraftInitialView("preview");
-          setActiveDraftStageId(found.id);
+          setViewerState((prev) =>
+            openUnifiedViewerTab(prev, {
+              key: makeDraftTabKey(found.id),
+              kind: "draft",
+              title: found.title || found.id.slice(0, 8),
+              entityId: found.id,
+              initialView: "preview",
+            }),
+          );
         }
         return;
       }
@@ -2197,29 +2402,23 @@ export function PrecisionChatPane({
         const linkMachineId =
           anchor.getAttribute("data-machine-id")?.trim() ||
           parseFileHrefMachineId(href);
-        if (onOpenFileLinkRef.current) {
-          // A path ending in `/` is a directory: the handler opens the file browser there.
-          onOpenFileLinkRef.current(filePath, linkMachineId ?? machineId ?? "");
+        const resolvedMachineId = linkMachineId || machineId || "";
+        if (!filePath.endsWith("/") && resolvedMachineId) {
+          openFileInUnifiedViewer({
+            machineId: resolvedMachineId,
+            filePath,
+            cwd: activeThreadCwdRef.current,
+          });
           return;
         }
-        if (machineId && !filePath.endsWith("/")) {
-          const name = pathBasename(filePath);
-          setAttachNotice(
-            isZh
-              ? `正在获取远端文件 ${name}…`
-              : `Fetching remote file ${name}…`,
-          );
-          void fetchRemoteFile({
-            machineId,
-            path: filePath,
-            cwd: activeThreadCwdRef.current,
-          }).finally(() => {
-            window.setTimeout(() => setAttachNotice(null), 2500);
-          });
+        if (onOpenFileLinkRef.current) {
+          // A path ending in `/` is a directory (or missing machineId): open the file tree.
+          onOpenFileLinkRef.current(filePath, resolvedMachineId);
+          return;
         }
       }
     },
-    [isZh, machineId],
+    [isZh, machineId, openFileInUnifiedViewer],
   );
 
   const onRecallMessageRef = useRef(onRecallMessage);
@@ -2236,9 +2435,36 @@ export function PrecisionChatPane({
       [id]: !prev[id],
     }));
   }, []);
-  const handleOpenSentPreview = useCallback((paths: string[], index: number) => {
-    setSentPreview({ paths, index });
-  }, []);
+  const handleOpenSentPreview = useCallback(
+    (paths: string[], index: number) => {
+      const targetPath = paths[index];
+      if (machineId && targetPath && !targetPath.endsWith("/")) {
+        openFileInUnifiedViewer({
+          machineId,
+          filePath: targetPath,
+          cwd: activeThreadCwdRef.current,
+          galleryPaths: paths.length > 0 ? paths : undefined,
+        });
+        return;
+      }
+      setSentPreview({ paths, index });
+    },
+    [machineId, openFileInUnifiedViewer],
+  );
+  const handleOpenMedia = useCallback(
+    (item: LocalMediaRef, gallery: readonly LocalMediaRef[]) => {
+      const resolvedMachineId = item.machineId || machineId;
+      if (!resolvedMachineId) return;
+      const galleryPaths = gallery.map((g) => g.path).filter(Boolean);
+      openFileInUnifiedViewer({
+        machineId: resolvedMachineId,
+        filePath: item.path,
+        cwd: activeThreadCwdRef.current,
+        galleryPaths: galleryPaths.length > 0 ? galleryPaths : undefined,
+      });
+    },
+    [machineId, openFileInUnifiedViewer],
+  );
 
   const hasRecallHandler = Boolean(onRecallMessage);
   const recallDisabled = Boolean(recallingMessageId);
@@ -2294,6 +2520,7 @@ export function PrecisionChatPane({
               isRecalling={recallingMessageId === msg.id}
               onRecallMessage={handleRecallMessageStable}
               onOpenSentPreview={handleOpenSentPreview}
+              onOpenMedia={handleOpenMedia}
               answeredQuestions={hasQuestions ? answeredQuestions : undefined}
               answeredAt={hasQuestions ? answeredQuestionAt?.[msg.id] : undefined}
               deliveryError={
@@ -2411,6 +2638,7 @@ export function PrecisionChatPane({
       expandedToolGroups,
       handleComposerSend,
       handleNudgeQuestionConfirmStable,
+      handleOpenMedia,
       handleOpenSentPreview,
       handleProseClick,
       handleRecallMessageStable,
@@ -2919,9 +3147,9 @@ export function PrecisionChatPane({
       />
       </div>
 
-      {activeOpenArtifactId ? (
+      {anySplitArtifactOpen && activeViewerTab ? (
         <div
-          data-testid="chat-open-artifact-split"
+          data-testid="chat-unified-content-viewer"
           className={cn(
             ARTIFACT_SPLIT_CLASS,
             openArtifactExpanded
@@ -2929,140 +3157,123 @@ export function PrecisionChatPane({
               : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
           )}
         >
-          <React.Suspense fallback={<PaneLoading />}>
-            <OpenArtifactStage
-              artifactId={activeOpenArtifactId}
-              isZh={isZh}
-              leadingSlot={artifactSwitcherSlot}
-              expanded={openArtifactExpanded}
-              onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-              onClose={() => {
-                setActiveOpenArtifactId(null);
-                setOpenArtifactExpanded(false);
-              }}
-              onArtifactUpdated={(updated) => {
-                queryClient.setQueryData<OpenArtifactInfo[]>(
-                  ["odk", "open-artifacts"],
-                  (prev) =>
-                    (prev ?? []).map((a) => (a.id === updated.id ? updated : a)),
-                );
-              }}
-              onArtifactDeleted={(id) => {
-                queryClient.setQueryData<OpenArtifactInfo[]>(
-                  ["odk", "open-artifacts"],
-                  (prev) => (prev ?? []).filter((a) => a.id !== id),
-                );
-                setActiveOpenArtifactId(null);
-                setOpenArtifactExpanded(false);
-              }}
-              onSendToAgent={(text) => {
-                void handleComposerSend(text);
-              }}
-            />
-          </React.Suspense>
-        </div>
-      ) : activeDraftStage ? (
-        <div
-          data-testid="chat-draft-artifact-split"
-          className={cn(
-            ARTIFACT_SPLIT_CLASS,
-            openArtifactExpanded
-              ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
-              : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
-          )}
-        >
-          <React.Suspense fallback={<PaneLoading />}>
-            <DraftArtifactStage
-              draft={activeDraftStage}
-              isZh={isZh}
-              expanded={openArtifactExpanded}
-              compact={previewCoversChat}
-              activeMachineId={machineId}
-              initialView={draftInitialView}
-              leadingSlot={artifactSwitcherSlot}
-              onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
-              onClose={() => {
-                setActiveDraftStageId(null);
-                setOpenArtifactExpanded(false);
-              }}
-              onOpenInArtifacts={onOpenDraft}
-              onDraftUpdated={onDraftUpdated}
-              onDraftDeleted={(id) => {
-                onDraftDeleted?.(id);
-                setActiveDraftStageId(null);
-                setOpenArtifactExpanded(false);
-              }}
-              onSendToAgent={(text) => {
-                void handleComposerSend(text);
-              }}
-            />
-          </React.Suspense>
-        </div>
-      ) : activeDatabaseStageId ? (
-        <div
-          data-testid="chat-database-artifact-split"
-          className={cn(
-            ARTIFACT_SPLIT_CLASS,
-            openArtifactExpanded
-              ? "@min-[640px]:w-[70%] @min-[640px]:min-w-[480px]"
-              : "@min-[640px]:w-[52%] @min-[640px]:min-w-[380px] @min-[640px]:max-w-[860px]",
-          )}
-        >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background-secondary px-3 py-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              {artifactSwitcherSlot ?? (
-                <Table2 size={14} strokeWidth={1.85} className="shrink-0 text-brand" />
-              )}
-              <span className="truncate text-[13px] font-semibold">
-                {activeDatabaseStage?.name || (isZh ? "数据表" : "Table")}
-              </span>
+          <UnifiedContentViewerBar
+            tabs={resolvedViewerTabs}
+            activeKey={activeViewerTab.key}
+            expanded={openArtifactExpanded}
+            isZh={isZh}
+            leadingSlot={artifactSwitcherSlot}
+            onSelectTab={handleSelectViewerTab}
+            onCloseTab={handleCloseViewerTab}
+            onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+            onCloseAll={handleCloseAllViewerTabs}
+          />
+
+          {activeViewerTab.kind === "file" ? (
+            <div
+              data-testid="chat-file-viewer-split"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+            >
+              <React.Suspense fallback={<PaneLoading />}>
+                <PrecisionRemoteFilePreview
+                  key={activeViewerTab.key}
+                  machineId={activeViewerTab.machineId || machineId}
+                  path={activeViewerTab.filePath || ""}
+                  cwd={activeViewerTab.cwd ?? activeThread?.cwd}
+                  galleryPaths={activeViewerTab.galleryPaths}
+                  onSelectGalleryPath={(nextPath) =>
+                    handleSelectGalleryPath(activeViewerTab, nextPath)
+                  }
+                  embeddedInTabs
+                  onReferenceInChat={handleReferenceFileInChat}
+                />
+              </React.Suspense>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <IconButton
-                variant="ghost"
-                size="icon-sm"
-                aria-label={
-                  openArtifactExpanded
-                    ? isZh
-                      ? "还原宽度"
-                      : "Restore width"
-                    : isZh
-                      ? "加宽预览"
-                      : "Expand"
-                }
-                onClick={() => setOpenArtifactExpanded((v) => !v)}
-              >
-                {openArtifactExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-              </IconButton>
-              <IconButton
-                variant="ghost"
-                size="icon-sm"
-                aria-label={isZh ? "关闭数据表" : "Close table"}
-                onClick={() => {
-                  setActiveDatabaseStageId(null);
-                  setOpenArtifactExpanded(false);
-                }}
-              >
-                <X size={14} />
-              </IconButton>
+          ) : activeViewerTab.kind === "open-artifact" && activeViewerTab.entityId ? (
+            <div
+              data-testid="chat-open-artifact-split"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              <React.Suspense fallback={<PaneLoading />}>
+                <OpenArtifactStage
+                  artifactId={activeViewerTab.entityId}
+                  isZh={isZh}
+                  expanded={openArtifactExpanded}
+                  onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+                  onClose={() => handleCloseViewerTab(activeViewerTab.key)}
+                  onArtifactUpdated={(updated) => {
+                    queryClient.setQueryData<OpenArtifactInfo[]>(
+                      ["odk", "open-artifacts"],
+                      (prev) =>
+                        (prev ?? []).map((a) =>
+                          a.id === updated.id ? updated : a,
+                        ),
+                    );
+                  }}
+                  onArtifactDeleted={(id) => {
+                    queryClient.setQueryData<OpenArtifactInfo[]>(
+                      ["odk", "open-artifacts"],
+                      (prev) => (prev ?? []).filter((a) => a.id !== id),
+                    );
+                    handleCloseViewerTab(makeOpenArtifactTabKey(id));
+                  }}
+                  onSendToAgent={(text) => {
+                    void handleComposerSend(text);
+                  }}
+                />
+              </React.Suspense>
             </div>
-          </div>
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-            <React.Suspense fallback={<PaneLoading />}>
-              <DatabaseView
-                key={activeDatabaseStageId}
-                dbId={activeDatabaseStageId}
-                compact={previewCoversChat}
-                onBack={() => {
-                  setActiveDatabaseStageId(null);
-                  setOpenArtifactExpanded(false);
-                }}
-                onChanged={() => {
-                  void queryClient.invalidateQueries({ queryKey: ["odk", "draft-databases"] });
-                }}
-              />
-            </React.Suspense>
-          </div>
+          ) : activeViewerTab.kind === "draft" && activeDraftStage ? (
+            <div
+              data-testid="chat-draft-artifact-split"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              <React.Suspense fallback={<PaneLoading />}>
+                <DraftArtifactStage
+                  draft={activeDraftStage}
+                  isZh={isZh}
+                  expanded={openArtifactExpanded}
+                  compact={previewCoversChat}
+                  activeMachineId={machineId}
+                  initialView={activeViewerTab.initialView ?? "preview"}
+                  onToggleExpanded={() => setOpenArtifactExpanded((v) => !v)}
+                  onClose={() => handleCloseViewerTab(activeViewerTab.key)}
+                  onOpenInArtifacts={onOpenDraft}
+                  onDraftUpdated={onDraftUpdated}
+                  onDraftDeleted={(id) => {
+                    onDraftDeleted?.(id);
+                    handleCloseViewerTab(makeDraftTabKey(id));
+                  }}
+                  onSendToAgent={(text) => {
+                    void handleComposerSend(text);
+                  }}
+                />
+              </React.Suspense>
+            </div>
+          ) : activeViewerTab.kind === "database" && activeViewerTab.entityId ? (
+            <div
+              data-testid="chat-database-artifact-split"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+            >
+              <React.Suspense fallback={<PaneLoading />}>
+                <DatabaseView
+                  key={activeViewerTab.entityId}
+                  dbId={activeViewerTab.entityId}
+                  compact={previewCoversChat}
+                  onBack={() => handleCloseViewerTab(activeViewerTab.key)}
+                  onChanged={() => {
+                    void queryClient.invalidateQueries({
+                      queryKey: ["odk", "draft-databases"],
+                    });
+                  }}
+                />
+              </React.Suspense>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center p-6 text-xs text-foreground-muted">
+              {isZh ? "内容不可用或已删除" : "Content unavailable or deleted"}
+            </div>
+          )}
         </div>
       ) : null}
 

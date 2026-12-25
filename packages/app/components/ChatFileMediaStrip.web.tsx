@@ -105,6 +105,7 @@ export function ChatFileMediaStrip({
   cwd,
   isZh,
   align = "start",
+  onOpenMedia,
 }: {
   items: readonly LocalMediaRef[];
   /** The conversation's machine, for paths whose link didn't name one. */
@@ -112,6 +113,11 @@ export function ChatFileMediaStrip({
   cwd?: string;
   isZh: boolean;
   align?: "start" | "end";
+  /** When provided, routes clicks into the unified right-side content viewer instead of a modal dialog. */
+  onOpenMedia?: (
+    item: LocalMediaRef,
+    gallery: readonly LocalMediaRef[],
+  ) => void;
 }) {
   ensureBlobRevoke();
   const [openIndex, setOpenIndex] = useState<number | null>(null);
@@ -161,10 +167,19 @@ export function ChatFileMediaStrip({
           machineId={r.machineId}
           cwd={cwd}
           isZh={isZh}
-          onOpen={() => setOpenIndex(index)}
+          onOpen={() => {
+            if (onOpenMedia) {
+              onOpenMedia(
+                r.item,
+                resolved.map((entry) => entry.item),
+              );
+              return;
+            }
+            setOpenIndex(index);
+          }}
         />
       ))}
-      {openIndex !== null ? (
+      {!onOpenMedia && openIndex !== null ? (
         <TaskAttachmentPreviewDialog
           open
           onOpenChange={(open) => {

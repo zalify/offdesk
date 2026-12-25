@@ -3390,6 +3390,8 @@ export function PrecisionLiveBridge({
       hideHeader = false,
       hideBotSessionTabs = false,
       leadingControl,
+      onUnifiedViewerOpenChange,
+      closeUnifiedViewerNonce,
     }: {
       activeThread: LocalAgentTaskRecord | null;
       activeStageTab: PrecisionStageTab;
@@ -3399,6 +3401,8 @@ export function PrecisionLiveBridge({
       hideHeader?: boolean;
       hideBotSessionTabs?: boolean;
       leadingControl?: React.ReactNode;
+      onUnifiedViewerOpenChange?: (open: boolean) => void;
+      closeUnifiedViewerNonce?: number;
     }) => {
       const displayRef = activeThread?.cloudBinding?.cloudRef ?? "";
       const dotVariant = activeThread
@@ -3650,6 +3654,8 @@ export function PrecisionLiveBridge({
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
                 hideStepsRail={Boolean(hideBotSessionTabs)}
+                onUnifiedViewerOpenChange={onUnifiedViewerOpenChange}
+                closeUnifiedViewerNonce={closeUnifiedViewerNonce}
                 activeThread={activeThread}
                 displayRef={
                   activeAgent?.name ||
