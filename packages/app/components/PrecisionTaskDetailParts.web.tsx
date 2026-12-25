@@ -31,6 +31,10 @@ import {
   Button,
   type ButtonProps,
   ComposerDock,
+  DetailBar,
+  DetailBarAction,
+  DetailBarButton,
+  DetailBarMenu,
   DateRangePicker,
   IconButton,
   Input,
@@ -59,7 +63,6 @@ import {
 } from "@/components/odk-ui";
 import { AgentPortrait } from "./AgentPortrait.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
-import type { InboxDensity } from "./PrecisionInboxParts.web";
 import { TaskStatusIcon } from "./PrecisionTaskListParts.web";
 
 /** One property of the task: it shows the value, and pressing it changes it. */
@@ -97,126 +100,53 @@ export function TaskPortrait({
   );
 }
 
-/** The bar over the task: approving it, its chat, the room it takes, and everything else in ⋯. */
+/** The bar over the task: approving it, its chat, and everything else in ⋯. */
 export function TaskDetailHeader({
   taskRef,
-  density,
-  onBack,
   onApprove,
   onOpenChat,
-  expanded,
-  onToggleExpanded,
   menu,
 }: {
   taskRef: string;
-  density: InboxDensity;
-  /** Where the task has the whole screen. */
-  onBack?: () => void;
   /** While it waits for the user's review. */
   onApprove?: () => Promise<unknown>;
   onOpenChat?: () => void;
-  expanded: boolean;
-  /** Absent where there is room for the list and the task. */
-  onToggleExpanded?: () => void;
   menu?: React.ReactNode;
 }) {
   const { locale, t } = useI18n();
-  const isZh = locale === "zh-CN";
-  const touch = density === "touch";
   const [approving, setApproving] = React.useState(false);
-  const iconSize = touch ? "icon-lg" : "icon-sm";
-  const expandLabel = expanded
-    ? isZh
-      ? "显示任务列表"
-      : "Show the task list"
-    : isZh
-      ? "展开任务"
-      : "Expand task";
   return (
-    <div
-      data-tauri-drag-region
-      className={cn(
-        "box-border flex h-[52px] shrink-0 items-center gap-1 border-b border-border bg-surface",
-        touch ? "px-2" : "px-3",
-      )}
-    >
-      {onBack ? (
-        <IconButton
-          variant="ghost"
-          size={iconSize}
-          onClick={onBack}
-          aria-label={isZh ? "返回任务列表" : "Back to tasks"}
-        >
-          <ArrowLeft size={20} strokeWidth={1.8} />
-        </IconButton>
-      ) : null}
-      <span className="min-w-0 flex-1" data-tauri-drag-region />
-      {onApprove ? (
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
-          className="mr-1"
-          disabled={approving}
-          data-testid="task-detail-approve"
-          onClick={() => {
-            setApproving(true);
-            void onApprove().finally(() => setApproving(false));
-          }}
-        >
-          {approving ? <Loader2 className="animate-spin" /> : <Check strokeWidth={2.2} />}
-          <span>{isZh ? "通过" : "Approve"}</span>
-        </Button>
-      ) : null}
-      {onOpenChat ? (
-        <IconButton
-          variant="ghost"
-          size={iconSize}
-          onClick={onOpenChat}
-          data-testid={`chat-action-${taskRef}`}
-          aria-label={t("tasks.openChat")}
-          title={t("tasks.openChat")}
-        >
-          <MessageSquare size={touch ? 19 : 16} strokeWidth={1.8} />
-        </IconButton>
-      ) : null}
-      {onToggleExpanded ? (
-        <IconButton
-          variant="ghost"
-          size={iconSize}
-          onClick={onToggleExpanded}
-          data-testid="task-detail-expand"
-          aria-label={expandLabel}
-          title={expandLabel}
-        >
-          {expanded ? (
-            <Minimize2 size={18} strokeWidth={1.8} />
-          ) : (
-            <Maximize2 size={18} strokeWidth={1.8} />
-          )}
-        </IconButton>
-      ) : null}
-      {menu ? (
-        <Menu>
-          <MenuTrigger
-            render={
-              <IconButton
-                variant="ghost"
-                size={iconSize}
-                aria-label={isZh ? "更多操作" : "More actions"}
-                title={isZh ? "更多操作" : "More actions"}
-                data-testid="task-detail-more"
-              />
-            }
-          >
-            <MoreHorizontal size={touch ? 20 : 17} strokeWidth={1.8} />
-          </MenuTrigger>
-          <MenuPopup align="end" className="min-w-[200px]">
-            {menu}
-          </MenuPopup>
-        </Menu>
-      ) : null}
-    </div>
+    <DetailBar
+      actions={
+        <>
+          {onApprove ? (
+            <DetailBarButton
+              primary
+              busy={approving}
+              disabled={approving}
+              data-testid="task-detail-approve"
+              onClick={() => {
+                setApproving(true);
+                void onApprove().finally(() => setApproving(false));
+              }}
+            >
+              {approving ? null : <Check strokeWidth={2.2} />}
+              <span>{locale === "zh-CN" ? "通过" : "Approve"}</span>
+            </DetailBarButton>
+          ) : null}
+          {onOpenChat ? (
+            <DetailBarAction
+              label={t("tasks.openChat")}
+              data-testid={`chat-action-${taskRef}`}
+              onClick={onOpenChat}
+            >
+              <MessageSquare />
+            </DetailBarAction>
+          ) : null}
+        </>
+      }
+      menu={menu ? <DetailBarMenu testId="task-detail-more">{menu}</DetailBarMenu> : undefined}
+    />
   );
 }
 

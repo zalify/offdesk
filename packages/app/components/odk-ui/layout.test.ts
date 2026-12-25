@@ -13,6 +13,7 @@ import {
   ListLink,
   ListLinks,
   ListRow,
+  ListRowMenu,
   ListSectionHeading,
   ListTitleMenu,
   PageFrameProvider,
@@ -177,5 +178,35 @@ describe("ListTitleMenu", () => {
     expect(menu()).toContain("<h2");
     expect(menu()).not.toContain("aria-haspopup");
     expect(menu(createElement("i"))).toContain("aria-haspopup");
+  });
+});
+
+describe("ListRowMenu", () => {
+  const row = (choices?: ReactNode) =>
+    render(
+      createElement(ListRow, {
+        title: "补上快捷键说明",
+        meta: "ACM-3",
+        metaEnd: { label: "昨天", tone: "danger" },
+        ended: true,
+        control: createElement(ListRowMenu, {
+          label: "状态：已完成",
+          icon: createElement("svg"),
+          children: choices,
+        }),
+        onOpen: noop,
+      }),
+      PHONE,
+    );
+
+  it("is a button of its own beside the row's, or only a picture", () => {
+    expect(row(createElement("i")).match(/<button/g)).toHaveLength(2);
+    expect(row().match(/<button/g)).toHaveLength(1);
+    expect(row()).toContain('role="img"');
+  });
+
+  it("strikes through what has ended and marks what is late", () => {
+    expect(row()).toContain("line-through");
+    expect(row()).toMatch(/text-danger[^>]*>昨天/);
   });
 });

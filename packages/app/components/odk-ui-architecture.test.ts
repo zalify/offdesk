@@ -313,8 +313,6 @@ describe("ODK UI architecture boundary (Coss UI -> odk-ui -> screens)", () => {
       "components/PrecisionDesktopShell.web.tsx",
       "components/PrecisionLiveChatHeader.web.tsx",
       "components/PrecisionMobileShell.web.tsx",
-      "components/PrecisionTaskDetailParts.web.tsx",
-      "components/PrecisionTaskListParts.web.tsx",
     ];
     const byHand = ALL_GUARDED_FILES.filter((file) =>
       (fs.readFileSync(file.fullPath, "utf8") as string).includes("h-[52px]"),

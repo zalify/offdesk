@@ -28,6 +28,7 @@ import {
   KeyRound,
   Laptop,
   Loader2,
+  Plus,
   Paperclip,
   Pencil,
   RefreshCw,
@@ -66,13 +67,9 @@ import { useI18n } from "@/lib/i18n";
 import { taskRowMeta, type TaskRowPerson } from "@/lib/taskRowMeta";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
-  TaskDetailPlaceholder,
-  TaskGroupHeading,
-  TaskListHeader,
-  TaskListRow,
+  TaskListMenuItems,
   TaskStatusIcon,
   type TaskListChoice,
-  type TasksPageLayout,
 } from "./PrecisionTaskListParts.web";
 import { CloudMarkdownWithCanvases } from "./CloudCanvasEmbed.web";
 import {
@@ -139,7 +136,15 @@ import {
   StatusDot,
   Textarea,
   UnstyledAction,
-  PhonePage,
+  ListBody,
+  ListDetailPage,
+  ListEmpty,
+  ListHeader,
+  ListHeaderAction,
+  ListRow,
+  ListRowMenu,
+  ListSectionHeading,
+  ListTitleMenu,
 } from "@/components/odk-ui";
 
 // ── Pure Types & Filtering / Grouping Helpers (tested in CloudMultiListView.test.ts) ──
@@ -807,8 +812,7 @@ export interface CloudMultiListViewProps {
   initialStatusTab?: TaskStatusTab;
   /** Optional search query controlled from parent. */
   searchQuery?: string;
-  /** List and task side by side unless the shell says otherwise. */
-  layout?: TasksPageLayout;
+  onNewTask?: () => void;
   /** Optional externally requested task ID to focus in the detail pane/sheet. */
   focusedTaskId?: string | null;
   focusedTaskSeq?: number;
@@ -854,8 +858,6 @@ export interface CloudMultiListViewProps {
   className?: string;
 }
 
-const DEFAULT_LAYOUT: TasksPageLayout = { split: true, density: "dense" };
-
 /** A task comment as shown: a local one (Hub) or a Cloud one, which can carry attachments. */
 type TaskCommentRow = ItemCommentInfo & { attachments?: CloudAttachmentItem[] };
 
@@ -869,7 +871,7 @@ export function CloudMultiListView({
   selectedListKey: controlledListKey,
   onSelectListKey,
   searchQuery,
-  layout = DEFAULT_LAYOUT,
+  onNewTask,
   focusedTaskId,
   focusedTaskSeq,
   onRetryTaskAiEnrich,
@@ -884,7 +886,6 @@ export function CloudMultiListView({
   onSelectTask,
   className,
 }: CloudMultiListViewProps) {
-  const { split, density, headerLeading, listFooter, listClassName, onNewTask } = layout;
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
@@ -897,7 +898,6 @@ export function CloudMultiListView({
   const [localQuery, setLocalQuery] = useState("");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   // The task has the list's room too (a foldable)
-  const [detailExpanded, setDetailExpanded] = useState(false);
   const [groupBy, setGroupBy] = useState<TaskGroupByMode>("due_date");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: true,
@@ -1837,16 +1837,10 @@ export function CloudMultiListView({
       >
         <TaskDetailHeader
           taskRef={task.ref}
-          density={density}
-          onBack={split ? undefined : () => setSelectedTaskId(null)}
           onApprove={
             canEdit && task.status === "in-review" ? () => saveTaskStatus(task, "done") : undefined
           }
           onOpenChat={onOpenChat ? () => onOpenChat(task) : undefined}
-          expanded={detailExpanded}
-          onToggleExpanded={
-            split && density === "touch" ? () => setDetailExpanded((prev) => !prev) : undefined
-          }
           menu={
             canEdit || onDeleteLocalTask || onCloud ? (
               <TaskMoreMenuItems
@@ -2605,113 +2599,12 @@ export function CloudMultiListView({
     );
   };
 
-  return (
-    <section
-      data-testid="cloud-multi-list-view"
-      aria-label={t("nav.tasks")}
-      className={cn(
-        "relative flex h-full min-h-0 overflow-hidden bg-background-secondary text-foreground",
-        className,
-      )}
-    >
-      <div
-        className={cn(
-          "min-h-0 min-w-0 flex-col",
-          split && detailExpanded && selectedTask ? "hidden" : "flex",
-          split
-            ? cn("shrink-0 border-r border-border-outline/80 bg-sidebar/95", listClassName ?? "w-[296px]")
-            : "flex-1 bg-surface",
-        )}
-      >
-        <TaskListHeader
-          leading={headerLeading}
-          density={density}
-          lists={listChoices}
-          selectedKey={selectedListKey}
-          onSelectList={setSelectedListKey}
-          groupBy={groupBy}
-          onGroupBy={setGroupBy}
-          onRefresh={cloudWorkspace?.status === "connected" ? refreshTasks : undefined}
-          refreshing={perListTasksQuery.isFetching}
-          query={searchQuery === undefined ? localQuery : undefined}
-          onQueryChange={setLocalQuery}
-          onNewTask={onNewTask}
-        />
-        <div
-          role="list"
-          className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain pb-2"
-        >
-          {visibleTasks.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center font-sans text-[12.5px] text-foreground-muted">
-              {perListTasksQuery.isLoading || perListTasksQuery.isFetching ? (
-                <div className="flex items-center gap-2">
-                  <Loader2 size={14} className="animate-spin" />
-                  <span>{isZh ? "正在加载任务…" : "Loading tasks…"}</span>
-                </div>
-              ) : perListTasksQuery.isError ? (
-                <>
-                  <span className="max-w-xs text-danger">
-                    {isZh
-                      ? `加载任务失败：${perListTasksQuery.error?.message || "请求超时或网络异常"}`
-                      : `Failed to load tasks: ${perListTasksQuery.error?.message || "Request timed out"}`}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (selectedListKey === "ALL") {
-                        void cloudWorkspace?.refresh();
-                      } else {
-                        void perListTasksQuery.refetch();
-                      }
-                    }}
-                    className="gap-1.5"
-                  >
-                    <RefreshCw size={12} strokeWidth={1.9} />
-                    <span>{isZh ? "重试" : "Retry"}</span>
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {isZh
-                      ? "当前筛选条件下暂无任务"
-                      : "No tasks match the current filter."}
-                  </span>
-                  {cloudWorkspace?.status === "connected" &&
-                  !effectiveQuery.trim() ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        if (selectedListKey === "ALL") {
-                          void cloudWorkspace.refresh();
-                        } else {
-                          void perListTasksQuery.refetch();
-                        }
-                      }}
-                      className="gap-1.5"
-                    >
-                      <RefreshCw size={11} strokeWidth={1.9} />
-                      <span>{isZh ? "重新加载" : "Reload"}</span>
-                    </Button>
-                  ) : null}
-                </>
-              )}
-            </div>
-          ) : (
-            (groupBy === "due_date"
+  const searching = Boolean(effectiveQuery.trim());
+  const groups = (
+    groupBy === "due_date"
               ? ALL_DUE_DATE_BUCKETS.map((bucket) => ({
                   key: bucket,
                   label: dueDateBucketLabel(bucket, isZh),
-                  tone:
-                    bucket === "overdue"
-                      ? ("danger" as const)
-                      : bucket === "today"
-                        ? ("brand" as const)
-                        : ("default" as const),
                   items: visibleTasks.filter(
                     (item) =>
                       classifyTaskDueDateBucket(
@@ -2723,135 +2616,159 @@ export function CloudMultiListView({
               : TASK_STATUSES.map((statusKey) => ({
                   key: statusKey,
                   label: taskStatusLabel(statusKey, isZh),
-                  tone: "default" as const,
                   items: visibleTasks.filter((item) => item.status === statusKey),
                 }))
-            ).map((group) => {
-              const groupItems = group.items;
-              if (groupItems.length === 0) return null;
-              const foldable = group.key === "done" || group.key === "canceled";
-              const collapsed =
-                foldable && Boolean(collapsedGroups[group.key]) && !effectiveQuery.trim();
+  ).filter((group) => group.items.length > 0);
 
-              return (
-                <div key={`${groupBy}:${group.key}`} className="flex shrink-0 flex-col">
-                  <TaskGroupHeading
-                    groupKey={group.key}
-                    label={group.label}
-                    count={groupItems.length}
-                    danger={group.key === "overdue"}
-                    foldable={foldable}
-                    collapsed={collapsed}
-                    density={density}
-                    onToggle={toggleGroupCollapsed}
+  const emptyList = perListTasksQuery.isLoading || perListTasksQuery.isFetching ? (
+    <ListEmpty loading />
+  ) : perListTasksQuery.isError ? (
+    <ListEmpty
+      tone="danger"
+      action={
+        <Button type="button" variant="outline" size="sm" onClick={refreshTasks}>
+          <RefreshCw />
+          <span>{isZh ? "重试" : "Retry"}</span>
+        </Button>
+      }
+    >
+      {isZh
+        ? `任务没有加载出来：${perListTasksQuery.error?.message || "网络没有响应"}`
+        : `The tasks did not load: ${perListTasksQuery.error?.message || "no answer from the network"}`}
+    </ListEmpty>
+  ) : searching ? (
+    <ListEmpty testId="tasks-no-match">{isZh ? "没有找到任务" : "No tasks found"}</ListEmpty>
+  ) : (
+    <ListEmpty testId="tasks-empty">{isZh ? "这里还没有任务" : "No tasks here yet"}</ListEmpty>
+  );
+
+  const renderRow = (task: CloudTaskItem) => {
+    const localTodo = hubTodoById.get(task.id) ?? null;
+    const rowDue = localTodo?.due_date ?? task.dueDate ?? null;
+    const ended = isTaskEnded(task.status);
+    const due = formatTaskDueDateLabel(rowDue, {
+      isZh,
+      dueHasTime: localTodo?.due_has_time ?? task.dueHasTime,
+      isDone: ended,
+    });
+    const meta = taskRowMeta(task.status, personOnTask(task), isZh);
+    const statusLabel = taskStatusLabel(task.status, isZh);
+    return (
+      <ListRow
+        key={task.id}
+        testId={`task-row-${task.ref}`}
+        control={
+          <ListRowMenu
+            label={isZh ? `状态：${statusLabel}` : `Status: ${statusLabel}`}
+            icon={<TaskStatusIcon status={task.status} />}
+          >
+            {onUpdateLocalTask ? renderTaskStatusItems(task) : null}
+          </ListRowMenu>
+        }
+        title={task.title}
+        badge={
+          enrichingTaskMap[task.id] ? (
+            <Badge variant="brand" size="sm" className="shrink-0 gap-1">
+              <Sparkles size={10} className="animate-pulse" />
+              <span>{isZh ? "AI 完善中" : "AI drafting"}</span>
+            </Badge>
+          ) : null
+        }
+        meta={meta ? `${task.ref} · ${meta}` : task.ref}
+        metaEnd={
+          due
+            ? {
+                label: due.label,
+                hint: rowDue ?? undefined,
+                tone: due.tone === "overdue" ? "danger" : "default",
+              }
+            : undefined
+        }
+        ended={ended}
+        active={selectedTask?.id === task.id}
+        onOpen={() => {
+          setSelectedTaskId(task.id);
+          onSelectTask?.(task);
+        }}
+      />
+    );
+  };
+
+  const selectedList = listChoices.find((list) => list.key === selectedListKey);
+  const searchLabel = isZh ? "搜索任务" : "Search tasks";
+  return (
+    <>
+      <ListDetailPage
+        label={t("nav.tasks")}
+        testId="cloud-multi-list-view"
+        placeholder={isZh ? "选一个任务，在这里看详情" : "Pick a task to see it here"}
+        onCloseDetail={() => setSelectedTaskId(null)}
+        detail={selectedTask ? renderTaskDetail(selectedTask) : null}
+        list={
+          <>
+            <ListHeader
+              testId="tasks"
+              title={
+                <ListTitleMenu
+                  testId="tasks-list-menu"
+                  label={isZh ? "切换列表和分组" : "Switch list and grouping"}
+                  title={
+                    selectedListKey === "ALL" || !selectedList ? t("nav.tasks") : selectedList.name
+                  }
+                >
+                  <TaskListMenuItems
+                    lists={listChoices}
+                    selectedKey={selectedListKey}
+                    onSelectList={setSelectedListKey}
+                    groupBy={groupBy}
+                    onGroupBy={setGroupBy}
+                    onRefresh={cloudWorkspace?.status === "connected" ? refreshTasks : undefined}
+                    refreshing={perListTasksQuery.isFetching}
                   />
-
-                  {!collapsed
-                    ? groupItems.map((task) => {
-                        const active = selectedTask?.id === task.id;
-                        const localTodo = hubTodoById.get(task.id) ?? null;
-                        const rowDue = localTodo?.due_date ?? task.dueDate ?? null;
-                        const ended = isTaskEnded(task.status);
-                        const statusLabel = taskStatusLabel(task.status, isZh);
-                        const statusClassName = cn(
-                          "inline-flex shrink-0 items-center justify-center rounded-lg",
-                          density === "touch" ? "size-9" : "size-7",
-                        );
-                        const statusIcon = (
-                          <TaskStatusIcon
-                            status={task.status}
-                            size={density === "touch" ? 18 : 15}
-                          />
-                        );
-                        return (
-                          <TaskListRow
-                            key={task.id}
-                            taskRef={task.ref}
-                            title={task.title}
-                            meta={taskRowMeta(task.status, personOnTask(task), isZh)}
-                            due={formatTaskDueDateLabel(rowDue, {
-                              isZh,
-                              dueHasTime: localTodo?.due_has_time ?? task.dueHasTime,
-                              isDone: ended,
-                            })}
-                            dueTitle={rowDue ?? undefined}
-                            ended={ended}
-                            active={split && active}
-                            density={density}
-                            badge={
-                              enrichingTaskMap[task.id] ? (
-                                <Badge variant="brand" size="sm" className="shrink-0 gap-1">
-                                  <Sparkles size={10} className="animate-pulse" />
-                                  <span>{isZh ? "AI 完善中" : "AI drafting"}</span>
-                                </Badge>
-                              ) : null
-                            }
-                            statusControl={
-                              onUpdateLocalTask ? (
-                                <Menu>
-                                  <MenuTrigger
-                                    aria-label={
-                                      isZh ? `状态：${statusLabel}` : `Status: ${statusLabel}`
-                                    }
-                                    title={statusLabel}
-                                    className={cn(
-                                      statusClassName,
-                                      "cursor-pointer transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                    )}
-                                  >
-                                    {statusIcon}
-                                  </MenuTrigger>
-                                  <MenuPopup align="start">{renderTaskStatusItems(task)}</MenuPopup>
-                                </Menu>
-                              ) : (
-                                <span
-                                  role="img"
-                                  aria-label={statusLabel}
-                                  title={statusLabel}
-                                  className={statusClassName}
-                                >
-                                  {statusIcon}
-                                </span>
-                              )
-                            }
-                            onOpen={() => {
-                              setSelectedTaskId(task.id);
-                              onSelectTask?.(task);
-                            }}
-                          />
-                        );
-                      })
-                    : null}
-                </div>
-              );
-            })
-          )}
-        </div>
-        {listFooter}
-      </div>
-
-      {split ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-          {selectedTask ? (
-            <aside
-              data-testid="task-detail-panel"
-              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                </ListTitleMenu>
+              }
+              busy={perListTasksQuery.isFetching}
+              search={
+                searchQuery === undefined
+                  ? { label: searchLabel, query: localQuery, onQueryChange: setLocalQuery }
+                  : undefined
+              }
             >
-              {renderTaskDetail(selectedTask)}
-            </aside>
-          ) : (
-            <TaskDetailPlaceholder />
-          )}
-        </div>
-      ) : (
-        <PhonePage
-          open={Boolean(selectedTask)}
-          onClose={() => setSelectedTaskId(null)}
-          title={selectedTask?.title ?? t("nav.tasks")}
-        >
-          {selectedTask ? renderTaskDetail(selectedTask) : null}
-        </PhonePage>
-      )}
+              {onNewTask ? (
+                <ListHeaderAction
+                  label={isZh ? "新建任务" : "New task"}
+                  shortcut="⌘T"
+                  data-testid="tasks-new"
+                  onClick={onNewTask}
+                >
+                  <Plus />
+                </ListHeaderAction>
+              ) : null}
+            </ListHeader>
+            <ListBody testId="tasks-list">
+              {groups.length === 0 ? emptyList : null}
+              {groups.map((group) => {
+                // Only the ended ones fold: there is nothing left to do in them
+                const foldable = group.key === "done" || group.key === "canceled";
+                const collapsed = foldable && Boolean(collapsedGroups[group.key]) && !searching;
+                return (
+                  <React.Fragment key={`${groupBy}:${group.key}`}>
+                    <ListSectionHeading
+                      testId={`task-group-${foldable ? "toggle-" : ""}${group.key}`}
+                      label={group.label}
+                      count={group.items.length}
+                      tone={group.key === "overdue" ? "danger" : "default"}
+                      collapsed={collapsed}
+                      onToggle={foldable ? () => toggleGroupCollapsed(group.key) : undefined}
+                    />
+                    {collapsed ? null : group.items.map(renderRow)}
+                  </React.Fragment>
+                );
+              })}
+            </ListBody>
+          </>
+        }
+      />
 
       {/* In-app Task Attachment Preview Dialog (images, videos, PDFs, audio, text & download) */}
       <TaskAttachmentPreviewDialog
@@ -2869,7 +2786,7 @@ export function CloudMultiListView({
         resolveThumbUrl={resolveTaskAttachmentThumbBlobUrl}
         isZh={isZh}
       />
-    </section>
+    </>
   );
 }
 

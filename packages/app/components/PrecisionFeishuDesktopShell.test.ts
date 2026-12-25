@@ -251,16 +251,11 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
           defaultDesktopShellMode: "feishu",
           activeNav: "tasks",
           threads: [],
-          renderMultiList: ({ layout }) =>
-            createElement(
-              "div",
-              { "data-slot": "tasks-main", "data-split": String(layout?.split) },
-              "tasks",
-            ),
+          renderMultiList: () => createElement("div", { "data-slot": "tasks-main" }, "tasks"),
         }),
       }),
     );
-    expect(tasksHtml).toContain('data-slot="tasks-main" data-split="true"');
+    expect(tasksHtml).toContain('data-slot="tasks-main"');
     expect(tasksHtml).not.toContain(
       'data-testid="precision-feishu-stream-column"',
     );

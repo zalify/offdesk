@@ -36,7 +36,6 @@ import { WorkspaceSquareLogo } from "./PrecisionWorkspaceLogo.web";
 import type { TaskDocData } from "./TaskDocStage.web";
 import { countTasksByList } from "@/lib/taskListCounts";
 import { MOCK_CLOUD_TASK_LISTS, MOCK_CLOUD_TASKS } from "@/lib/cloudMockData";
-import type { TasksPageLayout } from "./PrecisionTaskListParts.web";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { AssignTaskToBotOptions } from "@/lib/taskHandoffPrompt";
@@ -1108,11 +1107,11 @@ export function PrecisionWorkbench({
         )),
     renderMultiList: wrapLazySlot(({
       onOpenThread,
-      layout,
+      onNewTask,
     }: {
       activeThread: LocalAgentTaskRecord | null;
       onOpenThread: (threadId: string) => void;
-      layout?: TasksPageLayout;
+      onNewTask?: () => void;
     }) => (
       <div className="flex h-full min-h-0 flex-col">
         {cloudMigrationAuth ? (
@@ -1133,7 +1132,7 @@ export function PrecisionWorkbench({
             agents={agents}
             selectedListKey={selectedTaskListKey}
             onSelectListKey={handleSelectTaskListKey}
-            layout={layout}
+            onNewTask={onNewTask}
             focusedTaskId={focusedTask?.taskId ?? null}
             focusedTaskSeq={focusedTask?.seq ?? 0}
             onRetryTaskAiEnrich={onRetryTaskAiEnrich}

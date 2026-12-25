@@ -46,7 +46,6 @@ import {
   readStoredDrawerWidth,
   writeStoredDrawerWidth,
 } from "@/lib/drawerResize";
-import type { TasksPageLayout } from "./PrecisionTaskListParts.web";
 import { cn } from "@/lib/cn";
 import {
   closeStackPane,
@@ -708,7 +707,7 @@ export interface PrecisionDesktopShellProps {
   renderMultiList?: (ctx: {
     activeThread: LocalAgentTaskRecord | null;
     onOpenThread: (threadId: string) => void;
-    layout?: TasksPageLayout;
+    onNewTask?: () => void;
   }) => ReactNode;
   renderTasksSidebar?: () => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
@@ -3079,7 +3078,7 @@ export function PrecisionDesktopShell({
                 renderMultiList({
                   activeThread,
                   onOpenThread: handleOpenThreadById,
-                  layout: { split: true, density: "dense", onNewTask },
+                  onNewTask,
                 })
               ) : (
                 <div className={SLOT_EMPTY_CLASS}>{t("nav.tasks")}</div>
