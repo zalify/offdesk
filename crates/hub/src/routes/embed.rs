@@ -2956,14 +2956,28 @@ async fn sandbox_get_consult(
 
 // ── Embed Sandbox Memory v2 (`scope_key = customer:<id>`) ──
 
-fn default_true() -> bool {
-    true
+fn deserialize_bool_flag<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(true),
+        "0" | "false" | "no" | "" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "invalid boolean value '{other}'"
+        ))),
+    }
 }
 
 #[derive(Deserialize)]
 struct EmbedListMemoriesQuery {
     topic: Option<String>,
-    #[serde(default = "default_true", alias = "includeGlobal")]
+    #[serde(
+        default,
+        alias = "includeGlobal",
+        deserialize_with = "deserialize_bool_flag"
+    )]
     include_global: bool,
     scope: Option<String>,
     #[serde(alias = "scopeKey")]
@@ -6601,6 +6615,210 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(preview, user_msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn embed_list_memories_defaults_to_customer_scope_and_excludes_global() {
+        let (state, bot_id) = make_state_with_bot();
+        let mut cmd_rx = register_online_machine(&state).await;
+        let api_token = create_owner_api_token(&state);
+
+        // Seed a parent Bot global internal memory (`scope_key IS NULL`) and an unrelated customer memory.
+        let (global_mem_id, other_cust_mem_id) = {
+            let conn = state.db.get().unwrap();
+            let global_mem = bot_dossier::add_memory(
+                &conn,
+                "owner-1",
+                &Actor::Owner,
+                &bot_id,
+                "internal-sop",
+                "INTERNAL: Minimum gross margin floor is 28%.",
+            )
+            .unwrap();
+            let other_scope = bot_dossier::ensure_customer_scope(
+                &conn,
+                &bot_id,
+                "cust-other",
+                "Other Brand",
+            )
+            .unwrap();
+            let other_mem = bot_dossier::add_embed_customer_memory(
+                &conn,
+                "owner-1",
+                &bot_id,
+                &other_scope,
+                "pricing",
+                "Other customer private quote",
+                None,
+                None,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+            (global_mem.id, other_mem.id)
+        };
+
+        let mary = mint_and_redeem(
+            &state,
+            &api_token,
+            "prod-jiashun",
+            "mary",
+            "Mary",
+            "bot-6867",
+        )
+        .await;
+        let mary_jwt = mary["token"].as_str().unwrap().to_string();
+
+        // Resolve Customer A (`cust-a`) and start a turn to get a valid Sandbox JWT as well.
+        let (s, resolved_a) = call_json(
+            &state,
+            Method::POST,
+            "/api/embed/sessions/resolve",
+            Some(&mary_jwt),
+            Some(json!({ "customerId": "cust-a", "customerName": "Acme Apparel" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{resolved_a}");
+        let sid_a = resolved_a["sessionId"].as_str().unwrap().to_string();
+        while cmd_rx.try_recv().is_ok() {}
+
+        let (s, _) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{sid_a}/turns"),
+            Some(&mary_jwt),
+            Some(json!({ "text": "Check customer memory" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let sandbox_jwt = match cmd_rx.recv().await.unwrap() {
+            HubToMachine::AgentSessionStart { env_vars, .. } => {
+                env_vars.get("OFFDESK_SANDBOX_TOKEN").unwrap().clone()
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        };
+        let _ = cmd_rx.recv().await;
+
+        // Before adding any customer-scoped memories, default list MUST return empty (NEVER leak global!).
+        let (s, empty_default) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid_a}/memories"),
+            Some(&mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{empty_default}");
+        assert_eq!(empty_default["scopeKey"], "customer:cust-a");
+        assert!(
+            empty_default["memories"].as_array().unwrap().is_empty(),
+            "default list must not leak global memories: {empty_default}"
+        );
+
+        // Add one customer-scoped memory for `cust-a`.
+        let (s, added) = call_json(
+            &state,
+            Method::POST,
+            &format!("/api/embed/sessions/{sid_a}/memories"),
+            Some(&mary_jwt),
+            Some(json!({
+                "topic": "包装偏好",
+                "text": "客户要求独立磨砂袋包装"
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{added}");
+        let cust_a_mem_id = added["memory"]["id"].as_str().unwrap().to_string();
+
+        // 1. Default request (no query params) returns ONLY `customer:cust-a` memory and excludes global & other customers.
+        let (s, default_list) = call_json(
+            &state,
+            Method::GET,
+            &format!("/api/embed/sessions/{sid_a}/memories"),
+            Some(&mary_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{default_list}");
+        let default_ids: Vec<&str> = default_list["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(default_ids, vec![cust_a_mem_id.as_str()]);
+        assert!(!default_ids.contains(&global_mem_id.as_str()));
+        assert!(!default_ids.contains(&other_cust_mem_id.as_str()));
+
+        // Sandbox default list also excludes global memories.
+        let (s, sandbox_default) = call_json(
+            &state,
+            Method::GET,
+            "/api/embed/sandbox/memory",
+            Some(&sandbox_jwt),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{sandbox_default}");
+        let sandbox_ids: Vec<&str> = sandbox_default["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(sandbox_ids, vec![cust_a_mem_id.as_str()]);
+
+        // 2. Explicit `scope=customer` returns ONLY `customer:cust-a` memory (even if `include_global=true` is also passed).
+        for qs in ["scope=customer", "scope=customer&include_global=true"] {
+            let (s, scoped_list) = call_json(
+                &state,
+                Method::GET,
+                &format!("/api/embed/sessions/{sid_a}/memories?{qs}"),
+                Some(&mary_jwt),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{qs}: {scoped_list}");
+            let ids: Vec<&str> = scoped_list["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, vec![cust_a_mem_id.as_str()], "query: {qs}");
+        }
+
+        // 3. Explicit `include_global=true`, `include_global=1`, or `scope=all` opts in to global + current customer (never other customer).
+        for qs in ["include_global=true", "include_global=1", "scope=all"] {
+            let (s, all_list) = call_json(
+                &state,
+                Method::GET,
+                &format!("/api/embed/sessions/{sid_a}/memories?{qs}"),
+                Some(&mary_jwt),
+                None,
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{qs}: {all_list}");
+            let ids: Vec<&str> = all_list["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap())
+                .collect();
+            assert!(
+                ids.contains(&cust_a_mem_id.as_str()),
+                "query {qs} must contain customer memory: {ids:?}"
+            );
+            assert!(
+                ids.contains(&global_mem_id.as_str()),
+                "query {qs} must contain global memory: {ids:?}"
+            );
+            assert!(
+                !ids.contains(&other_cust_mem_id.as_str()),
+                "query {qs} must NEVER leak other customer memory: {ids:?}"
+            );
         }
     }
 }

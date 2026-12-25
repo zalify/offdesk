@@ -1219,6 +1219,85 @@ export function EmbedFilesDrawerContent({
   );
 }
 
+export function isGlobalEmbedMemory(
+  mem: Pick<MemoryRow, "scope_key">,
+): boolean {
+  const scopeKey =
+    typeof mem.scope_key === "string" ? mem.scope_key.trim() : "";
+  return scopeKey.length === 0 || scopeKey.toLowerCase() === "global";
+}
+
+export function EmbedMemoryList({
+  memories,
+  loading,
+  searchQuery,
+  onForget,
+}: {
+  memories: readonly MemoryRow[];
+  loading: boolean;
+  searchQuery: string;
+  onForget: (memoryId: string) => void;
+}): React.ReactElement {
+  return (
+    <div
+      data-testid="embed-memory-list"
+      className="flex max-h-64 flex-col gap-2 overflow-y-auto"
+    >
+      {loading ? (
+        <div className="flex items-center gap-2 py-4 text-xs text-foreground-muted">
+          <Spinner className="size-3.5" />
+          <span>正在检索客户记忆…</span>
+        </div>
+      ) : memories.length === 0 ? (
+        <div className="py-5 text-center text-xs text-foreground-muted">
+          {searchQuery.trim()
+            ? `未找到与「${searchQuery.trim()}」相关的客户记忆。`
+            : "当前客户暂无长期记忆，可在上方快速记录关键报价或偏好。"}
+        </div>
+      ) : (
+        memories.map((mem) => {
+          const isGlobal = isGlobalEmbedMemory(mem);
+          return (
+            <div
+              key={mem.id}
+              data-testid={`embed-memory-item-${mem.id}`}
+              className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-surface p-2.5 text-xs"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-foreground">
+                    {mem.topic}
+                  </span>
+                  {mem.kind ? (
+                    <Badge variant="neutral" size="sm">
+                      {mem.kind}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
+                  {mem.text}
+                </div>
+              </div>
+              {!isGlobal ? (
+                <IconButton
+                  aria-label={`忘记 ${mem.topic}`}
+                  data-testid={`embed-memory-forget-${mem.id}`}
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => onForget(mem.id)}
+                  className="shrink-0 text-foreground-muted hover:text-danger"
+                >
+                  <Trash2 className="size-3.5" />
+                </IconButton>
+              ) : null}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 const CollapsibleThoughtCard = React.memo(function CollapsibleThoughtCard({
   text,
 }: {
@@ -2888,6 +2967,8 @@ export function EmbedChatShell(): React.ReactElement {
   const handleForgetMemory = React.useCallback(
     async (memoryId: string) => {
       if (!sessionId) return;
+      const target = memories.find((m) => m.id === memoryId);
+      if (target && isGlobalEmbedMemory(target)) return;
       setMemoryError(null);
       try {
         await forgetEmbedMemory(sessionId, memoryId);
@@ -2896,7 +2977,7 @@ export function EmbedChatShell(): React.ReactElement {
         setMemoryError(err instanceof Error ? err.message : "删除客户记忆失败");
       }
     },
-    [sessionId],
+    [memories, sessionId],
   );
 
   const consultTargetItems = React.useMemo(() => {
@@ -3715,53 +3796,12 @@ export function EmbedChatShell(): React.ReactElement {
             />
           </div>
 
-          <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
-            {memoryLoading ? (
-              <div className="flex items-center gap-2 py-4 text-xs text-foreground-muted">
-                <Spinner className="size-3.5" />
-                <span>正在检索客户记忆…</span>
-              </div>
-            ) : memories.length === 0 ? (
-              <div className="py-5 text-center text-xs text-foreground-muted">
-                {memorySearch.trim()
-                  ? `未找到与「${memorySearch.trim()}」相关的客户记忆。`
-                  : "当前客户暂无长期记忆，可在上方快速记录关键报价或偏好。"}
-              </div>
-            ) : (
-              memories.map((mem) => (
-                <div
-                  key={mem.id}
-                  data-testid={`embed-memory-item-${mem.id}`}
-                  className="flex items-start justify-between gap-2 rounded-lg border border-border-outline bg-surface p-2.5 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-foreground">
-                        {mem.topic}
-                      </span>
-                      {mem.kind ? (
-                        <Badge variant="neutral" size="sm">
-                          {mem.kind}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <div className="mt-0.5 whitespace-pre-wrap text-foreground-secondary">
-                      {mem.text}
-                    </div>
-                  </div>
-                  <IconButton
-                    aria-label={`忘记 ${mem.topic}`}
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() => void handleForgetMemory(mem.id)}
-                    className="shrink-0 text-foreground-muted hover:text-danger"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </IconButton>
-                </div>
-              ))
-            )}
-          </div>
+          <EmbedMemoryList
+            memories={memories}
+            loading={memoryLoading}
+            searchQuery={memorySearch}
+            onForget={(id) => void handleForgetMemory(id)}
+          />
         </DialogBody>
         <DialogFooter>
           <Button
