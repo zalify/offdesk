@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { ChatHeading } from "@/lib/chatHeading";
 import { cn } from "@/lib/cn";
@@ -177,38 +177,5 @@ export function PrecisionChatTitle({
         />
       </MenuPopoverPopup>
     </Popover>
-  );
-}
-
-/** Back from an open conversation on a phone, with how many others wait for you. */
-export function PhoneChatBack({
-  count,
-  label,
-  isZh,
-  onClick,
-  "data-testid": testId,
-}: {
-  count: number;
-  label: string;
-  isZh: boolean;
-  onClick: () => void;
-  "data-testid": string;
-}) {
-  return (
-    <UnstyledAction
-      data-testid={testId}
-      onClick={onClick}
-      aria-label={
-        count > 0 ? (isZh ? `${label}，${count} 个对话等你看` : `${label}, ${count} need you`) : label
-      }
-      className="flex h-11 min-w-9 shrink-0 items-center justify-center rounded-lg text-foreground active:opacity-60"
-    >
-      <ChevronLeft size={24} strokeWidth={2} />
-      {count > 0 ? (
-        <span className="-ml-0.5 mr-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-xs font-medium tabular-nums text-foreground">
-          {count > 99 ? "99+" : count}
-        </span>
-      ) : null}
-    </UnstyledAction>
   );
 }

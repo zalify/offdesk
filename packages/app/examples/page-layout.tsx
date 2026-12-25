@@ -17,6 +17,8 @@ import {
   DetailBarButton,
   DetailBarMenu,
   DetailBody,
+  DetailPane,
+  DetailTabs,
   DetailTitle,
   FilterChips,
   ListAvatar,
@@ -39,6 +41,7 @@ import {
   PageFrameProvider,
   SegmentedControl,
   SegmentedControlItem,
+  usePageFrame,
   type ActionsAt,
   type PageFrame,
 } from "@/components/odk-ui";
@@ -98,6 +101,8 @@ function ExamplePage() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [folded, setFolded] = useState(false);
   const [place, setPlace] = useState("示例");
+  const { density } = usePageFrame();
+  const [panel, setPanel] = useState<"comments" | "history" | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [actionsAt, setActionsAt] = useState<ActionsAt | null>(null);
   const [group, setGroup] = useState("本周");
@@ -223,13 +228,31 @@ function ExamplePage() {
         </>
       }
       detail={
-        open ? (
+        open && panel ? (
+          <DetailPane density={density} onClose={() => setPanel(null)}>
+            <DetailBar>
+              <DetailTabs
+                label="侧面板"
+                testId="example-tab"
+                items={[
+                  { id: "comments", label: "评论", count: 3 },
+                  { id: "history", label: "历史" },
+                ]}
+                value={panel}
+                onChange={setPanel}
+              />
+            </DetailBar>
+            <DetailBody>
+              <p className="m-0 text-sm leading-relaxed">关闭按钮由 DetailPane 决定。</p>
+            </DetailBody>
+          </DetailPane>
+        ) : open ? (
           <>
             <DetailBar
               actions={
                 <>
                   <DetailBarButton primary>保存</DetailBarButton>
-                  <DetailBarAction label="评论">
+                  <DetailBarAction label="评论" onClick={() => setPanel("comments")}>
                     <MessageSquare />
                   </DetailBarAction>
                 </>

@@ -83,12 +83,15 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `DetailRows` | `ListRow`s as the content of a detail |
 | `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened |
 | `DetailPanel` | Around a detail shown in a chat's side panel |
+| `DetailPane` | Around the `DetailBar` of what the shell itself holds (a chat, its side panel, Settings): `onBack` (with how many others are `waiting`), `onToggleExpanded`, `onClose` |
+| `DetailTabs` | The views of a side panel, in its `DetailBar`, with how many there are in one |
 | `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
 - Pass icons bare (`<Plus />`): the part gives them their size.
 - See them all, on each end, on the dev server at `/examples/page-layout.html` (`packages/app/examples/page-layout.tsx`).
-- `odk-ui-architecture.test.ts` keeps new header rows out of screens. Pages from before these parts are on its list; take them off it as they move over.
+- The chat's bar is `PrecisionLiveChatHeader` on every end; the shell only passes its `place`. A new chat action goes in its ⋯ once.
+- `odk-ui-architecture.test.ts` keeps header rows made by hand out of screens.
 
 ## Agent & Bot Transcript Craft
 

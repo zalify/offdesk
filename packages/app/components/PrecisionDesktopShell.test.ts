@@ -231,7 +231,7 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain('data-testid="precision-stage-tab-files"');
     expect(html).not.toContain('data-testid="precision-stage-tab-task"');
     expect(html).not.toContain('data-testid="precision-stage-tab-terminal"');
-    expect(html).toContain('data-testid="precision-stage-collapse"');
+    expect(html).toContain('data-testid="detail-close"');
 
     const collapsedHtml = renderToStaticMarkup(
       createElement(I18nProvider, {
@@ -464,6 +464,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
           heading: chatHeading({ thread, agent, displayRef: "CAN-45", isZh: true }),
           stageOpen: false,
           hideHeader: false,
+          place: { density: "dense" },
           onSelectStageTab: () => {},
           onToggleStage: () => {},
           onRenameThread: () => {},
@@ -491,6 +492,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
           }),
           stageOpen: false,
           hideHeader: false,
+          place: { density: "dense" },
           onSelectStageTab: () => {},
           onToggleStage: () => {},
         }),

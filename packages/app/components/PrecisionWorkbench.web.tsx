@@ -29,7 +29,6 @@ import type {
   PrecisionDesktopShellProps,
   PrecisionRelayStatus,
 } from "./PrecisionDesktopShell.web";
-import type { PrecisionMobileShellProps } from "./PrecisionMobileShell.web";
 import type { DraftInfo, TodoInfo } from "@/lib/api";
 import type { BotRuntimeEngine } from "./PrecisionAgentDialogs.web";
 import type { TaskDocData } from "./TaskDocStage.web";
@@ -73,7 +72,6 @@ import { useMachineModelUsage } from "@/lib/useMachineModelUsage";
 import { useTaskAiSettings } from "@/lib/taskAiEnrich";
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import { useTaskListSelection } from "@/lib/useTaskListSelection";
-import type { ChatReloadAvailability } from "@/lib/chatReload";
 import { findPersonalTaskList } from "@/lib/personalTaskList";
 
 import { PrecisionDesktopShell } from "./PrecisionDesktopShell.web";
@@ -259,11 +257,6 @@ export interface PrecisionWorkbenchProps {
   /** 转为主对话: move a nested conversation back to the top level. */
   onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
-  /** Opens the temporary conversation-scoped runtime switcher. */
-  onSwitchThreadRuntime?: (record: LocalAgentTaskRecord) => void;
-  /** 重载对话: restart the agent on the same session (OFF-197). */
-  onReloadThread?: (record: LocalAgentTaskRecord) => void;
-  reloadAvailabilityFor?: (record: LocalAgentTaskRecord) => ChatReloadAvailability;
   /** Called when the user archives an AI Member. */
   onArchiveAgent?: (
     agent: PrecisionAgentMember,
@@ -387,7 +380,6 @@ export interface PrecisionWorkbenchProps {
   /** Optional chat column renderer for the split workspace. */
   renderChat?: PrecisionDesktopShellProps["renderChat"];
   /** The open conversation's title for the phone's top bar. */
-  renderChatTitle?: PrecisionMobileShellProps["renderChatTitle"];
   /** The side panel's 摘要 tab. */
   renderChatSummary?: PrecisionDesktopShellProps["renderChatSummary"];
   /** Optional live terminal renderer for the secondary `Terminal` tab. */
@@ -504,9 +496,6 @@ export function PrecisionWorkbench({
   onBranchThread,
   onUnnestThread,
   onHandoffThread,
-  onSwitchThreadRuntime,
-  onReloadThread,
-  reloadAvailabilityFor,
   onArchiveAgent,
   onForkThreadToBot,
   archivedAgents,
@@ -534,7 +523,6 @@ export function PrecisionWorkbench({
   onMoveToCloud,
   onOpenTaskChat,
   renderChat,
-  renderChatTitle,
   renderChatSummary,
   renderTerminal,
   onOpenCommandPalette,
@@ -1584,9 +1572,6 @@ export function PrecisionWorkbench({
           onBranchThread={onBranchThread}
           onUnnestThread={onUnnestThread}
           onHandoffThread={onHandoffThread}
-          onSwitchThreadRuntime={onSwitchThreadRuntime}
-          onReloadThread={onReloadThread}
-          reloadAvailabilityFor={reloadAvailabilityFor}
           onDeleteThread={onDeleteThread}
           onRenameThread={onRenameThread}
           onSetAgentGroup={onSetAgentGroup}
@@ -1599,7 +1584,6 @@ export function PrecisionWorkbench({
           onRelayClick={onRelayClick}
           focusNavRequest={focusNavRequest}
           {...sharedSlots}
-          renderChatTitle={renderChatTitle}
         />
         {dossierEditDialog}
         {feedbackDialog}

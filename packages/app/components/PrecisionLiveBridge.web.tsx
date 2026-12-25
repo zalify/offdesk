@@ -107,6 +107,7 @@ import {
   DialogTitle,
   NoticeBanner,
   StatusDot,
+  type DetailPlace,
 } from "@/components/odk-ui";
 import {
   browserNeedsPerson,
@@ -268,7 +269,6 @@ import {
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { buildBotSessionTabs } from "./PrecisionBotSessionTabs.web";
 import { ChatSummaryPanel, type ChatOverview } from "./PrecisionChatSummary.web";
-import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
 import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
@@ -360,6 +360,8 @@ export interface PrecisionLiveBridgeProps {
   onOpenCommandPalette?: () => void;
 }
 
+/** Beside its list, with nothing over or under it. */
+const DESKTOP_CHAT_PLACE: DetailPlace = { density: "dense" };
 const EMPTY_TRANSCRIPT_MESSAGES: readonly never[] = [];
 const EMPTY_FALLBACK_MESSAGES: readonly never[] = [];
 const EMPTY_GRID_THREADS: readonly LocalAgentTaskRecord[] = [];
@@ -3476,22 +3478,6 @@ export function PrecisionLiveBridge({
     ],
   );
 
-  /** The phone's top bar holds the title that desktop and foldable have in the chat's header. */
-  const renderChatTitle = useCallback(
-    ({ activeThread, onShowSummary }: { activeThread: LocalAgentTaskRecord; onShowSummary: () => void }) => (
-      <PrecisionChatTitle
-        thread={activeThread}
-        agent={chatAgentOf(activeThread)}
-        heading={chatHeadingOf(activeThread)}
-        overview={chatOverviewOf(activeThread)}
-        onRename={(next) => handleRenameThread(activeThread, next)}
-        onShowSummary={onShowSummary}
-        isZh={isZh}
-      />
-    ),
-    [chatAgentOf, chatHeadingOf, chatOverviewOf, handleRenameThread, isZh],
-  );
-
   const renderChatSummary = useCallback(
     ({ activeThread }: { activeThread: LocalAgentTaskRecord }) => (
       <ChatSummaryPanel
@@ -3510,7 +3496,7 @@ export function PrecisionLiveBridge({
       stageOpen,
       onToggleStage,
       hideHeader = false,
-      expandControl,
+      place = DESKTOP_CHAT_PLACE,
       onOpenSideBySide,
       onUnifiedViewerOpenChange,
       closeUnifiedViewerNonce,
@@ -3521,7 +3507,7 @@ export function PrecisionLiveBridge({
       stageOpen: boolean;
       onToggleStage: () => void;
       hideHeader?: boolean;
-      expandControl?: React.ReactNode;
+      place?: DetailPlace;
       onOpenSideBySide?: () => void;
       onUnifiedViewerOpenChange?: (open: boolean) => void;
       closeUnifiedViewerNonce?: number;
@@ -3544,7 +3530,8 @@ export function PrecisionLiveBridge({
         activeThread && activeSideChat?.kind === "branch" && activeSideChat.state === "review"
           ? activeSideChat
           : null;
-      const showTerminalMain = !hideHeader && mainShowsTerminal(activeThread);
+      // A phone has the terminal in its panel
+      const showTerminalMain = !hideHeader && !place.onBack && mainShowsTerminal(activeThread);
       const chatMachineBrowsers =
         activeThread?.machineId
           ? allAgentBrowsers.filter((b) => b.machine_id === activeThread.machineId)
@@ -3575,7 +3562,7 @@ export function PrecisionLiveBridge({
             overview={activeThread && !hideHeader ? chatOverviewOf(activeThread) : null}
             stageOpen={stageOpen}
             hideHeader={hideHeader}
-            expandControl={expandControl}
+            place={place}
             onOpenSideBySide={onOpenSideBySide}
             onSelectStageTab={onSelectStageTab}
             onToggleStage={onToggleStage}
@@ -4272,9 +4259,6 @@ export function PrecisionLiveBridge({
           openAdoptThread(record, effectiveMentionSpaceId)
         }
         onHandoffThread={setHandoffTargetThread}
-        onSwitchThreadRuntime={setSwitchRuntimeThread}
-        onReloadThread={handleReloadThread}
-        reloadAvailabilityFor={reloadAvailabilityFor}
         onBranchThread={(record) => {
           void handleBranchThread(record).catch((err) =>
             showNotice(err instanceof Error ? err.message : String(err)),
@@ -4326,7 +4310,6 @@ export function PrecisionLiveBridge({
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
-        renderChatTitle={renderChatTitle}
         renderChatSummary={renderChatSummary}
         renderTerminal={renderStageTerminal}
         onOpenCommandPalette={onOpenCommandPalette}

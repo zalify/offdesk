@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { chatHeading } from "@/lib/chatHeading";
 import { I18nProvider } from "@/lib/i18n";
+import { deleteChatLabel } from "./PrecisionDeleteChatDialog.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
   PrecisionLiveChatHeader,
@@ -56,6 +57,7 @@ function renderHeader(props: Partial<PrecisionLiveChatHeaderProps> = {}): string
         heading: chatHeading({ thread, agent, isZh: true }),
         stageOpen: false,
         hideHeader: false,
+        place: { density: "dense" },
         onSelectStageTab: () => {},
         onToggleStage: () => {},
         onRenameThread: () => {},
@@ -85,15 +87,11 @@ const ids = (html: string) =>
 
 describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
   const desktop = { mainView: "chat" as const, onSelectMainView: () => {} };
-  const expandControl = createElement("button", {
-    type: "button",
-    "data-testid": "expand",
-    "aria-label": "展开对话",
-    title: "展开对话",
-  });
+  const foldable = { place: { density: "touch" as const, onToggleExpanded: () => {} } };
+  const phone = { place: { density: "touch" as const, onBack: () => {}, waiting: 3 } };
 
   it.each([
-    ["foldable", { expandControl }],
+    ["foldable", foldable],
     ["desktop", desktop],
     ["a chat with no agent", { ...desktop, activeAgent: null }],
   ] as [string, Partial<PrecisionLiveChatHeaderProps>][])(
@@ -122,18 +120,23 @@ describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
       "precision-header-more-menu",
     ]);
     // Beside the list on a foldable, the title needs the room more
-    expect(ids(renderHeader({ expandControl }))).toEqual(["expand", "precision-header-more-menu"]);
+    expect(ids(renderHeader(foldable))).toEqual(["detail-expand", "precision-header-more-menu"]);
+    // On a phone the way back says how many others wait
+    const onPhone = renderHeader(phone);
+    expect(ids(onPhone)).toEqual(["detail-back", "precision-header-more-menu"]);
+    expect(onPhone).toContain('aria-label="返回，3 个对话等你看"');
     expect(ids(renderHeader({ activeAgent: null, activeThread: null, heading: null }))).toEqual([]);
-    for (const id of ["handoff", "browser", "agent-settings", "terminal", "side-by-side"]) {
+    for (const id of ["handoff", "browser", "agent-settings", "terminal", "profile", "side-by-side"]) {
       expect(SRC).toContain(`data-testid="precision-header-${id}-item"`);
     }
   });
 
-  it("offers the runtime switch, reload and side chat once, in the menu phones share", () => {
+  it("offers the runtime switch, reload and side chat once, in the one menu", () => {
     for (const id of ["switch-runtime", "reload", "branch"]) {
       expect(MENU_SRC.split(`data-testid="precision-chat-menu-${id}"`).length - 1).toBe(1);
     }
-    expect(MOBILE_SRC).toContain("<ChatMenuItems");
+    // The shell has no bar of its own over a chat
+    expect(MOBILE_SRC).not.toContain("ChatMenuItems");
   });
 
   it("offers a Terminal / Chat switch for the main view when the conversation has a terminal", () => {
@@ -164,8 +167,8 @@ describe("Clone-as-Entity actions in chat header", () => {
     expect(MENU_SRC).toContain("新建分身");
     expect(MENU_SRC).not.toContain("开支线对话");
     expect(SRC).not.toContain("activeThread.id !== activeAgent.terminalId");
-    expect(SRC).toContain("关闭此分身");
-    expect(SRC).toContain("智能体本体（记忆、规则与外部嵌入绑定）完全不受影响");
+    expect(SRC).toContain("deleteChatLabel(activeAgent !== null, isZh)");
+    expect(deleteChatLabel(true, true)).toBe("关闭此分身");
   });
 
   it("renders the icon-only New Clone header button when onStartAgentThread is provided", () => {

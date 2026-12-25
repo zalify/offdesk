@@ -335,7 +335,7 @@ export function ChatTitleMenu({
       className="flex max-h-[min(74dvh,640px)] flex-col gap-1.5 overflow-y-auto overscroll-contain [&>*]:shrink-0"
     >
       {overview.origin && overview.parent ? (
-        <div className="flex flex-col border-b border-border-outline pb-1.5">
+        <div data-origin="" className="flex flex-col border-b border-border-outline pb-1.5">
           <OriginRow overview={overview} isZh={isZh} onOpen={open} />
         </div>
       ) : null}
@@ -393,7 +393,7 @@ export function ChatTitleMenu({
         </div>
       ) : null}
       <DerivedRows overview={overview} limit={MENU_DERIVED} isZh={isZh} onOpen={open} />
-      <div className="flex flex-col border-border-outline not-first:border-t not-first:pt-1.5">
+      <div className="flex flex-col border-border-outline not-first:border-t not-first:pt-1.5 [[data-origin]+&]:border-t-0 [[data-origin]+&]:pt-0">
         <NavRow
           data-testid="precision-chat-title-summary"
           onClick={showSummary}

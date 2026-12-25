@@ -1008,17 +1008,17 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
 
     const sheet = page.locator('[data-testid="precision-mobile-stage-sheet"]');
     const selectedTab = sheet.locator('[role="tab"][aria-selected="true"]');
-    const moreBtn = page.locator('[data-testid="precision-mobile-header-more-menu"]');
-    const terminalItem = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
-    const profileItem = page.locator('[data-testid="precision-mobile-header-profile-item"]');
+    const moreBtn = page.locator('[data-testid="precision-header-more-menu"]');
+    const terminalItem = page.locator('[data-testid="precision-header-terminal-item"]');
+    const profileItem = page.locator('[data-testid="precision-header-profile-item"]');
     // The title is one too: it opens what the conversation has, it isn't an action
     const headerButtons = page.locator(
-      '[data-testid="precision-mobile-phone"] > header button:not([data-testid="precision-chat-title"])',
+      '[data-testid="precision-live-chat"] [data-testid="detail-bar"] button:not([data-testid="precision-chat-title"])',
     );
 
     // Only back on the left and ⋯ on the right
     await expect(headerButtons).toHaveCount(2);
-    await expect(moreBtn).toHaveAttribute("aria-label", "更多对话操作");
+    await expect(moreBtn).toHaveAttribute("aria-label", "更多操作");
     await moreBtn.click();
     // This chat has no agent, so no Profile
     await expect(terminalItem).toHaveText("打开终端");
@@ -1032,7 +1032,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(sheet).toBeHidden();
 
     // A chat with an agent also has Profile in the menu (return to inbox/dock, tap 智能体 -> ODK开发)
-    const backBtn = page.locator('[data-testid="precision-mobile-inbox-back-btn"]');
+    const backBtn = page.locator('[data-testid="detail-back"]');
     if (await backBtn.isVisible().catch(() => false)) {
       await backBtn.click();
     }
@@ -1081,7 +1081,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         }
         expect(await auditLayout(page, `phone/title-${name}`)).toEqual([]);
       };
-      const header = page.locator('[data-testid="precision-mobile-phone"] > header');
+      const header = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]');
       const title = header.locator('[data-testid="precision-chat-title"]');
       const menu = page.locator('[data-testid="precision-chat-title-menu"]');
 
@@ -1091,8 +1091,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(title).toContainText("ODK开发");
       const headerBox = (await header.boundingBox())!;
       const chatBox = (await page.locator('[data-testid="precision-live-chat"]').boundingBox())!;
+      const bodyBox = (await header.locator("xpath=following-sibling::*[1]").boundingBox())!;
       expect(headerBox.height).toBeLessThanOrEqual(60);
-      expect(chatBox.y).toBe(headerBox.y + headerBox.height);
+      expect(chatBox.y).toBe(headerBox.y);
+      expect(bodyBox.y).toBe(headerBox.y + headerBox.height);
       expect((await title.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       await audit("closed");
 
@@ -1250,7 +1252,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await audit("in-use");
 
     // Another chat starts folded, and shows its model once the box is in use
-    await page.locator('[data-testid="precision-mobile-phone"] > header button').first().tap();
+    await page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"] button').first().tap();
     await page.locator('[data-testid="message-row-term-2"] button').click();
     await expect(card).toHaveAttribute("data-compact", "");
     await expect(model).toBeHidden();
@@ -1751,8 +1753,8 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await page.getByTestId("messages-search-toggle").tap();
     await search.fill("方案");
     await page.getByTestId("message-row-term-3").tap();
-    await page.getByTestId("precision-mobile-header-more-menu").tap();
-    await page.getByTestId("precision-mobile-header-terminal-item").tap();
+    await page.getByTestId("precision-header-more-menu").tap();
+    await page.getByTestId("precision-header-terminal-item").tap();
     const panel = page.getByTestId("precision-mobile-stage-sheet");
     await expect(panel).toBeVisible();
     await page.goBack();
@@ -1767,7 +1769,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(top).toBeGreaterThan(100);
     await page.getByTestId("message-row-term-3").tap();
     await expect(list).toBeHidden();
-    await page.getByTestId("precision-mobile-inbox-back-btn").tap();
+    await page.getByTestId("detail-back").tap();
     await expect(list).toBeVisible();
     expect(await list.evaluate((el) => el.scrollTop)).toBe(top);
     await context.close();
@@ -1795,12 +1797,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await firstRow.click();
     }
 
-    await page.locator('[data-testid="precision-mobile-header-more-menu"]').click();
-    const item = page.locator('[data-testid="precision-mobile-header-terminal-item"]');
+    await page.locator('[data-testid="precision-header-more-menu"]').click();
+    const item = page.locator('[data-testid="precision-header-terminal-item"]');
     await expect(item).toBeVisible();
     const fontOf = (selector: string) =>
       page.locator(selector).first().evaluate((el) => getComputedStyle(el).fontFamily.replace(/["']/g, ""));
-    const menuFont = await fontOf('[data-testid="precision-mobile-header-terminal-item"]');
+    const menuFont = await fontOf('[data-testid="precision-header-terminal-item"]');
     expect(menuFont).toContain("system-ui");
     expect(menuFont).not.toContain("Mono");
     expect(menuFont).toBe(await fontOf('[data-testid="precision-mobile-phone"]'));
@@ -1860,7 +1862,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     }
 
     await keyboard(false);
-    await page.locator('[data-testid="precision-mobile-inbox-back-btn"]').click();
+    await page.locator('[data-testid="detail-back"]').click();
     await expect(dock).toBeVisible();
     await context.close();
   });
@@ -1948,7 +1950,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await shot("artifact-doc");
 
       // 全屏 takes the app's top bar too, and gives it back
-      const topBar = page.locator('[data-testid="precision-mobile-phone"] > header');
+      const topBar = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-bar"]');
       const more = page.locator('[data-testid="draft-artifact-stage-more"]');
       const expandItem = page.locator('[data-testid="draft-artifact-stage-expand-item"]');
       // The header keeps one row: the title, 预览 / 编辑 / 源码, ⋯ and close
@@ -2259,8 +2261,6 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       }
     }
     // MCP 服务: rows with long commands, health badges and an error detail
-    const settingsBack = page.locator('[data-testid="precision-settings-back"]').first();
-    if (await settingsBack.isVisible().catch(() => false)) await settingsBack.click();
     const settingsMcp = page.locator('[data-testid="precision-settings-nav-mcp-servers"]').first();
     if (await settingsMcp.isVisible().catch(() => false)) {
       await settingsMcp.click();
@@ -2326,7 +2326,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     const masterPane = page.locator('[data-testid="foldable-master-pane"]');
     const detailPane = page.locator('[data-testid="foldable-detail-pane"]');
     const dock = page.locator('[data-testid="precision-foldable-dock"]');
-    const toggleBtn = page.locator('[data-testid="foldable-toggle-list-btn"]');
+    const toggleBtn = page.locator('[data-testid="precision-live-chat"] [data-testid="detail-expand"]');
     const stagePane = page.locator('[data-testid="precision-live-stage"]');
 
     // 1. Default 2-pane master-detail with bottom thumb dock and no desktop shortcut hint
@@ -2360,7 +2360,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(await auditLayout(page, "foldable-redesign/stage-split")).toEqual([]);
     await shot("foldable-redesign-stage-split");
 
-    await page.getByRole("button", { name: "收起右侧面板" }).click();
+    await page.locator('[data-testid="precision-live-stage"] [data-testid="detail-close"]').click();
     await expect(stagePane).toBeHidden();
     await expect(masterPane).toBeVisible();
 
@@ -2836,7 +2836,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await expect(page.locator('[data-testid="precision-stage-tab-terminal"]')).toHaveCount(0);
     allFindings.push(...(await auditLayout(page, "desktop/stage-tabs")));
     await shot("desktop-stage-tabs");
-    await page.locator('[data-testid="precision-stage-collapse"]').first().click();
+    await page.locator('[data-testid="precision-live-stage"] [data-testid="detail-close"]').click();
     await page.waitForTimeout(200);
 
     // What a row's ⋯ offers

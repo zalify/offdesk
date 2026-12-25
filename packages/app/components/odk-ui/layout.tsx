@@ -50,6 +50,9 @@ import {
   MenuTrigger,
   Sheet,
   SheetPopup,
+  Tabs,
+  TabsList,
+  TabsTab,
 } from "./overlays";
 import { NoticeBanner, UnstyledAction } from "./patterns";
 
@@ -93,6 +96,10 @@ interface DetailFrame {
   /** In a chat's side panel: a lower bar. */
   panel: boolean;
   onBack?: () => void;
+  /** Where back leads, for screen readers. */
+  backLabel?: string;
+  /** How many others wait there: beside the way back, or a dot on what shows the list again. */
+  waiting?: number;
   onClose?: () => void;
   expanded: boolean;
   onToggleExpanded?: () => void;
@@ -140,6 +147,24 @@ export function DetailPanel({
   );
 }
 
+export type DetailPlace = Omit<DetailFrame, "panel" | "expanded"> & { expanded?: boolean };
+
+/**
+ * Around a `DetailBar` where the shell itself holds what is open, next to its `ListPane`: the
+ * way back on a phone, expanding over the list beside it, closing a side panel.
+ */
+export function DetailPane({
+  children,
+  expanded = false,
+  ...place
+}: DetailPlace & { children?: React.ReactNode }) {
+  return (
+    <DetailFrameContext.Provider value={{ ...place, expanded, panel: false }}>
+      {children}
+    </DetailFrameContext.Provider>
+  );
+}
+
 /**
  * Something opened from within a detail (a terminal in the list of terminals, a folder in a
  * folder): the way back leads to where it was opened, on every screen.
@@ -153,7 +178,7 @@ export function DetailStep({
 }) {
   const frame = useDetailFrame();
   return (
-    <DetailFrameContext.Provider value={{ ...frame, onBack }}>
+    <DetailFrameContext.Provider value={{ ...frame, onBack, backLabel: undefined, waiting: undefined }}>
       {children}
     </DetailFrameContext.Provider>
   );
@@ -1313,9 +1338,12 @@ export function DetailBar({
   /** A `DetailBarMenu`: always last. */
   menu?: React.ReactNode;
 }) {
-  const { density, panel, onBack, onClose, expanded, onToggleExpanded } = useDetailFrame();
+  const { density, panel, onBack, onClose, expanded, onToggleExpanded, ...frame } =
+    useDetailFrame();
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
+  const waiting = frame.waiting ?? 0;
+  const backLabel = frame.backLabel ?? (isZh ? "返回" : "Back");
   return (
     <div
       data-tauri-drag-region
@@ -1327,8 +1355,24 @@ export function DetailBar({
       )}
     >
       {onBack ? (
-        <DetailBarAction label={isZh ? "返回" : "Back"} data-testid="detail-back" onClick={onBack}>
+        <DetailBarAction
+          label={
+            waiting > 0
+              ? isZh
+                ? `${backLabel}，${waiting} 个对话等你看`
+                : `${backLabel}, ${waiting} need you`
+              : backLabel
+          }
+          data-testid="detail-back"
+          onClick={onBack}
+          className={waiting > 0 ? "w-auto gap-1.5 px-2.5" : undefined}
+        >
           <ArrowLeft />
+          {waiting > 0 ? (
+            <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1.5 text-xs font-medium tabular-nums">
+              {waiting > 99 ? "99+" : waiting}
+            </span>
+          ) : null}
         </DetailBarAction>
       ) : null}
       <div className="flex min-w-0 flex-1 items-center gap-1" data-tauri-drag-region>
@@ -1339,7 +1383,7 @@ export function DetailBar({
         <DetailBarAction
           label={
             expanded
-              ? panel
+              ? panel || onClose
                 ? isZh
                   ? "退出全屏"
                   : "Exit full screen"
@@ -1352,8 +1396,15 @@ export function DetailBar({
           }
           data-testid="detail-expand"
           onClick={onToggleExpanded}
+          className="relative"
         >
           {expanded ? <Minimize2 /> : <Maximize2 />}
+          {expanded && waiting > 0 ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1 right-1 size-2 rounded-full bg-danger ring-2 ring-surface"
+            />
+          ) : null}
         </DetailBarAction>
       ) : null}
       {menu}
@@ -1367,6 +1418,48 @@ export function DetailBar({
         </DetailBarAction>
       ) : null}
     </div>
+  );
+}
+
+/** The views of a side panel, in its `DetailBar`; `count` is how many there are in one. */
+export function DetailTabs<Id extends string>({
+  label,
+  testId,
+  items,
+  value,
+  onChange,
+}: {
+  /** What they switch, for screen readers. */
+  label: string;
+  /** Prefix: `<testId>-<id>`. */
+  testId: string;
+  items: readonly { id: Id; label: string; count?: number }[];
+  value: Id;
+  onChange: (next: Id) => void;
+}) {
+  return (
+    <Tabs value={value} onValueChange={(next) => onChange(next as Id)} className="min-w-0">
+      <TabsList size="sm" aria-label={label} className="max-w-full overflow-x-auto">
+        {items.map((item) => (
+          <TabsTab
+            key={item.id}
+            value={item.id}
+            data-testid={`${testId}-${item.id}`}
+            className="h-7 shrink-0 gap-1.5 px-2.5 text-[12.5px]"
+          >
+            <span>{item.label}</span>
+            {item.count ? (
+              <span
+                data-testid={`${testId}-count-${item.id}`}
+                className="tabular-nums text-muted-foreground"
+              >
+                {item.count > 99 ? "99+" : item.count}
+              </span>
+            ) : null}
+          </TabsTab>
+        ))}
+      </TabsList>
+    </Tabs>
   );
 }
 
