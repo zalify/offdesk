@@ -69,7 +69,8 @@ describe("PrecisionChatPane helpers", () => {
       expect(blocks[1].tools.map((t) => t.id)).toEqual(["2", "3"]);
     }
     expect(blocks[2]).toMatchObject({ kind: "message" });
-    expect(blocks[3]).toMatchObject({ kind: "message" });
+    // One call is a group too, so it keeps its line when more calls follow
+    expect(blocks[3]).toMatchObject({ kind: "tool-group", id: "tg-6" });
 
     expect(extractLatestPlanSteps(msgs)).toEqual([
       { title: "Step 1", status: "completed" },
@@ -758,7 +759,7 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).not.toContain("content-visibility");
     expect(html).not.toContain("contain-intrinsic-size");
 
-    // Self-contained WorkingElapsedBadge renders elapsed seconds inside thinking pill
+    // The busy line counts the seconds
     expect(html).toContain('data-testid="coss-agent-thinking"');
     expect(html).toMatch(/>\d+s<\/span>/);
   });
@@ -810,7 +811,7 @@ describe("PrecisionChatPane helpers", () => {
     expect(html).toContain("SHORT_MSG_4");
   });
 
-  it("renders Worked for Xm Ys tool duration summary on tool groups and falls back when timestamps are missing", () => {
+  it("says what a run of tool calls did, with how long it took when that is known", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -850,7 +851,9 @@ describe("PrecisionChatPane helpers", () => {
         }),
       ),
     );
-    expect(timedHtml).toMatch(/(?:工作了 1 分 27 秒 · 2 次调用|Worked for 1m 27s · 2 calls)/);
+    expect(timedHtml).toMatch(
+      /(?:运行了 1 条命令，查看了 1 次文件 · 1 分 27 秒|Ran 1 command, looked at files once · 1m 27s)/,
+    );
 
     const untimedMessages: TerminalTranscriptMessage[] = [
       { id: "u-2", role: "user", text: "Check again" },
@@ -876,7 +879,9 @@ describe("PrecisionChatPane helpers", () => {
         }),
       ),
     );
-    expect(untimedHtml).toMatch(/(?:2 次工具调用|2 tool calls)/);
+    expect(untimedHtml).toMatch(
+      /(?:运行了 1 条命令，查看了 1 次文件|Ran 1 command, looked at files once)<\/span>/,
+    );
   });
 
   it("renders Offdesk system & Bot-mail notices as centered cards and hides Recall on them", () => {

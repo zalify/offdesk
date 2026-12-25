@@ -1122,6 +1122,142 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     });
   }
 
+  for (const scr of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 914, height: 1000, touch: true },
+    { name: "desktop", width: 1360, height: 860, touch: false },
+  ]) test(`${scr.name} chat keeps times and actions out of the way until they are asked for`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: scr.width, height: scr.height }, hasTouch: scr.touch, isMobile: scr.touch, locale: "zh-CN" });
+    const page = await context.newPage();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const docId = "11a1b2c3-1111-4222-8333-444455556666";
+    await setupApiMocks(page, [
+      { id: docId, title: "三端布局方案", content: "# 方案", status: "active", user_id: "u1", project_group: "ODK", source_terminal_id: "term-2", pinned: false, archived: false, tags: [], created_at: Date.now() - 200_000, updated_at: Date.now() - 180_000 },
+    ]);
+    const at = Date.now() - 60 * 60_000;
+    const messages = [
+      { id: "1:0", role: "user", text: "编辑器这版可以合并", at_ms: at },
+      { id: "2:0", role: "tool", tool_name: "Bash", text: "gh pr merge 12", at_ms: at + 60_000 },
+      { id: "3:0", role: "tool", tool_name: "Read", text: "src/editor.ts", at_ms: at + 200_000 },
+      { id: "4:0", role: "agent", text: "PR 已合并，方案在 `11a1b2c3`。", at_ms: at + 240_000 },
+      { id: "5:0", role: "agent", text: "`11a1b2c3` 里补了截图。", at_ms: at + 250_000 },
+      { id: "6:0", role: "user", text: "上线后顺便看下加载速度", at_ms: at + 40 * 60_000 },
+    ];
+    await page.route(/\/terminals\/[^/]+\/(session-view|transcript|session)/, (route) => {
+      const url = new URL(route.request().url());
+      if (!url.pathname.endsWith("/session-view")) return route.fulfill({ status: 404, body: "" });
+      return route.fulfill({ json: { terminal_id: /terminals\/([^/]+)/.exec(url.pathname)![1], machine_id: "m1", found: true, messages: url.searchParams.get("after") ? [] : messages, queued_prompts: [], activity: "idle", revision_ms: nowSec, can_rewind: true } });
+    });
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    const audit = async (name: string) => {
+      await page.waitForTimeout(250);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `stream-${scr.name}-${name}.png`) });
+      }
+      expect(await auditLayout(page, `${scr.name}/stream-${name}`)).toEqual([]);
+    };
+    await page.locator('[data-testid$="-im-row-term-2"] button').first().click();
+
+    // Time lines only at the start and after the pause; one card for a document named twice
+    const times = page.locator('[data-testid="precision-chat-time"]');
+    await expect(times).toHaveCount(2);
+    const card = page.locator(`[data-testid="precision-chat-card-${docId}"]`);
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText("文档 · 3 分钟前更新");
+    await audit("rest");
+
+    const last = page.locator('[data-slot="chat-message"]').last();
+    const recall = last.locator('[data-testid="precision-recall-message"]');
+    const meta = last.locator('[data-slot="chat-message-meta"]');
+    if (scr.touch) await expect(meta).toBeHidden();
+    else await expect(meta).toHaveCSS("opacity", "0");
+    const before = (await last.boundingBox())!;
+    if (scr.touch) {
+      await last.locator("p").tap();
+      await expect(recall).toBeVisible();
+      expect((await recall.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+      await audit("meta");
+      await last.locator("p").tap();
+      await expect(meta).toBeHidden();
+    } else {
+      await last.hover();
+      await expect(meta).toHaveCSS("opacity", "1");
+      // Nothing moves, and the pointer can reach the button without losing it
+      expect(await last.boundingBox()).toEqual(before);
+      await recall.hover();
+      await expect(meta).toHaveCSS("opacity", "1");
+      await audit("meta");
+    }
+
+    const line = page.locator('[data-testid="precision-tool-line"]');
+    await expect(line).toHaveText("运行了 1 条命令，查看了 1 次文件 · 3 分");
+    await line.getByRole("button").click();
+    await expect(line).toContainText("gh pr merge 12");
+    await audit("tools");
+
+    // The document opens from its card
+    await card.click();
+    await expect(page.locator('[data-testid="chat-unified-content-viewer"]')).toBeVisible();
+    await context.close();
+  });
+
+  test("Phone composer is one row until it is used, and its placeholder never wraps", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true, locale: "en-US" });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await setupLongChat(page);
+    await hideFeedbackHint(page);
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.locator('[data-testid="mobile-im-row-term-14"] button').click();
+    const card = page.locator('[data-slot="composer-card"]');
+    const box = page.locator('[data-testid="precision-chat-composer"]');
+    const model = page.locator('[data-testid="composer-model-trigger"]');
+    const audit = async (name: string) => {
+      await page.waitForTimeout(250);
+      if (process.env.LAYOUT_SHOTS) {
+        await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `composer-${name}.png`) });
+      }
+      expect(await auditLayout(page, `phone/composer-${name}`)).toEqual([]);
+    };
+    await expect(card).toHaveAttribute("data-compact", "");
+    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(54);
+    await audit("rest");
+
+    // In use it has the model row; a tap on the model opens its sheet and doesn't fold the box
+    await box.tap();
+    await expect(card).not.toHaveAttribute("data-compact", "");
+    await expect(box).toBeFocused();
+    expect((await box.boundingBox())!.height).toBeLessThanOrEqual(45);
+    await audit("in-use");
+
+    // Another chat starts folded, and shows its model once the box is in use
+    await page.locator('[data-testid="precision-mobile-phone"] > header button').first().tap();
+    await page.locator('[data-testid="mobile-im-row-term-2"] button').click();
+    await expect(card).toHaveAttribute("data-compact", "");
+    await expect(model).toBeHidden();
+    await box.tap();
+    await audit("model");
+    await model.tap();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.getByRole("dialog").getByRole("button", { name: "Close" }).tap();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(model).toBeVisible();
+
+    // Text keeps it open; an empty box folds when the person goes back to reading
+    await box.fill("hello");
+    const reading = page.locator('[data-slot="chat-message"]').last().locator("p").last();
+    await reading.tap();
+    await page.waitForTimeout(400);
+    await expect(card).not.toHaveAttribute("data-compact", "");
+    await box.fill("");
+    await box.blur();
+    await reading.tap();
+    await expect(card).toHaveAttribute("data-compact", "");
+    await context.close();
+  });
+
   test("On a Mac the window buttons get a strip of their own above all three columns", async ({ browser }) => {
     const context = await browser.newContext({
       viewport: { width: 1200, height: 800 },

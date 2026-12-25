@@ -65,6 +65,7 @@ import type { ConversationAgentBrand } from "./PrecisionAgentIcon.web";
 import {
   PrecisionComposerControls,
   PrecisionComposerUsageTrigger,
+  useIsMobileViewport,
 } from "./PrecisionComposerControls.web";
 import {
   chooseChatUploadChunkBytes,
@@ -92,6 +93,7 @@ import {
   ComposerDock,
   ComposerKeyHint,
   ComposerSendButton,
+  ComposerStopButton,
   ComposerTextarea,
   Dialog,
   DialogBody,
@@ -1135,6 +1137,46 @@ export function PrecisionChatComposer({
 
   const targetLabel = displayRef?.trim() || "";
 
+  // On a phone an empty box takes one row; touching it opens the row with the model
+  const isPhone = useIsMobileViewport();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [inUse, setInUse] = useState(false);
+  useEffect(() => {
+    if (!isPhone) return;
+    const inCard = (e: Event) => cardRef.current?.contains(e.target as Node) ?? false;
+    const onFocusIn = (e: FocusEvent) => {
+      if ((e.target as Element).matches("textarea") && inCard(e)) setInUse(true);
+    };
+    let timer = 0;
+    // Not on blur: a tap on the box's own buttons, or a sheet they open, takes the focus too
+    const onPointerDown = (e: PointerEvent) => {
+      const el = e.target as Element;
+      if (inCard(e) || el.closest?.('[role="dialog"], [data-slot$="backdrop"]')) return;
+      window.clearTimeout(timer);
+      // After the tap has landed: the row's height moves what is above it
+      timer = window.setTimeout(() => {
+        if (!cardRef.current?.contains(document.activeElement)) setInUse(false);
+      }, 250);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [isPhone]);
+  const compact =
+    isPhone &&
+    !newThread &&
+    !inUse &&
+    !isDragging &&
+    composerValue.length === 0 &&
+    attachments.length === 0;
+  /** The placeholder says something the agent's name in the title doesn't. */
+  const sleepy =
+    Boolean(agentActivity?.waking) || Boolean(botSleepState && botSleepState !== "active");
+
   const composerPlaceholder = newThread
     ? isZh
       ? `给 ${targetLabel} 开新话题…`
@@ -1280,6 +1322,8 @@ export function PrecisionChatComposer({
           ) : null}
 
           <ComposerCard
+            ref={cardRef}
+            compact={compact}
             dragging={isDragging}
             onDragOver={(e) => {
               e.preventDefault();
@@ -1651,7 +1695,8 @@ export function PrecisionChatComposer({
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              placeholder={composerPlaceholder}
+              compact={compact}
+              placeholder={compact && !sleepy ? (isZh ? "发消息…" : "Message…") : composerPlaceholder}
               aria-label={
                 newThread
                   ? isZh
@@ -1664,7 +1709,7 @@ export function PrecisionChatComposer({
             />
 
             {/* Bottom action bar (Coss UI ComposerActions) */}
-            <ComposerActions>
+            <ComposerActions compact={compact}>
               <div className="inline-flex min-w-0 flex-1 items-center gap-0.5">
                 {engineSpec ? (
                   <PrecisionComposerControls
@@ -1679,6 +1724,7 @@ export function PrecisionChatComposer({
                     )}
                     sessionUsage={sessionUsage}
                     busy={agentActivity?.busy}
+                    compact={compact}
                     onAttachClick={() => fileInputRef.current?.click()}
                     onSelectModel={handleSelectModel}
                     onSelectEffort={handleSelectEffort}
@@ -1705,7 +1751,7 @@ export function PrecisionChatComposer({
                     <Paperclip size={15} strokeWidth={1.8} />
                   </Button>
                 )}
-                {agents.length > 0 ? (
+                {agents.length > 0 && !compact ? (
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -1721,7 +1767,7 @@ export function PrecisionChatComposer({
               </div>
 
               <div className="inline-flex shrink-0 items-center gap-1">
-                {engineSpec ? (
+                {engineSpec && !compact ? (
                   <PrecisionComposerUsageTrigger
                     spec={engineSpec}
                     isZh={isZh}
@@ -1732,38 +1778,13 @@ export function PrecisionChatComposer({
                   />
                 ) : null}
                 {agentActivity?.busy && !agentActivity?.waking && onInterrupt ? (
-                  <Button
-                    variant="outline"
-                    size={canSend ? "icon-sm" : "sm"}
-                    className={cn(
-                      "rounded-full border-danger/35 bg-danger/10 text-danger hover:bg-danger/15 hover:text-danger",
-                      !canSend && "h-8 gap-1.5 px-3 text-xs font-medium",
-                    )}
-                    data-testid="coss-composer-stop-btn"
-                    disabled={isStopping}
+                  <ComposerStopButton
+                    isZh={isZh}
+                    stopping={isStopping}
+                    secondary={canSend}
                     onClick={handleStopClick}
-                    aria-label={isZh ? "停止生成" : "Stop generating"}
-                    title={
-                      isZh ? "停止生成 (发送 Esc 中断)" : "Stop generating (Esc)"
-                    }
-                  >
-                    {isStopping ? (
-                      <Loader2 size={12} className="animate-spin" />
-                    ) : (
-                      <Square size={11} className="fill-current" />
-                    )}
-                    {!canSend ? (
-                      <span>
-                        {isStopping
-                          ? isZh
-                            ? "停止中…"
-                            : "Stopping…"
-                          : isZh
-                            ? "停止"
-                            : "Stop"}
-                      </span>
-                    ) : null}
-                  </Button>
+                    data-testid="coss-composer-stop-btn"
+                  />
                 ) : null}
                 {!(agentActivity?.busy && !agentActivity?.waking && !isSending && onInterrupt && !canSend) ? (
                   <ComposerSendButton

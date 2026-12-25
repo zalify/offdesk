@@ -54,13 +54,15 @@ export interface PrecisionComposerControlsProps {
   sessionUsage?: SessionUsageSummary | null;
   busy?: boolean;
   disabled?: boolean;
+  /** Only the + button: the model is hidden while an empty box takes one row on a phone. */
+  compact?: boolean;
   onAttachClick?: () => void;
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (effortId: string) => void;
   onRunSlashCommand: (command: string) => void;
 }
 
-function useIsMobileViewport(): boolean {
+export function useIsMobileViewport(): boolean {
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined"
       ? window.matchMedia("(max-width: 639px)").matches
@@ -449,6 +451,7 @@ export function PrecisionComposerControls({
   sessionUsage,
   busy = false,
   disabled,
+  compact = false,
   onAttachClick,
   onSelectModel,
   onSelectEffort,
@@ -883,6 +886,7 @@ export function PrecisionComposerControls({
             size="sm"
             disabled={disabled}
             data-testid="composer-model-trigger"
+            hidden={compact}
             className="h-9 min-w-0 shrink max-w-[240px] gap-1 rounded-full px-2.5 text-[12.5px] hover:bg-surface-hover/70"
             onClick={() => setConfigOpen(true)}
             title={
