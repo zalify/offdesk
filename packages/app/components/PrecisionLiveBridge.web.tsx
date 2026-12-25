@@ -919,8 +919,10 @@ export function PrecisionLiveBridge({
     [activeBrowserOverlayMachineId, allAgentBrowsers],
   );
   const browserOverlayDeviceId = getDeviceId() || null;
+  // The 电脑 page lists the pages itself
+  const onComputerPage = useOdkUiStore((s) => s.activeNav === "files");
   const showBrowserPill =
-    allAgentBrowsers.length > 0 && browserOverlayMode === "closed";
+    allAgentBrowsers.length > 0 && browserOverlayMode === "closed" && !onComputerPage;
   const browserPillLabel = anyBrowserNeedsPerson
     ? isZh
       ? "浏览器等你操作"

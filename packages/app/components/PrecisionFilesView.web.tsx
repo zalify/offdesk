@@ -35,6 +35,8 @@ import {
 import { fetchPrecisionRemoteEntries } from "@/lib/usePrecisionRemoteFiles";
 import {
   Button,
+  ConfirmDialog,
+  DetailPanel,
   FileInput,
   Input,
   UnstyledAction,
@@ -74,8 +76,10 @@ export interface PrecisionFilesViewProps {
   onOpenTerminalHere?: (dirPath: string, machineId: string) => void;
   onStartAgentHere?: (dirPath: string, machineId: string) => void;
   onUpload?: (dirPath: string, machineId: string) => void;
-  /** The 电脑 page has its own computer switcher above this view. */
-  hideMachinePicker?: boolean;
+  /** On the 电脑 page, which has the computers and the project folders in its list. */
+  inPage?: boolean;
+  /** Go there now: a folder, or whatever a person typed as a path. A new `seq` goes again. */
+  goTo?: { path: string; typed?: boolean; seq: number } | null;
   className?: string;
 }
 
@@ -94,7 +98,8 @@ export function PrecisionFilesView({
   onOpenTerminalHere,
   onStartAgentHere,
   onUpload,
-  hideMachinePicker = false,
+  inPage = false,
+  goTo = null,
   className,
 }: PrecisionFilesViewProps) {
   const { locale, t } = useI18n();
@@ -112,6 +117,9 @@ export function PrecisionFilesView({
     () => createInitialSelectedFile(initialSelectedPath),
   );
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  /** The folders gone through to get here, for the way back where one is shown at a time. */
+  const [trail, setTrail] = useState<string[]>([]);
+  const [trashing, setTrashing] = useState<PrecisionFileNode | null>(null);
 
   // Live directory cache keyed by `${machineId}::${showHidden}::${dirPath}`
   const [dirCache, setDirCache] = useState<Record<string, PrecisionFileNode[]>>(
@@ -215,6 +223,9 @@ export function PrecisionFilesView({
       const targetMachine = nextMachineId ?? machineId;
       if (nextMachineId && nextMachineId !== machineId) {
         setMachineId(nextMachineId);
+        setTrail([]);
+      } else if (nextPath !== currentPath) {
+        setTrail((prev) => [...prev, currentPath]);
       }
       pathLookupSeqRef.current += 1;
       resolvingPathRef.current = false;
@@ -228,8 +239,15 @@ export function PrecisionFilesView({
         void loadDirectory(targetMachine, nextPath);
       }
     },
-    [liveMode, loadDirectory, machineId],
+    [currentPath, liveMode, loadDirectory, machineId],
   );
+
+  const handleStepBack = () => {
+    const previous = trail[trail.length - 1];
+    if (previous === undefined) return;
+    handleNavigateDir(previous);
+    setTrail(trail.slice(0, -1));
+  };
 
   const handleRefresh = useCallback(() => {
     if (!liveMode || !machineId) return;
@@ -390,6 +408,16 @@ export function PrecisionFilesView({
     ],
   );
 
+  // From the page's list or its search; the way back from there leaves the files
+  const goneTo = useRef(0);
+  useEffect(() => {
+    if (!goTo || goTo.seq === goneTo.current) return;
+    goneTo.current = goTo.seq;
+    if (goTo.typed) void handleSubmitPathQuery(goTo.path);
+    else handleNavigateDir(goTo.path);
+    setTrail([]);
+  }, [goTo, handleNavigateDir, handleSubmitPathQuery]);
+
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = newFolderName.trim();
@@ -414,15 +442,6 @@ export function PrecisionFilesView({
 
   const handleTrashNode = async (node: PrecisionFileNode) => {
     if (!machineId || !liveMode) return;
-    const confirmed =
-      typeof window === "undefined"
-        ? true
-        : window.confirm(
-            isZh
-              ? `确定将「${node.name}」移至废纸篓吗？`
-              : `Move "${node.name}" to trash?`,
-          );
-    if (!confirmed) return;
     setBusyAction(true);
     setErrorMsg(null);
     try {
@@ -552,15 +571,14 @@ export function PrecisionFilesView({
 
   // ── MOBILE MODE ───────────────────────────────────────────────────────
   if (mode === "mobile") {
-    return (
+    const view = (
       <PrecisionFileMobileView
         className={className}
         isZh={isZh}
         liveMode={liveMode}
-        machines={hideMachinePicker ? [] : machines}
+        machines={inPage ? [] : machines}
         machineId={machineId}
         currentPath={currentPath}
-        pinnedFolders={pinnedFolders}
         parentPath={parentPath}
         breadcrumbs={breadcrumbs}
         filterQuery={filterQuery}
@@ -574,6 +592,7 @@ export function PrecisionFilesView({
         hiddenUploadInput={hiddenUploadInput}
         createFolderBar={createFolderBar}
         statusBanners={statusBanners}
+        onStepBack={trail.length > 0 ? handleStepBack : undefined}
         onNavigateDir={handleNavigateDir}
         onSelectFile={handleSelectFileNode}
         onCloseMobilePreview={() => setMobilePreviewOpen(false)}
@@ -585,12 +604,37 @@ export function PrecisionFilesView({
         onSubmitPathQuery={(q) => void handleSubmitPathQuery(q)}
         resolvingPath={resolvingPath}
         onReferenceInChat={onReferenceInChat}
+        onStartAgentHere={onStartAgentHere}
+        onOpenTerminalHere={onOpenTerminalHere ?? onOpenInTerminal}
       />
     );
+    return inPage ? view : <DetailPanel density="touch">{view}</DetailPanel>;
   }
 
   // ── INLINE (STAGE) & FULL (DESKTOP) MODES ────────────────────────────
   const isInline = mode === "inline";
+  const toolbar = (
+    <PrecisionFileToolbar
+      isZh={isZh}
+      liveMode={liveMode}
+      machines={inPage ? [] : machines}
+      machineId={machineId}
+      activeMachine={activeMachine}
+      currentPath={currentPath}
+      parentPath={parentPath}
+      breadcrumbs={breadcrumbs}
+      showHidden={showHidden}
+      busyAction={busyAction}
+      isRootLoading={isRootLoading}
+      onNavigateDir={handleNavigateDir}
+      onStartAgentHere={onStartAgentHere}
+      onOpenTerminalHere={onOpenTerminalHere ?? onOpenInTerminal}
+      onToggleCreateFolder={() => setCreatingFolder((v) => !v)}
+      onTriggerUpload={() => fileInputRef.current?.click()}
+      onToggleHidden={() => setShowHidden((v) => !v)}
+      onRefresh={handleRefresh}
+    />
+  );
 
   return (
     <section
@@ -598,43 +642,15 @@ export function PrecisionFilesView({
         isInline ? "precision-files-inline" : "precision-files-full"
       }
       className={cn(
-        "flex h-full min-h-0 w-full flex-col overflow-hidden text-foreground",
-        isInline ? "bg-surface" : "bg-background-secondary",
+        "flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface text-foreground",
         className,
       )}
     >
       {hiddenUploadInput}
 
-      <PrecisionFileToolbar
-        isInline={isInline}
-        isZh={isZh}
-        liveMode={liveMode}
-        machines={hideMachinePicker ? [] : machines}
-        machineId={machineId}
-        activeMachine={activeMachine}
-        currentPath={currentPath}
-        parentPath={parentPath}
-        breadcrumbs={breadcrumbs}
-        showHidden={showHidden}
-        busyAction={busyAction}
-        isRootLoading={isRootLoading}
-        onNavigateDir={handleNavigateDir}
-        onStartAgentHere={onStartAgentHere}
-        onOpenTerminalHere={onOpenTerminalHere ?? onOpenInTerminal}
-        onToggleCreateFolder={() => setCreatingFolder((v) => !v)}
-        onTriggerUpload={() => fileInputRef.current?.click()}
-        onToggleHidden={() => setShowHidden((v) => !v)}
-        onRefresh={handleRefresh}
-      />
+      {isInline ? <DetailPanel density="dense">{toolbar}</DetailPanel> : toolbar}
 
-      {/* Flush inner rounded-t-xl pure white CardPanel in full-page mode (matches Chat, Tasks & Artifacts) */}
-      <div
-        className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-hidden bg-surface",
-          !isInline &&
-            "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
-        )}
-      >
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {createFolderBar}
         {statusBanners}
 
@@ -648,7 +664,7 @@ export function PrecisionFilesView({
             onFilterChange={setFilterQuery}
             onSubmitPathQuery={(q) => void handleSubmitPathQuery(q)}
             resolvingPath={resolvingPath}
-            pinnedFolders={pinnedFolders}
+            pinnedFolders={inPage ? [] : pinnedFolders}
             machineId={machineId}
             currentPath={currentPath}
             showHidden={showHidden}
@@ -663,7 +679,7 @@ export function PrecisionFilesView({
             onToggleDir={handleToggleDirNode}
             onSelectFile={handleSelectFileNode}
             onReferenceInChat={onReferenceInChat}
-            onTrashNode={(node) => void handleTrashNode(node)}
+            onTrashNode={setTrashing}
           />
 
           {/* Right pane: Live file preview */}
@@ -679,6 +695,16 @@ export function PrecisionFilesView({
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        title={isZh ? `把「${trashing?.name}」移到废纸篓？` : `Move “${trashing?.name}” to the trash?`}
+        description={
+          isZh ? "可以在那台电脑的废纸篓里找回。" : "It can be put back from the trash on that computer."
+        }
+        action={isZh ? "移到废纸篓" : "Move to trash"}
+        open={trashing !== null}
+        onClose={() => setTrashing(null)}
+        onConfirm={() => (trashing ? handleTrashNode(trashing) : undefined)}
+      />
     </section>
   );
 }

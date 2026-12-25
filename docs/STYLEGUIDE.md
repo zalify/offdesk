@@ -61,16 +61,20 @@ A page is built from the named parts in `odk-ui/layout.tsx`. The shell says how 
 | --- | --- |
 | `ListDetailPage` | A list and what is picked in it: beside it on the foldable and the desktop, a full page over it on a phone |
 | `ListHeader` | The one row over the list: avatar, name (or a menu, or segments), search, then `ListHeaderAction`s with + last |
+| `ListTitleMenu` | The page's name as a menu, in `ListHeader`'s `title`: which computer, which list |
 | `FilterChips` | One row of kinds or states, one of them on |
 | `ListBody`, `ListSectionHeading` | The scrolling part; the line over a group, which folds it when it gets `onToggle` |
 | `ListRow` | One thing: `icon`, `title`, `meta` (who and when), `trailing` (a count, a state) |
+| `ListLinks`, `ListLink` | A short, fixed set of places to go (the parts of a computer, its folders), each with how it is doing |
 | `ListEmpty` | In place of the rows: loading, nothing there yet, or what went wrong, and what to do |
 | `DetailBar` | The row over what is open. Back, expand and close come by themselves; the page gives the name (`DetailTitle`) or segments, `actions` and `menu` |
 | `DetailBarAction`, `DetailBarButton`, `DetailBarMenu` | An icon; a button with text (at most one is `primary`); ⋯, with Delete last |
 | `DetailTitle`, `DetailTitleField`, `DetailSaveState` | The name (pressing it renames), the name while writing, 保存中 / 已保存 |
 | `DetailBody`, `DetailMessage` | A column to read or write in; one line for loading, errors or nothing picked |
+| `DetailRows` | `ListRow`s as the content of a detail |
+| `DetailStep` | Around something opened within a detail (a terminal in the list of terminals): back leads to where it was opened |
 | `DetailPanel` | Around a detail shown in a chat's side panel |
-| `ConfirmDeleteDialog` | Asks once before something that can't be brought back is deleted |
+| `ConfirmDialog`, `ConfirmDeleteDialog` | Asks once before something that can't be undone; the second one before deleting |
 | `PhonePage` | A full page over a phone screen, for the few cases `ListDetailPage` doesn't cover |
 
 - Pass icons bare (`<Plus />`): the part gives them their size.

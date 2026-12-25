@@ -10,6 +10,8 @@ export interface PrecisionFilePreviewPanelProps {
   currentPath: string;
   isZh: boolean;
   onBackToTree?: () => void;
+  /** It has the whole detail: its name and buttons are in the detail's bar. */
+  asPage?: boolean;
   onReferenceInChat?: (filePath: string, machineId: string) => void;
 }
 
@@ -20,6 +22,7 @@ export function PrecisionFilePreviewPanel({
   currentPath,
   isZh,
   onBackToTree,
+  asPage = false,
   onReferenceInChat,
 }: PrecisionFilePreviewPanelProps) {
   if (!selectedFile) {
@@ -45,6 +48,7 @@ export function PrecisionFilePreviewPanel({
         path={selectedFile.path}
         cwd={currentPath}
         onBackToTree={onBackToTree}
+        asPage={asPage}
         onReferenceInChat={
           onReferenceInChat ? (p) => onReferenceInChat(p, machineId) : undefined
         }

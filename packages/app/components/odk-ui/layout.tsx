@@ -129,6 +129,25 @@ export function DetailPanel({
   );
 }
 
+/**
+ * Something opened from within a detail (a terminal in the list of terminals, a folder in a
+ * folder): the way back leads to where it was opened, on every screen.
+ */
+export function DetailStep({
+  onBack,
+  children,
+}: {
+  onBack: () => void;
+  children?: React.ReactNode;
+}) {
+  const frame = useDetailFrame();
+  return (
+    <DetailFrameContext.Provider value={{ ...frame, onBack }}>
+      {children}
+    </DetailFrameContext.Provider>
+  );
+}
+
 // ── Pages ───────────────────────────────────────────────────────────────────
 
 /**
@@ -384,6 +403,66 @@ export function ListHeaderAction({ label, className, ...props }: BarButtonProps)
   );
 }
 
+/** The page's name as a menu, for the `title` of a `ListHeader`: which list, which computer. */
+export function ListTitleMenu({
+  label,
+  title,
+  leading,
+  testId,
+  children,
+}: {
+  /** What it changes, for screen readers: 切换电脑. */
+  label: string;
+  title: string;
+  /** Before the name: a state. */
+  leading?: React.ReactNode;
+  testId?: string;
+  /** What to choose from; without it the name is only a name. */
+  children?: React.ReactNode;
+}) {
+  const touch = usePageFrame().density === "touch";
+  const look = cn(
+    "inline-flex max-w-full items-center rounded-lg px-2 text-left font-semibold text-foreground",
+    touch ? "h-9 gap-2 text-[17px]" : "h-8 gap-1.5 text-[15px]",
+  );
+  const name = (
+    <>
+      {leading}
+      <span className="min-w-0 truncate">{title}</span>
+    </>
+  );
+  if (!children) {
+    return (
+      <h2 data-testid={testId} data-tauri-drag-region className={cn(look, "m-0")}>
+        {name}
+      </h2>
+    );
+  }
+  return (
+    <Menu>
+      <MenuTrigger
+        data-testid={testId}
+        aria-label={`${title} · ${label}`}
+        className={cn(
+          look,
+          "cursor-pointer transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-popup-open:bg-accent",
+        )}
+      >
+        {name}
+        <ChevronDown
+          size={touch ? 16 : 14}
+          strokeWidth={2}
+          aria-hidden="true"
+          className="-ml-0.5 shrink-0 text-muted-foreground"
+        />
+      </MenuTrigger>
+      <MenuPopup align="start" className="w-60">
+        {children}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 export interface FilterChip<Id extends string> {
   id: Id;
   label: string;
@@ -583,6 +662,90 @@ export function ListRow({
         {trailing}
       </UnstyledAction>
     </div>
+  );
+}
+
+/**
+ * A short, fixed set of places to go (the parts of a computer, its folders), where `ListRow` is
+ * for things people make: a card of rows under the thumb, plain rows on the desktop.
+ */
+export function ListLinks({ label, children }: { label: string; children?: React.ReactNode }) {
+  const touch = usePageFrame().density === "touch";
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className={cn(
+        "flex shrink-0 flex-col",
+        touch
+          ? "mx-3.5 divide-y divide-border overflow-hidden rounded-2xl border border-border-outline bg-surface"
+          : "mx-1.5 gap-0.5",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** One place in `ListLinks`: its icon, its name, and at the end how it is doing. */
+export function ListLink({
+  testId,
+  icon,
+  title,
+  value,
+  tone = "default",
+  active = false,
+  hint,
+  onOpen,
+}: {
+  testId?: string;
+  icon: React.ReactNode;
+  title: string;
+  /** 14 个在运行 */
+  value?: string;
+  /** `danger`: it needs the person. */
+  tone?: "default" | "danger";
+  active?: boolean;
+  /** Shown on hover: a full path. */
+  hint?: string;
+  onOpen: () => void;
+}) {
+  const { density, split } = usePageFrame();
+  const touch = density === "touch";
+  const on = split && active;
+  return (
+    <UnstyledAction
+      data-testid={testId}
+      data-active={on ? "" : undefined}
+      aria-current={on ? "true" : undefined}
+      title={hint}
+      onClick={onOpen}
+      className={cn(
+        "flex w-full min-w-0 shrink-0 items-center text-left text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        touch
+          ? "min-h-[50px] gap-3 px-3.5 text-[15px] [&>svg]:size-[19px]"
+          : "min-h-9 gap-2.5 rounded-[10px] px-2.5 text-[13.5px] [&>svg]:size-4",
+        "[&>svg]:shrink-0 [&>svg]:stroke-[1.7]",
+        on
+          ? "bg-brand/10 font-medium [&>svg]:text-brand"
+          : "hover:bg-accent active:bg-accent [&>svg]:text-muted-foreground",
+      )}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      {value ? (
+        <span
+          className={cn(
+            "max-w-[60%] shrink-0 truncate font-normal",
+            touch ? "text-[13px]" : "text-xs",
+            tone === "danger" ? "text-danger" : "text-muted-foreground",
+          )}
+        >
+          {value}
+        </span>
+      ) : null}
+      {split ? null : <ChevronRight aria-hidden="true" className="-mr-1 size-4! opacity-60" />}
+    </UnstyledAction>
   );
 }
 
@@ -907,6 +1070,27 @@ export function DetailBody({
   );
 }
 
+/** `ListRow`s (or `ListEmpty`) as the content of a detail, in the same column as `DetailBody`. */
+export function DetailRows({ testId, children }: { testId?: string; children?: React.ReactNode }) {
+  const touch = useDetailFrame().density === "touch";
+  return (
+    <div
+      data-testid={testId}
+      className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain"
+    >
+      <div
+        role="list"
+        className={cn(
+          "mx-auto flex w-full max-w-[760px] flex-1 flex-col",
+          touch ? "py-1.5" : "px-2 py-2.5",
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** One line in the middle of the detail: nothing picked, still loading, or what went wrong. */
 export function DetailMessage({
   loading = false,
@@ -935,6 +1119,65 @@ export function DetailMessage({
   );
 }
 
+/** Asks once before something that can't be undone. */
+export function ConfirmDialog({
+  title,
+  description,
+  action,
+  open,
+  onClose,
+  onConfirm,
+  testId = "confirm-action",
+}: {
+  /** The question, with the name of what it is about: 结束「构建」？ */
+  title: string;
+  /** What will happen. */
+  description: string;
+  /** The verb on the button: 结束. */
+  action: string;
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => Promise<unknown> | unknown;
+  /** On the button that does it. */
+  testId?: string;
+}) {
+  const { locale } = useI18n();
+  const [busy, setBusy] = React.useState(false);
+  // The words stay while the dialog closes
+  const shown = React.useRef({ title, description });
+  if (open) shown.current = { title, description };
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} className="max-w-sm">
+      <DialogHeader>
+        <DialogTitle>{shown.current.title}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
+        <p className="m-0 text-sm text-muted-foreground">{shown.current.description}</p>
+      </DialogBody>
+      <DialogFooter>
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+          {locale === "zh-CN" ? "取消" : "Cancel"}
+        </Button>
+        <Button
+          type="button"
+          variant="destructive"
+          disabled={busy}
+          data-testid={testId}
+          onClick={() => {
+            setBusy(true);
+            void Promise.resolve(onConfirm()).finally(() => {
+              setBusy(false);
+              onClose();
+            });
+          }}
+        >
+          {action}
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
 /** Asks once before something that can't be brought back is deleted. */
 export function ConfirmDeleteDialog({
   name,
@@ -950,42 +1193,15 @@ export function ConfirmDeleteDialog({
 }) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const [busy, setBusy] = React.useState(false);
-  // The name stays while the dialog closes
-  const shown = React.useRef(name);
-  if (open) shown.current = name;
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()} className="max-w-sm">
-      <DialogHeader>
-        <DialogTitle>
-          {isZh ? `删除「${shown.current}」？` : `Delete “${shown.current}”?`}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <p className="m-0 text-sm text-muted-foreground">
-          {isZh ? "删除后无法恢复。" : "This can't be undone."}
-        </p>
-      </DialogBody>
-      <DialogFooter>
-        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-          {isZh ? "取消" : "Cancel"}
-        </Button>
-        <Button
-          type="button"
-          variant="destructive"
-          disabled={busy}
-          data-testid="confirm-delete"
-          onClick={() => {
-            setBusy(true);
-            void Promise.resolve(onDelete()).finally(() => {
-              setBusy(false);
-              onClose();
-            });
-          }}
-        >
-          {isZh ? "删除" : "Delete"}
-        </Button>
-      </DialogFooter>
-    </Dialog>
+    <ConfirmDialog
+      title={isZh ? `删除「${name}」？` : `Delete “${name}”?`}
+      description={isZh ? "删除后无法恢复。" : "This can't be undone."}
+      action={isZh ? "删除" : "Delete"}
+      open={open}
+      onClose={onClose}
+      onConfirm={onDelete}
+      testId="confirm-delete"
+    />
   );
 }

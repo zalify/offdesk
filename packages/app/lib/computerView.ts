@@ -191,8 +191,15 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 GB";
   const gb = bytes / 1024 ** 3;
   if (gb >= 100) return `${Math.round(gb)} GB`;
-  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  if (gb >= 1) return `${Number(gb.toFixed(1))} GB`;
   return `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
+/** 41 / 64 GB: the unit once when both have the same. */
+export function formatUsed(used: number, total: number): string {
+  const [amount, unit] = formatBytes(used).split(" ");
+  const whole = formatBytes(total);
+  return `${unit === whole.split(" ")[1] ? amount : `${amount} ${unit}`} / ${whole}`;
 }
 
 export interface ComputerResourceSummary {
@@ -226,64 +233,20 @@ export function summarizeResources(stats: ResourceStats): ComputerResourceSummar
   };
 }
 
-/** Open terminal tabs inside 电脑 -> 终端 for one machine. */
-export interface ComputerTerminalTabState {
-  openIds: string[];
-  activeId: string | null;
-}
-
-export const EMPTY_COMPUTER_TERMINAL_TABS: ComputerTerminalTabState = {
-  openIds: [],
-  activeId: null,
-};
-
 export function normalizeTerminalLaunchCwd(raw: string | null | undefined): string {
   const trimmed = raw?.trim();
   return trimmed ? trimmed : "~";
 }
 
-export function openComputerTerminalTab(
-  state: ComputerTerminalTabState,
-  terminalId: string,
-): ComputerTerminalTabState {
-  const openIds = state.openIds.includes(terminalId)
-    ? state.openIds
-    : [...state.openIds, terminalId];
-  return { openIds, activeId: terminalId };
-}
+export type ComputerHealth = "ok" | "unknown" | "offline" | "memory" | "disk";
 
-export function closeComputerTerminalTab(
-  state: ComputerTerminalTabState,
-  terminalId: string,
-): ComputerTerminalTabState {
-  const idx = state.openIds.indexOf(terminalId);
-  if (idx === -1) {
-    return state.activeId === terminalId ? { ...state, activeId: null } : state;
-  }
-  const nextOpen = state.openIds.filter((id) => id !== terminalId);
-  if (state.activeId !== terminalId) {
-    return { openIds: nextOpen, activeId: state.activeId };
-  }
-  const nextActive = nextOpen[idx] ?? nextOpen[idx - 1] ?? null;
-  return { openIds: nextOpen, activeId: nextActive };
-}
-
-export function reconcileComputerTerminalTabs(
-  state: ComputerTerminalTabState,
-  validTerminalIds: ReadonlySet<string>,
-): ComputerTerminalTabState {
-  const nextOpen = state.openIds.filter((id) => validTerminalIds.has(id));
-  const activeStillValid =
-    state.activeId !== null && validTerminalIds.has(state.activeId);
-  if (nextOpen.length === state.openIds.length && (state.activeId === null || activeStillValid)) {
-    return state;
-  }
-  const nextActive = activeStillValid
-    ? state.activeId
-    : state.activeId !== null
-      ? (nextOpen[nextOpen.length - 1] ?? null)
-      : null;
-  return { openIds: nextOpen, activeId: nextActive };
+/** The one thing about a computer worth a word in the list; `unknown` until it has reported. */
+export function computerHealth(online: boolean, stats: ResourceStats | null | undefined): ComputerHealth {
+  if (!online) return "offline";
+  if (!stats) return "unknown";
+  const { memoryPercent, diskPercent } = summarizeResources(stats);
+  if (diskPercent !== null && diskPercent >= 90) return "disk";
+  return memoryPercent >= 90 ? "memory" : "ok";
 }
 
 /** Optimistically insert a newly created terminal into the shared Hub snapshot cache. */
