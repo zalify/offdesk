@@ -53,7 +53,6 @@ export interface PrecisionStackedPanesProps {
     stageOpen: boolean;
     onToggleStage: () => void;
     hideHeader?: boolean;
-    leadingControl?: React.ReactNode;
   }) => React.ReactNode;
 }
 

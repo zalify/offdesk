@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
+import { chatHeading } from "@/lib/chatHeading";
 import { I18nProvider } from "@/lib/i18n";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import {
@@ -52,8 +53,7 @@ function renderHeader(props: Partial<PrecisionLiveChatHeaderProps> = {}): string
       children: createElement(PrecisionLiveChatHeader, {
         activeThread: thread,
         activeAgent: agent,
-        displayRef: "",
-        dotVariant: "run",
+        heading: chatHeading({ thread, agent, isZh: true }),
         stageOpen: false,
         hideHeader: false,
         onSelectStageTab: () => {},
@@ -64,7 +64,6 @@ function renderHeader(props: Partial<PrecisionLiveChatHeaderProps> = {}): string
         onReloadThread: () => {},
         reloadAvailabilityFor: () => ({ shown: true, disabledReason: null }),
         onBranchThread: () => {},
-        onTogglePinThread: () => {},
         browserCount: 2,
         onOpenBrowser: () => {},
         ...props,
@@ -81,57 +80,53 @@ function buttons(html: string) {
   }));
 }
 
-describe("PrecisionLiveChatHeader icon buttons (OFF-221)", () => {
-  const cases: [string, Partial<PrecisionLiveChatHeaderProps>][] = [
-    ["foldable", {}],
-    ["desktop with a terminal", { mainView: "chat", onSelectMainView: () => {} }],
-    ["a chat with no agent", { activeAgent: null, mainView: "chat", onSelectMainView: () => {} }],
-    ["a browser that needs you", { browserNeedsYou: true }],
-  ];
-  it.each(cases)("shows icons only, each with a name and a tooltip: %s", (_name, props) => {
-    const found = buttons(renderHeader(props));
-    expect(found.length).toBeGreaterThan(3);
-    for (const { attrs, text } of found) {
-      expect(text).toBe("");
-      expect(attrs).toMatch(/aria-label="[^"]+"/);
-      expect(attrs).toMatch(/title="[^"]+"/);
-    }
+const ids = (html: string) =>
+  buttons(html).map(({ attrs }) => /data-testid="([^"]+)"/.exec(attrs)?.[1]);
+
+describe("PrecisionLiveChatHeader (OFF-221, ODK-272)", () => {
+  const desktop = { mainView: "chat" as const, onSelectMainView: () => {} };
+  const expandControl = createElement("button", {
+    type: "button",
+    "data-testid": "expand",
+    "aria-label": "展开对话",
+    title: "展开对话",
   });
 
-  it("keeps terminal and the side panel out, and the rest in the ⋯ menu", () => {
-    const html = renderHeader();
-    for (const id of [
-      "precision-header-terminal-btn",
+  it.each([
+    ["foldable", { expandControl }],
+    ["desktop", desktop],
+    ["a chat with no agent", { ...desktop, activeAgent: null }],
+  ] as [string, Partial<PrecisionLiveChatHeaderProps>][])(
+    "shows icons only, each with a name and a tooltip: %s",
+    (_name, props) => {
+      const found = buttons(renderHeader(props));
+      expect(found.length).toBeGreaterThan(1);
+      for (const { attrs, text } of found) {
+        expect(text).toBe("");
+        expect(attrs).toMatch(/aria-label="[^"]+"/);
+        expect(attrs).toMatch(/title="[^"]+"/);
+      }
+    },
+  );
+
+  it("keeps only what is used all the time out of the ⋯ menu", () => {
+    expect(ids(renderHeader(desktop))).toEqual([
+      "precision-main-view-chat",
+      "precision-main-view-terminal",
+      "precision-stage-expand",
       "precision-header-more-menu",
+    ]);
+    // A plain shell has no chat to switch to
+    expect(ids(renderHeader({ ...desktop, mainView: "terminal-only" }))).toEqual([
       "precision-stage-expand",
-    ]) {
-      expect(html).toContain(`data-testid="${id}"`);
+      "precision-header-more-menu",
+    ]);
+    // Beside the list on a foldable, the title needs the room more
+    expect(ids(renderHeader({ expandControl }))).toEqual(["expand", "precision-header-more-menu"]);
+    expect(ids(renderHeader({ activeAgent: null, activeThread: null, heading: null }))).toEqual([]);
+    for (const id of ["handoff", "browser", "agent-settings", "terminal", "side-by-side"]) {
+      expect(SRC).toContain(`data-testid="precision-header-${id}-item"`);
     }
-    expect(SRC).toContain("<ChatMenuItems");
-    expect(SRC).toContain('data-testid="precision-header-pin-item"');
-    expect(SRC).toContain('data-testid="precision-header-handoff-item"');
-  });
-
-  it("has one button for the right workspace panel (Artifacts, Files, Tasks, Profile)", () => {
-    const panelButtons = (props: Partial<PrecisionLiveChatHeaderProps>) =>
-      buttons(renderHeader(props))
-        .map(({ attrs }) => /data-testid="([^"]+)"/.exec(attrs)?.[1])
-        .filter((id) => id === "precision-header-terminal-btn" || id === "precision-stage-expand");
-    expect(renderHeader()).not.toContain('data-testid="precision-agent-dossier-btn"');
-    expect(renderHeader()).toContain("打开工作台：产物、文件、任务、档案");
-    // Foldable without mainView keeps terminal shortcut + workspace drawer button
-    expect(panelButtons({ activeAgent: null })).toEqual([
-      "precision-header-terminal-btn",
-      "precision-stage-expand",
-    ]);
-    // Desktop switches Chat/Terminal in the left header, and opens the workspace panel on the right
-    expect(
-      panelButtons({ activeAgent: null, mainView: "chat", onSelectMainView: () => {} }),
-    ).toEqual(["precision-stage-expand"]);
-    // A new chat has no terminal button, only the workspace expand button
-    expect(panelButtons({ activeAgent: null, activeThread: null })).toEqual([
-      "precision-stage-expand",
-    ]);
   });
 
   it("offers the runtime switch, reload and side chat once, in the menu phones share", () => {

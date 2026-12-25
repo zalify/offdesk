@@ -211,7 +211,7 @@ const RUNTIME_NAMES: Record<ReturnType<typeof resolveConversationAgent>, string 
 };
 
 /** With nothing said yet: what runs there and in which folder, which beats a bare "Ready". */
-function threadPlaceLine(thread: LocalAgentTaskRecord, isZh: boolean): string {
+export function threadPlaceLine(thread: LocalAgentTaskRecord, isZh: boolean): string {
   const runtime = RUNTIME_NAMES[resolveConversationAgent(thread)] ?? (isZh ? "终端" : "Terminal");
   const parts = (thread.cwd ?? "").split("/").filter(Boolean);
   const inHome = parts.length === 2 && (parts[0] === "Users" || parts[0] === "home");
@@ -220,7 +220,7 @@ function threadPlaceLine(thread: LocalAgentTaskRecord, isZh: boolean): string {
 }
 
 /** What an agent is doing, without the command it typed: that belongs in the chat. */
-function plainLiveSummary(raw: string, isZh: boolean): string {
+export function plainLiveSummary(raw: string, isZh: boolean): string {
   if (raw.startsWith("正在执行 ") || raw.startsWith("Running ")) {
     return isZh ? "正在运行命令" : "Running a command";
   }

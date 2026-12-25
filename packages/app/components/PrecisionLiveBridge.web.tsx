@@ -76,7 +76,6 @@ import {
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
-  derivedThreadCount,
   derivedThreadTree,
   mergeRunChildren,
   mergeSideChats,
@@ -179,7 +178,9 @@ import {
   migrateLocalDataToCloud,
   pushLocalDraftEditsToCloud,
 } from "@/lib/cloudMigration";
+import { chatHeading } from "@/lib/chatHeading";
 import { cn } from "@/lib/cn";
+import { extractLatestPlanSteps } from "@/lib/planSteps";
 import {
   deriveThreadTitleFromMessages,
   deriveThreadTitleFromText,
@@ -257,7 +258,6 @@ import {
 } from "@/lib/taskHandoffPrompt";
 import {
   formatThreadDisplayRef,
-  resolveThreadDotVariant,
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
@@ -267,11 +267,9 @@ import {
   PrecisionConnectionDialog,
 } from "./PrecisionConnectionDialog.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
-import {
-  buildBotSessionTabs,
-  PrecisionBotSessionTabs,
-} from "./PrecisionBotSessionTabs.web";
-import { DerivedThreadsChip, ThreadOriginBar } from "./PrecisionThreadLineage.web";
+import { buildBotSessionTabs } from "./PrecisionBotSessionTabs.web";
+import { ChatSummaryPanel, type ChatOverview } from "./PrecisionChatSummary.web";
+import { PrecisionChatTitle } from "./PrecisionChatTitle.web";
 import { ConnectPhoneAside, ConnectPhoneRow } from "./ConnectPhonePanel.web";
 import { PreferredNameFirstRunDialog } from "./PrecisionPreferredName.web";
 import { PrecisionBotSkillsSection } from "./PrecisionBotSkillsSection.web";
@@ -3382,6 +3380,132 @@ export function PrecisionLiveBridge({
     [isZh, mainShowsTerminal, renderTerminal, setThreadMainView],
   );
 
+  /** The agent a conversation belongs to. */
+  const chatAgentOf = useCallback(
+    (thread: LocalAgentTaskRecord) =>
+      agentMembers.find(
+        (a) => a.terminalId === thread.id || Boolean(a.sessionIds?.includes(thread.id)),
+      ) ?? null,
+    [agentMembers],
+  );
+
+  const relatedDraftsOf = useCallback(
+    (thread: LocalAgentTaskRecord | null, agent: PrecisionAgentMember | null) => {
+      const ids = new Set(
+        [thread?.id, agent?.terminalId, ...(agent?.sessionIds ?? [])].filter(Boolean),
+      );
+      return hubDrafts.filter(
+        (d) => !d.archived && d.source_terminal_id && ids.has(d.source_terminal_id),
+      );
+    },
+    [hubDrafts],
+  );
+
+  const chatHeadingOf = useCallback(
+    (thread: LocalAgentTaskRecord) =>
+      chatHeading({
+        thread,
+        agent: chatAgentOf(thread),
+        live: threadLiveActivityById.get(thread.id),
+        displayRef: thread.cloudBinding?.cloudRef,
+        steps: extractLatestPlanSteps(transcriptsByThread[thread.id] ?? EMPTY_TRANSCRIPT_MESSAGES),
+        isZh,
+      }),
+    [chatAgentOf, isZh, threadLiveActivityById, transcriptsByThread],
+  );
+
+  /** What the chat's title menu and its 摘要 tab list, on every end. */
+  const chatOverviewOf = useCallback(
+    (thread: LocalAgentTaskRecord): ChatOverview => {
+      const agent = chatAgentOf(thread);
+      const origin = threadOrigins.get(thread.id) ?? null;
+      const transcriptMessages = transcriptsByThread[thread.id] ?? EMPTY_TRANSCRIPT_MESSAGES;
+      return {
+        thread,
+        agent,
+        chats: agent
+          ? buildBotSessionTabs({
+              agent,
+              bot: hubBots.find((b) => b.id === agent.id) ?? null,
+              threads: records,
+              liveActivityById: threadLiveActivityById,
+              isZh,
+            })
+          : [],
+        threads: records,
+        origin,
+        parent: origin ? (records.find((r) => r.id === origin.parentId) ?? null) : null,
+        derived: derivedThreadTree(thread.id, records, threadOrigins),
+        steps: extractLatestPlanSteps(transcriptMessages),
+        transcriptMessages,
+        fallbackMessages: messagesByThread[thread.id] ?? EMPTY_FALLBACK_MESSAGES,
+        hubDrafts,
+        relatedDrafts: relatedDraftsOf(thread, agent),
+        agents: agentMembers,
+        spaceId: agent?.spaceId ?? effectiveMentionSpaceId,
+        creatingChat: Boolean(agent) && creatingBotSessionId === agent?.id,
+        onOpenChat: (threadId) => {
+          const record = records.find((r) => r.id === threadId);
+          const owner = record ? chatAgentOf(record) : agent;
+          if (owner) useOdkUiStore.getState().setSelectedAgentId(owner.id);
+          setActiveThreadId(threadId);
+        },
+        onNewChat: agent ? () => void handleCreateBotSubSession(agent) : undefined,
+        onArtifact: (request) => {
+          // It opens beside the chat, so the terminal gives way to it
+          if (mainShowsTerminal(thread)) setThreadMainView(thread.id, "chat");
+          useOdkUiStore.getState().setChatArtifactRequest({ ...request, threadId: thread.id });
+        },
+      };
+    },
+    [
+      agentMembers,
+      chatAgentOf,
+      creatingBotSessionId,
+      effectiveMentionSpaceId,
+      handleCreateBotSubSession,
+      hubBots,
+      hubDrafts,
+      isZh,
+      mainShowsTerminal,
+      messagesByThread,
+      records,
+      relatedDraftsOf,
+      setActiveThreadId,
+      setThreadMainView,
+      threadLiveActivityById,
+      threadOrigins,
+      transcriptsByThread,
+    ],
+  );
+
+  /** The phone's top bar holds the title that desktop and foldable have in the chat's header. */
+  const renderChatTitle = useCallback(
+    ({ activeThread, onShowSummary }: { activeThread: LocalAgentTaskRecord; onShowSummary: () => void }) => (
+      <PrecisionChatTitle
+        thread={activeThread}
+        agent={chatAgentOf(activeThread)}
+        heading={chatHeadingOf(activeThread)}
+        overview={chatOverviewOf(activeThread)}
+        onRename={(next) => handleRenameThread(activeThread, next)}
+        onShowSummary={onShowSummary}
+        isZh={isZh}
+      />
+    ),
+    [chatAgentOf, chatHeadingOf, chatOverviewOf, handleRenameThread, isZh],
+  );
+
+  const renderChatSummary = useCallback(
+    ({ activeThread }: { activeThread: LocalAgentTaskRecord }) => (
+      <ChatSummaryPanel
+        key={activeThread.id}
+        overview={chatOverviewOf(activeThread)}
+        isZh={isZh}
+      />
+    ),
+    [chatOverviewOf, isZh],
+  );
+
   const renderChat = useCallback(
     ({
       activeThread,
@@ -3389,8 +3513,8 @@ export function PrecisionLiveBridge({
       stageOpen,
       onToggleStage,
       hideHeader = false,
-      hideBotSessionTabs = false,
-      leadingControl,
+      expandControl,
+      onOpenSideBySide,
       onUnifiedViewerOpenChange,
       closeUnifiedViewerNonce,
     }: {
@@ -3400,15 +3524,12 @@ export function PrecisionLiveBridge({
       stageOpen: boolean;
       onToggleStage: () => void;
       hideHeader?: boolean;
-      hideBotSessionTabs?: boolean;
-      leadingControl?: React.ReactNode;
+      expandControl?: React.ReactNode;
+      onOpenSideBySide?: () => void;
       onUnifiedViewerOpenChange?: (open: boolean) => void;
       closeUnifiedViewerNonce?: number;
     }) => {
       const displayRef = activeThread?.cloudBinding?.cloudRef ?? "";
-      const dotVariant = activeThread
-        ? resolveThreadDotVariant(activeThread.status)
-        : "idle";
       const threadMessages = activeThread
         ? (messagesByThread[activeThread.id] ?? EMPTY_FALLBACK_MESSAGES)
         : EMPTY_FALLBACK_MESSAGES;
@@ -3417,13 +3538,7 @@ export function PrecisionLiveBridge({
         : EMPTY_TRANSCRIPT_MESSAGES;
       const isLoadingTranscript =
         Boolean(activeThread) && transcriptLoadingId === activeThread?.id;
-      const activeAgent = activeThread
-        ? (agentMembers.find(
-            (a) =>
-              a.terminalId === activeThread.id ||
-              Boolean(a.sessionIds?.includes(activeThread.id)),
-          ) ?? null)
-        : null;
+      const activeAgent = activeThread ? chatAgentOf(activeThread) : null;
       const activeWaitingRun = activeThread
         ? (waitingRunsMap.get(activeThread.id) ?? null)
         : null;
@@ -3432,34 +3547,6 @@ export function PrecisionLiveBridge({
         activeThread && activeSideChat?.kind === "branch" && activeSideChat.state === "review"
           ? activeSideChat
           : null;
-      // Where this conversation came from (one level up) and what came from it
-      const activeOrigin = activeThread ? (threadOrigins.get(activeThread.id) ?? null) : null;
-      const originParent = activeOrigin
-        ? (records.find((r) => r.id === activeOrigin.parentId) ?? null)
-        : null;
-      const derivedCount = activeThread ? derivedThreadCount(activeThread.id, threadOrigins) : 0;
-      const openRelatedThread = (record: LocalAgentTaskRecord) => {
-        const owner = agentMembers.find(
-          (a) =>
-            a.terminalId === record.id ||
-            Boolean(a.sessionIds?.includes(record.id)),
-        );
-        if (owner) {
-          useOdkUiStore.getState().setSelectedAgentId(owner.id);
-        }
-        setActiveThreadId(record.id);
-      };
-      // Phones list them from their own header's title (PhoneChatTitle)
-      const derivedChip =
-        !hideHeader && activeThread && derivedCount > 0 ? (
-          <DerivedThreadsChip
-            count={derivedCount}
-            nodes={derivedThreadTree(activeThread.id, records, threadOrigins)}
-            isZh={isZh}
-            onOpenThread={openRelatedThread}
-          />
-        ) : null;
-
       const showTerminalMain = !hideHeader && mainShowsTerminal(activeThread);
       const chatMachineBrowsers =
         activeThread?.machineId
@@ -3487,11 +3574,12 @@ export function PrecisionLiveBridge({
           <PrecisionLiveChatHeader
             activeThread={activeThread}
             activeAgent={activeAgent}
-            displayRef={displayRef}
-            dotVariant={dotVariant}
+            heading={activeThread && !hideHeader ? chatHeadingOf(activeThread) : null}
+            overview={activeThread && !hideHeader ? chatOverviewOf(activeThread) : null}
             stageOpen={stageOpen}
             hideHeader={hideHeader}
-            leadingControl={leadingControl}
+            expandControl={expandControl}
+            onOpenSideBySide={onOpenSideBySide}
             onSelectStageTab={onSelectStageTab}
             onToggleStage={onToggleStage}
             onRenameThread={handleRenameThread}
@@ -3502,13 +3590,7 @@ export function PrecisionLiveBridge({
             onSwitchThreadRuntime={setSwitchRuntimeThread}
             onReloadThread={handleReloadThread}
             reloadAvailabilityFor={reloadAvailabilityFor}
-            isPinned={
-              Boolean(activeThread) && pinnedThreadIds.includes(activeThread!.id)
-            }
-            onTogglePinThread={(record) => togglePinThread(record.id)}
-            derivedChip={derivedChip}
             browserCount={effectiveChatBrowsers.length}
-            browserNeedsYou={Boolean(activeThreadHandoffBrowser)}
             onOpenBrowser={() =>
               openAgentBrowserOverlay({
                 machineId:
@@ -3519,9 +3601,6 @@ export function PrecisionLiveBridge({
                 activeTerminalId: activeThread?.id ?? null,
               })
             }
-            botSettingsOpen={
-              Boolean(activeAgent) && botSettingsAgentId === activeAgent?.id
-            }
             onToggleBotSettings={
               activeAgent
                 ? () =>
@@ -3529,14 +3608,6 @@ export function PrecisionLiveBridge({
                       prev === activeAgent.id ? null : activeAgent.id,
                     )
                 : undefined
-            }
-            onCreateAgentSession={
-              activeAgent
-                ? () => void handleCreateBotSubSession(activeAgent)
-                : undefined
-            }
-            creatingAgentSession={
-              Boolean(activeAgent) && creatingBotSessionId === activeAgent?.id
             }
             onDeleteThread={handleDeleteThread}
             onArchiveAgent={archiveAgent}
@@ -3560,48 +3631,8 @@ export function PrecisionLiveBridge({
           />
 
           <div
-            className={cn(
-              "flex min-h-0 flex-1 flex-col overflow-hidden bg-surface",
-              !hideHeader &&
-                "-mx-px -mb-px rounded-t-xl border-t border-border-outline shadow-xs",
-            )}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface"
           >
-            {activeAgent && !hideHeader && !hideBotSessionTabs && commandGridMode === "single" ? (
-              <PrecisionBotSessionTabs
-                tabs={buildBotSessionTabs({
-                  agent: activeAgent,
-                  bot: hubBots.find((b) => b.id === activeAgent.id) ?? null,
-                  threads: records,
-                  liveActivityById: threadLiveActivityById,
-                  isZh,
-                })}
-                activeTerminalId={activeThread?.id ?? activeAgent.terminalId}
-                creating={creatingBotSessionId === activeAgent.id}
-                isZh={isZh}
-                onSelectSession={(terminalId) => {
-                  useOdkUiStore.getState().setSelectedAgentId(activeAgent.id);
-                  setActiveThreadId(terminalId);
-                }}
-                onCreateSession={() => void handleCreateBotSubSession(activeAgent)}
-                onDeleteSession={(terminalId) => {
-                  const rec = records.find((r) => r.id === terminalId);
-                  if (rec) {
-                    void handleDeleteThread(rec);
-                  }
-                }}
-              />
-            ) : null}
-            {activeThread && activeOrigin ? (
-              <ThreadOriginBar
-                origin={activeOrigin}
-                parent={originParent}
-                parentTitle={
-                  originParent ? cleanConversationTitle(originParent.title) : null
-                }
-                isZh={isZh}
-                onOpenParent={openRelatedThread}
-              />
-            ) : null}
             {activeThreadHandoffBrowser ? (
               <div className="shrink-0 px-3 pt-3">
                 <NoticeBanner
@@ -3673,7 +3704,6 @@ export function PrecisionLiveBridge({
             ) : (
             <div className="flex min-h-0 flex-1 flex-col">
               <PrecisionChatPane
-                hideStepsRail={Boolean(hideBotSessionTabs)}
                 onUnifiedViewerOpenChange={onUnifiedViewerOpenChange}
                 closeUnifiedViewerNonce={closeUnifiedViewerNonce}
                 activeThread={activeThread}
@@ -3818,21 +3848,7 @@ export function PrecisionLiveBridge({
                   onSelectStageTab("task");
                 }}
                 hubDrafts={hubDrafts}
-                relatedDrafts={hubDrafts.filter((d) => {
-                  if (d.archived || !d.source_terminal_id) return false;
-                  if (activeThread && d.source_terminal_id === activeThread.id) {
-                    return true;
-                  }
-                  if (activeAgent) {
-                    if (d.source_terminal_id === activeAgent.terminalId) {
-                      return true;
-                    }
-                    if (activeAgent.sessionIds?.includes(d.source_terminal_id)) {
-                      return true;
-                    }
-                  }
-                  return false;
-                })}
+                relatedDrafts={relatedDraftsOf(activeThread, activeAgent)}
                 onOpenDraft={(draft) => {
                   useOdkUiStore.getState().focusDoc(draft.id);
                 }}
@@ -3937,10 +3953,6 @@ export function PrecisionLiveBridge({
     },
     [
       allAgentBrowsers,
-      botSettingsAgentId,
-      commandGridMode,
-      creatingBotSessionId,
-      handleCreateBotSubSession,
       hubBots,
       openAgentBrowserOverlay,
       threadLiveActivityById,
@@ -3989,13 +4001,24 @@ export function PrecisionLiveBridge({
       steerQueuedItem,
       transcriptLoadingId,
       threadForks,
-      threadOrigins,
-      records,
       selectAgent,
-      setActiveThreadId,
       transcriptsByThread,
       usageByThread,
       waitingRunsMap,
+      chatAgentOf,
+      chatHeadingOf,
+      chatOverviewOf,
+      relatedDraftsOf,
+      archiveAgent,
+      earlierMessagesStatus,
+      handleDeleteThread,
+      handleReloadThread,
+      handleSkipAllBotAsks,
+      hubChat,
+      loadEarlierMessages,
+      openAdoptThread,
+      primaryMachine,
+      reloadAvailabilityFor,
     ],
   );
 
@@ -4293,6 +4316,8 @@ export function PrecisionLiveBridge({
         onMoveToCloud={handleMoveToCloud}
         onOpenTaskChat={handleOpenTaskChat}
         renderChat={renderChat}
+        renderChatTitle={renderChatTitle}
+        renderChatSummary={renderChatSummary}
         renderTerminal={renderStageTerminal}
         onOpenCommandPalette={onOpenCommandPalette}
         onReferenceFileInChat={handleReferenceFileInChat}

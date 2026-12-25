@@ -17,7 +17,8 @@ import {
 import { resolveStableActiveThread } from "@/lib/precisionThreadGrouping";
 import { resolveEffectiveActiveThread } from "@/lib/precisionLiveDerivations";
 import { PrecisionConfirmCard } from "./PrecisionConfirmCard.web";
-import { ChatMenuItems, hasChatMenuItems } from "./PrecisionChatMenuItems.web";
+import { chatHeading } from "@/lib/chatHeading";
+import { ChatMenuItems } from "./PrecisionChatMenuItems.web";
 import { PrecisionLiveChatHeader } from "./PrecisionLiveChatHeader.web";
 import { Menu } from "@/components/odk-ui";
 import { clampContextMenuPosition } from "./PrecisionSidebar.web";
@@ -81,7 +82,7 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     ]);
   });
 
-  it("exposes Artifacts / Files / Tasks / Profile on Desktop stage and hides duplicate Terminal by default", () => {
+  it("lists Summary / Outputs / Files / Profile on the Desktop stage, Tasks when there are any, and hides duplicate Terminal by default", () => {
     // Desktop hides duplicate Terminal (terminal lives in the left chat header switch).
     expect(effectiveStageTab("doc", true)).toBe("doc");
     expect(effectiveStageTab("doc", false)).toBe("doc");
@@ -93,23 +94,21 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     expect(effectiveStageTab("files", true)).toBe("files");
     expect(effectiveStageTab("task", false)).toBe("task");
 
-    expect(visibleStageTabs("doc", true)).toEqual(["doc", "files", "task", "agent"]);
-    expect(visibleStageTabs("doc", false)).toEqual(["doc", "files", "task"]);
-    // Mobile/foldable passes hideTerminal=false so Terminal stays accessible in the sheet.
-    expect(effectiveStageTab("terminal", true, false)).toBe("terminal");
-    expect(visibleStageTabs("doc", true, false)).toEqual([
+    expect(effectiveStageTab("summary", false)).toBe("summary");
+    expect(visibleStageTabs("summary", true)).toEqual(["summary", "doc", "files", "agent"]);
+    expect(visibleStageTabs("summary", false)).toEqual(["summary", "doc", "files"]);
+    expect(visibleStageTabs("summary", true, true, 2)).toEqual([
+      "summary",
       "doc",
       "files",
       "task",
       "agent",
-      "terminal",
     ]);
-    expect(visibleStageTabs("doc", false, false)).toEqual([
-      "doc",
-      "files",
-      "task",
-      "terminal",
-    ]);
+    // Opened from a link in the chat, its tab shows even with no open task
+    expect(visibleStageTabs("task", false)).toContain("task");
+    // Mobile/foldable passes hideTerminal=false so Terminal stays accessible in the sheet.
+    expect(effectiveStageTab("terminal", true, false)).toBe("terminal");
+    expect(visibleStageTabs("doc", false, false)).toEqual(["summary", "doc", "files", "terminal"]);
   });
 
   it("hides the side-by-side Agent thread-feed column when an Agent has 0 or 1 thread or is collapsed", () => {
@@ -137,7 +136,7 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
     const initial = createPrecisionShellState();
     expect(initial).toEqual({
       activeNav: "chat",
-      activeStageTab: "doc",
+      activeStageTab: "summary",
       activeThreadId: null,
     });
     expect(isSplitChatLayout(initial.activeNav)).toBe(true);
@@ -145,7 +144,7 @@ describe("PrecisionDesktopShell pure state & layout helpers", () => {
 
     const onTasks = selectPrecisionNav(initial, "tasks");
     expect(onTasks.activeNav).toBe("tasks");
-    expect(onTasks.activeStageTab).toBe("doc");
+    expect(onTasks.activeStageTab).toBe("summary");
     expect(isSplitChatLayout(onTasks.activeNav)).toBe(false);
     expect(selectPrecisionNav(onTasks, "tasks")).toBe(onTasks);
 
@@ -369,10 +368,11 @@ describe("PrecisionDesktopShell SSR rendering", () => {
     expect(html).toContain('data-testid="precision-chat-split"');
     expect(html).toContain('data-slot="chat">ODK-1');
     expect(html).toContain('data-slot="files">Wire desktop shell');
-    // Desktop stage exposes Artifacts / Files / Tasks (with optional count badges) and hides duplicate Terminal.
+    // The side panel lists tasks only when there are any, and leaves the terminal to the header's switch
+    expect(html).toContain('data-testid="precision-stage-tab-summary"');
     expect(html).toContain('data-testid="precision-stage-tab-doc"');
     expect(html).toContain('data-testid="precision-stage-tab-files"');
-    expect(html).toContain('data-testid="precision-stage-tab-task"');
+    expect(html).not.toContain('data-testid="precision-stage-tab-task"');
     expect(html).not.toContain('data-testid="precision-stage-tab-terminal"');
     expect(html).toContain('data-testid="precision-stage-collapse"');
 
@@ -606,8 +606,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
         children: createElement(PrecisionLiveChatHeader, {
           activeThread: thread,
           activeAgent: agent,
-          displayRef: "CAN-45",
-          dotVariant: "run",
+          heading: chatHeading({ thread, agent, displayRef: "CAN-45", isZh: true }),
           stageOpen: false,
           hideHeader: false,
           onSelectStageTab: () => {},
@@ -621,7 +620,6 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(html).toContain("CAN-45 提取视频提示词");
     expect(html).toContain('data-testid="precision-header-agent-name"');
     expect(html).toContain("app全栈工程师");
-    expect(html).toContain('data-testid="precision-header-rename-btn"');
   });
 
   it("does not duplicate agent name when thread title equals agent name", () => {
@@ -631,8 +629,11 @@ describe("Agent-owned thread title & owner badge visibility", () => {
         children: createElement(PrecisionLiveChatHeader, {
           activeThread: { ...thread, id: "term-main", title: "app全栈工程师" },
           activeAgent: agent,
-          displayRef: "",
-          dotVariant: "idle",
+          heading: chatHeading({
+            thread: { ...thread, title: "app全栈工程师" },
+            agent,
+            isZh: true,
+          }),
           stageOpen: false,
           hideHeader: false,
           onSelectStageTab: () => {},
@@ -679,7 +680,7 @@ describe("Agent-owned thread title & owner badge visibility", () => {
     expect(html).toContain("正在运行全量单测并校验 OTA 镜像构建产物状态");
   });
 
-  it("shows both thread title and owner agent in Mobile phone header", () => {
+  it("puts the shared title in the phone's top bar", () => {
     const html = renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
@@ -693,14 +694,11 @@ describe("Agent-owned thread title & owner badge visibility", () => {
           onSelectThread: () => {},
           onNewChat: () => {},
           renderChat: () => createElement("div", null, "chat"),
+          renderChatTitle: ({ activeThread }) => createElement("b", null, `title ${activeThread.id}`),
         }),
       }),
     );
-
-    expect(html).toContain('data-testid="precision-mobile-header-thread-title"');
-    expect(html).toContain("CAN-45 提取视频提示词");
-    expect(html).toContain('data-testid="precision-mobile-header-agent-name"');
-    expect(html).toContain("app全栈工程师");
+    expect(html).toContain("title term-can45");
   });
 
   it("keeps the global Split Create button persistent across every nav tab with contextual labels", () => {
@@ -1312,7 +1310,7 @@ describe("resolveScopedActiveThread", () => {
     expect(withSpacesHtml).toContain('data-testid="precision-active-space-members-btn"');
   });
 
-  it("renders live count badges on Desktop Workspace stage tabs when getStageTabCounts returns positive counts", () => {
+  it("counts the open tasks on their tab", () => {
     const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
     store.allocate({
       sessionId: alexAgent.terminalId,
@@ -1343,8 +1341,6 @@ describe("resolveScopedActiveThread", () => {
     expect(html).toContain('data-testid="precision-stage-tab-task"');
     expect(html).toContain('data-testid="precision-stage-tab-agent"');
     expect(html).not.toContain('data-testid="precision-stage-tab-terminal"');
-    expect(html).toContain('data-testid="precision-stage-tab-count-doc"');
-    expect(html).toContain(">4<");
     expect(html).toContain('data-testid="precision-stage-tab-count-task"');
     expect(html).toContain(">2<");
   });
@@ -1576,10 +1572,8 @@ describe("resolveScopedActiveThread", () => {
     expect(attentionOnlyHtml).toContain("Next unread (1)");
   });
 
-  it("exposes Pin/Unpin in ChatMenuItems and always reports hasChatMenuItems as true", () => {
+  it("exposes Pin/Unpin in ChatMenuItems", () => {
     useOdkUiStore.getState().resetUiStore();
-    expect(hasChatMenuItems({ thread: alexThread })).toBe(true);
-
     const renderMenu = (isZh: boolean, isPinned?: boolean) =>
       renderToStaticMarkup(
         createElement(
@@ -1590,8 +1584,8 @@ describe("resolveScopedActiveThread", () => {
       );
 
     expect(renderMenu(true)).toContain('data-testid="precision-chat-menu-toggle-pin"');
-    expect(renderMenu(true)).toContain("置顶主线");
-    expect(renderMenu(false)).toContain("Pin main line");
+    expect(renderMenu(true)).toContain("置顶");
+    expect(renderMenu(false)).toContain("Pin");
 
     expect(renderMenu(true, true)).toContain("取消置顶");
     expect(renderMenu(false, true)).toContain("Unpin");

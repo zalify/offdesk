@@ -1,22 +1,7 @@
-import React, { useState } from "react";
-import { Plus, X } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
-import { cn } from "@/lib/cn";
 import type { TerminalBot } from "@/lib/terminalBotsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
-import {
-  Button,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  IconButton,
-  Spinner,
-  StatusDot,
-  UnstyledAction,
-  type StatusDotTone,
-} from "@/components/odk-ui";
+import type { StatusDotTone } from "@/components/odk-ui";
 import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 
@@ -28,8 +13,8 @@ export interface BotSessionTabItem {
 }
 
 /**
- * Build the ordered list of top tabs for a Bot's conversations:
- * - Primary session (`agent.terminalId`) is always first, labeled "主聊天" / "Main".
+ * An agent's conversations:
+ * - Primary session (`agent.terminalId`) is always first, labeled "主对话" / "Main chat".
  * - Additional 1:N sub-sessions follow, ordered by most recently active/created,
  *   labeled by their task_ref or cleaned conversation title.
  */
@@ -104,7 +89,7 @@ export function buildBotSessionTabs(params: {
     if (isPrimary) {
       return {
         terminalId,
-        label: isZh ? "主聊天" : "Main",
+        label: isZh ? "主对话" : "Main chat",
         isPrimary: true,
         tone: resolveTone(terminalId),
       };
@@ -118,7 +103,7 @@ export function buildBotSessionTabs(params: {
     const cleaned = rawTitle
       ? cleanConversationTitle(rawTitle, "").trim()
       : "";
-    const fallbackLabel = isZh ? `子会话 ${subIdx}` : `Chat ${subIdx}`;
+    const fallbackLabel = isZh ? `对话 ${subIdx}` : `Chat ${subIdx}`;
     const isSameAsBotName =
       cleaned.toLowerCase() === agent.name.trim().toLowerCase();
     const label =
@@ -135,175 +120,4 @@ export function buildBotSessionTabs(params: {
       tone: resolveTone(terminalId),
     };
   });
-}
-
-export interface PrecisionBotSessionTabsProps {
-  tabs: readonly BotSessionTabItem[];
-  activeTerminalId: string | null;
-  creating?: boolean;
-  isZh: boolean;
-  onSelectSession: (terminalId: string) => void;
-  onCreateSession?: () => void;
-  onDeleteSession?: (terminalId: string) => void;
-}
-
-/**
- * Compact top sub-session tab bar for a Bot thread (`[主聊天] [子会话1] [子会话2] [+]`).
- * Keeps single-pane Bot workflows snappy without cluttering Stacked Panes.
- */
-export function PrecisionBotSessionTabs({
-  tabs,
-  activeTerminalId,
-  creating = false,
-  isZh,
-  onSelectSession,
-  onCreateSession,
-  onDeleteSession,
-}: PrecisionBotSessionTabsProps) {
-  const [confirmTab, setConfirmTab] = useState<BotSessionTabItem | null>(null);
-  if (tabs.length === 0) return null;
-
-  return (
-    <>
-      <div
-        data-testid="precision-bot-session-tabs"
-        className="flex h-8 shrink-0 items-center gap-1 border-b border-border-outline/70 bg-background-secondary/40 px-2.5"
-      >
-        <div
-          role="tablist"
-          aria-label={isZh ? "智能体会话标签" : "Bot sessions"}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        >
-          {tabs.map((tab) => {
-            const active = tab.terminalId === activeTerminalId;
-            const canDelete = !tab.isPrimary && Boolean(onDeleteSession);
-            return (
-              <div
-                key={tab.terminalId}
-                className={cn(
-                  "group/bottab inline-flex h-6 max-w-[180px] shrink-0 items-center rounded-md transition-colors",
-                  active
-                    ? "bg-surface text-foreground shadow-2xs ring-1 ring-border-outline/80"
-                    : "text-foreground-muted hover:bg-surface-hover/70 hover:text-foreground",
-                )}
-              >
-                <UnstyledAction
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={
-                    tab.isPrimary
-                      ? "precision-bot-session-tab-main"
-                      : `precision-bot-session-tab-${tab.terminalId}`
-                  }
-                  title={tab.label}
-                  onClick={() => onSelectSession(tab.terminalId)}
-                  onContextMenu={
-                    canDelete
-                      ? (e) => {
-                          e.preventDefault();
-                          setConfirmTab(tab);
-                        }
-                      : undefined
-                  }
-                  className={cn(
-                    "inline-flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-[11.5px]",
-                    active && "font-medium",
-                    canDelete && "pr-1",
-                  )}
-                >
-                  {tab.tone ? <StatusDot tone={tab.tone} size="xs" /> : null}
-                  <span className="truncate">{tab.label}</span>
-                </UnstyledAction>
-                {canDelete ? (
-                  <IconButton
-                    variant="ghost"
-                    size="icon-xs"
-                    data-testid={`precision-bot-session-delete-${tab.terminalId}`}
-                    aria-label={
-                      isZh ? `删除子会话 ${tab.label}` : `Delete chat ${tab.label}`
-                    }
-                    title={isZh ? "删除此子会话" : "Delete sub-chat"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmTab(tab);
-                    }}
-                    className={cn(
-                      "mr-0.5 size-4 shrink-0 rounded text-foreground-muted hover:bg-surface-hover hover:text-destructive",
-                      active
-                        ? "opacity-75 hover:opacity-100"
-                        : "opacity-0 group-hover/bottab:opacity-100 group-focus-within/bottab:opacity-100",
-                    )}
-                  >
-                    <X size={10.5} strokeWidth={2.2} />
-                  </IconButton>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-
-        {onCreateSession ? (
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            disabled={creating}
-            onClick={onCreateSession}
-            data-testid="precision-bot-session-new"
-            aria-label={isZh ? "与该智能体发起新会话" : "New chat with this Bot"}
-            title={isZh ? "新会话" : "New chat"}
-            className="h-6 w-6 shrink-0 rounded-md text-foreground-muted hover:bg-surface hover:text-foreground"
-          >
-            {creating ? (
-              <Spinner className="size-3" />
-            ) : (
-              <Plus size={13} strokeWidth={2} />
-            )}
-          </IconButton>
-        ) : null}
-      </div>
-
-      <Dialog
-        open={Boolean(confirmTab)}
-        onOpenChange={(open) => {
-          if (!open) setConfirmTab(null);
-        }}
-        className="max-w-[380px]"
-        data-testid="precision-bot-session-delete-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle>{isZh ? "删除子会话" : "Delete sub-chat"}</DialogTitle>
-          <DialogDescription>
-            {isZh
-              ? `确定要删除子会话「${confirmTab?.label ?? ""}」吗？删除后将结束并移除该子会话，无法撤销。`
-              : `Delete sub-chat "${confirmTab?.label ?? ""}"? This ends and removes the sub-chat and cannot be undone.`}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setConfirmTab(null)}
-          >
-            {isZh ? "取消" : "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            autoFocus
-            data-testid="precision-bot-session-delete-confirm"
-            onClick={() => {
-              if (!confirmTab) return;
-              const tid = confirmTab.terminalId;
-              setConfirmTab(null);
-              onDeleteSession?.(tid);
-            }}
-          >
-            {isZh ? "确认删除" : "Delete"}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-    </>
-  );
 }

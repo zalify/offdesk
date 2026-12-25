@@ -52,7 +52,7 @@ describe("buildBotSessionTabs", () => {
       isZh: true,
     });
     expect(tabsZh).toEqual([
-      { terminalId: "t-main", label: "主聊天", isPrimary: true, tone: null },
+      { terminalId: "t-main", label: "主对话", isPrimary: true, tone: null },
       {
         terminalId: "t-sub-1",
         label: "Fix CI build",
@@ -73,7 +73,7 @@ describe("buildBotSessionTabs", () => {
       isZh: false,
     });
     expect(tabsEn).toEqual([
-      { terminalId: "t-main", label: "Main", isPrimary: true, tone: null },
+      { terminalId: "t-main", label: "Main chat", isPrimary: true, tone: null },
     ]);
   });
 
@@ -90,6 +90,6 @@ describe("buildBotSessionTabs", () => {
       ],
       isZh: true,
     });
-    expect(tabs[1]?.label).toBe("子会话 1");
+    expect(tabs[1]?.label).toBe("对话 1");
   });
 });
