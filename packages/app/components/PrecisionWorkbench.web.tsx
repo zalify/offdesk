@@ -44,6 +44,7 @@ import type {
   FilesMachineOption,
   PinnedFolderItem,
   PrecisionFileNode,
+  PrecisionFilesViewProps,
 } from "./PrecisionFilesView.web";
 import { resolveMobileFormFactor } from "@/lib/mobileFormFactor";
 import { ArrowUpCircle, Check, Copy, LogOut, Plus, RefreshCw, Sparkles } from "lucide-react";
@@ -136,16 +137,25 @@ const NoHubDegradedView = React.lazy(() =>
     default: m.NoHubDegradedView,
   })),
 );
-const PrecisionFilesView = React.lazy(() =>
-  import("./PrecisionFilesView.web").then((m) => ({
-    default: m.PrecisionFilesView,
-  })),
-);
-const PrecisionComputerView = React.lazy(() =>
-  import("./PrecisionComputerView.web").then((m) => ({
+let loadedFilesView: React.ComponentType<PrecisionFilesViewProps> | null = null;
+const importFilesView = () =>
+  import("./PrecisionFilesView.web").then((m) => {
+    loadedFilesView = m.PrecisionFilesView;
+    return { default: m.PrecisionFilesView };
+  });
+const PrecisionFilesView = React.lazy(importFilesView);
+/** React holds a lazy component back for 0.3 s even when its code is there: use that directly. */
+function LoadedFilesView(props: PrecisionFilesViewProps) {
+  const [View] = useState(() => loadedFilesView ?? PrecisionFilesView);
+  return <View {...props} />;
+}
+const PrecisionComputerView = React.lazy(() => {
+  // Its first section: loaded along with it, so that opening it does not wait
+  void importFilesView().catch(() => undefined);
+  return import("./PrecisionComputerView.web").then((m) => ({
     default: m.PrecisionComputerView,
-  })),
-);
+  }));
+});
 const PrecisionAppearancePanel = React.lazy(() =>
   import("./PrecisionAppearancePanel.web").then((m) => ({
     default: m.PrecisionAppearancePanel,
@@ -1007,12 +1017,16 @@ export function PrecisionWorkbench({
           threads={threads ?? []}
           hubConnected={hubConnected}
           isZh={isZh}
-          phone={formFactor === "phone"}
+          folders={filesPinnedFolders}
           onOpenThread={opts.onOpenThread}
-          renderFiles={(machineId, computerOpts) => (
-            <PrecisionFilesView
+          // Its own placeholder: the list beside or under it stays
+          renderFiles={(machineId, computerOpts) => withLazyPane(
+            <LoadedFilesView
               key={`computer-files:${machineId}`}
-              mode={formFactor === "phone" ? "mobile" : "full"}
+              // A tree beside the file only where there is room for both
+              mode={formFactor === "desktop" ? "full" : "mobile"}
+              inPage
+              goTo={computerOpts.goTo}
               liveMode={Boolean(filesMachines && filesMachines.length > 0)}
               machines={filesMachines}
               initialMachineId={machineId}
@@ -1021,15 +1035,10 @@ export function PrecisionWorkbench({
               }
               pinnedFolders={filesPinnedFolders}
               treesByMachine={filesTreesByMachine}
-              hideMachinePicker
               onReferenceInChat={onReferenceFileInChat}
               onStartAgentHere={(dirPath, mId) => onStartAgentInFolder?.(mId, dirPath)}
-              onOpenTerminalHere={
-                computerOpts?.onOpenTerminalHere
-                  ? (dirPath) => computerOpts.onOpenTerminalHere?.(dirPath)
-                  : undefined
-              }
-            />
+              onOpenTerminalHere={computerOpts.onOpenTerminalHere}
+            />,
           )}
         />
       ) : hubConnected ? (

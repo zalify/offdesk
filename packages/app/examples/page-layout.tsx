@@ -5,7 +5,7 @@
 import "../global.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { FileText, MessageSquare, Plus, Table2, Trash2 } from "lucide-react";
+import { FileText, Folder, MessageSquare, Plus, Table2, Trash2 } from "lucide-react";
 import {
   ConfirmDeleteDialog,
   DetailBar,
@@ -20,9 +20,14 @@ import {
   ListEmpty,
   ListHeader,
   ListHeaderAction,
+  ListLink,
+  ListLinks,
   ListRow,
   ListSectionHeading,
+  ListTitleMenu,
   MenuItem,
+  MenuRadioGroup,
+  MenuRadioItem,
   PageFrameProvider,
   SegmentedControl,
   SegmentedControlItem,
@@ -83,6 +88,7 @@ function ExamplePage() {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [folded, setFolded] = useState(false);
+  const [place, setPlace] = useState("示例");
   const [deleting, setDeleting] = useState(false);
   const open = items.find((item) => item.id === openId) ?? null;
   const shown = items.filter(
@@ -97,7 +103,17 @@ function ExamplePage() {
         <>
           <ListHeader
             testId="example"
-            title="示例"
+            title={
+              <ListTitleMenu label="切换" title={place}>
+                <MenuRadioGroup value={place} onValueChange={(next) => setPlace(String(next))}>
+                  {["示例", "另一处"].map((name) => (
+                    <MenuRadioItem key={name} value={name} closeOnClick>
+                      {name}
+                    </MenuRadioItem>
+                  ))}
+                </MenuRadioGroup>
+              </ListTitleMenu>
+            }
             search={{ label: "搜索", query, onQueryChange: setQuery }}
           >
             <ListHeaderAction label="新建">
@@ -134,6 +150,11 @@ function ExamplePage() {
               collapsed={folded}
               onToggle={() => setFolded((prev) => !prev)}
             />
+            <ListSectionHeading label="固定入口" />
+            <ListLinks label="固定入口">
+              <ListLink icon={<Folder />} title="文件" onOpen={() => {}} />
+              <ListLink icon={<Table2 />} title="数据" value="3 个在运行" onOpen={() => {}} />
+            </ListLinks>
           </ListBody>
         </>
       }

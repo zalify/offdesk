@@ -5,12 +5,16 @@ import { I18nProvider } from "@/lib/i18n";
 import {
   DetailBar,
   DetailPanel,
+  DetailStep,
   DetailTitle,
   ListBody,
   ListDetailPage,
   ListHeader,
+  ListLink,
+  ListLinks,
   ListRow,
   ListSectionHeading,
+  ListTitleMenu,
   PageFrameProvider,
   type PageFrame,
 } from "./layout";
@@ -122,5 +126,56 @@ describe("the list's parts", () => {
     );
     expect(folding).toContain('aria-expanded="false"');
     expect(folding).toContain(">3<");
+  });
+});
+
+describe("DetailStep", () => {
+  it("gives what was opened within a detail a way back on every screen", () => {
+    const step = page({
+      detail: createElement(DetailStep, {
+        onBack: noop,
+        children: createElement(DetailBar, {
+          children: createElement(DetailTitle, { value: "终端" }),
+        }),
+      }),
+    });
+    for (const frame of [DESKTOP, FOLDABLE]) {
+      const html = render(step, frame);
+      expect(html).toContain('data-testid="detail-back"');
+      expect(html).toContain('data-testid="detail-expand"');
+    }
+  });
+});
+
+describe("ListLinks", () => {
+  const links = createElement(ListLinks, {
+    label: "电脑",
+    children: createElement(ListLink, {
+      icon: createElement("svg"),
+      title: "终端",
+      value: "2 个在运行",
+      active: true,
+      onOpen: noop,
+    }),
+  });
+
+  it("marks the open one beside the detail, and points onwards on a phone", () => {
+    expect(render(links, DESKTOP)).toContain('aria-current="true"');
+    expect(render(links, DESKTOP)).not.toContain("lucide-chevron-right");
+    expect(render(links, PHONE)).not.toContain("aria-current");
+    expect(render(links, PHONE)).toContain("lucide-chevron-right");
+  });
+});
+
+describe("ListTitleMenu", () => {
+  it("is only a name while there is nothing to choose from", () => {
+    const menu = (children?: ReactNode) =>
+      render(
+        createElement(ListTitleMenu, { label: "切换电脑", title: "Mac mini", children }),
+        PHONE,
+      );
+    expect(menu()).toContain("<h2");
+    expect(menu()).not.toContain("aria-haspopup");
+    expect(menu(createElement("i"))).toContain("aria-haspopup");
   });
 });

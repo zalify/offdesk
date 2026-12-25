@@ -49,9 +49,14 @@ import {
 import {
   Button,
   CodeEditorTextarea,
+  DetailBar,
+  DetailBarAction,
+  DetailBarButton,
+  DetailStep,
+  DetailTitle,
+  HtmlContent,
   SegmentedControl,
   SegmentedControlItem,
-  HtmlContent,
 } from "@/components/odk-ui";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
 import { DocxViewer } from "./DocxViewer.web";
@@ -178,6 +183,8 @@ export interface PrecisionRemoteFilePreviewProps {
   galleryPaths?: readonly string[];
   onSelectGalleryPath?: (nextPath: string) => void;
   embeddedInTabs?: boolean;
+  /** It has the whole detail: its name and buttons are in the detail's bar. */
+  asPage?: boolean;
 }
 
 export function PrecisionRemoteFilePreview({
@@ -189,6 +196,7 @@ export function PrecisionRemoteFilePreview({
   galleryPaths,
   onSelectGalleryPath,
   embeddedInTabs = false,
+  asPage = false,
 }: PrecisionRemoteFilePreviewProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
@@ -1011,12 +1019,85 @@ export function PrecisionRemoteFilePreview({
     );
   };
 
+  const pathStrip = (
+    <div
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3.5 py-1 font-mono text-[11px] text-foreground-muted"
+      title={path}
+    >
+      <span className="min-w-0 truncate">{path}</span>
+      <div className="inline-flex shrink-0 items-center gap-2">
+        {renderModeToggle()}
+        {renderStatusIndicator()}
+      </div>
+    </div>
+  );
+
   return (
     <div
       data-testid="precision-remote-file-preview"
       className="flex h-full min-h-0 flex-col bg-surface text-foreground"
     >
-      {embeddedInTabs ? (
+      {asPage ? (
+        <>
+          <DetailStep onBack={handleBackToTreeClick}>
+            <DetailBar
+              actions={
+                isEditing ? (
+                  <>
+                    <DetailBarButton
+                      disabled={saving}
+                      onClick={handleCancelEdit}
+                      data-testid="precision-file-cancel-edit-btn"
+                    >
+                      {isZh ? "取消" : "Cancel"}
+                    </DetailBarButton>
+                    <DetailBarButton
+                      primary
+                      busy={saving}
+                      disabled={saving || !isDirty}
+                      onClick={() => void handleSaveEdit({ exitAfterSave: true })}
+                      data-testid="precision-file-save-btn"
+                    >
+                      {isZh ? "保存" : "Save"}
+                    </DetailBarButton>
+                  </>
+                ) : (
+                  <>
+                    {canEdit ? (
+                      <DetailBarAction
+                        label={isZh ? "编辑" : "Edit"}
+                        onClick={handleStartEdit}
+                        data-testid="precision-file-edit-btn"
+                      >
+                        <Pencil />
+                      </DetailBarAction>
+                    ) : null}
+                    <DetailBarAction
+                      label={isZh ? "下载" : "Download"}
+                      disabled={downloading}
+                      onClick={handleDownload}
+                      data-testid="precision-file-download-btn"
+                    >
+                      {downloading ? <Loader2 className="animate-spin" /> : <Download />}
+                    </DetailBarAction>
+                    {onReferenceInChat ? (
+                      <DetailBarAction
+                        label={isZh ? "在对话里引用" : "Cite in chat"}
+                        onClick={() => onReferenceInChat(path)}
+                      >
+                        <AtSign />
+                      </DetailBarAction>
+                    ) : null}
+                  </>
+                )
+              }
+            >
+              <DetailTitle value={fileName} />
+            </DetailBar>
+          </DetailStep>
+          {pathStrip}
+        </>
+      ) : embeddedInTabs ? (
         /* Slim single-row sub-toolbar when embedded inside unified tabs */
         <div
           data-testid="precision-file-embedded-toolbar"
@@ -1079,17 +1160,7 @@ export function PrecisionRemoteFilePreview({
             {renderActionButtons()}
           </div>
 
-          {/* File path strip */}
-          <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-background px-3.5 py-1 font-mono text-[11px] text-foreground-muted"
-            title={path}
-          >
-            <span className="min-w-0 truncate">{path}</span>
-            <div className="inline-flex shrink-0 items-center gap-2">
-              {renderModeToggle()}
-              {renderStatusIndicator()}
-            </div>
-          </div>
+          {pathStrip}
         </>
       )}
 

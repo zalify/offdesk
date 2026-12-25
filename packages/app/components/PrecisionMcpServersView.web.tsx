@@ -15,6 +15,12 @@ import { PrecisionMcpLoginDialog } from "@/components/PrecisionMcpLoginDialog.we
 import {
   Badge,
   Button,
+  DetailBar,
+  DetailBarAction,
+  DetailBarButton,
+  DetailBody,
+  DetailStep,
+  DetailTitle,
   Dialog,
   DialogBody,
   DialogDescription,
@@ -101,7 +107,7 @@ export function PrecisionMcpServersView({
 }: {
   isZh: boolean;
   machines: readonly FilesMachineOption[];
-  /** Embedded in the 电脑 page: that page picks the computer, so no picker here. */
+  /** A detail of the 电脑 page, with its own bar: that page picks the computer. */
   machineId?: string;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
@@ -243,7 +249,12 @@ export function PrecisionMcpServersView({
 
   const machineItems = Object.fromEntries(machines.map((m) => [m.id, m.label]));
 
-  return (
+  const openCatalog = () => {
+    setChoice(installed.length > 1 ? "both" : (installed[0] ?? "claude"));
+    setBrowsing(true);
+  };
+
+  const view = (
     <div className="flex flex-col gap-5" data-testid="precision-mcp-servers">
       {browsing && snapshot ? (
         <PrecisionMcpCatalogPage
@@ -252,81 +263,78 @@ export function PrecisionMcpServersView({
           configured={snapshot.agents}
           choice={choice}
           onChoice={setChoice}
-          onBack={() => setBrowsing(false)}
+          onBack={fixedMachineId ? undefined : () => setBrowsing(false)}
           onAdd={addToAgents}
           onCustom={(entry) => setAdding({ prefill: entry ?? null })}
           onSignIn={(name) => setSigningIn({ name, fresh: false })}
         />
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            {fixedMachineId ? null : machines.length > 1 ? (
-              <Select
-                items={machineItems}
-                value={machineId}
-                onValueChange={(v) => {
-                  if (typeof v === "string") setPicked(v);
-                }}
-              >
-                <SelectTrigger
-                  className="min-w-44 flex-1 @3xl:max-w-64"
-                  data-testid="precision-mcp-machine"
+          {fixedMachineId ? null : (
+            <div className="flex flex-wrap items-center gap-2">
+              {machines.length > 1 ? (
+                <Select
+                  items={machineItems}
+                  value={machineId}
+                  onValueChange={(v) => {
+                    if (typeof v === "string") setPicked(v);
+                  }}
                 >
-                  <SelectValue>{machine?.label ?? ""}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {machines.map((m) => (
-                    <SelectItem key={m.id} value={m.id}>
-                      {m.label}
-                      {m.online ? "" : isZh ? "（离线）" : " (offline)"}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            ) : (
-              <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
-                <StatusDot tone={machine?.online ? "online" : "offline"} />
-                <span className="truncate">{machine?.label}</span>
-              </span>
-            )}
-            <div className="ml-auto flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!snapshot || check.isPending}
-                onClick={() => check.mutate()}
-                data-testid="precision-mcp-check"
-              >
-                {check.isPending ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <Activity />
-                )}
-                {check.isPending
-                  ? isZh
-                    ? "检查中…"
-                    : "Checking…"
-                  : isZh
-                    ? "检查连接"
-                    : "Check"}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!snapshot || installed.length === 0}
-                onClick={() => {
-                  setChoice(
-                    installed.length > 1 ? "both" : (installed[0] ?? "claude"),
-                  );
-                  setBrowsing(true);
-                }}
-                data-testid="precision-mcp-add"
-              >
-                <Plus />
-                {isZh ? "添加" : "Add"}
-              </Button>
+                  <SelectTrigger
+                    className="min-w-44 flex-1 @3xl:max-w-64"
+                    data-testid="precision-mcp-machine"
+                  >
+                    <SelectValue>{machine?.label ?? ""}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {machines.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.label}
+                        {m.online ? "" : isZh ? "（离线）" : " (offline)"}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : (
+                <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
+                  <StatusDot tone={machine?.online ? "online" : "offline"} />
+                  <span className="truncate">{machine?.label}</span>
+                </span>
+              )}
+              <div className="ml-auto flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!snapshot || check.isPending}
+                  onClick={() => check.mutate()}
+                  data-testid="precision-mcp-check"
+                >
+                  {check.isPending ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <Activity />
+                  )}
+                  {check.isPending
+                    ? isZh
+                      ? "检查中…"
+                      : "Checking…"
+                    : isZh
+                      ? "检查连接"
+                      : "Check"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!snapshot || installed.length === 0}
+                  onClick={openCatalog}
+                  data-testid="precision-mcp-add"
+                >
+                  <Plus />
+                  {isZh ? "添加" : "Add"}
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
 
           {!machine?.online ? (
             <NoticeBanner
@@ -480,6 +488,53 @@ export function PrecisionMcpServersView({
         </DialogFooter>
       </Dialog>
     </div>
+  );
+
+  if (!fixedMachineId) return view;
+  return (
+    <>
+      {browsing && snapshot ? (
+        <DetailStep onBack={() => setBrowsing(false)}>
+          <DetailBar>
+            <DetailTitle value={isZh ? "添加 MCP 服务" : "Add an MCP server"} />
+          </DetailBar>
+        </DetailStep>
+      ) : (
+        <DetailBar
+          actions={
+            <>
+              <DetailBarAction
+                label={
+                  check.isPending
+                    ? isZh
+                      ? "正在检查连接"
+                      : "Checking"
+                    : isZh
+                      ? "检查连接"
+                      : "Check connections"
+                }
+                disabled={!snapshot || check.isPending}
+                onClick={() => check.mutate()}
+                data-testid="precision-mcp-check"
+              >
+                {check.isPending ? <Spinner /> : <Activity />}
+              </DetailBarAction>
+              <DetailBarButton
+                disabled={!snapshot || installed.length === 0}
+                onClick={openCatalog}
+                data-testid="precision-mcp-add"
+              >
+                <Plus />
+                {isZh ? "添加" : "Add"}
+              </DetailBarButton>
+            </>
+          }
+        >
+          <DetailTitle value={isZh ? "MCP 服务" : "MCP servers"} />
+        </DetailBar>
+      )}
+      <DetailBody>{view}</DetailBody>
+    </>
   );
 }
 

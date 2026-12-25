@@ -913,7 +913,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       allFindings.push(...(await auditLayout(page, `phone/${id}`)));
     }
 
-    // 电脑 › MCP: five sections in one row, server rows with long commands
+    // 电脑 › MCP 服务: server rows with long commands
     const computerMcp = page.locator('[data-testid="computer-section-mcp"]').first();
     if (await computerMcp.isVisible().catch(() => false)) {
       await computerMcp.click();
@@ -954,8 +954,6 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-catalog.png") });
       }
-      // A long page: it scrolls under the floating dock and its end clears it
-      await expect(page.locator('[data-dock-pad] [data-testid="precision-mcp-catalog"]')).toHaveCount(1);
       await page.locator('[data-testid="precision-mcp-catalog-search"]').first().fill("数据库");
       await expect(page.locator('[data-testid="precision-mcp-catalog-supabase"]')).toBeVisible();
       await expect(page.locator('[data-testid="precision-mcp-catalog-github"]')).toHaveCount(0);
@@ -963,9 +961,12 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       if (process.env.LAYOUT_SHOTS) {
         await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, "phone-computer-mcp-catalog-search.png") });
       }
-      await page.locator('[data-testid="precision-mcp-catalog-back"]').first().click();
+      // Back to the servers, then to the computer
+      await page.getByTestId("detail-back").click();
       await expect(page.locator('[data-testid="precision-mcp-add"]')).toBeVisible();
-      await page.locator('[data-testid="computer-section-files"]').first().click();
+      await page.getByTestId("detail-back").click();
+      await expect(page.getByTestId("detail-bar")).toHaveCount(0);
+      await page.getByTestId("computer-section-files").click();
       await page.waitForTimeout(300);
     }
 
@@ -2412,6 +2413,172 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await context.close();
     });
   }
+
+  // ODK-272: a computer's parts and folders are in one list; what is picked is beside it or over it
+  for (const screen of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 820, height: 900, touch: true },
+    { name: "desktop", width: 1280, height: 800, touch: false },
+  ]) {
+    test(`Computer: files, terminals, browser and state, on ${screen.name}`, async ({ browser }) => {
+      const phone = screen.name === "phone";
+      const context = await browser.newContext({
+        viewport: { width: screen.width, height: screen.height },
+        hasTouch: screen.touch,
+        isMobile: screen.touch,
+        locale: "zh-CN",
+      });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await hideFeedbackHint(page);
+      const gb = 1024 ** 3;
+      const { bootstrap } = buildMockFixture();
+      const terminals = [
+        ...bootstrap.terminals,
+        { ...bootstrap.terminals[0], id: "sh-1", title: "zsh", custom_title: "构建", cwd: "/Users/dev/workspaces/acme-shop" },
+      ];
+      await page.route("**/api/bootstrap", (route) =>
+        route.fulfill({
+          json: {
+            ...bootstrap,
+            terminals,
+            machine_stats: [
+              { machine_id: "m1", stats: { cpu_percent: 23, memory_used: 41 * gb, memory_total: 64 * gb, disks: [{ mount_point: "/", total_bytes: 994 * gb, used_bytes: 950 * gb }] } },
+            ],
+            agent_browsers: [
+              { id: "b1", machine_id: "m1", url: "https://acme.example/pricing", title: "定价 · Acme", opener_terminal_id: "term-2", controller: "agent" },
+            ],
+          },
+        }),
+      );
+      const ended: string[] = [];
+      await page.route(/\/terminals\/sh-1(\?|$)/, (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        ended.push("sh-1");
+        return route.fulfill({ status: 204 });
+      });
+
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+      await page.getByTestId("precision-nav-files").click();
+      const audit = async (label: string) => {
+        await page.waitForTimeout(400);
+        if (process.env.LAYOUT_SHOTS) {
+          await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `computer-${screen.name}-${label}.png`) });
+        }
+        expect(await auditLayout(page, `${screen.name}/computer-${label}`)).toEqual([]);
+      };
+      const back = () => page.getByTestId("detail-back").click();
+      const toList = async () => {
+        if (!phone) return;
+        await back();
+        await expect(page.getByTestId("detail-bar")).toHaveCount(0);
+      };
+
+      // What needs a person is said in the list
+      await expect(page.getByTestId("computer-section-status")).toContainText("磁盘快满了");
+      await expect(page.getByTestId("computer-section-terminals")).toContainText("个在运行");
+      // The page has the browser in its list: no floating button over it as well
+      await expect(page.getByTestId("precision-browser-floating-pill")).toHaveCount(0);
+      await expect(page.getByTestId("detail-bar")).toHaveCount(phone ? 0 : 1);
+      await audit("list");
+
+      await page.getByTestId("computer-section-files").click();
+      if (screen.name === "desktop") {
+        await page.getByText("README.md").first().click();
+        await expect(page.getByTestId("precision-remote-file-preview")).toBeVisible();
+      } else {
+        // One folder at a time: back leads through the folders, then out of the files
+        await expect(page.getByTestId("files-here")).toBeVisible();
+        const first = await page.getByTestId("files-here").innerText();
+        await page.getByTestId("files-entry-packages").click();
+        await expect(page.getByTestId("files-here")).toHaveText("packages");
+        await audit("folder");
+        await back();
+        await expect(page.getByTestId("files-here")).toHaveText(first);
+        await page.getByTestId("files-entry-README.md").click();
+        await audit("file");
+        await back();
+        await expect(page.getByTestId("files-here")).toHaveText(first);
+      }
+      await audit("files");
+      await toList();
+
+      await page.getByTestId("computer-section-terminals").click();
+      await audit("terminals");
+      await page.getByTestId("computer-terminal-sh-1").getByRole("button").click();
+      await expect(page.getByTestId("computer-terminal-name")).toHaveText("构建");
+      await audit("terminal");
+      // Ending one is asked about first, and leads back to the others
+      await page.getByTestId("computer-terminal-more").click();
+      await page.getByTestId("computer-terminal-end").click();
+      await expect(page.getByTestId("confirm-action")).toBeVisible();
+      expect(ended).toEqual([]);
+      await page.getByTestId("confirm-action").click();
+      await expect(page.getByTestId("computer-terminals")).toBeVisible();
+      expect(ended).toEqual(["sh-1"]);
+      await toList();
+
+      await page.getByTestId("computer-section-browser").click();
+      await audit("browsers");
+      await page.getByTestId("computer-browser-b1").getByRole("button").click();
+      await expect(page.getByTestId("computer-browser-close")).toBeVisible();
+      await audit("page");
+      await back();
+      await expect(page.getByTestId("computer-browser-b1")).toBeVisible();
+      await toList();
+
+      await page.getByTestId("computer-section-mcp").click();
+      await expect(page.getByTestId("precision-mcp-servers")).toBeVisible();
+      await audit("mcp");
+      await toList();
+      await page.getByTestId("computer-section-status").click();
+      await expect(page.getByTestId("computer-status")).toBeVisible();
+      await audit("status");
+      await toList();
+
+      // Search finds terminals and folders, and opens a path
+      await page.getByTestId("computer-search-toggle").click();
+      await page.getByTestId("computer-search").fill("构建");
+      await expect(page.getByTestId("computer-list").getByRole("listitem")).toHaveCount(1);
+      await page.getByTestId("computer-search").fill("/Users/dev/workspaces/ODK/README.md");
+      await page.getByTestId("computer-open-path").click();
+      await expect(page.getByTestId("precision-remote-file-preview")).toContainText("README.md");
+      await context.close();
+    });
+  }
+
+  test("Computer: switching to one that is offline says so everywhere, on a phone", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+    await setupApiMocks(page);
+    await hideFeedbackHint(page);
+    const { bootstrap } = buildMockFixture();
+    const machines = [
+      ...bootstrap.machines,
+      { ...bootstrap.machines[0], id: "m2", name: "Old-laptop", status: "offline", online: false },
+    ];
+    await page.route("**/api/bootstrap", (route) => route.fulfill({ json: { ...bootstrap, machines } }));
+    await page.route("**/api/machines", (route) => route.fulfill({ json: machines }));
+    await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+    await page.getByTestId("precision-nav-files").click();
+
+    // One that has not reported yet is not called fine
+    await expect(page.getByTestId("computer-section-status")).toHaveText("状态和用量");
+    await page.getByTestId("computer-machine").click();
+    await page.getByRole("menuitemradio", { name: /Old-laptop/ }).click();
+    await expect(page.getByTestId("computer-machine")).toContainText("Old-laptop");
+    await expect(page.getByTestId("computer-section-status")).toContainText("离线");
+    await expect(page.getByTestId("computer-new-terminal")).toBeDisabled();
+    await page.getByTestId("computer-section-files").click();
+    await expect(page.getByText("Old-laptop 离线了，连上后就能看")).toBeVisible();
+    expect(await auditLayout(page, "phone/computer-offline")).toEqual([]);
+    await context.close();
+  });
 
   test("Desktop (1440x900) has zero overflow or overlap bugs", async ({ browser }) => {
     const context = await browser.newContext({

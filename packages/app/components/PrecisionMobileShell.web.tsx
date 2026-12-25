@@ -4312,7 +4312,8 @@ export function PrecisionMobileShell({
     mobileImMode === "inbox" &&
     (showingPhoneInboxChat || showingBotsWorkspace || (activeNav === "bots" && botChatOpen));
   // Its `ListHeader` is the top of the screen
-  const pageHasOwnHeader = activeNav === "tasks" || activeNav === "docs";
+  const pageHasOwnHeader =
+    activeNav === "tasks" || activeNav === "docs" || activeNav === "files";
   const hidePhoneTopBar =
     pageHasOwnHeader ||
     showingBotsWorkspace ||
@@ -4390,8 +4391,6 @@ export function PrecisionMobileShell({
             >
               <ChevronLeft size={19} strokeWidth={2} />
             </IconButton>
-          ) : mobileImMode === "inbox" && activeNav === "files" ? (
-            accountMenu
           ) : (
             <IconButton
               variant="ghost"
@@ -4422,13 +4421,9 @@ export function PrecisionMobileShell({
                       ? isZh
                         ? "新建对话"
                         : "New chat"
-                      : activeNav === "files"
-                        ? isZh
-                          ? "电脑"
-                          : "Computer"
-                        : isZh
-                          ? "设置"
-                          : "Settings"}
+                      : isZh
+                        ? "设置"
+                        : "Settings"}
               </span>
             </div>
           )}
@@ -4690,11 +4685,17 @@ export function PrecisionMobileShell({
                   </PageFrameProvider>
                 )
               : activeNav === "files"
-                ? renderFiles?.({
-                    activeThread,
-                    surface: "stage",
-                    onOpenThread: openThreadFromNav,
-                  })
+                ? (
+                    <PageFrameProvider
+                      frame={{ density: "touch", split: false, account: accountMenu }}
+                    >
+                      {renderFiles?.({
+                        activeThread,
+                        surface: "stage",
+                        onOpenThread: openThreadFromNav,
+                      })}
+                    </PageFrameProvider>
+                  )
                 : renderSettings?.({ onClose: () => setActiveNav("chat") })}
       </main>
 

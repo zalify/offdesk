@@ -9,6 +9,7 @@ import {
   normalizeBrowserUrl,
   pickSelectedBrowserId,
 } from "@/lib/agentBrowserOverlay";
+import { useI18n } from "@/lib/i18n";
 import { releaseAndCloseAgentBrowser } from "@/lib/useAgentBrowserStream";
 
 const AWAIT_CREATED_MS = 5000;
@@ -38,6 +39,7 @@ export function useAgentBrowserTabs({
   activeTerminalId?: string | null;
   onSelect: (browserId: string) => void;
 }) {
+  const isZh = useI18n().locale === "zh-CN";
   const [adding, setAdding] = useState(false);
   const [address, setAddress] = useState("");
   const [opening, setOpening] = useState(false);
@@ -105,7 +107,11 @@ export function useAgentBrowserTabs({
       if (opening) return;
       const url = normalizeBrowserUrl(address);
       if (!url) {
-        setError("Enter a web address, for example example.com");
+        setError(
+          isZh
+            ? "请输入网址，比如 example.com"
+            : "Enter a web address, for example example.com",
+        );
         return;
       }
       setOpening(true);
@@ -118,13 +124,13 @@ export function useAgentBrowserTabs({
         onSelect(created.id);
       } catch (e) {
         setError(
-          `Could not open the page: ${e instanceof Error ? e.message : String(e)}`,
+          `${isZh ? "网页没有打开：" : "Could not open the page: "}${e instanceof Error ? e.message : String(e)}`,
         );
       } finally {
         setOpening(false);
       }
     },
-    [address, machineId, onSelect, opening],
+    [address, isZh, machineId, onSelect, opening],
   );
 
   const closeTab = useCallback(
@@ -135,7 +141,7 @@ export function useAgentBrowserTabs({
         await releaseAndCloseAgentBrowser(browser, deviceId);
       } catch (e) {
         setError(
-          `Could not close the tab: ${e instanceof Error ? e.message : String(e)}`,
+          `${isZh ? "网页没有关掉：" : "Could not close the tab: "}${e instanceof Error ? e.message : String(e)}`,
         );
         setClosingIds((ids) => {
           const next = new Set(ids);
@@ -144,7 +150,7 @@ export function useAgentBrowserTabs({
         });
       }
     },
-    [deviceId],
+    [deviceId, isZh],
   );
 
   return {

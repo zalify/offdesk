@@ -164,7 +164,8 @@ export function deriveFilesPinnedFolders(
     const mId = rec.machineId || defaultMachineId;
     if (!cwd || cwd === "~") continue;
     const key = `${mId}::${cwd}`;
-    if (seen.has(key)) continue;
+    // Six for each computer: one with many projects doesn't leave the others without any
+    if (seen.has(key) || items.filter((item) => item.machineId === mId).length >= 6) continue;
     seen.add(key);
     const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
     const label = parts[parts.length - 1] ?? cwd;
@@ -174,7 +175,6 @@ export function deriveFilesPinnedFolders(
       path: cwd,
       machineId: mId,
     });
-    if (items.length >= 6) break;
   }
   return items;
 }

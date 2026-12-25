@@ -67,7 +67,8 @@ export function PrecisionMcpCatalogPage({
   configured: readonly McpAgentServers[];
   choice: McpAgentChoice;
   onChoice: (choice: McpAgentChoice) => void;
-  onBack: () => void;
+  /** Left out where the way back is in the bar above. */
+  onBack?: () => void;
   onAdd: (
     agents: McpAgent[],
     name: string,
@@ -150,22 +151,27 @@ export function PrecisionMcpCatalogPage({
       data-testid="precision-mcp-catalog"
     >
       <div className="flex flex-col gap-3">
-        <div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onBack}
-            data-testid="precision-mcp-catalog-back"
-          >
-            <ArrowLeft />
-            {isZh ? "MCP 服务" : "MCP servers"}
-          </Button>
-        </div>
+        {onBack ? (
+          <div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onBack}
+              data-testid="precision-mcp-catalog-back"
+            >
+              <ArrowLeft />
+              {isZh ? "MCP 服务" : "MCP servers"}
+            </Button>
+          </div>
+        ) : null}
         <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-end @2xl:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
-            <h2 className="m-0 text-lg font-semibold text-foreground">
-              {isZh ? "MCP 目录" : "MCP catalog"}
-            </h2>
+            {/* Otherwise the bar above says it */}
+            {onBack ? (
+              <h2 className="m-0 text-lg font-semibold text-foreground">
+                {isZh ? "MCP 目录" : "MCP catalog"}
+              </h2>
+            ) : null}
             <p className="m-0 text-xs leading-relaxed text-muted-foreground">
               {isZh
                 ? `${MCP_CATALOG.servers.length} 个服务方官方托管的服务，点「添加」就能在新对话里用。`
