@@ -87,6 +87,7 @@ import {
   resolveAgentPrimaryThread,
 } from "./PrecisionPixelOffice.web";
 import { PrecisionSidebar } from "./PrecisionSidebar.web";
+import { AppTitleBar } from "./AppTitleBar.web";
 import {
   PrecisionFeishuRail,
   PrecisionFeishuSpaceDropdown,
@@ -1840,6 +1841,10 @@ export function PrecisionDesktopShell({
     }
   };
 
+  // The Mac window buttons are wider than the 56px rail, so the 3-column shell gives them
+  // a strip of their own. Classic mode's sidebar is wide enough to hold them.
+  const macTitleBar = isMacTauri && isFeishuMode;
+
   const dragRegionStyle = tauriDesktop
     ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
     : undefined;
@@ -1850,8 +1855,9 @@ export function PrecisionDesktopShell({
   return (
     <div
       className={cn(
-        "box-border flex h-full min-h-0 w-full overflow-hidden bg-sidebar font-sans text-foreground",
+        "relative box-border flex h-full min-h-0 w-full overflow-hidden bg-sidebar font-sans text-foreground",
         isFeishuMode ? "p-0" : "py-2 pr-2 pl-0",
+        macTitleBar && "pt-9",
         className,
       )}
       data-testid="precision-desktop-shell"
@@ -1859,11 +1865,15 @@ export function PrecisionDesktopShell({
       data-active-nav={activeNav}
       data-active-stage={shownStageTab}
     >
+      {macTitleBar ? (
+        <div className="absolute inset-x-0 top-0">
+          <AppTitleBar isMobile={false} />
+        </div>
+      ) : null}
       {isFeishuMode ? (
         <>
           <PrecisionFeishuRail
             tauriDesktop={tauriDesktop}
-            isMacTauri={isMacTauri}
             dragRegionStyle={dragRegionStyle}
             noDragRegionStyle={noDragRegionStyle}
             activeNav={activeNav}
