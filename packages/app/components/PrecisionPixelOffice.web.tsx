@@ -67,7 +67,8 @@ import {
   resolveThreadDotVariant,
   type PrecisionAgentMember,
 } from "./PrecisionDesktopShell.web";
-const PrecisionTeamOpsDashboard = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const PrecisionTeamOpsDashboard = lazyComponent(() =>
   import("./PrecisionTeamOpsDashboard.web").then((m) => ({
     default: m.PrecisionTeamOpsDashboard,
   })),

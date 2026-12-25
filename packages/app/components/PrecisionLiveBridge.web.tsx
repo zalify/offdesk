@@ -116,7 +116,8 @@ import {
   type BrowserOverlayMode,
 } from "@/lib/agentBrowserOverlay";
 import { upsertAgentBrowser } from "@/lib/bootstrapState";
-const AgentBrowserOverlay = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const AgentBrowserOverlay = lazyComponent(() =>
   import("./AgentBrowserOverlay.web").then((m) => ({
     default: m.AgentBrowserOverlay,
   })),
@@ -278,38 +279,38 @@ import {
   type ForkBotDialogTarget,
 } from "./PrecisionForkBotDialog.web";
 
-const PrecisionBotSettingsDrawer = React.lazy(() =>
+const PrecisionBotSettingsDrawer = lazyComponent(() =>
   import("./PrecisionBotSettingsDrawer.web").then((m) => ({
     default: m.PrecisionBotSettingsDrawer,
   })),
 );
 
-const PrecisionAdoptAgentDialog = React.lazy(() =>
+const PrecisionAdoptAgentDialog = lazyComponent(() =>
   import("./PrecisionAdoptAgentDialog.web").then((m) => ({
     default: m.PrecisionAdoptAgentDialog,
   })),
 );
-const PrecisionHandoffAgentDialog = React.lazy(() =>
+const PrecisionHandoffAgentDialog = lazyComponent(() =>
   import("./PrecisionHandoffAgentDialog.web").then((m) => ({
     default: m.PrecisionHandoffAgentDialog,
   })),
 );
-const PrecisionTerminalSlot = React.lazy(() =>
+const PrecisionTerminalSlot = lazyComponent(() =>
   import("./PrecisionTerminalSlot.web").then((m) => ({
     default: m.PrecisionTerminalSlot,
   })),
 );
-const PrecisionSpaceMembersDialog = React.lazy(() =>
+const PrecisionSpaceMembersDialog = lazyComponent(() =>
   import("./PrecisionSpaceMembersDialog.web").then((m) => ({
     default: m.PrecisionSpaceMembersDialog,
   })),
 );
-const PrecisionNewChatDialog = React.lazy(() =>
+const PrecisionNewChatDialog = lazyComponent(() =>
   import("./PrecisionNewChatDialog.web").then((m) => ({
     default: m.PrecisionNewChatDialog,
   })),
 );
-const PrecisionNewTaskDialog = React.lazy(() =>
+const PrecisionNewTaskDialog = lazyComponent(() =>
   import("./PrecisionNewTaskDialog.web").then((m) => ({
     default: m.PrecisionNewTaskDialog,
   })),

@@ -64,7 +64,8 @@ import {
 } from "@/components/PrecisionLocalSpaceSettings.web";
 import { useOdkUiStore, type SettingsSection } from "@/lib/odkUiStore";
 import type { FilesMachineOption } from "@/lib/precisionFilesHelpers";
-const PrecisionMcpServersView = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const PrecisionMcpServersView = lazyComponent(() =>
   import("./PrecisionMcpServersView.web").then((m) => ({
     default: m.PrecisionMcpServersView,
   })),

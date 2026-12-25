@@ -81,52 +81,53 @@ import { PrecisionFeedbackDialog } from "./PrecisionFeedback.web";
 
 // Code-split heavy mobile shell, secondary workspaces, and modals so initial Chat boot
 // only downloads the active form-factor shell + Chat core.
-const PrecisionMobileShell = React.lazy(() =>
+import { lazyComponent } from "@/lib/lazyWithReload";
+const PrecisionMobileShell = lazyComponent(() =>
   import("./PrecisionMobileShell.web").then((m) => ({
     default: m.PrecisionMobileShell,
   })),
 );
-const PrecisionAgentDossierPanel = React.lazy(() =>
+const PrecisionAgentDossierPanel = lazyComponent(() =>
   import("./PrecisionAgentDossierPanel.web").then((m) => ({
     default: m.PrecisionAgentDossierPanel,
   })),
 );
-const PrecisionAgentWorkspace = React.lazy(() =>
+const PrecisionAgentWorkspace = lazyComponent(() =>
   import("./PrecisionAgentWorkspace.web").then((m) => ({
     default: m.PrecisionAgentWorkspace,
   })),
 );
-const PrecisionDocsCanvasWorkspace = React.lazy(() =>
+const PrecisionDocsCanvasWorkspace = lazyComponent(() =>
   import("./PrecisionDocsCanvasWorkspace.web").then((m) => ({
     default: m.PrecisionDocsCanvasWorkspace,
   })),
 );
-const PrecisionPairMobileCard = React.lazy(() =>
+const PrecisionPairMobileCard = lazyComponent(() =>
   import("./PrecisionPairMobileCard.web").then((m) => ({
     default: m.PrecisionPairMobileCard,
   })),
 );
-const PrecisionWorkItemDetail = React.lazy(() =>
+const PrecisionWorkItemDetail = lazyComponent(() =>
   import("./PrecisionWorkItemDetail.web").then((m) => ({
     default: m.PrecisionWorkItemDetail,
   })),
 );
-const LiveCanvasStage = React.lazy(() =>
+const LiveCanvasStage = lazyComponent(() =>
   import("./LiveCanvasStage.web").then((m) => ({
     default: m.LiveCanvasStage,
   })),
 );
-const TaskDocStage = React.lazy(() =>
+const TaskDocStage = lazyComponent(() =>
   import("./TaskDocStage.web").then((m) => ({
     default: m.TaskDocStage,
   })),
 );
-const CloudMultiListView = React.lazy(() =>
+const CloudMultiListView = lazyComponent(() =>
   import("./CloudMultiListView.web").then((m) => ({
     default: m.CloudMultiListView,
   })),
 );
-const NoHubDegradedView = React.lazy(() =>
+const NoHubDegradedView = lazyComponent(() =>
   import("./CloudMultiListView.web").then((m) => ({
     default: m.NoHubDegradedView,
   })),
@@ -137,30 +138,30 @@ const importFilesView = () =>
     loadedFilesView = m.PrecisionFilesView;
     return { default: m.PrecisionFilesView };
   });
-const PrecisionFilesView = React.lazy(importFilesView);
+const PrecisionFilesView = lazyComponent(importFilesView);
 /** React holds a lazy component back for 0.3 s even when its code is there: use that directly. */
 function LoadedFilesView(props: PrecisionFilesViewProps) {
   const [View] = useState(() => loadedFilesView ?? PrecisionFilesView);
   return <View {...props} />;
 }
-const PrecisionComputerView = React.lazy(() => {
+const PrecisionComputerView = lazyComponent(() => {
   // Its first section: loaded along with it, so that opening it does not wait
   void importFilesView().catch(() => undefined);
   return import("./PrecisionComputerView.web").then((m) => ({
     default: m.PrecisionComputerView,
   }));
 });
-const PrecisionAppearancePanel = React.lazy(() =>
+const PrecisionAppearancePanel = lazyComponent(() =>
   import("./PrecisionAppearancePanel.web").then((m) => ({
     default: m.PrecisionAppearancePanel,
   })),
 );
-const PrecisionCloudConnectPanel = React.lazy(() =>
+const PrecisionCloudConnectPanel = lazyComponent(() =>
   import("./PrecisionCloudConnectPanel.web").then((m) => ({
     default: m.PrecisionCloudConnectPanel,
   })),
 );
-const PrecisionRemoteFilePreview = React.lazy(() =>
+const PrecisionRemoteFilePreview = lazyComponent(() =>
   import("./PrecisionRemoteFilePreview.web").then((m) => ({
     default: m.PrecisionRemoteFilePreview,
   })),
