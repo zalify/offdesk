@@ -42,6 +42,9 @@ describe("PrecisionRemoteFilePreview helpers", () => {
     expect(resolveInlineMediaMime("plan.docx")).toBe(
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     );
+    expect(resolveInlineMediaMime("sheet.xlsx")).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
   });
 
   it("clamps and steps image zoom and cycles 90-degree rotations", () => {
@@ -151,6 +154,8 @@ describe("PrecisionRemoteFilePreview media & table capabilities", () => {
     expect(SOURCE).toContain('data-testid="precision-file-video-viewer"');
     expect(SOURCE).toContain('data-testid="precision-file-audio-viewer"');
     expect(SOURCE).toContain('data-testid="precision-file-csv-table"');
+    expect(SOURCE).toContain('data-testid="precision-file-pdf-viewer"');
+    expect(SOURCE).toContain("<XlsxViewer");
     expect(SOURCE).toContain("parseDelimitedTable(");
     expect(SOURCE).toContain("URL.revokeObjectURL(createdBlobUrl)");
     expect(SOURCE).toContain("ArrowLeft");

@@ -1,17 +1,19 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ImageOff, Play } from "lucide-react";
 import { UnstyledAction } from "@/components/odk-ui";
 import { cn } from "@/lib/cn";
 import { readFile, RemoteFileError } from "@/lib/api";
-import type { CloudAttachmentItem } from "@/lib/cloudClient";
 import {
   remoteFileBlobUrl,
-  sentAttachmentPreviewItems,
+  sentAttachmentName,
 } from "@/lib/precisionChatAttachments";
 import type { LocalMediaRef } from "@/lib/precisionChatMarkdown";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
-import { TaskAttachmentPreviewDialog } from "./TaskAttachmentPreviewDialog.web";
+import {
+  MediaLightbox,
+  type MediaLightboxItem,
+} from "./MediaLightbox.web";
 
 const BLOB_QUERY_PREFIX = "remote-file-blob";
 
@@ -55,7 +57,7 @@ function MediaThumb({
   isZh: boolean;
   onOpen: () => void;
 }) {
-  const name = item.path.split("/").pop() || item.path;
+  const name = sentAttachmentName(item.path);
   // Videos load only when opened: a thumbnail isn't worth reading the whole file.
   const query = useQuery(
     { ...remoteFileBlobQuery(machineId, item.path, cwd), enabled: item.kind === "image" },
@@ -64,21 +66,56 @@ function MediaThumb({
   const failed = item.kind === "image" && query.isError;
   const missing =
     failed && query.error instanceof RemoteFileError && query.error.code === "not_found";
+
+  if (item.kind === "image" && query.data) {
+    return (
+      <UnstyledAction
+        className="group relative inline-flex max-h-[240px] max-w-[260px] min-h-[64px] min-w-[64px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border-outline/80 bg-surface shadow-2xs transition-colors hover:border-foreground-muted/60"
+        title={item.path}
+        aria-label={isZh ? `查看 ${name}` : `View ${name}`}
+        data-testid="chat-file-media-thumb"
+        onClick={onOpen}
+      >
+        <img
+          src={query.data}
+          alt={name}
+          className="block h-auto max-h-[240px] w-auto max-w-[260px] object-contain"
+        />
+        <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 via-black/45 to-transparent px-2.5 pb-1.5 pt-4 text-left font-mono text-[11px] text-white/95 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+          {name}
+        </span>
+      </UnstyledAction>
+    );
+  }
+
+  if (item.kind === "video") {
+    return (
+      <UnstyledAction
+        className="group relative flex h-[112px] w-[180px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border-outline/80 bg-neutral-900 shadow-2xs transition-colors hover:border-foreground-muted/60"
+        title={item.path}
+        aria-label={isZh ? `播放 ${name}` : `Play ${name}`}
+        data-testid="chat-file-media-thumb"
+        onClick={onOpen}
+      >
+        <span className="flex size-10 items-center justify-center rounded-full border border-white/25 bg-white/15 text-white shadow-md backdrop-blur-md transition-transform duration-150 group-hover:scale-105">
+          <Play size={18} strokeWidth={2} className="translate-x-0.5 fill-current" />
+        </span>
+        <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2.5 py-1 text-left font-mono text-[11px] text-white/90">
+          {name}
+        </span>
+      </UnstyledAction>
+    );
+  }
+
   return (
     <UnstyledAction
-      className="group relative flex h-[120px] w-[160px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-border-outline bg-surface hover:border-foreground-muted/60"
+      className="group relative flex h-[120px] w-[160px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border-outline/80 bg-surface shadow-2xs transition-colors hover:border-foreground-muted/60"
       title={item.path}
       aria-label={isZh ? `查看 ${name}` : `View ${name}`}
       data-testid="chat-file-media-thumb"
       onClick={onOpen}
     >
-      {item.kind === "image" && query.data ? (
-        <img src={query.data} alt={name} className="h-full w-full object-cover" />
-      ) : item.kind === "video" ? (
-        <span className="flex flex-col items-center gap-1.5 text-foreground-muted">
-          <Play size={22} strokeWidth={1.75} />
-        </span>
-      ) : failed ? (
+      {failed ? (
         <span className="flex flex-col items-center gap-1.5 px-2 text-center text-[11.5px] text-foreground-muted">
           <ImageOff size={18} strokeWidth={1.75} />
           {missing ? (isZh ? "文件已不在" : "File is gone") : isZh ? "读取失败" : "Couldn't load"}
@@ -86,9 +123,6 @@ function MediaThumb({
       ) : (
         <span className="h-full w-full animate-pulse bg-surface-hover/60" />
       )}
-      <span className="absolute inset-x-0 bottom-0 truncate bg-background/80 px-2 py-0.5 text-left font-mono text-[11px] text-foreground-secondary">
-        {name}
-      </span>
     </UnstyledAction>
   );
 }
@@ -96,7 +130,7 @@ function MediaThumb({
 /**
  * Thumbnails of the images a user attached to their message, read from the
  * machine through the Hub (the same `fs/read` the file preview uses); one
- * opens the attachment preview at full size. Files an agent reply names are
+ * opens the media lightbox at full size. Files an agent reply names are
  * plain links, not thumbnails (OFF-195).
  */
 export function ChatFileMediaStrip({
@@ -113,7 +147,7 @@ export function ChatFileMediaStrip({
   cwd?: string;
   isZh: boolean;
   align?: "start" | "end";
-  /** When provided, routes clicks into the unified right-side content viewer instead of a modal dialog. */
+  /** When provided, routes clicks into the unified viewer instead of the fallback lightbox. */
   onOpenMedia?: (
     item: LocalMediaRef,
     gallery: readonly LocalMediaRef[],
@@ -128,34 +162,50 @@ export function ChatFileMediaStrip({
         .filter((r) => r.machineId),
     [items, machineId],
   );
-  const previewItems = useMemo(
-    () => sentAttachmentPreviewItems(resolved.map((r) => r.item.path)),
-    [resolved],
+
+  const lightboxItems = useMemo<MediaLightboxItem[]>(
+    () =>
+      resolved.map((r) => {
+        const cachedThumb =
+          r.item.kind === "image"
+            ? odkQueryClient.getQueryData<string>(
+                odkQueryKeys.remoteFileBlob(r.machineId, r.item.path),
+              )
+            : undefined;
+        return {
+          id: `${r.machineId}:${r.item.path}`,
+          name: sentAttachmentName(r.item.path),
+          subtitle: r.item.path,
+          kind: r.item.kind,
+          thumbSrc: cachedThumb,
+          resolveUrl: async () => {
+            try {
+              return await odkQueryClient.fetchQuery(
+                remoteFileBlobQuery(r.machineId, r.item.path, cwd),
+              );
+            } catch (err) {
+              if (err instanceof RemoteFileError && err.code === "not_found") {
+                throw new Error(
+                  isZh
+                    ? "这个文件已经不在电脑上了"
+                    : "This file is no longer on the computer",
+                );
+              }
+              throw err;
+            }
+          },
+        };
+      }),
+    // Re-read cached thumbnail URLs whenever the lightbox opens so loaded thumbs show immediately.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cwd, isZh, resolved, openIndex !== null],
   );
-  const resolveBlobUrl = useCallback(
-    async (att: CloudAttachmentItem) => {
-      const target = resolved.find((r) => r.item.path === att.url);
-      if (!target) throw new Error(isZh ? "电脑没有连接" : "The computer isn't connected");
-      try {
-        return await odkQueryClient.fetchQuery(
-          remoteFileBlobQuery(target.machineId, att.url, cwd),
-        );
-      } catch (err) {
-        if (err instanceof RemoteFileError && err.code === "not_found") {
-          throw new Error(
-            isZh ? "这个文件已经不在电脑上了" : "This file is no longer on the computer",
-          );
-        }
-        throw err;
-      }
-    },
-    [cwd, isZh, resolved],
-  );
+
   if (resolved.length === 0) return null;
   return (
     <div
       className={cn(
-        "flex max-w-full flex-wrap gap-2",
+        "flex max-w-full flex-wrap items-end gap-2",
         align === "end" && "justify-end",
       )}
       data-testid="chat-file-media-strip"
@@ -180,15 +230,12 @@ export function ChatFileMediaStrip({
         />
       ))}
       {!onOpenMedia && openIndex !== null ? (
-        <TaskAttachmentPreviewDialog
+        <MediaLightbox
           open
-          onOpenChange={(open) => {
-            if (!open) setOpenIndex(null);
-          }}
-          attachments={previewItems}
+          items={lightboxItems}
           activeIndex={openIndex}
           onSelectIndex={setOpenIndex}
-          resolveBlobUrl={resolveBlobUrl}
+          onClose={() => setOpenIndex(null)}
           isZh={isZh}
         />
       ) : null}

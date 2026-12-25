@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -25,7 +25,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/odk-ui";
+import { DocxViewer } from "./DocxViewer.web";
+import { MediaLightbox, type MediaLightboxItem } from "./MediaLightbox.web";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
+import { XlsxViewer } from "./XlsxViewer.web";
 
 export type AttachmentMediaKind =
   | "image"
@@ -148,13 +151,56 @@ export function TaskAttachmentPreviewDialog({
     ? classifyAttachmentKind(activeAtt)
     : "file";
   const mime = activeAtt ? resolveAttachmentMime(activeAtt) : "";
+  const activeExt = (activeAtt?.name || "").split(".").pop()?.toLowerCase() ?? "";
+  const isDocx =
+    kind === "file" &&
+    (activeExt === "docx" ||
+      mime ===
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  const isXlsx =
+    kind === "file" &&
+    (activeExt === "xlsx" ||
+      mime ===
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  const useMediaLightbox =
+    open && Boolean(activeAtt) && (kind === "image" || kind === "video");
+
+  const mediaGalleryEntries = useMemo(() => {
+    const entries: Array<{
+      originalIndex: number;
+      item: MediaLightboxItem;
+    }> = [];
+    for (let i = 0; i < attachments.length; i += 1) {
+      const att = attachments[i]!;
+      const attKind = classifyAttachmentKind(att);
+      if (attKind !== "image" && attKind !== "video") continue;
+      entries.push({
+        originalIndex: i,
+        item: {
+          id: `${att.id || att.url || i}`,
+          name: att.name || (isZh ? "附件预览" : "Attachment"),
+          kind: attKind,
+          mime: resolveAttachmentMime(att),
+          resolveUrl: () => resolveBlobUrl(att),
+        },
+      });
+    }
+    return entries;
+  }, [attachments, isZh, resolveBlobUrl]);
+
+  const activeMediaGalleryIndex = useMemo(() => {
+    const idx = mediaGalleryEntries.findIndex(
+      (entry) => entry.originalIndex === activeIndex,
+    );
+    return idx >= 0 ? idx : 0;
+  }, [activeIndex, mediaGalleryEntries]);
 
   const canPrev = activeIndex > 0;
   const canNext = activeIndex >= 0 && activeIndex < attachments.length - 1;
 
-  // Reset per-attachment view state and load full-res blob URL
+  // Reset per-attachment view state and load full-res blob URL (non-lightbox Dialog path)
   useEffect(() => {
-    if (!open || !activeAtt) {
+    if (!open || !activeAtt || useMediaLightbox) {
       setBlobUrl(null);
       setThumbUrl(null);
       setTextPreview(null);
@@ -216,11 +262,11 @@ export function TaskAttachmentPreviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, activeAtt, resolveBlobUrl, resolveThumbUrl, isZh]);
+  }, [open, activeAtt, useMediaLightbox, resolveBlobUrl, resolveThumbUrl, isZh]);
 
   // Keyboard navigation (Left / Right) when dialog is open
   useEffect(() => {
-    if (!open || attachments.length <= 1) return;
+    if (!open || useMediaLightbox || attachments.length <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft" && canPrev) {
         e.preventDefault();
@@ -273,6 +319,23 @@ export function TaskAttachmentPreviewDialog({
   }, [blobUrl]);
 
   const showZoomControls = (kind === "image" || kind === "pdf") && Boolean(blobUrl) && !loading && !error;
+
+  if (useMediaLightbox && mediaGalleryEntries.length > 0) {
+    return (
+      <MediaLightbox
+        open
+        items={mediaGalleryEntries.map((entry) => entry.item)}
+        activeIndex={activeMediaGalleryIndex}
+        onSelectIndex={(galleryIdx) => {
+          const entry = mediaGalleryEntries[galleryIdx];
+          if (entry) onSelectIndex(entry.originalIndex);
+        }}
+        onClose={() => onOpenChange(false)}
+        isZh={isZh}
+        testId="task-attachment-preview-dialog"
+      />
+    );
+  }
 
   return (
     <Dialog
@@ -384,6 +447,14 @@ export function TaskAttachmentPreviewDialog({
                   isZh={isZh}
                   onPageCount={setPdfPageCount}
                 />
+              ) : isDocx ? (
+                <div className="h-[68vh] w-full overflow-auto rounded-xl border border-border-outline bg-surface">
+                  <DocxViewer blobUrl={blobUrl} isZh={isZh} />
+                </div>
+              ) : isXlsx ? (
+                <div className="h-[68vh] w-full overflow-hidden rounded-xl border border-border-outline bg-surface">
+                  <XlsxViewer blobUrl={blobUrl} isZh={isZh} />
+                </div>
               ) : kind === "text" && textPreview !== null ? (
                 <pre className="max-h-[65vh] w-full overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border-outline bg-surface-muted/30 p-4 font-mono text-xs leading-relaxed text-foreground">
                   {textPreview}

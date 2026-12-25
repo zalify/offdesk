@@ -119,6 +119,7 @@ import {
 import { renderSafeMarkdownHtml } from "@/lib/precisionChatMarkdown";
 import { useTheme } from "@/lib/theme";
 import { parseTheme } from "@/lib/themes";
+import { MediaLightbox, type MediaLightboxItem } from "@/components/MediaLightbox.web";
 
 interface EmbedCustomerContext {
   customerId: string;
@@ -135,6 +136,7 @@ interface UploadedChip {
 }
 
 interface LightboxPreview {
+  outputName: string;
   name: string;
   downloadName: string;
   url: string;
@@ -2778,6 +2780,7 @@ export function EmbedChatShell(): React.ReactElement {
       const cached = cache.get(viewedSessionId, outputName);
       if (cached) {
         setLightbox({
+          outputName,
           name: label || outputName,
           downloadName,
           url: cached.url,
@@ -2794,6 +2797,7 @@ export function EmbedChatShell(): React.ReactElement {
         .then((loaded) => {
           if (!loaded) return;
           setLightbox({
+            outputName,
             name: label || outputName,
             downloadName,
             url: loaded.url,
@@ -3669,55 +3673,83 @@ export function EmbedChatShell(): React.ReactElement {
         </DialogFooter>
       </Dialog>
 
-      {/* Image output click-to-zoom lightbox (rendered last so it stacks cleanly above Files dialog) */}
-      <Dialog
-        open={Boolean(lightbox)}
-        onOpenChange={(open) => {
-          if (!open) setLightbox(null);
-        }}
-        maxWidth="xl"
-        aria-label="图片预览"
-        data-testid="embed-lightbox-dialog"
-      >
-        <DialogHeader>
-          <DialogTitle className="truncate">{lightbox?.name}</DialogTitle>
-        </DialogHeader>
-        <DialogBody>
-          {lightbox ? (
-            <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg bg-background-secondary p-2">
-              <img
-                src={lightbox.url}
-                alt={lightbox.name}
-                className="max-h-[65vh] max-w-full object-contain"
-              />
-            </div>
-          ) : null}
-        </DialogBody>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setLightbox(null)}
-          >
-            关闭
-          </Button>
-          {lightbox ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() =>
-                triggerBlobDownload(lightbox.blob, lightbox.downloadName)
+      {/* Image output WeChat/Feishu-style fullscreen lightbox */}
+      {(() => {
+        if (!lightbox) return null;
+        const cache = blobCacheRef.current;
+        const imageOutputs = viewedOutputs.filter((file) =>
+          isEmbedImageOutput(file),
+        );
+        const items: MediaLightboxItem[] = imageOutputs.map((file) => {
+          const cachedEntry =
+            viewedSessionId && cache
+              ? cache.get(viewedSessionId, file.name)
+              : null;
+          const fileDownloadName = file.name.split("/").pop() || file.name;
+          return {
+            id: file.name,
+            name:
+              file.name === lightbox.outputName
+                ? lightbox.name
+                : fileDownloadName,
+            subtitle: file.name,
+            kind: "image",
+            src:
+              file.name === lightbox.outputName
+                ? lightbox.url
+                : cachedEntry?.url,
+            resolveUrl:
+              viewedSessionId && cache
+                ? async () => {
+                    const hit = cache.get(viewedSessionId, file.name);
+                    if (hit) return hit.url;
+                    const loaded = await cache.load(viewedSessionId, file.name, {
+                      customerAccessToken: viewedCustomerAccessToken,
+                      modifiedAt: outputModifiedByName.get(file.name) ?? null,
+                      onError: handleOutputBlobError,
+                    });
+                    if (!loaded) {
+                      throw new Error("图片加载失败");
+                    }
+                    return loaded.url;
+                  }
+                : undefined,
+            onDownload: async () => {
+              await handleDownloadOutputByName(file.name);
+            },
+          };
+        });
+        let activeIdx = items.findIndex((it) => it.id === lightbox.outputName);
+        if (activeIdx < 0) {
+          items.unshift({
+            id: lightbox.outputName,
+            name: lightbox.name,
+            subtitle: lightbox.outputName,
+            kind: "image",
+            src: lightbox.url,
+            onDownload: () => {
+              triggerBlobDownload(lightbox.blob, lightbox.downloadName);
+            },
+          });
+          activeIdx = 0;
+        }
+        return (
+          <MediaLightbox
+            open
+            items={items}
+            activeIndex={activeIdx}
+            onSelectIndex={(nextIdx) => {
+              const nextItem = items[nextIdx];
+              if (nextItem) {
+                handlePreviewOutputByName(nextItem.id, nextItem.name);
               }
-              className="gap-1.5"
-            >
-              <Download className="size-3.5" />
-              <span>下载原图</span>
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </Dialog>
+            }}
+            onClose={() => setLightbox(null)}
+            isZh
+            testId="embed-lightbox-dialog"
+          />
+        );
+      })()}
     </div>
   );
 }

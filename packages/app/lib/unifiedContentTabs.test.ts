@@ -10,6 +10,7 @@ import {
   makeOpenArtifactTabKey,
   openUnifiedViewerTab,
   parseDelimitedTable,
+  resolveChatFileOpenMode,
   selectUnifiedViewerTab,
   type UnifiedViewerTab,
 } from "./unifiedContentTabs";
@@ -179,6 +180,8 @@ describe("classifyRemoteFileKind", () => {
     }
     expect(classifyRemoteFileKind("/docs/report.PDF")).toBe("pdf");
     expect(classifyRemoteFileKind("/docs/contract.docx")).toBe("docx");
+    expect(classifyRemoteFileKind("/data/budget.xlsx")).toBe("xlsx");
+    expect(classifyRemoteFileKind("/data/SUMMARY.XLSX")).toBe("xlsx");
     expect(classifyRemoteFileKind("/data/sales.csv")).toBe("csv");
     expect(classifyRemoteFileKind("/data/metrics.TSV")).toBe("csv");
     for (const ext of ["md", "markdown", "mdx"]) {
@@ -196,7 +199,6 @@ describe("classifyRemoteFileKind", () => {
       "exe",
       "wasm",
       "bin",
-      "xlsx",
       "xls",
       "pptx",
       "ppt",
@@ -210,6 +212,46 @@ describe("classifyRemoteFileKind", () => {
     }
     for (const name of ["app.tsx", "main.py", "Makefile", ".env", ".gitignore", ""]) {
       expect(classifyRemoteFileKind(name)).toBe("code");
+    }
+  });
+});
+
+describe("resolveChatFileOpenMode", () => {
+  it("routes images and videos to lightbox", () => {
+    for (const file of ["/a/photo.png", "hero.JPEG", "anim.webp", "clip.mp4", "C:\\v\\demo.MOV"]) {
+      expect(resolveChatFileOpenMode(file)).toBe("lightbox");
+    }
+  });
+
+  it("routes audio files to audio-modal", () => {
+    for (const file of ["/audio/voice.mp3", "memo.M4A", "clip.wav", "track.flac", "note.opus"]) {
+      expect(resolveChatFileOpenMode(file)).toBe("audio-modal");
+    }
+  });
+
+  it("routes pdf, docx, and xlsx to document-modal", () => {
+    for (const file of ["/docs/spec.pdf", "/docs/plan.DOCX", "/sheets/q4.xlsx", "C:\\data\\KPI.XLSX"]) {
+      expect(resolveChatFileOpenMode(file)).toBe("document-modal");
+    }
+  });
+
+  it("routes binary files (including legacy .xls) to download", () => {
+    for (const file of ["/dist/app.dmg", "archive.zip", "legacy.xls", "deck.pptx", "model.parquet"]) {
+      expect(resolveChatFileOpenMode(file)).toBe("download");
+    }
+  });
+
+  it("routes markdown, csv/tsv, html, and code files to split", () => {
+    for (const file of [
+      "README.md",
+      "data.csv",
+      "metrics.tsv",
+      "index.html",
+      "src/app.tsx",
+      "Makefile",
+      ".env",
+    ]) {
+      expect(resolveChatFileOpenMode(file)).toBe("split");
     }
   });
 });

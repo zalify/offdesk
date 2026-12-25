@@ -10,11 +10,19 @@ export type RemoteFileViewerKind =
   | "audio"
   | "pdf"
   | "docx"
+  | "xlsx"
   | "csv"
   | "markdown"
   | "html"
   | "code"
   | "binary";
+
+export type ChatFileOpenMode =
+  | "lightbox"
+  | "document-modal"
+  | "audio-modal"
+  | "split"
+  | "download";
 
 export interface UnifiedViewerTab {
   key: string;
@@ -216,7 +224,6 @@ const BINARY_EXTS = new Set([
   "bin",
   "iso",
   "icns",
-  "xlsx",
   "xls",
   "pptx",
   "ppt",
@@ -260,11 +267,36 @@ export function classifyRemoteFileKind(
   if (AUDIO_EXTS.has(ext)) return "audio";
   if (ext === "pdf") return "pdf";
   if (ext === "docx") return "docx";
+  if (ext === "xlsx") return "xlsx";
   if (CSV_EXTS.has(ext)) return "csv";
   if (MARKDOWN_EXTS.has(ext)) return "markdown";
   if (HTML_EXTS.has(ext)) return "html";
   if (BINARY_EXTS.has(ext)) return "binary";
   return "code";
+}
+
+export function resolveChatFileOpenMode(
+  filenameOrPath: string,
+): ChatFileOpenMode {
+  const kind = classifyRemoteFileKind(filenameOrPath);
+  switch (kind) {
+    case "image":
+    case "video":
+      return "lightbox";
+    case "audio":
+      return "audio-modal";
+    case "pdf":
+    case "docx":
+    case "xlsx":
+      return "document-modal";
+    case "binary":
+      return "download";
+    case "markdown":
+    case "csv":
+    case "html":
+    case "code":
+      return "split";
+  }
 }
 
 function detectDelimiter(text: string): "," | "\t" {

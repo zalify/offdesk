@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import {
   Command,
   CommandCollection,
@@ -175,6 +176,62 @@ export function Dialog({
       </DialogPopup>
     </CossDialog>
   );
+}
+
+export interface FullscreenOverlayProps {
+  open: boolean;
+  onBackdropClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  role?: React.AriaRole;
+  "aria-modal"?: boolean;
+  "aria-label"?: string;
+  "data-testid"?: string;
+  className?: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Full-viewport portal overlay primitive owned by `odk-ui`, used by immersive
+ * lightboxes and centered document readers so feature components never hand-roll
+ * `fixed inset-0` backdrops or manage body scroll locking directly.
+ */
+export function FullscreenOverlay({
+  open,
+  onBackdropClick,
+  role = "dialog",
+  "aria-modal": ariaModal = true,
+  "aria-label": ariaLabel,
+  "data-testid": dataTestId,
+  className,
+  children,
+}: FullscreenOverlayProps): React.ReactElement | null {
+  React.useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const node = (
+    <div
+      role={role}
+      aria-modal={ariaModal}
+      aria-label={ariaLabel}
+      data-testid={dataTestId}
+      onClick={onBackdropClick}
+      className={cn("fixed inset-0 z-[120]", className)}
+    >
+      {children}
+    </div>
+  );
+
+  if (typeof document !== "undefined") {
+    return createPortal(node, document.body);
+  }
+  return node;
 }
 
 export function Sheet(

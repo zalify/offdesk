@@ -968,4 +968,24 @@ describe("PrecisionChatPane helpers", () => {
     const recallMatches = html.match(/data-testid="precision-recall-message"/g) ?? [];
     expect(recallMatches).toHaveLength(1);
   });
+
+  it("routes chat media, documents, audio, and binaries into WeChat/Feishu-style overlays with dock-to-side support", async () => {
+    // @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+    const fs = await import("node:fs");
+    // @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+    const path = await import("node:path");
+    // @ts-ignore Vitest runs this in Node; the app tsconfig omits Node types.
+    const { fileURLToPath } = await import("node:url");
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const src: string = fs.readFileSync(
+      path.join(dir, "PrecisionChatPane.web.tsx"),
+      "utf8",
+    );
+
+    expect(src).toContain("resolveChatFileOpenMode(");
+    expect(src).toContain('testId="chat-media-lightbox"');
+    expect(src).toContain('testId="chat-document-reader-modal"');
+    expect(src).toContain('data-testid="chat-direct-download-card"');
+    expect(src).toContain("onDockToSide=");
+  });
 });

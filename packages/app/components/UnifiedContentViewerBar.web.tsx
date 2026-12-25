@@ -44,6 +44,7 @@ export function resolveUnifiedViewerTabIconKind(
     case "audio":
       return "audio";
     case "csv":
+    case "xlsx":
       return "spreadsheet";
     case "pdf":
     case "docx":
