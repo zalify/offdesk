@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use offdesk_protocol::{AgentKind, AgentModelInfo, AgentSessionInfo, AgentSessionStatus};
 
 use super::now_ms;
@@ -259,12 +259,90 @@ pub fn delete_session(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Mark every still-live session of a machine Disconnected; returns the
-/// affected rows (post-update) so the caller can broadcast each change.
-pub fn mark_machine_sessions_disconnected(
+/// Error message persisted into `agent_session_events` when an in-flight
+/// `working`/`starting` turn terminates abnormally without emitting `turn_ended`.
+pub const INTERRUPTED_TURN_ERROR_MESSAGE: &str =
+    "本轮生成被中断（服务重启或连接断开），未完整输出回复，请点击继续或重试。";
+
+/// One session transitioned to `disconnected`, together with an optional
+/// fallback `AgentEvent::Error` recorded when an in-flight turn was interrupted.
+pub struct DisconnectedSessionOutcome {
+    pub row: AgentSessionRow,
+    pub interrupted_event: Option<(u64, serde_json::Value)>,
+}
+
+/// Result of reconciling a reconnecting machine's live `ExistingAgentSessions`
+/// against SQLite.
+pub struct ReconcileMachineSessionsOutcome {
+    /// Sessions confirmed still alive on the node whose DB row was restored/updated.
+    pub restored: Vec<AgentSessionRow>,
+    /// Previously-live DB sessions NOT present on the node, now marked `disconnected`.
+    pub disconnected: Vec<DisconnectedSessionOutcome>,
+}
+
+fn last_event_type(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<String>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT event_json FROM agent_session_events
+             WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|json_str| {
+        serde_json::from_str::<serde_json::Value>(&json_str)
+            .ok()
+            .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|s| s.to_string()))
+    }))
+}
+
+/// If `row` was mid-turn (`working` or `starting`) and the event log does not
+/// already end with `turn_ended` or `error`, append an explicit `error` event
+/// so callers and Embed UI never see a silent mid-turn cutoff.
+pub fn record_interrupted_turn_if_needed(
+    conn: &Connection,
+    row: &AgentSessionRow,
+    custom_reason: Option<&str>,
+) -> rusqlite::Result<Option<(u64, serde_json::Value)>> {
+    if row.status != "working" && row.status != "starting" {
+        return Ok(None);
+    }
+    if matches!(
+        last_event_type(conn, &row.id)?.as_deref(),
+        Some("turn_ended") | Some("error")
+    ) {
+        return Ok(None);
+    }
+    let next_seq = row.last_event_seq.max(0) as u64 + 1;
+    let message = match custom_reason.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(reason) => format!("{INTERRUPTED_TURN_ERROR_MESSAGE}（{reason}）"),
+        None => INTERRUPTED_TURN_ERROR_MESSAGE.to_string(),
+    };
+    let event = offdesk_protocol::AgentEvent::Error { message };
+    let event_json = serde_json::to_string(&event).unwrap_or_else(|_| {
+        format!(
+            r#"{{"type":"error","message":"{}"}}"#,
+            INTERRUPTED_TURN_ERROR_MESSAGE
+        )
+    });
+    let event_value = serde_json::to_value(&event).unwrap_or_else(|_| {
+        serde_json::json!({
+            "type": "error",
+            "message": INTERRUPTED_TURN_ERROR_MESSAGE,
+        })
+    });
+    insert_event(conn, &row.id, next_seq, &event_json)?;
+    bump_last_event_seq(conn, &row.id, next_seq)?;
+    Ok(Some((next_seq, event_value)))
+}
+
+/// Mark every still-live session of a machine Disconnected, recording an
+/// explicit interrupted-turn `error` event for any `working`/`starting` row
+/// that had not yet received `turn_ended`.
+pub fn mark_machine_sessions_disconnected_with_interruption(
     conn: &Connection,
     machine_id: &str,
-) -> rusqlite::Result<Vec<AgentSessionRow>> {
+) -> rusqlite::Result<Vec<DisconnectedSessionOutcome>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM agent_sessions
          WHERE machine_id = ?1 AND status IN ('starting', 'working', 'asked', 'idle')"
@@ -273,19 +351,124 @@ pub fn mark_machine_sessions_disconnected(
         .query_map(params![machine_id], map_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if rows.is_empty() {
-        return Ok(rows);
+        return Ok(Vec::new());
     }
-    conn.execute(
-        "UPDATE agent_sessions SET status = 'disconnected', updated_at = ?1
-         WHERE machine_id = ?2 AND status IN ('starting', 'working', 'asked', 'idle')",
-        params![now_ms(), machine_id],
-    )?;
-    Ok(rows
+    let mut outcomes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let interrupted_event = record_interrupted_turn_if_needed(conn, &row, None)?;
+        let bumped_seq = interrupted_event
+            .as_ref()
+            .map(|(seq, _)| *seq as i64)
+            .unwrap_or(row.last_event_seq);
+        set_status(conn, &row.id, AgentSessionStatus::Disconnected)?;
+        outcomes.push(DisconnectedSessionOutcome {
+            row: AgentSessionRow {
+                status: "disconnected".to_string(),
+                last_event_seq: bumped_seq,
+                ..row
+            },
+            interrupted_event,
+        });
+    }
+    Ok(outcomes)
+}
+
+/// Reconcile a keepalive-capable node's `ExistingAgentSessions` report against
+/// SQLite:
+/// - Sessions still alive on the node keep/restore their live status and
+///   `acp_session_id` without ever flashing `disconnected`.
+/// - Previously-live DB sessions absent from `live` are marked `disconnected`,
+///   and any that were mid-turn (`working`/`starting`) get an explicit error event.
+pub fn reconcile_machine_live_sessions(
+    conn: &Connection,
+    machine_id: &str,
+    live: &[offdesk_protocol::LiveAgentSessionSummary],
+) -> rusqlite::Result<ReconcileMachineSessionsOutcome> {
+    let live_by_id: HashMap<&str, &offdesk_protocol::LiveAgentSessionSummary> =
+        live.iter().map(|s| (s.session_id.as_str(), s)).collect();
+
+    let mut restored = Vec::new();
+    for summary in live {
+        if let Some(existing) = find_session(conn, &summary.session_id)? {
+            if existing.machine_id != machine_id {
+                continue;
+            }
+            let target_status_name = status_name(summary.status);
+            let status_changed = existing.status != target_status_name;
+            let acp_changed = summary
+                .acp_session_id
+                .as_deref()
+                .map(|v| existing.acp_session_id.as_deref() != Some(v))
+                .unwrap_or(false);
+            if status_changed || acp_changed {
+                apply_update(
+                    conn,
+                    &existing.id,
+                    if status_changed {
+                        Some(summary.status)
+                    } else {
+                        None
+                    },
+                    None,
+                    if acp_changed {
+                        summary.acp_session_id.as_deref()
+                    } else {
+                        None
+                    },
+                    None,
+                    None,
+                )?;
+                if let Some(updated) = find_session(conn, &existing.id)? {
+                    restored.push(updated);
+                }
+            }
+        }
+    }
+
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM agent_sessions
+         WHERE machine_id = ?1 AND status IN ('starting', 'working', 'asked', 'idle')"
+    ))?;
+    let active_rows = stmt
+        .query_map(params![machine_id], map_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut disconnected = Vec::new();
+    for row in active_rows {
+        if live_by_id.contains_key(row.id.as_str()) {
+            continue;
+        }
+        let interrupted_event = record_interrupted_turn_if_needed(conn, &row, None)?;
+        let bumped_seq = interrupted_event
+            .as_ref()
+            .map(|(seq, _)| *seq as i64)
+            .unwrap_or(row.last_event_seq);
+        set_status(conn, &row.id, AgentSessionStatus::Disconnected)?;
+        disconnected.push(DisconnectedSessionOutcome {
+            row: AgentSessionRow {
+                status: "disconnected".to_string(),
+                last_event_seq: bumped_seq,
+                ..row
+            },
+            interrupted_event,
+        });
+    }
+
+    Ok(ReconcileMachineSessionsOutcome {
+        restored,
+        disconnected,
+    })
+}
+
+/// Mark every still-live session of a machine Disconnected; returns the
+/// affected rows (post-update) so the caller can broadcast each change.
+pub fn mark_machine_sessions_disconnected(
+    conn: &Connection,
+    machine_id: &str,
+) -> rusqlite::Result<Vec<AgentSessionRow>> {
+    Ok(mark_machine_sessions_disconnected_with_interruption(conn, machine_id)?
         .into_iter()
-        .map(|row| AgentSessionRow {
-            status: "disconnected".to_string(),
-            ..row
-        })
+        .map(|o| o.row)
         .collect())
 }
 
@@ -601,5 +784,71 @@ mod tests {
         assert!(find_session(&conn, "s-1").unwrap().is_none());
         assert!(events_page(&conn, "s-1", 0, 10).unwrap().is_empty());
         assert!(seen_by_user(&conn, "user-a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn reconcile_keeps_live_sessions_and_records_interrupted_error_only_for_dead_working_turns() {
+        let conn = test_db();
+        // s-alive: still working on node after brief Hub restart
+        insert_test_session(&conn, "s-alive");
+        set_status(&conn, "s-alive", AgentSessionStatus::Working).unwrap();
+        insert_event(&conn, "s-alive", 1, r#"{"type":"user_message","text":"hi"}"#).unwrap();
+        bump_last_event_seq(&conn, "s-alive", 1).unwrap();
+
+        // s-crashed: was working mid-turn, NOT reported by reconnecting node
+        insert_test_session(&conn, "s-crashed");
+        set_status(&conn, "s-crashed", AgentSessionStatus::Working).unwrap();
+        insert_event(&conn, "s-crashed", 1, r#"{"type":"user_message","text":"analyze"}"#).unwrap();
+        insert_event(&conn, "s-crashed", 2, r#"{"type":"tool_call_update","tool_call_id":"t1"}"#).unwrap();
+        bump_last_event_seq(&conn, "s-crashed", 2).unwrap();
+
+        // s-idle: finished normally before disconnect, NOT reported by node
+        insert_test_session(&conn, "s-idle");
+        set_status(&conn, "s-idle", AgentSessionStatus::Idle).unwrap();
+        insert_event(&conn, "s-idle", 1, r#"{"type":"turn_ended","stop_reason":"end_turn"}"#).unwrap();
+        bump_last_event_seq(&conn, "s-idle", 1).unwrap();
+
+        let outcome = reconcile_machine_live_sessions(
+            &conn,
+            "machine-a",
+            &[offdesk_protocol::LiveAgentSessionSummary {
+                session_id: "s-alive".to_string(),
+                status: AgentSessionStatus::Working,
+                acp_session_id: Some("acp-live".to_string()),
+                last_seq: 1,
+            }],
+        )
+        .unwrap();
+
+        // s-alive stayed working and got acp_session_id synced
+        assert_eq!(outcome.restored.len(), 1);
+        assert_eq!(outcome.restored[0].id, "s-alive");
+        assert_eq!(find_session(&conn, "s-alive").unwrap().unwrap().status, "working");
+        assert_eq!(
+            find_session(&conn, "s-alive").unwrap().unwrap().acp_session_id.as_deref(),
+            Some("acp-live")
+        );
+        assert_eq!(events_page(&conn, "s-alive", 0, 10).unwrap().len(), 1);
+
+        // s-crashed became disconnected WITH an explicit error event at seq=3
+        let crashed = outcome
+            .disconnected
+            .iter()
+            .find(|d| d.row.id == "s-crashed")
+            .expect("s-crashed disconnected");
+        assert!(crashed.interrupted_event.is_some());
+        assert_eq!(crashed.interrupted_event.as_ref().unwrap().0, 3);
+        let crashed_events = events_page(&conn, "s-crashed", 0, 10).unwrap();
+        assert_eq!(crashed_events.len(), 3);
+        assert!(crashed_events[2].1.contains(r#""type":"error""#));
+
+        // s-idle became disconnected WITHOUT any spurious error event
+        let idle = outcome
+            .disconnected
+            .iter()
+            .find(|d| d.row.id == "s-idle")
+            .expect("s-idle disconnected");
+        assert!(idle.interrupted_event.is_none());
+        assert_eq!(events_page(&conn, "s-idle", 0, 10).unwrap().len(), 1);
     }
 }

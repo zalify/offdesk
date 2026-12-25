@@ -125,6 +125,54 @@ pub(super) fn publish_browser_event(
     let _ = event_tx.send(envelope);
 }
 
+fn broadcast_disconnected_agent_sessions_raw(
+    agent_session_event_tx: &broadcast::Sender<AgentSessionLiveEvent>,
+    event_tx: &broadcast::Sender<EventEnvelope>,
+    event_history: &std::sync::Mutex<VecDeque<EventEnvelope>>,
+    next_event_seq: &AtomicU64,
+    outcomes: Vec<crate::db::agent_sessions::DisconnectedSessionOutcome>,
+) {
+    for outcome in outcomes {
+        let user_id = Some(outcome.row.user_id.clone());
+        let session_id = outcome.row.id.clone();
+        if let Some((seq, event_value)) = outcome.interrupted_event {
+            let _ = agent_session_event_tx.send(AgentSessionLiveEvent::Event {
+                session_id: session_id.clone(),
+                seq,
+                event: event_value.clone(),
+            });
+            if let Ok(agent_event) =
+                serde_json::from_value::<offdesk_protocol::AgentEvent>(event_value)
+            {
+                publish_browser_event(
+                    event_tx,
+                    event_history,
+                    next_event_seq,
+                    user_id.clone(),
+                    BrowserEvent::AgentSessionEvent {
+                        session_id: session_id.clone(),
+                        seq,
+                        event: agent_event,
+                    },
+                );
+            }
+        }
+        let _ = agent_session_event_tx.send(AgentSessionLiveEvent::Status {
+            session_id,
+            status: offdesk_protocol::AgentSessionStatus::Disconnected,
+        });
+        publish_browser_event(
+            event_tx,
+            event_history,
+            next_event_seq,
+            user_id,
+            BrowserEvent::AgentSessionUpdated {
+                session: crate::db::agent_sessions::row_to_info(&outcome.row),
+            },
+        );
+    }
+}
+
 /// Pending request waiting for a Machine response
 type PendingResponse = oneshot::Sender<Result<PendingResult, String>>;
 /// Open viewer sockets per device id, keyed by (machine, browser).
@@ -535,6 +583,12 @@ pub struct MachineManager {
     /// Keep-awake Bots currently undergoing an idle memory-bloat hot-recycle
     /// (`hibernate -> immediate --resume wake`) so they return fresh at ~200 MiB.
     bloat_recycle_bots: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Pending disconnect grace timers for keepalive-capable nodes, keyed by
+    /// `machine_id`. Aborted immediately if the machine reconnects in time.
+    agent_session_disconnect_grace: Arc<std::sync::Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    /// How long to wait before marking a keepalive-capable node's agent sessions
+    /// disconnected after its WS drops (survives Hub blue-green restarts / brief blips).
+    agent_session_disconnect_grace_duration: Duration,
 }
 
 impl MachineManager {
@@ -640,7 +694,14 @@ impl MachineManager {
             hibernate_timeout: bot_hibernation::DEFAULT_HIBERNATE_TIMEOUT,
             memory_extract_tx: std::sync::OnceLock::new(),
             bloat_recycle_bots: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            agent_session_disconnect_grace: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            agent_session_disconnect_grace_duration: Duration::from_secs(60),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_agent_session_disconnect_grace_for_test(&mut self, duration: Duration) {
+        self.agent_session_disconnect_grace_duration = duration;
     }
 
     /// Wire the HubRouter so background tasks (e.g. idle Bot hibernation) can see active viewers.
@@ -1211,6 +1272,20 @@ impl MachineManager {
         // It says again which terminals have an agent
         self.agents_here.lock().unwrap().retain(|_, machine| *machine != machine_id);
 
+        let supports_agent_session_keepalive = capabilities
+            .iter()
+            .any(|c| c == offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY);
+
+        // Cancel any pending disconnect grace timer for this machine — it reconnected in time.
+        if let Some(handle) = self
+            .agent_session_disconnect_grace
+            .lock()
+            .unwrap()
+            .remove(&machine_id)
+        {
+            handle.abort();
+        }
+
         let conn = MachineConnection {
             preview_lifetime: tokio_util::sync::CancellationToken::new(),
             conn_id: conn_id.clone(),
@@ -1257,21 +1332,19 @@ impl MachineManager {
             }
         }
 
-        // Every fresh machine WS connection starts with an empty AcpManager
-        // (including after a Hub restart where `unregister_machine` never ran).
-        // Reconcile any stale live agent_sessions in SQLite to Disconnected so
-        // prompts transparently resume instead of being dropped on the node.
-        if let Ok(db_conn) = self.db.get() {
-            if let Ok(rows) =
-                crate::db::agent_sessions::mark_machine_sessions_disconnected(&db_conn, &machine_id)
-            {
-                for row in rows {
-                    self.send_event(
-                        Some(row.user_id.clone()),
-                        BrowserEvent::AgentSessionUpdated {
-                            session: crate::db::agent_sessions::row_to_info(&row),
-                        },
-                    );
+        // Legacy nodes kill their AcpManager on WS drop, so reconcile their stale
+        // live sessions immediately on register. Keepalive-capable nodes keep
+        // running processes alive across brief WS drops and report them via
+        // `MachineToHub::ExistingAgentSessions` right after replaying buffered events.
+        if !supports_agent_session_keepalive {
+            if let Ok(db_conn) = self.db.get() {
+                if let Ok(outcomes) =
+                    crate::db::agent_sessions::mark_machine_sessions_disconnected_with_interruption(
+                        &db_conn,
+                        &machine_id,
+                    )
+                {
+                    self.broadcast_disconnected_agent_sessions(outcomes);
                 }
             }
         }
@@ -1348,21 +1421,71 @@ impl MachineManager {
             let target_user_id = conn.user_id.clone();
             self.drop_agent_browsers(machine_id, &conn);
 
-            // Agent processes die with the machine connection: their sessions
-            // go Disconnected (resume brings them back).
-            if let Ok(db_conn) = self.db.get() {
-                match crate::db::agent_sessions::mark_machine_sessions_disconnected(
-                    &db_conn, machine_id,
-                ) {
-                    Ok(rows) => {
-                        for row in rows {
-                            self.send_event(
-                                Some(row.user_id.clone()),
-                                BrowserEvent::AgentSessionUpdated {
-                                    session: crate::db::agent_sessions::row_to_info(&row),
-                                },
+            let supports_agent_session_keepalive = conn
+                .capabilities
+                .iter()
+                .any(|c| c == offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY);
+
+            if supports_agent_session_keepalive {
+                // Keepalive-capable nodes hold agent processes across brief WS drops
+                // (e.g. Hub blue-green switch or network blip). Defer marking sessions
+                // disconnected until the grace window expires without a reconnect.
+                let grace = self.agent_session_disconnect_grace_duration;
+                let machines_arc = self.machines.clone();
+                let db = self.db.clone();
+                let agent_session_event_tx = self.agent_session_event_tx.clone();
+                let event_tx = self.event_tx.clone();
+                let event_history = self.event_history.clone();
+                let next_event_seq = self.next_event_seq.clone();
+                let grace_map = self.agent_session_disconnect_grace.clone();
+                let mid = machine_id.to_string();
+                let handle = tokio::spawn(async move {
+                    tokio::time::sleep(grace).await;
+                    grace_map.lock().unwrap().remove(&mid);
+                    // If the machine reconnected, ExistingAgentSessions owns reconciliation.
+                    if machines_arc.lock().await.contains_key(&mid) {
+                        return;
+                    }
+                    let Ok(db_conn) = db.get() else {
+                        return;
+                    };
+                    match crate::db::agent_sessions::mark_machine_sessions_disconnected_with_interruption(
+                        &db_conn, &mid,
+                    ) {
+                        Ok(outcomes) => {
+                            broadcast_disconnected_agent_sessions_raw(
+                                &agent_session_event_tx,
+                                &event_tx,
+                                &event_history,
+                                &next_event_seq,
+                                outcomes,
                             );
                         }
+                        Err(e) => {
+                            tracing::warn!(
+                                "Failed to disconnect agent sessions of {} after grace window: {}",
+                                mid,
+                                e
+                            );
+                        }
+                    }
+                })
+                .abort_handle();
+                if let Some(prev) = self
+                    .agent_session_disconnect_grace
+                    .lock()
+                    .unwrap()
+                    .insert(machine_id.to_string(), handle)
+                {
+                    prev.abort();
+                }
+            } else if let Ok(db_conn) = self.db.get() {
+                // Legacy nodes kill agent processes on WS drop: disconnect immediately.
+                match crate::db::agent_sessions::mark_machine_sessions_disconnected_with_interruption(
+                    &db_conn, machine_id,
+                ) {
+                    Ok(outcomes) => {
+                        self.broadcast_disconnected_agent_sessions(outcomes);
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -4598,6 +4721,41 @@ impl MachineManager {
             MachineToHub::ExistingAgentBrowsers { browsers } => {
                 self.replace_agent_browsers(machine_id, browsers).await;
             }
+            MachineToHub::ExistingAgentSessions { sessions } => {
+                let Ok(db_conn) = self.db.get() else {
+                    tracing::warn!("No DB connection for ExistingAgentSessions");
+                    return;
+                };
+                match crate::db::agent_sessions::reconcile_machine_live_sessions(
+                    &db_conn, machine_id, &sessions,
+                ) {
+                    Ok(outcome) => {
+                        for row in outcome.restored {
+                            let st = crate::db::agent_sessions::status_from_name(&row.status);
+                            let _ = self.agent_session_event_tx.send(
+                                AgentSessionLiveEvent::Status {
+                                    session_id: row.id.clone(),
+                                    status: st,
+                                },
+                            );
+                            self.send_event(
+                                Some(row.user_id.clone()),
+                                BrowserEvent::AgentSessionUpdated {
+                                    session: crate::db::agent_sessions::row_to_info(&row),
+                                },
+                            );
+                        }
+                        self.broadcast_disconnected_agent_sessions(outcome.disconnected);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to reconcile ExistingAgentSessions for {}: {}",
+                            machine_id,
+                            e
+                        );
+                    }
+                }
+            }
             MachineToHub::AgentSessionExited { session_id, reason } => {
                 tracing::info!(
                     session_id = %session_id,
@@ -4607,6 +4765,30 @@ impl MachineManager {
                 let Ok(db_conn) = self.db.get() else {
                     return;
                 };
+                let existing = match crate::db::agent_sessions::find_session(&db_conn, &session_id) {
+                    Ok(Some(row)) => row,
+                    Ok(None) => return,
+                    Err(e) => {
+                        tracing::warn!("Failed to load agent session {}: {}", session_id, e);
+                        return;
+                    }
+                };
+                let interrupted_event =
+                    match crate::db::agent_sessions::record_interrupted_turn_if_needed(
+                        &db_conn,
+                        &existing,
+                        Some(&reason),
+                    ) {
+                        Ok(ev) => ev,
+                        Err(e) => {
+                            tracing::warn!(
+                                "Failed to record interrupted turn event for {}: {}",
+                                session_id,
+                                e
+                            );
+                            None
+                        }
+                    };
                 if let Err(e) = crate::db::agent_sessions::set_status(
                     &db_conn,
                     &session_id,
@@ -4617,16 +4799,12 @@ impl MachineManager {
                 }
                 match crate::db::agent_sessions::find_session(&db_conn, &session_id) {
                     Ok(Some(row)) => {
-                        let _ = self.agent_session_event_tx.send(AgentSessionLiveEvent::Status {
-                            session_id: session_id.clone(),
-                            status: offdesk_protocol::AgentSessionStatus::Disconnected,
-                        });
-                        self.send_event(
-                            Some(row.user_id.clone()),
-                            BrowserEvent::AgentSessionUpdated {
-                                session: crate::db::agent_sessions::row_to_info(&row),
+                        self.broadcast_disconnected_agent_sessions(vec![
+                            crate::db::agent_sessions::DisconnectedSessionOutcome {
+                                row,
+                                interrupted_event,
                             },
-                        );
+                        ]);
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -5259,6 +5437,19 @@ impl MachineManager {
         sink: tokio::sync::mpsc::UnboundedSender<crate::webhooks::HubUpdate>,
     ) {
         let _ = self.webhook_sink.set(sink);
+    }
+
+    pub(crate) fn broadcast_disconnected_agent_sessions(
+        &self,
+        outcomes: Vec<crate::db::agent_sessions::DisconnectedSessionOutcome>,
+    ) {
+        broadcast_disconnected_agent_sessions_raw(
+            &self.agent_session_event_tx,
+            &self.event_tx,
+            &self.event_history,
+            &self.next_event_seq,
+            outcomes,
+        );
     }
 
     pub(crate) fn send_event(&self, target_user_id: Option<String>, event: BrowserEvent) {
@@ -9910,5 +10101,247 @@ mod tests {
             manager.terminal_dimensions("machine-legacy", "term-1").await,
             Some((137, 39))
         );
+    }
+
+    #[tokio::test]
+    async fn keepalive_node_reconnect_preserves_working_agent_session_and_replays_events() {
+        let mut manager = MachineManager::new(test_db());
+        manager.set_agent_session_disconnect_grace_for_test(Duration::from_millis(80));
+        let mut live_rx = manager.subscribe_agent_session_events();
+
+        let (conn_1, _rx1) = manager
+            .register_machine_with_capabilities(
+                machine("m-keepalive"),
+                Some("user-a".to_string()),
+                vec![offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY.to_string()],
+            )
+            .await;
+
+        {
+            let conn = manager.db.get().unwrap();
+            crate::db::users::create_user(
+                &conn,
+                "user-a",
+                "test",
+                "user-a",
+                "User A",
+                None,
+                "admin",
+            )
+            .unwrap();
+            crate::db::machines::ensure_machine_for_user(
+                &conn,
+                "m-keepalive",
+                "user-a",
+                "Machine Keepalive",
+                Some("linux"),
+                Some("/tmp"),
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_session(
+                &conn,
+                "sess-keep",
+                "user-a",
+                "m-keepalive",
+                offdesk_protocol::AgentKind::Antigravity,
+                "/work",
+                "Shaw",
+                offdesk_protocol::AgentSessionStatus::Working,
+                true,
+                None,
+                None,
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_event(
+                &conn,
+                "sess-keep",
+                1,
+                r#"{"type":"user_message","text":"这个客户是什么情况"}"#,
+            )
+            .unwrap();
+            crate::db::agent_sessions::bump_last_event_seq(&conn, "sess-keep", 1).unwrap();
+        }
+
+        // Simulate 2s Hub blue-green / WS drop and fast reconnect within grace window.
+        assert!(manager.unregister_machine("m-keepalive", &conn_1).await);
+        {
+            let conn = manager.db.get().unwrap();
+            assert_eq!(
+                crate::db::agent_sessions::find_session(&conn, "sess-keep")
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "working",
+                "keepalive machine disconnect must not immediately mark working session disconnected"
+            );
+        }
+
+        let (conn_2, _rx2) = manager
+            .register_machine_with_capabilities(
+                machine("m-keepalive"),
+                Some("user-a".to_string()),
+                vec![offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY.to_string()],
+            )
+            .await;
+
+        // Replay buffered reply + turn_ended + Idle, then ExistingAgentSessions.
+        manager
+            .handle_machine_message(
+                "m-keepalive",
+                MachineToHub::AgentSessionEvent {
+                    session_id: "sess-keep".to_string(),
+                    seq: 2,
+                    event: offdesk_protocol::AgentEvent::AgentMessageChunk {
+                        text: "Shaw 的完整总结".to_string(),
+                    },
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m-keepalive",
+                MachineToHub::AgentSessionEvent {
+                    session_id: "sess-keep".to_string(),
+                    seq: 3,
+                    event: offdesk_protocol::AgentEvent::TurnEnded {
+                        stop_reason: "end_turn".to_string(),
+                    },
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m-keepalive",
+                MachineToHub::AgentSessionUpdate {
+                    session_id: "sess-keep".to_string(),
+                    status: Some(offdesk_protocol::AgentSessionStatus::Idle),
+                    title: None,
+                    acp_session_id: Some("acp-shaw".to_string()),
+                    available_models: None,
+                    current_model_id: None,
+                },
+            )
+            .await;
+        manager
+            .handle_machine_message(
+                "m-keepalive",
+                MachineToHub::ExistingAgentSessions {
+                    sessions: vec![offdesk_protocol::LiveAgentSessionSummary {
+                        session_id: "sess-keep".to_string(),
+                        status: offdesk_protocol::AgentSessionStatus::Idle,
+                        acp_session_id: Some("acp-shaw".to_string()),
+                        last_seq: 3,
+                    }],
+                },
+            )
+            .await;
+
+        // Wait past the original grace window to confirm the timer was cancelled.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        {
+            let conn = manager.db.get().unwrap();
+            let row = crate::db::agent_sessions::find_session(&conn, "sess-keep")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, "idle");
+            assert_eq!(row.last_event_seq, 3);
+            let evs = crate::db::agent_sessions::events_page(&conn, "sess-keep", 0, 10).unwrap();
+            assert_eq!(evs.len(), 3);
+            assert!(evs[1].1.contains("Shaw 的完整总结"));
+        }
+
+        // Now verify mid-turn crash (AgentSessionExited while working) emits an explicit error event.
+        {
+            let conn = manager.db.get().unwrap();
+            crate::db::agent_sessions::set_status(
+                &conn,
+                "sess-keep",
+                offdesk_protocol::AgentSessionStatus::Working,
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_event(
+                &conn,
+                "sess-keep",
+                4,
+                r#"{"type":"user_message","text":"第二轮"}"#,
+            )
+            .unwrap();
+            crate::db::agent_sessions::bump_last_event_seq(&conn, "sess-keep", 4).unwrap();
+        }
+        manager
+            .handle_machine_message(
+                "m-keepalive",
+                MachineToHub::AgentSessionExited {
+                    session_id: "sess-keep".to_string(),
+                    reason: "process crashed".to_string(),
+                },
+            )
+            .await;
+        {
+            let conn = manager.db.get().unwrap();
+            let row = crate::db::agent_sessions::find_session(&conn, "sess-keep")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, "disconnected");
+            assert_eq!(row.last_event_seq, 5);
+            let evs = crate::db::agent_sessions::events_page(&conn, "sess-keep", 3, 10).unwrap();
+            assert_eq!(evs.len(), 2);
+            assert!(evs[1].1.contains(r#""type":"error""#));
+            assert!(evs[1].1.contains("process crashed"));
+        }
+
+        // Confirm SSE subscriber received the error event and disconnected status.
+        let mut saw_error_event = false;
+        let mut saw_disconnected = false;
+        while let Ok(ev) = live_rx.try_recv() {
+            match ev {
+                AgentSessionLiveEvent::Event { seq: 5, event, .. }
+                    if event["type"] == "error" =>
+                {
+                    saw_error_event = true;
+                }
+                AgentSessionLiveEvent::Status {
+                    status: offdesk_protocol::AgentSessionStatus::Disconnected,
+                    ..
+                } => {
+                    saw_disconnected = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_error_event, "SSE must receive interrupted turn error event");
+        assert!(saw_disconnected, "SSE must receive Disconnected status");
+
+        // Finally verify grace timeout marks working session disconnected + emits error if node never returns.
+        {
+            let conn = manager.db.get().unwrap();
+            crate::db::agent_sessions::set_status(
+                &conn,
+                "sess-keep",
+                offdesk_protocol::AgentSessionStatus::Working,
+            )
+            .unwrap();
+            crate::db::agent_sessions::insert_event(
+                &conn,
+                "sess-keep",
+                6,
+                r#"{"type":"user_message","text":"第三轮"}"#,
+            )
+            .unwrap();
+            crate::db::agent_sessions::bump_last_event_seq(&conn, "sess-keep", 6).unwrap();
+        }
+        assert!(manager.unregister_machine("m-keepalive", &conn_2).await);
+        tokio::time::sleep(Duration::from_millis(130)).await;
+        {
+            let conn = manager.db.get().unwrap();
+            let row = crate::db::agent_sessions::find_session(&conn, "sess-keep")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, "disconnected");
+            assert_eq!(row.last_event_seq, 7);
+            let evs = crate::db::agent_sessions::events_page(&conn, "sess-keep", 5, 10).unwrap();
+            assert_eq!(evs.len(), 2);
+            assert!(evs[1].1.contains(r#""type":"error""#));
+        }
     }
 }

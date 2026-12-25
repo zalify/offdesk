@@ -5,7 +5,7 @@
 //! stdio. This module normalizes the agent-specific wire format into
 //! `AgentEvent`s and per-session state updates that are forwarded to the hub.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use offdesk_protocol::{
     AgentEvent, AgentKind, AgentModelInfo, AgentQuestionOption, AgentSessionStatus,
-    HeadlessSandboxConfig, MachineToHub,
+    HeadlessSandboxConfig, LiveAgentSessionSummary, MachineToHub,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -145,18 +145,115 @@ enum ActorMsg {
     HandshakeTimeout(u64),
 }
 
+/// Maximum number of agent session messages buffered in memory while the
+/// Hub WebSocket is disconnected (covers >60s of streaming chunks during a
+/// Hub blue-green switch or brief network hiccup).
+const DISCONNECT_BUFFER_CAP: usize = 4096;
+
+struct AcpOutboundBroker {
+    /// Currently attached Hub outbound sender (None while WS is disconnected).
+    hub_tx: Option<mpsc::Sender<MachineToHub>>,
+    /// FIFO ring buffer of messages emitted while disconnected (or when send failed).
+    buffer: VecDeque<MachineToHub>,
+    /// Live summary per session updated from outbound updates/events/exits.
+    live_states: HashMap<String, LiveAgentSessionSummary>,
+}
+
+impl AcpOutboundBroker {
+    fn new() -> Self {
+        Self {
+            hub_tx: None,
+            buffer: VecDeque::new(),
+            live_states: HashMap::new(),
+        }
+    }
+
+    fn record_session_started(
+        &mut self,
+        session_id: String,
+        acp_session_id: Option<String>,
+        initial_seq: u64,
+    ) {
+        self.live_states.insert(
+            session_id.clone(),
+            LiveAgentSessionSummary {
+                session_id,
+                status: AgentSessionStatus::Starting,
+                acp_session_id,
+                last_seq: initial_seq,
+            },
+        );
+    }
+
+    fn observe_outbound(&mut self, msg: &MachineToHub) {
+        match msg {
+            MachineToHub::AgentSessionUpdate {
+                session_id,
+                status,
+                acp_session_id,
+                ..
+            } => {
+                let entry = self
+                    .live_states
+                    .entry(session_id.clone())
+                    .or_insert_with(|| LiveAgentSessionSummary {
+                        session_id: session_id.clone(),
+                        status: status.unwrap_or(AgentSessionStatus::Starting),
+                        acp_session_id: acp_session_id.clone(),
+                        last_seq: 0,
+                    });
+                if let Some(st) = status {
+                    entry.status = *st;
+                }
+                if let Some(acp) = acp_session_id {
+                    entry.acp_session_id = Some(acp.clone());
+                }
+            }
+            MachineToHub::AgentSessionEvent {
+                session_id, seq, ..
+            } => {
+                let entry = self
+                    .live_states
+                    .entry(session_id.clone())
+                    .or_insert_with(|| LiveAgentSessionSummary {
+                        session_id: session_id.clone(),
+                        status: AgentSessionStatus::Working,
+                        acp_session_id: None,
+                        last_seq: *seq,
+                    });
+                if *seq > entry.last_seq {
+                    entry.last_seq = *seq;
+                }
+            }
+            MachineToHub::AgentSessionExited { session_id, .. } => {
+                self.live_states.remove(session_id);
+            }
+            _ => {}
+        }
+    }
+
+    fn push_buffered(&mut self, msg: MachineToHub) {
+        if self.buffer.len() >= DISCONNECT_BUFFER_CAP {
+            self.buffer.pop_front();
+        }
+        self.buffer.push_back(msg);
+    }
+}
+
 struct AcpSessionHandle {
     cmd_tx: mpsc::Sender<SessionCommand>,
     ended: Arc<AtomicBool>,
 }
 
-/// Registry of live agent sessions for one hub connection. Agent processes
-/// are not tmux-backed: they die with the machine (and with a dropped hub
-/// connection); resume on the hub side covers recovery.
+/// Registry of live agent sessions. Lives across Hub WebSocket reconnects so
+/// brief Hub restarts / blue-green deployments do not kill running agent
+/// processes; events emitted while disconnected are buffered and replayed on
+/// reconnect before reporting `ExistingAgentSessions`.
 pub struct AcpManager {
     overrides: HashMap<String, Vec<String>>,
     sessions: std::sync::Mutex<HashMap<String, AcpSessionHandle>>,
     outbound: mpsc::Sender<MachineToHub>,
+    broker: Option<Arc<tokio::sync::Mutex<AcpOutboundBroker>>>,
 }
 
 impl AcpManager {
@@ -165,7 +262,108 @@ impl AcpManager {
             overrides,
             sessions: std::sync::Mutex::new(HashMap::new()),
             outbound,
+            broker: None,
         }
+    }
+
+    /// Create a persistent `AcpManager` whose outbound events are buffered in
+    /// memory across Hub WS disconnects and replayed automatically when
+    /// `attach_hub` is called on reconnect.
+    pub fn new_persistent(overrides: HashMap<String, Vec<String>>) -> Arc<Self> {
+        let (tx, mut rx) = mpsc::channel::<MachineToHub>(512);
+        let broker = Arc::new(tokio::sync::Mutex::new(AcpOutboundBroker::new()));
+        let broker_task = broker.clone();
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                let mut guard = broker_task.lock().await;
+                guard.observe_outbound(&msg);
+                let maybe_tx = guard.hub_tx.clone();
+                if let Some(hub_tx) = maybe_tx {
+                    match hub_tx.try_send(msg) {
+                        Ok(()) => continue,
+                        Err(mpsc::error::TrySendError::Full(unsent)) => {
+                            // Slow socket: release lock while awaiting capacity, then retry.
+                            drop(guard);
+                            if let Err(mpsc::error::SendError(unsent)) = hub_tx.send(unsent).await {
+                                let mut guard = broker_task.lock().await;
+                                guard.hub_tx = None;
+                                guard.push_buffered(unsent);
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(unsent)) => {
+                            guard.hub_tx = None;
+                            guard.push_buffered(unsent);
+                        }
+                    }
+                } else {
+                    guard.push_buffered(msg);
+                }
+            }
+        });
+
+        Arc::new(Self {
+            overrides,
+            sessions: std::sync::Mutex::new(HashMap::new()),
+            outbound: tx,
+            broker: Some(broker),
+        })
+    }
+
+    /// Attach a fresh Hub outbound channel after WS authentication:
+    /// 1) Replays all buffered messages from the disconnect window in FIFO order.
+    /// 2) Sends `ExistingAgentSessions` listing all still-live sessions so the
+    ///    Hub preserves them and reconciles any that died while offline.
+    /// 3) Routes all subsequent outbound messages directly to `hub_tx`.
+    pub async fn attach_hub(&self, hub_tx: mpsc::Sender<MachineToHub>) {
+        let Some(broker) = &self.broker else {
+            return;
+        };
+        let mut guard = broker.lock().await;
+        // Prune any sessions whose actor already set `ended` so live_states stays exact.
+        let alive_ids: std::collections::HashSet<String> = {
+            let mut map = self.sessions.lock().unwrap();
+            map.retain(|_, h| !h.ended.load(Ordering::Acquire));
+            map.keys().cloned().collect()
+        };
+        guard.live_states.retain(|id, _| alive_ids.contains(id));
+
+        let buffered_count = guard.buffer.len();
+        while let Some(msg) = guard.buffer.pop_front() {
+            if let Err(mpsc::error::SendError(unsent)) = hub_tx.send(msg).await {
+                guard.buffer.push_front(unsent);
+                return;
+            }
+        }
+
+        let live_sessions: Vec<LiveAgentSessionSummary> =
+            guard.live_states.values().cloned().collect();
+        if buffered_count > 0 || !live_sessions.is_empty() {
+            tracing::info!(
+                buffered_events = buffered_count,
+                live_agent_sessions = live_sessions.len(),
+                "Reattached AcpManager to Hub after reconnect"
+            );
+        }
+        if hub_tx
+            .send(MachineToHub::ExistingAgentSessions {
+                sessions: live_sessions,
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        guard.hub_tx = Some(hub_tx);
+    }
+
+    /// Detach the dropped Hub outbound channel without killing running agent
+    /// sessions; subsequent events buffer in memory until the next `attach_hub`.
+    pub async fn detach_hub(&self) {
+        let Some(broker) = &self.broker else {
+            return;
+        };
+        let mut guard = broker.lock().await;
+        guard.hub_tx = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -185,6 +383,13 @@ impl AcpManager {
         // A stale handle (session already running, e.g. duplicate start) is
         // replaced: kill the old process before spawning a new one.
         self.kill(&session_id).await;
+        if let Some(broker) = &self.broker {
+            broker.lock().await.record_session_started(
+                session_id.clone(),
+                resume_acp_session_id.clone(),
+                initial_seq,
+            );
+        }
         // Space directories may be saved as `~/...`; a process's working
         // directory is never shell-expanded, so expand it here.
         let cwd = crate::hub_conn::expand_tilde(&cwd);
@@ -2038,5 +2243,123 @@ mod tests {
             |(_, event)| matches!(event, AgentEvent::AgentMessageChunk { text } if text == "echo: ping")
         ));
         manager.kill_all().await;
+    }
+
+    #[tokio::test]
+    async fn persistent_broker_buffers_events_while_detached_and_replays_before_existing_sessions() {
+        let manager = AcpManager::new_persistent(HashMap::new());
+        // Register a live handle so attach_hub treats "s-keep" as alive.
+        let (cmd_tx, _cmd_rx) = mpsc::channel(8);
+        manager.sessions.lock().unwrap().insert(
+            "s-keep".to_string(),
+            AcpSessionHandle {
+                cmd_tx,
+                ended: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        if let Some(broker) = &manager.broker {
+            broker.lock().await.record_session_started(
+                "s-keep".to_string(),
+                Some("acp-99".to_string()),
+                37,
+            );
+        }
+
+        // Emit events while detached (simulating a 2s Hub blue-green restart).
+        manager
+            .outbound
+            .send(MachineToHub::AgentSessionEvent {
+                session_id: "s-keep".to_string(),
+                seq: 38,
+                event: AgentEvent::AgentMessageChunk {
+                    text: "Final summary".to_string(),
+                },
+            })
+            .await
+            .unwrap();
+        manager
+            .outbound
+            .send(MachineToHub::AgentSessionEvent {
+                session_id: "s-keep".to_string(),
+                seq: 39,
+                event: AgentEvent::TurnEnded {
+                    stop_reason: "end_turn".to_string(),
+                },
+            })
+            .await
+            .unwrap();
+        manager
+            .outbound
+            .send(MachineToHub::AgentSessionUpdate {
+                session_id: "s-keep".to_string(),
+                status: Some(AgentSessionStatus::Idle),
+                title: None,
+                acp_session_id: None,
+                available_models: None,
+                current_model_id: None,
+            })
+            .await
+            .unwrap();
+
+        // Give the background broker task a moment to ingest into the buffer.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Reconnect: attach a fresh Hub channel and verify exact FIFO replay
+        // followed by ExistingAgentSessions.
+        let (hub_tx, mut hub_rx) = mpsc::channel::<MachineToHub>(32);
+        manager.attach_hub(hub_tx).await;
+
+        let mut received = Vec::new();
+        while let Ok(msg) = hub_rx.try_recv() {
+            received.push(msg);
+        }
+        assert_eq!(received.len(), 4, "3 buffered messages + ExistingAgentSessions");
+        assert!(matches!(
+            &received[0],
+            MachineToHub::AgentSessionEvent { seq: 38, event: AgentEvent::AgentMessageChunk { text }, .. }
+            if text == "Final summary"
+        ));
+        assert!(matches!(
+            &received[1],
+            MachineToHub::AgentSessionEvent { seq: 39, event: AgentEvent::TurnEnded { .. }, .. }
+        ));
+        assert!(matches!(
+            &received[2],
+            MachineToHub::AgentSessionUpdate { status: Some(AgentSessionStatus::Idle), .. }
+        ));
+        assert!(matches!(
+            &received[3],
+            MachineToHub::ExistingAgentSessions { sessions }
+            if sessions.len() == 1
+                && sessions[0].session_id == "s-keep"
+                && sessions[0].status == AgentSessionStatus::Idle
+                && sessions[0].acp_session_id.as_deref() == Some("acp-99")
+                && sessions[0].last_seq == 39
+        ));
+
+        // Detach + emit again + reattach keeps live session intact.
+        manager.detach_hub().await;
+        drop(hub_rx);
+        manager
+            .outbound
+            .send(MachineToHub::AgentSessionEvent {
+                session_id: "s-keep".to_string(),
+                seq: 40,
+                event: AgentEvent::AgentMessageChunk {
+                    text: "Second blip".to_string(),
+                },
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let (hub_tx2, mut hub_rx2) = mpsc::channel::<MachineToHub>(32);
+        manager.attach_hub(hub_tx2).await;
+        let first = hub_rx2.try_recv().unwrap();
+        assert!(matches!(
+            first,
+            MachineToHub::AgentSessionEvent { seq: 40, event: AgentEvent::AgentMessageChunk { text }, .. }
+            if text == "Second blip"
+        ));
     }
 }

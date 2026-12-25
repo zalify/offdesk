@@ -252,8 +252,9 @@ pub struct HubConnection {
     pub agent_browser: Arc<AgentBrowserManager>,
     /// Signals from agents' hooks and reports (crate::agent_socket), to pass on
     pub agent_signals: tokio::sync::broadcast::Sender<MachineToHub>,
-    /// Spawn-command overrides for agent sessions (machine.json `acp_agents`).
-    pub acp_agents: std::collections::HashMap<String, Vec<String>>,
+    /// Persistent ACP / headless agent session registry that survives brief Hub
+    /// WS disconnects and buffers events until reconnect.
+    pub acp_manager: Arc<AcpManager>,
 }
 
 impl HubConnection {
@@ -338,6 +339,7 @@ impl HubConnection {
                 offdesk_protocol::MCP_LOGIN_CAPABILITY.to_string(),
                 offdesk_protocol::MCP_EDIT_CAPABILITY.to_string(),
                 offdesk_protocol::BOT_SKILLS_CAPABILITY.to_string(),
+                offdesk_protocol::AGENT_SESSION_KEEPALIVE_CAPABILITY.to_string(),
             ],
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
         };
@@ -393,11 +395,12 @@ impl HubConnection {
         let attach_mgr = Arc::new(AttachManager::new());
         let upload_mgr = Arc::new(UploadManager::new());
 
-        // Agent sessions: per-connection ACP manager. Agent processes are not
-        // tmux-backed — when the hub connection drops they are killed (the hub
-        // marks the sessions Disconnected; resume covers recovery).
-        let (acp_tx, mut acp_rx) = mpsc::channel::<MachineToHub>(256);
-        let acp_manager = Arc::new(AcpManager::new(self.acp_agents.clone(), acp_tx));
+        // Agent sessions: persistent AcpManager survives brief Hub WS
+        // disconnects (e.g. Hub blue-green restarts). Attach a fresh forwarding
+        // channel so buffered events replay first, followed by
+        // ExistingAgentSessions reconciliation.
+        let acp_manager = self.acp_manager.clone();
+        let (acp_tx, mut acp_rx) = mpsc::channel::<MachineToHub>(512);
         let send_tx_for_acp = send_tx.clone();
         let mut acp_forward_task = tokio::spawn(async move {
             while let Some(msg) = acp_rx.recv().await {
@@ -964,6 +967,12 @@ impl HubConnection {
             }
         });
 
+        // Flush any agent-session events buffered during a brief Hub WS disconnect
+        // and report live sessions now that `send_task` + `acp_forward_task` are
+        // actively draining to the WebSocket (avoids backpressure deadlock even
+        // with a full 4096-event buffer) and before `recv_task` handles new commands.
+        acp_manager.attach_hub(acp_tx).await;
+
         // Task: drop uploads whose sender went quiet, with their partial files
         let upload_reaper = upload_mgr.clone();
         let mut upload_reap_task = tokio::spawn(async move {
@@ -1067,9 +1076,9 @@ impl HubConnection {
         // connection — when hub comes back, browsers will reattach freshly.
         attach_mgr.close_all().await;
         upload_mgr.abort_all().await;
-        // Agent processes are not tmux; a dropped hub connection orphans
-        // them, and the hub has already marked their sessions Disconnected.
-        acp_manager.kill_all().await;
+        // Keep live agent sessions running across brief Hub WS disconnects;
+        // detach the closed channel so events buffer until the next reconnect.
+        acp_manager.detach_hub().await;
         // _watcher is dropped here, aborting the polling task.
         drop(_watcher);
 

@@ -194,21 +194,105 @@ export function computeHighestLoadedSeq(
   return max;
 }
 
+export interface InterruptedTurnState {
+  lastUserText: string;
+  reason: string | null;
+  hasToolSteps: boolean;
+}
+
+const ACTIVE_EMBED_STATUSES = new Set([
+  "working",
+  "running",
+  "thinking",
+  "starting",
+  "connecting",
+  "loading",
+]);
+
+/**
+ * Detect a turn that ended mid-flight (e.g. Hub restart / process crash / disconnect)
+ * without emitting `turn_ended` or producing an assistant reply, so the UI never
+ * shows green "就绪" + blank space after tool steps or a user question.
+ */
+export function detectInterruptedTurn(
+  events: readonly EmbedSequencedEvent[],
+  status: string,
+): InterruptedTurnState | null {
+  if (ACTIVE_EMBED_STATUSES.has(status) || events.length === 0) {
+    return null;
+  }
+  let lastUserIndex = -1;
+  let lastUserText = "";
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i].event;
+    if (ev.type === "user_message") {
+      lastUserIndex = i;
+      lastUserText = ev.text;
+      break;
+    }
+  }
+  if (lastUserIndex === -1) {
+    return null;
+  }
+
+  let hasTurnEnded = false;
+  let hasAssistantText = false;
+  let hasToolSteps = false;
+  let lastErrorMessage: string | null = null;
+  for (let i = lastUserIndex + 1; i < events.length; i += 1) {
+    const ev = events[i].event;
+    if (ev.type === "turn_ended") {
+      hasTurnEnded = true;
+    } else if (ev.type === "agent_message_chunk" && ev.text.trim().length > 0) {
+      hasAssistantText = true;
+    } else if (ev.type === "tool_call" || ev.type === "tool_call_update") {
+      hasToolSteps = true;
+    } else if (ev.type === "error") {
+      lastErrorMessage = ev.message;
+    }
+  }
+
+  if (hasTurnEnded || hasAssistantText) {
+    return null;
+  }
+  return {
+    lastUserText,
+    reason: lastErrorMessage,
+    hasToolSteps,
+  };
+}
+
+export function resolveEmbedCustomerLabel(
+  contextCustomerName?: string | null,
+  resolvedCustomerName?: string | null,
+  customerId?: string | null,
+): string {
+  return (
+    contextCustomerName?.trim() ||
+    resolvedCustomerName?.trim() ||
+    customerId?.trim() ||
+    "未选择客户"
+  );
+}
+
 export function resolveStatusIndicator(
   status: string,
   authExpired: boolean,
   hasError = false,
+  interrupted = false,
 ): { tone: StatusDotTone; label: string } {
   if (authExpired) return { tone: "err", label: "会话已过期" };
   switch (status) {
     case "working":
     case "running":
     case "thinking":
+    case "starting":
       return { tone: "run", label: "思考中" };
     case "error":
     case "failed":
       return { tone: "err", label: "异常" };
     case "disconnected":
+      if (interrupted) return { tone: "err", label: "生成中断" };
       return hasError
         ? { tone: "err", label: "已断开" }
         : { tone: "ok", label: "就绪" };
@@ -217,6 +301,7 @@ export function resolveStatusIndicator(
       return { tone: "wa", label: "连接中" };
     case "idle":
     case "ready":
+      if (interrupted) return { tone: "err", label: "生成中断" };
       return { tone: "ok", label: "就绪" };
     default:
       return { tone: "idle", label: status || "等待客户上下文" };
@@ -693,6 +778,9 @@ export function EmbedChatShell(): React.ReactElement {
   );
 
   const [sessionId, setSessionId] = React.useState<string | null>(null);
+  const [resolvedCustomerName, setResolvedCustomerName] = React.useState<
+    string | null
+  >(null);
   const [sessionStatus, setSessionStatus] = React.useState<string>("idle");
   const [events, setEvents] = React.useState<EmbedSequencedEvent[]>([]);
   const [outputs, setOutputs] = React.useState<EmbedOutputFile[]>([]);
@@ -1091,6 +1179,7 @@ export function EmbedChatShell(): React.ReactElement {
     setPeerAccessExpired(false);
     setPendingContinueFrom(null);
     setOwnLastActivityAt(null);
+    setResolvedCustomerName(null);
     setConsultOpen(false);
     setConsultTargets([]);
     setConsults([]);
@@ -1125,6 +1214,7 @@ export function EmbedChatShell(): React.ReactElement {
         const initialEvents = res.events ?? [];
         const nextPeers = res.peerSessions ?? [];
         setSessionId(res.sessionId);
+        setResolvedCustomerName(res.customerName?.trim() || null);
         setSessionStatus(res.status || "idle");
         setEvents(initialEvents);
         setOutputs(res.outputs ?? []);
@@ -1251,6 +1341,9 @@ export function EmbedChatShell(): React.ReactElement {
         if (cancelled) return;
         const nextPeers = res.peerSessions ?? [];
         setPeerSessions(nextPeers);
+        if (res.customerName?.trim()) {
+          setResolvedCustomerName(res.customerName.trim());
+        }
         if (res.lastTurnAt !== undefined && res.lastTurnAt !== null) {
           setOwnLastActivityAt(res.lastTurnAt);
         }
@@ -1529,16 +1622,24 @@ export function EmbedChatShell(): React.ReactElement {
   const isWorking =
     sessionStatus === "working" ||
     sessionStatus === "running" ||
-    sessionStatus === "thinking";
+    sessionStatus === "thinking" ||
+    sessionStatus === "starting";
   const isViewedWorking =
     viewedStatus === "working" ||
     viewedStatus === "running" ||
-    viewedStatus === "thinking";
+    viewedStatus === "thinking" ||
+    viewedStatus === "starting";
+
+  const interruptedTurn = React.useMemo(
+    () => (viewedLoading ? null : detectInterruptedTurn(viewedEvents, viewedStatus)),
+    [viewedEvents, viewedLoading, viewedStatus],
+  );
 
   const statusIndicator = resolveStatusIndicator(
     viewedStatus,
     authExpired,
     Boolean(viewedSessionError),
+    Boolean(interruptedTurn),
   );
 
   const handleSwitchToOwn = React.useCallback(() => {
@@ -1775,6 +1876,53 @@ export function EmbedChatShell(): React.ReactElement {
     }
   }, [isViewingPeer, sessionId]);
 
+  const handleQuickRetryTurn = React.useCallback(
+    async (textToSend: string) => {
+      const trimmed = textToSend.trim();
+      if (
+        !sessionId ||
+        !trimmed ||
+        sending ||
+        uploading ||
+        authExpired ||
+        isViewingPeer
+      ) {
+        return;
+      }
+      setSending(true);
+      setComposerError(null);
+      setSessionStatus("working");
+      setOwnLastActivityAt(Date.now());
+      userManuallySelectedViewRef.current = true;
+      try {
+        await sendEmbedTurn(sessionId, {
+          text: trimmed,
+          customerName: context?.customerName ?? resolvedCustomerName ?? undefined,
+          threadId: context?.threadId,
+          channel: context?.channel,
+        });
+      } catch (err) {
+        setSessionStatus("disconnected");
+        setComposerError(
+          err instanceof Error ? err.message : "重新发送失败",
+        );
+      } finally {
+        setSending(false);
+      }
+    },
+    [
+      authExpired,
+      context?.channel,
+      context?.customerName,
+      context?.threadId,
+      isViewingPeer,
+      resolvedCustomerName,
+      sending,
+      sessionId,
+      uploading,
+    ],
+  );
+
   const handleDownloadOutput = React.useCallback(
     async (file: EmbedOutputFile) => {
       if (!viewedSessionId) return;
@@ -1962,8 +2110,11 @@ export function EmbedChatShell(): React.ReactElement {
   const showKitikBanner =
     authReady && !authExpired && kitikAuth !== null && !kitikAuth.authenticated;
 
-  const customerLabel =
-    context?.customerName?.trim() || context?.customerId || "未选择客户";
+  const customerLabel = resolveEmbedCustomerLabel(
+    context?.customerName,
+    resolvedCustomerName,
+    context?.customerId,
+  );
 
   return (
     <div
@@ -2293,6 +2444,59 @@ export function EmbedChatShell(): React.ReactElement {
                     : "助手正在处理…"}
                 </span>
               </div>
+            ) : null}
+
+            {interruptedTurn ? (
+              <NoticeBanner
+                data-testid="embed-interrupted-turn-banner"
+                tone="danger"
+                icon={<AlertCircle className="size-4 text-danger" />}
+                title="本轮生成被中断"
+                description={
+                  interruptedTurn.reason ||
+                  (interruptedTurn.hasToolSteps
+                    ? "工具步骤已执行但最终回复未输出（服务重启或连接断开），可点击继续完成或重试上一问。"
+                    : "连接闪断或服务重启导致本轮未收到回复，可点击重试上一问。")
+                }
+                actions={
+                  !isViewingPeer && !authExpired ? (
+                    <>
+                      {interruptedTurn.hasToolSteps ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="xs"
+                          disabled={sending || uploading}
+                          data-testid="embed-continue-interrupted-btn"
+                          onClick={() =>
+                            void handleQuickRetryTurn(
+                              "请基于刚才已执行的步骤继续完成回复。",
+                            )
+                          }
+                          className="gap-1"
+                        >
+                          <CornerDownRight className="size-3" />
+                          <span>继续完成</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant={interruptedTurn.hasToolSteps ? "outline" : "primary"}
+                        size="xs"
+                        disabled={sending || uploading || !interruptedTurn.lastUserText.trim()}
+                        data-testid="embed-retry-last-turn-btn"
+                        onClick={() =>
+                          void handleQuickRetryTurn(interruptedTurn.lastUserText)
+                        }
+                        className="gap-1"
+                      >
+                        <RefreshCw className="size-3" />
+                        <span>重试上一问</span>
+                      </Button>
+                    </>
+                  ) : undefined
+                }
+              />
             ) : null}
 
             {/* Inline ./outputs/ artifacts gallery/strip */}
