@@ -12,6 +12,7 @@ import {
   SheetPopup,
   SheetTitle,
 } from "@/components/odk-ui";
+import { useI18n } from "@/lib/i18n";
 import { colors, colorAlpha } from "@/lib/colors";
 import { rem } from "@/lib/rem";
 import {
@@ -162,6 +163,7 @@ export function Sheet({
   children: ReactNode;
   testId?: string;
 }) {
+  const { locale } = useI18n();
   return (
     <OdkSheet
       open
@@ -181,7 +183,7 @@ export function Sheet({
             {title}
           </SheetTitle>
           <Button type="button" size="sm" variant="outline" onClick={onClose}>
-            done
+            {locale === "zh-CN" ? "完成" : "done"}
           </Button>
         </SheetHeader>
         <SheetPanel className="px-3.5 pt-0 pb-3.5">{children}</SheetPanel>

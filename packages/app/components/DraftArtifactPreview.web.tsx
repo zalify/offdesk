@@ -109,7 +109,7 @@ function baseFileName(path: string): string {
 
 type ImageLoadResult = { ok: true; dataUrl: string } | { ok: false; reason: string };
 
-async function loadRemoteImageDataUrl(
+export async function loadRemoteImageDataUrl(
   host: string | null,
   path: string,
   fallbackMachineId?: string | null,

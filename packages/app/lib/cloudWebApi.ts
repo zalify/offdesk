@@ -416,6 +416,13 @@ export interface CloudPublicCanvas {
   artboards?: CloudPublicCanvasBoard[];
 }
 
+/** A draft someone shared from their own computer: a page at a signed address on another origin. */
+export interface CloudPublicPage {
+  title: string;
+  updatedAt: string;
+  url: string | null;
+}
+
 export interface CloudReleaseAsset {
   name: string;
   size: number | null;
@@ -729,6 +736,9 @@ export function createCloudWebClient(options: CloudWebClientOptions = {}) {
 
     getPublicCanvas: (token: string) =>
       request<CloudPublicCanvas>("GET", `/api/public/canvases/${encodeURIComponent(token)}`),
+
+    getPublicPage: (token: string) =>
+      request<CloudPublicPage>("GET", `/api/public/pages/${encodeURIComponent(token)}`),
 
     getUnifiedAppRelease: () =>
       request<CloudUnifiedAppRelease>("GET", "/api/app-release"),

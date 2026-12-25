@@ -27,6 +27,7 @@ import {
   UnstyledAction,
 } from "@/components/odk-ui";
 import { ArtifactFrame } from "./ArtifactFrame.web";
+import { CanvasShareButton } from "./share/CanvasShareButton.web";
 import { CloudHtmlContent } from "./CloudHtmlContent.web";
 import { renderSafeMarkdownHtml } from "./PrecisionChatPane.web";
 import {
@@ -261,11 +262,13 @@ function StripArtboardFrame({
 function CloudCanvasViewerOverlay({
   canvas,
   initialBoardIndex,
+  cloudWorkspace,
   isZh,
   onClose,
 }: {
   canvas: CloudFullCanvas;
   initialBoardIndex: number | null;
+  cloudWorkspace?: CloudWorkspaceState;
   isZh: boolean;
   onClose: () => void;
 }) {
@@ -513,6 +516,7 @@ function CloudCanvasViewerOverlay({
             size="icon-xs"
             onClick={() => zoomAtCenter(0.82)}
             aria-label={isZh ? "缩小" : "Zoom out"}
+            className="hidden sm:inline-flex"
           >
             <Minus size={13} />
           </Button>
@@ -532,6 +536,7 @@ function CloudCanvasViewerOverlay({
             size="icon-xs"
             onClick={() => zoomAtCenter(1.22)}
             aria-label={isZh ? "放大" : "Zoom in"}
+            className="hidden sm:inline-flex"
           >
             <Plus size={13} />
           </Button>
@@ -581,6 +586,10 @@ function CloudCanvasViewerOverlay({
             >
               <ExternalLink size={13} />
             </Button>
+          ) : null}
+
+          {cloudWorkspace ? (
+            <CanvasShareButton canvas={canvas} cloudWorkspace={cloudWorkspace} isZh={isZh} />
           ) : null}
 
           <span className="mx-0.5 h-3.5 w-px bg-border-outline/80" />
@@ -785,6 +794,9 @@ export function CloudCanvasEmbedCard({
               : `${canvas.boards.length} ${canvas.boards.length === 1 ? "board" : "boards"}`}
           </span>
         ) : null}
+        {canvas && canvas.boards.length > 0 && cloudWorkspace ? (
+          <CanvasShareButton canvas={canvas} cloudWorkspace={cloudWorkspace} isZh={isZh} />
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -857,6 +869,7 @@ export function CloudCanvasEmbedCard({
         <CloudCanvasViewerOverlay
           canvas={canvas}
           initialBoardIndex={viewerOpen.board}
+          cloudWorkspace={cloudWorkspace}
           isZh={isZh}
           onClose={() => setViewerOpen(null)}
         />

@@ -92,6 +92,8 @@ export const odkQueryKeys = {
     ["odk", "cloud-list-tasks", baseUrl, listKey] as const,
   cloudCanvas: (baseUrl: string, canvasId: string) =>
     ["odk", "cloud-canvas", baseUrl, canvasId] as const,
+  cloudSharedPage: (baseUrl: string, draftId: string) =>
+    ["odk", "cloud-shared-page", baseUrl, draftId] as const,
   canvasBoardHtml: (url: string) => ["odk", "canvas-board-html", url] as const,
   spaceTeamRules: (spaceId: string | null) =>
     ["odk", "hub", "space-team-rules", spaceId ?? "__global__"] as const,

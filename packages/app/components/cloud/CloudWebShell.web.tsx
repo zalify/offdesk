@@ -140,6 +140,7 @@ import {
 } from "@/components/odk-ui";
 import { createSharedBotsApi } from "@/lib/sharedBotsCloudApi";
 import { showsOrgLayer } from "@/lib/orgLayer";
+import { CloudWebSharedPageView } from "./CloudWebSharedPageView.web";
 import { CloudWebSharedBotView, CloudWebSharedBotsSection } from "./CloudWebSharedBotViews.web";
 
 type CloudNavView = "needs-you" | "tasks" | "docs" | "computers";
@@ -432,6 +433,9 @@ export function CloudWebShell() {
   }
   if (route.kind === "shared-canvas") {
     return <CloudWebSharedCanvasView client={client} token={route.token} onNavigate={navigate} />;
+  }
+  if (route.kind === "shared-page") {
+    return <CloudWebSharedPageView client={client} token={route.token} onNavigate={navigate} />;
   }
   if (route.kind === "download") {
     return <CloudWebDownloadView client={client} onNavigate={navigate} />;

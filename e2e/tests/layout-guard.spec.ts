@@ -1684,7 +1684,7 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       await expect(historySheet).toBeVisible();
       await page.waitForTimeout(400);
       await expect(historySheet).toBeVisible();
-      await historySheet.getByRole("button", { name: "done" }).click();
+      await historySheet.getByRole("button", { name: /^(done|完成)$/ }).click();
       await expect(historySheet).toHaveCount(0);
       await more.click();
       await expandItem.click();
@@ -2796,6 +2796,190 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     expect(downloads.filter((d) => d.startsWith("with-thumb"))).toEqual(["with-thumb?thumb", "with-thumb"]);
     await context.close();
   });
+
+  for (const { name, width, height, touch } of [
+    { name: "phone", width: 390, height: 844, touch: true },
+    { name: "foldable", width: 1000, height: 900, touch: true },
+    { name: "desktop", width: 1440, height: 900, touch: false },
+  ]) {
+    test(`A draft gets a public Cloud link, which can be changed and turned off, on ${name}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width, height }, hasTouch: touch, isMobile: touch, locale: "zh-CN",
+        permissions: ["clipboard-read", "clipboard-write"],
+      });
+      const page = await context.newPage();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const draft = {
+        id: "7f31aa20-report", title: "Acme 独立站增长方案", status: "active", user_id: "u1", project_group: "ODK",
+        content:
+          "# 增长方案\n\n![首页](/Users/dev/home.png) ![旧图](/Users/dev/gone.png)\n\n细节见 [附录](file:///Users/dev/notes.md)。\n\n```mermaid\ngraph TD; A-->B\n```\n\n| 渠道 | 预算 |\n| --- | --- |\n| 搜索 | 3,000 |\n",
+        source_terminal_id: "term-11", source_machine_id: "m1", pinned: false, archived: false, tags: [],
+        cloud_id: "doc-1", cloud_ref: "RYA-9", cloud_synced_at: nowSec + 100, created_at: nowSec - 100, updated_at: nowSec - 50,
+      };
+      await setupApiMocks(page, [draft]);
+      await setupCloudMocks(page);
+      await page.route(/\/api\/drafts(\?|$)/, (route) => route.fulfill({ json: [draft] }));
+      await page.route(/\/api\/drafts\/7f31aa20-report$/, (route) => route.fulfill({ json: draft }));
+      await page.route(/\/api\/draft-shares/, (route) => route.fulfill({ json: [] }));
+      await page.route(/\/api\/machines\/m1\/.*home\.png/, (route) =>
+        route.fulfill({ json: { path: "/Users/dev/home.png", mime: "image/png", data_base64: TINY_PNG } }),
+      );
+      await page.route(/\/api\/machines\/m1\/.*gone\.png/, (route) => route.fulfill({ status: 404, json: { error: "not found" } }));
+      type Shared = { title?: string; content?: string; expiresInDays?: number | null };
+      const puts: Shared[] = [];
+      let shared: { publicToken: string; title: string; expiresAt: string | null; updatedAt: string } | null = null;
+      await page.route("https://cloud.test/api/shared-pages/7f31aa20-report", async (route) => {
+        const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization, content-type", "access-control-allow-methods": "*" };
+        const method = route.request().method();
+        if (method === "OPTIONS") return route.fulfill({ status: 204, headers });
+        if (method === "DELETE") shared = null;
+        if (method === "PUT") {
+          const sent = route.request().postDataJSON() as Shared;
+          puts.push(sent);
+          const days = sent.expiresInDays;
+          shared = {
+            publicToken: "tok-public", title: sent.title ?? shared!.title, updatedAt: new Date().toISOString(),
+            expiresAt: days === undefined ? (shared?.expiresAt ?? null) : days === null ? null : new Date(Date.now() + days * 86_400_000).toISOString(),
+          };
+        }
+        await route.fulfill({ status: 200, headers, json: { page: shared } });
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.waitForTimeout(1200);
+
+      const row = page.locator('[data-testid="mobile-im-row-term-11"]');
+      if (await row.isVisible().catch(() => false)) await row.click();
+      const stage = page.locator('[data-testid="draft-artifact-stage"]');
+      await expect(async () => {
+        if (!(await stage.isVisible())) {
+          const rail = page.locator('[data-testid="precision-chat-steps-rail"]');
+          const list = (await rail.isVisible()) ? rail : page.locator('[data-testid="precision-chat-steps-bar"]');
+          if ((await list.getByRole("button").count()) < 2) await list.getByRole("button").first().click({ timeout: 1000 });
+          await list.getByRole("button").filter({ hasText: "Acme" }).last().click({ timeout: 1000 });
+        }
+        await expect(stage).toBeVisible({ timeout: 1000 });
+      }).toPass({ timeout: 20_000 });
+
+      const panel = page.locator('[data-testid="draft-share-panel"]');
+      const findings: LayoutFinding[] = [];
+      const look = async (state: string) => {
+        await page.waitForTimeout(350);
+        // Beside the chat it's a popover, which is meant to lie over the page's own buttons
+        if (name === "phone") findings.push(...(await auditLayout(page, `${name}/share-${state}`)));
+        const box = (await panel.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `share-${name}-${state}.png`) });
+      };
+      await page.locator('[data-testid="draft-artifact-stage-more"]').click();
+      await page.locator('[data-testid="draft-share-button"]').click();
+      await expect(panel.getByTestId("draft-public-share-create")).toBeVisible();
+      expect(puts).toEqual([]);
+      await panel.getByTestId("public-link-end-7").click();
+      await look("new");
+
+      // The page stands on its own: the image is in it, and no path on this computer is
+      await panel.getByTestId("draft-public-share-create").click();
+      const link = panel.getByTestId("public-link-url");
+      await expect(link).toHaveValue("https://cloud.test/s/p/tok-public");
+      expect(puts[0].expiresInDays).toBe(7);
+      expect(puts[0].content).toContain(`src="data:image/png;base64,${TINY_PNG}"`);
+      expect(puts[0].content).not.toContain("/Users/dev");
+      await expect(panel.getByTestId("draft-public-share-missing")).toContainText("gone.png");
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("https://cloud.test/s/p/tok-public");
+      if (process.env.LAYOUT_SHOTS) fs.writeFileSync(path.join(process.env.LAYOUT_SHOTS, "shared-page.html"), puts[0].content!);
+      await look("shared");
+
+      // Another end is only that: nothing is uploaded again
+      await panel.getByTestId("public-link-end-never").click();
+      await expect(panel.getByTestId("public-link-end-never")).toHaveAttribute("aria-pressed", "true");
+      expect(puts[1]).toEqual({ expiresInDays: null });
+      await panel.getByTestId("draft-public-share-update").click();
+      await expect.poll(() => puts.length).toBe(3);
+      expect(puts[2]).not.toHaveProperty("expiresInDays");
+
+      await panel.getByTestId("public-link-stop").click();
+      await look("stop");
+      await panel.getByTestId("public-link-stop-confirm").click();
+      await expect(panel.getByTestId("draft-public-share-create")).toBeVisible();
+      expect(shared).toBeNull();
+      await context.close();
+      expect(findings).toEqual([]);
+    });
+  }
+
+  for (const { name, width, height, touch } of [
+    { name: "desktop", width: 1440, height: 900, touch: false },
+    { name: "phone", width: 390, height: 844, touch: true },
+  ]) {
+    test(`A wireframe canvas is shared to the web from its card and full screen, on ${name}`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch, locale: "zh-CN" });
+      const page = await context.newPage();
+      await setupApiMocks(page);
+      await setupCloudMocks(page);
+      const id = "0b5a3f5e-1111-4222-8333-444455556666";
+      const now = new Date().toISOString();
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization, content-type", "access-control-allow-methods": "*" };
+      let token: string | null = null;
+      await page.route(new RegExp(`cloud\\.test/api/canvases/${id}`), async (route) => {
+        const req = route.request();
+        if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        if (req.method() === "PUT") {
+          token = (req.postDataJSON() as { public: boolean }).public ? "canvas-tok" : null;
+          return route.fulfill({ status: 200, headers, json: { publicToken: token } });
+        }
+        const board = (n: number) => ({ name: `b${n}.html`, title: `画板 ${n}`, x: n * 420, y: 0, w: 390, h: 700, url: null, html: `<h1>Acme ${n}</h1>` });
+        await route.fulfill({ status: 200, headers, json: { id, title: "首页线稿", version: 1, publicToken: token, boards: [board(0), board(1)] } });
+      });
+      await page.route(/^https:\/\/cloud\.test\/api\/tasks(\?(?!.*kind=doc)|$)/, async (route) => {
+        if (route.request().method() !== "GET" || route.request().headers()["x-offdesk-team"] !== "team-off") return route.fallback();
+        return route.fulfill({ status: 200, headers, json: { tasks: [{
+          id: "task-OFF-1", ref: "OFF-1", kind: "task", name: "Offdesk 任务 1", description: `![首页线稿](/api/canvases/${id})`,
+          version: 1, status: "not-started", tags: [], startDate: null, dueDate: null, dueHasTime: false, assignee: null,
+          team: { id: "team-off", name: "Offdesk" }, path: "", commentCount: 0, attachmentCount: 0, publicToken: null,
+          source: null, doneAt: null, archivedAt: null, createdAt: now, updatedAt: now,
+        }] } });
+      });
+      await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "domcontentloaded" });
+      await page.waitForTimeout(1000);
+      await page.locator('[data-testid="precision-nav-tasks"]').click();
+      await page.getByText("Offdesk 任务 1", { exact: true }).first().click();
+      // On a phone the task opens in a sheet
+      const detail = page.locator(name === "phone" ? '[data-slot="sheet-popup"]' : '[data-testid="task-detail-panel"]');
+      const card = detail.first().getByTestId(`cloud-canvas-embed-${id}`);
+      await card.getByTestId(`canvas-share-${id}`).click();
+      const panel = page.getByTestId("canvas-share-panel");
+      const shot = async (state: string) => {
+        await page.waitForTimeout(350);
+        const box = (await panel.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: path.join(process.env.LAYOUT_SHOTS, `canvas-${name}-${state}.png`) });
+      };
+      await shot("new");
+      await panel.getByTestId("canvas-share-create").click();
+      await expect(panel.getByTestId("public-link-url")).toHaveValue("https://cloud.test/s/c/canvas-tok");
+      await shot("shared");
+      await card.getByTestId(`canvas-share-${id}`).click();
+      await expect(panel).toHaveCount(0);
+
+      // Full screen has it too, and there it can be turned off
+      await card.getByRole("button", { name: "全屏查看画布" }).click();
+      const viewer = page.getByTestId(`cloud-canvas-viewer-${id}`);
+      for (const button of await viewer.locator("header").getByRole("button").all()) {
+        const b = await button.boundingBox();
+        if (b) expect(b.x + b.width).toBeLessThanOrEqual(width);
+      }
+      await viewer.getByTestId(`canvas-share-${id}`).click();
+      await shot("viewer");
+      await panel.getByTestId("public-link-stop").click();
+      await panel.getByTestId("public-link-stop-confirm").click();
+      await expect(panel.getByTestId("canvas-share-create")).toBeVisible();
+      expect(token).toBeNull();
+      await context.close();
+    });
+  }
 
   test("Images uploaded to Cloud show in a task's text, and open in the preview", async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });

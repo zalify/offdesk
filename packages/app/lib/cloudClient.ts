@@ -128,6 +128,20 @@ export interface CloudPublicShareResult {
   shareUrl: string | null
 }
 
+/** A draft of this Hub copied to Cloud for anyone with the link (`/s/p/<token>`). */
+export interface CloudSharedPage {
+  publicToken: string
+  title: string
+  url: string
+  expiresAt: string | null
+  updatedAt: string
+}
+
+/** With `content`, the public copy is made or replaced; without it only the end changes. */
+export type CloudSharePageInput =
+  | { title: string; content: string; expiresInDays?: number | null }
+  | { expiresInDays: number | null }
+
 export interface CloudCommentItem {
   id: string
   body: string
@@ -236,6 +250,8 @@ export interface CloudCanvasBoard {
 
 export interface CloudFullCanvas {
   id: string
+  /** Shared to the web on its own, at `/s/c/<publicToken>`; null when it isn't. */
+  publicToken?: string | null
   taskId?: string | null
   title: string
   version?: number
@@ -281,6 +297,10 @@ export interface CloudWorkspaceState extends CloudWorkspaceSnapshot {
   setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult>
   setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult>
   setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult>
+  /** The public copy of a draft kept on this Hub, or null when it isn't shared. */
+  fetchSharedPage(draftId: string): Promise<CloudSharedPage | null>
+  sharePage(draftId: string, input: CloudSharePageInput): Promise<CloudSharedPage>
+  unsharePage(draftId: string): Promise<void>
   uploadOrgLogo?(orgIdOrSlug: string, blob: Blob, contentType: string): Promise<string>
   deleteOrgLogo?(orgIdOrSlug: string): Promise<void>
   uploadTeamLogo?(teamId: string, blob: Blob, contentType: string): Promise<string>
@@ -651,8 +671,10 @@ export class CloudClient {
       query?: Record<string, string | undefined>
       body?: unknown
       teamId?: string | null
+      timeoutMs?: number
     } = {},
   ): Promise<T> {
+    const timeoutMs = options.timeoutMs ?? 20_000
     const url = this.buildDirectApiUrl(path, options.query)
     const hasBody = options.body !== undefined
     const headers = this.buildHeaders(hasBody)
@@ -663,7 +685,7 @@ export class CloudClient {
     const controller =
       typeof AbortController !== 'undefined' ? new AbortController() : null
     const timeoutId = controller
-      ? setTimeout(() => controller.abort(), 20_000)
+      ? setTimeout(() => controller.abort(), timeoutMs)
       : null
     try {
       response = await this.fetchImpl(url, {
@@ -677,7 +699,7 @@ export class CloudClient {
         err instanceof Error &&
         (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'))
       const message = isAbort
-        ? 'Request timed out after 20s'
+        ? `Request timed out after ${timeoutMs / 1000}s`
         : err instanceof Error
           ? err.message
           : 'Network request failed'
@@ -1420,6 +1442,39 @@ export class CloudClient {
     }
   }
 
+  private toSharedPage(page: Partial<CloudSharedPage>): CloudSharedPage {
+    const publicToken = page.publicToken ?? ''
+    return {
+      publicToken,
+      title: page.title ?? '',
+      url: `${this.baseUrl}/s/p/${encodeURIComponent(publicToken)}`,
+      expiresAt: page.expiresAt ?? null,
+      updatedAt: page.updatedAt ?? '',
+    }
+  }
+
+  async fetchSharedPage(draftId: string): Promise<CloudSharedPage | null> {
+    const rec = await this.requestDirectJson<{ page?: Partial<CloudSharedPage> | null }>(
+      'GET',
+      `/shared-pages/${encodeURIComponent(draftId)}`,
+    )
+    return rec?.page ? this.toSharedPage(rec.page) : null
+  }
+
+  async sharePage(draftId: string, input: CloudSharePageInput): Promise<CloudSharedPage> {
+    const rec = await this.requestDirectJson<{ page: Partial<CloudSharedPage> }>(
+      'PUT',
+      `/shared-pages/${encodeURIComponent(draftId)}`,
+      // A page with its images inlined can be several MB
+      { body: input, timeoutMs: 120_000 },
+    )
+    return this.toSharedPage(rec.page)
+  }
+
+  async unsharePage(draftId: string): Promise<void> {
+    await this.requestDirectJson('DELETE', `/shared-pages/${encodeURIComponent(draftId)}`)
+  }
+
   async fetchCanvases(docId?: string): Promise<CloudCanvasSummary[]> {
     try {
       const payload = await this.requestJson<unknown>('GET', '/canvases', {
@@ -1465,6 +1520,7 @@ export class CloudClient {
       taskId: typeof raw?.taskId === 'string' ? raw.taskId : null,
       title: typeof raw?.title === 'string' && raw.title ? raw.title : 'Wireframe Canvas',
       version: typeof raw?.version === 'number' ? raw.version : undefined,
+      publicToken: typeof raw?.publicToken === 'string' ? raw.publicToken : null,
       boards,
     }
   }
@@ -1584,6 +1640,10 @@ export interface CloudWorkspaceController {
   setFollowing(taskId: string, following: boolean): Promise<CloudFollowersResult>
   setTaskPublic(taskOrDocId: string, isPublic: boolean): Promise<CloudPublicShareResult>
   setCanvasPublic(canvasId: string, isPublic: boolean): Promise<CloudPublicShareResult>
+  /** The public copy of a draft kept on this Hub, or null when it isn't shared. */
+  fetchSharedPage(draftId: string): Promise<CloudSharedPage | null>
+  sharePage(draftId: string, input: CloudSharePageInput): Promise<CloudSharedPage>
+  unsharePage(draftId: string): Promise<void>
   uploadOrgLogo(orgIdOrSlug: string, blob: Blob, contentType: string): Promise<string>
   deleteOrgLogo(orgIdOrSlug: string): Promise<void>
   uploadTeamLogo(teamId: string, blob: Blob, contentType: string): Promise<string>
@@ -2416,6 +2476,24 @@ export function createCloudWorkspaceController(
     return result
   }
 
+  async function fetchSharedPage(draftId: string): Promise<CloudSharedPage | null> {
+    await ensureFreshToken()
+    return createActiveClient().fetchSharedPage(draftId)
+  }
+
+  async function sharePage(
+    draftId: string,
+    input: CloudSharePageInput,
+  ): Promise<CloudSharedPage> {
+    await ensureFreshToken()
+    return createActiveClient().sharePage(draftId, input)
+  }
+
+  async function unsharePage(draftId: string): Promise<void> {
+    await ensureFreshToken()
+    await createActiveClient().unsharePage(draftId)
+  }
+
   async function uploadOrgLogo(
     orgIdOrSlug: string,
     blob: Blob,
@@ -2514,6 +2592,9 @@ export function createCloudWorkspaceController(
     setFollowing,
     setTaskPublic,
     setCanvasPublic,
+    fetchSharedPage,
+    sharePage,
+    unsharePage,
     uploadOrgLogo,
     deleteOrgLogo,
     uploadTeamLogo,
@@ -2738,6 +2819,18 @@ export function useCloudWorkspace(
     (canvasId: string, isPublic: boolean) => controller.setCanvasPublic(canvasId, isPublic),
     [controller],
   )
+  const fetchSharedPage = useCallback(
+    (draftId: string) => controller.fetchSharedPage(draftId),
+    [controller],
+  )
+  const sharePage = useCallback(
+    (draftId: string, input: CloudSharePageInput) => controller.sharePage(draftId, input),
+    [controller],
+  )
+  const unsharePage = useCallback(
+    (draftId: string) => controller.unsharePage(draftId),
+    [controller],
+  )
   const uploadOrgLogo = useCallback(
     (orgIdOrSlug: string, blob: Blob, contentType: string) =>
       controller.uploadOrgLogo(orgIdOrSlug, blob, contentType),
@@ -2787,6 +2880,9 @@ export function useCloudWorkspace(
       setFollowing,
       setTaskPublic,
       setCanvasPublic,
+      fetchSharedPage,
+      sharePage,
+      unsharePage,
       uploadOrgLogo,
       deleteOrgLogo,
       uploadTeamLogo,
@@ -2821,6 +2917,9 @@ export function useCloudWorkspace(
       setFollowing,
       setTaskPublic,
       setCanvasPublic,
+      fetchSharedPage,
+      sharePage,
+      unsharePage,
       uploadOrgLogo,
       deleteOrgLogo,
       uploadTeamLogo,

@@ -35,6 +35,7 @@ describe("matchCloudWebRoute", () => {
     expect(matchCloudWebRoute("/invite/inv-42")).toEqual({ kind: "team-invite", id: "inv-42" });
     expect(matchCloudWebRoute("/s/doc-tok")).toEqual({ kind: "shared-doc", token: "doc-tok" });
     expect(matchCloudWebRoute("/s/c/cvs-tok")).toEqual({ kind: "shared-canvas", token: "cvs-tok" });
+    expect(matchCloudWebRoute("/s/p/page-tok")).toEqual({ kind: "shared-page", token: "page-tok" });
     expect(matchCloudWebRoute("/download")).toEqual({ kind: "download" });
     expect(matchCloudWebRoute("/download/android")).toEqual({ kind: "download-android" });
     expect(matchCloudWebRoute("/zalify/offdesk")).toEqual({ kind: "workspace", pathname: "/zalify/offdesk" });
