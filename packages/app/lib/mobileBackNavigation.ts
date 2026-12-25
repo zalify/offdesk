@@ -11,13 +11,12 @@ export type MobileShellModalKind =
   | "edit_space"
   | "delete_confirm"
   | "thread_action"
-  | "drawer_space_switcher";
+  | "space_switcher";
 
 export interface MobileBackSnapshot {
   openShellModal: MobileShellModalKind | null;
   hasOpenChildOverlay: boolean;
   hasSubViewHandler: boolean;
-  drawerOpen: boolean;
   stageOpen: boolean;
   activeNav: PrecisionPrimaryView;
   botChatOpen: boolean;
@@ -32,7 +31,6 @@ export type MobileBackAction =
   | { type: "close_shell_modal"; modal: MobileShellModalKind }
   | { type: "close_child_overlay" }
   | { type: "run_subview_handler" }
-  | { type: "close_drawer" }
   | { type: "close_stage" }
   | { type: "exit_bot_chat" }
   | { type: "pop_nav_history"; targetNav: PrecisionPrimaryView }
@@ -44,7 +42,7 @@ export type MobileBackAction =
  * Pure deterministic priority resolver for Android/mobile Back button & edge-swipe gestures.
  * Peels the topmost visual layer first:
  *   shell modal -> child overlay (dialog/menu/sheet) -> registered sub-view (artifact/doc canvas)
- *   -> left drawer -> stage sheet/split -> bot chat/workspace -> tab history -> home tab
+ *   -> stage sheet/split -> bot chat/workspace -> tab history -> home tab
  *   -> 2-second double-back exit confirmation.
  */
 export function decideMobileBackAction(
@@ -58,9 +56,6 @@ export function decideMobileBackAction(
   }
   if (state.hasSubViewHandler) {
     return { type: "run_subview_handler" };
-  }
-  if (state.drawerOpen) {
-    return { type: "close_drawer" };
   }
   if (state.stageOpen) {
     return { type: "close_stage" };
@@ -165,7 +160,6 @@ export function useMobileBackHandler(active: boolean, onBack: () => void): void 
 // ── Child DOM overlay detection ─────────────────────────────────────────────
 
 const SHELL_MANAGED_OVERLAY_TESTIDS = new Set([
-  "precision-mobile-drawer",
   "precision-mobile-stage-sheet",
   "precision-mobile-thread-actions-sheet",
 ]);
@@ -235,8 +229,6 @@ function pushBackGuard(): void {
 export interface UseMobileBackNavigationOptions {
   openShellModal: MobileShellModalKind | null;
   onCloseShellModal: (modal: MobileShellModalKind) => void;
-  drawerOpen: boolean;
-  onCloseDrawer: () => void;
   stageOpen: boolean;
   onCloseStage: () => void;
   activeNav: PrecisionPrimaryView;
@@ -307,7 +299,6 @@ export function useMobileBackNavigation(
   useEffect(() => {
     if (
       opts.openShellModal ||
-      opts.drawerOpen ||
       opts.stageOpen ||
       opts.botChatOpen ||
       opts.agentWorkspaceOpen ||
@@ -317,7 +308,6 @@ export function useMobileBackNavigation(
     }
   }, [
     opts.openShellModal,
-    opts.drawerOpen,
     opts.stageOpen,
     opts.botChatOpen,
     opts.agentWorkspaceOpen,
@@ -361,7 +351,6 @@ export function useMobileBackNavigation(
         openShellModal: cur.openShellModal,
         hasOpenChildOverlay: hasOpenChildOverlayInDom(),
         hasSubViewHandler: hasRegisteredMobileBackHandler(),
-        drawerOpen: cur.drawerOpen,
         stageOpen: cur.stageOpen,
         activeNav: cur.activeNav,
         botChatOpen: cur.botChatOpen,
@@ -413,9 +402,6 @@ export function useMobileBackNavigation(
           break;
         case "run_subview_handler":
           invokeTopMobileBackHandler();
-          break;
-        case "close_drawer":
-          cur.onCloseDrawer();
           break;
         case "close_stage":
           cur.onCloseStage();

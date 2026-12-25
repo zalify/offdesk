@@ -1,8 +1,7 @@
 // OFF-176: opening 问题反馈 from anywhere (the sidebar, Settings, ⌘K, an error
 // notice). The dialog shows at once (OFF-222): nothing here may wait first.
 
-import { useQuery } from "@tanstack/react-query";
-import { getSettings, updateSettings } from "./api";
+import { updateSettings } from "./api";
 import { recordFeedbackLog } from "./feedbackLog";
 import { useOdkUiStore, type FeedbackDialogState } from "./odkUiStore";
 import { odkQueryClient, odkQueryKeys, setSharedQueryData } from "./queryClient";
@@ -36,16 +35,6 @@ export function feedbackActionFor(errorText: string, isZh = true) {
 // Kept in the Hub's settings, so it shows once per person, not once per device.
 
 export const FEEDBACK_HINT_SETTING = "ui.feedbackHintSeen";
-
-export function useFeedbackHintVisible(hubConnected: boolean): boolean {
-  const { data } = useQuery<boolean>({
-    queryKey: odkQueryKeys.feedbackHint(),
-    enabled: hubConnected,
-    staleTime: Infinity,
-    queryFn: async () => (await getSettings()).settings?.[FEEDBACK_HINT_SETTING] === "1",
-  }, odkQueryClient);
-  return hubConnected && data === false;
-}
 
 export async function markFeedbackHintSeen(): Promise<void> {
   if (odkQueryClient.getQueryData<boolean>(odkQueryKeys.feedbackHint()) !== false) return;

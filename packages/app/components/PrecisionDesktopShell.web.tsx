@@ -10,21 +10,11 @@ import React, {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  ArrowLeft,
-  CheckSquare,
   Columns2,
-  FolderOpen,
   Maximize2,
   Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  Pin,
   Search,
-  Sparkles,
   Square,
-  Terminal,
-  UserRound,
   X,
 } from "lucide-react";
 import type {
@@ -35,7 +25,6 @@ import type {
   SpaceInfo,
 } from "@offdesk/shared";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { DEFAULT_ACCENT_PRESET, type AccentPreset } from "@/lib/themes";
 import {
   localTaskRefStore,
   type LocalTaskRefStore,
@@ -49,7 +38,6 @@ import {
 import { cn } from "@/lib/cn";
 import {
   closeStackPane,
-  COMMAND_GRID_DRAG_MIME,
   enterStackMode,
   openInStack,
   reconcileStackSlots,
@@ -58,9 +46,7 @@ import {
 import { useOdkUiStore } from "@/lib/odkUiStore";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import {
-  canHoverSwitch,
   createHoverDwellController,
-  useSidebarHoverPreferences,
   type HoverDwellController,
 } from "@/lib/sidebarHoverPreferences";
 import {
@@ -76,7 +62,6 @@ import {
   type UnifiedSpace,
 } from "@/lib/unifiedSpaces";
 import {
-  pickNextAttentionThread,
   resolvePinnedThreadEntries,
   summarizeAttentionTargets,
 } from "@/lib/pinnedUnreadFocus";
@@ -86,9 +71,12 @@ import {
   collectAgentThreads,
   resolveAgentPrimaryThread,
 } from "./PrecisionPixelOffice.web";
-import { PrecisionSidebar } from "./PrecisionSidebar.web";
 import { AppTitleBar } from "./AppTitleBar.web";
 import { PrecisionAccountMenu } from "./PrecisionAccountMenu.web";
+import {
+  PrecisionWorkspaceEditDialogs,
+  type WorkspaceEditTarget,
+} from "./PrecisionWorkspaceEditDialogs.web";
 import {
   PrecisionFeishuRail,
   PrecisionFeishuStreamColumn,
@@ -101,15 +89,9 @@ import {
 } from "./PrecisionBotGroupChat.web";
 import { listBotGroups, type BotGroupSummary } from "@/lib/botGroupsApi";
 import { odkQueryClient, odkQueryKeys } from "@/lib/queryClient";
-import type { OutputsFilter } from "@/lib/outputsList";
-import { cleanConversationTitle } from "./PrecisionAgentIcon.web";
 import {
-  ActionChip,
-  Badge,
-  Button,
   IconButton,
   PaneLoading,
-  StatusDot,
   Tabs,
   TabsList,
   TabsTab,
@@ -130,7 +112,6 @@ export const PRECISION_STAGE_MIN_WIDTH = 360;
 const SIDE_BY_SIDE_MIN_WIDTH = 1280;
 const CHAT_SPLIT_WIDTH_STORAGE_KEY = "odk:precision:chat-split-width";
 
-export type PrecisionDesktopShellMode = "feishu" | "classic";
 export type PrecisionNavItemId = "chat" | "bots" | "tasks" | "docs" | "files";
 export type PrecisionPrimaryView = PrecisionNavItemId | "settings";
 export type PrecisionStageTab =
@@ -223,17 +204,6 @@ export interface PrecisionDesktopShellState {
   activeStageTab: PrecisionStageTab;
   activeThreadId: string | null;
 }
-
-export const PRECISION_NAV_ITEMS: readonly {
-  id: PrecisionNavItemId;
-  labelKey: MessageKey;
-}[] = [
-  { id: "chat", labelKey: "nav.chat" },
-  { id: "bots", labelKey: "nav.bots" },
-  { id: "tasks", labelKey: "nav.tasks" },
-  { id: "docs", labelKey: "nav.docsCanvas" },
-  { id: "files", labelKey: "nav.files" },
-] as const;
 
 export const PRECISION_STAGE_TABS: readonly {
   id: PrecisionStageTab;
@@ -336,30 +306,6 @@ export function isSplitChatLayout(activeNav: PrecisionPrimaryView): boolean {
   return activeNav === "chat" || activeNav === "bots";
 }
 
-/**
- * Only show the side-by-side Agent thread-feed column when the Agent actually
- * has multiple conversations to switch between (`threadCount > 1`), no right
- * stage is open, and the user hasn't collapsed it. Avoids wasting 300px+ of
- * empty space on single-thread Agents and leaves room for the Chat Artifacts rail.
- */
-export function shouldShowAgentFeedColumn(params: {
-  activeNav: PrecisionPrimaryView;
-  agentViewMode: "office" | "workspace" | "thread" | "group";
-  hasWorkspaceRenderer: boolean;
-  stageOpen: boolean;
-  threadCount: number;
-  collapsed?: boolean;
-}): boolean {
-  return (
-    params.activeNav === "bots" &&
-    params.agentViewMode === "thread" &&
-    params.hasWorkspaceRenderer &&
-    !params.stageOpen &&
-    params.threadCount > 1 &&
-    !params.collapsed
-  );
-}
-
 export type PrecisionGlobalShortcutAction =
   | "command-palette"
   | "new-chat"
@@ -444,73 +390,16 @@ export function formatThreadDisplayRef(record: LocalAgentTaskRecord): string {
   return record.cloudBinding?.cloudRef ?? record.ref;
 }
 
-export function getRelayDotVariant(
-  mode: PrecisionRelayMode,
-): PrecisionDotVariant {
-  switch (mode) {
-    case "direct":
-    case "encrypted":
-      return "ok";
-    case "autoSwitch":
-    case "remoteApproval":
-      return "wa";
-    case "offline":
-    default:
-      return "err";
-  }
-}
-
-export function getRelayModeLabelKey(mode: PrecisionRelayMode): MessageKey {
-  switch (mode) {
-    case "direct":
-      return "relay.direct";
-    case "encrypted":
-      return "relay.encrypted";
-    case "autoSwitch":
-      return "relay.autoSwitch";
-    case "remoteApproval":
-      return "relay.remoteApproval";
-    case "offline":
-    default:
-      return "relay.notConnected";
-  }
-}
-
-export function formatRelayStatusLabel(
-  relay: PrecisionRelayStatus,
-  t: (key: MessageKey) => string,
-): string {
-  const modeLabel = t(getRelayModeLabelKey(relay.mode));
-  if (
-    relay.mode !== "offline" &&
-    typeof relay.latencyMs === "number" &&
-    Number.isFinite(relay.latencyMs)
-  ) {
-    return `${relay.machineName} · ${modeLabel} ${Math.round(relay.latencyMs)}ms`;
-  }
-  return `${relay.machineName} · ${modeLabel}`;
-}
-
 import {
-  groupThreadsByProject,
   resolveActiveThread,
   resolveStableActiveThread,
   resolveThreadAgent,
-  SIDEBAR_THREAD_VIEW_STORAGE_KEY,
   sortActiveThreads,
-  type SidebarThreadViewMode,
-  type ThreadProjectGroup,
-  type ThreadWorktreeBucket,
 } from "@/lib/precisionThreadGrouping";
 
 export {
-  groupThreadsByProject,
   resolveActiveThread,
-  SIDEBAR_THREAD_VIEW_STORAGE_KEY,
   sortActiveThreads,
-  type SidebarThreadViewMode,
-  type ThreadProjectGroup,
-  type ThreadWorktreeBucket,
 };
 
 /**
@@ -540,8 +429,6 @@ export function resolveScopedActiveThread(
 export interface PrecisionDesktopShellProps {
   /** Synced Cloud tasks of every list, for the ⌘K / ⌘F search palette. */
   paletteTasks?: readonly CloudTaskItem[];
-  /** "classic" is the view before the redesign; nothing in the app opens it any more. */
-  defaultDesktopShellMode?: PrecisionDesktopShellMode;
   /** Controlled active nav item; omit for uncontrolled internal state. */
   activeNav?: PrecisionPrimaryView;
   defaultNav?: PrecisionPrimaryView;
@@ -552,9 +439,8 @@ export interface PrecisionDesktopShellProps {
   /** Controlled active right-stage tab when in chat split view. */
   activeStageTab?: PrecisionStageTab;
   defaultStageTab?: PrecisionStageTab;
-  onSelectStageTab?: (tab: PrecisionStageTab) => void;
-  /** Whether the right-side supplementary stage is open by default. Defaults to `false`. */
   defaultStageOpen?: boolean;
+  onSelectStageTab?: (tab: PrecisionStageTab) => void;
 
   /** Controlled active thread id or ODK ref. */
   activeThreadId?: string | null;
@@ -570,18 +456,8 @@ export interface PrecisionDesktopShellProps {
   onNewChat?: () => void;
   /** OFF-194: open a plain shell terminal (no agent) as a new conversation. */
   onNewTerminal?: () => void;
-  /** Called when the user clicks the per-project/worktree `+` button in grouped view. */
-  onNewChatInCwd?: (cwd: string) => void;
   /** Called when the user triggers New Task (`⌘T` or Command Palette). */
   onNewTask?: () => void;
-  /** Called when the user triggers quick Memo capture from the global Split Create button. */
-  onNewMemo?: () => void;
-  /** Called when the user triggers New Doc from the global Split Create button. */
-  onNewDoc?: () => void;
-  /** Called when the user triggers New Table from the global Split Create button. */
-  onNewTable?: () => void;
-  /** Active Artifacts sub-mode so the Split Create button reflects the current Artifacts tab. */
-  artifactsMode?: OutputsFilter;
   /** Called when the user clicks the circular `+` button at the end of the Agents strip. */
   onNewAgent?: () => void;
   /** Spawn a brand-new conversation nested directly under an Agent in the sidebar. */
@@ -626,8 +502,6 @@ export interface PrecisionDesktopShellProps {
   onMoveAgentToSpace?: (agentId: string, spaceId: string | null) => Promise<void>;
   /** Assign or clear a Bot's 1-level sidebar group within its Space. */
   onSetAgentGroup?: (agentId: string, group: string | null) => Promise<void>;
-  /** Persist custom Bot group display order for a Space. */
-  onUpdateBotGroupOrder?: (spaceId: string, order: string[]) => Promise<void>;
   cloudSignedIn?: boolean;
   onPromoteSpaceToCloud?: (space: UnifiedSpace) => Promise<unknown>;
   cloudTeamMembers?: readonly CloudTeamMember[];
@@ -637,10 +511,6 @@ export interface PrecisionDesktopShellProps {
   onMarkAllAgentsRead?: (agentIds: readonly string[]) => void;
   /** Called when the user promotes a regular conversation into an AI Member. */
   onAdoptThread?: (record: LocalAgentTaskRecord) => void;
-  /** 支线对话: branch a conversation into a side chat nested under it. */
-  onBranchThread?: (record: LocalAgentTaskRecord) => void;
-  /** 转为主对话: move a nested conversation back to the top level. */
-  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
   onHandoffThread?: (record: LocalAgentTaskRecord) => void;
   /** Called when the user archives an AI Member from its context menu. */
   onArchiveAgent?: (
@@ -680,12 +550,6 @@ export interface PrecisionDesktopShellProps {
   /** Bottom Relay status pill data. Defaults to `Mac Studio · Direct 12ms`. */
   relay?: PrecisionRelayStatus;
   onRelayClick?: () => void;
-
-  /** Quick Light/Dark & Accent controls in the bottom-left sidebar footer. */
-  resolvedTheme?: "light" | "dark";
-  onToggleTheme?: () => void;
-  accent?: AccentPreset;
-  onSelectAccent?: (accent: AccentPreset) => void;
   /** Right of the chat while no stage is open (the first run's phone panel). */
   chatAside?: React.ReactNode;
   /** One row above the sidebar's footer. */
@@ -728,7 +592,6 @@ export interface PrecisionDesktopShellProps {
     onOpenThread: (threadId: string) => void;
     onNewTask?: () => void;
   }) => ReactNode;
-  renderTasksSidebar?: () => ReactNode;
   renderSettings?: (ctx: { onClose: () => void }) => ReactNode;
 
   className?: string;
@@ -744,15 +607,14 @@ const SLOT_EMPTY_CLASS =
   "flex flex-1 items-center justify-center p-6 font-mono text-xs text-foreground-muted";
 
 export function PrecisionDesktopShell({
-  defaultDesktopShellMode,
   activeNav: controlledNav,
   defaultNav = "chat",
   onSelectNav,
   focusNavRequest,
   activeStageTab: controlledStageTab,
   defaultStageTab = "summary",
-  onSelectStageTab,
   defaultStageOpen = false,
+  onSelectStageTab,
   activeThreadId: controlledThreadId,
   defaultThreadId = null,
   pinnedThreadIds: controlledPinnedThreadIds,
@@ -761,12 +623,7 @@ export function PrecisionDesktopShell({
   onRenameThread,
   onNewChat,
   onNewTerminal,
-  onNewChatInCwd,
   onNewTask,
-  onNewMemo,
-  onNewDoc,
-  onNewTable,
-  artifactsMode,
   onNewAgent,
   onStartAgentThread,
   agents = [],
@@ -776,9 +633,9 @@ export function PrecisionDesktopShell({
   spaces = [],
   unifiedSpaces = [],
   orgName,
-  orgLayer = false,
   orgLogo,
   onRenameOrg,
+  orgLayer = false,
   onUploadOrgLogo,
   onRemoveOrgLogo,
   onUploadSpaceLogo,
@@ -791,15 +648,12 @@ export function PrecisionDesktopShell({
   getStageTabCounts,
   onMoveAgentToSpace,
   onSetAgentGroup,
-  onUpdateBotGroupOrder,
   cloudSignedIn = false,
   onPromoteSpaceToCloud,
   cloudTeamMembers = [],
   onSelectAgent,
   onMarkAllAgentsRead,
   onAdoptThread,
-  onBranchThread,
-  onUnnestThread,
   onHandoffThread,
   onArchiveAgent,
   onForkThreadToBot,
@@ -813,10 +667,6 @@ export function PrecisionDesktopShell({
   taskRefStore = localTaskRefStore,
   relay = DEFAULT_RELAY_STATUS,
   onRelayClick,
-  resolvedTheme = "light",
-  onToggleTheme,
-  accent = DEFAULT_ACCENT_PRESET,
-  onSelectAccent,
   chatAside,
   sidebarNotice,
   onOpenCommandPalette,
@@ -828,19 +678,13 @@ export function PrecisionDesktopShell({
   renderFiles,
   renderTerminal,
   renderMultiList,
-  renderTasksSidebar,
   renderSettings,
   className,
 }: PrecisionDesktopShellProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const desktopShellMode = defaultDesktopShellMode ?? "feishu";
-  const isFeishuMode = desktopShellMode === "feishu";
-
-  const [stageOpen, setStageOpen] = useState<boolean>(() =>
-    desktopShellMode === "feishu" ? false : defaultStageOpen,
-  );
+  const [stageOpen, setStageOpen] = useState<boolean>(defaultStageOpen);
   const [stageMaximized, setStageMaximized] = useState<boolean>(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const splitDragRef = useRef<{ startX: number; startWidth: number } | null>(
@@ -956,7 +800,6 @@ export function PrecisionDesktopShell({
   const setSelectedAgentId = useOdkUiStore((s) => s.setSelectedAgentId);
   const storePinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
   const pinnedThreadIds = controlledPinnedThreadIds ?? storePinnedThreadIds;
-  const unpinThread = useOdkUiStore((s) => s.unpinThread);
   const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
   const commandGridMode = useOdkUiStore((s) => s.commandGridMode);
   const commandGridSlotIds = useOdkUiStore((s) => s.commandGridSlotIds);
@@ -964,7 +807,7 @@ export function PrecisionDesktopShell({
   const setCommandGridState = useOdkUiStore((s) => s.setCommandGridState);
   const [agentViewMode, setAgentViewMode] = useState<
     "office" | "workspace" | "thread" | "group"
-  >(() => (desktopShellMode === "feishu" ? "office" : "thread"));
+  >("office");
   const [selectedBotGroupId, setSelectedBotGroupId] = useState<string | null>(
     null,
   );
@@ -1019,50 +862,15 @@ export function PrecisionDesktopShell({
     [providedThreads, storeSnapshot],
   );
 
-  const { hoverSwitch } = useSidebarHoverPreferences();
-  const pinnedHoverRef = useRef<HoverDwellController | null>(null);
-  if (!pinnedHoverRef.current) {
-    pinnedHoverRef.current = createHoverDwellController();
-  }
-  const topSpaceHoverRef = useRef<HoverDwellController | null>(null);
-  if (!topSpaceHoverRef.current) {
-    topSpaceHoverRef.current = createHoverDwellController();
-  }
   const feishuInboxHoverRef = useRef<HoverDwellController | null>(null);
   if (!feishuInboxHoverRef.current) {
     feishuInboxHoverRef.current = createHoverDwellController();
   }
-  const topSpaceWheelAtRef = useRef<number>(0);
   useEffect(() => {
     return () => {
-      pinnedHoverRef.current?.cancel();
-      topSpaceHoverRef.current?.cancel();
       feishuInboxHoverRef.current?.cancel();
     };
   }, []);
-
-  const handleTopSpaceWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      if (!canHoverSwitch()) return;
-      if (!onSelectSpace || unifiedSpaces.length === 0) return;
-      const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
-      if (Math.abs(delta) < 6) return;
-      const now = Date.now();
-      if (now - topSpaceWheelAtRef.current < 140) return;
-      topSpaceWheelAtRef.current = now;
-      e.preventDefault();
-      topSpaceHoverRef.current?.cancel();
-      const order = [ORG_OVERVIEW_SCOPE_ID, ...unifiedSpaces.map((sp) => sp.id)];
-      const currentIdx = order.indexOf(activeOfficeSpaceId);
-      const step = delta > 0 ? 1 : -1;
-      const nextIdx =
-        currentIdx < 0
-          ? 0
-          : (currentIdx + step + order.length) % order.length;
-      handleSelectOfficeSpace(order[nextIdx]);
-    },
-    [activeOfficeSpaceId, handleSelectOfficeSpace, onSelectSpace, unifiedSpaces],
-  );
 
   const pinnedEntries = useMemo(
     () =>
@@ -1127,7 +935,7 @@ export function PrecisionDesktopShell({
     {
       queryKey: odkQueryKeys.hubBotGroups(activeGroupSpaceId),
       queryFn: ({ signal }) => listBotGroups(activeGroupSpaceId, signal),
-      enabled: activeNav === "bots" || (isFeishuMode && activeNav === "chat"),
+      enabled: activeNav === "bots" || activeNav === "chat",
       staleTime: 10_000,
       retry: false,
     },
@@ -1188,24 +996,6 @@ export function PrecisionDesktopShell({
     sortedThreads,
   ]);
 
-  const nextAttention = useMemo(
-    () =>
-      pickNextAttentionThread({
-        pinnedEntries,
-        agents,
-        threads: sortedThreads,
-        threadLiveActivityById,
-        activeThreadId: activeThread?.id ?? null,
-      }),
-    [
-      pinnedEntries,
-      agents,
-      sortedThreads,
-      threadLiveActivityById,
-      activeThread?.id,
-    ],
-  );
-
   // Keep selectedAgentId aligned with the owner of an explicitly opened thread
   // when in agent thread view so breadcrumb and scoped fallback never diverge.
   useEffect(() => {
@@ -1250,21 +1040,6 @@ export function PrecisionDesktopShell({
 
   // In thread view, the breadcrumb must always name the actual owner of
   // `activeThread` so a stale `selectedAgentId` never renders `← Agent A / Agent B's chat`.
-  const threadBreadcrumbAgent = useMemo(() => {
-    if (activeThread) {
-      const owner = agentByTerminalId.get(activeThread.id);
-      if (owner) return owner;
-    }
-    return workspaceAgent;
-  }, [activeThread, agentByTerminalId, workspaceAgent]);
-
-  const threadBreadcrumbChatCount = useMemo(
-    () =>
-      threadBreadcrumbAgent
-        ? collectAgentThreads(threadBreadcrumbAgent, sortedThreads).length
-        : 0,
-    [sortedThreads, threadBreadcrumbAgent],
-  );
 
   const handleSelectNav = useCallback(
     (nav: PrecisionPrimaryView) => {
@@ -1274,53 +1049,11 @@ export function PrecisionDesktopShell({
       useOdkUiStore.getState().setActiveNav(nav);
       onSelectNav?.(nav);
       if (nav === "bots") {
-        if (isFeishuMode) {
-          setSelectedBotGroupId(null);
-          setAgentViewMode("office");
-          return;
-        }
-        const target =
-          (selectedAgentId
-            ? agents.find((a) => a.id === selectedAgentId)
-            : null) ??
-          activeAgent ??
-          agents[0] ??
-          null;
-        if (target) {
-          setSelectedAgentId(target.id);
-          setAgentWorkspaceInitialTab("sessions");
-          const matched = collectAgentThreads(target, sortedThreads)[0] ?? null;
-          if (matched) {
-            setAgentViewMode("thread");
-            if (controlledThreadId === undefined) {
-              setInternalState((prev) => ({
-                ...prev,
-                activeNav: "bots",
-                activeThreadId: matched.id,
-              }));
-            }
-            onSelectThread?.(matched);
-          } else {
-            setAgentViewMode(renderAgentWorkspace ? "workspace" : "thread");
-          }
-        } else {
-          setAgentViewMode("office");
-        }
+        setSelectedBotGroupId(null);
+        setAgentViewMode("office");
       }
     },
-    [
-      activeAgent,
-      agents,
-      controlledNav,
-      controlledThreadId,
-      isFeishuMode,
-      onSelectNav,
-      onSelectThread,
-      renderAgentWorkspace,
-      selectedAgentId,
-      setSelectedAgentId,
-      sortedThreads,
-    ],
+    [controlledNav, onSelectNav],
   );
 
   useEffect(() => {
@@ -1450,9 +1183,7 @@ export function PrecisionDesktopShell({
   const handleSelectThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       setSelectedBotGroupId(null);
-      if (isFeishuMode) {
-        setAgentViewMode("thread");
-      }
+      setAgentViewMode("thread");
       const owner = agentByTerminalId.get(record.id);
       if (owner) {
         setSelectedAgentId(owner.id);
@@ -1479,7 +1210,6 @@ export function PrecisionDesktopShell({
       commandGridMode,
       controlledNav,
       controlledThreadId,
-      isFeishuMode,
       onSelectNav,
       onSelectThread,
       reconciledGridSlots,
@@ -1696,95 +1426,6 @@ export function PrecisionDesktopShell({
     ],
   );
 
-  const handleOpenAgentThread = useCallback(
-    (record: LocalAgentTaskRecord) => {
-      if (isFeishuMode) {
-        handleSelectThread(record);
-        return;
-      }
-      const owner = agentByTerminalId.get(record.id);
-      if (owner) {
-        setSelectedAgentId(owner.id);
-      }
-      if (commandGridMode === "stack") {
-        const nextStack = openInStack({
-          slotIds: reconciledGridSlots,
-          focusedSlot: commandGridFocusedSlot,
-          threadId: record.id,
-        });
-        setCommandGridState(nextStack);
-      }
-      setAgentViewMode("thread");
-      if (controlledThreadId === undefined) {
-        setInternalState((prev) => ({
-          ...prev,
-          activeNav: "bots",
-          activeThreadId: record.id,
-        }));
-      }
-      onSelectThread?.(record);
-    },
-    [
-      agentByTerminalId,
-      commandGridFocusedSlot,
-      commandGridMode,
-      controlledThreadId,
-      handleSelectThread,
-      isFeishuMode,
-      onSelectThread,
-      reconciledGridSlots,
-      setCommandGridState,
-      setSelectedAgentId,
-    ],
-  );
-
-  const handleOpenPinnedThread = useCallback(
-    (record: LocalAgentTaskRecord) => {
-      if (isFeishuMode) {
-        handleSelectThread(record);
-        return;
-      }
-      const owner = agentByTerminalId.get(record.id);
-      if (owner) {
-        setSelectedAgentId(owner.id);
-        if (commandGridMode === "stack") {
-          const nextStack = openInStack({
-            slotIds: reconciledGridSlots,
-            focusedSlot: commandGridFocusedSlot,
-            threadId: record.id,
-          });
-          setCommandGridState(nextStack);
-        }
-        setAgentViewMode("thread");
-        if (controlledNav === undefined) {
-          setInternalState((prev) => ({
-            ...prev,
-            activeNav: "bots",
-            activeThreadId: record.id,
-          }));
-        } else {
-          onSelectNav?.("bots");
-        }
-        onSelectThread?.(record);
-      } else {
-        handleSelectThread(record);
-      }
-    },
-    [
-      agentByTerminalId,
-      commandGridFocusedSlot,
-      commandGridMode,
-      controlledNav,
-      handleSelectThread,
-      isFeishuMode,
-      onSelectNav,
-      onSelectThread,
-      reconciledGridSlots,
-      setCommandGridState,
-      setSelectedAgentId,
-    ],
-  );
-
   const handleDeleteThread = useCallback(
     (record: LocalAgentTaskRecord) => {
       if (onDeleteThread) {
@@ -1796,28 +1437,7 @@ export function PrecisionDesktopShell({
     [onDeleteThread, taskRefStore],
   );
 
-  // Agent sessions now live nested directly under each Agent in the left sidebar;
-  // keep the middle card-feed column collapsed by default so Chat + Artifacts get full width.
-  const [agentFeedCollapsed, setAgentFeedCollapsed] = useState(true);
-  const relayLabel = formatRelayStatusLabel(relay, t);
-  const relayDotVariant = getRelayDotVariant(relay.mode);
   const splitMode = isSplitChatLayout(activeNav);
-  const canToggleAgentFeedColumn =
-    activeNav === "bots" &&
-    agentViewMode === "thread" &&
-    Boolean(renderAgentWorkspace) &&
-    !stageOpen &&
-    threadBreadcrumbChatCount > 1;
-  // A thread opened from an Agent's page keeps the Agent's thread feed beside it
-  // only when the Agent has 2+ conversations (wide windows, no stage open, not collapsed).
-  const showAgentFeedColumn = shouldShowAgentFeedColumn({
-    activeNav,
-    agentViewMode,
-    hasWorkspaceRenderer: Boolean(renderAgentWorkspace),
-    stageOpen,
-    threadCount: threadBreadcrumbChatCount,
-    collapsed: agentFeedCollapsed,
-  });
   const tauriDesktop = isTauri() && !isTauriMobile();
   const isMacTauri = tauriDesktop && detectOS() === "macos";
 
@@ -1872,9 +1492,8 @@ export function PrecisionDesktopShell({
     }
   };
 
-  // The Mac window buttons are wider than the rail, so the 3-column shell gives them
-  // a strip of their own. Classic mode's sidebar is wide enough to hold them.
-  const macTitleBar = isMacTauri && isFeishuMode;
+  // The Mac window buttons are wider than the rail, so they get a strip of their own
+  const macTitleBar = isMacTauri;
 
   const dragRegionStyle = tauriDesktop
     ? ({ WebkitAppRegion: "drag" } as React.CSSProperties)
@@ -1883,6 +1502,22 @@ export function PrecisionDesktopShell({
     ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
     : undefined;
 
+  // Side by side starts from the chat's ⋯ menu; this bar over the panes ends it
+  const showsAgentPage =
+    activeNav === "bots" &&
+    (agentViewMode !== "thread" ||
+      !workspaceAgent ||
+      (Boolean(renderAgentWorkspace) && workspaceAgentThreads.length === 0));
+  const showsGroupChat =
+    activeNav === "chat" && agentViewMode === "group" && Boolean(selectedBotGroupId);
+  const showStackBar =
+    splitMode &&
+    Boolean(renderChat) &&
+    !showsAgentPage &&
+    !showsGroupChat &&
+    commandGridMode === "stack";
+
+  const [editingWorkspace, setEditingWorkspace] = useState<WorkspaceEditTarget | null>(null);
   const connection = { machineName: relay.machineName, online: relay.mode !== "offline" };
   const accountMenu = (
     <PrecisionAccountMenu
@@ -1894,6 +1529,16 @@ export function PrecisionDesktopShell({
       onSelectSpace={onSelectSpace ? handleSelectOfficeSpace : undefined}
       onCreateSpace={onCreateSpace}
       onOpenSpaceMembers={onOpenSpaceMembers}
+      onEditOrg={
+        orgLayer && (onRenameOrg || onUploadOrgLogo)
+          ? () => setEditingWorkspace({ kind: "org" })
+          : undefined
+      }
+      onEditSpace={
+        onUploadSpaceLogo
+          ? (space) => setEditingWorkspace({ kind: "space", id: space.id })
+          : undefined
+      }
       allAgents={agents}
       connection={connection}
       onOpenConnection={onRelayClick}
@@ -1905,12 +1550,10 @@ export function PrecisionDesktopShell({
     <div
       className={cn(
         "relative box-border flex h-full min-h-0 w-full overflow-hidden bg-sidebar font-sans text-foreground",
-        isFeishuMode ? "p-0" : "py-2 pr-2 pl-0",
         macTitleBar && "pt-9",
         className,
       )}
       data-testid="precision-desktop-shell"
-      data-desktop-shell-mode={desktopShellMode}
       data-active-nav={activeNav}
       data-active-stage={shownStageTab}
     >
@@ -1935,179 +1578,68 @@ export function PrecisionDesktopShell({
           />
         </div>
       ) : null}
-      {isFeishuMode ? (
-        <>
-          <PrecisionFeishuRail
-            tauriDesktop={tauriDesktop}
-            dragRegionStyle={dragRegionStyle}
-            noDragRegionStyle={noDragRegionStyle}
-            activeNav={activeNav}
-            onSelectNav={(nav) => {
-              if (nav === "chat" && activeNav === "chat") {
-                useOdkUiStore.getState().jumpToNextUnread();
-              } else {
-                handleSelectNav(nav);
-              }
-            }}
-            unreadAttentionCount={feishuChatBadgeCount}
-            accountMenu={accountMenu}
-          />
-          {activeNav === "chat" || activeNav === "bots" ? (
-            <PrecisionFeishuStreamColumn
-              unifiedSpaces={unifiedSpaces}
-              activeSpaceId={activeOfficeSpaceId}
-              scopedAgents={scopedAgents}
-              threads={regularThreads}
-              botGroups={botGroups}
-              pinnedThreadIds={pinnedThreadIds}
-              onTogglePinThread={(threadId) => togglePinThread(threadId)}
-              threadLiveActivityById={threadLiveActivityById}
-              activeThreadId={activeThread?.id ?? null}
-              activeBotGroupId={
-                agentViewMode === "group" ? selectedBotGroupId : null
-              }
-              selectedAgentId={selectedAgentId}
-              onSelectThread={handleSelectThread}
-              onSelectAgent={handleFeishuSelectAgent}
-              onSelectAgentThread={handleFeishuSelectAgentThread}
-              onStartAgentThread={
-                onStartAgentThread
-                  ? async (agent) => {
-                      setSelectedAgentId(agent.id);
-                      const created = await onStartAgentThread(agent);
-                      if (created) {
-                        handleSelectThread(created);
-                      }
-                    }
-                  : undefined
-              }
-              onSelectBotGroup={handleFeishuSelectBotGroup}
-              onOpenAgentProfile={handleOpenAgentProfile}
-              onArchiveAgent={onArchiveAgent}
-              onForkThreadToBot={onForkThreadToBot}
-              archivedAgents={archivedAgents}
-              archivedAgentsLoading={archivedAgentsLoading}
-              onLoadArchivedAgents={onLoadArchivedAgents}
-              onRestoreAgent={onRestoreAgent}
-              onSetAgentGroup={onSetAgentGroup}
-              onRenameThread={onRenameThread}
-              onHandoffThread={onHandoffThread}
-              onAdoptThread={onAdoptThread}
-              onDeleteThread={handleDeleteThread}
-              onHoverRow={handleFeishuHoverRow}
-              onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
-              onTriggerCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
-              connection={connection}
-              onOpenConnection={onRelayClick}
-              onNewChat={onNewChat}
-              onNewTerminal={
-                onNewTerminal
-                  ? () => {
-                      if (activeNav !== "chat") handleSelectNav("chat");
-                      onNewTerminal();
-                    }
-                  : undefined
-              }
-              onNewBotGroup={() => setCreateBotGroupOpen(true)}
-              onNewAgent={onNewAgent}
-              onNewTask={onNewTask}
-              isManageTeamOpen={activeNav === "bots"}
-              onOpenManageTeam={() => handleSelectNav("bots")}
-              footerNotice={sidebarNotice}
-              noDragRegionStyle={noDragRegionStyle}
-            />
-          ) : null}
-        </>
-      ) : (
-        <PrecisionSidebar
-          tauriDesktop={tauriDesktop}
-          isMacTauri={isMacTauri}
-          dragRegionStyle={dragRegionStyle}
-          noDragRegionStyle={noDragRegionStyle}
-          navItems={PRECISION_NAV_ITEMS}
-          activeNav={activeNav}
-          onSelectNav={handleSelectNav}
-          orgName={orgName}
-          orgLayer={orgLayer}
-          orgLogo={orgLogo}
-          cloudSignedIn={cloudSignedIn}
-          onRenameOrg={onRenameOrg}
-          onUploadOrgLogo={onUploadOrgLogo}
-          onRemoveOrgLogo={onRemoveOrgLogo}
-          onUploadSpaceLogo={onUploadSpaceLogo}
-          onRemoveSpaceLogo={onRemoveSpaceLogo}
+      <PrecisionFeishuRail
+        tauriDesktop={tauriDesktop}
+        dragRegionStyle={dragRegionStyle}
+        noDragRegionStyle={noDragRegionStyle}
+        activeNav={activeNav}
+        onSelectNav={(nav) => {
+          if (nav === "chat" && activeNav === "chat") {
+            useOdkUiStore.getState().jumpToNextUnread();
+          } else {
+            handleSelectNav(nav);
+          }
+        }}
+        unreadAttentionCount={feishuChatBadgeCount}
+        accountMenu={accountMenu}
+      />
+      {activeNav === "chat" || activeNav === "bots" ? (
+        <PrecisionFeishuStreamColumn
           unifiedSpaces={unifiedSpaces}
           activeSpaceId={activeOfficeSpaceId}
-          onSelectSpace={handleSelectOfficeSpace}
-          onCreateSpace={onCreateSpace}
-          onOpenSpaceMembers={onOpenSpaceMembers}
-          agents={scopedAgents}
-          allAgents={agents}
-          onMarkAllAgentsRead={onMarkAllAgentsRead}
-          hubLoading={hubLoading}
-          selectedAgentId={
-            agentViewMode === "office" || agentViewMode === "group"
-              ? null
-              : (workspaceAgent?.id ?? null)
-          }
-          isPixelOfficeOpen={activeNav === "bots" && agentViewMode === "office"}
-          onOpenPixelOffice={() => {
-            setSelectedBotGroupId(null);
-            setAgentViewMode("office");
-            if (controlledNav === undefined) {
-              setInternalState((prev) => selectPrecisionNav(prev, "bots"));
-            }
-            onSelectNav?.("bots");
-          }}
+          scopedAgents={scopedAgents}
+          threads={regularThreads}
           botGroups={botGroups}
-          selectedBotGroupId={
-            activeNav === "bots" && agentViewMode === "group"
-              ? selectedBotGroupId
-              : null
-          }
-          onSelectBotGroup={(group) => {
-            setSelectedBotGroupId(group.id);
-            setAgentViewMode("group");
-            if (controlledNav === undefined) {
-              setInternalState((prev) => selectPrecisionNav(prev, "bots"));
-            }
-            onSelectNav?.("bots");
-          }}
-          onNewBotGroup={() => setCreateBotGroupOpen(true)}
-          agentByTerminalId={agentByTerminalId}
-          threadLiveActivityById={threadLiveActivityById}
-          threadForks={threadForks}
-          activeThread={activeThread}
           pinnedThreadIds={pinnedThreadIds}
           onTogglePinThread={(threadId) => togglePinThread(threadId)}
-          regularThreads={regularThreads}
-          allThreads={sortedThreads}
-          formatThreadRef={formatThreadDisplayRef}
-          onTriggerCommandPalette={handleTriggerCommandPalette}
-          onSelectAgent={handleSelectAgentClick}
-          onSelectAgentThread={(agent, record) => {
-            setSelectedAgentId(agent.id);
-            handleOpenAgentThread(record);
-          }}
+          threadLiveActivityById={threadLiveActivityById}
+          activeThreadId={activeThread?.id ?? null}
+          activeBotGroupId={
+            agentViewMode === "group" ? selectedBotGroupId : null
+          }
+          selectedAgentId={selectedAgentId}
+          onSelectThread={handleSelectThread}
+          onSelectAgent={handleFeishuSelectAgent}
+          onSelectAgentThread={handleFeishuSelectAgentThread}
           onStartAgentThread={
             onStartAgentThread
               ? async (agent) => {
                   setSelectedAgentId(agent.id);
                   const created = await onStartAgentThread(agent);
                   if (created) {
-                    handleOpenAgentThread(created);
-                  } else {
-                    setAgentViewMode("thread");
+                    handleSelectThread(created);
                   }
                 }
               : undefined
           }
+          onSelectBotGroup={handleFeishuSelectBotGroup}
           onOpenAgentProfile={handleOpenAgentProfile}
-          onNewAgent={onNewAgent}
           onArchiveAgent={onArchiveAgent}
           onForkThreadToBot={onForkThreadToBot}
+          archivedAgents={archivedAgents}
+          archivedAgentsLoading={archivedAgentsLoading}
+          onLoadArchivedAgents={onLoadArchivedAgents}
+          onRestoreAgent={onRestoreAgent}
           onSetAgentGroup={onSetAgentGroup}
-          onUpdateBotGroupOrder={onUpdateBotGroupOrder}
+          onRenameThread={onRenameThread}
+          onHandoffThread={onHandoffThread}
+          onAdoptThread={onAdoptThread}
+          onDeleteThread={handleDeleteThread}
+          onHoverRow={handleFeishuHoverRow}
+          onHoverLeave={() => feishuInboxHoverRef.current?.cancel()}
+          onTriggerCommandPalette={macTitleBar ? undefined : handleTriggerCommandPalette}
+          connection={connection}
+          onOpenConnection={onRelayClick}
           onNewChat={onNewChat}
           onNewTerminal={
             onNewTerminal
@@ -2117,454 +1649,77 @@ export function PrecisionDesktopShell({
                 }
               : undefined
           }
-          onNewChatInCwd={onNewChatInCwd}
+          onNewBotGroup={() => setCreateBotGroupOpen(true)}
+          onNewAgent={onNewAgent}
           onNewTask={onNewTask}
-          onNewMemo={onNewMemo}
-          onNewDoc={onNewDoc}
-          onNewTable={onNewTable}
-          artifactsMode={artifactsMode}
-          onSelectThread={handleSelectThread}
-          onRenameThread={onRenameThread}
-          onAdoptThread={onAdoptThread}
-          onBranchThread={onBranchThread}
-          onUnnestThread={onUnnestThread}
-          onHandoffThread={onHandoffThread}
-          onDeleteThread={handleDeleteThread}
-          renderTasksSidebar={renderTasksSidebar}
-          relayLabel={relayLabel}
-          relayDotVariant={relayDotVariant}
-          onRelayClick={onRelayClick}
-          resolvedTheme={resolvedTheme}
-          onToggleTheme={onToggleTheme}
-          accent={accent}
-          onSelectAccent={onSelectAccent}
+          isManageTeamOpen={activeNav === "bots"}
+          onOpenManageTeam={() => handleSelectNav("bots")}
           footerNotice={sidebarNotice}
+          noDragRegionStyle={noDragRegionStyle}
         />
-      )}
+      ) : null}
 
-      {/* Main Panel (edge-to-edge in Feishu 3-column mode; rounded inset panel in Classic mode) */}
+      {/* What is open, edge to edge beside the list */}
       <main
-        className={cn(
-          "@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary",
-          !isFeishuMode &&
-            "rounded-2xl border border-border-outline bg-clip-padding shadow-sm",
-        )}
+        className="@container/main box-border flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background-secondary"
         data-testid="precision-main-panel"
       >
-        {(() => {
-          const isAgentOfficeOrWorkspace =
-            activeNav === "bots" &&
-            (agentViewMode !== "thread" ||
-              !workspaceAgent ||
-              (Boolean(renderAgentWorkspace) &&
-                workspaceAgentThreads.length === 0));
-          const isFeishuGroupChatOpen =
-            isFeishuMode &&
-            activeNav === "chat" &&
-            agentViewMode === "group" &&
-            Boolean(selectedBotGroupId);
-          const showGridSwitcher =
-            splitMode &&
-            Boolean(renderChat) &&
-            !isAgentOfficeOrWorkspace &&
-            !isFeishuGroupChatOpen &&
-            // The 3-column shell starts it from the chat's ⋯ menu
-            (!isFeishuMode || commandGridMode === "stack");
-          const showTopSpaces =
-            !isFeishuMode && Boolean(onSelectSpace && unifiedSpaces.length > 0);
-          const showPinned = !isFeishuMode && pinnedEntries.length > 0;
-          // Tapping 消息 again does this in the 3-column shell
-          const showAttentionJump =
-            !isFeishuMode && attentionSummary.total > 0 && Boolean(nextAttention);
-          if (
-            !showTopSpaces &&
-            !showPinned &&
-            !showGridSwitcher &&
-            !showAttentionJump
-          ) {
-            return null;
-          }
-          const resolvedOrgName =
-            orgName?.trim() || (isZh ? "全部空间" : "All Spaces");
-          const orgInitial =
-            Array.from(resolvedOrgName)[0]?.toUpperCase() || "A";
-          const isOrgOverview =
-            activeOfficeSpaceId === ORG_OVERVIEW_SCOPE_ID ||
-            !unifiedSpaces.some((sp) => sp.id === activeOfficeSpaceId);
-          const totalUnreadAllSpaces = agents.filter((a) => a.unread).length;
-          return (
+        {showStackBar ? (
+          <div
+            className="hidden shrink-0 items-center justify-end gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5 py-0.5 @min-[1024px]/main:flex"
+            data-testid="precision-top-workspace-bar"
+            style={noDragRegionStyle}
+          >
             <div
-              className={cn(
-                "shrink-0 items-center gap-2 border-b border-border-outline/80 bg-surface/90 px-2.5",
-                isFeishuMode ? "justify-end py-0.5" : "py-1",
-                !showTopSpaces && !showPinned && !showAttentionJump
-                  ? "hidden justify-end @min-[1024px]/main:flex"
-                  : "flex",
-              )}
-              data-testid="precision-top-workspace-bar"
-              style={noDragRegionStyle}
+              className="flex shrink-0 items-center gap-1"
+              data-testid="precision-command-grid-switcher"
             >
-              {showTopSpaces ? (
-                <div
-                  className="flex shrink-0 items-center gap-1.5"
-                  data-testid="precision-top-space-strip"
-                  data-hover-switch={hoverSwitch}
-                  aria-label={isZh ? "工作区快速切换" : "Workspaces"}
-                  onWheel={handleTopSpaceWheel}
-                  onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
+              <UnstyledAction
+                onClick={handleToggleStackMode}
+                aria-pressed={commandGridMode === "stack"}
+                title={
+                  commandGridMode === "stack"
+                    ? isZh
+                      ? "切回单窗聚焦"
+                      : "Back to single pane"
+                    : isZh
+                      ? "开启水平堆叠分屏（全高并排多会话，点 @agent 向右顺次铺开）"
+                      : "Open horizontal stacked panes (full-height side-by-side)"
+                }
+                data-testid="command-grid-mode-stack"
+                className={cn(
+                  "inline-flex h-[26px] items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  commandGridMode === "stack"
+                    ? "border-brand/45 bg-brand/12 text-brand shadow-2xs"
+                    : "border-border-outline/80 bg-background/75 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
+                )}
+              >
+                <Columns2 size={12.5} strokeWidth={1.9} />
+                <span>
+                  {commandGridMode === "stack"
+                    ? isZh
+                      ? `堆叠 (${reconciledGridSlots.length})`
+                      : `Stacked (${reconciledGridSlots.length})`
+                    : isZh
+                      ? "堆叠分屏"
+                      : "Stack"}
+                </span>
+              </UnstyledAction>
+              {commandGridMode === "stack" ? (
+                <UnstyledAction
+                  onClick={handleToggleStackMode}
+                  aria-label={isZh ? "切回单窗" : "Single pane"}
+                  title={isZh ? "切回单窗" : "Single pane"}
+                  data-testid="command-grid-mode-single"
+                  className="inline-flex size-[26px] items-center justify-center rounded-lg border border-border-outline/80 bg-background/75 text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
                 >
-                  <UnstyledAction
-                    onClick={() => {
-                      topSpaceHoverRef.current?.cancel();
-                      handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID);
-                    }}
-                    onMouseEnter={(e) => {
-                      if (!isOrgOverview) {
-                        topSpaceHoverRef.current?.schedule(
-                          () => handleSelectOfficeSpace(ORG_OVERVIEW_SCOPE_ID),
-                          { buttons: e.buttons },
-                        );
-                      }
-                    }}
-                    onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
-                    aria-label={
-                      totalUnreadAllSpaces > 0
-                        ? `${resolvedOrgName} · ${totalUnreadAllSpaces} ${isZh ? "未读" : "unread"}`
-                        : resolvedOrgName
-                    }
-                    aria-current={isOrgOverview ? "page" : undefined}
-                    title={
-                      totalUnreadAllSpaces > 0
-                        ? `${resolvedOrgName} · ${isZh ? `${totalUnreadAllSpaces} 个智能体有未读` : `${totalUnreadAllSpaces} unread`}`
-                        : resolvedOrgName
-                    }
-                    data-testid="precision-top-space-all"
-                    className={cn(
-                      "relative flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border text-[11.5px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      isOrgOverview
-                        ? "border-brand/60 bg-foreground text-background shadow-xs ring-2 ring-brand/25"
-                        : "border-border-outline bg-background/80 text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
-                    )}
-                  >
-                    {orgLogo ? (
-                      <img
-                        src={orgLogo}
-                        alt={resolvedOrgName}
-                        className="size-full rounded-[6px] object-cover"
-                      />
-                    ) : (
-                      <span aria-hidden="true">{orgInitial}</span>
-                    )}
-                    {totalUnreadAllSpaces > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        data-testid="precision-top-space-unread-all"
-                        className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9px] font-semibold leading-none text-white ring-2 ring-surface"
-                      >
-                        {totalUnreadAllSpaces > 9 ? "9+" : totalUnreadAllSpaces}
-                      </span>
-                    ) : null}
-                  </UnstyledAction>
-
-                  {unifiedSpaces.map((sp) => {
-                    const isSelected = activeOfficeSpaceId === sp.id;
-                    const initial =
-                      Array.from(sp.name.trim())[0]?.toUpperCase() || "S";
-                    const isShared =
-                      sp.role === "member" || (sp.memberCount ?? 0) > 0;
-                    const spaceUnreadCount = sp.localSpaceId
-                      ? agents.filter(
-                          (a) => a.unread && a.spaceId === sp.localSpaceId,
-                        ).length
-                      : 0;
-                    const baseTitle =
-                      sp.role === "member"
-                        ? `${sp.name} · ${isZh ? "受邀空间" : "Shared space"}`
-                        : sp.memberCount && sp.memberCount > 0
-                          ? `${sp.name} · ${isZh ? `${sp.memberCount} 位成员` : `${sp.memberCount} members`}`
-                          : sp.name;
-                    const tileTitle =
-                      spaceUnreadCount > 0
-                        ? `${baseTitle} · ${isZh ? `${spaceUnreadCount} 未读` : `${spaceUnreadCount} unread`}`
-                        : baseTitle;
-                    const tileColor = sp.color || "#2563eb";
-                    return (
-                      <UnstyledAction
-                        key={sp.id}
-                        onClick={() => {
-                          topSpaceHoverRef.current?.cancel();
-                          handleSelectOfficeSpace(sp.id);
-                        }}
-                        onMouseEnter={(e) => {
-                          if (!isSelected) {
-                            topSpaceHoverRef.current?.schedule(
-                              () => handleSelectOfficeSpace(sp.id),
-                              { buttons: e.buttons },
-                            );
-                          }
-                        }}
-                        onMouseLeave={() => topSpaceHoverRef.current?.cancel()}
-                        aria-label={tileTitle}
-                        aria-current={isSelected ? "page" : undefined}
-                        title={tileTitle}
-                        data-testid={`precision-top-space-item-${sp.id}`}
-                        style={
-                          sp.logo
-                            ? undefined
-                            : {
-                                backgroundColor: isSelected
-                                  ? tileColor
-                                  : `${tileColor}1f`,
-                                color: isSelected ? "#ffffff" : tileColor,
-                                borderColor: isSelected
-                                  ? tileColor
-                                  : `${tileColor}48`,
-                              }
-                        }
-                        className={cn(
-                          "relative flex size-[26px] shrink-0 items-center justify-center rounded-[7px] border text-[11.5px] font-semibold leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          sp.logo &&
-                            (isSelected
-                              ? "border-brand/60 shadow-xs ring-2 ring-brand/25"
-                              : "border-border-outline hover:border-border"),
-                          !sp.logo &&
-                            (isSelected
-                              ? "shadow-xs ring-2 ring-brand/25"
-                              : "hover:brightness-95 dark:hover:brightness-110"),
-                        )}
-                      >
-                        {sp.logo ? (
-                          <img
-                            src={sp.logo}
-                            alt={sp.name}
-                            className="size-full rounded-[6px] object-cover"
-                          />
-                        ) : (
-                          <span aria-hidden="true">{initial}</span>
-                        )}
-                        {spaceUnreadCount > 0 ? (
-                          <span
-                            aria-hidden="true"
-                            data-testid={`precision-top-space-unread-${sp.id}`}
-                            className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-brand px-1 font-mono text-[9px] font-semibold leading-none text-white ring-2 ring-surface"
-                          >
-                            {spaceUnreadCount > 9 ? "9+" : spaceUnreadCount}
-                          </span>
-                        ) : null}
-                        {isShared ? (
-                          <span
-                            aria-hidden="true"
-                            data-testid={`precision-top-space-shared-${sp.id}`}
-                            className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-[7px] rounded-full bg-emerald-500 ring-[1.5px] ring-surface"
-                          />
-                        ) : null}
-                      </UnstyledAction>
-                    );
-                  })}
-                </div>
-              ) : null}
-
-              {showTopSpaces && showPinned ? (
-                <div
-                  className="h-4 w-px shrink-0 bg-border-outline/80"
-                  aria-hidden="true"
-                />
-              ) : null}
-
-              {showPinned ? (
-                <div
-                  className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                  data-testid="precision-pinned-threads-bar"
-                  data-hover-switch={hoverSwitch}
-                  onPointerMove={() => {
-                    if (pinnedHoverRef.current?.isHeld()) {
-                      pinnedHoverRef.current.releaseHold();
-                    }
-                  }}
-                  onMouseLeave={() => pinnedHoverRef.current?.cancel()}
-                >
-                  <Pin
-                    size={12}
-                    strokeWidth={1.9}
-                    className="shrink-0 text-foreground-muted"
-                    aria-hidden="true"
-                  />
-                  {pinnedEntries.map((entry) => {
-                    const rec = entry.thread;
-                    const isCurrent =
-                      (activeNav === "chat" ||
-                        (activeNav === "bots" && agentViewMode === "thread")) &&
-                      activeThread?.id === rec.id;
-                    const showUnread = entry.unread && !isCurrent;
-                    const showWaiting = entry.waiting && !isCurrent;
-                    const label = entry.label;
-                    return (
-                      <div
-                        key={rec.id}
-                        data-testid={`pinned-thread-tab-${rec.id}`}
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(
-                            COMMAND_GRID_DRAG_MIME,
-                            rec.id,
-                          );
-                          e.dataTransfer.effectAllowed = "copyMove";
-                        }}
-                        className={cn(
-                          "group/pin flex max-w-[210px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors",
-                          isCurrent
-                            ? "border-brand/50 bg-brand/10 font-medium text-foreground"
-                            : showWaiting
-                              ? "border-amber-500/50 bg-amber-500/10 font-medium text-foreground hover:bg-amber-500/15"
-                              : showUnread
-                                ? "border-brand/45 bg-brand/8 font-semibold text-foreground hover:bg-brand/14"
-                                : "border-border-outline/70 bg-background/70 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
-                        )}
-                      >
-                        <UnstyledAction
-                          onClick={() => {
-                            pinnedHoverRef.current?.cancel();
-                            handleOpenPinnedThread(rec);
-                          }}
-                          onMouseEnter={(e) => {
-                            if (!isCurrent) {
-                              pinnedHoverRef.current?.schedule(
-                                () => handleOpenPinnedThread(rec),
-                                { buttons: e.buttons },
-                              );
-                            }
-                          }}
-                          onMouseLeave={() => pinnedHoverRef.current?.cancel()}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          title={
-                            showWaiting
-                              ? `${label} · ${isZh ? "等待回复" : "Waiting"}`
-                              : showUnread
-                                ? `${label} · ${isZh ? "有未读回复" : "Unread reply"}`
-                                : label
-                          }
-                        >
-                          <StatusDot tone={entry.dotTone} size="xs" />
-                          <span className="truncate">{label}</span>
-                          {showUnread ? (
-                            <span
-                              data-testid={`pinned-thread-unread-${rec.id}`}
-                              className="size-1.5 shrink-0 rounded-full bg-brand ring-2 ring-brand/25"
-                              aria-label={isZh ? "有未读消息" : "Unread"}
-                            />
-                          ) : null}
-                        </UnstyledAction>
-                        <UnstyledAction
-                          onMouseEnter={() => pinnedHoverRef.current?.cancel()}
-                          onClick={() => {
-                            pinnedHoverRef.current?.hold();
-                            unpinThread(rec.id);
-                          }}
-                          aria-label={
-                            isZh ? `取消固定 ${label}` : `Unpin ${label}`
-                          }
-                          title={isZh ? "取消固定" : "Unpin"}
-                          data-testid={`pinned-thread-unpin-${rec.id}`}
-                          className="flex size-4 shrink-0 items-center justify-center rounded text-foreground-muted opacity-60 transition-opacity hover:bg-surface-hover hover:text-foreground group-hover/pin:opacity-100"
-                        >
-                          <X size={11} strokeWidth={2} />
-                        </UnstyledAction>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-
-              {showAttentionJump && nextAttention ? (
-                <ActionChip
-                  tone="brand"
-                  onClick={() => {
-                    pinnedHoverRef.current?.cancel();
-                    handleOpenPinnedThread(nextAttention.thread);
-                  }}
-                  data-testid="precision-next-attention-btn"
-                  title={
-                    isZh
-                      ? `跳转到 ${nextAttention.label}（${nextAttention.kind === "waiting" ? "待回复" : "未读"}）`
-                      : `Jump to ${nextAttention.label} (${nextAttention.kind === "waiting" ? "waiting" : "unread"})`
-                  }
-                  className={cn(
-                    "h-[26px] shrink-0 px-2.5 text-[11.5px] font-medium",
-                    !showPinned && "ml-auto",
-                  )}
-                >
-                  {nextAttention.kind === "waiting" ? (
-                    <StatusDot tone="wa" size="xs" />
-                  ) : (
-                    <span
-                      className="size-1.5 shrink-0 rounded-full bg-brand"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>
-                    {isZh
-                      ? `下一条未读 (${attentionSummary.total})`
-                      : `Next unread (${attentionSummary.total})`}
-                  </span>
-                </ActionChip>
-              ) : null}
-
-              {showGridSwitcher ? (
-                <div
-                  className={cn(
-                    "hidden shrink-0 items-center gap-1 @min-[1024px]/main:flex",
-                    !showPinned && !showAttentionJump && "ml-auto",
-                  )}
-                  data-testid="precision-command-grid-switcher"
-                >
-                  <UnstyledAction
-                    onClick={handleToggleStackMode}
-                    aria-pressed={commandGridMode === "stack"}
-                    title={
-                      commandGridMode === "stack"
-                        ? isZh
-                          ? "切回单窗聚焦"
-                          : "Back to single pane"
-                        : isZh
-                          ? "开启水平堆叠分屏（全高并排多会话，点 @agent 向右顺次铺开）"
-                          : "Open horizontal stacked panes (full-height side-by-side)"
-                    }
-                    data-testid="command-grid-mode-stack"
-                    className={cn(
-                      "inline-flex h-[26px] items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      commandGridMode === "stack"
-                        ? "border-brand/45 bg-brand/12 text-brand shadow-2xs"
-                        : "border-border-outline/80 bg-background/75 text-foreground-secondary hover:bg-surface-hover hover:text-foreground",
-                    )}
-                  >
-                    <Columns2 size={12.5} strokeWidth={1.9} />
-                    <span>
-                      {commandGridMode === "stack"
-                        ? isZh
-                          ? `堆叠 (${reconciledGridSlots.length})`
-                          : `Stacked (${reconciledGridSlots.length})`
-                        : isZh
-                          ? "堆叠分屏"
-                          : "Stack"}
-                    </span>
-                  </UnstyledAction>
-                  {commandGridMode === "stack" ? (
-                    <UnstyledAction
-                      onClick={handleToggleStackMode}
-                      aria-label={isZh ? "切回单窗" : "Single pane"}
-                      title={isZh ? "切回单窗" : "Single pane"}
-                      data-testid="command-grid-mode-single"
-                      className="inline-flex size-[26px] items-center justify-center rounded-lg border border-border-outline/80 bg-background/75 text-foreground-muted transition-colors hover:bg-surface-hover hover:text-foreground"
-                    >
-                      <Square size={11.5} strokeWidth={1.9} />
-                    </UnstyledAction>
-                  ) : null}
-                </div>
+                  <Square size={11.5} strokeWidth={1.9} />
+                </UnstyledAction>
               ) : null}
             </div>
-          );
-        })()}
-        {(activeNav === "bots" || (isFeishuMode && activeNav === "chat")) &&
+          </div>
+        ) : null}
+        {(activeNav === "bots" || activeNav === "chat") &&
         agentViewMode === "group" &&
         selectedBotGroupId ? (
           <PrecisionBotGroupChat
@@ -2572,7 +1727,7 @@ export function PrecisionDesktopShell({
             agents={agents}
             onGroupDeleted={() => {
               setSelectedBotGroupId(null);
-              setAgentViewMode(isFeishuMode ? "thread" : "office");
+              setAgentViewMode("thread");
             }}
           />
         ) : activeNav === "bots" &&
@@ -2608,7 +1763,7 @@ export function PrecisionDesktopShell({
             selectedAgentId={selectedAgentId}
             workspaceInitialTab={agentWorkspaceInitialTab}
             renderAgentWorkspace={renderAgentWorkspace}
-            onOpenThread={handleOpenAgentThread}
+            onOpenThread={handleSelectThread}
             onEnterThreadMode={() => setAgentViewMode("thread")}
             onSelectAgent={(agent) => {
               setSelectedAgentId(agent.id);
@@ -2629,7 +1784,7 @@ export function PrecisionDesktopShell({
                   agent.sessionIds?.includes(t.id),
               );
               if (matched) {
-                handleOpenAgentThread(matched);
+                handleSelectThread(matched);
               } else {
                 handleSelectAgentClick(agent);
               }
@@ -2641,15 +1796,14 @@ export function PrecisionDesktopShell({
             workspaceAgent &&
             renderAgentWorkspace &&
             (agentViewMode === "workspace" || workspaceAgentThreads.length === 0)) ||
-          (isFeishuMode &&
-            activeNav === "chat" &&
+          (activeNav === "chat" &&
             workspaceAgent &&
             renderAgentWorkspace &&
             agentViewMode === "workspace")) ? (
           renderAgentWorkspace({
             agent: workspaceAgent,
             initialTab: agentWorkspaceInitialTab,
-            onOpenThread: handleOpenAgentThread,
+            onOpenThread: handleSelectThread,
             onEnterThreadMode: () => setAgentViewMode("thread"),
           })
         ) : splitMode ? (
@@ -2798,20 +1952,6 @@ export function PrecisionDesktopShell({
               </section>
             ) : (
             <>
-            {showAgentFeedColumn && threadBreadcrumbAgent && renderAgentWorkspace ? (
-              <div
-                className="hidden w-[300px] shrink-0 flex-col overflow-hidden border-r border-border-outline @min-[1100px]/main:flex"
-                data-testid="agent-thread-feed-column"
-              >
-                {renderAgentWorkspace({
-                  agent: threadBreadcrumbAgent,
-                  layout: "column",
-                  selectedThreadId: activeThread?.id ?? null,
-                  onOpenThread: handleOpenAgentThread,
-                  onEnterThreadMode: () => setAgentViewMode("thread"),
-                })}
-              </div>
-            ) : null}
             <section
               className={cn(
                 "box-border flex min-h-0 flex-col overflow-hidden bg-background-secondary",
@@ -2829,112 +1969,6 @@ export function PrecisionDesktopShell({
               aria-label={t("nav.chat")}
               data-testid="precision-chat-column"
             >
-              {!isFeishuMode && activeNav === "bots" && threadBreadcrumbAgent && renderAgentWorkspace ? (
-                <div
-                  className="flex shrink-0 items-center justify-between gap-2 border-b border-border-outline bg-surface/80 px-3.5 py-2"
-                  data-testid="agent-thread-breadcrumb"
-                >
-                  <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        setSelectedAgentId(threadBreadcrumbAgent.id);
-                        setAgentWorkspaceInitialTab("sessions");
-                        setAgentViewMode("workspace");
-                      }}
-                      className="gap-1 px-1.5 font-semibold text-foreground-secondary hover:text-foreground"
-                    >
-                      <ArrowLeft size={13} />
-                      <span>{threadBreadcrumbAgent.name}</span>
-                    </Button>
-                    <span className="text-foreground-muted">/</span>
-                    <span className="truncate font-medium text-foreground">
-                      {activeThread
-                        ? cleanConversationTitle(activeThread.title) ||
-                          activeThread.ref
-                        : isZh
-                          ? "对话"
-                          : "Conversation"}
-                    </span>
-                    {activeThread &&
-                    threadBreadcrumbAgent.sessionTaskRefs?.[activeThread.id] ? (
-                      <Badge variant="info" size="sm" className="shrink-0">
-                        {threadBreadcrumbAgent.sessionTaskRefs[activeThread.id]}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {canToggleAgentFeedColumn ? (
-                      <IconButton
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => setAgentFeedCollapsed((prev) => !prev)}
-                        aria-label={
-                          agentFeedCollapsed
-                            ? isZh
-                              ? "展开话题列表"
-                              : "Show thread list"
-                            : isZh
-                              ? "收起话题列表"
-                              : "Hide thread list"
-                        }
-                        title={
-                          agentFeedCollapsed
-                            ? isZh
-                              ? "展开话题列表"
-                              : "Show thread list"
-                            : isZh
-                              ? "收起话题列表"
-                              : "Hide thread list"
-                        }
-                        className="hidden shrink-0 @min-[1100px]/main:inline-flex"
-                        data-testid="agent-thread-feed-toggle"
-                      >
-                        {agentFeedCollapsed ? (
-                          <PanelLeftOpen size={13} />
-                        ) : (
-                          <PanelLeftClose size={13} />
-                        )}
-                      </IconButton>
-                    ) : null}
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        setSelectedAgentId(threadBreadcrumbAgent.id);
-                        setAgentWorkspaceInitialTab("sessions");
-                        setAgentViewMode("workspace");
-                      }}
-                      className={cn(
-                        "shrink-0",
-                        showAgentFeedColumn && "@min-[1100px]/main:hidden",
-                      )}
-                    >
-                      {isZh
-                        ? `全部话题 (${threadBreadcrumbChatCount})`
-                        : `All threads (${threadBreadcrumbChatCount})`}
-                    </Button>
-                    {showAgentFeedColumn ? (
-                      <IconButton
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => {
-                          setSelectedAgentId(threadBreadcrumbAgent.id);
-                          setAgentWorkspaceInitialTab("sessions");
-                          setAgentViewMode("workspace");
-                        }}
-                        aria-label={isZh ? "关闭话题" : "Close thread"}
-                        title={isZh ? "关闭话题" : "Close thread"}
-                        className="hidden shrink-0 @min-[1100px]/main:inline-flex"
-                        data-testid="agent-thread-close"
-                      >
-                        <X size={13} />
-                      </IconButton>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
               {renderChat ? (
                 renderChat({
                   activeThread,
@@ -2943,7 +1977,6 @@ export function PrecisionDesktopShell({
                   stageOpen,
                   onToggleStage: handleToggleStage,
                   onOpenSideBySide:
-                    isFeishuMode &&
                     typeof window !== "undefined" &&
                     window.innerWidth >= SIDE_BY_SIDE_MIN_WIDTH
                       ? handleToggleStackMode
@@ -3162,6 +2195,20 @@ export function PrecisionDesktopShell({
         )}
       </main>
 
+      <PrecisionWorkspaceEditDialogs
+        target={editingWorkspace}
+        onClose={() => setEditingWorkspace(null)}
+        orgName={orgName?.trim() || (isZh ? "我的总部" : "My HQ")}
+        orgLogo={orgLogo}
+        unifiedSpaces={unifiedSpaces}
+        cloudSignedIn={cloudSignedIn}
+        onRenameOrg={onRenameOrg}
+        onUploadOrgLogo={onUploadOrgLogo}
+        onRemoveOrgLogo={onRemoveOrgLogo}
+        onUploadSpaceLogo={onUploadSpaceLogo}
+        onRemoveSpaceLogo={onRemoveSpaceLogo}
+      />
+
       {/* Coss UI Command Palette (⌘K) */}
       <PrecisionCommandPalette
         open={paletteOpen}
@@ -3169,7 +2216,7 @@ export function PrecisionDesktopShell({
         agents={agents}
         threads={sortedThreads}
         tasks={paletteTasks}
-        onSelectAgent={isFeishuMode ? handleFeishuSelectAgent : handleSelectAgentClick}
+        onSelectAgent={handleFeishuSelectAgent}
         onSelectThread={handleSelectThread}
         onNewChat={() => onNewChat?.()}
         onNewTask={onNewTask}
@@ -3184,7 +2231,7 @@ export function PrecisionDesktopShell({
         onCreated={(created) => {
           setSelectedBotGroupId(created.id);
           setAgentViewMode("group");
-          const targetNav = isFeishuMode ? "chat" : "bots";
+          const targetNav = "chat";
           if (controlledNav === undefined) {
             setInternalState((prev) => selectPrecisionNav(prev, targetNav));
           }

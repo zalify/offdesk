@@ -1,5 +1,4 @@
-import React from "react";
-import { ArrowLeftRight, CopyPlus, Pin, PinOff, RotateCw } from "lucide-react";
+import { ArrowLeftRight, CopyPlus, CornerLeftUp, Pin, PinOff, RotateCw } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import { chatReloadActionKey, type ChatReloadAvailability } from "@/lib/chatReload";
 import { formatRuntimeDisplayName } from "@/lib/conversationRuntimeSwitch";
@@ -18,6 +17,8 @@ export interface ChatMenuItemsProps {
   onBranchThread?: (record: LocalAgentTaskRecord) => void;
   /** Spawn a fresh equal clone session for the owning Bot (replaces side chat for Bot threads). */
   onNewClone?: () => void;
+  /** Only for a side chat: put it back in the main list. */
+  onUnnestThread?: (record: LocalAgentTaskRecord) => void;
 }
 
 /** The conversation actions in the chat header's ⋯ menu, on phone, foldable and desktop. */
@@ -30,6 +31,7 @@ export function ChatMenuItems({
   reloadAvailabilityFor,
   onBranchThread,
   onNewClone,
+  onUnnestThread,
 }: ChatMenuItemsProps) {
   const storeIsPinned = useOdkUiStore((s) => s.pinnedThreadIds.includes(thread.id));
   const isPinned = controlledIsPinned ?? storeIsPinned;
@@ -104,6 +106,15 @@ export function ChatMenuItems({
         >
           <CopyPlus size={14} />
           <span>{isZh ? "新建分身" : "New clone"}</span>
+        </MenuItem>
+      ) : null}
+      {onUnnestThread ? (
+        <MenuItem
+          data-testid="precision-chat-menu-unnest"
+          onClick={() => onUnnestThread(thread)}
+        >
+          <CornerLeftUp size={14} />
+          <span>{isZh ? "转为主对话" : "Move to main list"}</span>
         </MenuItem>
       ) : null}
     </>

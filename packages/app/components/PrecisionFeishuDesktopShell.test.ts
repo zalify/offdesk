@@ -83,7 +83,7 @@ const sampleSpaces = [
 ];
 
 describe("PrecisionDesktopShell Feishu 3-column mode", () => {
-  it("has the account and four pages in the rail, a count on 消息, and nothing to go back to the classic view", () => {
+  it("has the account and four pages in the rail, a count on 消息, and settings behind the avatar", () => {
     const store = createLocalTaskRefStore({ storage: createMemoryStorage() });
     store.allocate({
       sessionId: "term-ops-main",
@@ -98,7 +98,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "feishu",
           taskRefStore: store,
           activeNav: "chat",
           agents: [sampleAgent, waitingAgent],
@@ -112,7 +111,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       }),
     );
 
-    expect(html).toContain('data-desktop-shell-mode="feishu"');
     expect(html).toContain('data-testid="precision-feishu-rail"');
     expect(html).toContain('data-testid="precision-nav-chat"');
     expect(html).toContain('data-testid="precision-seg-chat"');
@@ -124,10 +122,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     // Settings and feedback open from the avatar
     expect(html).toContain('data-testid="precision-org-space-trigger"');
     expect(html).not.toContain('data-testid="precision-nav-settings"');
-    expect(html).not.toContain('data-testid="desktop-shell-mode-toggle"');
-    // Classic inset sidebar is NOT mounted in Feishu mode
-    expect(html).not.toContain('data-testid="precision-sidebar"');
-    expect(html).not.toContain('data-testid="precision-global-create-split"');
   });
 
   it("renders full-height PrecisionSidebarInbox in Column 2 with Bot sessions and regular chats on activeNav='chat'", () => {
@@ -154,7 +148,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "feishu",
           activeNav: "chat",
           threads: [botPrimary, botSubSession, regularChat],
           agents: [sampleAgent],
@@ -184,7 +177,7 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(html).toContain('data-testid="desktop-im-row-term-adhoc"');
   });
 
-  it("omits duplicate top pinned tabs and top space strip, keeps right stage closed by default, and hides bot session tabs", () => {
+  it("starts with the side panel closed", () => {
     const botPrimary = makeRecord({
       id: "term-ops-main",
       ref: "ODK-1",
@@ -204,10 +197,8 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "feishu",
           activeNav: "chat",
           activeThreadId: "term-ops-main",
-          defaultStageOpen: true,
           pinnedThreadIds: ["term-ops-main", "term-deploy"],
           threads: [botPrimary, deployThread],
           agents: [sampleAgent, waitingAgent],
@@ -227,20 +218,10 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       }),
     );
 
-    // No duplicate pinned tab strip or top space strip in Feishu mode
-    expect(html).not.toContain('data-testid="precision-pinned-threads-bar"');
-    expect(html).not.toContain('data-testid="pinned-thread-tab-term-ops-main"');
-    expect(html).not.toContain('data-testid="pinned-thread-tab-term-deploy"');
-    expect(html).not.toContain('data-testid="precision-top-space-strip"');
-    // Tapping 消息 again goes to the next unread
-    expect(html).not.toContain('data-testid="precision-next-attention-btn"');
-    // Right stage panel is collapsed by default in Feishu mode
+    // The side panel starts closed, and the chat has the width
     expect(receivedStageOpen).toBe(false);
     expect(html).not.toContain('data-testid="precision-live-stage"');
     expect(html).toContain("odk-shell-chat--expanded");
-    // Sub-session tab strip is hidden in Feishu mode to keep a single clean header
-    // Redundant breadcrumb bar is not rendered
-    expect(html).not.toContain('data-testid="agent-thread-breadcrumb"');
   });
 
   it("leaves Column 2 to the tasks page itself, shows the full Team roster for bots, and collapses Column 2 for docs/files/settings", () => {
@@ -248,7 +229,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "feishu",
           activeNav: "tasks",
           threads: [],
           renderMultiList: () => createElement("div", { "data-slot": "tasks-main" }, "tasks"),
@@ -264,7 +244,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionDesktopShell, {
-          defaultDesktopShellMode: "feishu",
           activeNav: "bots",
           threads: [],
           agents: [sampleAgent],
@@ -283,7 +262,6 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
         createElement(I18nProvider, {
           initialPreference: "zh-CN",
           children: createElement(PrecisionDesktopShell, {
-            defaultDesktopShellMode: "feishu",
             activeNav: nav,
             threads: [],
             renderTaskDoc: () => createElement("div", null, "slot-docs"),

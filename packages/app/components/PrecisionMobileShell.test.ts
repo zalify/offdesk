@@ -68,7 +68,7 @@ afterEach(() => {
   useOdkUiStore.setState(initialStoreState);
 });
 
-describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone bots header", () => {
+describe("PrecisionMobileShell lists", () => {
   const pinnedThread = makeThread({
     id: "t-pin",
     ref: "ODK-101",
@@ -111,115 +111,13 @@ describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone b
     unread: false,
   });
 
-  it("populates the Phone Bots top bar with Search toggle + New button and renders the pinned strip above PixelOffice", () => {
-    useOdkUiStore.setState({
-      activeNav: "bots",
-      pinnedThreadIds: ["t-pin"],
-    });
-
-    const html = renderToStaticMarkup(
+  const renderShell = (
+    props: Partial<Parameters<typeof PrecisionMobileShell>[0]> & { viewportWidth: number },
+  ) =>
+    renderToStaticMarkup(
       createElement(I18nProvider, {
         initialPreference: "zh-CN",
         children: createElement(PrecisionMobileShell, {
-          defaultImMode: "classic",
-          viewportWidth: 390,
-          viewportHeight: 844,
-          threads: [pinnedThread, unreadThread, calmThread],
-          agents: [pinnedAgent, unreadAgent, calmAgent],
-          activeThreadId: "t-calm",
-          onSelectThread: () => {},
-          onNewAgent: () => {},
-          renderChat: () => createElement("div", null, "chat"),
-        }),
-      }),
-    );
-
-    expect(html).toContain('data-testid="phone-bots-search-toggle"');
-    expect(html).toContain('data-testid="phone-bots-new-agent"');
-    expect(html).toContain('data-testid="mobile-pinned-threads-bar"');
-    expect(html).toContain('data-placement="phone-roster"');
-    expect(html).toContain('data-testid="mobile-pinned-tab-t-pin"');
-    expect(html).toContain('data-testid="mobile-pinned-unread-t-pin"');
-    expect(html).toContain('data-testid="mobile-next-attention-btn"');
-    expect(html).toContain("下一条 (2)");
-  });
-
-  it("omits phone-bots-new-agent when onNewAgent is not provided and hides pinned strip when calm & unpinned", () => {
-    useOdkUiStore.setState({
-      activeNav: "bots",
-      pinnedThreadIds: [],
-    });
-
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "en-US",
-        children: createElement(PrecisionMobileShell, {
-          defaultImMode: "classic",
-          viewportWidth: 390,
-          viewportHeight: 844,
-          threads: [calmThread],
-          agents: [calmAgent],
-          activeThreadId: "t-calm",
-          onSelectThread: () => {},
-          renderChat: () => createElement("div", null, "chat"),
-        }),
-      }),
-    );
-
-    expect(html).toContain('data-testid="phone-bots-search-toggle"');
-    expect(html).not.toContain('data-testid="phone-bots-new-agent"');
-    expect(html).not.toContain('data-testid="mobile-pinned-threads-bar"');
-  });
-
-  it("renders pinned strip, Focus filter, and pinned agent icon in Foldable Master pane", () => {
-    useOdkUiStore.setState({
-      activeNav: "bots",
-      stageOpen: false,
-      pinnedThreadIds: ["t-pin"],
-    });
-
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "en-US",
-        children: createElement(PrecisionMobileShell, {
-          defaultImMode: "classic",
-          viewportWidth: 840,
-          viewportHeight: 900,
-          threads: [pinnedThread, unreadThread, calmThread],
-          agents: [pinnedAgent, unreadAgent, calmAgent],
-          activeThreadId: "t-calm",
-          onSelectThread: () => {},
-          onNewAgent: () => {},
-          renderChat: () => createElement("div", null, "chat"),
-        }),
-      }),
-    );
-
-    expect(html).toContain('data-testid="foldable-master-pane"');
-    expect(html).toContain('data-testid="mobile-pinned-threads-bar"');
-    expect(html).toContain('data-placement="master"');
-    expect(html).toContain('data-testid="mobile-pinned-tab-t-pin"');
-    expect(html).toContain('data-testid="mobile-pinned-unread-t-pin"');
-    expect(html).toContain('data-testid="mobile-next-attention-btn"');
-    expect(html).toContain("Next (2)");
-    expect(html).toContain('data-testid="mobile-agents-focus-filter"');
-    expect(html).toContain('data-testid="mobile-agent-pinned-icon-a-pin"');
-    expect(html).not.toContain('data-testid="mobile-agent-pinned-icon-a-calm"');
-  });
-
-  it("keeps the pinned strip visible above the Foldable detail pane when Master pane is collapsed", () => {
-    useOdkUiStore.setState({
-      activeNav: "chat",
-      stageOpen: true,
-      pinnedThreadIds: ["t-pin"],
-    });
-
-    const html = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionMobileShell, {
-          defaultImMode: "classic",
-          viewportWidth: 840,
           viewportHeight: 900,
           threads: [pinnedThread, unreadThread, calmThread],
           agents: [pinnedAgent, unreadAgent, calmAgent],
@@ -227,15 +125,31 @@ describe("PrecisionMobileShell pinned main-line strip, focus filter, and phone b
           onSelectThread: () => {},
           renderChat: () => createElement("div", null, "chat"),
           renderTaskDoc: () => createElement("div", null, "stage"),
+          ...props,
         }),
       }),
     );
 
-    expect(html).not.toContain('data-testid="foldable-master-pane"');
-    expect(html).toContain('data-testid="foldable-detail-pane"');
-    expect(html).toContain('data-testid="mobile-pinned-threads-bar"');
-    expect(html).toContain('data-placement="detail"');
-    expect(html).toContain('data-testid="mobile-pinned-tab-t-pin"');
-    expect(html).toContain('data-testid="mobile-next-attention-btn"');
+  it("puts search and 新建 over the phone's agent list, 新建 only where an agent can be made", () => {
+    useOdkUiStore.setState({ activeNav: "bots", pinnedThreadIds: ["t-pin"] });
+    const html = renderShell({ viewportWidth: 390, onNewAgent: () => {} });
+    expect(html).toContain('data-testid="precision-list-header"');
+    expect(html).toContain('data-testid="precision-list-search-toggle"');
+    expect(html).toContain('aria-label="新建智能体"');
+    expect(html).toContain('data-testid="precision-agent-list-agent-a-pin"');
+    expect(html).toContain('data-testid="precision-agent-list-agent-a-calm"');
+    expect(renderShell({ viewportWidth: 390 })).not.toContain('aria-label="新建智能体"');
+  });
+
+  it("keeps the list beside the conversation on a foldable, and gives its room to an open side panel", () => {
+    useOdkUiStore.setState({ activeNav: "chat", stageOpen: false, pinnedThreadIds: ["t-pin"] });
+    const beside = renderShell({ viewportWidth: 840 });
+    expect(beside).toContain('data-testid="foldable-master-pane"');
+    expect(beside).toContain('data-testid="precision-foldable-dock"');
+
+    useOdkUiStore.setState({ stageOpen: true });
+    const withPanel = renderShell({ viewportWidth: 840 });
+    expect(withPanel).not.toContain('data-testid="foldable-master-pane"');
+    expect(withPanel).toContain('data-testid="foldable-detail-pane"');
   });
 });

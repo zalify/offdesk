@@ -5,7 +5,6 @@ import {
   distinctOrgs,
   showsOrgLayer,
   spaceSwitcherCopy,
-  spaceTriggerCaption,
   topLevelName,
 } from "./orgLayer";
 
@@ -49,14 +48,10 @@ describe("org layer", () => {
       const words = Object.values(spaceSwitcherCopy(false, isZh)).filter(Boolean).join(" ");
       expect(words).not.toMatch(/组织|Org/);
       expect(spaceSwitcherCopy(false, isZh).orgHeading).toBeNull();
-      expect(spaceTriggerCaption({ orgLayer: false, topName: "Ryan", kind: "cloud", isZh })).not.toContain("Ryan");
     }
   });
 
   it("names the org in the switcher with two orgs", () => {
     expect(spaceSwitcherCopy(true, true).orgHeading).toBe("组织（Org）");
-    expect(spaceTriggerCaption({ orgLayer: true, topName: "Zalify", kind: "cloud", isZh: true })).toBe(
-      "Zalify · 云端空间",
-    );
   });
 });

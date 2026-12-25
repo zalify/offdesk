@@ -13,7 +13,6 @@ import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import type { PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionSidebarInbox } from "./PrecisionSidebarInbox.web";
-import { PrecisionSidebar } from "./PrecisionSidebar.web";
 
 const NOW = 1_735_000_000_000;
 
@@ -254,58 +253,6 @@ describe("PrecisionSidebarInbox", () => {
     at(html, "desktop-im-row-term-alpha");
   });
 
-  it("integrates into PrecisionSidebar with 消息流 / 团队树 toggle and preserves Manage Agents + New Group actions", () => {
-    const inboxSidebarHtml = renderToStaticMarkup(
-      createElement(I18nProvider, {
-        initialPreference: "zh-CN",
-        children: createElement(PrecisionSidebar, {
-          tauriDesktop: false,
-          isMacTauri: false,
-          navItems: [
-            { id: "chat", labelKey: "nav.chat" },
-            { id: "bots", labelKey: "nav.bots" },
-          ],
-          activeNav: "bots",
-          onSelectNav: () => {},
-          agents: [agentAlpha, agentBeta],
-          botGroups: [groupRoom],
-          activeThread: threadA,
-          pinnedThreadIds: ["term-alpha"],
-          regularThreads: [threadA, threadB],
-          formatThreadRef: (r) => r.ref,
-          onTriggerCommandPalette: () => {},
-          onSelectAgent: () => {},
-          onOpenAgentProfile: () => {},
-          onOpenPixelOffice: () => {},
-          onNewBotGroup: () => {},
-          onSelectThread: () => {},
-          onDeleteThread: () => {},
-          relayLabel: "Mac · 直连",
-          relayDotVariant: "ok",
-          resolvedTheme: "dark",
-          accent: "blue",
-          defaultAgentsListMode: "inbox",
-        }),
-      }),
-    );
-
-    expect(inboxSidebarHtml).toContain('data-testid="precision-agents-list"');
-    expect(inboxSidebarHtml).toContain(
-      'data-testid="precision-sidebar-mode-inbox"',
-    );
-    expect(inboxSidebarHtml).toContain(
-      'data-testid="precision-sidebar-mode-tree"',
-    );
-    expect(inboxSidebarHtml).toContain('data-testid="desktop-im-inbox"');
-    expect(inboxSidebarHtml).toContain(
-      'data-testid="precision-pixel-office-nav"',
-    );
-    expect(inboxSidebarHtml).toContain(
-      'data-testid="precision-bot-groups-new"',
-    );
-    expect(inboxSidebarHtml.toLowerCase()).not.toContain("hibernated");
-    expect(inboxSidebarHtml.toLowerCase()).not.toContain("waking");
-  });
   it("enforces Clone-as-Entity safety: removes archive-agent from message list, allows closing any clone session, and offers Fork into new Agent", () => {
     const src = fs.readFileSync(
       path.join(

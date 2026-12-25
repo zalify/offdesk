@@ -158,44 +158,6 @@ export function hasBotDueOrStatus(
 }
 
 /**
- * Build the hover tooltip for a Bot row:
- * - When neither due_at nor status_text is set: preserves existing `name · role` / `name`.
- * - When due_at and/or status_text is set:
- *   `<标签>：<YYYY-MM-DD>（<倒计时文本>）· 状态：<status_text> · 职责：<完整 role>`
- *   (omitting any missing segments cleanly).
- */
-export function buildBotSidebarTooltip(
-  bot: BotDueLike,
-  isZh: boolean,
-  now: Date = new Date(),
-): string {
-  const countdown = formatBotDueCountdown(bot.dueAt, bot.dueLabel, isZh, now);
-  const statusText = bot.statusText?.trim() || "";
-  const role = bot.role?.trim() || "";
-  const name = bot.name?.trim() || "";
-
-  if (!countdown && !statusText) {
-    return role ? (name ? `${name} · ${role}` : role) : name;
-  }
-
-  const parts: string[] = [];
-  if (countdown) {
-    parts.push(
-      isZh
-        ? `${countdown.label}：${countdown.dueAt}（${countdown.countdownText}）`
-        : `${countdown.label}: ${countdown.dueAt} (${countdown.countdownText})`,
-    );
-  }
-  if (statusText) {
-    parts.push(isZh ? `状态：${statusText}` : `Status: ${statusText}`);
-  }
-  if (role) {
-    parts.push(isZh ? `职责：${role}` : `Role: ${role}`);
-  }
-  return parts.join(" · ");
-}
-
-/**
  * Aggregate overdue (< 0d) and soon (0..=3d) counts for a collapsed Bot group.
  */
 export function summarizeBotDueGroup(

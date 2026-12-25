@@ -76,6 +76,7 @@ import {
   formatRuntimeDisplayName,
 } from "@/lib/conversationRuntimeSwitch";
 import {
+  canUnnest,
   derivedThreadTree,
   mergeRunChildren,
   mergeSideChats,
@@ -104,7 +105,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  IconButton,
   NoticeBanner,
   StatusDot,
 } from "@/components/odk-ui";
@@ -257,7 +257,6 @@ import {
   localTodoExternalRef,
 } from "@/lib/taskHandoffPrompt";
 import {
-  formatThreadDisplayRef,
   type PrecisionStageTab,
 } from "./PrecisionDesktopShell.web";
 import { PrecisionChatPane } from "./PrecisionChatPane.web";
@@ -416,8 +415,6 @@ export function PrecisionLiveBridge({
   // Client UI state & unified dispatchers live in Zustand (`useOdkUiStore`)
   const activeThreadId = useOdkUiStore((s) => s.activeThreadId);
   const setActiveThreadId = useOdkUiStore((s) => s.setActiveThreadId);
-  const pinnedThreadIds = useOdkUiStore((s) => s.pinnedThreadIds);
-  const togglePinThread = useOdkUiStore((s) => s.togglePinThread);
   const unpinThread = useOdkUiStore((s) => s.unpinThread);
   const hydratePinnedThreadIds = useOdkUiStore((s) => s.hydratePinnedThreadIds);
   const newChatOpen = useOdkUiStore((s) => s.newChatOpen);
@@ -1265,18 +1262,6 @@ export function PrecisionLiveBridge({
     }
   }, [activeSpaceId, hubSpaces, setActiveSpaceId]);
 
-  const isSharedMemberContext = useMemo(() => {
-    if (activeUnifiedSpace?.role === "member") return true;
-    const tid = effectiveActiveThread?.id;
-    if (!tid) return false;
-    const bot = hubBots.find(
-      (b) =>
-        !b.archived_at &&
-        (b.terminal_id === tid ||
-          b.sessions?.some((s) => s.terminal_id === tid)),
-    );
-    return bot?.shared_role === "member";
-  }, [activeUnifiedSpace?.role, effectiveActiveThread?.id, hubBots]);
 
   const activeNav = useOdkUiStore((s) => s.activeNav);
   const activeViewedUnreadBotId = useMemo(() => {
@@ -3648,6 +3633,11 @@ export function PrecisionLiveBridge({
                 showNotice(err instanceof Error ? err.message : String(err)),
               );
             }}
+            onUnnestThread={
+              activeThread && canUnnest(threadForks, activeThread.id)
+                ? handleUnnestThread
+                : undefined
+            }
           />
 
           <div
@@ -4241,10 +4231,6 @@ export function PrecisionLiveBridge({
             showNotice(err instanceof Error ? err.message : String(err)),
           );
         }}
-        onNewChatInCwd={(cwd) => {
-          setNewTaskOpen(false);
-          openNewChatDialog({ asAgent: false, cwd });
-        }}
         onNewTask={() => {
           setNewChatOpen(false);
           setNewTaskOpen(true);
@@ -4270,7 +4256,6 @@ export function PrecisionLiveBridge({
         onSelectSpace={setActiveSpaceId}
         onCreateSpace={handleCreateSpace}
         onOpenSpaceMembers={setSpaceMembersTarget}
-        hideStageTerminal={isSharedMemberContext}
         onMoveAgentToSpace={handleMoveAgentToSpace}
         onSetAgentGroup={setAgentGroup}
         onUpdateBotGroupOrder={handleUpdateBotGroupOrder}

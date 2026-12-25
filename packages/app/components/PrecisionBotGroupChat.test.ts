@@ -9,11 +9,9 @@ import {
   getBotGroup,
   listBotGroups,
   type BotGroupDetail,
-  type BotGroupSummary,
 } from "@/lib/botGroupsApi";
-import { PRECISION_NAV_ITEMS, type PrecisionAgentMember } from "./PrecisionDesktopShell.web";
+import { type PrecisionAgentMember } from "./PrecisionDesktopShell.web";
 import { PrecisionBotGroupChat } from "./PrecisionBotGroupChat.web";
-import { PrecisionSidebar } from "./PrecisionSidebar.web";
 
 function makeAgent(id: string, name: string, handle: string): PrecisionAgentMember {
   return {
@@ -150,69 +148,5 @@ describe("PrecisionBotGroupChat & PrecisionSidebar Groups section", () => {
     expect(html).toContain('data-testid="bot-group-mention-chip-alice"');
     expect(html).toContain('data-testid="bot-group-mention-chip-bob"');
     expect(html).toContain("Reviewed! @bob please deploy");
-  });
-
-  it("renders Groups section in PrecisionSidebar when botGroups / onNewBotGroup are passed", () => {
-    const groups: BotGroupSummary[] = [
-      {
-        id: "grp-1",
-        user_id: "u1",
-        space_id: null,
-        name: "Core Squad",
-        stopped_through_seq: 0,
-        latest_seq: 1,
-        created_at: 1700000000000,
-        updated_at: 1700000000000,
-        members: [
-          {
-            group_id: "grp-1",
-            bot_id: "b1",
-            bot_name: "Alice",
-            bot_handle: "alice",
-            bot_role: "Architect",
-            sleep_state: "active",
-            last_seen_seq: 1,
-            added_at: 1700000000000,
-          },
-        ],
-        last_message: null,
-      },
-    ];
-
-    const html = renderToStaticMarkup(
-      createElement(
-        I18nProvider,
-        null,
-        createElement(PrecisionSidebar, {
-          tauriDesktop: false,
-          isMacTauri: false,
-          navItems: PRECISION_NAV_ITEMS,
-          activeNav: "bots",
-          onSelectNav: () => {},
-          agents: [makeAgent("b1", "Alice", "alice")],
-          botGroups: groups,
-          selectedBotGroupId: "grp-1",
-          onSelectBotGroup: () => {},
-          onNewBotGroup: () => {},
-          activeThread: null,
-          regularThreads: [],
-          formatThreadRef: (r) => r.ref,
-          onTriggerCommandPalette: () => {},
-          onSelectAgent: () => {},
-          onOpenAgentProfile: () => {},
-          onSelectThread: () => {},
-          onDeleteThread: () => {},
-          relayLabel: "LAN",
-          relayDotVariant: "ok",
-          resolvedTheme: "light",
-          accent: "indigo",
-        }),
-      ),
-    );
-
-    expect(html).toContain('data-testid="precision-bot-groups-section"');
-    expect(html).toContain('data-testid="precision-bot-groups-new"');
-    expect(html).toContain('data-testid="precision-bot-group-room-grp-1"');
-    expect(html).toContain("Core Squad");
   });
 });
