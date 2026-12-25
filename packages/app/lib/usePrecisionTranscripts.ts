@@ -510,17 +510,14 @@ export interface ShouldAutoDrainInput {
   queuedCount: number;
   paused: boolean;
   botSleepState?: BotSleepState | null;
+  /** True when the head queue item was queued by Hub for wake-on-send (`TerminalPromptReady` owns flushing it). */
+  headIsWakeQueued?: boolean;
 }
 
 /**
- * Guard for client-side queue auto-drain: never pop and re-steer prompts while
- * the queue is paused or while a Bot is hibernated / hibernating / waking / wake_failed
- * (the Hub flushes queued prompts on `TerminalPromptReady`).
- */
-/**
  * Resolve the effective sleep state for a specific thread ID, accounting for both
- * a Bot's primary terminal (`bot.sleep_state`) and independently hibernated
- * secondary sub-sessions (`bot.sessions[].hibernated_at`).
+ * a Bot's primary terminal (`bot.sleep_state`) and independently hibernated / waking
+ * secondary sub-sessions (`bot.sessions[].sleep_state` / `hibernated_at`).
  */
 export function resolveThreadSleepState(
   hubBots: readonly Pick<TerminalBot, "terminal_id" | "archived_at" | "sleep_state" | "sessions">[],
@@ -534,22 +531,53 @@ export function resolveThreadSleepState(
     }
     const sub = bot.sessions?.find((s) => s.terminal_id === threadId);
     if (sub) {
-      return sub.hibernated_at ? "hibernated" : "active";
+      return sub.sleep_state ?? (sub.hibernated_at ? "hibernated" : "active");
     }
   }
   return null;
 }
 
+/**
+ * Guard for client-side queue auto-drain: never pop and re-steer prompts while
+ * the queue is paused, while a Bot/sub-session is hibernated / hibernating /
+ * waking / wake_failed, or when the item was queued by Hub for wake-on-send
+ * (the Hub flushes wake-queued prompts on `TerminalPromptReady`).
+ */
 export function shouldAutoDrainPromptQueue({
   hasActiveThread,
   busy,
   queuedCount,
   paused,
   botSleepState,
+  headIsWakeQueued,
 }: ShouldAutoDrainInput): boolean {
   if (!hasActiveThread || busy || queuedCount <= 0 || paused) return false;
+  if (headIsWakeQueued) return false;
   if (botSleepState && botSleepState !== "active") return false;
   return true;
+}
+
+/**
+ * True iff a *confirmed* (non-optimistic) user message matching `body` already
+ * landed in the agent's transcript within the recent window. Never counts local
+ * `optimistic-*` placeholders as delivered — doing so would let auto-drain
+ * delete a queued prompt on Hub and then skip sending it.
+ */
+export function hasConfirmedRecentUserPrompt(
+  messages: readonly Pick<TerminalTranscriptMessage, "id" | "role" | "text" | "at_ms">[],
+  body: string,
+  nowMs: number,
+  windowMs = 5 * 60_000,
+): boolean {
+  const normalizedBody = body.trim();
+  if (!normalizedBody) return false;
+  return messages.some(
+    (m) =>
+      !m.id.startsWith("optimistic-") &&
+      m.role === "user" &&
+      m.text.trim() === normalizedBody &&
+      (!m.at_ms || nowMs - m.at_ms < windowMs),
+  );
 }
 
 type AgentRunState = Pick<
@@ -1020,6 +1048,8 @@ export function usePrecisionTranscripts({
   /** Threads whose background 200-message backfill is already running or completed. */
   const deepHistoryBackfilledRef = useRef<Set<string>>(new Set());
   const autoDrainedIdsRef = useRef<Set<string>>(new Set());
+  /** Queue item IDs that Hub queued for wake-on-send (`TerminalPromptReady` owns flushing them). */
+  const wakeQueuedItemIdsRef = useRef<Set<string>>(new Set());
   const wsLiveThreadsRef = useRef<Set<string>>(new Set());
   /** Timestamp (ms) of the last live `agent_transcript_delta` received per thread. */
   const lastDeltaAtByThreadRef = useRef<Record<string, number>>({});
@@ -2260,7 +2290,14 @@ export function usePrecisionTranscripts({
             (item) => !prevQueuedIds.has(item.id),
           );
           if (queuedForWake) {
-            // Hub queued the prompt and triggered WakeTerminal for a hibernated/waking Bot.
+            // Hub queued the prompt and triggered WakeTerminal for a hibernated/waking Bot
+            // or sub-session. Track these IDs so client-side auto-drain never cancels them
+            // before `TerminalPromptReady` flushes them on Hub.
+            for (const item of nextQueued) {
+              if (!prevQueuedIds.has(item.id)) {
+                wakeQueuedItemIdsRef.current.add(item.id);
+              }
+            }
             // Immediately show the user's sent bubble in the chat stream (without arming
             // a premature 15s unconfirmed error watchdog while the Bot wakes up).
             const trimmedWake = text.trim();
@@ -2426,6 +2463,7 @@ export function usePrecisionTranscripts({
   );
 
   useEffect(() => {
+    const head = activeQueued[0];
     if (
       !shouldAutoDrainPromptQueue({
         hasActiveThread: Boolean(activeThread),
@@ -2433,13 +2471,14 @@ export function usePrecisionTranscripts({
         queuedCount: activeQueued.length,
         paused: activeQueuePaused,
         botSleepState: activeBotSleepState,
+        headIsWakeQueued: Boolean(head && wakeQueuedItemIdsRef.current.has(head.id)),
       }) ||
-      !activeThread
+      !activeThread ||
+      !head
     ) {
       return;
     }
-    const head = activeQueued[0];
-    if (!head || autoDrainedIdsRef.current.has(head.id)) return;
+    if (autoDrainedIdsRef.current.has(head.id)) return;
     autoDrainedIdsRef.current.add(head.id);
 
     setQueuedByThread((prev) => ({
@@ -2459,17 +2498,12 @@ export function usePrecisionTranscripts({
           return;
         }
       }
-      // Guard against stale queue entries whose exact text was already delivered recently.
+      // Guard against stale queue entries whose exact text was already confirmed
+      // in the agent's transcript recently (never counting local optimistic bubbles).
       const recentMsgs = transcriptsByThread[activeThread.id] ?? [];
-      const normalizedBody = head.body.trim();
-      const now = Date.now();
-      const alreadyDelivered = recentMsgs.some(
-        (m) =>
-          m.role === "user" &&
-          m.text.trim() === normalizedBody &&
-          (!m.at_ms || now - m.at_ms < 5 * 60_000),
-      );
-      if (alreadyDelivered) return;
+      if (hasConfirmedRecentUserPrompt(recentMsgs, head.body, Date.now())) {
+        return;
+      }
 
       const ok = await sendPromptToLiveTerminal(activeThread, head.body, {
         forceSteer: true,

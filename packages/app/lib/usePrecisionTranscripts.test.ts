@@ -8,9 +8,11 @@ import {
   computeThreadAgentActivity,
   formatRecallErrorMessage,
   formatSendErrorMessage,
+  hasConfirmedRecentUserPrompt,
   mergeTranscriptDelta,
   readCachedTranscriptTails,
   resolveInitialTranscriptLimit,
+  resolveThreadSleepState,
   runVouchesForSentMessage,
   shouldAutoDrainPromptQueue,
   writeCachedTranscriptTail,
@@ -300,6 +302,84 @@ describe("shouldAutoDrainPromptQueue", () => {
         }),
       ).toBe(false);
     }
+    // Hub owns flushing prompts queued via wake-on-send (`TerminalPromptReady`);
+    // client auto-drain must never cancel them even if `botSleepState` looks active.
+    expect(
+      shouldAutoDrainPromptQueue({
+        hasActiveThread: true,
+        busy: false,
+        queuedCount: 1,
+        paused: false,
+        botSleepState: "active",
+        headIsWakeQueued: true,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("resolveThreadSleepState", () => {
+  it("prefers sub-session live sleep_state over cleared hibernated_at while waking", () => {
+    const bots = [
+      {
+        terminal_id: "t-primary",
+        archived_at: null,
+        sleep_state: "active" as const,
+        sessions: [
+          {
+            terminal_id: "t-sub-waking",
+            created_at: NOW - 10_000,
+            hibernated_at: null,
+            sleep_state: "waking" as const,
+          },
+          {
+            terminal_id: "t-sub-hib",
+            created_at: NOW - 20_000,
+            hibernated_at: NOW - 5_000,
+          },
+          {
+            terminal_id: "t-sub-active",
+            created_at: NOW - 30_000,
+            hibernated_at: null,
+          },
+        ],
+      },
+    ];
+    expect(resolveThreadSleepState(bots, "t-sub-waking")).toBe("waking");
+    expect(resolveThreadSleepState(bots, "t-sub-hib")).toBe("hibernated");
+    expect(resolveThreadSleepState(bots, "t-sub-active")).toBe("active");
+  });
+});
+
+describe("hasConfirmedRecentUserPrompt", () => {
+  it("ignores local optimistic-send bubbles so auto-drain never self-cancels a queued wake prompt", () => {
+    expect(
+      hasConfirmedRecentUserPrompt(
+        [
+          {
+            id: "optimistic-send-1700000000000",
+            role: "user",
+            text: "什么是硫化染 什么是活性染 请工艺师去研究下",
+            at_ms: NOW - 200,
+          },
+        ],
+        "什么是硫化染 什么是活性染 请工艺师去研究下",
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      hasConfirmedRecentUserPrompt(
+        [
+          {
+            id: "agy-user-42",
+            role: "user",
+            text: "什么是硫化染 什么是活性染 请工艺师去研究下",
+            at_ms: NOW - 5_000,
+          },
+        ],
+        "什么是硫化染 什么是活性染 请工艺师去研究下",
+        NOW,
+      ),
+    ).toBe(true);
   });
 });
 
