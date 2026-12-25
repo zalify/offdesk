@@ -820,6 +820,171 @@
   }
 }
 
+/* ── Grokbot-style animated Agent portraits (thinking / approval) ────── */
+@keyframes odkAvatarHeadThink {
+  0%, 100% {
+    transform: translateY(0) scaleY(1) scaleX(1) rotate(0deg);
+  }
+  28% {
+    transform: translateY(-2.4px) scaleY(1.04) scaleX(0.97) rotate(-1.8deg);
+  }
+  58% {
+    transform: translateY(0.8px) scaleY(0.97) scaleX(1.03) rotate(1.5deg);
+  }
+  80% {
+    transform: translateY(-1px) scaleY(1.015) scaleX(0.99) rotate(-0.6deg);
+  }
+}
+
+@keyframes odkAvatarPupilScan {
+  0%, 100% {
+    transform: translate(0, 0);
+  }
+  22% {
+    transform: translate(-2.2px, -0.8px);
+  }
+  52% {
+    transform: translate(2.2px, -0.8px);
+  }
+  78% {
+    transform: translate(1.2px, 0.8px);
+  }
+}
+
+@keyframes odkAvatarEyeBlink {
+  0%, 87%, 95%, 100% {
+    transform: scaleY(1);
+  }
+  91% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes odkAvatarHeadApprove {
+  0%, 100% {
+    transform: rotate(0deg) translateY(0);
+  }
+  30% {
+    transform: rotate(-4deg) translateY(-1.5px);
+  }
+  65% {
+    transform: rotate(3deg) translateY(-0.5px);
+  }
+}
+
+@keyframes odkAvatarRingThink {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes odkAvatarRingApprove {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+@keyframes odkAvatarImgThink {
+  0%, 100% {
+    transform: scale(1) translateY(0) rotate(0deg);
+  }
+  35% {
+    transform: scale(1.04) translateY(-1px) rotate(-1.2deg);
+  }
+  70% {
+    transform: scale(0.985) translateY(0.5px) rotate(1deg);
+  }
+}
+
+@keyframes odkAvatarImgApprove {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  35% {
+    transform: scale(1.03) rotate(-2deg);
+  }
+  70% {
+    transform: scale(1.01) rotate(1.6deg);
+  }
+}
+
+.odk-avatar-thinking .odk-avatar-head {
+  transform-origin: 32px 48px;
+  will-change: transform;
+  animation: odkAvatarHeadThink 1.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.odk-avatar-thinking .odk-avatar-pupil {
+  will-change: transform;
+  animation: odkAvatarPupilScan 2.4s ease-in-out infinite;
+}
+
+.odk-avatar-thinking .odk-avatar-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform;
+  animation: odkAvatarEyeBlink 3.8s ease-in-out infinite;
+}
+
+.odk-avatar-approval .odk-avatar-head {
+  transform-origin: 32px 48px;
+  will-change: transform;
+  animation: odkAvatarHeadApprove 2.2s ease-in-out infinite;
+}
+
+.odk-avatar-approval .odk-avatar-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform;
+  animation: odkAvatarEyeBlink 4.6s ease-in-out infinite;
+}
+
+.odk-avatar-ring-thinking {
+  stroke: rgb(56 189 248 / 0.82);
+  stroke: color-mix(in srgb, rgb(var(--color-brand-rgb)) 35%, #38bdf8);
+  stroke-opacity: 0.82;
+  stroke-dasharray: 30 70;
+  animation: odkAvatarRingThink 1.6s linear infinite;
+}
+
+.odk-avatar-ring-approval {
+  stroke: #f59e0b;
+  stroke-opacity: 0.9;
+  animation: odkAvatarRingApprove 1.8s ease-in-out infinite;
+}
+
+.odk-avatar-img-thinking {
+  transform-origin: center bottom;
+  will-change: transform;
+  animation: odkAvatarImgThink 1.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.odk-avatar-img-approval {
+  transform-origin: center bottom;
+  will-change: transform;
+  animation: odkAvatarImgApprove 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .odk-avatar-thinking .odk-avatar-head,
+  .odk-avatar-thinking .odk-avatar-pupil,
+  .odk-avatar-thinking .odk-avatar-eye,
+  .odk-avatar-approval .odk-avatar-head,
+  .odk-avatar-approval .odk-avatar-eye,
+  .odk-avatar-ring-thinking,
+  .odk-avatar-ring-approval,
+  .odk-avatar-img-thinking,
+  .odk-avatar-img-approval {
+    animation: none !important;
+  }
+}
+
 /* Scrollers that run under the phone's floating dock end with a spacer the
    dock's height, so their last row scrolls clear of it (lib/useDockInset.ts). */
 [data-dock-pad]::after {

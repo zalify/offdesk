@@ -12,6 +12,7 @@ import {
   PrecisionDesktopShell,
   type PrecisionAgentMember,
 } from "./PrecisionDesktopShell.web";
+import { PrecisionFeishuStreamColumn } from "./PrecisionFeishuRail.web";
 
 function makeRecord(
   overrides: Partial<LocalAgentTaskRecord> &
@@ -331,5 +332,92 @@ describe("PrecisionDesktopShell Feishu 3-column mode", () => {
     expect(classicHtml).toContain('data-testid="precision-sidebar"');
     expect(classicHtml).toContain('data-testid="desktop-shell-mode-toggle"');
     expect(classicHtml).not.toContain('data-testid="precision-feishu-rail"');
+  });
+
+  it("renders QQ collapsible Team group drawers with online/total counters and collapsed alert/due rollups", () => {
+    const coreAgentOnline: PrecisionAgentMember = {
+      ...sampleAgent,
+      id: "bot-core-1",
+      name: "架构总控",
+      group: "核心中台",
+      status: "working",
+      unread: true,
+    };
+    const coreAgentWaiting: PrecisionAgentMember = {
+      ...waitingAgent,
+      id: "bot-core-2",
+      name: "发版官",
+      group: "核心中台",
+      status: "waiting",
+      waitingCount: 1,
+      unread: true,
+      dueAt: "2020-01-01",
+      dueLabel: "交期",
+    };
+    const ungroupedOffline: PrecisionAgentMember = {
+      id: "bot-default-1",
+      terminalId: "term-default-1",
+      machineId: "mac-studio",
+      name: "默认归档员",
+      status: "offline",
+      sleepState: "hibernated",
+      unread: false,
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialPreference: "zh-CN",
+        children: createElement(PrecisionFeishuStreamColumn, {
+          unifiedSpaces: sampleSpaces,
+          activeSpaceId: "__all__",
+          allAgents: [coreAgentOnline, coreAgentWaiting, ungroupedOffline],
+          scopedAgents: [coreAgentOnline, coreAgentWaiting, ungroupedOffline],
+          threads: [],
+          botGroups: [],
+          pinnedThreadIds: [],
+          onTogglePinThread: () => {},
+          activeThreadId: null,
+          activeBotGroupId: null,
+          selectedAgentId: null,
+          onSelectThread: () => {},
+          onSelectAgent: () => {},
+          onSelectAgentThread: () => {},
+          onSelectBotGroup: () => {},
+          onTriggerCommandPalette: () => {},
+          onNewBotGroup: () => {},
+          defaultColumnTab: "team",
+          defaultTeamCollapsedMap: {
+            "team:核心中台": true,
+          },
+        }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="precision-feishu-team-roster"');
+    expect(html).toContain(
+      'data-testid="precision-feishu-team-group-toggle-核心中台"',
+    );
+    expect(html).toContain(
+      'data-testid="precision-feishu-team-group-toggle-__ungrouped"',
+    );
+    // Collapsed group hides member rows and shows unread + approval + due rollup
+    expect(html).not.toContain(
+      'data-testid="precision-feishu-team-agent-bot-core-1"',
+    );
+    expect(html).toContain(
+      'data-testid="precision-feishu-team-group-unread-核心中台"',
+    );
+    expect(html).toContain(
+      'data-testid="precision-feishu-team-group-approval-核心中台"',
+    );
+    expect(html).toContain(
+      'data-testid="precision-feishu-team-group-due-核心中台"',
+    );
+    // Expanded group shows member row & 0/1 counter
+    expect(html).toContain(
+      'data-testid="precision-feishu-team-agent-bot-default-1"',
+    );
+    expect(html).toContain("0/1");
+    expect(html).toContain("2/2");
   });
 });

@@ -1,19 +1,32 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderInput,
+  FolderMinus,
+  FolderPlus,
+  FolderTree,
   Inbox,
+  List,
+  Pencil,
   Pin,
   PinOff,
   Search,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
 import type { LocalAgentTaskRecord } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
+import type { UnifiedSpace } from "@/lib/unifiedSpaces";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { isImeComposingEvent } from "@/lib/imeGuard";
 import { formatThreadActivityAge } from "@/lib/precisionThreadGrouping";
 import {
   buildImInboxRows,
@@ -24,8 +37,42 @@ import {
   type ImInboxStatusTone,
 } from "@/lib/imInboxModel";
 import {
+  IM_INBOX_COLLAPSED_STORAGE_KEY,
+  IM_INBOX_CUSTOM_FOLDERS_STORAGE_KEY,
+  IM_INBOX_FOLDERS_SYNC_EVENT,
+  IM_INBOX_VIEW_MODE_STORAGE_KEY,
+  assignRowToImInboxFolder,
+  buildImInboxSections,
+  createImInboxCustomFolder,
+  deleteImInboxCustomFolder,
+  isImInboxSectionCollapsed,
+  loadImInboxCollapsedMap,
+  loadImInboxCustomFolders,
+  loadImInboxViewMode,
+  renameImInboxCustomFolder,
+  saveImInboxCollapsedMap,
+  saveImInboxCustomFolders,
+  saveImInboxViewMode,
+  toggleImInboxCollapsed,
+  type ImInboxCollapsedMap,
+  type ImInboxCustomFoldersState,
+  type ImInboxSection,
+  type ImInboxViewMode,
+} from "@/lib/imInboxFolders";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   IconButton,
   Input,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
   StatusDot,
   UnstyledAction,
   type StatusDotTone,
@@ -41,6 +88,8 @@ export interface PrecisionSidebarInboxProps {
   threads: readonly LocalAgentTaskRecord[];
   agents: readonly PrecisionAgentMember[];
   botGroups?: readonly BotGroupSummary[];
+  unifiedSpaces?: readonly UnifiedSpace[];
+  activeSpaceId?: string | null;
   pinnedThreadIds: readonly string[];
   onTogglePinThread?: (threadId: string) => void;
   threadLiveActivityById?: ReadonlyMap<string, ThreadLiveActivity>;
@@ -60,9 +109,20 @@ export interface PrecisionSidebarInboxProps {
   defaultFilter?: ImInboxFilter;
   /** Optional initial search query (primarily for deterministic SSR tests). */
   defaultQuery?: string;
+  /** Optional initial QQ grouping view mode (primarily for deterministic SSR tests). */
+  defaultViewMode?: ImInboxViewMode;
+  /** Optional initial custom folders state (primarily for deterministic SSR tests). */
+  defaultCustomFolders?: ImInboxCustomFoldersState;
+  /** Optional initial collapsed map (primarily for deterministic SSR tests). */
+  defaultCollapsedMap?: ImInboxCollapsedMap;
   /** Optional reference clock for relative timestamps. */
   nowMs?: number;
 }
+
+type FolderDialogState =
+  | { type: "create"; assignRowId: string | null }
+  | { type: "rename"; folderId: string; currentName: string }
+  | null;
 
 function mapInboxStatusDotTone(tone: ImInboxStatusTone): StatusDotTone {
   switch (tone) {
@@ -112,10 +172,18 @@ function resolveStatusPrefix(
   return null;
 }
 
+function resolveSectionTestId(section: ImInboxSection): string {
+  if (section.id === "__pinned__") return "desktop-im-section-pinned";
+  if (section.id === "__recent__") return "desktop-im-section-recent";
+  return `desktop-im-section-${section.id}`;
+}
+
 export function PrecisionSidebarInbox({
   threads,
   agents,
   botGroups = [],
+  unifiedSpaces = [],
+  activeSpaceId = null,
   pinnedThreadIds,
   onTogglePinThread,
   threadLiveActivityById,
@@ -130,13 +198,155 @@ export function PrecisionSidebarInbox({
   onHoverLeave,
   defaultFilter = "all",
   defaultQuery = "",
+  defaultViewMode,
+  defaultCustomFolders,
+  defaultCollapsedMap,
   nowMs,
 }: PrecisionSidebarInboxProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
   const [filter, setFilter] = useState<ImInboxFilter>(defaultFilter);
   const [query, setQuery] = useState(defaultQuery);
+  const [viewMode, setViewMode] = useState<ImInboxViewMode>(
+    () => defaultViewMode ?? loadImInboxViewMode(),
+  );
+  const [collapsedMap, setCollapsedMap] = useState<ImInboxCollapsedMap>(
+    () => defaultCollapsedMap ?? loadImInboxCollapsedMap(),
+  );
+  const [customFolders, setCustomFolders] = useState<ImInboxCustomFoldersState>(
+    () => defaultCustomFolders ?? loadImInboxCustomFolders(),
+  );
+  const [openFolderMenuRowId, setOpenFolderMenuRowId] = useState<string | null>(
+    null,
+  );
+  const [folderDialog, setFolderDialog] = useState<FolderDialogState>(null);
+  const [folderNameDraft, setFolderNameDraft] = useState("");
   const effectiveNowMs = nowMs ?? Date.now();
+
+  // Keep multiple mounted inbox/team drawers in sync via localStorage & custom sync event
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncKey = (key: string | null | undefined) => {
+      if (!key || key === IM_INBOX_VIEW_MODE_STORAGE_KEY) {
+        if (defaultViewMode === undefined) {
+          setViewMode(loadImInboxViewMode());
+        }
+      }
+      if (!key || key === IM_INBOX_COLLAPSED_STORAGE_KEY) {
+        if (defaultCollapsedMap === undefined) {
+          setCollapsedMap(loadImInboxCollapsedMap());
+        }
+      }
+      if (!key || key === IM_INBOX_CUSTOM_FOLDERS_STORAGE_KEY) {
+        if (defaultCustomFolders === undefined) {
+          setCustomFolders(loadImInboxCustomFolders());
+        }
+      }
+    };
+    const onStorage = (e: StorageEvent) => syncKey(e.key);
+    const onCustomSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ key?: string }>).detail;
+      syncKey(detail?.key);
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(IM_INBOX_FOLDERS_SYNC_EVENT, onCustomSync);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(IM_INBOX_FOLDERS_SYNC_EVENT, onCustomSync);
+    };
+  }, [defaultViewMode, defaultCollapsedMap, defaultCustomFolders]);
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((prev) => {
+      const next: ImInboxViewMode = prev === "grouped" ? "stream" : "grouped";
+      saveImInboxViewMode(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSection = useCallback((sectionId: string) => {
+    setCollapsedMap((prev) => {
+      const next = toggleImInboxCollapsed(prev, sectionId);
+      saveImInboxCollapsedMap(next);
+      return next;
+    });
+  }, []);
+
+  const updateCustomFolders = useCallback(
+    (
+      updater: (
+        prev: ImInboxCustomFoldersState,
+      ) => ImInboxCustomFoldersState,
+    ) => {
+      setCustomFolders((prev) => {
+        const next = updater(prev);
+        saveImInboxCustomFolders(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const openCreateFolderDialog = useCallback((assignRowId: string | null) => {
+    setOpenFolderMenuRowId(null);
+    setFolderNameDraft("");
+    setFolderDialog({ type: "create", assignRowId });
+  }, []);
+
+  const openRenameFolderDialog = useCallback(
+    (folderId: string, currentName: string) => {
+      setFolderNameDraft(currentName);
+      setFolderDialog({ type: "rename", folderId, currentName });
+    },
+    [],
+  );
+
+  const handleDeleteFolder = useCallback(
+    (folderId: string) => {
+      updateCustomFolders((prev) => deleteImInboxCustomFolder(prev, folderId));
+    },
+    [updateCustomFolders],
+  );
+
+  const handleAssignRowToFolder = useCallback(
+    (rowId: string, folderId: string | null) => {
+      setOpenFolderMenuRowId(null);
+      updateCustomFolders((prev) =>
+        assignRowToImInboxFolder(prev, rowId, folderId),
+      );
+    },
+    [updateCustomFolders],
+  );
+
+  const handleSubmitFolderDialog = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!folderDialog) return;
+      const trimmed = folderNameDraft.trim();
+      if (!trimmed) return;
+      if (folderDialog.type === "create") {
+        updateCustomFolders((prev) => {
+          const created = createImInboxCustomFolder(prev, trimmed);
+          if (!created.folder) return prev;
+          if (folderDialog.assignRowId) {
+            return assignRowToImInboxFolder(
+              created.state,
+              folderDialog.assignRowId,
+              created.folder.id,
+            );
+          }
+          return created.state;
+        });
+      } else {
+        updateCustomFolders((prev) =>
+          renameImInboxCustomFolder(prev, folderDialog.folderId, trimmed),
+        );
+      }
+      setFolderDialog(null);
+      setFolderNameDraft("");
+    },
+    [folderDialog, folderNameDraft, updateCustomFolders],
+  );
 
   const allRows = useMemo(
     () =>
@@ -163,18 +373,29 @@ export function PrecisionSidebarInbox({
     [allRows, filter, query],
   );
 
-  const { pinnedRows, recentRows } = useMemo(() => {
-    const pinned: ImInboxRow[] = [];
-    const recent: ImInboxRow[] = [];
-    for (const row of visibleRows) {
-      if (row.pinned) {
-        pinned.push(row);
-      } else {
-        recent.push(row);
-      }
-    }
-    return { pinnedRows: pinned, recentRows: recent };
-  }, [visibleRows]);
+  const sections = useMemo(
+    () =>
+      buildImInboxSections({
+        rows: visibleRows,
+        viewMode,
+        customFolders,
+        unifiedSpaces,
+        activeSpaceId,
+        filter,
+        query,
+        isZh,
+      }),
+    [
+      visibleRows,
+      viewMode,
+      customFolders,
+      unifiedSpaces,
+      activeSpaceId,
+      filter,
+      query,
+      isZh,
+    ],
+  );
 
   const filterPills: readonly {
     id: ImInboxFilter;
@@ -248,6 +469,8 @@ export function PrecisionSidebarInbox({
     const pinTargetId =
       row.kind === "thread" ? (row.thread?.id ?? row.id) : null;
     const canPin = Boolean(onTogglePinThread && pinTargetId);
+    const assignedFolderId = customFolders.assignments[row.id] ?? null;
+    const folderMenuOpen = openFolderMenuRowId === row.id;
 
     const avatarNode =
       row.kind === "group" ? (
@@ -264,7 +487,16 @@ export function PrecisionSidebarInbox({
       ) : row.agent ? (
         <span className="relative inline-flex size-7 shrink-0">
           <span className="size-full overflow-hidden rounded-full">
-            <AgentPortrait agent={row.agent} />
+            <AgentPortrait
+              agent={row.agent}
+              mood={
+                row.needsApproval
+                  ? "approval"
+                  : row.working || row.statusTone === "waking"
+                    ? "thinking"
+                    : "idle"
+              }
+            />
           </span>
           <StatusDot
             tone={dotTone}
@@ -324,6 +556,11 @@ export function PrecisionSidebarInbox({
           }
         }}
         onMouseLeave={onHoverLeave}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onHoverLeave?.();
+          setOpenFolderMenuRowId(row.id);
+        }}
       >
         <UnstyledAction
           data-testid={
@@ -382,7 +619,9 @@ export function PrecisionSidebarInbox({
                 <span
                   className={cn(
                     "shrink-0 font-mono text-[10px] tabular-nums text-foreground-muted",
-                    canPin && "group-hover/imrow:hidden group-focus-within/imrow:hidden",
+                    folderMenuOpen
+                      ? "hidden"
+                      : "group-hover/imrow:hidden group-focus-within/imrow:hidden",
                   )}
                 >
                   {ageLabel}
@@ -405,7 +644,7 @@ export function PrecisionSidebarInbox({
                   data-testid={`desktop-im-unread-${row.id}`}
                   className={cn(
                     "inline-flex shrink-0 items-center justify-center rounded-full font-mono text-[9.5px] font-semibold leading-none text-white",
-                    row.needsApproval ? "bg-amber-500" : "bg-brand",
+                    row.needsApproval ? "bg-amber-500" : "bg-red-500",
                     row.unreadCount > 1
                       ? "h-[16px] min-w-[16px] px-1"
                       : "size-2",
@@ -423,42 +662,316 @@ export function PrecisionSidebarInbox({
           </span>
         </UnstyledAction>
 
-        {canPin && pinTargetId ? (
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            data-testid={`desktop-im-pin-${row.id}`}
-            aria-label={
-              row.pinned
-                ? isZh
-                  ? "取消置顶"
-                  : "Unpin"
-                : isZh
-                  ? "置顶主线"
-                  : "Pin main line"
+        {/* Row quick hover/context actions: Move to folder + Pin/Unpin */}
+        <div
+          onMouseEnter={onHoverLeave}
+          className={cn(
+            "absolute top-1 right-1 items-center gap-0.5 rounded-[6px] bg-card/95 p-0.5 shadow-xs",
+            folderMenuOpen
+              ? "inline-flex"
+              : "hidden group-hover/imrow:inline-flex group-focus-within/imrow:inline-flex",
+          )}
+        >
+          <Menu
+            open={folderMenuOpen}
+            onOpenChange={(open) =>
+              setOpenFolderMenuRowId(open ? row.id : null)
             }
-            title={
-              row.pinned
-                ? isZh
-                  ? "取消置顶"
-                  : "Unpin"
-                : isZh
-                  ? "置顶主线"
-                  : "Pin main line"
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePinThread?.(pinTargetId);
-            }}
-            onMouseEnter={onHoverLeave}
-            className="absolute top-1 right-1 hidden h-5 w-5 rounded-[5px] bg-card/90 text-foreground-muted shadow-xs hover:text-foreground group-hover/imrow:inline-flex group-focus-within/imrow:inline-flex"
           >
-            {row.pinned ? (
-              <PinOff size={11} strokeWidth={2} />
-            ) : (
-              <Pin size={11} strokeWidth={2} />
-            )}
-          </IconButton>
+            <MenuTrigger
+              render={
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  data-testid={`desktop-im-folder-menu-${row.id}`}
+                  aria-label={isZh ? "移入分组" : "Move to folder"}
+                  title={isZh ? "移入分组" : "Move to folder"}
+                  onClick={(e) => e.stopPropagation()}
+                  className={cn(
+                    "h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground",
+                    assignedFolderId && "text-brand",
+                  )}
+                />
+              }
+            >
+              <FolderInput size={11} strokeWidth={2} />
+            </MenuTrigger>
+            <MenuPopup
+              side="bottom"
+              align="end"
+              sideOffset={4}
+              className="w-44"
+              data-testid={`desktop-im-folder-menu-popup-${row.id}`}
+            >
+              {customFolders.folders.map((folder) => {
+                const isAssigned = assignedFolderId === folder.id;
+                return (
+                  <MenuItem
+                    key={folder.id}
+                    data-testid={`desktop-im-folder-assign-${row.id}-${folder.id}`}
+                    onClick={() => handleAssignRowToFolder(row.id, folder.id)}
+                  >
+                    <Folder size={12} className="text-brand/80" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {folder.name}
+                    </span>
+                    {isAssigned ? (
+                      <Check size={12} className="shrink-0 text-brand" />
+                    ) : null}
+                  </MenuItem>
+                );
+              })}
+              {assignedFolderId ? (
+                <MenuItem
+                  data-testid={`desktop-im-folder-unassign-${row.id}`}
+                  onClick={() => handleAssignRowToFolder(row.id, null)}
+                >
+                  <FolderMinus size={12} className="text-foreground-muted" />
+                  <span>{isZh ? "移出当前分组" : "Remove from folder"}</span>
+                </MenuItem>
+              ) : null}
+              {customFolders.folders.length > 0 || assignedFolderId ? (
+                <MenuSeparator />
+              ) : null}
+              <MenuItem
+                data-testid={`desktop-im-folder-new-move-${row.id}`}
+                onClick={() => openCreateFolderDialog(row.id)}
+              >
+                <FolderPlus size={12} />
+                <span>
+                  {isZh ? "新建分组并移入…" : "New folder & move…"}
+                </span>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+
+          {canPin && pinTargetId ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              data-testid={`desktop-im-pin-${row.id}`}
+              aria-label={
+                row.pinned
+                  ? isZh
+                    ? "取消置顶"
+                    : "Unpin"
+                  : isZh
+                    ? "置顶主线"
+                    : "Pin main line"
+              }
+              title={
+                row.pinned
+                  ? isZh
+                    ? "取消置顶"
+                    : "Unpin"
+                  : isZh
+                    ? "置顶主线"
+                    : "Pin main line"
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePinThread?.(pinTargetId);
+              }}
+              className="h-5 w-5 rounded-[5px] text-foreground-muted hover:text-foreground"
+            >
+              {row.pinned ? (
+                <PinOff size={11} strokeWidth={2} />
+              ) : (
+                <Pin size={11} strokeWidth={2} />
+              )}
+            </IconButton>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
+  const renderSection = (section: ImInboxSection, index: number) => {
+    const collapsed = isImInboxSectionCollapsed({
+      sectionId: section.id,
+      collapsedMap,
+      query,
+    });
+    const isCustom = section.kind === "custom" && Boolean(section.folderId);
+    const counterLabel =
+      section.rows.length > 0
+        ? `${section.onlineCount}/${section.rows.length}`
+        : "0";
+
+    return (
+      <div
+        key={section.id}
+        data-testid={resolveSectionTestId(section)}
+        data-collapsed={collapsed ? "true" : "false"}
+        className={cn(
+          "flex flex-col gap-0.5",
+          index > 0 && "mt-0.5 border-t border-border-outline/50 pt-1",
+        )}
+      >
+        <div className="group/sec relative flex items-center gap-0.5 rounded-md transition-colors hover:bg-surface-hover/70">
+          <UnstyledAction
+            data-testid={`desktop-im-section-toggle-${section.id}`}
+            aria-expanded={!collapsed}
+            onClick={() => handleToggleSection(section.id)}
+            className="flex min-w-0 flex-1 items-center justify-between gap-1 px-1.5 py-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-1">
+              {collapsed ? (
+                <ChevronRight
+                  size={12}
+                  strokeWidth={2}
+                  className="shrink-0 text-foreground-muted"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ChevronDown
+                  size={12}
+                  strokeWidth={2}
+                  className="shrink-0 text-foreground-muted"
+                  aria-hidden="true"
+                />
+              )}
+              {section.kind === "pinned" ? (
+                <Pin
+                  size={10}
+                  strokeWidth={2}
+                  className="shrink-0 text-brand/80"
+                  aria-hidden="true"
+                />
+              ) : section.kind === "custom" ? (
+                <Folder
+                  size={10.5}
+                  strokeWidth={2}
+                  className="shrink-0 text-brand/80"
+                  aria-hidden="true"
+                />
+              ) : section.kind === "space" ? (
+                <span
+                  aria-hidden="true"
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: section.color || "#2563eb" }}
+                />
+              ) : section.kind === "groups" ? (
+                <Users
+                  size={10.5}
+                  strokeWidth={2}
+                  className="shrink-0 text-foreground-muted"
+                  aria-hidden="true"
+                />
+              ) : null}
+              <span className="min-w-0 truncate text-[11px] font-medium text-foreground-secondary">
+                {section.title}
+              </span>
+              <span
+                className="shrink-0 font-mono text-[10px] tabular-nums text-foreground-muted/85"
+                title={
+                  isZh
+                    ? `在线 ${section.onlineCount} / 共 ${section.rows.length}`
+                    : `${section.onlineCount} online / ${section.rows.length} total`
+                }
+              >
+                {counterLabel}
+              </span>
+            </span>
+
+            {collapsed ? (
+              <span className="flex shrink-0 items-center gap-1">
+                {section.dueUrgentCount > 0 ? (
+                  <span
+                    data-testid={`desktop-im-section-due-${section.id}`}
+                    title={
+                      section.overdueCount > 0
+                        ? isZh
+                          ? `${section.overdueCount} 项已逾期`
+                          : `${section.overdueCount} overdue`
+                        : isZh
+                          ? `${section.dueUrgentCount} 项临近截止`
+                          : `${section.dueUrgentCount} due soon`
+                    }
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      section.overdueCount > 0
+                        ? "bg-rose-500"
+                        : "bg-amber-500",
+                    )}
+                  />
+                ) : null}
+                {section.approvalCount > 0 ? (
+                  <span
+                    data-testid={`desktop-im-section-approval-${section.id}`}
+                    title={
+                      isZh
+                        ? `${section.approvalCount} 项等你拍板`
+                        : `${section.approvalCount} needs approval`
+                    }
+                    className="inline-flex h-[15px] shrink-0 items-center rounded bg-amber-500/18 px-1 font-mono text-[9.5px] font-semibold leading-none text-amber-700 dark:text-amber-300"
+                  >
+                    {isZh
+                      ? `拍板 ${section.approvalCount}`
+                      : `!${section.approvalCount}`}
+                  </span>
+                ) : null}
+                {section.unreadCount > 0 ? (
+                  <span
+                    data-testid={`desktop-im-section-unread-${section.id}`}
+                    title={
+                      isZh
+                        ? `${section.unreadCount} 条未读`
+                        : `${section.unreadCount} unread`
+                    }
+                    className="inline-flex h-[15px] min-w-[15px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9.5px] font-semibold leading-none text-white"
+                  >
+                    {section.unreadCount > 99 ? "99+" : section.unreadCount}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </UnstyledAction>
+
+          {isCustom && section.folderId ? (
+            <div className="hidden shrink-0 items-center gap-0.5 pr-1 group-hover/sec:inline-flex group-focus-within/sec:inline-flex">
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                data-testid={`desktop-im-folder-rename-${section.folderId}`}
+                aria-label={isZh ? "重命名分组" : "Rename folder"}
+                title={isZh ? "重命名分组" : "Rename folder"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openRenameFolderDialog(section.folderId!, section.title);
+                }}
+                className="h-5 w-5 rounded text-foreground-muted hover:text-foreground"
+              >
+                <Pencil size={10.5} strokeWidth={2} />
+              </IconButton>
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                data-testid={`desktop-im-folder-delete-${section.folderId}`}
+                aria-label={isZh ? "删除分组" : "Delete folder"}
+                title={isZh ? "删除分组（对话不会丢失）" : "Delete folder"}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDeleteFolder(section.folderId!);
+                }}
+                className="h-5 w-5 rounded text-foreground-muted hover:text-rose-600 dark:hover:text-rose-400"
+              >
+                <Trash2 size={10.5} strokeWidth={2} />
+              </IconButton>
+            </div>
+          ) : null}
+        </div>
+
+        {!collapsed ? (
+          section.rows.length > 0 ? (
+            section.rows.map(renderRow)
+          ) : (
+            <div className="px-5 py-1.5 text-[11px] text-foreground-muted/80">
+              {isZh
+                ? "暂无对话，可悬停会话点击移入"
+                : "Empty — move chats here from row menu"}
+            </div>
+          )
         ) : null}
       </div>
     );
@@ -480,134 +993,239 @@ export function PrecisionSidebarInbox({
     return isZh ? "暂无对话消息" : "No conversations yet";
   })();
 
-  return (
-    <div
-      className="flex min-h-0 flex-1 flex-col gap-1.5"
-      data-testid="desktop-im-inbox"
-    >
-      {/* Compact Search Bar */}
-      <div className="relative shrink-0 px-0.5">
-        <Search
-          size={12}
-          className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-foreground-muted"
-          aria-hidden="true"
-        />
-        <Input
-          size="sm"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={isZh ? "搜索智能体、群聊或对话…" : "Search chats, bots, groups…"}
-          aria-label={isZh ? "搜索消息流" : "Search inbox"}
-          data-testid="desktop-im-inbox-search"
-          className="h-7 pl-6 pr-6 text-xs"
-        />
-        {query ? (
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setQuery("")}
-            aria-label={isZh ? "清空搜索" : "Clear search"}
-            className="absolute top-1/2 right-1.5 h-5 w-5 -translate-y-1/2 text-foreground-muted hover:text-foreground"
-          >
-            <X size={11} />
-          </IconButton>
-        ) : null}
-      </div>
+  const showEmptyState = visibleRows.length === 0 && sections.length === 0;
 
-      {/* Single-row Filter Pills */}
+  return (
+    <>
       <div
-        className="flex shrink-0 items-center gap-1 overflow-x-auto pb-0.5"
-        role="tablist"
-        aria-label={isZh ? "消息筛选" : "Inbox filters"}
+        className="flex min-h-0 flex-1 flex-col gap-1.5"
+        data-testid="desktop-im-inbox"
+        data-view-mode={viewMode}
       >
-        {filterPills.map((pill) => {
-          const isActive = filter === pill.id;
-          return (
+        {/* Compact Search Bar */}
+        <div className="relative shrink-0 px-0.5">
+          <Search
+            size={12}
+            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-foreground-muted"
+            aria-hidden="true"
+          />
+          <Input
+            size="sm"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              isZh ? "搜索智能体、群聊或对话…" : "Search chats, bots, groups…"
+            }
+            aria-label={isZh ? "搜索消息流" : "Search inbox"}
+            data-testid="desktop-im-inbox-search"
+            className="h-7 pl-6 pr-6 text-xs"
+          />
+          {query ? (
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setQuery("")}
+              aria-label={isZh ? "清空搜索" : "Clear search"}
+              className="absolute top-1/2 right-1.5 h-5 w-5 -translate-y-1/2 text-foreground-muted hover:text-foreground"
+            >
+              <X size={11} />
+            </IconButton>
+          ) : null}
+        </div>
+
+        {/* Single-row Filter Pills + QQ Grouping Toggle & New Folder */}
+        <div className="flex shrink-0 items-center gap-1 pb-0.5">
+          <div
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="tablist"
+            aria-label={isZh ? "消息筛选" : "Inbox filters"}
+          >
+            {filterPills.map((pill) => {
+              const isActive = filter === pill.id;
+              return (
+                <UnstyledAction
+                  key={pill.id}
+                  role="tab"
+                  aria-selected={isActive}
+                  data-testid={`desktop-im-filter-${pill.id}`}
+                  data-active={isActive ? "true" : "false"}
+                  onClick={() => setFilter(pill.id)}
+                  className={cn(
+                    "inline-flex h-[22px] shrink-0 items-center gap-0.5 rounded-full border px-1.5 text-[10.5px] font-medium whitespace-nowrap transition-colors",
+                    isActive
+                      ? pill.urgent
+                        ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                        : "border-brand/40 bg-brand/15 text-brand"
+                      : "border-border-outline bg-surface/60 text-foreground-muted hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  <span>{pill.label}</span>
+                  {pill.count > 0 ? (
+                    <span
+                      data-testid={`desktop-im-filter-count-${pill.id}`}
+                      className={cn(
+                        "font-mono text-[10px] tabular-nums leading-none",
+                        isActive
+                          ? "opacity-95"
+                          : pill.urgent
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-foreground-muted",
+                      )}
+                    >
+                      {pill.count > 99 ? "99+" : pill.count}
+                    </span>
+                  ) : null}
+                </UnstyledAction>
+              );
+            })}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5 border-l border-border-outline/60 pl-1">
             <UnstyledAction
-              key={pill.id}
-              role="tab"
-              aria-selected={isActive}
-              data-testid={`desktop-im-filter-${pill.id}`}
-              data-active={isActive ? "true" : "false"}
-              onClick={() => setFilter(pill.id)}
+              data-testid="desktop-im-grouping-toggle"
+              aria-pressed={viewMode === "grouped"}
+              title={
+                viewMode === "grouped"
+                  ? isZh
+                    ? "当前：QQ 分组（点击切回时间流）"
+                    : "QQ Groups (click for Stream)"
+                  : isZh
+                    ? "当前：时间流（点击切换 QQ 分组）"
+                    : "Stream (click for QQ Groups)"
+              }
+              onClick={handleToggleViewMode}
               className={cn(
-                "inline-flex h-[22px] shrink-0 items-center gap-0.5 rounded-full border px-1.5 text-[10.5px] font-medium whitespace-nowrap transition-colors",
-                isActive
-                  ? pill.urgent
-                    ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    : "border-brand/40 bg-brand/15 text-brand"
+                "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border px-1.5 text-[10.5px] font-medium whitespace-nowrap transition-colors",
+                viewMode === "grouped"
+                  ? "border-brand/40 bg-brand/12 text-brand"
                   : "border-border-outline bg-surface/60 text-foreground-muted hover:bg-surface-hover hover:text-foreground",
               )}
             >
-              <span>{pill.label}</span>
-              {pill.count > 0 ? (
-                <span
-                  data-testid={`desktop-im-filter-count-${pill.id}`}
-                  className={cn(
-                    "font-mono text-[10px] tabular-nums leading-none",
-                    isActive
-                      ? "opacity-95"
-                      : pill.urgent
-                        ? "text-amber-600 dark:text-amber-400"
-                        : "text-foreground-muted",
-                  )}
-                >
-                  {pill.count > 99 ? "99+" : pill.count}
-                </span>
-              ) : null}
+              {viewMode === "grouped" ? (
+                <FolderTree size={11} strokeWidth={2} />
+              ) : (
+                <List size={11} strokeWidth={2} />
+              )}
+              <span>
+                {viewMode === "grouped"
+                  ? isZh
+                    ? "分组"
+                    : "Groups"
+                  : isZh
+                    ? "时间流"
+                    : "Stream"}
+              </span>
             </UnstyledAction>
-          );
-        })}
-      </div>
 
-      {/* Unified Message Rows */}
-      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pr-0.5">
-        {visibleRows.length === 0 ? (
-          <div
-            data-testid="desktop-im-inbox-empty"
-            className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 py-8 text-center text-foreground-muted"
-          >
-            <Inbox size={18} strokeWidth={1.6} className="opacity-60" />
-            <span className="text-xs font-medium">{emptyMessage}</span>
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              data-testid="desktop-im-new-folder"
+              aria-label={isZh ? "新建分组" : "New folder"}
+              title={isZh ? "新建分组" : "New folder"}
+              onClick={() => openCreateFolderDialog(null)}
+              className="h-[22px] w-[22px] shrink-0 rounded-md border border-border-outline bg-surface/60 text-foreground-muted hover:bg-surface-hover hover:text-foreground"
+            >
+              <FolderPlus size={11.5} strokeWidth={2} />
+            </IconButton>
           </div>
-        ) : (
-          <>
-            {pinnedRows.length > 0 ? (
-              <div
-                className="flex flex-col gap-0.5"
-                data-testid="desktop-im-section-pinned"
-              >
-                <div className="flex items-center gap-1 px-1.5 pt-0.5 pb-0.5 text-[10.5px] font-medium text-foreground-muted">
-                  <Pin size={10} strokeWidth={2} className="shrink-0 text-brand/80" />
-                  <span>{isZh ? "置顶主线" : "Pinned"}</span>
-                  <span className="font-mono text-[10px] opacity-80">
-                    {pinnedRows.length}
-                  </span>
-                </div>
-                {pinnedRows.map(renderRow)}
-              </div>
-            ) : null}
+        </div>
 
-            {recentRows.length > 0 ? (
-              <div
-                className={cn(
-                  "flex flex-col gap-0.5",
-                  pinnedRows.length > 0 && "mt-1 border-t border-border-outline/60 pt-1.5",
-                )}
-                data-testid="desktop-im-section-recent"
-              >
-                <div className="flex items-center gap-1 px-1.5 pb-0.5 text-[10.5px] font-medium text-foreground-muted">
-                  <span>{isZh ? "最近对话" : "Recent"}</span>
-                  <span className="font-mono text-[10px] opacity-80">
-                    {recentRows.length}
-                  </span>
-                </div>
-                {recentRows.map(renderRow)}
-              </div>
-            ) : null}
-          </>
-        )}
+        {/* Collapsible QQ Drawer Sections */}
+        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pr-0.5">
+          {showEmptyState ? (
+            <div
+              data-testid="desktop-im-inbox-empty"
+              className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 py-8 text-center text-foreground-muted"
+            >
+              <Inbox size={18} strokeWidth={1.6} className="opacity-60" />
+              <span className="text-xs font-medium">{emptyMessage}</span>
+            </div>
+          ) : (
+            sections.map(renderSection)
+          )}
+        </div>
       </div>
-    </div>
+
+      {/* Create / Rename Custom Folder Dialog (never window.prompt) */}
+      <Dialog
+        open={folderDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setFolderDialog(null);
+            setFolderNameDraft("");
+          }
+        }}
+        maxWidth="sm"
+        data-testid="desktop-im-folder-dialog"
+      >
+        <form
+          className="flex min-h-0 flex-1 flex-col"
+          onSubmit={handleSubmitFolderDialog}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {folderDialog?.type === "rename"
+                ? isZh
+                  ? "重命名分组"
+                  : "Rename Folder"
+                : folderDialog?.assignRowId
+                  ? isZh
+                    ? "新建分组并移入对话"
+                    : "New Folder & Move Chat"
+                  : isZh
+                    ? "新建对话分组"
+                    : "Create Chat Folder"}
+            </DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <Input
+              value={folderNameDraft}
+              onChange={(e) => setFolderNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && isImeComposingEvent(e)) {
+                  e.preventDefault();
+                }
+              }}
+              placeholder={
+                isZh
+                  ? "例如：重点客户 / 本周发版 / 常用助手"
+                  : "e.g. VIP Clients / Weekly Release"
+              }
+              autoFocus
+              data-testid="desktop-im-folder-name-input"
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setFolderDialog(null);
+                setFolderNameDraft("");
+              }}
+            >
+              {isZh ? "取消" : "Cancel"}
+            </Button>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={!folderNameDraft.trim()}
+              data-testid="desktop-im-folder-dialog-submit"
+            >
+              {folderDialog?.type === "rename"
+                ? isZh
+                  ? "保存"
+                  : "Save"
+                : isZh
+                  ? "创建"
+                  : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+    </>
   );
 }

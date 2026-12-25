@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   FolderPlus,
   LayoutTemplate,
   MessageSquare,
@@ -23,7 +24,19 @@ import type { LocalAgentTaskRecord, SpaceInfo } from "@offdesk/shared";
 import type { BotGroupSummary } from "@/lib/botGroupsApi";
 import type { ThreadLiveActivity } from "@/lib/threadLiveActivity";
 import { humanizeImStatus, type ImInboxRow } from "@/lib/imInboxModel";
-import { formatBotDueCountdown } from "@/lib/botDueStatus";
+import {
+  formatBotDueCountdown,
+  getBotDuePillClassName,
+} from "@/lib/botDueStatus";
+import {
+  IM_INBOX_COLLAPSED_STORAGE_KEY,
+  IM_INBOX_FOLDERS_SYNC_EVENT,
+  loadImInboxCollapsedMap,
+  saveImInboxCollapsedMap,
+  summarizeTeamGroup,
+  toggleImInboxCollapsed,
+  type ImInboxCollapsedMap,
+} from "@/lib/imInboxFolders";
 import { ORG_OVERVIEW_SCOPE_ID, type UnifiedSpace } from "@/lib/unifiedSpaces";
 import { useCloudInvitations } from "@/lib/cloudInvitations";
 import { isImeComposingEvent } from "@/lib/imeGuard";
@@ -306,6 +319,10 @@ export interface PrecisionFeishuStreamColumnProps {
   onNewTask?: () => void;
   isManageTeamOpen?: boolean;
   onOpenManageTeam?: () => void;
+  /** Optional initial column tab (primarily for deterministic SSR tests). */
+  defaultColumnTab?: "stream" | "team";
+  /** Optional initial collapsed map for Team drawers (primarily for SSR tests). */
+  defaultTeamCollapsedMap?: ImInboxCollapsedMap;
   footerNotice?: React.ReactNode;
   noDragRegionStyle?: React.CSSProperties;
 }
@@ -720,13 +737,49 @@ export function PrecisionFeishuStreamColumn({
   onNewTask,
   isManageTeamOpen = false,
   onOpenManageTeam,
+  defaultColumnTab = "stream",
+  defaultTeamCollapsedMap,
   footerNotice,
   noDragRegionStyle,
 }: PrecisionFeishuStreamColumnProps) {
   const { locale } = useI18n();
   const isZh = locale === "zh-CN";
-  const [columnTab, setColumnTab] = useState<"stream" | "team">("stream");
+  const [columnTab, setColumnTab] = useState<"stream" | "team">(defaultColumnTab);
+  const [teamCollapsedMap, setTeamCollapsedMap] = useState<ImInboxCollapsedMap>(
+    () => defaultTeamCollapsedMap ?? loadImInboxCollapsedMap(),
+  );
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || defaultTeamCollapsedMap !== undefined) {
+      return;
+    }
+    const sync = (key?: string | null) => {
+      if (!key || key === IM_INBOX_COLLAPSED_STORAGE_KEY) {
+        setTeamCollapsedMap(loadImInboxCollapsedMap());
+      }
+    };
+    const onStorage = (e: StorageEvent) => sync(e.key);
+    const onCustomSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ key?: string }>).detail;
+      sync(detail?.key);
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(IM_INBOX_FOLDERS_SYNC_EVENT, onCustomSync);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(IM_INBOX_FOLDERS_SYNC_EVENT, onCustomSync);
+    };
+  }, [defaultTeamCollapsedMap]);
+
+  const handleToggleTeamGroup = useCallback((groupKey: string) => {
+    const storageKey = `team:${groupKey}`;
+    setTeamCollapsedMap((prev) => {
+      const next = toggleImInboxCollapsed(prev, storageKey);
+      saveImInboxCollapsedMap(next);
+      return next;
+    });
+  }, []);
   const [newSpaceOpen, setNewSpaceOpen] = useState(false);
   const [newSpaceName, setNewSpaceName] = useState("");
   const [newSpaceColor, setNewSpaceColor] = useState<string>("#2563eb");
@@ -914,6 +967,8 @@ export function PrecisionFeishuStreamColumn({
               threads={threads}
               agents={scopedAgents}
               botGroups={botGroups}
+              unifiedSpaces={unifiedSpaces}
+              activeSpaceId={activeSpaceId}
               pinnedThreadIds={pinnedThreadIds}
               onTogglePinThread={onTogglePinThread}
               threadLiveActivityById={threadLiveActivityById}
@@ -933,7 +988,7 @@ export function PrecisionFeishuStreamColumn({
             />
           ) : (
             <div
-              className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5"
+              className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5"
               data-testid="precision-feishu-team-roster"
               role="list"
               aria-label={isZh ? "团队花名册" : "Team roster"}
@@ -966,90 +1021,210 @@ export function PrecisionFeishuStreamColumn({
                   list.push(agent);
                   grouped.set(key, list);
                 }
+                const activeSpace = unifiedSpaces.find(
+                  (sp) =>
+                    sp.id === activeSpaceId ||
+                    sp.localSpaceId === activeSpaceId ||
+                    sp.cloudListId === activeSpaceId,
+                );
+                const orderIndex = new Map<string, number>();
+                (activeSpace?.botGroupOrder ?? []).forEach((name, idx) => {
+                  const trimmed = name.trim();
+                  if (trimmed && !orderIndex.has(trimmed)) {
+                    orderIndex.set(trimmed, idx);
+                  }
+                });
                 const groups = Array.from(grouped.entries()).sort(([a], [b]) => {
                   if (!a && b) return 1;
                   if (a && !b) return -1;
+                  const idxA = orderIndex.get(a);
+                  const idxB = orderIndex.get(b);
+                  if (idxA !== undefined && idxB !== undefined) {
+                    return idxA - idxB;
+                  }
+                  if (idxA !== undefined) return -1;
+                  if (idxB !== undefined) return 1;
                   return a.localeCompare(b, "zh-CN");
                 });
-                return groups.map(([groupName, members]) => (
-                  <div key={groupName || "__ungrouped"} className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between px-1.5 py-0.5 text-[10.5px] font-medium text-foreground-muted">
-                      <span className="truncate">
-                        {groupName || (isZh ? "默认成员" : "Members")}
-                      </span>
-                      <span className="font-mono text-[10px] opacity-75">
-                        {members.length}
-                      </span>
-                    </div>
-                    {members.map((agent) => {
-                      const isCurrent =
-                        !isManageTeamOpen && selectedAgentId === agent.id;
-                      const st = humanizeImStatus({
-                        sleepState: agent.sleepState,
-                        working: agent.status === "working",
-                        needsApproval:
-                          agent.status === "waiting" || (agent.waitingCount ?? 0) > 0,
-                        isZh,
-                      });
-                      const due = agent.dueAt
-                        ? formatBotDueCountdown(agent.dueAt, agent.dueLabel, isZh)
-                        : null;
-                      const dotTone =
-                        st.tone === "approval"
-                          ? "wa"
-                          : st.tone === "working" || st.tone === "waking"
-                            ? "run"
-                            : st.tone === "error"
-                              ? "err"
-                              : st.tone === "sleep"
-                                ? "offline"
-                                : "ok";
-                      return (
-                        <UnstyledAction
-                          key={agent.id}
-                          role="listitem"
-                          data-testid={`precision-feishu-team-agent-${agent.id}`}
-                          onClick={() => onSelectAgent(agent)}
-                          className={cn(
-                            "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors",
-                            isCurrent
-                              ? "border-border bg-card text-foreground shadow-xs/5"
-                              : "border-transparent text-foreground-secondary hover:bg-accent hover:text-foreground",
-                          )}
-                        >
-                          <span className="relative inline-flex size-7 shrink-0">
-                            <span className="size-full overflow-hidden rounded-full">
-                              <AgentPortrait agent={agent} />
-                            </span>
-                            <StatusDot
-                              tone={dotTone}
-                              size="sm"
-                              className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                return groups.map(([groupName, members], groupIdx) => {
+                  const groupKey = groupName || "__ungrouped";
+                  const collapsed = Boolean(
+                    teamCollapsedMap[`team:${groupKey}`],
+                  );
+                  const metrics = summarizeTeamGroup(members, isZh);
+                  const groupLabel =
+                    groupName || (isZh ? "默认成员" : "Members");
+
+                  return (
+                    <div
+                      key={groupKey}
+                      data-testid={`precision-feishu-team-group-${groupKey}`}
+                      data-collapsed={collapsed ? "true" : "false"}
+                      className={cn(
+                        "flex flex-col gap-0.5",
+                        groupIdx > 0 &&
+                          "border-t border-border-outline/50 pt-1",
+                      )}
+                    >
+                      <UnstyledAction
+                        data-testid={`precision-feishu-team-group-toggle-${groupKey}`}
+                        aria-expanded={!collapsed}
+                        onClick={() => handleToggleTeamGroup(groupKey)}
+                        className="flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-surface-hover/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-1">
+                          {collapsed ? (
+                            <ChevronRight
+                              size={12}
+                              strokeWidth={2}
+                              className="shrink-0 text-foreground-muted"
+                              aria-hidden="true"
                             />
+                          ) : (
+                            <ChevronDown
+                              size={12}
+                              strokeWidth={2}
+                              className="shrink-0 text-foreground-muted"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="min-w-0 truncate text-[11px] font-medium text-foreground-secondary">
+                            {groupLabel}
                           </span>
-                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="flex min-w-0 items-center gap-1">
-                              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
-                                {agent.name}
+                          <span
+                            className="shrink-0 font-mono text-[10px] tabular-nums text-foreground-muted/85"
+                            title={
+                              isZh
+                                ? `在线 ${metrics.onlineCount} / 共 ${metrics.totalCount}`
+                                : `${metrics.onlineCount} online / ${metrics.totalCount} total`
+                            }
+                          >
+                            {metrics.onlineCount}/{metrics.totalCount}
+                          </span>
+                        </span>
+
+                        {collapsed ? (
+                          <span className="flex shrink-0 items-center gap-1">
+                            {metrics.urgentDueText &&
+                            metrics.urgentDueSeverity ? (
+                              <span
+                                data-testid={`precision-feishu-team-group-due-${groupKey}`}
+                                className={cn(
+                                  "inline-flex h-[15px] max-w-[84px] shrink-0 items-center truncate rounded px-1 text-[9.5px] leading-none font-medium",
+                                  getBotDuePillClassName(
+                                    metrics.urgentDueSeverity,
+                                  ),
+                                )}
+                              >
+                                {metrics.urgentDueText}
                               </span>
-                              {due ? (
-                                <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/12 px-1 py-0.5 text-[9.5px] leading-none font-medium text-amber-600 dark:text-amber-300">
-                                  {due.pillText}
-                                </span>
-                              ) : null}
-                            </span>
-                            <span className="truncate text-[11px] text-foreground-muted">
-                              {agent.role?.trim() || st.label}
-                            </span>
+                            ) : null}
+                            {metrics.approvalCount > 0 ? (
+                              <span
+                                data-testid={`precision-feishu-team-group-approval-${groupKey}`}
+                                className="inline-flex h-[15px] shrink-0 items-center rounded bg-amber-500/18 px-1 font-mono text-[9.5px] font-semibold leading-none text-amber-700 dark:text-amber-300"
+                              >
+                                {isZh
+                                  ? `拍板 ${metrics.approvalCount}`
+                                  : `!${metrics.approvalCount}`}
+                              </span>
+                            ) : null}
+                            {metrics.unreadCount > 0 ? (
+                              <span
+                                data-testid={`precision-feishu-team-group-unread-${groupKey}`}
+                                className="inline-flex h-[15px] min-w-[15px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9.5px] font-semibold leading-none text-white"
+                              >
+                                {metrics.unreadCount > 99
+                                  ? "99+"
+                                  : metrics.unreadCount}
+                              </span>
+                            ) : null}
                           </span>
-                          {agent.unread ? (
-                            <span className="size-2 shrink-0 rounded-full bg-red-500" />
-                          ) : null}
-                        </UnstyledAction>
-                      );
-                    })}
-                  </div>
-                ));
+                        ) : null}
+                      </UnstyledAction>
+
+                      {!collapsed
+                        ? members.map((agent) => {
+                            const isCurrent =
+                              !isManageTeamOpen && selectedAgentId === agent.id;
+                            const st = humanizeImStatus({
+                              sleepState: agent.sleepState,
+                              working: agent.status === "working",
+                              needsApproval:
+                                agent.status === "waiting" ||
+                                (agent.waitingCount ?? 0) > 0,
+                              isZh,
+                            });
+                            const due = agent.dueAt
+                              ? formatBotDueCountdown(
+                                  agent.dueAt,
+                                  agent.dueLabel,
+                                  isZh,
+                                )
+                              : null;
+                            const dotTone =
+                              st.tone === "approval"
+                                ? "wa"
+                                : st.tone === "working" || st.tone === "waking"
+                                  ? "run"
+                                  : st.tone === "error"
+                                    ? "err"
+                                    : st.tone === "sleep"
+                                      ? "offline"
+                                      : "ok";
+                            return (
+                              <UnstyledAction
+                                key={agent.id}
+                                role="listitem"
+                                data-testid={`precision-feishu-team-agent-${agent.id}`}
+                                onClick={() => onSelectAgent(agent)}
+                                className={cn(
+                                  "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors",
+                                  isCurrent
+                                    ? "border-border bg-card text-foreground shadow-xs/5"
+                                    : "border-transparent text-foreground-secondary hover:bg-accent hover:text-foreground",
+                                )}
+                              >
+                                <span className="relative inline-flex size-7 shrink-0">
+                                  <span className="size-full overflow-hidden rounded-full">
+                                    <AgentPortrait agent={agent} />
+                                  </span>
+                                  <StatusDot
+                                    tone={dotTone}
+                                    size="sm"
+                                    className="absolute -right-0.5 -bottom-0.5 h-[8px] w-[8px] border-[1.5px] border-sidebar"
+                                  />
+                                </span>
+                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                  <span className="flex min-w-0 items-center gap-1">
+                                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                                      {agent.name}
+                                    </span>
+                                    {due ? (
+                                      <span
+                                        className={cn(
+                                          "shrink-0 rounded px-1 py-0.5 text-[9.5px] leading-none font-medium",
+                                          getBotDuePillClassName(due.severity),
+                                        )}
+                                      >
+                                        {due.pillText}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  <span className="truncate text-[11px] text-foreground-muted">
+                                    {agent.role?.trim() || st.label}
+                                  </span>
+                                </span>
+                                {agent.unread ? (
+                                  <span className="size-2 shrink-0 rounded-full bg-red-500" />
+                                ) : null}
+                              </UnstyledAction>
+                            );
+                          })
+                        : null}
+                    </div>
+                  );
+                });
               })()}
             </div>
           )}
