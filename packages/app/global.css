@@ -820,34 +820,43 @@
   }
 }
 
-/* ── Grokbot-style animated Agent portraits (thinking / approval) ────── */
+/* ── Animated Agent portraits: at work (thinking), or waiting for an answer (approval) ──
+   At work the figure reads what is on its desk and types; nothing goes round it. */
 @keyframes odkAvatarHeadThink {
   0%, 100% {
-    transform: translateY(0) scaleY(1) scaleX(1) rotate(0deg);
+    transform: translateY(0) rotate(0deg);
   }
-  28% {
-    transform: translateY(-2.4px) scaleY(1.04) scaleX(0.97) rotate(-1.8deg);
+  25% {
+    transform: translateY(1.2px) rotate(-1.2deg);
   }
-  58% {
-    transform: translateY(0.8px) scaleY(0.97) scaleX(1.03) rotate(1.5deg);
+  50% {
+    transform: translateY(0.2px) rotate(0deg);
   }
-  80% {
-    transform: translateY(-1px) scaleY(1.015) scaleX(0.99) rotate(-0.6deg);
+  75% {
+    transform: translateY(1.2px) rotate(1.2deg);
   }
 }
 
+/* Reads a line, then goes back to the start of the next one */
 @keyframes odkAvatarPupilScan {
   0%, 100% {
-    transform: translate(0, 0);
+    transform: translate(-1.4px, 0.7px);
   }
-  22% {
-    transform: translate(-2.2px, -0.8px);
+  30% {
+    transform: translate(0, 0.7px);
   }
-  52% {
-    transform: translate(2.2px, -0.8px);
+  60%, 82% {
+    transform: translate(1.4px, 0.7px);
   }
-  78% {
-    transform: translate(1.2px, 0.8px);
+}
+
+/* One hand up while the other is down, with a pause to think */
+@keyframes odkAvatarHandType {
+  0%, 24%, 48%, 72%, 100% {
+    transform: translateY(0);
+  }
+  12%, 36%, 60% {
+    transform: translateY(-3.2px);
   }
 }
 
@@ -872,15 +881,6 @@
   }
 }
 
-@keyframes odkAvatarRingThink {
-  0% {
-    stroke-dashoffset: 0;
-  }
-  100% {
-    stroke-dashoffset: -100;
-  }
-}
-
 @keyframes odkAvatarRingApprove {
   0%, 100% {
     opacity: 0.42;
@@ -890,15 +890,24 @@
   }
 }
 
+/* A photo or a logo has no hands: it breathes */
 @keyframes odkAvatarImgThink {
   0%, 100% {
-    transform: scale(1) translateY(0) rotate(0deg);
+    transform: scale(1);
   }
-  35% {
-    transform: scale(1.04) translateY(-1px) rotate(-1.2deg);
+  50% {
+    transform: scale(1.07);
   }
-  70% {
-    transform: scale(0.985) translateY(0.5px) rotate(1deg);
+}
+
+@keyframes odkAvatarIconWork {
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 1;
   }
 }
 
@@ -917,12 +926,21 @@
 .odk-avatar-thinking .odk-avatar-head {
   transform-origin: 32px 48px;
   will-change: transform;
-  animation: odkAvatarHeadThink 1.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  animation: odkAvatarHeadThink 2.4s ease-in-out infinite;
 }
 
 .odk-avatar-thinking .odk-avatar-pupil {
   will-change: transform;
   animation: odkAvatarPupilScan 2.4s ease-in-out infinite;
+}
+
+.odk-avatar-thinking .odk-avatar-hand {
+  will-change: transform;
+  animation: odkAvatarHandType 1.2s ease-in-out infinite;
+}
+
+.odk-avatar-thinking .odk-avatar-hand + .odk-avatar-hand {
+  animation-delay: -1.06s;
 }
 
 .odk-avatar-thinking .odk-avatar-eye {
@@ -945,14 +963,6 @@
   animation: odkAvatarEyeBlink 4.6s ease-in-out infinite;
 }
 
-.odk-avatar-ring-thinking {
-  stroke: rgb(56 189 248 / 0.82);
-  stroke: color-mix(in srgb, rgb(var(--color-brand-rgb)) 35%, #38bdf8);
-  stroke-opacity: 0.82;
-  stroke-dasharray: 30 70;
-  animation: odkAvatarRingThink 1.6s linear infinite;
-}
-
 .odk-avatar-ring-approval {
   stroke: #f59e0b;
   stroke-opacity: 0.9;
@@ -960,9 +970,14 @@
 }
 
 .odk-avatar-img-thinking {
-  transform-origin: center bottom;
   will-change: transform;
-  animation: odkAvatarImgThink 1.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  animation: odkAvatarImgThink 2.4s ease-in-out infinite;
+}
+
+.odk-avatar-icon-working {
+  display: inline-flex;
+  will-change: transform, opacity;
+  animation: odkAvatarIconWork 1.8s ease-in-out infinite;
 }
 
 .odk-avatar-img-approval {
@@ -977,7 +992,8 @@
   .odk-avatar-thinking .odk-avatar-eye,
   .odk-avatar-approval .odk-avatar-head,
   .odk-avatar-approval .odk-avatar-eye,
-  .odk-avatar-ring-thinking,
+  .odk-avatar-thinking .odk-avatar-hand,
+  .odk-avatar-icon-working,
   .odk-avatar-ring-approval,
   .odk-avatar-img-thinking,
   .odk-avatar-img-approval {

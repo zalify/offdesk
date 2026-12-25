@@ -886,7 +886,10 @@ export function ListSection({
   );
 }
 
-/** Who a row is about, for `ListRow`'s `picture`: a portrait, with a blue ring while they work. */
+/**
+ * Who a row is about, for `ListRow`'s `picture`. A portrait shows by itself that its Agent works;
+ * with `plain`, `working` makes the icon breathe.
+ */
 export function ListAvatar({
   working = false,
   plain = false,
@@ -906,10 +909,9 @@ export function ListAvatar({
         touch ? "size-11 rounded-xl" : "size-9 rounded-[10px]",
         plain && "bg-muted text-muted-foreground [&_svg]:stroke-[1.8]",
         plain && (touch ? "[&_svg]:size-5" : "[&_svg]:size-[17px]"),
-        working && "outline-2 outline-offset-2 outline-info/70",
       )}
     >
-      {children}
+      {plain && working ? <span className="odk-avatar-icon-working">{children}</span> : children}
     </span>
   );
 }

@@ -137,7 +137,9 @@ describe("AgentPortrait SSR rendering", () => {
     expect(html).toContain("odk-avatar-desk");
     expect(html).toContain("odk-avatar-eye");
     expect(html).toContain("odk-avatar-pupil");
-    expect(html).toContain("odk-avatar-ring-thinking");
+    expect(html.match(/class="odk-avatar-hand"/g)).toHaveLength(2);
+    // Nothing goes round it
+    expect(html).not.toContain("odk-avatar-ring");
   });
 
   it("renders animated inline SVG in approval mood when waiting or waitingCount > 0", () => {
@@ -155,7 +157,7 @@ describe("AgentPortrait SSR rendering", () => {
     expect(html).toContain("odk-avatar-ring-approval");
   });
 
-  it("animates custom uploaded avatar images with container wrapper and inset ring overlay", () => {
+  it("animates custom uploaded avatar images and rings them only while they wait for an answer", () => {
     const thinkingHtml = renderToStaticMarkup(
       createElement(AgentPortrait, {
         agent: { id: "a4", name: "Custom Bot", status: "working" },
@@ -167,7 +169,7 @@ describe("AgentPortrait SSR rendering", () => {
     expect(thinkingHtml).toContain('data-mood="thinking"');
     expect(thinkingHtml).toContain("<img ");
     expect(thinkingHtml).toContain("odk-avatar-img-thinking");
-    expect(thinkingHtml).toContain("odk-avatar-ring-thinking");
+    expect(thinkingHtml).not.toContain("odk-avatar-ring");
 
     const approvalHtml = renderToStaticMarkup(
       createElement(AgentPortrait, {

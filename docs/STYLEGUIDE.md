@@ -68,7 +68,7 @@ A page is built from the named parts in `odk-ui/layout.tsx` and `odk-ui/actions.
 | `ListBody`, `ListSectionHeading` | The scrolling part; the line over a group, which folds it when it gets `onToggle` |
 | `ListSection` | A heading with its rows: folds, says what to do while `empty`, and keeps `unread` in sight while folded |
 | `ListRow` | One thing: `icon` or `picture`, `title`, `time`, `meta` (who and when, in a `metaTone`), `trailing` (a count, a state) |
-| `ListAvatar`, `ListState`, `ListCount` | A row's `picture`, ringed while it works; a word on how it is doing; how many are new |
+| `ListAvatar`, `ListState`, `ListCount` | A row's `picture`, which moves while it works (a portrait types at its desk, an icon breathes; no rings or spinners around it); a word on how it is doing; how many are new |
 | `ActionsMenu` | What can be done with a row, written once: `onOpenActions` gives it a place, and it is a bottom sheet after a long press on touch, a menu after a right click or ⋯ on the desktop |
 | `ActionsItem`, `ActionsGroup`, `ActionsDivider` | An icon and a verb; more of them behind one line (移入分组); a line between kinds |
 | `NameDialog` | Asks for one name: a new group, a rename |

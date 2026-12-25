@@ -103,24 +103,24 @@ export function AgentPortrait({
             isThinking ? "odk-avatar-img-thinking" : "odk-avatar-img-approval",
           )}
         />
-        <svg
-          viewBox="0 0 64 64"
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 block size-full"
-        >
-          <circle
-            cx="32"
-            cy="32"
-            r="29.5"
-            pathLength={100}
-            fill="none"
-            strokeWidth="3.2"
-            strokeLinecap="round"
-            className={
-              isThinking ? "odk-avatar-ring-thinking" : "odk-avatar-ring-approval"
-            }
-          />
-        </svg>
+        {isThinking ? null : (
+          <svg
+            viewBox="0 0 64 64"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 block size-full"
+          >
+            <circle
+              cx="32"
+              cy="32"
+              r="29.5"
+              pathLength={100}
+              fill="none"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              className="odk-avatar-ring-approval"
+            />
+          </svg>
+        )}
       </span>
     );
   }
@@ -144,16 +144,42 @@ export function AgentPortrait({
       {parts.desk ? (
         <g className="odk-avatar-desk" dangerouslySetInnerHTML={parts.deskHtml} />
       ) : null}
-      <circle
-        cx="32"
-        cy="32"
-        r="29.5"
-        pathLength={100}
-        fill="none"
-        strokeWidth="3.2"
-        strokeLinecap="round"
-        className={isThinking ? "odk-avatar-ring-thinking" : "odk-avatar-ring-approval"}
-      />
+      {isThinking ? (
+        parts.desk ? <WorkingHands /> : null
+      ) : (
+        <circle
+          cx="32"
+          cy="32"
+          r="29.5"
+          pathLength={100}
+          fill="none"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          className="odk-avatar-ring-approval"
+        />
+      )}
     </svg>
+  );
+}
+
+/** On the desk only while the Agent works, typing. */
+function WorkingHands() {
+  return (
+    <>
+      {[13.5, 40.5].map((x) => (
+        <rect
+          key={x}
+          className="odk-avatar-hand"
+          x={x}
+          y="47.5"
+          width="10"
+          height="7.5"
+          rx="3.75"
+          fill="#FFFFFF"
+          stroke="#111113"
+          strokeWidth="3"
+        />
+      ))}
+    </>
   );
 }
