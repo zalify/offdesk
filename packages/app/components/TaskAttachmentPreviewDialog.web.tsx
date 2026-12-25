@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -26,7 +26,6 @@ import {
   DialogTitle,
 } from "@/components/odk-ui";
 import { DocxViewer } from "./DocxViewer.web";
-import { MediaLightbox, type MediaLightboxItem } from "./MediaLightbox.web";
 import { PdfCanvasViewer } from "./PdfCanvasViewer.web";
 import { XlsxViewer } from "./XlsxViewer.web";
 
@@ -162,45 +161,13 @@ export function TaskAttachmentPreviewDialog({
     (activeExt === "xlsx" ||
       mime ===
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-  const useMediaLightbox =
-    open && Boolean(activeAtt) && (kind === "image" || kind === "video");
-
-  const mediaGalleryEntries = useMemo(() => {
-    const entries: Array<{
-      originalIndex: number;
-      item: MediaLightboxItem;
-    }> = [];
-    for (let i = 0; i < attachments.length; i += 1) {
-      const att = attachments[i]!;
-      const attKind = classifyAttachmentKind(att);
-      if (attKind !== "image" && attKind !== "video") continue;
-      entries.push({
-        originalIndex: i,
-        item: {
-          id: `${att.id || att.url || i}`,
-          name: att.name || (isZh ? "附件预览" : "Attachment"),
-          kind: attKind,
-          mime: resolveAttachmentMime(att),
-          resolveUrl: () => resolveBlobUrl(att),
-        },
-      });
-    }
-    return entries;
-  }, [attachments, isZh, resolveBlobUrl]);
-
-  const activeMediaGalleryIndex = useMemo(() => {
-    const idx = mediaGalleryEntries.findIndex(
-      (entry) => entry.originalIndex === activeIndex,
-    );
-    return idx >= 0 ? idx : 0;
-  }, [activeIndex, mediaGalleryEntries]);
 
   const canPrev = activeIndex > 0;
   const canNext = activeIndex >= 0 && activeIndex < attachments.length - 1;
 
-  // Reset per-attachment view state and load full-res blob URL (non-lightbox Dialog path)
+  // Reset per-attachment view state and load full-res blob URL
   useEffect(() => {
-    if (!open || !activeAtt || useMediaLightbox) {
+    if (!open || !activeAtt) {
       setBlobUrl(null);
       setThumbUrl(null);
       setTextPreview(null);
@@ -262,11 +229,11 @@ export function TaskAttachmentPreviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, activeAtt, useMediaLightbox, resolveBlobUrl, resolveThumbUrl, isZh]);
+  }, [open, activeAtt, resolveBlobUrl, resolveThumbUrl, isZh]);
 
   // Keyboard navigation (Left / Right) when dialog is open
   useEffect(() => {
-    if (!open || useMediaLightbox || attachments.length <= 1) return;
+    if (!open || attachments.length <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft" && canPrev) {
         e.preventDefault();
@@ -319,23 +286,6 @@ export function TaskAttachmentPreviewDialog({
   }, [blobUrl]);
 
   const showZoomControls = (kind === "image" || kind === "pdf") && Boolean(blobUrl) && !loading && !error;
-
-  if (useMediaLightbox && mediaGalleryEntries.length > 0) {
-    return (
-      <MediaLightbox
-        open
-        items={mediaGalleryEntries.map((entry) => entry.item)}
-        activeIndex={activeMediaGalleryIndex}
-        onSelectIndex={(galleryIdx) => {
-          const entry = mediaGalleryEntries[galleryIdx];
-          if (entry) onSelectIndex(entry.originalIndex);
-        }}
-        onClose={() => onOpenChange(false)}
-        isZh={isZh}
-        testId="task-attachment-preview-dialog"
-      />
-    );
-  }
 
   return (
     <Dialog
