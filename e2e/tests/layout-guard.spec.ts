@@ -1223,6 +1223,11 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
         await hideFeedbackHint(page);
         await setupLongChat(page);
         await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
+        // Switch to classic thread list mode so this spec can test both in-chat selection and classic row long-press
+        const modeToggle = page.locator('[data-testid="mobile-im-mode-toggle"]');
+        if (await modeToggle.isVisible().catch(() => false)) {
+          await modeToggle.click();
+        }
         /** `text` or `none`, as the browser resolves it for the element's own text */
         const selects = (target: Locator) =>
           target.first().evaluate((el) => {
@@ -1394,9 +1399,10 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
       ]);
       await page.goto(`${baseUrl}/?token=layout-guard`, { waitUntil: "networkidle" });
       await page.waitForTimeout(800);
-      const term11Row = page.locator('[data-testid="mobile-im-row-term-11"]');
-      if (await term11Row.isVisible().catch(() => false)) {
-        await term11Row.click();
+      // Classic chat mode keeps the bottom dock visible so OFF-204 can assert dock hide/restore on full-screen canvas
+      const modeToggle = page.locator('[data-testid="mobile-im-mode-toggle"]');
+      if (await modeToggle.isVisible().catch(() => false)) {
+        await modeToggle.click();
       }
 
       const stage = page.locator('[data-testid="draft-artifact-stage"]');
@@ -1902,6 +1908,14 @@ test.describe("3-Viewport Touch & Desktop Layout Guard", () => {
     await shot("desktop-search-words");
     await page.keyboard.press("Escape");
     await expect(palette).toHaveCount(0);
+
+    // Audit the default Feishu IM inbox mode first, then switch to Classic list to check subtask grouping
+    allFindings.push(...(await auditLayout(page, "desktop/im-inbox")));
+    const treeModeBtn = page.locator('[data-testid="precision-sidebar-mode-tree"]');
+    if (await treeModeBtn.isVisible().catch(() => false)) {
+      await treeModeBtn.click();
+      await page.waitForTimeout(200);
+    }
 
     // Three subtasks fold into one row; open it, then open one of them (its origin bar shows)
     const subtaskGroup = page.locator('[data-testid="precision-subtask-group-term-2"]').first();
